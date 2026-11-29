@@ -111,13 +111,22 @@ class OsHistoryAdapter:
             total_chars += len(str(msg.get("text") or ""))
         return int(total_chars / self.CHARS_PER_TOKEN)
 
+    _POST_INJECTION_OPEN = (
+        '<system_turn_context note="Internal background reference only — NOT written or attached by the user. '
+        'Answer the user\'s message above using the conversation history and tool outputs.">'
+    )
+    _POST_INJECTION_CLOSE = "</system_turn_context>"
+
     @staticmethod
     def _compact_oversized_context_blocks(text: str, max_block_chars: int) -> str:
-        """Compact oversized <knowledge_base> or attached document blocks without touching active plans."""
+        """Compact oversized supplemental blocks without touching active implementation plans."""
         if not text or max_block_chars <= 0:
             return text
         for start_tag, end_tag in (
+            ("[WORLD INFO]", "[END WORLD INFO]"),
             ("<knowledge_base>", "</knowledge_base>"),
+            ("<recalled_journals>", "</recalled_journals>"),
+            ("<conversation_memory>", "</conversation_memory>"),
             ("--- DOCUMENT CONTENT START ---", "--- DOCUMENT CONTENT END ---"),
             ("--- FILE CONTENT START ---", "--- FILE CONTENT END ---"),
         ):
@@ -129,10 +138,32 @@ class OsHistoryAdapter:
                 continue
             inner = text[s_idx + len(start_tag):e_idx]
             if len(inner) > max_block_chars:
-                keep = max(300, max_block_chars)
-                compacted = inner[:keep].rstrip() + "\n... [context compacted to preserve recent dialogue]\n"
+                keep = max(240, max_block_chars)
+                compacted = "\n" + inner.strip()[:keep].rstrip() + "\n... [context compacted to preserve recent dialogue]\n"
                 text = text[:s_idx + len(start_tag)] + compacted + text[e_idx:]
         return text
+
+    @classmethod
+    def _fit_post_injection(cls, post_injection: str, max_chars: int) -> str:
+        """Fit supplemental per-turn blocks into `max_chars` while keeping active plans and tail directives."""
+        clean = (post_injection or "").strip()
+        if not clean:
+            return ""
+        if max_chars <= 0:
+            return ""
+        if len(clean) <= max_chars:
+            return clean
+        compacted = cls._compact_oversized_context_blocks(clean, max(240, max_chars // 3))
+        if len(compacted) <= max_chars:
+            return compacted
+        compacted = cls._compact_oversized_context_blocks(compacted, 240)
+        if len(compacted) <= max_chars:
+            return compacted
+        if max_chars <= 320:
+            return compacted[-max_chars:].lstrip()
+        head_keep = int(max_chars * 0.55)
+        tail_keep = max(160, max_chars - head_keep - 48)
+        return f"{compacted[:head_keep].rstrip()}\n... [reference context trimmed] ...\n{compacted[-tail_keep:].lstrip()}"
 
     def _build_tiered_messages(
         self,
@@ -148,7 +179,7 @@ class OsHistoryAdapter:
         Assembles the OpenAI payload in prefix-cache order:
           1. System prompt (static instructions, then the slow-changing memory chronicle).
           2. Chat history, trimmed monotonically from the oldest end in user-turn blocks with a 3-turn floor.
-          3. Latest user turn with the per-turn post-injection appended.
+          3. Latest user turn with bounded `<system_turn_context>` appended after reserving the dialogue floor.
         """
         if max_input_tokens is None:
             max_input_tokens = self._get_max_input_tokens(in_tool_loop=in_tool_loop, cloud_gear=cloud_gear)
@@ -167,21 +198,6 @@ class OsHistoryAdapter:
                     latest_user_idx = i
                     break
 
-        if post_injection:
-            if latest_user_idx is not None:
-                user_turn = chat_turns[latest_user_idx]
-                if isinstance(user_turn.get("content"), str):
-                    user_turn["content"] = f"{user_turn['content']}\n\n{post_injection}"
-                elif isinstance(user_turn.get("content"), list):
-                    user_turn["content"].append({"type": "text", "text": f"\n\n{post_injection}"})
-            else:
-                chat_turns.append({"role": "user", "content": post_injection})
-                latest_user_idx = len(chat_turns) - 1
-                if turn_msg_ids is not None:
-                    turn_msg_ids.append("")
-
-        # Find the earliest user-turn-aligned cut that fits the budget, protecting at least
-        # the last 3 user+assistant exchanges before the current turn.
         lengths = [self._content_len(t.get("content")) for t in chat_turns]
         available = char_budget - len(system_content)
         protected_from = latest_user_idx if latest_user_idx is not None else len(chat_turns)
@@ -191,6 +207,35 @@ class OsHistoryAdapter:
             and not str(chat_turns[i].get("content", "")).startswith("[Tool Response from")
         ]
         floor_idx = user_turn_indices[-3] if len(user_turn_indices) >= 3 else 0
+
+        # Budget supplemental `post_injection` BEFORE trimming history so lorebook/RAG blocks
+        # never evict the protected recent dialogue floor (`floor_idx..end`).
+        if post_injection and post_injection.strip():
+            wrapper_overhead = len(self._POST_INJECTION_OPEN) + len(self._POST_INJECTION_CLOSE) + 4
+            floor_and_current = sum(lengths[floor_idx:])
+            soft_cap = max(800, int(max(0, available) * (0.50 if cloud_gear else 0.38)))
+            if floor_idx < protected_from:
+                headroom = available - floor_and_current - wrapper_overhead
+                post_cap = max(360, min(soft_cap, headroom)) if headroom < len(post_injection) else soft_cap
+            else:
+                post_cap = max(600, min(soft_cap, available - floor_and_current - wrapper_overhead))
+            fitted_post = self._fit_post_injection(post_injection, post_cap)
+            if fitted_post:
+                wrapped_post = f"{self._POST_INJECTION_OPEN}\n{fitted_post}\n{self._POST_INJECTION_CLOSE}"
+                if latest_user_idx is not None:
+                    user_turn = chat_turns[latest_user_idx]
+                    if isinstance(user_turn.get("content"), str):
+                        user_turn["content"] = f"{user_turn['content']}\n\n{wrapped_post}"
+                    elif isinstance(user_turn.get("content"), list):
+                        user_turn["content"].append({"type": "text", "text": f"\n\n{wrapped_post}"})
+                    lengths[latest_user_idx] = self._content_len(user_turn.get("content"))
+                else:
+                    chat_turns.append({"role": "user", "content": wrapped_post})
+                    lengths.append(len(wrapped_post))
+                    latest_user_idx = len(chat_turns) - 1
+                    protected_from = latest_user_idx
+                    if turn_msg_ids is not None:
+                        turn_msg_ids.append("")
 
         meta = self.runner_obj._get_memory_meta(self.session_id) if hasattr(self.runner_obj, "_get_memory_meta") else None
         prev_cut_id = str(meta.get("history_cut_msg_id") or "") if isinstance(meta, dict) else ""
@@ -206,15 +251,10 @@ class OsHistoryAdapter:
             else:
                 cut = floor_idx
 
-        # Phase B: if still over budget at floor_idx and post_injection > 35% of available,
-        # compact oversized retrieved/attached blocks before evicting recent turns.
-        if (
-            sum(lengths[cut:]) > available
-            and latest_user_idx is not None
-            and len(post_injection) > int(max(0, available) * 0.35)
-        ):
+        # Phase B: if an attached document inside `latest_user_idx` itself still pushes floor over budget, compact it
+        if sum(lengths[cut:]) > available and latest_user_idx is not None:
             user_turn = chat_turns[latest_user_idx]
-            block_cap = max(400, int(max(0, available) * 0.25))
+            block_cap = max(320, int(max(0, available) * 0.22))
             if isinstance(user_turn.get("content"), str):
                 user_turn["content"] = self._compact_oversized_context_blocks(user_turn["content"], block_cap)
             elif isinstance(user_turn.get("content"), list):
@@ -223,7 +263,7 @@ class OsHistoryAdapter:
                         item["text"] = self._compact_oversized_context_blocks(item["text"], block_cap)
             lengths[latest_user_idx] = self._content_len(user_turn.get("content"))
 
-        # Phase C: hard safety cap if the recent turns themselves still exceed available
+        # Phase C: hard safety cap only if raw dialogue turns themselves exceed available
         while cut < protected_from and sum(lengths[cut:]) > available:
             next_candidates = [u for u in user_turn_indices if u > cut]
             if next_candidates:
@@ -231,10 +271,12 @@ class OsHistoryAdapter:
             else:
                 cut += 1
 
+        # Never ratchet `history_cut_msg_id` past `floor_idx` so temporary large turns never blind future turns
+        persist_cut = min(cut, floor_idx)
         if isinstance(meta, dict) and turn_msg_ids and len(turn_msg_ids) == len(chat_turns):
-            if 0 < cut < len(turn_msg_ids) and turn_msg_ids[cut]:
-                meta["history_cut_msg_id"] = turn_msg_ids[cut]
-            elif cut == 0:
+            if 0 < persist_cut < len(turn_msg_ids) and turn_msg_ids[persist_cut]:
+                meta["history_cut_msg_id"] = turn_msg_ids[persist_cut]
+            elif persist_cut == 0:
                 meta.pop("history_cut_msg_id", None)
 
         if cut:
@@ -372,9 +414,26 @@ class OsHistoryAdapter:
              if m.get("id", "").startswith("tool_") or m.get("text", "").startswith("[Tool Response from")),
             default=-1,
         )
+        prev_user_idx = -1
+        if latest_user_idx > 0:
+            for p_idx in range(latest_user_idx - 1, -1, -1):
+                pm = filtered_history[p_idx]
+                if (
+                    pm.get("role") == "user"
+                    and not pm.get("id", "").startswith("tool_")
+                    and not str(pm.get("text") or "").startswith("[Tool Response from")
+                ):
+                    prev_user_idx = p_idx
+                    break
+
         in_tool_loop = latest_user_idx >= 0 and last_tool_idx > latest_user_idx
-        prior_tool_cap = max(800, int(self._get_chat_budget() * 0.20))
-        loop_tool_cap = max(600, int(self._get_max_input_tokens(in_tool_loop=True, cloud_gear=cloud_gear) * (0.45 if cloud_gear else 0.12)))
+        chat_budget_chars = int(self._get_chat_budget() * self.CHARS_PER_TOKEN)
+        recent_prior_tool_cap = max(3200, int(chat_budget_chars * (0.45 if cloud_gear else 0.28)))
+        older_prior_tool_cap = max(1400, int(chat_budget_chars * 0.10))
+        loop_budget_chars = int(
+            self._get_max_input_tokens(in_tool_loop=True, cloud_gear=cloud_gear) * self.CHARS_PER_TOKEN
+        )
+        loop_tool_cap = max(1800, int(loop_budget_chars * (0.45 if cloud_gear else 0.12)))
         has_read_webpage_in_loop = in_tool_loop and any(
             (m.get("id", "").startswith("tool_") or str(m.get("text") or "").startswith("[Tool Response from read_webpage"))
             and "read_webpage" in str(m.get("text") or "")
@@ -467,6 +526,9 @@ class OsHistoryAdapter:
                     elif tc.get("type") == "response":
                         slot["name"] = t_name or slot["name"]
                         slot["response"] = str(tc.get("response") or "")
+                is_recent_prior = prev_user_idx >= 0 and prev_user_idx <= idx < latest_user_idx
+                snip_cap = 1400 if is_recent_prior else 280
+                ctx_cap = recent_prior_tool_cap if is_recent_prior else older_prior_tool_cap
                 ctx_lines = []
                 total_ctx_chars = 0
                 for entry in paired.values():
@@ -475,9 +537,9 @@ class OsHistoryAdapter:
                     compact_args = json.dumps(_preview_tool_args(entry["args"]), ensure_ascii=False)
                     if len(compact_args) > 160:
                         compact_args = compact_args[:157] + "..."
-                    resp_snip = " ".join(entry["response"].split())[:240]
+                    resp_snip = " ".join(entry["response"].split())[:snip_cap]
                     line = f"- {entry['name']} {compact_args}" + (f" => {resp_snip}" if resp_snip else "")
-                    if total_ctx_chars + len(line) > prior_tool_cap and ctx_lines:
+                    if total_ctx_chars + len(line) > ctx_cap and ctx_lines:
                         break
                     ctx_lines.append(line)
                     total_ctx_chars += len(line)
@@ -488,14 +550,20 @@ class OsHistoryAdapter:
             if cloud_gear and role == "assistant" and msg_id.startswith("itm_") and not content_text.strip():
                 continue
 
-            # Compact large tool outputs from completed prior turns so they do not crowd out dialogue history
+            # Keep the immediately preceding turn's tool output (e.g. scraped article) generous for follow-ups;
+            # compact older turns more tightly so they do not crowd out dialogue history.
+            eff_prior_cap = (
+                recent_prior_tool_cap
+                if (prev_user_idx >= 0 and prev_user_idx <= idx < latest_user_idx)
+                else older_prior_tool_cap
+            )
             if (
                 idx < latest_user_idx
                 and (msg_id.startswith("tool_") or content_text.startswith("[Tool Response from"))
-                and len(content_text) > prior_tool_cap
+                and len(content_text) > eff_prior_cap
             ):
-                head_len = int(prior_tool_cap * 0.55)
-                tail_len = int(prior_tool_cap * 0.25)
+                head_len = int(eff_prior_cap * 0.65)
+                tail_len = int(eff_prior_cap * 0.25)
                 content_text = (
                     f"{content_text[:head_len]}\n"
                     f"... [Earlier tool output compacted ({len(content_text)} chars)] ...\n"

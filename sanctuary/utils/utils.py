@@ -11,9 +11,9 @@ import tools.tools as tools
 from runners.program import get_active_program
 
 # Constants
-VECTOR_QUERY_MESSAGES = 3
+VECTOR_QUERY_MESSAGES = 2
 VECTOR_TOP_K = 4
-VECTOR_SCORE_THRESHOLD = 0.34
+VECTOR_SCORE_THRESHOLD = 0.40
 VECTOR_TOKEN_BUDGET = 768
 
 
@@ -294,19 +294,31 @@ def _merge_consecutive_messages(messages: list[dict]) -> list[dict]:
 
 
 def _build_vector_query(history: list[dict], max_messages: int = VECTOR_QUERY_MESSAGES) -> str:
-    """Constructs a vector search query from the last N non-system conversation messages."""
-    valid_roles = {"user", "program", "assistant"}
+    """Constructs a vector search query from the user's most recent real utterances (excluding assistant narration and third-party shared post bodies)."""
     messages = []
 
     for msg in reversed(history):
-        if msg.get("role") not in valid_roles:
+        if msg.get("role") != "user":
             continue
-        text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", msg.get("text", "")).strip()
+        msg_id = str(msg.get("id") or "")
+        if msg_id.startswith(("tool_", "itm_", "sys_", "port_", "quest_")):
+            continue
+        text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", msg.get("text", "") or "").strip()
         if not text or text.startswith("[Tool Response") or text.lower().startswith("[system:"):
             continue
-        messages.append(text)
-        if len(messages) >= max_messages:
-            break
+        if text.startswith(("[Shared post by ", "[Shared webpage from ")):
+            header = text.split("\n", 1)[0]
+            if msg.get("user_note") is not None:
+                note = str(msg.get("user_note") or "").strip()
+                text = f"{header}\n{note}".strip()
+            elif "\n\n" in text:
+                text = f"{header}\n{text.split('\n\n')[-1].strip()}".strip()
+            else:
+                text = header
+        if text:
+            messages.append(text)
+            if len(messages) >= max_messages:
+                break
 
     return " ".join(reversed(messages))
 

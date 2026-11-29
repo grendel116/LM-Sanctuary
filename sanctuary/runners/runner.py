@@ -764,7 +764,7 @@ class BaseProgramRunner:
     def _get_chapter_turns() -> int:
         raw = os.getenv("LOCAL_CHAT_BUDGET", "4096")
         budget = int(raw) if (raw and raw.isdigit()) else 4096
-        return max(8, min(18, round(budget / 340)))
+        return max(6, min(12, round(budget / 680)))
 
     async def _process_memory_pipeline(self, session_id: str, active_model: str, program_id: str = None):
         """Processes conversation chapters and distills older chapters into the core chronicle."""
@@ -1050,8 +1050,18 @@ class BaseProgramRunner:
                     curr_user_idx = h_idx
                     break
 
+            last_prior_prog_idx = max(
+                (
+                    idx_p
+                    for idx_p, mp in enumerate(history_now[:curr_user_idx])
+                    if isinstance(mp, dict)
+                    and mp.get("role") == "program"
+                    and not _is_hidden_turn_artifact(mp)
+                ),
+                default=-1,
+            )
             prior_turns = []
-            for m in history_now[:curr_user_idx]:
+            for p_idx, m in enumerate(history_now[:curr_user_idx]):
                 if (
                     isinstance(m, dict)
                     and m.get("role") in ("user", "program")
@@ -1079,11 +1089,12 @@ class BaseProgramRunner:
                             elif tc.get("type") == "response":
                                 slot["name"] = t_name or slot["name"]
                                 slot["response"] = str(tc.get("response") or "")
+                        snip_limit = 1800 if p_idx == last_prior_prog_idx else 240
                         tc_lines = []
                         for entry in paired_tc.values():
                             if not entry["name"]:
                                 continue
-                            resp_snip = " ".join(entry["response"].split())[:180]
+                            resp_snip = " ".join(entry["response"].split())[:snip_limit]
                             tc_lines.append(
                                 f"[{entry['name']}(...) => {resp_snip}]" if resp_snip else f"[{entry['name']}(...)]"
                             )
@@ -1092,7 +1103,8 @@ class BaseProgramRunner:
                             clean_m = f"{clean_m}\n{tc_summary}".strip() if clean_m else tc_summary
                     if clean_m:
                         role_label = "user" if m.get("role") == "user" else "assistant"
-                        prior_turns.append(f"{role_label}: {clean_m[:2400]}")
+                        turn_cap = 3600 if p_idx == last_prior_prog_idx else 2400
+                        prior_turns.append(f"{role_label}: {clean_m[:turn_cap]}")
             prior_turns = prior_turns[-10:]
 
             prefix_blocks: list[str] = []
@@ -1278,8 +1290,6 @@ class BaseProgramRunner:
             if new_fenced_plan:
                 stage_plan(self._get_memory_meta(session_id), new_fenced_plan)
                 self._save_session_to_disk(session_id)
-            prog = getattr(self, "sessions_program", {}).get(session_id) or getattr(self, "program_id", None) or get_active_program()
-            self.trigger_memory_pipeline(session_id=session_id, active_model=target_model or "", program_id=prog)
             return final_response_text, all_tool_calls, created_bot_msg_id
 
         # --- Zero-tool direct completion pass (`tool_band == "none"`) ---
@@ -1494,9 +1504,6 @@ class BaseProgramRunner:
         if new_fenced_plan:
             stage_plan(self._get_memory_meta(session_id), new_fenced_plan)
             self._save_session_to_disk(session_id)
-
-        prog = getattr(self, "sessions_program", {}).get(session_id) or getattr(self, "program_id", None) or get_active_program()
-        self.trigger_memory_pipeline(session_id=session_id, active_model=target_model or "", program_id=prog)
 
         return final_response_text, all_tool_calls, created_bot_msg_id
 
@@ -2475,8 +2482,9 @@ class OpenSourceRunner(BaseProgramRunner):
                 self._ensure_session_loaded(session_id)
                 self.mark_generating(session_id)
 
+                completed = False
                 try:
-                    return await self._run_async_internal(
+                    res = await self._run_async_internal(
                         session_id=session_id,
                         new_message_text=new_message_text,
                         image_data=image_data,
@@ -2488,9 +2496,14 @@ class OpenSourceRunner(BaseProgramRunner):
                         shared_post=shared_post,
                         user_note=user_note,
                     )
+                    completed = True
+                    return res
                 finally:
                     self.unmark_generating(session_id)
                     self._save_session_to_disk(session_id)
+                    if completed:
+                        prog = getattr(self, "sessions_program", {}).get(session_id) or getattr(self, "program_id", None) or get_active_program()
+                        self.trigger_memory_pipeline(session_id=session_id, active_model=model or "", program_id=prog)
 
         async def _run_async_internal(
             self,
@@ -2699,11 +2712,14 @@ class OpenSourceRunner(BaseProgramRunner):
                     self._count_unsummarized_turns(session_id)
                     self.mark_generating(session_id)
 
+                completed = False
                 try:
                     if is_group_chain_reroll:
-                        return await self._continue_as_speaker_unlocked(
+                        res = await self._continue_as_speaker_unlocked(
                             session_id, speaker_id, model, persist_user_msg=False
                         )
+                        completed = True
+                        return res
 
                     img_data, img_mime, media_path = None, None, None
                     if url_str := orig_msg.get("image_url"):
@@ -2715,7 +2731,7 @@ class OpenSourceRunner(BaseProgramRunner):
                             media_path = url_str
 
                     new_input = new_text if new_text is not None else orig_msg.get("text", "")
-                    return await self._run_async_internal(
+                    res = await self._run_async_internal(
                         session_id=session_id,
                         new_message_text=new_input,
                         image_data=img_data,
@@ -2728,6 +2744,8 @@ class OpenSourceRunner(BaseProgramRunner):
                         shared_post=orig_shared_post,
                         user_note=orig_user_note,
                     )
+                    completed = True
+                    return res
                 except BaseException:
                     with self._lock:
                         self.sessions_history[session_id] = original_history
@@ -2743,17 +2761,26 @@ class OpenSourceRunner(BaseProgramRunner):
                 finally:
                     self.unmark_generating(session_id)
                     self._save_session_to_disk(session_id)
+                    if completed:
+                        prog = getattr(self, "sessions_program", {}).get(session_id) or getattr(self, "program_id", None) or get_active_program()
+                        self.trigger_memory_pipeline(session_id=session_id, active_model=model or "", program_id=prog)
 
         async def continue_as_speaker(self, session_id: str, speaker_id: str, model: str = None) -> tuple:
             """Has a group member take the next turn with no new user input."""
             async with self._get_async_session_lock(session_id):
                 self._ensure_session_loaded(session_id)
                 self.mark_generating(session_id)
+                completed = False
                 try:
-                    return await self._continue_as_speaker_unlocked(session_id, speaker_id, model)
+                    res = await self._continue_as_speaker_unlocked(session_id, speaker_id, model)
+                    completed = True
+                    return res
                 finally:
                     self.unmark_generating(session_id)
                     self._save_session_to_disk(session_id)
+                    if completed:
+                        prog = getattr(self, "sessions_program", {}).get(session_id) or getattr(self, "program_id", None) or get_active_program()
+                        self.trigger_memory_pipeline(session_id=session_id, active_model=model or "", program_id=prog)
 
         def evict_session(self, session_id: str):
             """Drop cached memory and tracking state for a session without deleting disk files."""

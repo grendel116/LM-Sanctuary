@@ -493,6 +493,124 @@ class HarnessGearingTests(unittest.TestCase):
                         f"Casual prompt {prompt!r} falsely matched skill {sname!r}",
                     )
 
+    def test_article_followup_retains_context_under_lorebook_and_budget_pressure(self):
+        from runners.runner import OpenSourceRunner
+        from tools.lorebook import get_active_lore
+        from utils.utils import _build_vector_query
+
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = __import__("threading").RLock()
+        runner.program_id = "sebile"
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner.generating_sessions = set()
+
+        hist = []
+        for i in range(7):
+            hist.append({"id": f"usr_old_{i}", "role": "user", "text": f"Earlier question {i} " + ("x" * 600)})
+            hist.append({"id": f"prgm_old_{i}", "role": "program", "text": f"Earlier answer {i} " + ("y" * 600)})
+
+        article_body = (
+            "[Tool Response from read_webpage]:\n"
+            "[URL: https://rt-english.com/news/649478-pakistan-deploys-troops-saudi-houthis/]\n\n"
+            "# Pakistan deploys troops to Saudi Arabia under defense pact\n"
+            + ("Pakistani brigades arrived in Riyadh to guard Aramco oil infrastructure amid Red Sea tensions. " * 32)
+        )
+        hist.extend([
+            {
+                "id": "usr_article",
+                "role": "user",
+                "text": "[Shared webpage from rt-english.com (https://rt-english.com/news/649478-pakistan-deploys-troops-saudi-houthis/)]\nPreview with trauma and crisis words",
+                "user_note": "",
+            },
+            {
+                "id": "itm_article",
+                "role": "program",
+                "text": "",
+                "tool_calls": [{"id": "cw_1", "type": "call", "name": "read_webpage", "args": {"url": "https://rt-english.com/news/649478-pakistan-deploys-troops-saudi-houthis/"}}],
+            },
+            {"id": "tool_article", "role": "user", "text": article_body},
+            {
+                "id": "prgm_article",
+                "role": "program",
+                "text": (
+                    "*I sigh softly, my wings shimmering.*\n\n"
+                    "The Islamic NATO is and will always be a coercive apparatus. "
+                    "It's the same pattern everywhere under war and the death cult of capitalism."
+                ),
+            },
+            {
+                "id": "usr_followup",
+                "role": "user",
+                "text": "Can you summarize the article in 30 words or less?",
+            },
+        ])
+        runner.sessions_history = {"s_article": hist}
+
+        # 1. Sebile's lorebooks must NOT fire on scraped tool text, shared preview text, or assistant single-word echoes
+        b_lore, a_lore = get_active_lore("sebile", hist)
+        self.assertEqual(b_lore + a_lore, [])
+
+        # Genuine clinical distress user message still triggers bounded lorebook guidance (<= 3 entries, <= 2400 chars)
+        distress_hist = [{"id": "u1", "role": "user", "text": "I'm having a panic attack and can't breathe, my racing thoughts won't stop"}]
+        b_dist, a_dist = get_active_lore("sebile", distress_hist)
+        joined_dist = "\n\n".join(b_dist + a_dist)
+        self.assertGreater(len(b_dist + a_dist), 0)
+        self.assertLessEqual(len(b_dist + a_dist), 3)
+        self.assertLessEqual(len(joined_dist), 2500)
+
+        # Weak conversational stopwords alone must not trigger clinical entries
+        casual_hist = [{"id": "u2", "role": "user", "text": "Should we always believe this plan will start?"}]
+        b_cas, a_cas = get_active_lore("sebile", casual_hist)
+        self.assertEqual(b_cas + a_cas, [])
+
+        # 2. Even if giant supplemental lore + RAG fire simultaneously, recent dialogue & article body survive intact
+        huge_lore = ["LORE_FLOOD " * 1800]
+        huge_rag = "RAG_FLOOD " * 1200
+        adapter = OsHistoryAdapter(runner, "s_article", None, None, None)
+        with (
+            patch.object(adapter, "_get_chat_budget", return_value=4096),
+            patch("core.program_config.is_story_mode", return_value=False),
+            patch("tools.lorebook.get_active_lore", return_value=(huge_lore, [])),
+            patch("tools.journals.match_journals", return_value=[]),
+            patch("core.skill_retriever.retrieve_matched_skill_records", return_value=[]),
+        ):
+            msgs = adapter.get_openai_messages("STATIC_SYS_PROMPT", huge_rag, cloud_gear=False)
+
+        joined_msgs = "\n".join(str(m.get("content") or "") for m in msgs)
+        self.assertIn("Pakistani brigades arrived in Riyadh to guard Aramco oil infrastructure", joined_msgs)
+        self.assertIn("The Islamic NATO is and will always be a coercive apparatus.", joined_msgs)
+        self.assertIn("Can you summarize the article in 30 words or less?", joined_msgs)
+        self.assertIn("<system_turn_context", joined_msgs)
+
+        # 3. Vector query excludes assistant narration, tool outputs, and third-party shared post bodies
+        vq = _build_vector_query(hist)
+        self.assertIn("Can you summarize the article in 30 words or less?", vq)
+        self.assertNotIn("wings shimmering", vq)
+        self.assertNotIn("Preview with trauma", vq)
+        self.assertNotIn("Pakistani brigades", vq)
+
+        # 4. Memory pipeline triggers only AFTER generating_sessions is cleared
+        os_runner = OpenSourceRunner.__new__(OpenSourceRunner)
+        os_runner._lock = __import__("threading").RLock()
+        os_runner._async_session_locks = {}
+        os_runner.program_id = "sebile"
+        os_runner.sessions_history = {"s_mem": []}
+        os_runner.sessions_program = {"s_mem": "sebile"}
+        os_runner.sessions_inversion_state = {}
+        os_runner.sessions_memory_state = {}
+        os_runner.sessions_group_meta = {}
+        os_runner.generating_sessions = set()
+        os_runner._generating_counts = {}
+        os_runner._memory_pipeline_sessions = set()
+        os_runner._loaded_sessions = {"s_mem"}
+        os_runner._save_session_to_disk = lambda sid: None
+        seen_gen_states = []
+        os_runner.trigger_memory_pipeline = lambda **kw: seen_gen_states.append(bool(os_runner.generating_sessions))
+        os_runner._run_async_internal = AsyncMock(return_value=("ok", [], "u1", "p1"))
+        asyncio.run(os_runner.run_async("s_mem", "Hello"))
+        self.assertEqual(seen_gen_states, [False])
+
 
 if __name__ == "__main__":
     unittest.main()
