@@ -93,9 +93,6 @@ class OsHistoryAdapter:
         # Scales the verbatim bridge window (4 to 10 user+program turn pairs) to the active chat budget.
         return max(4, min(10, round(self._get_chat_budget() / 680)))
 
-    def _get_history_cut_step(self) -> int:
-        return (self._get_bridge_turns() // 2 + 2) * 2
-
     CHARS_PER_TOKEN = 3.5
 
     @staticmethod
@@ -114,6 +111,29 @@ class OsHistoryAdapter:
             total_chars += len(str(msg.get("text") or ""))
         return int(total_chars / self.CHARS_PER_TOKEN)
 
+    @staticmethod
+    def _compact_oversized_context_blocks(text: str, max_block_chars: int) -> str:
+        """Compact oversized <knowledge_base> or attached document blocks without touching active plans."""
+        if not text or max_block_chars <= 0:
+            return text
+        for start_tag, end_tag in (
+            ("<knowledge_base>", "</knowledge_base>"),
+            ("--- DOCUMENT CONTENT START ---", "--- DOCUMENT CONTENT END ---"),
+            ("--- FILE CONTENT START ---", "--- FILE CONTENT END ---"),
+        ):
+            s_idx = text.find(start_tag)
+            if s_idx == -1:
+                continue
+            e_idx = text.find(end_tag, s_idx + len(start_tag))
+            if e_idx == -1:
+                continue
+            inner = text[s_idx + len(start_tag):e_idx]
+            if len(inner) > max_block_chars:
+                keep = max(300, max_block_chars)
+                compacted = inner[:keep].rstrip() + "\n... [context compacted to preserve recent dialogue]\n"
+                text = text[:s_idx + len(start_tag)] + compacted + text[e_idx:]
+        return text
+
     def _build_tiered_messages(
         self,
         system_content: str,
@@ -122,11 +142,12 @@ class OsHistoryAdapter:
         max_input_tokens: int | None = None,
         in_tool_loop: bool = False,
         cloud_gear: bool = False,
+        turn_msg_ids: list[str] | None = None,
     ) -> list[dict]:
         """
         Assembles the OpenAI payload in prefix-cache order:
           1. System prompt (static instructions, then the slow-changing memory chronicle).
-          2. Chat history, trimmed from the oldest end in fixed blocks.
+          2. Chat history, trimmed monotonically from the oldest end in user-turn blocks with a 3-turn floor.
           3. Latest user turn with the per-turn post-injection appended.
         """
         if max_input_tokens is None:
@@ -156,17 +177,66 @@ class OsHistoryAdapter:
             else:
                 chat_turns.append({"role": "user", "content": post_injection})
                 latest_user_idx = len(chat_turns) - 1
+                if turn_msg_ids is not None:
+                    turn_msg_ids.append("")
 
-        # Find the earliest block-aligned cut that fits the budget. The latest user turn and
-        # everything after it (tool loop steps of the current turn) are always kept.
+        # Find the earliest user-turn-aligned cut that fits the budget, protecting at least
+        # the last 3 user+assistant exchanges before the current turn.
         lengths = [self._content_len(t.get("content")) for t in chat_turns]
         available = char_budget - len(system_content)
         protected_from = latest_user_idx if latest_user_idx is not None else len(chat_turns)
-        cut_step = self._get_history_cut_step()
+        user_turn_indices = [
+            i for i in range(protected_from)
+            if chat_turns[i].get("role") == "user"
+            and not str(chat_turns[i].get("content", "")).startswith("[Tool Response from")
+        ]
+        floor_idx = user_turn_indices[-3] if len(user_turn_indices) >= 3 else 0
 
+        meta = self.runner_obj._get_memory_meta(self.session_id) if hasattr(self.runner_obj, "_get_memory_meta") else None
+        prev_cut_id = str(meta.get("history_cut_msg_id") or "") if isinstance(meta, dict) else ""
         cut = 0
+        if prev_cut_id and turn_msg_ids and len(turn_msg_ids) == len(chat_turns) and prev_cut_id in turn_msg_ids[:floor_idx + 1]:
+            cut = turn_msg_ids.index(prev_cut_id)
+
+        # Phase A: trim oldest history up to floor_idx in 2-user-turn steps
+        while cut < floor_idx and sum(lengths[cut:]) > available:
+            next_candidates = [u for u in user_turn_indices if cut < u <= floor_idx]
+            if len(next_candidates) >= 2:
+                cut = next_candidates[1]
+            else:
+                cut = floor_idx
+
+        # Phase B: if still over budget at floor_idx and post_injection > 35% of available,
+        # compact oversized retrieved/attached blocks before evicting recent turns.
+        if (
+            sum(lengths[cut:]) > available
+            and latest_user_idx is not None
+            and len(post_injection) > int(max(0, available) * 0.35)
+        ):
+            user_turn = chat_turns[latest_user_idx]
+            block_cap = max(400, int(max(0, available) * 0.25))
+            if isinstance(user_turn.get("content"), str):
+                user_turn["content"] = self._compact_oversized_context_blocks(user_turn["content"], block_cap)
+            elif isinstance(user_turn.get("content"), list):
+                for item in user_turn["content"]:
+                    if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                        item["text"] = self._compact_oversized_context_blocks(item["text"], block_cap)
+            lengths[latest_user_idx] = self._content_len(user_turn.get("content"))
+
+        # Phase C: hard safety cap if the recent turns themselves still exceed available
         while cut < protected_from and sum(lengths[cut:]) > available:
-            cut = min(cut + cut_step, protected_from)
+            next_candidates = [u for u in user_turn_indices if u > cut]
+            if next_candidates:
+                cut = next_candidates[0]
+            else:
+                cut += 1
+
+        if isinstance(meta, dict) and turn_msg_ids and len(turn_msg_ids) == len(chat_turns):
+            if 0 < cut < len(turn_msg_ids) and turn_msg_ids[cut]:
+                meta["history_cut_msg_id"] = turn_msg_ids[cut]
+            elif cut == 0:
+                meta.pop("history_cut_msg_id", None)
+
         if cut:
             print(f"[CONTEXT] Dropped {cut} oldest messages to fit the context budget.", flush=True)
 
@@ -295,6 +365,8 @@ class OsHistoryAdapter:
         is_group = bool(group_meta and group_meta.get("is_group"))
 
         raw_messages = []
+        turn_msg_ids: list[str] = []
+        emitted_itm_call_ids: set[str] = set()
         last_tool_idx = max(
             (i for i, m in enumerate(filtered_history)
              if m.get("id", "").startswith("tool_") or m.get("text", "").startswith("[Tool Response from")),
@@ -316,6 +388,7 @@ class OsHistoryAdapter:
             content_text = replace_placeholders(msg.get("text") or "")
             if (
                 has_read_webpage_in_loop
+                and idx == latest_user_idx
                 and role == "user"
                 and not msg_id.startswith("tool_")
                 and content_text.startswith("[Shared webpage from ")
@@ -333,6 +406,9 @@ class OsHistoryAdapter:
             # cloud gears emit native OpenAI assistant(tool_calls) + role="tool"(tool_call_id) pairs.
             if msg.get("tool_calls") and msg_id.startswith("itm_"):
                 calls = [tc for tc in msg["tool_calls"] if tc.get("type") == "call"]
+                for tc in calls:
+                    if tc.get("id"):
+                        emitted_itm_call_ids.add(str(tc["id"]))
                 if cloud_gear:
                     follow_count = 0
                     scan = idx + 1
@@ -360,6 +436,7 @@ class OsHistoryAdapter:
                                 },
                             })
                         raw_messages.append({"role": "assistant", "content": content_text, "tool_calls": oa_tcs})
+                        turn_msg_ids.append(msg_id)
                         continue
                     if not content_text.strip():
                         continue
@@ -370,6 +447,44 @@ class OsHistoryAdapter:
                             for k, v in _preview_tool_args(tc.get("args") or {}).items()
                         ]
                         content_text += f"\n[{tc.get('name')}({', '.join(args_list)})]"
+            elif role == "assistant" and not msg_id.startswith("itm_") and msg.get("tool_calls"):
+                # Completed OpenHands turns attach tool_calls directly to prgm_*/img_* messages.
+                # Preserve unemitted tool call+response summaries as <tool_context> without call-tag syntax.
+                paired: dict[str, dict] = {}
+                for tc in msg["tool_calls"]:
+                    if not isinstance(tc, dict):
+                        continue
+                    cid = str(tc.get("id") or "")
+                    if cid and cid in emitted_itm_call_ids:
+                        continue
+                    t_name = str(tc.get("name") or "")
+                    if t_name == "finish":
+                        continue
+                    slot = paired.setdefault(cid or f"idx_{len(paired)}", {"name": t_name, "args": {}, "response": ""})
+                    if tc.get("type") == "call":
+                        slot["name"] = t_name or slot["name"]
+                        slot["args"] = tc.get("args") or {}
+                    elif tc.get("type") == "response":
+                        slot["name"] = t_name or slot["name"]
+                        slot["response"] = str(tc.get("response") or "")
+                ctx_lines = []
+                total_ctx_chars = 0
+                for entry in paired.values():
+                    if not entry["name"]:
+                        continue
+                    compact_args = json.dumps(_preview_tool_args(entry["args"]), ensure_ascii=False)
+                    if len(compact_args) > 160:
+                        compact_args = compact_args[:157] + "..."
+                    resp_snip = " ".join(entry["response"].split())[:240]
+                    line = f"- {entry['name']} {compact_args}" + (f" => {resp_snip}" if resp_snip else "")
+                    if total_ctx_chars + len(line) > prior_tool_cap and ctx_lines:
+                        break
+                    ctx_lines.append(line)
+                    total_ctx_chars += len(line)
+                if ctx_lines:
+                    ctx_block = "<tool_context>\n" + "\n".join(ctx_lines) + "\n</tool_context>"
+                    content_text = f"{content_text}\n\n{ctx_block}".strip() if content_text.strip() else ctx_block
+
             if cloud_gear and role == "assistant" and msg_id.startswith("itm_") and not content_text.strip():
                 continue
 
@@ -403,6 +518,7 @@ class OsHistoryAdapter:
                 if not sep:
                     _, _, body = content_text.partition("]:")
                 raw_messages.append({"role": "tool", "tool_call_id": cid, "content": body.lstrip("\n")})
+                turn_msg_ids.append(msg_id)
                 continue
 
             if idx == latest_user_idx:
@@ -437,6 +553,7 @@ class OsHistoryAdapter:
                     content_text = f"{content_text}\n\n" + "\n\n".join(extra_parts)
 
                 raw_messages.append({"role": role, "content": content_text.strip()})
+                turn_msg_ids.append(msg_id)
                 continue
 
             if msg.get("image_url"):
@@ -448,6 +565,7 @@ class OsHistoryAdapter:
                 if scan_info:
                     content_text = f"{content_text}\n\n{scan_info}".strip()
             raw_messages.append({"role": role, "content": content_text})
+            turn_msg_ids.append(msg_id)
 
         group_meta = getattr(self.runner_obj, "sessions_group_meta", {}).get(self.session_id)
         if group_meta and group_meta.get("is_group"):
@@ -479,6 +597,7 @@ class OsHistoryAdapter:
             post_injection=post_injection,
             in_tool_loop=in_tool_loop,
             cloud_gear=cloud_gear,
+            turn_msg_ids=turn_msg_ids,
         )
 
         return msgs
@@ -492,7 +611,48 @@ class OsHistoryAdapter:
 
         post_blocks = []
 
-        # World Info / Lore (placed in post_blocks so dynamic keyword triggers do not invalidate system prompt KV cache)
+        # 1. Card / mode / session-stable blocks (slowest-changing first)
+        try:
+            json_path = Path(PROGRAMS_DIR) / active_prog / f"{active_prog}.json"
+            if json_path.is_file():
+                mtime = json_path.stat().st_mtime
+                cache_key = str(json_path)
+                cached = _POST_INST_CACHE.get(cache_key)
+                if cached and cached[0] == mtime:
+                    post_inst = cached[1]
+                else:
+                    raw = json.loads(json_path.read_text(encoding="utf-8"))
+                    post_inst = raw.get("data", raw).get("post_history_instructions", "").strip()
+                    _POST_INST_CACHE[cache_key] = (mtime, post_inst)
+                if post_inst:
+                    post_blocks.append(replace_placeholders(post_inst))
+        except Exception as e:
+            print(f"Error loading post-history instructions: {e}", flush=True)
+
+        if story_active:
+            post_blocks.append(replace_placeholders(
+                "# STORY MODE REMINDER\n"
+                "Write a vivid, unhurried story passage that advances the plot. "
+                "Do not write {{user}}'s actions, words, or thoughts."
+            ))
+
+        for msg in history:
+            if msg.get("role") == "system-memory" and msg.get("text", "").strip():
+                clean_mem = msg["text"].replace("[System Memory of older conversation turns]:", "").strip()
+                post_blocks.append(f"<conversation_memory>\n{clean_mem}\n</conversation_memory>")
+
+        if not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
+            try:
+                from core.plan_state import format_coding_state_block
+
+                meta = self.runner_obj._get_memory_meta(self.session_id)
+                coding_block = format_coding_state_block(meta)
+                if coding_block:
+                    post_blocks.append(coding_block)
+            except Exception as ce:
+                print(f"[plan_state] Post-injection error: {ce}", flush=True)
+
+        # 2. Turn-retrieved context blocks
         try:
             lore_before, lore_after = get_active_lore(active_prog, filtered_history)
             all_lore = (lore_before or []) + (lore_after or [])
@@ -500,23 +660,6 @@ class OsHistoryAdapter:
                 post_blocks.append(f"[WORLD INFO]\n{'\n\n'.join(all_lore)}\n[END WORLD INFO]")
         except Exception as le:
             print(f"[lorebook] Injection error: {le}")
-
-        try:
-            from core.program_config import load_dynamic_runtime_context
-            previous_ts = next(
-                (m["timestamp"] for m in reversed(filtered_history[:latest_user_idx]) if m.get("timestamp")),
-                None,
-            ) if latest_user_idx > 0 else None
-            dyn_ctx = load_dynamic_runtime_context(previous_ts).strip()
-            if dyn_ctx:
-                post_blocks.append(dyn_ctx)
-        except Exception as e:
-            print(f"[runtime context] Injection error: {e}")
-
-        for msg in history:
-            if msg.get("role") == "system-memory" and msg.get("text", "").strip():
-                clean_mem = msg["text"].replace("[System Memory of older conversation turns]:", "").strip()
-                post_blocks.append(f"<conversation_memory>\n{clean_mem}\n</conversation_memory>")
 
         last_user_entry = next(
             (
@@ -554,7 +697,7 @@ class OsHistoryAdapter:
                     self.matched_skill_records = retrieve_matched_skill_records(
                         query=retrieval_query,
                         story_active=story_active,
-                        threshold=0.38,
+                        threshold=0.50,
                         top_k=2,
                         query_vector=self.query_vector,
                     )
@@ -588,40 +731,18 @@ class OsHistoryAdapter:
                 "If an overview/index page lacks the requested detail and lists relevant subpage links, call `[read_webpage(url=\"...\")]` to read them before answering."
             )
 
+        # 3. Volatile per-minute / per-iteration blocks (dead last)
         try:
-            json_path = Path(PROGRAMS_DIR) / active_prog / f"{active_prog}.json"
-            if json_path.is_file():
-                mtime = json_path.stat().st_mtime
-                cache_key = str(json_path)
-                cached = _POST_INST_CACHE.get(cache_key)
-                if cached and cached[0] == mtime:
-                    post_inst = cached[1]
-                else:
-                    raw = json.loads(json_path.read_text(encoding="utf-8"))
-                    post_inst = raw.get("data", raw).get("post_history_instructions", "").strip()
-                    _POST_INST_CACHE[cache_key] = (mtime, post_inst)
-                if post_inst:
-                    post_blocks.append(replace_placeholders(post_inst))
+            from core.program_config import load_dynamic_runtime_context
+            previous_ts = next(
+                (m["timestamp"] for m in reversed(filtered_history[:latest_user_idx]) if m.get("timestamp")),
+                None,
+            ) if latest_user_idx > 0 else None
+            dyn_ctx = load_dynamic_runtime_context(previous_ts).strip()
+            if dyn_ctx:
+                post_blocks.append(dyn_ctx)
         except Exception as e:
-            print(f"Error loading post-history instructions: {e}", flush=True)
-
-        if not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
-            try:
-                from core.plan_state import format_coding_state_block
-
-                meta = self.runner_obj._get_memory_meta(self.session_id)
-                coding_block = format_coding_state_block(meta)
-                if coding_block:
-                    post_blocks.append(coding_block)
-            except Exception as ce:
-                print(f"[plan_state] Post-injection error: {ce}", flush=True)
-
-        if story_active:
-            post_blocks.append(replace_placeholders(
-                "# STORY MODE REMINDER\n"
-                "Write a vivid, unhurried story passage that advances the plot. "
-                "Do not write {{user}}'s actions, words, or thoughts."
-            ))
+            print(f"[runtime context] Injection error: {e}")
 
         if turn_directive:
             post_blocks.append(turn_directive)

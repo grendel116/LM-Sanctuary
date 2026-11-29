@@ -780,8 +780,10 @@ class BaseProgramRunner:
             total_turns = len(turns)
             chapter_len = self._get_chapter_turns()
 
-            # Process all unsummarized chapters
+            # Process all unsummarized chapters, yielding whenever interactive generation is active
             while total_turns - last_turn >= chapter_len:
+                if self.generating_sessions:
+                    break
                 chapter_turns = turns[last_turn : last_turn + chapter_len]
                 formatted_turns = "\n".join(
                     f"User: {(u.get('text') or u.get('content') or '')[:1000]}\n"
@@ -810,6 +812,8 @@ class BaseProgramRunner:
                         chapters_to_distill.append(meta["recent_chapters"].pop(0))
 
                 for oldest_chapter in chapters_to_distill:
+                    if self.generating_sessions:
+                        break
                     prior_epic = self._get_memory_meta(session_id).get("epic_chronicle", "")
                     epic_summary = await self._distill_epic_chronicle(
                         text_to_distill=oldest_chapter,
@@ -945,7 +949,7 @@ class BaseProgramRunner:
                 adapter.matched_skill_records = retrieve_matched_skill_records(
                     query=utterance,
                     story_active=active_story_mode,
-                    threshold=0.38,
+                    threshold=0.50,
                     top_k=2,
                     query_vector=getattr(adapter, "query_vector", None),
                 )
@@ -1016,34 +1020,38 @@ class BaseProgramRunner:
         if shift.tool_band in ("companion", "coding"):
             from core import openhands_harness
             from core.plan_state import format_coding_state_block
-            from core.program_config import compile_coding_voice_instructions, replace_placeholders
+            from core.program_config import load_dynamic_runtime_context, replace_placeholders
 
+            # Keep persona_text strictly static-first (identity + slow-changing memory chronicle)
+            # so OpenHands' system prompt stays KV-cacheable across turns.
             if shift.tool_band == "coding":
-                voice_inst = compile_coding_voice_instructions(speaker_id or self.program_id)
+                voice_inst = (
+                    self._get_coding_voice_instructions(speaker_id=speaker_id)
+                    if hasattr(self, "_get_coding_voice_instructions")
+                    else ""
+                )
                 persona_parts = [voice_inst.strip()] if voice_inst and voice_inst.strip() else []
-                if memory_block and memory_block.strip():
-                    persona_parts.append(memory_block.strip())
-                if eff_directive and eff_directive.strip() and not is_plan_turn:
-                    persona_parts.append(eff_directive.strip())
-                persona_text = "\n\n".join(persona_parts)
             else:
                 persona_parts = [sys_instructions.strip()] if sys_instructions and sys_instructions.strip() else []
-                if memory_block and memory_block.strip():
-                    persona_parts.append(memory_block.strip())
-                if rag_context and rag_context.strip():
-                    persona_parts.append(f"<knowledge_base>\n{rag_context.strip()}\n</knowledge_base>")
-                if getattr(adapter, "matched_skill_records", None):
-                    from core.skill_retriever import format_skill_records
+            if memory_block and memory_block.strip():
+                persona_parts.append(memory_block.strip())
+            persona_text = "\n\n".join(persona_parts)
 
-                    formatted_skills = format_skill_records(adapter.matched_skill_records)
-                    if formatted_skills:
-                        persona_parts.append(formatted_skills)
-                if eff_directive and eff_directive.strip():
-                    persona_parts.append(eff_directive.strip())
-                persona_text = "\n\n".join(persona_parts)
+            # Locate the current user turn so prefetched itm_*/tool_* entries never leak it into prior_turns
+            curr_user_idx = len(history_now)
+            for h_idx in range(len(history_now) - 1, -1, -1):
+                hm = history_now[h_idx]
+                if (
+                    isinstance(hm, dict)
+                    and hm.get("role") == "user"
+                    and not _is_hidden_turn_artifact(hm)
+                    and not str(hm.get("id") or "").startswith("sys_")
+                ):
+                    curr_user_idx = h_idx
+                    break
 
             prior_turns = []
-            for m in self.sessions_history.get(session_id, [])[:-1]:
+            for m in history_now[:curr_user_idx]:
                 if (
                     isinstance(m, dict)
                     and m.get("role") in ("user", "program")
@@ -1055,16 +1063,37 @@ class BaseProgramRunner:
                         clean_m = "\n".join(
                             ln for ln in clean_m.splitlines() if not ln.lstrip().startswith("[list_")
                         ).strip()
+                    if m.get("role") == "program" and m.get("tool_calls"):
+                        paired_tc: dict[str, dict] = {}
+                        for tc in m["tool_calls"]:
+                            if not isinstance(tc, dict):
+                                continue
+                            t_name = str(tc.get("name") or "")
+                            if t_name == "finish":
+                                continue
+                            cid = str(tc.get("id") or f"tc_{len(paired_tc)}")
+                            slot = paired_tc.setdefault(cid, {"name": t_name, "args": {}, "response": ""})
+                            if tc.get("type") == "call":
+                                slot["name"] = t_name or slot["name"]
+                                slot["args"] = tc.get("args") or {}
+                            elif tc.get("type") == "response":
+                                slot["name"] = t_name or slot["name"]
+                                slot["response"] = str(tc.get("response") or "")
+                        tc_lines = []
+                        for entry in paired_tc.values():
+                            if not entry["name"]:
+                                continue
+                            resp_snip = " ".join(entry["response"].split())[:180]
+                            tc_lines.append(
+                                f"[{entry['name']}(...) => {resp_snip}]" if resp_snip else f"[{entry['name']}(...)]"
+                            )
+                        if tc_lines:
+                            tc_summary = "\n".join(tc_lines[:4])
+                            clean_m = f"{clean_m}\n{tc_summary}".strip() if clean_m else tc_summary
                     if clean_m:
                         role_label = "user" if m.get("role") == "user" else "assistant"
                         prior_turns.append(f"{role_label}: {clean_m[:2400]}")
-            prior_turns = prior_turns[-6:]
-
-            oh_instruction = replace_placeholders(new_message_text or "").strip()
-            if shift.tool_band == "coding" and (has_active_plan(mem_meta) or is_proceed_turn):
-                coding_state_blk = format_coding_state_block(mem_meta)
-                if coding_state_blk:
-                    oh_instruction = f"{coding_state_blk}\n\n{oh_instruction}"
+            prior_turns = prior_turns[-10:]
 
             prefix_blocks: list[str] = []
             if prior_turns:
@@ -1073,14 +1102,56 @@ class BaseProgramRunner:
                 prior_files = _collect_prior_coding_files(history_now)
                 if prior_files:
                     prefix_blocks.append("Previously inspected/edited paths: " + ", ".join(prior_files))
+                if has_active_plan(mem_meta) or is_proceed_turn:
+                    coding_state_blk = format_coding_state_block(mem_meta)
+                    if coding_state_blk:
+                        prefix_blocks.append(coding_state_blk)
+            if rag_context and rag_context.strip():
+                prefix_blocks.append(f"<knowledge_base>\n{rag_context.strip()}\n</knowledge_base>")
+            if shift.tool_band == "companion" and getattr(adapter, "matched_skill_records", None):
+                from core.skill_retriever import format_skill_records
+
+                formatted_skills = format_skill_records(adapter.matched_skill_records)
+                if formatted_skills:
+                    prefix_blocks.append(formatted_skills)
             if prefetched_results:
                 pre_txt = "\n\n".join(
                     f"[Prefetched {t_name} ({t_args.get('url', '')})]\n{t_out[:3000]}"
                     for t_name, t_args, t_out in prefetched_results
                 )
                 prefix_blocks.append(pre_txt)
+
+            clean_req = replace_placeholders(new_message_text or "").strip()
+            tail_blocks: list[str] = []
+            if shift.tool_band == "companion":
+                try:
+                    prev_ts = next(
+                        (
+                            m["timestamp"]
+                            for m in reversed(history_now[:curr_user_idx])
+                            if isinstance(m, dict) and m.get("timestamp")
+                        ),
+                        None,
+                    )
+                    dyn_ctx = load_dynamic_runtime_context(prev_ts).strip()
+                    if dyn_ctx:
+                        tail_blocks.append(dyn_ctx)
+                except Exception:
+                    pass
+            if eff_directive and eff_directive.strip() and not (shift.tool_band == "coding" and is_plan_turn):
+                tail_blocks.append(eff_directive.strip())
+
+            oh_parts: list[str] = []
             if prefix_blocks:
-                oh_instruction = "\n\n".join(prefix_blocks) + "\n\nCurrent request:\n" + oh_instruction
+                oh_parts.append("\n\n".join(prefix_blocks))
+                oh_parts.append("Current request:\n" + clean_req)
+            else:
+                oh_parts.append(clean_req)
+            if tail_blocks:
+                oh_parts.append("\n\n".join(tail_blocks))
+            oh_instruction = "\n\n".join(p for p in oh_parts if p)
+
+            oh_max_iters = 50 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
 
             recent_user_queries = "\n".join(
                 str(m.get("text") or "")[:500]
@@ -1112,7 +1183,7 @@ class BaseProgramRunner:
                         is_plan_turn=is_plan_turn,
                         has_active_plan=(has_active_plan(mem_meta) and shift.tool_band == "coding"),
                         temperature=temperature,
-                        max_iterations=(50 if shift.tool_band == "coding" else 12),
+                        max_iterations=oh_max_iters,
                         on_progress=_on_oh_progress,
                         task_query=recent_user_queries or utterance,
                     ),
@@ -1148,7 +1219,7 @@ class BaseProgramRunner:
                             is_plan_turn=is_plan_turn,
                             has_active_plan=(has_active_plan(mem_meta) and shift.tool_band == "coding"),
                             temperature=temperature,
-                            max_iterations=(50 if shift.tool_band == "coding" else 12),
+                            max_iterations=oh_max_iters,
                             on_progress=_on_oh_progress,
                             task_query=recent_user_queries or utterance,
                         ),
@@ -1836,10 +1907,17 @@ class BaseProgramRunner:
         target_prog = speaker_id or active_prog
         story_active = is_story_mode(target_prog)
         card_path = os.path.join(PROGRAMS_DIR, target_prog, f"{target_prog}.json")
+        inv_path = os.path.join(PROGRAMS_DIR, target_prog, "inversion.json")
         user_path = os.path.join(USER_PROFILES_DIR, f"{active_user}.md")
+        posts_path = os.path.join(USER_PROFILES_DIR, f"{active_user}_recent_posts.json")
         card_mtime = os.path.getmtime(card_path) if os.path.isfile(card_path) else 0.0
+        inv_mtime = os.path.getmtime(inv_path) if os.path.isfile(inv_path) else 0.0
         user_mtime = os.path.getmtime(user_path) if os.path.isfile(user_path) else 0.0
-        cache_key = (session_id, active_prog, active_user, speaker_id or "", story_active, card_mtime, user_mtime)
+        posts_mtime = os.path.getmtime(posts_path) if os.path.isfile(posts_path) else 0.0
+        cache_key = (
+            session_id, active_prog, active_user, speaker_id or "",
+            story_active, card_mtime, inv_mtime, user_mtime, posts_mtime,
+        )
         cached_prompt = self._sys_prompt_cache.get(cache_key)
         if cached_prompt is not None:
             return cached_prompt
@@ -1865,6 +1943,35 @@ class BaseProgramRunner:
         )
         self._sys_prompt_cache[cache_key] = instructions
         return instructions
+
+    def _get_coding_voice_instructions(self, speaker_id: str = None) -> str:
+        """Builds and caches coding-companion voice instructions keyed by file mtimes."""
+        from core.program_config import compile_coding_voice_instructions
+        from runners.program import get_active_program, get_active_user
+        from variables.settings import PROGRAMS_DIR, USER_PROFILES_DIR
+
+        target_prog = speaker_id or get_active_program()
+        active_user = get_active_user()
+        card_path = os.path.join(PROGRAMS_DIR, target_prog, f"{target_prog}.json")
+        inv_path = os.path.join(PROGRAMS_DIR, target_prog, "inversion.json")
+        user_path = os.path.join(USER_PROFILES_DIR, f"{active_user}.md")
+        posts_path = os.path.join(USER_PROFILES_DIR, f"{active_user}_recent_posts.json")
+        card_mtime = os.path.getmtime(card_path) if os.path.isfile(card_path) else 0.0
+        inv_mtime = os.path.getmtime(inv_path) if os.path.isfile(inv_path) else 0.0
+        user_mtime = os.path.getmtime(user_path) if os.path.isfile(user_path) else 0.0
+        posts_mtime = os.path.getmtime(posts_path) if os.path.isfile(posts_path) else 0.0
+        cache_key = (
+            "coding_voice", target_prog, active_user,
+            card_mtime, inv_mtime, user_mtime, posts_mtime,
+        )
+        if not hasattr(self, "_sys_prompt_cache"):
+            self._sys_prompt_cache = {}
+        cached = self._sys_prompt_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        compiled = compile_coding_voice_instructions(target_prog)
+        self._sys_prompt_cache[cache_key] = compiled
+        return compiled
 
 class OpenSourceRunner(BaseProgramRunner):
         """Operates locally and independently, reading character settings

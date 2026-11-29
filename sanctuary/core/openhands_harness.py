@@ -1468,31 +1468,8 @@ def _is_quota_error_text(text: str) -> bool:
 
 
 def _is_cloud_baton_downshift_error(text: str) -> bool:
-    """Return True when a Cloud gear error should auto-downshift the baton to the local model."""
-    if _is_quota_error_text(text):
-        return True
-    low = (text or "").lower()
-    return any(
-        tok in low
-        for tok in (
-            "internalservererror",
-            "status_code=500",
-            "status_code=502",
-            "status_code=503",
-            "status_code=504",
-            "http 500",
-            "http 502",
-            "http 503",
-            "http 504",
-            "502 bad gateway",
-            "503 service unavailable",
-            "504 gateway timeout",
-            "apiconnectionerror",
-            "serviceunavailableerror",
-            "timeout",
-            "timed out",
-        )
-    )
+    """Return True only when a Cloud gear error is quota exhaustion (402) so transient 5xx/timeouts fail loud."""
+    return _is_quota_error_text(text)
 
 
 def resolve_v1_config(
@@ -1634,6 +1611,7 @@ def build_openhands_llms(
             temperature=temperature,
             reasoning_effort=None,
             capability_overrides={"supports_reasoning_effort": False, "supports_responses_api": False},
+            litellm_extra_body={"cache_prompt": True},
             num_retries=1,
             retry_min_wait=1,
             retry_max_wait=4,
@@ -2202,13 +2180,10 @@ def run_coding_turn(
 
     if eff_band == "companion":
         agent_tools = _build_companion_tools(matched_skills, active_story_mode)
-        suffix_parts: list[str] = []
-        if persona and persona.strip():
-            suffix_parts.append(persona.strip())
-        suffix_parts.append(
+        suffix_parts: list[str] = [
             "Use your structured OpenHands tools when needed (never write raw `[tool_name(...)]` text tags "
             "in your reply), then call `finish` with your concise user-facing response in character."
-        )
+        ]
         agent_context = AgentContext(
             system_message_suffix="\n\n".join(suffix_parts),
             load_project_skills=False,
@@ -2267,8 +2242,7 @@ def run_coding_turn(
                 "# COMPANION IDENTITY & VOICE (MANDATORY)\n"
                 "Stay strictly in character in every `finish` message, `ask_user` question, and direct reply. "
                 "When you locate the target code, edit it immediately with `file_editor` rather than over-exploring, "
-                "and report back in character — never as a generic assistant.\n"
-                + persona.strip()
+                "and report back in character — never as a generic assistant."
             )
 
         disabled_skills = compute_disabled_project_skills(

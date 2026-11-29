@@ -3,7 +3,7 @@ name: music_discovery
 description: Discover deep cuts, forgotten artists, obscure tracks, and rare grooves with cultural lore and liner-note storytelling.
 summary: "Discover deep cuts and underground music using [search_music(query=\"...\", mode=\"deep_cuts|kexp|theme_time|bandcamp|artist\")]"
 retrieval: vector
-triggers: music, song, songs, artist, artists, musician, track
+triggers: search_music, deep cuts, recommend music, music discovery, kexp, bandcamp, crate digging
 ---
 # SKILL: Music Discovery
 1. Call `[search_music(query="...", mode="deep_cuts|kexp|theme_time|bandcamp|artist")]`.

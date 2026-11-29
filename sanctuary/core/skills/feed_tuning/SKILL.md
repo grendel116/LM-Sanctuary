@@ -3,7 +3,7 @@ name: feed_tuning
 description: Manage the user's local social feed communities, Bluesky custom feeds, Mastodon hashtags, and trusted servers without approval prompts.
 summary: "Manage feed discovery sources using [tune_feed_algorithm(add_discovery_channels=[...], add_discovery_instances=[...], remove_sources=[...])]"
 retrieval: vector
-triggers: feed, algorithm, timeline, tune, community, communities, hashtag, hashtags, server, servers, instance, curate, channels
+triggers: tune_feed_algorithm, tune feed, feed algorithm, discovery channels, discovery instances, fediverse instances
 ---
 # SKILL: Feed Communities & Discovery Sources
 Execute `[tune_feed_algorithm(...)]` directly without confirmation (edits local `feed_profile.json` only):

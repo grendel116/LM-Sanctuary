@@ -13,7 +13,7 @@ from runners.program import get_active_program
 # Constants
 VECTOR_QUERY_MESSAGES = 3
 VECTOR_TOP_K = 4
-VECTOR_SCORE_THRESHOLD = 0.25
+VECTOR_SCORE_THRESHOLD = 0.34
 VECTOR_TOKEN_BUDGET = 768
 
 

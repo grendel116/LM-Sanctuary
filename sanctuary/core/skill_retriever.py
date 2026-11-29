@@ -203,7 +203,7 @@ def _keyword_match(query: str, record: dict) -> bool:
 def retrieve_matched_skill_records(
     query: str,
     story_active: bool = False,
-    threshold: float = 0.35,
+    threshold: float = 0.50,
     top_k: int = 2,
     query_vector=None,
 ) -> list:

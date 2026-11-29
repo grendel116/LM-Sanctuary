@@ -4,7 +4,7 @@ title: In-Process OpenHands Coding & Automatic Gear Transmission
 description: Inspect, edit, and verify workspace repositories using the in-process OpenHands + Git Bash harness with automatic gear-shifting across Local Park, Cloud Web/Chat, and OpenHands Coding.
 summary: "In-process OpenHands tools: file_editor, grep, glob, terminal (Git Bash), web_search, read_webpage, http_probe, update_plan_step, task (researcher/implementer/verifier), ask_user, finish; optional isolated worktree: [delegate_coding(task=\"...\", isolate=True)]."
 retrieval: vector
-triggers: script, code, coding, python, javascript, debug, refactor, codebase, repo, repository, workspace, terminal, shell, command, localhost, directory, folder, audit, review, bug, test, build, openhands, cloud, subagent, delegate_coding, consult_cloud, implement, fix, feature, architecture, plan, complex, analyze, analysis, explain, accuracy, accurate, verify, fact check, deep dive, compare, tradeoff, tradeoffs, synthesis, urgent, wrong, mistake, incorrect, error, failed, failure, exception, http, api, endpoint, request, status, 401, 403, 404, 500, 501
+triggers: codebase, repository, refactor, debug, file_editor, openhands, delegate_coding, subagent, unittest, pytest, git diff, pull request, stack trace, traceback
 ---
 # SKILL: In-Process OpenHands Coding & Automatic Gear Transmission
 - **Single In-Process Harness**: Coding and `/plan` turns shift to `tool_band="coding"` on the selected model gear (`local`, `fast`, `deep`, or `vision`) via `sanctuary/core/openhands_harness.py`, running OpenHands `Conversation` in-process with your persona, `LLMSummarizingCondenser`, `stuck_detection=True`, and Git Bash `terminal`.

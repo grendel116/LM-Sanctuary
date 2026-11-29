@@ -341,6 +341,158 @@ class HarnessGearingTests(unittest.TestCase):
                 self.assertNotIn("CLOUD_CONTEXT_TOKENS", os.environ)
                 self.assertNotIn("CLOUD_MAX_OUTPUT_TOKENS", os.environ)
 
+    def test_prompt_static_before_variable_and_shared_webpage_scope(self):
+        from core.plan_state import activate_plan
+
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = __import__("threading").RLock()
+        runner.program_id = "sebile"
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner.generating_sessions = {"s_order"}
+        meta = runner._get_memory_meta("s_order")
+        activate_plan(meta, "## Step 1\nVerify ordering\n")
+        runner.sessions_history = {
+            "s_order": [
+                {
+                    "id": "usr_old_web",
+                    "role": "user",
+                    "text": "[Shared webpage from docs.example.com (https://docs.example.com/)]\nOlder preview body\n\nFirst question",
+                    "user_note": "First question",
+                    "timestamp": 1700000000.0,
+                },
+                {"id": "prgm_1", "role": "program", "text": "Here is the answer."},
+                {
+                    "id": "usr_curr",
+                    "role": "user",
+                    "text": "[Shared webpage from docs.new.com (https://docs.new.com/)]\nCurrent preview body\n\nRead this",
+                    "user_note": "Read this",
+                    "timestamp": 1700000060.0,
+                },
+                {"id": "itm_1", "role": "program", "text": "", "tool_calls": [{"type": "call", "id": "c1", "name": "read_webpage", "args": {"url": "https://docs.new.com/"}}]},
+                {"id": "tool_1", "role": "user", "text": "[Tool Response from read_webpage]:\n# New Page Content"},
+            ]
+        }
+
+        adapter = OsHistoryAdapter(runner, "s_order", None, None, None)
+        with (
+            patch("core.program_config.is_story_mode", return_value=False),
+            patch("tools.lorebook.get_active_lore", return_value=(["Lore entry"], [])),
+            patch("tools.journals.match_journals", return_value=[{"content": "Journal fact"}]),
+            patch("core.skill_retriever.retrieve_matched_skill_records", return_value=[]),
+        ):
+            msgs = adapter.get_openai_messages(
+                "STATIC_SYS",
+                "RAG_CHUNK",
+                memory_context="# CORE CHRONICLE\nSummary",
+                turn_directive="TURN_DIRECTIVE_END",
+                cloud_gear=True,
+            )
+
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertTrue(msgs[0]["content"].startswith("STATIC_SYS"))
+        self.assertIn("# CORE CHRONICLE", msgs[0]["content"])
+        # Older shared webpage keeps its preview intact; only current turn is stripped
+        self.assertIn("Older preview body", msgs[1]["content"])
+        curr_user_msg = next(m["content"] for m in msgs if m.get("role") == "user" and "Read this" in str(m.get("content")))
+        self.assertNotIn("Current preview body", curr_user_msg)
+
+        idx_plan = curr_user_msg.find("# ACTIVE IMPLEMENTATION PLAN")
+        idx_lore = curr_user_msg.find("[WORLD INFO]")
+        idx_journal = curr_user_msg.find("<recalled_journals>")
+        idx_rag = curr_user_msg.find("<knowledge_base>")
+        idx_dyn = curr_user_msg.find("# DYNAMIC RUNTIME CONTEXT")
+        idx_dir = curr_user_msg.find("TURN_DIRECTIVE_END")
+        self.assertTrue(0 < idx_plan < idx_lore < idx_journal < idx_rag < idx_dyn < idx_dir)
+
+    def test_floor_protected_monotonic_trimming_and_completed_tool_context(self):
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = __import__("threading").RLock()
+        runner.program_id = "sebile"
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner.generating_sessions = set()
+
+        hist = []
+        for i in range(6):
+            hist.append({"id": f"usr_{i}", "role": "user", "text": f"User turn {i} " + ("a" * 1000)})
+            p_msg = {"id": f"prgm_{i}", "role": "program", "text": f"Program reply {i} " + ("b" * 1000)}
+            if i == 5:
+                p_msg["tool_calls"] = [
+                    {"id": "oh_1", "type": "call", "name": "web_search", "args": {"query": "sanctuary"}},
+                    {"id": "oh_1", "type": "response", "name": "web_search", "response": "Found Sanctuary docs"},
+                    {"id": "oh_fin", "type": "call", "name": "finish", "args": {"message": "Done"}},
+                ]
+            hist.append(p_msg)
+        hist.append({"id": "usr_6", "role": "user", "text": "What did we just find?"})
+        runner.sessions_history = {"s_trim": hist}
+
+        adapter = OsHistoryAdapter(runner, "s_trim", None, None, None)
+        with (
+            patch.object(adapter, "_get_chat_budget", return_value=2200),
+            patch("core.program_config.is_story_mode", return_value=False),
+            patch("tools.lorebook.get_active_lore", return_value=([], [])),
+            patch("tools.journals.match_journals", return_value=[]),
+            patch("core.skill_retriever.retrieve_matched_skill_records", return_value=[]),
+        ):
+            msgs_1 = adapter.get_openai_messages("SYS", "", cloud_gear=False)
+            joined_1 = "\n".join(str(m.get("content") or "") for m in msgs_1)
+            # Last 3 exchanges (turns 3, 4, 5) and completed tool context from turn 5 must survive
+            self.assertIn("User turn 4", joined_1)
+            self.assertIn("User turn 5", joined_1)
+            self.assertIn("Program reply 5", joined_1)
+            self.assertIn("<tool_context>", joined_1)
+            self.assertIn("Found Sanctuary docs", joined_1)
+            self.assertNotIn("finish", joined_1)
+            cut_id_1 = runner._get_memory_meta("s_trim").get("history_cut_msg_id")
+            self.assertTrue(cut_id_1)
+
+            # On next turn even with a smaller post_injection, cut must not oscillate backward
+            adapter2 = OsHistoryAdapter(runner, "s_trim", None, None, None)
+            with patch.object(adapter2, "_get_chat_budget", return_value=4096):
+                msgs_2 = adapter2.get_openai_messages("SYS", "", cloud_gear=False)
+            joined_2 = "\n".join(str(m.get("content") or "") for m in msgs_2)
+            self.assertNotIn("User turn 0", joined_2)
+
+    def test_openhands_no_duplicate_persona_and_no_false_positive_casual_shifts(self):
+        from core.skill_retriever import _keyword_match, _get_skill_registry
+        from openhands.sdk import LLM, Agent, AgentContext
+        from openhands.tools.file_editor import FileEditorTool
+        from openhands.sdk import Tool
+
+        dummy_llm = LLM(model="openai/local-llm", api_key="local", base_url="http://127.0.0.1:1234/v1", native_tool_calling=False, stream=False)
+        agent = Agent(
+            llm=dummy_llm,
+            persona="UNIQUE_SEBILE_PERSONA_MARKER",
+            include_default_tools=["FinishTool"],
+            security_policy_filename="",
+            system_prompt_kwargs={"llm_security_analyzer": False},
+            tools=[Tool(name=FileEditorTool.name)],
+            agent_context=AgentContext(
+                system_message_suffix="# COMPANION IDENTITY & VOICE (MANDATORY)\nStay in character.",
+                load_project_skills=False,
+                load_user_skills=False,
+            ),
+        )
+        self.assertEqual(agent.static_system_message.count("UNIQUE_SEBILE_PERSONA_MARKER"), 1)
+        self.assertEqual((agent.agent_context.system_message_suffix or "").count("UNIQUE_SEBILE_PERSONA_MARKER"), 0)
+
+        registry = {r["name"]: r for r in _get_skill_registry()}
+        casual_prompts = [
+            "What type of tea do you like?",
+            "Can you explain why you think that?",
+            "I like your outfit today, that's a nice look.",
+            "Good news, we are on the same page!",
+            "Let's keep track of our evening plans.",
+        ]
+        for prompt in casual_prompts:
+            for sname, rec in registry.items():
+                if rec.get("retrieval") == "vector":
+                    self.assertFalse(
+                        _keyword_match(prompt, rec),
+                        f"Casual prompt {prompt!r} falsely matched skill {sname!r}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

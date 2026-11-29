@@ -381,11 +381,11 @@ def resolve_runtime_profile(model_path: str) -> dict:
     if raw_chat_budget.isdigit():
         chat_budget = max(2048, int(raw_chat_budget))
     elif is_large_model:
-        chat_budget = min(4096, max(2560, int(ctx_size * 0.34)))
+        chat_budget = min(6144, max(3072, int(ctx_size * 0.42)))
     elif is_medium_model:
-        chat_budget = min(6144, max(3072, int(ctx_size * 0.40)))
+        chat_budget = min(8192, max(4096, int(ctx_size * 0.48)))
     else:
-        chat_budget = min(8192, max(4096, int(ctx_size * 0.50)))
+        chat_budget = min(10240, max(4096, int(ctx_size * 0.55)))
     chat_budget = (chat_budget // 256) * 256
 
     print(

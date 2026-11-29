@@ -276,7 +276,7 @@ def supports_coop_extensions(base_url: str | None = None) -> bool:
 
 def is_quota_exhausted(api_key: str | None = None) -> bool:
     cfg = get_v1_settings()
-    fp = _key_fingerprint(api_key if api_key is not None else cfg["api_key"])
+    fp = _key_fingerprint(api_key if api_key is not None else cfg.get("api_key", ""))
     with _STATE_LOCK:
         if not _quota_exhausted_until:
             return False
@@ -287,7 +287,7 @@ def is_quota_exhausted(api_key: str | None = None) -> bool:
 
 def mark_quota_exhausted(api_key: str | None = None, cooldown: float = _QUOTA_COOLDOWN_SECONDS) -> None:
     cfg = get_v1_settings()
-    fp = _key_fingerprint(api_key if api_key is not None else cfg["api_key"])
+    fp = _key_fingerprint(api_key if api_key is not None else cfg.get("api_key", ""))
     with _STATE_LOCK:
         global _quota_exhausted_until, _quota_exhausted_key_fp
         _quota_exhausted_key_fp = fp

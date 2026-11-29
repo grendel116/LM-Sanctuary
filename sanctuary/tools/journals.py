@@ -148,7 +148,7 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
                 if content_norm == 0:
                     continue
                 similarity = float(np.dot(query_vector, content_vec) / (query_norm * content_norm))
-                if similarity >= 0.25:
+                if similarity >= 0.28:
                     semantic_matched.append((similarity, entry))
             
             semantic_matched.sort(key=lambda x: x[0], reverse=True)
@@ -157,8 +157,8 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
     except Exception as e:
         print(f"[Journals] Semantic matching notice: {e}")
         
-    # If user inquired about memories/journals or if no specific topic matched, return most recent entries
-    if has_memory_keyword or len(entries) <= 3:
+    # If user inquired about memories/journals, return most recent entries
+    if has_memory_keyword:
         sorted_recent = sorted(entries, key=lambda x: x.get("timestamp", 0), reverse=True)
         return sorted_recent[:3]
 
