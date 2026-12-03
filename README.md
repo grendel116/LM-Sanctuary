@@ -1,13 +1,13 @@
 # LM-Sanctuary
 
-**A private browser, open social app, and local AI companion—on your own computer.**
+**A private browser, open social app, and local AI assistant on your own computer.**
 
 Chats, memories, bookmarks, and passwords stay on your hardware. Local, federated, sovereign.
 
 > **The Sanctuary Ethos**: AI and public communication are means of production. Seize them from the hyperscale data centers and walled gardens, and return them to the people. The code, the models, and the social graph belong to users and workers—not shareholders.
 
 <p align="center">
-  <img src="./web/assets/img/samplechat.jpg" alt="LM-Sanctuary Workspace Preview" width="100%">
+  <img src="./packages/shell/web/assets/img/samplechat.jpg" alt="LM-Sanctuary Workspace Preview" width="100%">
 </p>
 
 ---
@@ -33,18 +33,18 @@ First launch sets up `.venv`, detects your GPU (CUDA / DirectML / CPU), and down
 
 **Manual**
 ```bash
-python sanctuary/setup_env.py
-python sanctuary/desktop.py   # Desktop app
+python packages/shell/setup_env.py
+python packages/shell/desktop.py   # Desktop app
 # or:
-python sanctuary/app.py       # Web server at http://localhost:5000
+python packages/shell/app.py       # Web server at http://localhost:5000
 ```
 
 ---
 
 ## Adding Models (Optional)
 
-* **Chat models**: `.gguf` files in `sanctuary/models/llm/` (LM Studio models auto-detected).
-* **Image models**: Stable Diffusion / SDXL checkpoints in `sanctuary/models/checkpoints/`.
+* **Chat models**: `.gguf` files in `data/sanctuary/models/llm/` (LM Studio models auto-detected).
+* **Image models**: Stable Diffusion / SDXL checkpoints in `data/sanctuary/models/checkpoints/`.
 * **Cloud `/v1` & coding**: add any OpenAI-compatible `/v1` endpoint and key in **Settings → Project** for automatic gear-shifting and OpenHands coding.
 
 | Model | File | VRAM | Best For |
@@ -58,7 +58,7 @@ python sanctuary/app.py       # Web server at http://localhost:5000
 ## Docs
 
 * [Architecture & Module Map](./docs/ARCHITECTURE.md)
-* [Desktop Gecko Browser Guide](./browser-desktop/README.md)
+* [Desktop Gecko Browser Guide](./packages/browser/gecko/README.md)
 
 ---
 

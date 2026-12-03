@@ -1,6 +1,7 @@
 # LM-Sanctuary Licensing & Attribution
 
-LM-Sanctuary is sovereign free software combining LM-Sanctuary's Fediverse/companion workspace with Mozilla's Gecko platform, [SillyTavern](https://github.com/SillyTavern/SillyTavern) interoperability schemas, and [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
+LM-Sanctuary is sovereign free software combining LM-Sanctuary's Fediverse/
+ workspace with Mozilla's Gecko platform, [SillyTavern](https://github.com/SillyTavern/SillyTavern) interoperability schemas, and [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
 
 ## License Matrix
 

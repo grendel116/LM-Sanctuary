@@ -1,0 +1,864 @@
+"""Verification suite for TransmissionController gear-shifting, cloud tool history, and in-process OpenHands coding."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+os.environ["AUTO_START_LOCAL_LLM"] = "false"
+os.environ["SANCTUARY_SKIP_PREWARM"] = "true"
+os.environ["OPENHANDS_SUPPRESS_BANNER"] = "1"
+os.environ["OH_TELEMETRY_CONSENT"] = "false"
+os.environ.pop("AUTH_USER", None)
+os.environ.pop("AUTH_PASS", None)
+
+import dotenv
+
+dotenv.load_dotenv = lambda *a, **kw: False
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PACKAGES_DIR = REPO_ROOT / "packages"
+SANCTUARY_DIR = PACKAGES_DIR / "sanctuary"
+if str(SANCTUARY_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / 'packages'))
+
+from sanctuary.adapters.history_adapters import OsHistoryAdapter
+from sanctuary.core import openhands_harness, v1_client
+from sanctuary.core.transmission import TransmissionController
+from sanctuary.runners.runner import BaseProgramRunner, _has_prior_turn_tool_error
+from sanctuary.tools import tools as tools_mod
+from sanctuary.utils import utils as utils_mod
+
+
+class TestTransmissionAndCloudHistory(unittest.TestCase):
+    def test_deep_plan_invariant_under_eco_flash(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="trans_cfg_"))
+        try:
+            ps = tmp / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-test",
+                    "greenpt_base_url": "https://api.greenpt.ai/v1",
+                    "routing_policy": "eco_flash",
+                    "openhands_model": "glm-5.3",
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)):
+                self.assertEqual(v1_client.resolve_v1_tier_model("fast"), "glm-5.3-flash")
+                self.assertEqual(v1_client.resolve_v1_tier_model("plan"), "glm-5.3")
+                self.assertEqual(v1_client.resolve_v1_tier_model("deep_plan"), "glm-5.3")
+                self.assertEqual(v1_client.resolve_v1_tier_model("deep_recovery"), "glm-5.3")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_gear_shifts_route_coding_to_openhands_and_casual_to_park(self) -> None:
+        with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"casual": 0.8, "coding_intent": 0.1}):
+            casual_ctrl = TransmissionController(utterance="hey, how are you tonight?", routing_policy="eco_flash")
+            d_park = casual_ctrl.shift(
+                iteration=1, estimated_tokens=400, local_budget=4096, has_vision_attachment=False, cloud_available=True
+            )
+            self.assertEqual(d_park.gear, "local")
+            self.assertEqual(d_park.tool_band, "none")
+
+            d_load = casual_ctrl.shift(
+                iteration=1, estimated_tokens=3200, local_budget=4096, has_vision_attachment=False, cloud_available=True
+            )
+            self.assertEqual(d_load.gear, "deep")
+            self.assertEqual(d_load.tool_band, "none")
+
+        with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.85, "casual": 0.1}):
+            ctrl = TransmissionController(utterance="Fix the bug in app.js", routing_policy="eco_flash")
+            d_code = ctrl.shift(iteration=1, estimated_tokens=1000, local_budget=4096, has_vision_attachment=False, cloud_available=True)
+            self.assertEqual(d_code.gear, "fast")
+            self.assertEqual(d_code.tool_band, "coding")
+            self.assertEqual(d_code.phase, "coding")
+            self.assertFalse(d_code.write_disengaged)
+
+            plan_ctrl = TransmissionController(utterance="/plan Fix the bug in app.js", is_plan_turn=True)
+            d_plan = plan_ctrl.shift(iteration=1, estimated_tokens=1000, local_budget=4096, has_vision_attachment=False, cloud_available=True)
+            self.assertEqual(d_plan.gear, "deep")
+            self.assertEqual(d_plan.tool_band, "coding")
+            self.assertEqual(d_plan.phase, "planning")
+            self.assertTrue(d_plan.write_disengaged)
+
+    def test_gears_are_strictly_models_and_vault_locked_fails_closed(self) -> None:
+        valid_gears = {"local", "fast", "deep", "vision"}
+        with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.85, "casual": 0.1}):
+            d_proceed = TransmissionController(utterance="Proceed with the implementation plan", is_proceed_turn=True).shift(
+                estimated_tokens=500, local_budget=4096, has_vision_attachment=False, cloud_available=True
+            )
+            self.assertEqual((d_proceed.gear, d_proceed.tool_band), ("fast", "coding"))
+
+            d_active = TransmissionController(utterance="continue", has_active_plan=True).shift(
+                estimated_tokens=500, local_budget=4096, has_vision_attachment=False, cloud_available=True
+            )
+            self.assertEqual((d_active.gear, d_active.tool_band), ("fast", "coding"))
+
+            d_no_cloud = TransmissionController(utterance="Fix bug in app.py").shift(
+                estimated_tokens=500, local_budget=4096, has_vision_attachment=False, cloud_available=False, vault_locked=False
+            )
+            self.assertEqual((d_no_cloud.gear, d_no_cloud.tool_band), ("local", "coding"))
+
+            d_locked = TransmissionController(utterance="Fix bug in app.py").shift(
+                estimated_tokens=500, local_budget=4096, has_vision_attachment=False, cloud_available=False, vault_locked=True
+            )
+            self.assertEqual((d_locked.gear, d_locked.tool_band), ("deep", "coding"))
+
+            for dec in (d_proceed, d_active, d_no_cloud, d_locked):
+                self.assertIn(dec.gear, valid_gears)
+
+        with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"casual": 0.8, "coding_intent": 0.1}):
+            d_quest = TransmissionController(utterance="Remind me tomorrow", matched_skills=("quest_system",)).shift(
+                estimated_tokens=300, local_budget=4096, has_vision_attachment=False, cloud_available=True
+            )
+            self.assertEqual((d_quest.gear, d_quest.tool_band), ("fast", "assistant"))
+
+            d_widget = TransmissionController(utterance="Show me a slider widget", matched_skills=("generative_ui",)).shift(
+                estimated_tokens=300, local_budget=4096, has_vision_attachment=False, cloud_available=True
+            )
+            self.assertEqual((d_widget.gear, d_widget.tool_band), ("local", "none"))
+
+        from sanctuary.tools import coding_tools
+
+        runner_src = (SANCTUARY_DIR / "runners" / "runner.py").read_text(encoding="utf-8")
+        self.assertNotIn("_extract_tool_calls", runner_src)
+        self.assertNotIn("_execute_emulated_tool", runner_src)
+        self.assertFalse(hasattr(coding_tools, "WEB_BAND_SCHEMAS"))
+
+    def test_cloud_gear_history_budget_preserves_large_file_reads(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner.generating_sessions = {"s1"}
+        runner.sessions_history = {
+            "s1": [
+                {"id": "usr_1", "role": "user", "text": "Inspect big file"},
+                {"id": "itm_1", "role": "program", "text": "", "tool_calls": [{"id": "call_1", "type": "call", "name": "read_file", "args": {"path": "big.py"}}]},
+                {"id": "tool_1", "role": "user", "text": "[Tool Response from read_file]:\n" + ("line\n" * 1200)},
+                {"id": "itm_2", "role": "program", "text": "", "tool_calls": [{"id": "call_2", "type": "call", "name": "list_dir", "args": {"path": ""}}]},
+                {"id": "tool_2", "role": "user", "text": "[Tool Response from list_dir]:\napp.py"},
+            ]
+        }
+        runner._get_memory_meta = lambda sid: {"last_summarized_turn": 0}
+        adapter = OsHistoryAdapter(runner, "s1", None, None, None)
+
+        local_msgs = adapter.get_openai_messages("sys", "", cloud_gear=False)
+        cloud_msgs = adapter.get_openai_messages("sys", "", cloud_gear=True)
+        local_tool1 = next(m["content"] for m in local_msgs if "read_file]:" in str(m.get("content")))
+        self.assertIn("Earlier tool output compacted", local_tool1)
+
+        asst_tcs = [m for m in cloud_msgs if m.get("role") == "assistant" and m.get("tool_calls")]
+        tool_msgs = [m for m in cloud_msgs if m.get("role") == "tool"]
+        self.assertEqual(len(asst_tcs), 2)
+        self.assertEqual(len(tool_msgs), 2)
+        self.assertEqual(asst_tcs[0]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(tool_msgs[0]["tool_call_id"], "call_1")
+        self.assertNotIn("Earlier tool output compacted", tool_msgs[0]["content"])
+        self.assertEqual(tool_msgs[1]["tool_call_id"], "call_2")
+        self.assertEqual(tool_msgs[1]["content"], "app.py")
+
+    def test_turn_directive_updates_across_iterations_without_stale_cache(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner.sessions_history = {"s_dir": [{"id": "usr_1", "role": "user", "text": "Fix the bug"}]}
+        runner._get_memory_meta = lambda sid: {"last_summarized_turn": 0}
+        adapter = OsHistoryAdapter(runner, "s_dir", None, None, None)
+
+        msgs_a = adapter.get_openai_messages("sys", "", turn_directive="DIRECTIVE-A", cloud_gear=True)
+        msgs_b = adapter.get_openai_messages("sys", "", turn_directive="DIRECTIVE-B", cloud_gear=True)
+        last_user_b = next(m["content"] for m in reversed(msgs_b) if m.get("role") == "user")
+        self.assertIn("DIRECTIVE-B", str(last_user_b))
+        self.assertNotIn("DIRECTIVE-A", str(last_user_b))
+        self.assertIn("DIRECTIVE-A", str(msgs_a[-1]["content"]))
+
+    def test_xml_tool_call_extraction_truncation_and_prior_turn_recovery(self) -> None:
+        raw_ok = (
+            "I will update the CSS now."
+            "<tool_call>edit_file<arg_key>path</arg_key><arg_value>web/assets/css/shell.css</arg_value>"
+            "<arg_key>target</arg_key><arg_value>a</arg_value>"
+            "<arg_key>replacement</arg_key><arg_value>b</arg_value></tool_call>"
+        )
+        clean_ok, tcs_ok, trunc_ok = v1_client._extract_xml_tool_calls(raw_ok)
+        self.assertEqual(clean_ok, "I will update the CSS now.")
+        self.assertFalse(trunc_ok)
+        self.assertEqual(len(tcs_ok), 1)
+
+        recovered_hist = [
+            {"id": "usr_1", "role": "user", "text": "Fix paste"},
+            {"id": "itm_1", "role": "program", "text": ""},
+            {"id": "tool_1", "role": "user", "text": "[Tool Response from run_command]:\nError: Command exited with code 1"},
+            {"id": "prgm_1", "role": "program", "text": "Fixed and verified."},
+            {"id": "usr_2", "role": "user", "text": "Can you constrain the preview size?"},
+        ]
+        self.assertFalse(_has_prior_turn_tool_error(recovered_hist))
+
+        malformed = '[edit_file(path="a.js", target="x", replacement="y"]'
+        extracted = utils_mod._extract_tool_calls(malformed)
+        self.assertEqual(len(extracted), 1)
+        self.assertEqual(extracted[0].group(1), "edit_file")
+
+
+class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
+    def test_in_process_openhands_coding_loop_via_mock_v1(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="runner_oh_e2e_"))
+        target = tmp / "hello.py"
+        target.write_text("GREETING = 'old'\n", encoding="utf-8")
+        seen_payloads: list[dict] = []
+
+        class MockCloudHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                seen_payloads.append(body)
+                step = len(seen_payloads)
+                if step == 1:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({"command": "view", "path": str(target)}),
+                            },
+                        }],
+                    }
+                elif step == 2:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_2",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({
+                                    "command": "str_replace",
+                                    "path": str(target),
+                                    "old_str": "GREETING = 'old'",
+                                    "new_str": "GREETING = 'new'",
+                                }),
+                            },
+                        }],
+                    }
+                elif step == 3:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_3",
+                            "type": "function",
+                            "function": {
+                                "name": "terminal",
+                                "arguments": json.dumps({"command": "python -c \"import hello; assert hello.GREETING == 'new'\""}),
+                            },
+                        }],
+                    }
+                else:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_4",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Updated hello.py and verified GREETING == 'new'."}),
+                            },
+                        }],
+                    }
+
+                raw = json.dumps({
+                    "id": f"cmpl-{step}",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": body.get("model"),
+                    "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockCloudHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        ps = tmp / "project_settings.json"
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-e2e",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "security_preset": "auto",
+            }),
+            encoding="utf-8",
+        )
+
+        class StubAdapter:
+            def __init__(self, runner_obj, sid):
+                self.runner_obj = runner_obj
+                self.session_id = sid
+                self.matched_skill_records = []
+                self.has_sensitive_context = False
+
+            def _get_chat_budget(self):
+                return 4096
+
+            def estimate_turn_tokens(self):
+                return 200
+
+            def get_latest_image_data_url(self):
+                return ""
+
+            def get_openai_messages(self, sys_inst, rag_context, memory_context="", turn_directive="", cloud_gear=False):
+                return [{"role": "system", "content": sys_inst}, {"role": "user", "content": "Fix GREETING in hello.py"}]
+
+            def append_assistant_message(self, text, tool_calls, invocation_id, intermediate=False, speaker_id=None):
+                msg = {"id": f"{'itm' if intermediate else 'prgm'}_{len(self.runner_obj.sessions_history[self.session_id])}", "role": "program", "text": text, "tool_calls": tool_calls}
+                self.runner_obj.sessions_history[self.session_id].append(msg)
+                return msg
+
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = threading.RLock()
+        runner.program_id = "sebile"
+        runner.sessions_history = {"e2e": [{"id": "usr_1", "role": "user", "text": "Fix GREETING in hello.py"}]}
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner._memory_pipeline_sessions = set()
+        runner.trigger_memory_pipeline = lambda **kw: None
+        runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
+        runner._get_memory_block = lambda sid: ""
+        runner._get_turn_inversion_directive = lambda sid, inv: ""
+        runner._load_temperature_setting = lambda: 0.2
+        runner._sanitize_thinking_tags = lambda t: t or ""
+        runner._filter_story_mode_matches = lambda m, t, sp: (m, t)
+        runner._ensure_images_are_embedded = lambda t: t
+
+        try:
+            with (
+                mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(tmp), "", "")),
+                mock.patch.object(tools_mod, "get_project_folders", return_value=[str(tmp)]),
+                mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+                mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
+                mock.patch("sanctuary.core.banned_words.replace_banned_words_async", new=mock.AsyncMock(side_effect=lambda text, **kw: text)),
+            ):
+                adapter = StubAdapter(runner, "e2e")
+                final_text, all_tcs, _ = asyncio.run(
+                    runner._execute_local_llm_loop(
+                        "e2e",
+                        adapter,
+                        "llm/Gemma-4-31B-Abliterated-Uncensored.i1-Q4_K_M.gguf",
+                        "",
+                        "",
+                        "Fix GREETING in hello.py",
+                        "inv_1",
+                    )
+                )
+                self.assertIn("Updated hello.py", final_text)
+                self.assertEqual(target.read_text(encoding="utf-8"), "GREETING = 'new'\n")
+                self.assertEqual(openhands_harness.GitBashTerminalTool.name, "terminal")
+                self.assertEqual(seen_payloads[0]["model"], "glm-5.3")
+                self.assertEqual(seen_payloads[0].get("reasoning_effort"), "medium")
+                tool_names = [tc["name"] for tc in all_tcs if tc.get("type") == "call"]
+                self.assertEqual(tool_names, ["file_editor", "file_editor", "terminal", "finish"])
+                term_resp = next(tc["response"] for tc in all_tcs if tc.get("type") == "response" and tc.get("name") == "terminal")
+                self.assertNotIn("not found", term_resp.lower())
+                user_msgs = [str(m.get("content") or "") for m in seen_payloads[0]["messages"] if m.get("role") == "user"]
+                self.assertFalse(any("# WORKSPACE AGENTS.MD" in u for u in user_msgs))
+                sys_msgs = "\n".join(str(m.get("content") or "") for m in seen_payloads[0]["messages"] if m.get("role") == "system")
+                self.assertIn("# WORKSPACE AGENTS.MD", sys_msgs)
+                self.assertIn("No pathetic building", sys_msgs)
+                self.assertNotIn("<REPO_CONTEXT>", sys_msgs)
+                disabled_for_upload = openhands_harness.compute_disabled_project_skills(
+                    str(REPO_ROOT),
+                    "Hi Sebile. Can you code an improvement on uploading images to posts for cross-posting?",
+                )
+                for unrelated in ("browser-extensions", "modern-web-guidance", "multi-agent-workflow"):
+                    self.assertIn(unrelated, disabled_for_upload)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_prior_coding_turn_keeps_followup_in_openhands_until_casual_pivot(self):
+        from sanctuary.runners.runner import _collect_prior_coding_files, _has_prior_coding_turn
+
+        history = [
+            {"id": "first_mes_1", "role": "program", "text": "Hello!"},
+            {"id": "usr_1", "role": "user", "text": "Can you improve image resizing?"},
+            {
+                "id": "prgm_1",
+                "role": "program",
+                "text": "Should I go ahead with that?",
+                "tool_calls": [
+                    {
+                        "type": "call",
+                        "id": "c1",
+                        "name": "openhands:file_editor",
+                        "args": {"command": "view", "path": "web/app/composeModal.js"},
+                    }
+                ],
+            },
+            {"id": "usr_2", "role": "user", "text": "Yes, let's resize for Bluesky and use that for everything."},
+        ]
+        self.assertTrue(_has_prior_coding_turn(history))
+        self.assertEqual(_collect_prior_coding_files(history), ["web/app/composeModal.js"])
+
+        # Even if a failed plain-text turn landed after the coding turn, the 2nd-most-recent program turn is detected.
+        recovered_history = [
+            *history,
+            {"id": "prgm_2", "role": "program", "text": "Sorry, I had a hiccup.", "tool_calls": []},
+            {"id": "usr_3", "role": "user", "text": "Try again please"},
+        ]
+        self.assertTrue(_has_prior_coding_turn(recovered_history))
+
+        with mock.patch(
+            "sanctuary.core.transmission.score_utterance_pedals",
+            return_value={"coding_intent": 0.083, "urgency_or_correction": 0.131, "casual": 0.049},
+        ):
+            ctrl = TransmissionController(
+                utterance="Yes, let's resize for Bluesky and use that for everything.",
+                prior_coding_turn=True,
+            )
+            decision = ctrl.shift(
+                iteration=1,
+                estimated_tokens=600,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(decision.gear, "deep")
+            self.assertEqual(decision.tool_band, "coding")
+            self.assertEqual(decision.phase, "coding")
+            self.assertFalse(decision.write_disengaged)
+
+        with mock.patch(
+            "sanctuary.core.transmission.score_utterance_pedals",
+            return_value={"coding_intent": 0.25, "urgency_or_correction": 0.72, "casual": 0.05},
+        ):
+            fix_ctrl = TransmissionController(
+                utterance="That broke the test, fix it",
+                prior_coding_turn=True,
+            )
+            fix_decision = fix_ctrl.shift(
+                iteration=1,
+                estimated_tokens=600,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(fix_decision.gear, "deep")
+            self.assertEqual(fix_decision.tool_band, "coding")
+
+        with mock.patch(
+            "sanctuary.core.transmission.score_utterance_pedals",
+            return_value={"coding_intent": -0.02, "casual": 0.90},
+        ):
+            casual_ctrl = TransmissionController(
+                utterance="Hey, how was your evening? How are you feeling tonight?",
+                prior_coding_turn=True,
+            )
+            casual_decision = casual_ctrl.shift(
+                iteration=1,
+                estimated_tokens=300,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(casual_decision.gear, "local")
+            self.assertEqual(casual_decision.tool_band, "none")
+
+    def test_orchestrator_baton_fast_to_deep_kickdown_and_deep_to_fast_handoff(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="baton_e2e_"))
+        target = tmp / "calc.py"
+        target.write_text("VAL = 1\n", encoding="utf-8")
+        mode = {"name": "kickdown"}
+        seen_models: list[str] = []
+
+        class MockBatonHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                seen_models.append(str(body.get("model") or ""))
+                step = len(seen_models)
+                if mode["name"] == "kickdown":
+                    if step in (1, 2):
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": f"err_{step}",
+                                "type": "function",
+                                "function": {"name": "terminal", "arguments": json.dumps({"command": "exit 1"})},
+                            }],
+                        }
+                    else:
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": f"fin_{step}",
+                                "type": "function",
+                                "function": {"name": "finish", "arguments": json.dumps({"message": "Recovered on deep model."})},
+                            }],
+                        }
+                else:
+                    if step == 1:
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "ed_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "file_editor",
+                                    "arguments": json.dumps({
+                                        "command": "str_replace",
+                                        "path": str(target),
+                                        "old_str": "VAL = 1",
+                                        "new_str": "VAL = 2",
+                                    }),
+                                },
+                            }],
+                        }
+                    else:
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "fin_handoff",
+                                "type": "function",
+                                "function": {"name": "finish", "arguments": json.dumps({"message": "Finished on fast executor."})},
+                            }],
+                        }
+
+                raw = json.dumps({
+                    "id": f"cmpl-{step}",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": body.get("model"),
+                    "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockBatonHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        ps = tmp / "project_settings.json"
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-baton",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "cloud_fast_model": "glm-5.3-flash",
+                "security_preset": "auto",
+            }),
+            encoding="utf-8",
+        )
+        try:
+            with (
+                mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(tmp), "", "")),
+                mock.patch.object(tools_mod, "get_project_folders", return_value=[str(tmp)]),
+            ):
+                out1, _ = openhands_harness.run_turn(
+                    "Run tests and fix",
+                    session_id="baton_kick",
+                    gear="fast",
+                    tool_band="coding",
+                    has_active_plan=True,
+                    settings_path=str(ps),
+                )
+                self.assertIn("Recovered on deep model", out1)
+                self.assertEqual(seen_models[:3], ["glm-5.3-flash", "glm-5.3-flash", "glm-5.3"])
+
+                seen_models.clear()
+                mode["name"] = "handoff"
+                out2, _ = openhands_harness.run_turn(
+                    "Update VAL to 2",
+                    session_id="baton_hand",
+                    gear="deep",
+                    tool_band="coding",
+                    has_active_plan=False,
+                    settings_path=str(ps),
+                )
+                self.assertIn("Finished on fast executor", out2)
+                self.assertEqual(seen_models[:2], ["glm-5.3", "glm-5.3-flash"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_vault_locked_coding_fails_closed_without_calling_local_llm(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = threading.RLock()
+        runner.program_id = "sebile"
+        runner.sessions_history = {"s_vlock": [{"id": "usr_1", "role": "user", "text": "Fix bug in app.py"}]}
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner._memory_pipeline_sessions = set()
+        runner.trigger_memory_pipeline = lambda **kw: None
+        runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
+        runner._get_memory_block = lambda sid: ""
+        runner._get_turn_inversion_directive = lambda sid, inv: ""
+        runner._load_temperature_setting = lambda: 0.2
+        runner._sanitize_thinking_tags = lambda t: t or ""
+        runner._ensure_images_are_embedded = lambda t: t
+        runner._post_llm_request = mock.AsyncMock(side_effect=AssertionError("Local LLM must not run when vault is locked"))
+
+        class _StubAdapter:
+            matched_skill_records = []
+            _skills_retrieved = True
+            has_sensitive_context = False
+
+            def _get_chat_budget(self):
+                return 4096
+
+            def estimate_turn_tokens(self):
+                return 200
+
+            def get_latest_image_data_url(self):
+                return ""
+
+            def append_assistant_message(self, text, tool_calls, inv, intermediate=False, speaker_id=None):
+                return {"id": "prgm_1", "text": text}
+
+        with (
+            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value="vault locked: unlock the Sanctuary Vault to use Cloud /v1"),
+            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={
+                "api_key": "",
+                "key_unavailable_reason": "vault locked: unlock the Sanctuary Vault to use Cloud /v1",
+                "base_url": "https://api.greenpt.ai/v1",
+                "provider": "greenpt",
+                "routing_policy": "auto",
+                "fast_model": "",
+                "private_model": "",
+                "vision_model": "",
+            }),
+            mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+            mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
+        ):
+            final_text, _, _ = asyncio.run(
+                runner._execute_local_llm_loop("s_vlock", _StubAdapter(), "local-llm", "", "", "Fix bug in app.py", "inv_1")
+            )
+            self.assertTrue(final_text.startswith("Error:"))
+            self.assertIn("vault locked", final_text)
+            runner._post_llm_request.assert_not_called()
+
+    def _make_stub_runner(self, session_id: str, user_text: str):
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = threading.RLock()
+        runner.program_id = "sebile"
+        runner.sessions_history = {session_id: [{"id": "usr_1", "role": "user", "text": user_text}]}
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner._memory_pipeline_sessions = set()
+        runner.trigger_memory_pipeline = lambda **kw: None
+        runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
+        runner._get_memory_block = lambda sid: ""
+        runner._get_turn_inversion_directive = lambda sid, inv: ""
+        runner._load_temperature_setting = lambda: 0.2
+        runner._sanitize_thinking_tags = lambda t: t or ""
+        runner._ensure_images_are_embedded = lambda t: t
+
+        class _StubAdapter:
+            matched_skill_records = []
+            _skills_retrieved = True
+            has_sensitive_context = False
+
+            def _get_chat_budget(self):
+                return 4096
+
+            def estimate_turn_tokens(self):
+                return 200
+
+            def get_latest_image_data_url(self):
+                return ""
+
+            def get_openai_messages(self, sys_inst, rag_ctx, memory_context="", turn_directive="", cloud_gear=False):
+                return [
+                    {"role": "system", "content": sys_inst},
+                    {"role": "user", "content": user_text},
+                ]
+
+            def append_assistant_message(self, text, tool_calls, inv, intermediate=False, speaker_id=None):
+                return {"id": "prgm_1", "text": text}
+
+        return runner, _StubAdapter()
+
+    def test_cloud_to_local_downshift_on_402_coding(self) -> None:
+        runner, adapter = self._make_stub_runner("s_downshift_oh", "Fix bug in app.py")
+        seen_gears: list[str] = []
+
+        def _fake_run_turn(*args, **kwargs):
+            seen_gears.append(kwargs.get("gear", ""))
+            if kwargs.get("gear") != "local":
+                return "Error: [OpenHands] APIError status_code=402: out of credits", []
+            return "*taps the console* Done.", []
+
+        with (
+            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
+            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={
+                "api_key": "sk-test-402",
+                "key_unavailable_reason": "",
+                "base_url": "https://api.greenpt.ai/v1",
+                "provider": "greenpt",
+                "routing_policy": "auto",
+                "fast_model": "gpt-oss-120b",
+                "private_model": "gpt-oss-120b",
+                "vision_model": "",
+            }),
+            mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+            mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
+            mock.patch.object(openhands_harness, "run_turn", side_effect=_fake_run_turn),
+        ):
+            final_text, _, _ = asyncio.run(
+                runner._execute_local_llm_loop("s_downshift_oh", adapter, "local-llm", "", "", "Fix bug in app.py", "inv_1")
+            )
+            self.assertEqual(len(seen_gears), 2)
+            self.assertIn(seen_gears[0], ("fast", "deep"))
+            self.assertEqual(seen_gears[1], "local")
+            self.assertEqual(final_text, "*taps the console* Done.")
+
+    def test_cloud_to_local_downshift_on_402_zero_tool(self) -> None:
+        from sanctuary.core.transmission import ShiftDecision
+
+        runner, adapter = self._make_stub_runner("s_downshift_zt", "Hey Sebile")
+        fake_resp = mock.MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {"choices": [{"message": {"content": "*smiles* Back on local."}}]}
+        runner._post_llm_request = mock.AsyncMock(return_value=fake_resp)
+
+        fake_shift = ShiftDecision(
+            gear="fast",
+            tool_band="none",
+            phase="direct",
+            reason="test_cloud",
+            engine_load=0.4,
+        )
+        with (
+            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
+            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={
+                "api_key": "sk-test-402",
+                "key_unavailable_reason": "",
+                "base_url": "https://api.greenpt.ai/v1",
+                "provider": "greenpt",
+                "routing_policy": "auto",
+                "fast_model": "gpt-oss-120b",
+                "private_model": "gpt-oss-120b",
+                "vision_model": "",
+            }),
+            mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+            mock.patch.object(TransmissionController, "shift", return_value=fake_shift),
+            mock.patch("sanctuary.core.v1_client.chat_completion_step", side_effect=RuntimeError("HTTP 402 Payment Required")),
+        ):
+            final_text, _, _ = asyncio.run(
+                runner._execute_local_llm_loop("s_downshift_zt", adapter, "local-llm", "", "", "Hey Sebile", "inv_2")
+            )
+            runner._post_llm_request.assert_awaited_once()
+            self.assertEqual(final_text, "*smiles* Back on local.")
+
+    def test_local_coding_prompt_preserves_sebile_persona_and_strips_openhands_boilerplate(self) -> None:
+        from sanctuary.core import program_config
+
+        persona = program_config.compile_coding_voice_instructions("sebile")
+        self.assertIn("# IDENTITY: Sebile", persona)
+        self.assertIn("<mood", persona)
+        self.assertIn("# CODING ASSISTANT DIRECTIVE", persona)
+
+        captured_messages: list[list[dict]] = []
+
+        class _MockLocalHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *a):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured_messages.append(body.get("messages", []))
+                reply = (
+                    "<function=finish>\n"
+                    "<parameter=message>*tilts head* Still here.</parameter>\n"
+                    "</function>"
+                )
+                resp = json.dumps({
+                    "id": "chatcmpl-local-1",
+                    "object": "chat.completion",
+                    "model": "local-test",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockLocalHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        tmp = Path(tempfile.mkdtemp(prefix="sebile_prompt_"))
+        ps = tmp / "project_settings.json"
+        ps.write_text(json.dumps({"routing_policy": "local_only"}), encoding="utf-8")
+        try:
+            with (
+                mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                mock.patch.object(openhands_harness, "_local_openai_base_url", return_value=f"http://127.0.0.1:{srv.server_port}/v1"),
+                mock.patch("sanctuary.adapters.vram_orchestrator.start_llm", return_value=True),
+                mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(tmp), "", "")),
+                mock.patch.object(tools_mod, "get_project_folders", return_value=[str(tmp)]),
+                mock.patch.dict(os.environ, {"LOCAL_CONTEXT": "16384"}),
+            ):
+                out, _ = openhands_harness.run_turn(
+                    "Check my workspace",
+                    session_id="sebile_voice_test",
+                    persona=persona,
+                    gear="local",
+                    tool_band="coding",
+                    settings_path=str(ps),
+                )
+                self.assertIn("Still here", out)
+                self.assertTrue(captured_messages)
+                first_msgs = captured_messages[0]
+                sys_text = "\n".join(
+                    m.get("content", "") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
+                    for m in first_msgs if m.get("role") == "system"
+                )
+                user_text = "\n".join(
+                    m.get("content", "") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
+                    for m in first_msgs if m.get("role") == "user"
+                )
+                self.assertIn("# IDENTITY: Sebile", sys_text)
+                self.assertIn("# CODING ASSISTANT DIRECTIVE", sys_text)
+                self.assertNotIn("<SOUL>You are OpenHands agent", sys_text)
+                self.assertNotIn("--------------------- START OF EXAMPLE ---------------------", user_text)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

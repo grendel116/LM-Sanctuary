@@ -34,13 +34,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run frontend unit tests
-        run: npm test
+      - name: Build web bundle & run frontend unit tests
+        run: |
+          npm install
+          node scripts/buildWeb.js
+          npm test
 
       - name: Verify desktop Gecko templates and compliance
         run: |
-          python3 browser-desktop/bootstrap_gecko.py --verify-templates
-          python3 __tests__/backend/test_browser_desktop.py
+          python3 packages/browser/gecko/bootstrap_gecko.py --verify-templates
+          python3 tests/browser/test_browser_desktop.py
 
   build-linux:
     name: Build Linux Packages (${{ github.event.inputs.mode || 'gecko' }})
@@ -70,22 +73,22 @@ jobs:
           path: |
             ~/.mozbuild
             ~/.cargo
-          key: mozbuild-linux-${{ runner.os }}-${{ hashFiles('browser-desktop/upstream.json', 'browser-desktop/mozconfig*') }}
+          key: mozbuild-linux-${{ runner.os }}-${{ hashFiles('packages/browser/gecko/upstream.json', 'packages/browser/gecko/mozconfig*') }}
           restore-keys: |
             mozbuild-linux-${{ runner.os }}-
 
       - name: Bootstrap, stage Sanctuary overlay, build, and package
         run: |
-          python3 browser-desktop/bootstrap_gecko.py --bootstrap --mode "$BUILD_MODE"
-          TAR_PATH=$(ls browser-desktop/build/firefox/objdir-sanctuary-"$BUILD_MODE"/dist/lm-sanctuary-*.tar.xz | head -n 1)
-          chmod +x browser-desktop/packaging/package_linux.sh
-          ./browser-desktop/packaging/package_linux.sh "$TAR_PATH" 2.0.0 1
+          python3 packages/browser/gecko/bootstrap_gecko.py --bootstrap --mode "$BUILD_MODE"
+          TAR_PATH=$(ls data/browser/gecko-build/firefox/objdir-sanctuary-"$BUILD_MODE"/dist/lm-sanctuary-*.tar.xz | head -n 1)
+          chmod +x packages/browser/gecko/packaging/package_linux.sh
+          ./packages/browser/gecko/packaging/package_linux.sh "$TAR_PATH" 2.0.0 1
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
         with:
           name: lm-sanctuary-browser-linux-${{ github.event.inputs.mode || 'gecko' }}
-          path: browser-desktop/dist/*
+          path: dist/browser/*
 
   build-windows:
     name: Build Windows Installer (${{ github.event.inputs.mode || 'gecko' }})
@@ -110,7 +113,7 @@ jobs:
           path: |
             ~\.mozbuild
             ~\.cargo
-          key: mozbuild-win-${{ runner.os }}-${{ hashFiles('browser-desktop/upstream.json', 'browser-desktop/mozconfig*') }}
+          key: mozbuild-win-${{ runner.os }}-${{ hashFiles('packages/browser/gecko/upstream.json', 'packages/browser/gecko/mozconfig*') }}
           restore-keys: |
             mozbuild-win-${{ runner.os }}-
 
@@ -121,17 +124,17 @@ jobs:
           $env:MOZILLABUILD = "C:\mozilla-build\"
           $env:MSYS2_PATH_TYPE = "inherit"
           $repoPosix = ($PWD.Path -replace '\\', '/') -replace '^([A-Za-z]):', { '/' + $_.Groups[1].Value.ToLower() }
-          & "C:\mozilla-build\msys2\usr\bin\bash.exe" -lc "cd '$repoPosix' && python browser-desktop/bootstrap_gecko.py --bootstrap --mode $env:BUILD_MODE"
+          & "C:\mozilla-build\msys2\usr\bin\bash.exe" -lc "cd '$repoPosix' && python packages/browser/gecko/bootstrap_gecko.py --bootstrap --mode $env:BUILD_MODE"
 
       - name: Package Windows ZIP / NSIS installer
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File browser-desktop/packaging/package_windows.ps1 -Mode "$env:BUILD_MODE"
+          powershell -ExecutionPolicy Bypass -File packages/browser/gecko/packaging/package_windows.ps1 -Mode "$env:BUILD_MODE"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: lm-sanctuary-browser-windows-${{ github.event.inputs.mode || 'gecko' }}
           path: |
-            browser-desktop/dist/*.zip
-            browser-desktop/dist/*.exe
+            dist/browser/*.zip
+            dist/browser/*.exe

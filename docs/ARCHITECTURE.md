@@ -1,33 +1,30 @@
 # LM-Sanctuary Architecture
 
-`LM-Sanctuary` combines a pure-static, 3-column Fediverse-first client (`web/`) with an optional local companion AI node (`sanctuary/`), styled in LM-Sanctuary's dark obsidian-and-glass palette (`#121214`, `rgba(22, 22, 26, 0.85)`, `--primary-accent: #9370db` / active Program `theme.json`). Both desktop launches (`sanctuary/desktop.py` / `sanctuary/app.py`), standalone PWA hosting, and Capacitor Android packaging (`capacitor.config.ts`) serve the same unmodified `web/` directory.
+`LM-Sanctuary` combines a 3-column Fediverse-first client, an embedded Gecko browser host, and an optional local assistant AI node, organized into four vertical workspace packages under `packages/` (`shell`, `sanctuary`, `browser`, `fediverse`), with runtime state/models/vaults in `data/`, compiled Vite & Gecko outputs in `dist/`, and consolidated tests in `tests/`. Desktop launches (`packages/shell/desktop.py` / `packages/shell/app.py`), standalone PWA hosting, and Capacitor Android packaging (`capacitor.config.ts`) all serve the same Vite-compiled `dist/web/` bundle.
 
-## 1. Repository Symmetry (`web/` + `sanctuary/`)
+## 1. Repository Layout (`packages/`, `data/`, `dist/`, `tests/`)
 
-- **`web/` — Pure-Static 3-Column Client (zero bundler, zero Jinja templating, zero external JS runtime dependencies):**
-  - `web/index.html`, `web/manifest.json`, `web/sw.js`
-  - `web/app/` — Top-level shell and views: `_layout.js` (left icon rail + center social stage + persistent right Sanctuary dock), `feed.js`, `search.js`, `composeModal.js`, `messages.js` (`Direct | Programs`), `activity.js`, `postThread.js`, `programThread.js`
-  - `web/components/ui/` — Shared primitives (`Button.js`, `Pill.js`, `Card.js`, `ModalShell.js`, `SwipeSheet.js`, `index.js`)
-  - `web/components/` — Social primitives (`PostCard.js`, `ContentWarning.js`, `MediaAttachment.js`, `OfflineNotice.js`, `PullToRefresh.js`, `SearchInput.js`, `FediverseShareButton.js`)
-  - `web/components/sanctuary/` — Classic obsidian-and-glass companion modules (`SanctuaryDialog.js`, `UserModal.js`, `ProgramModals.js`, `SettingsModal.js`, `KnowledgeModal.js`, `QuestModal.js`, `MessageRow.js`, `PortraitGrid.js`, `ToolApprovalCard.js`, `MoodHeart.js`, `VoiceCallOverlay.js`)
-  - `web/queries/` — Protocol clients (`fediverse.js`, `bluesky.js`, `threads.js`, `socialClient.js`, `sanctuary.js`) built atop `web/queries/fetch/{FetchError.js, fetchWrapper.js}` with one merged `AbortController` (`AbortSignal.any([controller.signal, AbortSignal.timeout(ms)])`)
-  - `web/state/` — Reactive store (`store.js`), social slices (`authStore.js`, `feedStore.js`, `composeStore.js`), and companion slices (`web/state/sanctuary/{types.js, connection.js, outboxModel.js, sessionModel.js}`)
-  - `web/storage/nativeStore.js` (re-exported by `web/storage/kvStorage.js`) — Three-backend local store: Capacitor Android (`SanctuaryNativeStorePlugin`: SQLiteOpenHelper + `AndroidKeyStore`), Browser / Desktop WebView2 (IndexedDB `sanctuary_pwa_db` + non-extractable Web Crypto `AES-GCM` `social_vault`), and Node test in-memory fallback
-  - `web/constants/` — Transport rules (`endpoints.js`) and scoped/root Program palettes (`theme.js`)
-  - `web/assets/` — `css/`, `img/`, and `vendor/`
-- **`sanctuary/` — Self-Contained Local AI Node:**
-  - `sanctuary/app.py`, `sanctuary/state.py`, `sanctuary/desktop.py` (launches pywebview with `private_mode=False` and persistent `webview_data/` profile), `sanctuary/setup_env.py`
-  - `sanctuary/routes/` — Flask Blueprints (`health.py`, `chat.py`, `media.py`, `programs.py`, `knowledge.py`, `voice.py`, `system.py`, `social_bridge.py`, `social_accounts.py`)
-  - `sanctuary/{core, runners, tools, adapters, models, utils, variables, templates/splash.html}`
-- **Packaging, Scripts, Tests & Docs:**
-  - `capacitor.config.ts`, `android/app/src/main/res/xml/network_security_config.xml`
-  - `scripts/buildAndroid.js`
-  - `__tests__/` (`node --test __tests__/*.test.js` + `__tests__/backend/test_sanctuary_node.py` + `__tests__/backend/test_social_bridge.py`)
-  - `docs/ARCHITECTURE.md`
+- **`packages/shell/` — Shared Host, 3-Column App Shell & KDBX Vault Core:**
+  - `packages/shell/paths.py`, `app.py`, `desktop.py`, `setup_env.py`, `templates/splash.html`
+  - `packages/shell/vault/` (`keepassxc_client.py`, `social_vault.py`) & `packages/shell/routes/keepassxc.py`
+  - `packages/shell/web/` — `index.html`, `manifest.json`, `sw.js`, `app/_layout.js`, `components/ui/`, `components/{SanctuaryDialog,SettingsModal,KeyBoxModal,UserModal,OfflineNotice,PullToRefresh}.js`, `constants/`, `queries/fetch/`, `state/store.js`, `storage/{kvStorage,nativeStore}.js`
+- **`packages/sanctuary/` — Self-Contained Local AI Node & Assistant UI:**
+  - `packages/sanctuary/{state.py, adapters/, core/, models/, routes/, runners/, tools/, utils/, variables/}`
+  - `packages/sanctuary/web/` — `app/programThread.js`, `assets/css/sanctuary.css`, `components/`, `queries/sanctuary.js`, `state/{connection,outboxModel,sessionModel,types}.js`
+- **`packages/browser/` — Embedded Gecko Desktop Host & Browser Workspace:**
+  - `packages/browser/routes/browser_vault.py` & `packages/browser/gecko/` (`bootstrap_gecko.py`, `branding/`, `chrome/`, `packaging/`, `patches/`)
+  - `packages/browser/web/` — `adapters/browserBridge.js`, `app/browser.js`, `core/urlPrivacy.js`, `state/browserStore.js`
+- **`packages/fediverse/` — Fediverse / Bluesky / Threads Client & Social Bridge:**
+  - `packages/fediverse/routes/` (`social_accounts.py`, `social_bridge.py`, `social_drafts.py`, `social_linked_posts.py`)
+  - `packages/fediverse/web/` — `adapters/`, `app/`, `components/`, `core/`, `queries/`, `state/`
+- **`data/`, `dist/`, `android/`, `scripts/`, `tests/`:**
+  - `data/{vault,sanctuary,browser}/` — gitignored runtime vaults (`sanctuary.kdbx`, `accounts.sqlite3`), model weights, `llama-bin`, logs, certs, Gecko/WebView2 profiles
+  - `dist/{web,browser}/` — gitignored Vite web bundle (`npm.cmd run build`) and packaged Gecko desktop binaries
+  - `capacitor.config.ts` (`webDir: 'dist/web'`), `android/`, `scripts/{buildWeb.js, buildAndroid.js}`, `tests/{mocks,shell,sanctuary,browser,fediverse}/`
 
 ## 2. 3-Column Shell, Single Social Stack & Client-Side Vault
 
-1. **Instant Boot & Persistent Companion Dock**:
+1. **Instant Boot & Persistent Assistant Dock**:
    - `web/app/_layout.js` boots directly into the shell without waiting on `sanctuary/`.
    - Desktop renders a 68px left icon rail (`Home`, `Search`, `Messages`, `Activity`, `User`, `Settings`, and bottom `+` Compose), a hairline center social column (`feed.js` with inline `"What's new?"` bar, `search.js`, `messages.js` with `Direct | Programs`, `activity.js`), and a permanently mounted right Sanctuary dock (`programThread.js`) so social browsing never interrupts AI turns, media streaming, or voice calls.
    - Mobile displays a 5-tab bottom bar (`Home`, `Search`, `Messages`, `Activity`, `Sanctuary`) with compact top-bar triggers for `User`, `Settings`, and `+` Compose.
@@ -68,7 +65,7 @@ On Program threads (`web/app/programThread.js` + `web/components/sanctuary/Messa
 - **Service Worker (`web/sw.js`)**: Precaches `APP_SHELL_ASSETS` and bypasses non-`GET` requests, `text/event-stream` / `application/x-ndjson` streams, opaque `"null"` or cross-origin URLs, and same-origin dynamic Flask routes (`/api/`, `/v1/`, `/images/`, `/programs/`, `/speech_cache/`, `/chat`, etc.).
 - **Capacitor & Transport Security**:
   - `capacitor.config.ts` targets `webDir: 'web'`, `androidScheme: 'https'`, and `CapacitorHttp: { enabled: true }`.
-  - `android/app/src/main/res/xml/network_security_config.xml` enables cleartext HTTP in `<base-config>` for LAN, `.local`, and Tailscale CGNAT companion nodes while pinning public social endpoints to HTTPS in `web/constants/endpoints.js`.
+  - `android/app/src/main/res/xml/network_security_config.xml` enables cleartext HTTP in `<base-config>` for LAN, `.local`, and Tailscale CGNAT assistant nodes while pinning public social endpoints to HTTPS in `web/constants/endpoints.js`.
 - **Verification Commands**:
   - Frontend tests: `npm test` (`node --test __tests__/*.test.js`)
   - Backend tests: `.\.venv\Scripts\python.exe __tests__\backend\test_sanctuary_node.py`

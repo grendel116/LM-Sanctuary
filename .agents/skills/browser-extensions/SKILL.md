@@ -6,7 +6,7 @@ triggers: [extension, webextension, manifest.json, content script, service worke
 ---
 # Browser Extensions & Gecko Host Best Practices
 
-Apply these rules whenever creating or modifying Manifest V3 browser extensions (`chrome.*` / `browser.*`) or Sanctuary's embedded Gecko desktop host (`browser-desktop/`):
+Apply these rules whenever creating or modifying Manifest V3 browser extensions (`chrome.*` / `browser.*`) or Sanctuary's embedded Gecko desktop host (`packages/browser/gecko/`):
 
 ## 1. Manifest V3 WebExtensions (Chrome & Firefox)
 - **Icons**: Only reference PNG icon paths in `manifest.json` that actually exist on disk at their declared pixel sizes (`16`, `48`, `128`), or omit `"icons"` completely.
@@ -15,6 +15,6 @@ Apply these rules whenever creating or modifying Manifest V3 browser extensions 
 - **Permissions**: Accessing `tab.url` requires `"tabs"` or matching `"host_permissions"` (`activeTab` only activates on direct user gestures, not clicks inside a side panel).
 - **Async Messaging & Sandboxed Code**: Use `async`/`await` for extension APIs; inside `runtime.onMessage` return `true` when calling `sendResponse` asynchronously. Run untrusted HTML/JS strictly inside sandboxed `<iframe sandbox="allow-scripts" srcdoc="...">` or Blob URLs—never `eval()` on extension pages.
 
-## 2. Sanctuary Gecko Desktop Host (`browser-desktop/`)
+## 2. Sanctuary Gecko Desktop Host (`packages/browser/gecko/`)
 - **Layout Overrides**: In `SanctuaryWindowHost.sys.mjs`, never apply `inset: auto !important` on `#tabbrowser-tabpanels > .sanctuary-active-tab-panel` (it expands to `left: auto !important; top: auto !important` and clobbers inline positioning). Override only `right: auto !important; bottom: auto !important; max-width: none !important; max-height: none !important`.
-- **Repackaging**: After editing `browser-desktop/chrome/**`, update `omni.ja` via `mozpack.mozjar`, clear `gecko_profile/startupCache`, and verify with `__tests__/browserDesktopHost.test.js`.
+- **Repackaging**: After editing `packages/browser/gecko/chrome/**`, update `omni.ja` via `mozpack.mozjar`, clear `data/browser/gecko_profile/startupCache`, and verify with `tests/browser/browserDesktopHost.test.js`.

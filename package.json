@@ -3,16 +3,26 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#shell/*": "./packages/shell/web/*",
+    "#sanctuary/*": "./packages/sanctuary/web/*",
+    "#browser/*": "./packages/browser/web/*",
+    "#fediverse/*": "./packages/fediverse/web/*",
+    "#mocks/*": "./tests/mocks/*"
+  },
   "scripts": {
-    "test": "node --test __tests__/*.test.js",
-    "test:backend": "python __tests__/backend/test_openhands_bridge.py && python __tests__/backend/test_sanctuary_node.py && python __tests__/backend/test_social_bridge.py && python __tests__/backend/test_social_account_vault.py && python __tests__/backend/test_social_draft_vault.py && python __tests__/backend/test_social_linked_post_vault.py && python __tests__/backend/test_session_data_encryption.py && python __tests__/backend/test_browser_vault.py && python __tests__/backend/test_keepassxc_vault.py && python __tests__/backend/test_transmission_and_coding.py && python __tests__/backend/test_greenpt_compliance.py",
+    "dev": "node ./node_modules/vite/bin/vite.js",
+    "build": "node scripts/buildWeb.js",
+    "test": "node --test tests/shell/*.test.js tests/sanctuary/*.test.js tests/browser/*.test.js tests/fediverse/*.test.js",
+    "test:backend": "python tests/sanctuary/test_openhands_bridge.py && python tests/sanctuary/test_sanctuary_node.py && python tests/fediverse/test_social_bridge.py && python tests/fediverse/test_social_account_vault.py && python tests/fediverse/test_social_draft_vault.py && python tests/fediverse/test_social_linked_post_vault.py && python tests/shell/test_session_data_encryption.py && python tests/browser/test_browser_vault.py && python tests/shell/test_keepassxc_vault.py && python tests/sanctuary/test_transmission_and_coding.py && python tests/sanctuary/test_greenpt_compliance.py",
     "build:android": "node scripts/buildAndroid.js",
-    "verify:desktop": "python browser-desktop/bootstrap_gecko.py --verify-templates",
-    "build:desktop": "python browser-desktop/bootstrap_gecko.py"
+    "verify:desktop": "python packages/browser/gecko/bootstrap_gecko.py --verify-templates",
+    "build:desktop": "python packages/browser/gecko/bootstrap_gecko.py"
   },
   "devDependencies": {
     "@capacitor/android": "^6.0.0",
     "@capacitor/cli": "^6.0.0",
-    "@capacitor/core": "^6.0.0"
+    "@capacitor/core": "^6.0.0",
+    "vite": "^8.4.1"
   }
 }

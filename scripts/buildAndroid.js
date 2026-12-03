@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execSync } from 'node:child_process';
 
+import { buildWeb } from './buildWeb.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -16,7 +18,7 @@ function assertFileExists(filePath, label) {
 }
 
 export async function verifyAndroidWebBundle(repoRoot = REPO_ROOT) {
-  const webDir = path.join(repoRoot, 'web');
+  const webDir = path.join(repoRoot, 'dist', 'web');
   const indexHtmlPath = path.join(webDir, 'index.html');
   const manifestPath = path.join(webDir, 'manifest.json');
   const swPath = path.join(webDir, 'sw.js');
@@ -32,26 +34,26 @@ export async function verifyAndroidWebBundle(repoRoot = REPO_ROOT) {
     'network_security_config.xml'
   );
 
-  assertFileExists(indexHtmlPath, 'web/index.html');
-  assertFileExists(manifestPath, 'web/manifest.json');
-  assertFileExists(swPath, 'web/sw.js');
+  assertFileExists(indexHtmlPath, 'dist/web/index.html');
+  assertFileExists(manifestPath, 'dist/web/manifest.json');
+  assertFileExists(swPath, 'dist/web/sw.js');
   assertFileExists(capConfigPath, 'capacitor.config.ts');
   assertFileExists(netSecPath, 'Android network_security_config.xml');
 
   const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
   if (indexHtml.includes('{{') || indexHtml.includes('{%')) {
-    throw new Error('web/index.html contains unrendered Jinja template markers.');
+    throw new Error('dist/web/index.html contains unrendered Jinja template markers.');
   }
   if (indexHtml.includes('sanctuary-legacy.js')) {
-    throw new Error('web/index.html still references removed sanctuary-legacy.js.');
+    throw new Error('dist/web/index.html still references removed sanctuary-legacy.js.');
   }
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (!manifest.start_url || !Array.isArray(manifest.icons) || manifest.icons.length === 0) {
-    throw new Error('web/manifest.json must define start_url and at least one icon.');
+    throw new Error('dist/web/manifest.json must define start_url and at least one icon.');
   }
   if (!manifest.share_target?.action) {
-    throw new Error('web/manifest.json must configure share_target.');
+    throw new Error('dist/web/manifest.json must configure share_target.');
   }
   for (const icon of manifest.icons) {
     const resolvedIcon = path.resolve(webDir, icon.src);
@@ -61,7 +63,7 @@ export async function verifyAndroidWebBundle(repoRoot = REPO_ROOT) {
   const swModule = await import(`${pathToFileURL(swPath).href}?v=${Date.now()}`);
   const shellAssets = swModule.APP_SHELL_ASSETS;
   if (!Array.isArray(shellAssets) || shellAssets.length === 0) {
-    throw new Error('web/sw.js must export a non-empty APP_SHELL_ASSETS array.');
+    throw new Error('dist/web/sw.js must export a non-empty APP_SHELL_ASSETS array.');
   }
   for (const entry of shellAssets) {
     const relPath = entry === './' ? 'index.html' : entry;
@@ -70,8 +72,8 @@ export async function verifyAndroidWebBundle(repoRoot = REPO_ROOT) {
   }
 
   const capConfig = fs.readFileSync(capConfigPath, 'utf8');
-  if (!/webDir\s*:\s*['"]web['"]/.test(capConfig)) {
-    throw new Error('capacitor.config.ts must set webDir to "web".');
+  if (!/webDir\s*:\s*['"]dist\/web['"]/.test(capConfig)) {
+    throw new Error('capacitor.config.ts must set webDir to "dist/web".');
   }
   if (!capConfig.includes('CapacitorHttp')) {
     throw new Error('capacitor.config.ts must configure CapacitorHttp.');
@@ -93,6 +95,9 @@ export async function verifyAndroidWebBundle(repoRoot = REPO_ROOT) {
 
 async function main() {
   const verifyOnly = process.argv.includes('--verify-only');
+  if (!verifyOnly || !fs.existsSync(path.join(REPO_ROOT, 'dist', 'web', 'index.html'))) {
+    await buildWeb(REPO_ROOT);
+  }
   await verifyAndroidWebBundle(REPO_ROOT);
 
   if (verifyOnly) {

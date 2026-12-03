@@ -21,20 +21,17 @@ android/capacitor-cordova-android-plugins/
 .env
 .env.*
 !.env.example
-sanctuary/.env
-sanctuary/.env.*
-!sanctuary/.env.example
-sanctuary/variables/project_settings.json
+packages/sanctuary/variables/project_settings.json
 
-# Temporary files
+# Runtime state, vaults, logs, models, and compiled outputs
+data/
+dist/
 backups/
 scratch/
-sanctuary/data/
-social/data/
-webview_data/
 reports/
 certs/
-sanctuary/certs/
+social/data/
+sanctuary/data/
 *.db
 *.db-wal
 *.db-shm
@@ -53,6 +50,9 @@ sanctuary/certs/
 *.p12
 *.pfx
 *.enc
+social_vault.key*
+keepassxc_assoc.json
+kdbx_path.txt
 active_program.txt
 active_session.txt
 active_user.txt
@@ -60,83 +60,86 @@ active_user.txt
 .DS_Store
 Thumbs.db
 
+# Recursive defense-in-depth for chat/assistant histories, personal profiles & browser profiles
+**/sessions/
+**/trajectories/
+**/openhands/
+journals.json
+quest_log.json
+databank.json
+databank.db*
+*_recent_posts.json
+feed_profile.json
+keyword_filters.json
+project_settings.json
+**/gecko_profile/
+**/webview_data/
+**/EBWebView/
+places.sqlite*
+cookies.sqlite*
+favicons.sqlite*
+formhistory.sqlite*
+permissions.sqlite*
+content-prefs.sqlite*
+storage.sqlite*
+key4.db
+cert9.db
+logins.json
+sessionstore.jsonlz4
+**/sessionstore-backups/
+
 # Ignore all runtime and user variables except code dependencies, template examples, and default builder profile
-sanctuary/variables/*
-!sanctuary/variables/settings.py
-!sanctuary/variables/__init__.py
-!sanctuary/variables/user.md.example
-!sanctuary/variables/user_profiles/
-!sanctuary/variables/banned_words.json
-sanctuary/variables/user_profiles/*
-!sanctuary/variables/user_profiles/builder.md
+packages/sanctuary/variables/*
+!packages/sanctuary/variables/settings.py
+!packages/sanctuary/variables/__init__.py
+!packages/sanctuary/variables/user.md.example
+!packages/sanctuary/variables/user_profiles/
+!packages/sanctuary/variables/banned_words.json
+packages/sanctuary/variables/user_profiles/*
+!packages/sanctuary/variables/user_profiles/builder.md
 
-# Ignore all program profiles under sanctuary/core/programs except the default Sebile program template
-sanctuary/core/programs/*
-!sanctuary/core/programs/sebile/
-!sanctuary/core/programs/sparkle.mp3
+# Ignore all program profiles under packages/sanctuary/core/programs except explicit default Sebile template files
+packages/sanctuary/core/programs/*
+!packages/sanctuary/core/programs/sparkle.mp3
+!packages/sanctuary/core/programs/sebile/
+packages/sanctuary/core/programs/sebile/*
+!packages/sanctuary/core/programs/sebile/sebile.json
+!packages/sanctuary/core/programs/sebile/theme.json
+!packages/sanctuary/core/programs/sebile/inversion.json
+!packages/sanctuary/core/programs/sebile/portraits/
+packages/sanctuary/core/programs/sebile/portraits/*
+!packages/sanctuary/core/programs/sebile/portraits/profile.png
+!packages/sanctuary/core/programs/sebile/lorebooks/
+packages/sanctuary/core/programs/sebile/lorebooks/*
+!packages/sanctuary/core/programs/sebile/lorebooks/marxist_theory.json
+!packages/sanctuary/core/programs/sebile/lorebooks/therapy_master.json
+!packages/sanctuary/core/programs/sebile/lorebooks/twelve_steps.json
+packages/sanctuary/core/embeddings.pkl
 
-# Ignore user-generated dynamic program sessions, databases, custom generated portraits, and memories
-sanctuary/core/programs/*/sessions/
-sanctuary/core/programs/*/portraits/*
-!sanctuary/core/programs/sebile/portraits/profile.png
-sanctuary/core/programs/*/media/
-sanctuary/core/programs/*/uploads/
-sanctuary/core/programs/*/databank.db
-sanctuary/core/programs/*/databank.json
-sanctuary/core/programs/*/journals.json
-sanctuary/core/programs/*/quest_log.json
-sanctuary/core/programs/*/AGENTS.md
-sanctuary/core/programs/*/lorebooks/
-!sanctuary/core/programs/sebile/lorebooks/
-!sanctuary/core/programs/sebile/lorebooks/marxist_theory.json
-!sanctuary/core/programs/sebile/lorebooks/twelve_steps.json
-sanctuary/core/embeddings.pkl
-sanctuary/temp_uploads/
-
-# Local model weights and binary checkpoints
+# Local model weights, TTS speech weights, and binary checkpoints
 *.safetensors
 *.gguf
 *.pt
 *.pth
 *.ckpt
 *.onnx
-sanctuary/models/*
-!sanctuary/models/__init__.py
-!sanctuary/models/models.py
-!sanctuary/models/**/
-!sanctuary/models/**/.gitkeep
-# Bundled default image workflow included in git; other custom workflows stay untracked
-sanctuary/models/workflows/*
-!sanctuary/models/workflows/ImageWorkflow.json
-
-# TTS Speech Model weights and synthesized audio cache
-sanctuary/core/skills/speech_generation/speech_model/*.onnx
-sanctuary/core/skills/speech_generation/speech_model/*.bin
-sanctuary/core/skills/speech_generation/speech_cache/
+packages/sanctuary/core/skills/speech_generation/speech_model/*.bin
+packages/sanctuary/core/skills/speech_generation/speech_model/*.onnx
 
 # Runtime logs
-sanctuary/logs/
 *.log
 comfy_server.log
-
-# Local Binaries
-sanctuary/utils/llama-bin/
 
 # Comfy Engine runtime temp, IO, and custom nodes
 temp/
 **/temp/
-sanctuary/core/comfy_engine/temp/
-sanctuary/core/comfy_engine/output/
-sanctuary/core/comfy_engine/input/
-sanctuary/core/comfy_engine/custom_nodes/
-sanctuary/core/comfy_engine/**/*.png
-sanctuary/core/comfy_engine/**/*.jpg
-sanctuary/core/comfy_engine/**/*.jpeg
-sanctuary/core/comfy_engine/**/*.webp
-sanctuary/core/comfy_engine/**/*.gif
-sanctuary/core/comfy_engine/**/*.bmp
-
-# Stage 2 Desktop Browser (Firefox ESR build artifacts & profile)
-browser-desktop/build/
-browser-desktop/dist/
-gecko_profile/
+packages/sanctuary/core/comfy_engine/temp/
+packages/sanctuary/core/comfy_engine/output/
+packages/sanctuary/core/comfy_engine/input/
+packages/sanctuary/core/comfy_engine/custom_nodes/
+packages/sanctuary/core/comfy_engine/**/*.png
+packages/sanctuary/core/comfy_engine/**/*.jpg
+packages/sanctuary/core/comfy_engine/**/*.jpeg
+packages/sanctuary/core/comfy_engine/**/*.webp
+packages/sanctuary/core/comfy_engine/**/*.gif
+packages/sanctuary/core/comfy_engine/**/*.bmp

@@ -2,7 +2,7 @@
 <network-security-config>
   <!--
     Android XML <domain> tags reject CIDR blocks (e.g. 100.64.0.0/10, 192.168.0.0/16).
-    Allow cleartext HTTP in base-config for LAN, .local, and Tailscale CGNAT companion nodes,
+    Allow cleartext HTTP in base-config for LAN, .local, and Tailscale CGNAT assistant nodes,
     while pinning public social origins to HTTPS-only below and enforcing HTTPS in JS url builders.
   -->
   <base-config cleartextTrafficPermitted="true">
