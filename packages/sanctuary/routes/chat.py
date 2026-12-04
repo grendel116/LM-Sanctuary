@@ -51,7 +51,7 @@ def _sanitize_shared_post(raw) -> dict | None:
     url = _safe_https(raw.get("url"))
     if not author_name and not text and not media_url:
         return None
-    return {
+    out: dict = {
         "authorName": author_name or "Author",
         "authorHandle": author_handle,
         "authorAvatar": author_avatar,
@@ -61,9 +61,57 @@ def _sanitize_shared_post(raw) -> dict | None:
         "url": url,
         "network": network,
     }
+    raw_form = raw.get("oasisForm")
+    if network == "oasis" and isinstance(raw_form, dict):
+        editor_id = str(raw_form.get("editor_id") or "").strip()[:160]
+        if editor_id:
+            out["oasisForm"] = {
+                "editor_id": editor_id,
+                "form_id": raw_form.get("form_id"),
+                "record_type": str(raw_form.get("record_type") or "").strip()[:64],
+                "defining_plugin": str(raw_form.get("defining_plugin") or "").strip()[:80],
+                "winning_plugin": str(raw_form.get("winning_plugin") or "").strip()[:80],
+                "override_chain": [
+                    str(p).strip()[:80]
+                    for p in (raw_form.get("override_chain") or [])[:16]
+                    if str(p or "").strip()
+                ],
+                "defining_file": str(raw_form.get("defining_file") or "").strip()[:260],
+                "winning_file": str(raw_form.get("winning_file") or "").strip()[:260],
+                "staging_file": str(raw_form.get("staging_file") or "").strip()[:260],
+                "keywords": [
+                    str(k).strip()[:120]
+                    for k in (raw_form.get("keywords") or [])[:32]
+                    if str(k or "").strip()
+                ],
+                "disabled": bool(raw_form.get("disabled", False)),
+                "data_json": str(raw_form.get("data_json") or "")[:12000],
+            }
+    return out
 
 
 def _format_shared_post_llm_text(sp: dict, user_note: str = "") -> str:
+    clean_note = str(user_note or "").strip()
+    if sp.get("network") == "oasis":
+        ofm = sp.get("oasisForm") if isinstance(sp.get("oasisForm"), dict) else {}
+        byline = f"[Shared Oasis Form: {sp.get('authorName') or 'Form'}"
+        if sp.get("authorHandle"):
+            byline += f" ({sp['authorHandle']})"
+        byline += "]"
+        parts = [byline]
+        if sp.get("text"):
+            parts.append(sp["text"])
+        def_file = ofm.get("defining_file") or ""
+        win_file = ofm.get("winning_file") or ""
+        if def_file and def_file != win_file:
+            parts.append(f"Defining YAML: {def_file}")
+        if ofm.get("staging_file"):
+            parts.append(f"Staging override YAML: {ofm['staging_file']}")
+        if ofm.get("data_json"):
+            parts.append(f"```json\n{ofm['data_json']}\n```")
+        block = "\n".join(parts)
+        return f"{block}\n\n{clean_note}" if clean_note else block
+
     if sp.get("network") == "web":
         byline = f"[Shared webpage from {sp.get('authorName') or 'Webpage'}"
         if sp.get("url"):
@@ -81,7 +129,6 @@ def _format_shared_post_llm_text(sp: dict, user_note: str = "") -> str:
         alt = sp.get("mediaAlt")
         parts.append(f"[Image: {alt}]" if alt else "[Image attached]")
     block = "\n".join(parts)
-    clean_note = str(user_note or "").strip()
     return f"{block}\n\n{clean_note}" if clean_note else block
 
 

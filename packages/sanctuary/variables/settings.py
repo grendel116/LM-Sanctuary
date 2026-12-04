@@ -68,14 +68,13 @@ CHECKPOINTS_DIR = os.path.join(MODELS_DIR, "checkpoints")
 LORAS_DIR = os.path.join(MODELS_DIR, "loras")
 VAE_DIR = os.path.join(MODELS_DIR, "vae")
 WORKFLOWS_DIR = os.path.join(MODELS_DIR, "workflows")
-BUNDLED_WORKFLOWS_DIR = os.path.join(BASE_DIR, "models", "workflows")
 
 for _dir in (MODELS_DIR, LLM_MODELS_DIR, CHECKPOINTS_DIR, LORAS_DIR, VAE_DIR, WORKFLOWS_DIR, PROGRAMS_DIR, LOGS_DIR):
     os.makedirs(_dir, exist_ok=True)
 
 
 def get_workflow_path(kind: str) -> str:
-    """Returns the ComfyUI workflow for `kind` ("Image" or "Video")."""
+    """Returns the ComfyUI workflow for `kind` ("Image" or "Video") from WORKFLOWS_DIR."""
     if str(kind).lower() == "image":
         configured = os.getenv("COMFYUI_IMAGE_WORKFLOW")
         if configured:
@@ -85,10 +84,11 @@ def get_workflow_path(kind: str) -> str:
         runtime_default = os.path.join(WORKFLOWS_DIR, "ImageWorkflow.json")
         if os.path.exists(runtime_default):
             return runtime_default
-        return os.path.join(BUNDLED_WORKFLOWS_DIR, "ImageWorkflow.json")
-    runtime_kind = os.path.join(WORKFLOWS_DIR, f"{kind}Workflow.json")
-    if os.path.exists(runtime_kind):
-        return runtime_kind
-    return os.path.join(BUNDLED_WORKFLOWS_DIR, f"{kind}Workflow.json")
+        if os.path.isdir(WORKFLOWS_DIR):
+            for fname in sorted(os.listdir(WORKFLOWS_DIR)):
+                if fname.lower().endswith(".json"):
+                    return os.path.join(WORKFLOWS_DIR, fname)
+        raise FileNotFoundError(f"No image workflow JSON found in {WORKFLOWS_DIR}")
+    return os.path.join(WORKFLOWS_DIR, f"{kind}Workflow.json")
 
 

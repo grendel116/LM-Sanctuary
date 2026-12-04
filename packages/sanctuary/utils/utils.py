@@ -27,7 +27,8 @@ def _get_vector_budget() -> tuple[int, int]:
 
 TOOL_ALIASES = {
     "generate_program_portrait": "generate_local_image",
-    "generate_general_image": "generate_local_image",
+    "generate_general_image": "generate_v1_image",
+    "generate_cloud_image": "generate_v1_image",
     "dalle.text2im": "generate_local_image",
     "dalle:text2im": "generate_local_image",
     "text2im": "generate_local_image",

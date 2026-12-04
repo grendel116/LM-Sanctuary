@@ -523,7 +523,7 @@ def save_social_account(account_id: str, meta: dict, secrets: dict) -> dict:
         raise InvalidSocialAccount("Account ID must be between 1 and 256 characters")
     if not isinstance(meta, dict) or str(meta.get("id") or "") != account_id:
         raise InvalidSocialAccount("Account metadata ID must match the requested account ID")
-    if meta.get("platform") not in {"fediverse", "mastodon", "bluesky", "threads"}:
+    if meta.get("platform") not in {"fediverse", "mastodon", "bluesky", "threads", "matrix"}:
         raise InvalidSocialAccount("Unsupported social account platform")
     if not isinstance(secrets, dict):
         raise InvalidSocialAccount("Account secrets must be an object")

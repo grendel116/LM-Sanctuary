@@ -1,0 +1,12 @@
+schema_version: 1
+lock_on: true
+camera_speed: 500.0
+force_first_person: true
+head_tracking: true
+hide_menu_while_speaking: true
+first_person_zoom_units: 40.0
+first_person_height_offset_m: -0.03
+third_person_zoom_units: 65.0
+default_world_fov_deg: 80.0
+default_first_fov_deg: 80.0
+over_shoulder_pos_m: [0.30, 0.0, 0.0]

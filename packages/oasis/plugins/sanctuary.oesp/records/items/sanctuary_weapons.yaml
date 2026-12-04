@@ -1,0 +1,80 @@
+- record_type: "Item"
+  local_id: 0x000400
+  editor_id: "sanctuary:item_short_sword"
+  keywords: ["core:kw_conductive"]
+  data:
+    item_class: "Weapon"
+    mesh_archetype: "short_sword_01"
+    mesh_path: "meshes/weapons/sanctuary_short_sword.glb"
+    dimensions_m: [0.18, 0.72, 0.08]
+    activators:
+      - id: "grip_hilt"
+        kind: "pickup"
+        offset: [0.0, -0.22, 0.0]
+        equip_slot: "right_hand"
+        weapon_class: "short"
+        grip_euler_deg: [90.0, 0.0, 0.0]
+        prompt: "Sanctuary Short Sword"
+    parts:
+      blade:
+        material_mg: { Fe: 1850000, C: 65000 }
+        pigment_rgb: [0.68, 0.70, 0.75]
+        finish_roughness: 0.25
+      hilt:
+        material_mg: { Cu: 320000, Bio: 180000 }
+        pigment_rgb: [0.58, 0.42, 0.20]
+        finish_roughness: 0.55
+
+- record_type: "Item"
+  local_id: 0x000401
+  editor_id: "sanctuary:item_recurve_bow"
+  keywords: []
+  data:
+    item_class: "Weapon"
+    mesh_archetype: "recurve_bow_01"
+    mesh_path: "meshes/weapons/sanctuary_recurve_bow.glb"
+    dimensions_m: [0.22, 1.15, 0.28]
+    activators:
+      - id: "grip_riser"
+        kind: "pickup"
+        offset: [0.0, 0.0, 0.0]
+        equip_slot: "left_hand"
+        weapon_class: "bow"
+        grip_euler_deg: [42.0, 0.0, 0.0]
+        prompt: "Sanctuary Recurve Bow"
+    parts:
+      limbs:
+        material_mg: { Bio: 1100000, H2O: 95000 }
+        pigment_rgb: [0.42, 0.26, 0.14]
+        finish_roughness: 0.52
+      tips:
+        material_mg: { Cu: 240000 }
+        pigment_rgb: [0.76, 0.58, 0.26]
+        finish_roughness: 0.30
+
+- record_type: "Item"
+  local_id: 0x000402
+  editor_id: "sanctuary:item_aegis_shield"
+  keywords: ["core:kw_conductive"]
+  data:
+    item_class: "Weapon"
+    mesh_archetype: "aegis_shield_01"
+    mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb"
+    dimensions_m: [0.54, 0.54, 0.12]
+    activators:
+      - id: "grip_strap"
+        kind: "pickup"
+        offset: [0.0, 0.0, -0.042]
+        equip_slot: "left_hand"
+        weapon_class: "shield"
+        grip_euler_deg: [0.0, 28.0, 0.0]
+        prompt: "Sanctuary Aegis Shield"
+    parts:
+      body:
+        material_mg: { Bio: 1150000, Cu: 650000 }
+        pigment_rgb: [0.62, 0.48, 0.28]
+        finish_roughness: 0.38
+      boss:
+        material_mg: { Fe: 820000 }
+        pigment_rgb: [0.70, 0.72, 0.78]
+        finish_roughness: 0.26

@@ -266,13 +266,15 @@ def _resolve_turn_webpage_urls(history: list, new_message_text: str, shared_post
 def _extract_user_utterance(new_message_text: str, shared_post: dict | None = None, history: list | None = None) -> str:
     """Return the user's own utterance, excluding quoted third-party shared post bodies."""
     text = (new_message_text or "").strip()
-    if text.startswith(("[Shared post by ", "[Shared webpage from ")):
+    if text.startswith(("[Shared post by ", "[Shared webpage from ", "[Shared Oasis Form: ")):
         if history and history[-1].get("role") == "user":
             note = history[-1].get("user_note")
             if note is not None:
                 return str(note).strip()
         if isinstance(shared_post, dict) and shared_post.get("user_note"):
             return str(shared_post.get("user_note") or "").strip()
+        if text.startswith("[Shared Oasis Form: ") and text.endswith("```"):
+            return ""
         if "\n\n" in text:
             return text.split("\n\n")[-1].strip()
         return ""
@@ -372,6 +374,9 @@ _CODING_TOOL_NAMES = frozenset({
 })
 
 
+_OASIS_EMBODIMENT_CMDS = frozenset({"perceive", "act"})
+
+
 def _has_prior_coding_turn(history: list) -> bool:
     """Return True if either of the last 2 non-greeting program turns used coding tools or proposed a plan."""
     if not history:
@@ -387,7 +392,9 @@ def _has_prior_coding_turn(history: list) -> bool:
         role = msg.get("role")
         if role == "user":
             if seen_program:
-                continue
+                sp = msg.get("shared_post")
+                if isinstance(sp, dict) and sp.get("network") == "oasis":
+                    return True
             continue
         if role != "program":
             continue
@@ -402,6 +409,10 @@ def _has_prior_coding_turn(history: list) -> bool:
             clean_name = raw_name.removeprefix("openhands:").removeprefix("antigravity:")
             if clean_name in _CODING_TOOL_NAMES:
                 return True
+            if clean_name == "oasis_engine":
+                cmd = str((tc.get("args") or {}).get("command") or "").strip().lower()
+                if cmd and cmd not in _OASIS_EMBODIMENT_CMDS:
+                    return True
         if inspected >= 2:
             break
     return False
@@ -415,7 +426,21 @@ def _collect_prior_coding_files(history: list) -> list[str]:
     seen: set[str] = set()
     inspected = 0
     for msg in reversed(history[:-1]):
-        if not isinstance(msg, dict) or msg.get("role") != "program":
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "user":
+            sp = msg.get("shared_post")
+            ofm = sp.get("oasisForm") if isinstance(sp, dict) and sp.get("network") == "oasis" else None
+            if isinstance(ofm, dict):
+                for key in ("winning_file", "staging_file"):
+                    p = str(ofm.get(key) or "").strip()
+                    if p and p not in seen:
+                        seen.add(p)
+                        paths.append(p)
+                        if len(paths) >= 12:
+                            return paths
+            continue
+        if msg.get("role") != "program":
             continue
         inspected += 1
         for tc in msg.get("tool_calls") or []:
@@ -962,6 +987,12 @@ class BaseProgramRunner:
             for r in (getattr(adapter, "matched_skill_records", None) or ())
             if isinstance(r, dict) and r.get("name")
         )
+        last_sp = history_now[-1].get("shared_post") if (history_now and isinstance(history_now[-1], dict)) else None
+        has_oasis_attachment = bool(
+            (isinstance(shared_post, dict) and shared_post.get("network") == "oasis")
+            or (isinstance(last_sp, dict) and last_sp.get("network") == "oasis")
+            or "[Shared Oasis Form:" in (new_message_text or "")
+        )
         cloud_cfg = v1_client.get_v1_settings()
         transmission = TransmissionController(
             utterance=utterance,
@@ -972,6 +1003,7 @@ class BaseProgramRunner:
             prior_coding_turn=(_has_prior_coding_turn(history_now) and not active_story_mode),
             has_active_research=bool(all_tool_calls),
             has_active_plan=(has_active_plan(mem_meta) and not active_story_mode),
+            has_oasis_attachment=has_oasis_attachment,
             routing_policy=cloud_cfg.get("routing_policy", "auto"),
             matched_skills=matched_skill_names,
         )

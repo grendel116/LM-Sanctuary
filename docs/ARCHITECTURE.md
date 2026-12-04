@@ -1,6 +1,6 @@
 # LM-Sanctuary Architecture
 
-`LM-Sanctuary` combines a 3-column Fediverse-first client, an embedded Gecko browser host, and an optional local assistant AI node, organized into four vertical workspace packages under `packages/` (`shell`, `sanctuary`, `browser`, `fediverse`), with runtime state/models/vaults in `data/`, compiled Vite & Gecko outputs in `dist/`, and consolidated tests in `tests/`. Desktop launches (`packages/shell/desktop.py` / `packages/shell/app.py`), standalone PWA hosting, and Capacitor Android packaging (`capacitor.config.ts`) all serve the same Vite-compiled `dist/web/` bundle.
+`LM-Sanctuary` combines a 3-column Fediverse/Matrix client, an embedded Gecko browser host, a local-first AI assistant node, and the **Oasis 3D Engine & Oasis Builder**, organized into five vertical workspace packages under `packages/` (`shell`, `sanctuary`, `browser`, `fediverse`, `oasis`), with runtime state/models/vaults in `data/`, compiled Vite & Gecko outputs in `dist/`, and consolidated tests in `tests/`. Desktop launches (`packages/shell/desktop.py` / `packages/shell/app.py`), standalone PWA hosting, and Capacitor Android packaging (`capacitor.config.ts`) all serve the same Vite-compiled `dist/web/` bundle.
 
 ## 1. Repository Layout (`packages/`, `data/`, `dist/`, `tests/`)
 
@@ -14,13 +14,17 @@
 - **`packages/browser/` — Embedded Gecko Desktop Host & Browser Workspace:**
   - `packages/browser/routes/browser_vault.py` & `packages/browser/gecko/` (`bootstrap_gecko.py`, `branding/`, `chrome/`, `packaging/`, `patches/`)
   - `packages/browser/web/` — `adapters/browserBridge.js`, `app/browser.js`, `core/urlPrivacy.js`, `state/browserStore.js`
-- **`packages/fediverse/` — Fediverse / Bluesky / Threads Client & Social Bridge:**
+- **`packages/fediverse/` — Fediverse / Bluesky / Threads / Matrix Client & Social Bridge:**
   - `packages/fediverse/routes/` (`social_accounts.py`, `social_bridge.py`, `social_drafts.py`, `social_linked_posts.py`)
   - `packages/fediverse/web/` — `adapters/`, `app/`, `components/`, `core/`, `queries/`, `state/`
+- **`packages/oasis/` — Oasis 3D Engine & Oasis Builder:**
+  - `packages/oasis/engine/crates/` (`oasis-core`, `forge-pack`, `oasis-sim`, `oasis-mcp`, `oasis-game`)
+  - `packages/oasis/plugins/` (`loadorder.yaml`, `core.oesm`, `sanctuary.oesp`, `shader_preset.oesl`, `staging.oesl`)
+  - `packages/oasis/{routes/oasis.py, anim_io.py, forge3d.py, slm_sidecar.py}` & `packages/oasis/web/` (`app/oasis.js`, `panels/`, `renderer/`, `state/oasisStore.js`)
 - **`data/`, `dist/`, `android/`, `scripts/`, `tests/`:**
-  - `data/{vault,sanctuary,browser}/` — gitignored runtime vaults (`sanctuary.kdbx`, `accounts.sqlite3`), model weights, `llama-bin`, logs, certs, Gecko/WebView2 profiles
+  - `data/{vault,sanctuary,browser,oasis}/` — gitignored runtime vaults (`sanctuary.kdbx`, `accounts.sqlite3`), model weights, `llama-bin`, compiled `world.opak`, logs, certs, Gecko/WebView2 profiles
   - `dist/{web,browser}/` — gitignored Vite web bundle (`npm.cmd run build`) and packaged Gecko desktop binaries
-  - `capacitor.config.ts` (`webDir: 'dist/web'`), `android/`, `scripts/{buildWeb.js, buildAndroid.js}`, `tests/{mocks,shell,sanctuary,browser,fediverse}/`
+  - `capacitor.config.ts` (`webDir: 'dist/web'`), `android/`, `scripts/{buildWeb.js, buildAndroid.js}`, `tests/{mocks,shell,sanctuary,browser,fediverse,oasis}/`
 
 ## 2. 3-Column Shell, Single Social Stack & Client-Side Vault
 

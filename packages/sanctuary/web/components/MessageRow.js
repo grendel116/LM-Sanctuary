@@ -88,6 +88,7 @@ export function computeContentHash(msg) {
     msg.sender_id,
     msg.sender_name,
     msg.shared_post ? (msg.shared_post.url || msg.shared_post.text || msg.shared_post.authorHandle || msg.shared_post.authorName) : null,
+    msg.shared_post?.oasisForm?.data_json?.length || 0,
     msg.user_note ?? null,
     Boolean(msg.queued),
   ]);
@@ -104,6 +105,30 @@ function safeHttpsUrl(raw) {
   return /^https:\/\//i.test(s) ? s.slice(0, 500) : '';
 }
 
+function sanitizeOasisFormMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const editorId = String(raw.editor_id || '').trim().slice(0, 160);
+  if (!editorId) return null;
+  return {
+    editor_id: editorId,
+    form_id: raw.form_id ?? null,
+    record_type: String(raw.record_type || '').trim().slice(0, 64),
+    defining_plugin: String(raw.defining_plugin || '').trim().slice(0, 80),
+    winning_plugin: String(raw.winning_plugin || '').trim().slice(0, 80),
+    override_chain: Array.isArray(raw.override_chain)
+      ? raw.override_chain.slice(0, 16).map((p) => String(p || '').trim().slice(0, 80)).filter(Boolean)
+      : [],
+    defining_file: String(raw.defining_file || '').trim().slice(0, 260),
+    winning_file: String(raw.winning_file || '').trim().slice(0, 260),
+    staging_file: String(raw.staging_file || '').trim().slice(0, 260),
+    keywords: Array.isArray(raw.keywords)
+      ? raw.keywords.slice(0, 32).map((k) => String(k || '').trim().slice(0, 120)).filter(Boolean)
+      : [],
+    disabled: Boolean(raw.disabled),
+    data_json: String(raw.data_json || '').slice(0, 12000),
+  };
+}
+
 export function normalizeSharedPostCard(post) {
   if (!post || typeof post !== 'object') return null;
   if (post.authorName !== undefined && post.mediaUrl !== undefined) {
@@ -115,6 +140,7 @@ export function normalizeSharedPostCard(post) {
     const mediaAlt = String(post.mediaAlt || '').trim().slice(0, 240);
     const url = safeHttpsUrl(post.url);
     const network = String(post.network || 'fediverse').slice(0, 32);
+    const oasisForm = network === 'oasis' ? sanitizeOasisFormMeta(post.oasisForm) : null;
     const mediaItems = Array.isArray(post.mediaItems)
       ? post.mediaItems
           .slice(0, 10)
@@ -140,6 +166,7 @@ export function normalizeSharedPostCard(post) {
       url,
       network,
       ...(mediaItems.length > 1 ? { mediaItems } : {}),
+      ...(oasisForm ? { oasisForm } : {}),
     };
   }
 
@@ -198,6 +225,22 @@ export function formatSharedPostForLlm(sharedPost, userNote = '') {
   const sp = normalizeSharedPostCard(sharedPost);
   const cleanNote = String(userNote || '').trim();
   if (!sp) return cleanNote;
+  if (sp.network === 'oasis') {
+    const ofm = sp.oasisForm || {};
+    const parts = [`[Shared Oasis Form: ${sp.authorName}${sp.authorHandle ? ` (${sp.authorHandle})` : ''}]`];
+    if (sp.text) parts.push(sp.text);
+    if (ofm.defining_file && ofm.defining_file !== ofm.winning_file) {
+      parts.push(`Defining YAML: ${ofm.defining_file}`);
+    }
+    if (ofm.staging_file) {
+      parts.push(`Staging override YAML: ${ofm.staging_file}`);
+    }
+    if (ofm.data_json) {
+      parts.push(`\`\`\`json\n${ofm.data_json}\n\`\`\``);
+    }
+    const block = parts.join('\n');
+    return cleanNote ? `${block}\n\n${cleanNote}` : block;
+  }
   const byline = sp.network === 'web'
     ? `[Shared webpage from ${sp.authorName}${sp.url ? ` (${sp.url})` : ''}]`
     : `[Shared post by ${sp.authorName}${sp.authorHandle ? ` (${sp.authorHandle})` : ''}]`;
@@ -217,6 +260,40 @@ export function formatSharedPostForLlm(sharedPost, userNote = '') {
 export function parseInlineSharedPostFallback(rawText) {
   const text = String(rawText || '');
   if (!text.startsWith('[Shared ')) return null;
+  if (text.startsWith('[Shared Oasis Form: ')) {
+    const nlIdx = text.indexOf(']\n');
+    if (nlIdx < 0) return null;
+    const header = text.slice('[Shared Oasis Form: '.length, nlIdx).trim();
+    const parenIdx = header.lastIndexOf(' (');
+    const authorName = parenIdx > 0 && header.endsWith(')') ? header.slice(0, parenIdx).trim() : header;
+    const authorHandle = parenIdx > 0 && header.endsWith(')') ? header.slice(parenIdx + 2, -1).trim() : '';
+    const remainder = text.slice(nlIdx + 2);
+    const fenceEnd = remainder.lastIndexOf('\n```');
+    let metaPart = remainder;
+    let userNote = '';
+    if (fenceEnd >= 0) {
+      const fenceStart = remainder.indexOf('```json\n');
+      metaPart = fenceStart >= 0 ? remainder.slice(0, fenceStart).trim() : '';
+      const afterFence = remainder.slice(fenceEnd + 4);
+      userNote = afterFence.startsWith('\n\n') ? afterFence.slice(2).trim() : afterFence.trim();
+    } else {
+      const splitIdx = remainder.indexOf('\n\n');
+      metaPart = (splitIdx >= 0 ? remainder.slice(0, splitIdx) : remainder).trim();
+      userNote = splitIdx >= 0 ? remainder.slice(splitIdx + 2).trim() : '';
+    }
+    const firstLine = (metaPart.split('\n')[0] || '').trim();
+    const sharedPost = normalizeSharedPostCard({
+      authorName,
+      authorHandle,
+      authorAvatar: '',
+      text: firstLine,
+      mediaUrl: '',
+      mediaAlt: '',
+      url: '',
+      network: 'oasis',
+    });
+    return sharedPost ? { sharedPost, userNote } : null;
+  }
   const match = /^\[(Shared post by|Shared webpage from)\s+([^\n\]]+?)(?:\s+\((@[^\n)]+|https:\/\/[^\n)]+)\))?\]\n([\s\S]*)$/.exec(text);
   if (!match) return null;
   const isWeb = match[1] === 'Shared webpage from';
@@ -251,7 +328,8 @@ export function createSharedPostEmbedCard(sharedPost, { onRemove } = {}) {
   if (!sp) return card;
 
   const isPreview = typeof onRemove === 'function';
-  card.className = `shared-post-card${isPreview ? ' is-composer-preview' : ''}`;
+  const isOasis = sp.network === 'oasis';
+  card.className = `shared-post-card${isPreview ? ' is-composer-preview' : ''}${isOasis ? ' is-oasis-form' : ''}`;
 
   const mainCol = doc.createElement('div');
   mainCol.className = 'shared-post-main';
@@ -320,7 +398,7 @@ export function createSharedPostEmbedCard(sharedPost, { onRemove } = {}) {
     const rmBtn = doc.createElement('button');
     rmBtn.type = 'button';
     rmBtn.className = 'shared-post-remove';
-    rmBtn.setAttribute('aria-label', 'Remove shared post');
+    rmBtn.setAttribute('aria-label', isOasis ? 'Remove shared form' : 'Remove shared post');
     rmBtn.textContent = '×';
     rmBtn.addEventListener('click', (e) => {
       e.stopPropagation();

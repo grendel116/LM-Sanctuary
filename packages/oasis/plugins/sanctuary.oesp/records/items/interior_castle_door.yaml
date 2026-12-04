@@ -1,0 +1,21 @@
+- record_type: "Item"
+  local_id: 0x000601
+  editor_id: "sanctuary:item_interior_castle_door"
+  keywords: ["core:kw_architecture", "core:kw_luminous"]
+  data:
+    item_class: "Architecture"
+    display_name: "Sealed Gate to the Interior Castle"
+    mesh_archetype: "interior_castle_door"
+    mesh_path: "meshes/architecture/interior_castle_door.glb"
+    dimensions_m: [2.4, 3.2, 0.32]
+    activators:
+      - id: "inspect_castle_gate"
+        kind: "interact"
+        offset: [0.0, 1.35, 0.25]
+        prompt: "Inspect Sealed Gate to the Interior Castle"
+    parts:
+      gate_frame:
+        material_mg: { AlSi: 180000000, Fe: 45000000 }
+        surface_coat_mg: { Ex: 80000 }
+        pigment_rgb: [0.22, 0.20, 0.28]
+        finish_roughness: 0.45

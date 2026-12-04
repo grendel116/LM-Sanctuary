@@ -1,0 +1,1871 @@
+import {
+  buildGizmoDraws,
+  computeGizmoScale,
+  computeOrbitEye,
+  computeRotateDrag,
+  computeScaleDrag,
+  computeTranslateDrag,
+  intersectRayPlane,
+  mat4Invert,
+  mat4LookAt,
+  mat4ModelEuler,
+  mat4Mul,
+  mat4ReverseZPerspective,
+  pickGizmoHandle,
+  pickRenderedDraw,
+  screenPointToWorldRay,
+  snapValue,
+} from './gizmoMath.js';
+import { ELEMENTAL_PBR_WGSL, POST_TONEMAP_WGSL } from './shaders/elementalPbrWgsl.js';
+import { evaluateMorphedGlb, fetchGlbMesh, loadRgbaTextureFromUrl } from './glbLoader.js';
+
+function quatNormalize(q) {
+  const n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+  if (n2 <= 1e-12) return [0, 0, 0, 1];
+  const inv = 1 / Math.sqrt(n2);
+  return [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv];
+}
+
+function quatMul(a, b) {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+
+export function quatFromEulerXyzDeg(deg = [0, 0, 0]) {
+  const hx = ((Number(deg[0]) || 0) * Math.PI) / 360;
+  const hy = ((Number(deg[1]) || 0) * Math.PI) / 360;
+  const hz = ((Number(deg[2]) || 0) * Math.PI) / 360;
+  const qx = [Math.sin(hx), 0, 0, Math.cos(hx)];
+  const qy = [0, Math.sin(hy), 0, Math.cos(hy)];
+  const qz = [0, 0, Math.sin(hz), Math.cos(hz)];
+  return quatNormalize(quatMul(qz, quatMul(qy, qx)));
+}
+
+function quatSlerp(a, bIn, tRaw) {
+  const t = Math.max(0, Math.min(1, tRaw));
+  let b = bIn;
+  let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  if (dot < 0) {
+    dot = -dot;
+    b = [-b[0], -b[1], -b[2], -b[3]];
+  }
+  if (dot > 0.9995) {
+    return quatNormalize([
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+      a[3] + (b[3] - a[3]) * t,
+    ]);
+  }
+  const theta = Math.acos(Math.min(1, dot));
+  const sinT = Math.sin(theta);
+  const wa = Math.sin((1 - t) * theta) / sinT;
+  const wb = Math.sin(t * theta) / sinT;
+  return [
+    a[0] * wa + b[0] * wb,
+    a[1] * wa + b[1] * wb,
+    a[2] * wa + b[2] * wb,
+    a[3] * wa + b[3] * wb,
+  ];
+}
+
+function mat4FromQuatPos(q, pos) {
+  const [x, y, z, w] = quatNormalize(q);
+  const xx = x * x;
+  const yy = y * y;
+  const zz = z * z;
+  const xy = x * y;
+  const xz = x * z;
+  const yz = y * z;
+  const wx = w * x;
+  const wy = w * y;
+  const wz = w * z;
+  return new Float32Array([
+    1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
+    2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx), 0,
+    2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy), 0,
+    pos[0], pos[1], pos[2], 1,
+  ]);
+}
+
+export function sampleAnimBoneTrack(tracks, boneName, timeS) {
+  const keys = tracks?.[boneName];
+  if (!Array.isArray(keys) || keys.length === 0) {
+    return { quat: [0, 0, 0, 1], rotDeg: [0, 0, 0], posOffset: [0, 0, 0] };
+  }
+  const keyQuat = (k) =>
+    Array.isArray(k.rot_quat) && k.rot_quat.length === 4
+      ? quatNormalize(k.rot_quat.map(Number))
+      : quatFromEulerXyzDeg(k.rot_deg || [0, 0, 0]);
+  const keyPos = (k) =>
+    Array.isArray(k.pos_offset) && k.pos_offset.length >= 3
+      ? [Number(k.pos_offset[0]) || 0, Number(k.pos_offset[1]) || 0, Number(k.pos_offset[2]) || 0]
+      : [0, 0, 0];
+  const keyDeg = (k) =>
+    Array.isArray(k.rot_deg) && k.rot_deg.length >= 3
+      ? [Number(k.rot_deg[0]) || 0, Number(k.rot_deg[1]) || 0, Number(k.rot_deg[2]) || 0]
+      : [0, 0, 0];
+
+  if (keys.length === 1 || timeS <= Number(keys[0].time_s)) {
+    return { quat: keyQuat(keys[0]), rotDeg: keyDeg(keys[0]), posOffset: keyPos(keys[0]) };
+  }
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const a = keys[i];
+    const b = keys[i + 1];
+    const ta = Number(a.time_s);
+    const tb = Number(b.time_s);
+    if (timeS >= ta && timeS <= tb) {
+      const alpha = Math.max(0, Math.min(1, (timeS - ta) / Math.max(0.0001, tb - ta)));
+      const pa = keyPos(a);
+      const pb = keyPos(b);
+      const da = keyDeg(a);
+      const db = keyDeg(b);
+      return {
+        quat: quatSlerp(keyQuat(a), keyQuat(b), alpha),
+        rotDeg: [
+          da[0] + (db[0] - da[0]) * alpha,
+          da[1] + (db[1] - da[1]) * alpha,
+          da[2] + (db[2] - da[2]) * alpha,
+        ],
+        posOffset: [
+          pa[0] + (pb[0] - pa[0]) * alpha,
+          pa[1] + (pb[1] - pa[1]) * alpha,
+          pa[2] + (pb[2] - pa[2]) * alpha,
+        ],
+      };
+    }
+  }
+  const last = keys[keys.length - 1];
+  return { quat: keyQuat(last), rotDeg: keyDeg(last), posOffset: keyPos(last) };
+}
+
+export function evaluateAnimationPalette(skeletonDef, tracks, timeS = 0) {
+  const bones = skeletonDef?.bones || [];
+  if (bones.length === 0) return null;
+  const nameToIdx = new Map(bones.map((b, i) => [b.name, i]));
+  const worldRest = new Array(bones.length);
+  const worldMats = new Array(bones.length);
+  const paletteFloats = new Float32Array(Math.max(128, bones.length) * 16);
+
+  for (let i = 0; i < bones.length; i += 1) {
+    const b = bones[i];
+    const rp = b.rest_pos || [0, 0, 0];
+    const pIdx = b.parent ? nameToIdx.get(b.parent) : undefined;
+    const wr =
+      pIdx !== undefined
+        ? [worldRest[pIdx][0] + rp[0], worldRest[pIdx][1] + rp[1], worldRest[pIdx][2] + rp[2]]
+        : [rp[0], rp[1], rp[2]];
+    worldRest[i] = wr;
+
+    const sampled = sampleAnimBoneTrack(tracks, b.name, timeS);
+    const localM = mat4FromQuatPos(sampled.quat, [
+      rp[0] + sampled.posOffset[0],
+      rp[1] + sampled.posOffset[1],
+      rp[2] + sampled.posOffset[2],
+    ]);
+    const wm = pIdx !== undefined ? mat4Mul(worldMats[pIdx], localM) : localM;
+    worldMats[i] = wm;
+
+    const invBind = new Float32Array([
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      -wr[0], -wr[1], -wr[2], 1,
+    ]);
+    const skinM = mat4Mul(wm, invBind);
+    paletteFloats.set(skinM, i * 16);
+  }
+  return { worldMats, nameToIdx, paletteFloats };
+}
+
+function createBoxFallback() {
+  const faces = [
+    [-0.5, -0.5, 0.5, 0, 0, 1], [0.5, -0.5, 0.5, 0, 0, 1], [0.5, 0.5, 0.5, 0, 0, 1], [-0.5, 0.5, 0.5, 0, 0, 1],
+    [0.5, -0.5, -0.5, 0, 0, -1], [-0.5, -0.5, -0.5, 0, 0, -1], [-0.5, 0.5, -0.5, 0, 0, -1], [0.5, 0.5, -0.5, 0, 0, -1],
+    [-0.5, 0.5, 0.5, 0, 1, 0], [0.5, 0.5, 0.5, 0, 1, 0], [0.5, 0.5, -0.5, 0, 1, 0], [-0.5, 0.5, -0.5, 0, 1, 0],
+    [-0.5, -0.5, -0.5, 0, -1, 0], [0.5, -0.5, -0.5, 0, -1, 0], [0.5, -0.5, 0.5, 0, -1, 0], [-0.5, -0.5, 0.5, 0, -1, 0],
+    [0.5, -0.5, 0.5, 1, 0, 0], [0.5, -0.5, -0.5, 1, 0, 0], [0.5, 0.5, -0.5, 1, 0, 0], [0.5, 0.5, 0.5, 1, 0, 0],
+    [-0.5, -0.5, -0.5, -1, 0, 0], [-0.5, -0.5, 0.5, -1, 0, 0], [-0.5, 0.5, 0.5, -1, 0, 0], [-0.5, 0.5, -0.5, -1, 0, 0],
+  ];
+  const buf = new ArrayBuffer(faces.length * 72);
+  const f32 = new Float32Array(buf);
+  const positions = new Float32Array(faces.length * 3);
+  for (let i = 0; i < faces.length; i += 1) {
+    const [x, y, z, nx, ny, nz] = faces[i];
+    positions[i * 3 + 0] = x;
+    positions[i * 3 + 1] = y;
+    positions[i * 3 + 2] = z;
+    const fb = i * 18;
+    f32[fb + 0] = x;
+    f32[fb + 1] = y;
+    f32[fb + 2] = z;
+    f32[fb + 3] = nx;
+    f32[fb + 4] = ny;
+    f32[fb + 5] = nz;
+    f32[fb + 6] = 1;
+    f32[fb + 9] = 1;
+    f32[fb + 14] = 1;
+  }
+  const idx = [];
+  for (let f = 0; f < 6; f += 1) {
+    const o = f * 4;
+    idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+  }
+  return {
+    vertexBuffer: buf,
+    positions,
+    indices: new Uint32Array(idx),
+    bounds: { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] },
+  };
+}
+
+function lightDirFromDeg(rotDeg = [0, 0, 0]) {
+  const pitch = ((rotDeg[0] || 0) * Math.PI) / 180;
+  const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
+  const x = -Math.sin(yaw) * Math.cos(pitch);
+  const y = Math.sin(pitch);
+  const z = -Math.cos(yaw) * Math.cos(pitch);
+  const len = Math.hypot(x, y, z) || 1;
+  return [x / len, y / len, z / len];
+}
+
+function resolveLightRecord(lightRec, pos, rotDeg = [0, 0, 0], overrides = {}) {
+  const d = lightRec?.data || {};
+  const rgb = overrides.color_override || d.color_rgb || [255, 220, 180];
+  const srgbToLinear = (c) => Math.pow(Math.max(0, c / 255), 2.2);
+  const kind = d.light_kind || { type: 'omni' };
+  const isSpot = kind.type === 'spot';
+  const innerDeg = isSpot ? Number(kind.inner_deg ?? 24) : 180;
+  const outerDeg = isSpot ? Number(kind.outer_deg ?? 48) : 180;
+  return {
+    position: pos,
+    direction: lightDirFromDeg(rotDeg),
+    colorLinear: [srgbToLinear(rgb[0]), srgbToLinear(rgb[1]), srgbToLinear(rgb[2])],
+    lumenFade: Number(d.lumen_fade ?? 20) * Number(overrides.lumen_scale ?? 1),
+    radiusM: Number(overrides.radius_override ?? d.radius_m ?? 8),
+    sourceRadiusM: Number(d.source_radius_m ?? 0.14),
+    isSpot,
+    innerCos: isSpot ? Math.cos((innerDeg * Math.PI) / 180) : -1,
+    outerCos: isSpot ? Math.cos((outerDeg * Math.PI) / 180) : -1,
+    outerDeg,
+  };
+}
+
+function buildLightWireframeVertices(lights) {
+  const verts = [];
+  const pushSeg = (ax, ay, az, bx, by, bz) => {
+    verts.push(ax, ay, az, bx, by, bz);
+  };
+  for (const l of lights) {
+    const [px, py, pz] = l.position;
+    const r = Math.min(l.radiusM, 12);
+    const segs = 24;
+    if (l.isSpot) {
+      const [dx, dy, dz] = l.direction;
+      const up = Math.abs(dy) > 0.9 ? [0, 0, 1] : [0, 1, 0];
+      const rx = up[1] * dz - up[2] * dy;
+      const ry = up[2] * dx - up[0] * dz;
+      const rz = up[0] * dy - up[1] * dx;
+      const rlen = Math.hypot(rx, ry, rz) || 1;
+      const ux = rx / rlen, uy = ry / rlen, uz = rz / rlen;
+      const vx = dy * uz - dz * uy;
+      const vy = dz * ux - dx * uz;
+      const vz = dx * uy - dy * ux;
+      const tanA = Math.tan(((l.outerDeg || 40) * Math.PI) / 180);
+      const coneLen = Math.min(r, 5.5);
+      const cr = coneLen * tanA;
+      const cx = px + dx * coneLen;
+      const cy = py + dy * coneLen;
+      const cz = pz + dz * coneLen;
+      for (let i = 0; i < segs; i += 1) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        const x0 = cx + (ux * Math.cos(a0) + vx * Math.sin(a0)) * cr;
+        const y0 = cy + (uy * Math.cos(a0) + vy * Math.sin(a0)) * cr;
+        const z0 = cz + (uz * Math.cos(a0) + vz * Math.sin(a0)) * cr;
+        const x1 = cx + (ux * Math.cos(a1) + vx * Math.sin(a1)) * cr;
+        const y1 = cy + (uy * Math.cos(a1) + vy * Math.sin(a1)) * cr;
+        const z1 = cz + (uz * Math.cos(a1) + vz * Math.sin(a1)) * cr;
+        pushSeg(x0, y0, z0, x1, y1, z1);
+        if (i % 6 === 0) pushSeg(px, py, pz, x0, y0, z0);
+      }
+    } else {
+      for (let i = 0; i < segs; i += 1) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        pushSeg(px + Math.cos(a0) * r, py, pz + Math.sin(a0) * r, px + Math.cos(a1) * r, py, pz + Math.sin(a1) * r);
+        pushSeg(px + Math.cos(a0) * r, py + Math.sin(a0) * r, pz, px + Math.cos(a1) * r, py + Math.sin(a1) * r, pz);
+      }
+    }
+  }
+  return new Float32Array(verts);
+}
+
+function resolveEffectiveRefs(cell, liveRefTransform) {
+  const refs = cell?.data?.placed_refs || [];
+  if (!liveRefTransform?.ref_id) return refs;
+  return refs.map((ref) =>
+    ref.ref_id === liveRefTransform.ref_id
+      ? {
+          ...ref,
+          position: liveRefTransform.position ? [...liveRefTransform.position] : ref.position,
+          rotation_deg: liveRefTransform.rotation_deg ? [...liveRefTransform.rotation_deg] : ref.rotation_deg,
+          scale: liveRefTransform.scale ?? ref.scale,
+        }
+      : ref
+  );
+}
+
+function computePartMaterialHints(parts, fallbackSkin = null) {
+  const arr = Array.isArray(parts)
+    ? parts
+    : parts && typeof parts === 'object'
+      ? Object.values(parts)
+      : [];
+  let bio = 0;
+  let min = 0;
+  let hc = 0;
+  let h2o = 0;
+  let total = 0;
+  let pigment = null;
+  let finishRoughness = null;
+  const maps = {
+    albedo: fallbackSkin?.albedo || null,
+    normal: fallbackSkin?.normal || null,
+    sss: fallbackSkin?.sss || null,
+    emissive: null,
+  };
+  for (const p of arr) {
+    const mat = p?.material_mg || {};
+    for (const [el, rawMg] of Object.entries(mat)) {
+      const mg = Number(rawMg) || 0;
+      if (mg <= 0) continue;
+      total += mg;
+      if (el === 'Bio') bio += mg;
+      else if (el === 'HC') hc += mg;
+      else if (el === 'H2O') h2o += mg;
+      else if (el === 'AlSi' || el === 'Si' || el === 'Ca') min += mg;
+    }
+    if (!pigment && Array.isArray(p?.pigment_rgb) && p.pigment_rgb.length >= 3) {
+      pigment = p.pigment_rgb;
+    }
+    if (finishRoughness == null && typeof p?.finish_roughness === 'number') {
+      finishRoughness = p.finish_roughness;
+    }
+    if (!maps.albedo && p?.diffuse_map) maps.albedo = p.diffuse_map;
+    if (!maps.normal && p?.normal_map) maps.normal = p.normal_map;
+    if (!maps.sss && p?.pbr_map) maps.sss = p.pbr_map;
+    if (!maps.emissive && p?.emissive_map) maps.emissive = p.emissive_map;
+  }
+  const denom = Math.max(total, 1e-6);
+  const bioR = Math.min(1, Math.max(0, bio / denom));
+  const h2oR = Math.min(1, Math.max(0, h2o / denom));
+  const minR = Math.min(1, Math.max(0, min / denom));
+  const hcR = Math.min(1, Math.max(0, hc / denom));
+  const organicRatio = bioR > 0.1 && h2oR > 0.05 ? Math.min(1, bioR + h2oR) : 0;
+  const fiberRatio = bioR > 0.1 && h2oR <= 0.05 ? Math.min(1, bioR + hcR) : 0;
+  const fluidRatio = h2oR > 0.6 && bioR < 0.05 ? h2oR : 0;
+  const elemRatios = total > 0 ? [organicRatio, minR, fiberRatio, fluidRatio] : [0, 0, 0, 0];
+  const hasAnyMap = Boolean(maps.albedo || maps.normal || maps.sss || maps.emissive);
+  return { elemRatios, pigment, finishRoughness, skinPaths: hasAnyMap ? maps : null };
+}
+
+export function collectPreviewDraws(state, animTimeOverride = null) {
+  const { catalog, previewMode, activeCellId, selectedObjectId, selectedRefId, liveRefTransform } = state;
+  const defaultGrade = {
+    exposure: 1.0,
+    bloomIntensity: 0.42,
+    bloomThreshold: 0.95,
+    fogDensity: 0.014,
+    accentRgb: [0.66, 0.33, 0.97],
+    contrast: 1.06,
+  };
+  if (!catalog) return { draws: [], lights: [], selectedRef: null, effectiveRefs: [], recordsById: new Map(), dialTop: [0.022, 0.026, 0.044], dialBottom: [0.010, 0.014, 0.024], grade: defaultGrade };
+
+  const records = catalog.records || [];
+  const rules = catalog.light_placer_rules || [];
+  const byId = new Map(records.map((r) => [r.editor_id, r]));
+  const draws = [];
+  const lights = [];
+
+  if (previewMode === 'object' && selectedObjectId) {
+    const rec = byId.get(selectedObjectId);
+    if (rec?.record_type === 'Item') {
+      const hints = computePartMaterialHints(rec.data?.parts);
+      draws.push({
+        meshPath: rec.data?.mesh_path || null,
+        skinPaths: hints.skinPaths,
+        pos: [0, 0, 0],
+        rotDeg: [0, 0, 0],
+        scale: [1, 1, 1],
+        albedo: hints.pigment || [0.65, 0.63, 0.60],
+        metallic: rec.data?.item_class === 'Weapon' || rec.data?.item_class === 'Armor' ? 0.8 : 0.12,
+        roughness: hints.finishRoughness ?? 0.4,
+        tempK: 294.15,
+        flux: 0.25,
+        thinFilm: 0.0,
+        isWater: 0.0,
+        isWing: 0.0,
+        matClass: 0.0,
+        elemRatios: hints.elemRatios,
+      });
+    } else if (rec?.record_type === 'Actor') {
+      const isSebile = rec.editor_id.includes('sebile');
+      const skinPaths = {
+        albedo: rec.data?.skin_albedo_path || null,
+        normal: rec.data?.skin_normal_path || null,
+        sss: rec.data?.skin_sss_path || null,
+      };
+      const bodyPartsObj = rec.data?.body_parts && !Array.isArray(rec.data.body_parts) ? rec.data.body_parts : {};
+      const hints = computePartMaterialHints(rec.data?.body_parts, skinPaths);
+      for (const [part, mpath] of Object.entries(rec.data?.body_meshes || {})) {
+        const pSpec = bodyPartsObj[part] || null;
+        const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
+          ? {
+              albedo: pSpec.diffuse_map || null,
+              normal: pSpec.normal_map || null,
+              sss: pSpec.pbr_map || null,
+              emissive: pSpec.emissive_map || null,
+            }
+          : null;
+        const isSkin = part === 'body' || part === 'head' || part === 'ears';
+        const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
+        draws.push({
+          meshPath: mpath,
+          bodyPreset: rec.data?.body_preset || null,
+          bodyWeight: rec.data?.body_weight ?? 0.5,
+          skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
+          pos: [0, 0, 0],
+          rotDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          albedo:
+            pSpec?.pigment_rgb ||
+            (part === 'eyes'
+              ? [1.0, 1.0, 1.0]
+              : part === 'lashes'
+                ? [0.05, 0.04, 0.07]
+                : isHair
+                  ? (isSebile ? [0.84, 0.88, 0.95] : [0.32, 0.21, 0.14])
+                  : part === 'mouth'
+                    ? (isSebile ? [0.86, 0.48, 0.50] : [0.64, 0.42, 0.38])
+                    : part === 'wings'
+                      ? [0.72, 0.42, 0.98]
+                      : isSebile
+                        ? [0.95, 0.82, 0.78]
+                        : [0.84, 0.70, 0.63]),
+          metallic: part === 'wings' ? 0.2 : 0.0,
+          roughness:
+            pSpec?.finish_roughness ??
+            (part === 'eyes' ? 0.05
+              : part === 'lashes' ? 0.45
+              : isHair ? 0.36
+              : part === 'mouth' ? 0.32
+              : part === 'wings' ? 0.14
+              : isSkin ? 0.42
+              : 0.48),
+          tempK: 309.65,
+          flux: part === 'wings' ? 1.8 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
+          thinFilm: part === 'wings' ? 0.95 : 0.0,
+          isWater: 0.0,
+          isWing: part === 'wings' ? 1.0 : 0.0,
+          matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
+          elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
+        });
+      }
+    } else if (rec?.record_type === 'Animation') {
+      const actorRec =
+        byId.get('core:actor_visitor_template') ||
+        records.find((r) => r.record_type === 'Actor') ||
+        null;
+      const ae = state.animEditor || {};
+      const activeTracks =
+        ae.editorId === rec.editor_id && ae.tracks
+          ? ae.tracks
+          : rec.data?.tracks || {};
+      const evalT = animTimeOverride != null ? animTimeOverride : Number(ae.timeS || 0);
+      const animEval = evaluateAnimationPalette(catalog.skeleton, activeTracks, evalT);
+      const paletteOffset = animEval ? 0.0 : -1.0;
+
+      if (actorRec) {
+        const skinPaths = {
+          albedo: actorRec.data?.skin_albedo_path || null,
+          normal: actorRec.data?.skin_normal_path || null,
+          sss: actorRec.data?.skin_sss_path || null,
+        };
+        const bodyPartsObj =
+          actorRec.data?.body_parts && !Array.isArray(actorRec.data.body_parts)
+            ? actorRec.data.body_parts
+            : {};
+        const hints = computePartMaterialHints(actorRec.data?.body_parts, skinPaths);
+        for (const [part, mpath] of Object.entries(actorRec.data?.body_meshes || {})) {
+          const pSpec = bodyPartsObj[part] || null;
+          const pMaps =
+            pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
+              ? {
+                  albedo: pSpec.diffuse_map || null,
+                  normal: pSpec.normal_map || null,
+                  sss: pSpec.pbr_map || null,
+                  emissive: pSpec.emissive_map || null,
+                }
+              : null;
+          const isSkin = part === 'body' || part === 'head' || part === 'ears';
+          const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
+          draws.push({
+            meshPath: mpath,
+            bodyPreset: actorRec.data?.body_preset || null,
+            bodyWeight: actorRec.data?.body_weight ?? 0.5,
+            skinPaths: pMaps || (isSkin ? hints.skinPaths || skinPaths : null),
+            pos: [0, 0, 0],
+            rotDeg: [0, 0, 0],
+            scale: [1, 1, 1],
+            paletteOffset,
+            albedo:
+              pSpec?.pigment_rgb ||
+              (part === 'eyes'
+                ? [1.0, 1.0, 1.0]
+                : part === 'lashes'
+                  ? [0.05, 0.04, 0.07]
+                  : isHair
+                    ? [0.32, 0.21, 0.14]
+                    : part === 'mouth'
+                      ? [0.64, 0.42, 0.38]
+                      : [0.84, 0.70, 0.63]),
+            metallic: 0.0,
+            roughness: isSkin ? 0.42 : 0.46,
+            tempK: 309.65,
+            flux: 0.0,
+            thinFilm: 0.0,
+            isWater: 0.0,
+            isWing: 0.0,
+            matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
+            elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
+          });
+        }
+      }
+
+      const previewWeapId =
+        (ae.editorId === rec.editor_id ? ae.previewWeapon : null) ?? rec.data?.preview_weapon ?? null;
+      const weapRec = previewWeapId ? byId.get(previewWeapId) : null;
+      if (weapRec?.data?.mesh_path && animEval) {
+        const clipName = String((ae.editorId === rec.editor_id ? ae.clipName : null) || rec.data?.clip_name || '');
+        const pickupAct = (weapRec.data?.activators || []).find((a) => a.kind === 'pickup') || {};
+        const useLeftHand =
+          clipName.includes('_lh_') ||
+          pickupAct.weapon_class === 'bow' ||
+          pickupAct.weapon_class === 'shield' ||
+          pickupAct.equip_slot === 'left_hand';
+        const handIdx = animEval.nameToIdx.get(useLeftHand ? 'Hand.L' : 'WeaponHand.R');
+        if (handIdx !== undefined) {
+          const gOff = pickupAct.offset || [0, -0.22, 0];
+          const gDeg = pickupAct.grip_euler_deg || [90, 0, 0];
+          const rotM = mat4ModelEuler([0, 0, 0], useLeftHand && pickupAct.weapon_class !== 'bow' && pickupAct.weapon_class !== 'shield' ? [gDeg[0], -gDeg[1], -gDeg[2]] : gDeg, [1, 1, 1]);
+          const negOffM = mat4ModelEuler([-gOff[0], -gOff[1], -gOff[2]], [0, 0, 0], [1, 1, 1]);
+          const gripM = mat4Mul(rotM, negOffM);
+          const customModelMat = mat4Mul(animEval.worldMats[handIdx], gripM);
+          const whints = computePartMaterialHints(weapRec.data?.parts);
+          draws.push({
+            meshPath: weapRec.data.mesh_path,
+            skinPaths: whints.skinPaths,
+            pos: [0, 0, 0],
+            rotDeg: [0, 0, 0],
+            scale: [1, 1, 1],
+            customModelMat,
+            albedo: whints.pigment || [0.68, 0.66, 0.64],
+            metallic: 0.85,
+            roughness: whints.finishRoughness ?? 0.35,
+            tempK: 294.15,
+            flux: 0.15,
+            thinFilm: 0.0,
+            isWater: 0.0,
+            isWing: 0.0,
+            matClass: 0.0,
+            elemRatios: whints.elemRatios,
+          });
+        }
+      }
+
+      if (animEval && ae.selectedBone) {
+        const sbIdx = animEval.nameToIdx.get(ae.selectedBone);
+        if (sbIdx !== undefined) {
+          const bm = animEval.worldMats[sbIdx];
+          draws.push({
+            meshPath: null,
+            pos: [bm[12], bm[13], bm[14]],
+            rotDeg: [0, 0, 0],
+            scale: [0.055, 0.055, 0.055],
+            albedo: [0.15, 0.95, 1.0],
+            metallic: 0.0,
+            roughness: 0.15,
+            tempK: 1500.0,
+            flux: 2.2,
+            thinFilm: 0.0,
+            isWater: 0.0,
+            isWing: 0.0,
+            matClass: 0.0,
+          });
+        }
+      }
+
+      lights.push({
+        position: [2.0, 2.5, 2.6],
+        direction: [0, -1, 0],
+        colorLinear: [1.0, 0.95, 0.90],
+        lumenFade: 20,
+        radiusM: 12,
+        sourceRadiusM: 0.2,
+        isSpot: false,
+        innerCos: -1,
+        outerCos: -1,
+        outerDeg: 180,
+      });
+      return {
+        draws,
+        lights,
+        selectedRef: null,
+        effectiveRefs: [],
+        recordsById: byId,
+        dialTop: [0.025, 0.024, 0.038],
+        dialBottom: [0.012, 0.010, 0.018],
+        grade: defaultGrade,
+        animPaletteFloats: animEval?.paletteFloats || null,
+      };
+    } else if (rec?.record_type === 'Light') {
+      const emitPos = state.liveEmitOffset || rec.data?.emit_offset || [0, 0, 0];
+      if (rec.data?.mesh_path) {
+        const hints = computePartMaterialHints(rec.data?.parts);
+        draws.push({
+          meshPath: rec.data.mesh_path,
+          skinPaths: hints.skinPaths,
+          pos: [0, 0, 0],
+          rotDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          albedo: hints.pigment || [0.36, 0.34, 0.32],
+          metallic: 0.72,
+          roughness: hints.finishRoughness ?? 0.42,
+          tempK: rec.data?.heat_temp_k || 294.15,
+          flux: 0.25,
+          thinFilm: 0.0,
+          isWater: 0.0,
+          isWing: 0.0,
+          matClass: 0.0,
+          elemRatios: hints.elemRatios,
+        });
+      }
+      draws.push({
+        meshPath: null,
+        pos: emitPos,
+        rotDeg: [0, 0, 0],
+        scale: [0.14, 0.14, 0.14],
+        albedo: [1.0, 0.88, 0.35],
+        metallic: 0.0,
+        roughness: 0.2,
+        tempK: Math.max(1400, rec.data?.heat_temp_k || 1400),
+        flux: 1.5,
+        thinFilm: 0.0,
+        isWater: 0.0,
+        isWing: 0.0,
+        matClass: 0.0,
+      });
+      lights.push(resolveLightRecord(rec, emitPos, [0, 0, 0]));
+    }
+    if (lights.length === 0 || rec?.record_type === 'Light') {
+      lights.push({
+        position: [2.2, 2.6, 2.4],
+        direction: [0, -1, 0],
+        colorLinear: [1.0, 0.94, 0.88],
+        lumenFade: rec?.record_type === 'Light' ? 6.0 : 18,
+        radiusM: 12,
+        sourceRadiusM: 0.2,
+        isSpot: false,
+        innerCos: -1,
+        outerCos: -1,
+        outerDeg: 180,
+      });
+    }
+    return {
+      draws,
+      lights,
+      selectedRef: null,
+      effectiveRefs: [],
+      recordsById: byId,
+      dialTop: [0.025, 0.022, 0.035],
+      dialBottom: [0.01, 0.008, 0.014],
+      grade: defaultGrade,
+    };
+  }
+
+  const cell = byId.get(activeCellId) || records.find((r) => r.record_type === 'Cell');
+  if (!cell) {
+    return {
+      draws,
+      lights,
+      selectedRef: null,
+      effectiveRefs: [],
+      recordsById: byId,
+      dialTop: [0.022, 0.026, 0.044],
+      dialBottom: [0.010, 0.014, 0.024],
+      grade: defaultGrade,
+    };
+  }
+
+  const gradeRec = cell.data?.location_grade ? byId.get(cell.data.location_grade) : null;
+  const dialTop = gradeRec?.data?.interior_top_lux || [0.022, 0.026, 0.044];
+  const dialBottom = gradeRec?.data?.interior_bottom_lux || [0.010, 0.014, 0.024];
+  const grade = {
+    exposure: gradeRec?.data?.exposure ?? defaultGrade.exposure,
+    bloomIntensity: gradeRec?.data?.bloom_intensity ?? defaultGrade.bloomIntensity,
+    bloomThreshold: gradeRec?.data?.bloom_threshold ?? defaultGrade.bloomThreshold,
+    fogDensity: gradeRec?.data?.fog_density ?? defaultGrade.fogDensity,
+    accentRgb: gradeRec?.data?.accent_rgb || defaultGrade.accentRgb,
+    contrast: gradeRec?.data?.contrast ?? defaultGrade.contrast,
+  };
+
+  if (cell.data?.water_pool) {
+    const wp = cell.data.water_pool;
+    draws.push({
+      meshPath: null,
+      pos: [wp.center[0], -0.04, wp.center[2]],
+      rotDeg: [0, 0, 0],
+      scale: [wp.size[0], 0.08, wp.size[2]],
+      albedo: [0.14, 0.28, 0.42],
+      metallic: 0.0,
+      roughness: 0.05,
+      tempK: wp.temp_k,
+      flux: 0.25,
+      thinFilm: 0.2,
+      isWater: 1.0,
+      isWing: 0.0,
+      matClass: 0.0,
+      elemRatios: [0.0, 0.0, 0.0, 1.0],
+    });
+  }
+
+  const effectiveRefs = resolveEffectiveRefs(cell, liveRefTransform);
+  const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId && !r.disabled) || null;
+
+  for (const ref of effectiveRefs) {
+    if (ref.disabled) continue;
+    const base = byId.get(ref.base);
+    if (!base) continue;
+    const pos = ref.position || [0, 0, 0];
+    const rotDeg = ref.rotation_deg || [0, 0, 0];
+    const sc = ref.scale ?? 1.0;
+    const isSel = ref.ref_id === selectedRefId;
+
+    if (base.record_type === 'Light') {
+      const off = base.data?.emit_offset || [0, 0, 0];
+      const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
+      const sy = Math.sin(yaw);
+      const cy = Math.cos(yaw);
+      const ox = off[0] * cy + off[2] * sy;
+      const oz = -off[0] * sy + off[2] * cy;
+      const emitWorldPos = [pos[0] + ox * sc, pos[1] + off[1] * sc, pos[2] + oz * sc];
+      lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
+
+      if (base.data?.mesh_path) {
+        const hints = computePartMaterialHints(base.data?.parts);
+        const effTemp = ref.initial_temp_k ?? base.data?.heat_temp_k ?? 294.15;
+        draws.push({
+          refId: ref.ref_id,
+          editorId: ref.base,
+          meshPath: base.data.mesh_path,
+          skinPaths: hints.skinPaths,
+          pos,
+          rotDeg,
+          scale: [sc, sc, sc],
+          albedo: isSel ? [1.0, 0.85, 0.25] : hints.pigment || [0.36, 0.34, 0.32],
+          metallic: 0.72,
+          roughness: hints.finishRoughness ?? 0.42,
+          tempK: effTemp,
+          flux: isSel ? 0.6 : 0.15,
+          thinFilm: 0.0,
+          isWater: 0.0,
+          isWing: 0.0,
+          matClass: 0.0,
+          elemRatios: hints.elemRatios,
+        });
+      } else {
+        draws.push({
+          refId: ref.ref_id,
+          editorId: ref.base,
+          meshPath: null,
+          pos: emitWorldPos,
+          rotDeg,
+          scale: [0.18 * sc, 0.18 * sc, 0.18 * sc],
+          albedo: isSel ? [1.0, 0.9, 0.25] : [0.95, 0.85, 0.55],
+          metallic: 0.0,
+          roughness: 0.2,
+          tempK: Math.max(1450, base.data?.heat_temp_k || 1450),
+          flux: 0.9,
+          thinFilm: 0.0,
+          isWater: 0.0,
+          isWing: 0.0,
+          matClass: 0.0,
+        });
+      }
+    } else if (base.record_type === 'Actor') {
+      const isSebile = base.editor_id.includes('sebile');
+      const skinPaths = {
+        albedo: base.data?.skin_albedo_path || null,
+        normal: base.data?.skin_normal_path || null,
+        sss: base.data?.skin_sss_path || null,
+      };
+      const bodyPartsObj = base.data?.body_parts && !Array.isArray(base.data.body_parts) ? base.data.body_parts : {};
+      const hints = computePartMaterialHints(base.data?.body_parts, skinPaths);
+      const preset = ref.body_preset ?? base.data?.body_preset ?? null;
+      const weight = ref.body_weight ?? base.data?.body_weight ?? 0.5;
+      for (const [part, mpath] of Object.entries(base.data?.body_meshes || {})) {
+        const pSpec = bodyPartsObj[part] || null;
+        const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
+          ? {
+              albedo: pSpec.diffuse_map || null,
+              normal: pSpec.normal_map || null,
+              sss: pSpec.pbr_map || null,
+              emissive: pSpec.emissive_map || null,
+            }
+          : null;
+        const isSkin = part === 'body' || part === 'head' || part === 'ears';
+        const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
+        draws.push({
+          refId: ref.ref_id,
+          editorId: ref.base,
+          meshPath: mpath,
+          bodyPreset: preset,
+          bodyWeight: weight,
+          skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
+          pos,
+          rotDeg,
+          scale: [sc, sc, sc],
+          albedo: isSel
+            ? [1.0, 0.9, 0.3]
+            : pSpec?.pigment_rgb ||
+              (part === 'eyes'
+                ? [1.0, 1.0, 1.0]
+                : part === 'lashes'
+                  ? (isSebile ? [0.020, 0.014, 0.035] : [0.015, 0.010, 0.008])
+                  : isHair
+                    ? (isSebile ? [0.74, 0.80, 0.94] : [0.055, 0.025, 0.012])
+                    : part === 'mouth'
+                      ? (isSebile ? [0.54, 0.16, 0.22] : [0.38, 0.16, 0.14])
+                      : part === 'wings'
+                        ? [0.72, 0.42, 0.98]
+                        : isSebile
+                          ? [0.98, 0.88, 0.86]
+                          : [0.94, 0.82, 0.76]),
+          metallic: part === 'wings' ? 0.2 : 0.0,
+          roughness:
+            pSpec?.finish_roughness ??
+            (part === 'eyes' ? 0.05
+              : part === 'lashes' ? 0.45
+              : isHair ? 0.36
+              : part === 'mouth' ? 0.32
+              : part === 'wings' ? 0.14
+              : isSkin ? 0.42
+              : 0.5),
+          tempK: 309.65,
+          flux: part === 'wings' ? 1.5 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
+          thinFilm: part === 'wings' ? 0.95 : 0.0,
+          isWater: 0.0,
+          isWing: part === 'wings' ? 1.0 : 0.0,
+          matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
+          elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
+        });
+      }
+    } else if (base.record_type === 'Item') {
+      const hints = computePartMaterialHints(base.data?.parts);
+      draws.push({
+        refId: ref.ref_id,
+        editorId: ref.base,
+        meshPath: base.data?.mesh_path || null,
+        skinPaths: hints.skinPaths,
+        pos,
+        rotDeg,
+        scale: [sc, sc, sc],
+        albedo: isSel
+          ? [1.0, 0.85, 0.25]
+          : hints.pigment
+            ? hints.pigment
+            : base.data?.item_class === 'Furniture'
+              ? [0.42, 0.24, 0.52]
+              : [0.44, 0.41, 0.39],
+        metallic: base.data?.item_class === 'Weapon' || base.data?.item_class === 'Armor' ? 0.85 : 0.05,
+        roughness: hints.finishRoughness ?? 0.65,
+        tempK: ref.initial_temp_k || 294.15,
+        flux: isSel ? 0.6 : 0.0,
+        thinFilm: 0.0,
+        isWater: 0.0,
+        isWing: 0.0,
+        matClass: 0.0,
+        elemRatios: hints.elemRatios,
+      });
+
+      const mpath = base.data?.mesh_path || '';
+      for (const rule of rules) {
+        const recMatch = (rule.records || []).includes(base.editor_id);
+        const modMatch = mpath && (rule.models || []).includes(mpath);
+        if (recMatch || modMatch) {
+          for (const att of rule.lights || []) {
+            const lrec = byId.get(att.light);
+            if (lrec?.record_type === 'Light') {
+              const off = att.offset || [0, 0, 0];
+              const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
+              const sy = Math.sin(yaw);
+              const cy = Math.cos(yaw);
+              const ox = off[0] * cy + off[2] * sy;
+              const oz = -off[0] * sy + off[2] * cy;
+              lights.push(
+                resolveLightRecord(
+                  lrec,
+                  [pos[0] + ox * sc, pos[1] + off[1] * sc, pos[2] + oz * sc],
+                  att.rotation_deg || rotDeg,
+                  att
+                )
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { draws, lights, selectedRef, effectiveRefs, recordsById: byId, dialTop, dialBottom, grade };
+}
+
+export function mountWebGpuViewport(
+  hostEl,
+  { getState, onSelectRef, onPreviewTransform, onCommitTransform, onDropCreateRef, onPreviewEmitOffset, onCommitEmitOffset }
+) {
+  const doc = globalThis.document;
+  hostEl.replaceChildren();
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'oasis-viewport-wrap';
+
+  let camTarget = [0, 0.7, 0];
+  let camYaw = 0.45;
+  let camPitch = 0.44;
+  let camDist = 9.8;
+
+  const isHumanoidObjectPreview = (st) => {
+    if (st.previewMode !== 'object' || !st.selectedObjectId) return false;
+    const r = (st.catalog?.records || []).find((x) => x.editor_id === st.selectedObjectId);
+    return r?.record_type === 'Actor' || r?.record_type === 'Animation';
+  };
+
+  const getCameraState = (aspect = 1.5, previewMode = 'cell', humanoidIso = false) => {
+    const dist = previewMode === 'object' ? Math.min(camDist, humanoidIso ? 3.1 : 2.8) : camDist;
+    const target = previewMode === 'object' ? (humanoidIso ? [0, 0.92, 0] : [0, 0.05, 0]) : camTarget;
+    const eye = computeOrbitEye(target, camYaw, camPitch, dist);
+    const proj = mat4ReverseZPerspective((52 * Math.PI) / 180, aspect, 0.08, 120.0);
+    const view = mat4LookAt(eye, target, [0, 1, 0]);
+    const vp = mat4Mul(proj, view);
+    const invVp = mat4Invert(vp);
+    return { eye, vp, invVp };
+  };
+
+  const computeDropWorldPos = (clientX, clientY) => {
+    const st = getState();
+    const rect = wrap.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return [0.0, 0.0, 2.0];
+    }
+    const { eye, invVp } = getCameraState(rect.width / rect.height, st.previewMode);
+    if (!invVp) return [0.0, 0.0, 2.0];
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const ray = screenPointToWorldRay(ndcX, ndcY, invVp, eye);
+    const hit = intersectRayPlane(ray.origin, ray.dir, [0, 0, 0], [0, 1, 0]);
+    if (!hit) return [0.0, 0.0, 2.0];
+    return [
+      Math.max(-8, Math.min(8, snapValue(hit.point[0], st.gridStep, st.snapGrid))),
+      0.0,
+      Math.max(-8, Math.min(8, snapValue(hit.point[2], st.gridStep, st.snapGrid))),
+    ];
+  };
+
+  const onDragOver = (e) => {
+    e.preventDefault();
+    wrap.classList.add('is-drop-target');
+  };
+  const onDragLeave = () => {
+    wrap.classList.remove('is-drop-target');
+  };
+  const onDrop = (e) => {
+    e.preventDefault();
+    wrap.classList.remove('is-drop-target');
+    const editorId = e.dataTransfer?.getData('text/oasis-editor-id');
+    if (editorId) {
+      const dropPos = computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0);
+      onDropCreateRef?.(editorId, dropPos);
+    }
+  };
+  wrap.addEventListener('dragover', onDragOver);
+  wrap.addEventListener('dragleave', onDragLeave);
+  wrap.addEventListener('drop', onDrop);
+
+  if (!globalThis.navigator?.gpu) {
+    const errBox = doc.createElement('div');
+    errBox.className = 'oasis-webgpu-diagnostic';
+    const title = doc.createElement('strong');
+    title.textContent = 'WebGPU Unavailable (Fail-Loud Diagnostic)';
+    const msg = doc.createElement('p');
+    msg.textContent =
+      'navigator.gpu is not exposed in this runtime. Oasis 3D Preview requires WebGPU for Reverse-Z depth32float rendering and does not fall back to WebGL.';
+    errBox.append(title, msg);
+    wrap.appendChild(errBox);
+    hostEl.appendChild(wrap);
+    return {
+      isWebGpuActive: false,
+      destroy() {
+        wrap.removeEventListener('dragover', onDragOver);
+        wrap.removeEventListener('dragleave', onDragLeave);
+        wrap.removeEventListener('drop', onDrop);
+        hostEl.replaceChildren();
+      },
+    };
+  }
+
+  const canvas = doc.createElement('canvas');
+  canvas.className = 'oasis-webgpu-canvas';
+  canvas.setAttribute('aria-label', 'Oasis 3D Preview');
+  canvas.tabIndex = 0;
+
+  const hud = doc.createElement('div');
+  hud.className = 'oasis-viewport-hud';
+  hud.textContent = '3D Preview (Reverse-Z) initializing...';
+  wrap.append(canvas, hud);
+  hostEl.appendChild(wrap);
+
+  let destroyed = false;
+  let rafId = null;
+  let lastCameraNonce = 0;
+  let resizeObserver = null;
+  let viewportSizeDirty = true;
+  if (typeof globalThis.ResizeObserver === 'function') {
+    resizeObserver = new globalThis.ResizeObserver(() => {
+      viewportSizeDirty = true;
+    });
+    resizeObserver.observe(wrap);
+  }
+
+  let dragMode = null; // null | 'gizmo' | 'orbit' | 'orbit-or-pick' | 'pan'
+  let hoveredAxis = null;
+  let activeAxis = null;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let travelPx = 0;
+  let startRay = null;
+  let startRefSnapshot = null;
+  let latestLivePatch = null;
+  const gpuMeshes = new Map();
+  const drawMeshKey = (d) =>
+    d.meshPath
+      ? d.bodyPreset
+        ? `${d.meshPath}::${d.bodyPreset}::${Number(d.bodyWeight ?? 0.5).toFixed(2)}`
+        : d.meshPath
+      : null;
+
+  const getViewportCssSize = () => {
+    const rect = canvas.getBoundingClientRect?.() || wrap.getBoundingClientRect?.();
+    const cssW = Math.max(1, rect?.width || canvas.clientWidth || wrap.clientWidth || 640);
+    const cssH = Math.max(1, rect?.height || canvas.clientHeight || wrap.clientHeight || 360);
+    return { rect, cssW, cssH };
+  };
+
+  const makeRayFromPointer = (clientX, clientY) => {
+    const st = getState();
+    const { rect, cssW, cssH } = getViewportCssSize();
+    const { eye, invVp } = getCameraState(cssW / cssH, st.previewMode, isHumanoidObjectPreview(st));
+    if (!invVp) return null;
+    const left = rect?.left ?? 0;
+    const top = rect?.top ?? 0;
+    const ndcX = ((clientX - left) / cssW) * 2 - 1;
+    const ndcY = 1 - ((clientY - top) / cssH) * 2;
+    return { eye, ray: screenPointToWorldRay(ndcX, ndcY, invVp, eye) };
+  };
+
+  const onContextMenu = (e) => e.preventDefault();
+
+  const getIsoLightEmitPivot = (st) => {
+    if (st.previewMode !== 'object' || !st.selectedObjectId) return null;
+    const rec = (st.catalog?.records || []).find((r) => r.editor_id === st.selectedObjectId);
+    if (rec?.record_type !== 'Light') return null;
+    return [...(st.liveEmitOffset || rec.data?.emit_offset || [0, 0, 0])];
+  };
+
+  const onPointerDown = (e) => {
+    canvas.focus?.();
+    const st = getState();
+    startX = e.clientX;
+    startY = e.clientY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    travelPx = 0;
+
+    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      dragMode = 'pan';
+      return;
+    }
+    if (e.button === 2 || (e.button === 0 && e.altKey)) {
+      dragMode = 'orbit';
+      return;
+    }
+
+    if (e.button === 0 && st.previewMode === 'object' && st.gizmoMode === 'translate') {
+      const emitPivot = getIsoLightEmitPivot(st);
+      const info = makeRayFromPointer(e.clientX, e.clientY);
+      if (info && emitPivot) {
+        const gScale = computeGizmoScale(info.eye, emitPivot);
+        const hitAxis = pickGizmoHandle(info.ray.origin, info.ray.dir, emitPivot, 'translate', gScale);
+        if (hitAxis) {
+          dragMode = 'emit-gizmo';
+          activeAxis = hitAxis;
+          startRay = info.ray;
+          startRefSnapshot = { position: emitPivot };
+          latestLivePatch = null;
+          canvas.style.cursor = 'grabbing';
+          return;
+        }
+      }
+    }
+
+    if (e.button === 0 && st.previewMode === 'cell') {
+      const info = makeRayFromPointer(e.clientX, e.clientY);
+      const { selectedRef } = collectPreviewDraws(st);
+      if (info && selectedRef && st.gizmoMode !== 'select') {
+        const gScale = computeGizmoScale(info.eye, selectedRef.position || [0, 0, 0]);
+        const hitAxis = pickGizmoHandle(
+          info.ray.origin,
+          info.ray.dir,
+          selectedRef.position || [0, 0, 0],
+          st.gizmoMode,
+          gScale
+        );
+        if (hitAxis) {
+          dragMode = 'gizmo';
+          activeAxis = hitAxis;
+          startRay = info.ray;
+          startRefSnapshot = {
+            ref_id: selectedRef.ref_id,
+            position: [...(selectedRef.position || [0, 0, 0])],
+            rotation_deg: [...(selectedRef.rotation_deg || [0, 0, 0])],
+            scale: selectedRef.scale ?? 1.0,
+          };
+          latestLivePatch = null;
+          canvas.style.cursor = 'grabbing';
+          return;
+        }
+      }
+      dragMode = 'orbit-or-pick';
+      return;
+    }
+
+    dragMode = 'orbit';
+  };
+
+  const onPointerMove = (e) => {
+    const st = getState();
+    if (!dragMode) {
+      if (st.previewMode === 'object' && st.gizmoMode === 'translate') {
+        const emitPivot = getIsoLightEmitPivot(st);
+        const info = makeRayFromPointer(e.clientX, e.clientY);
+        if (info && emitPivot) {
+          const gScale = computeGizmoScale(info.eye, emitPivot);
+          hoveredAxis = pickGizmoHandle(info.ray.origin, info.ray.dir, emitPivot, 'translate', gScale);
+          canvas.style.cursor = hoveredAxis ? 'grab' : 'default';
+          return;
+        }
+      }
+      if (st.previewMode === 'cell' && st.gizmoMode !== 'select') {
+        const info = makeRayFromPointer(e.clientX, e.clientY);
+        const { selectedRef } = collectPreviewDraws(st);
+        if (info && selectedRef) {
+          const gScale = computeGizmoScale(info.eye, selectedRef.position || [0, 0, 0]);
+          hoveredAxis = pickGizmoHandle(
+            info.ray.origin,
+            info.ray.dir,
+            selectedRef.position || [0, 0, 0],
+            st.gizmoMode,
+            gScale
+          );
+          canvas.style.cursor = hoveredAxis ? 'grab' : 'default';
+          return;
+        }
+      }
+      hoveredAxis = null;
+      canvas.style.cursor = 'default';
+      return;
+    }
+
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    travelPx += Math.hypot(dx, dy);
+    lastX = e.clientX;
+    lastY = e.clientY;
+
+    if (dragMode === 'pan') {
+      const right = [Math.cos(camYaw), 0, -Math.sin(camYaw)];
+      const panSpeed = camDist * 0.0016;
+      camTarget = [
+        camTarget[0] - right[0] * dx * panSpeed,
+        Math.max(-2, Math.min(8, camTarget[1] + dy * panSpeed)),
+        camTarget[2] - right[2] * dx * panSpeed,
+      ];
+      return;
+    }
+
+    if (dragMode === 'orbit' || dragMode === 'orbit-or-pick') {
+      if (dragMode === 'orbit-or-pick' && travelPx < 4) return;
+      camYaw -= dx * 0.007;
+      camPitch = Math.max(0.08, Math.min(1.48, camPitch + dy * 0.006));
+      return;
+    }
+
+    if (dragMode === 'gizmo' && startRay && startRefSnapshot) {
+      const info = makeRayFromPointer(e.clientX, e.clientY);
+      if (!info) return;
+      if (st.gizmoMode === 'translate') {
+        const nextPos = computeTranslateDrag({
+          startPos: startRefSnapshot.position,
+          axis: activeAxis,
+          rayOrigin: info.ray.origin,
+          rayDir: info.ray.dir,
+          startRayOrigin: startRay.origin,
+          startRayDir: startRay.dir,
+          snapGrid: st.snapGrid,
+          gridStep: st.gridStep,
+        });
+        latestLivePatch = { ...startRefSnapshot, position: nextPos };
+      } else if (st.gizmoMode === 'rotate') {
+        const nextRot = computeRotateDrag({
+          startRotDeg: startRefSnapshot.rotation_deg,
+          pivotPos: startRefSnapshot.position,
+          axis: activeAxis,
+          rayOrigin: info.ray.origin,
+          rayDir: info.ray.dir,
+          startRayOrigin: startRay.origin,
+          startRayDir: startRay.dir,
+          snapAngle: st.snapAngle,
+          angleStep: st.angleStep,
+        });
+        latestLivePatch = { ...startRefSnapshot, rotation_deg: nextRot };
+      } else if (st.gizmoMode === 'scale') {
+        const nextScale = computeScaleDrag({
+          startScale: startRefSnapshot.scale,
+          pivotPos: startRefSnapshot.position,
+          rayOrigin: info.ray.origin,
+          rayDir: info.ray.dir,
+          startRayOrigin: startRay.origin,
+          startRayDir: startRay.dir,
+          cameraEye: info.eye,
+          snapGrid: st.snapGrid,
+        });
+        latestLivePatch = { ...startRefSnapshot, scale: nextScale };
+      }
+      if (latestLivePatch) {
+        onPreviewTransform?.(latestLivePatch);
+      }
+    } else if (dragMode === 'emit-gizmo' && startRay && startRefSnapshot) {
+      const info = makeRayFromPointer(e.clientX, e.clientY);
+      if (!info) return;
+      const nextEmit = computeTranslateDrag({
+        startPos: startRefSnapshot.position,
+        axis: activeAxis,
+        rayOrigin: info.ray.origin,
+        rayDir: info.ray.dir,
+        startRayOrigin: startRay.origin,
+        startRayDir: startRay.dir,
+        snapGrid: false,
+        gridStep: 0.02,
+      });
+      latestLivePatch = nextEmit;
+      onPreviewEmitOffset?.(nextEmit);
+    }
+  };
+
+  const onPointerUp = (e) => {
+    const mode = dragMode;
+    dragMode = null;
+    activeAxis = null;
+    canvas.style.cursor = hoveredAxis ? 'grab' : 'default';
+
+    if (mode === 'orbit-or-pick' && travelPx < 5) {
+      const st = getState();
+      if (st.previewMode === 'cell') {
+        const info = makeRayFromPointer(e.clientX, e.clientY);
+        if (info) {
+          const { draws, effectiveRefs, recordsById } = collectPreviewDraws(st);
+          for (const d of draws) {
+            d._meshKey = drawMeshKey(d);
+          }
+          const hit = pickRenderedDraw(info.ray.origin, info.ray.dir, draws, gpuMeshes, effectiveRefs, recordsById);
+          onSelectRef?.(hit ? hit.refId : null, hit ? hit.editorId : null);
+        }
+      }
+    } else if (mode === 'gizmo' && latestLivePatch) {
+      const patch = latestLivePatch;
+      latestLivePatch = null;
+      startRay = null;
+      startRefSnapshot = null;
+      onCommitTransform?.(patch);
+    } else if (mode === 'emit-gizmo' && latestLivePatch) {
+      const nextEmit = latestLivePatch;
+      latestLivePatch = null;
+      startRay = null;
+      startRefSnapshot = null;
+      onCommitEmitOffset?.(nextEmit);
+    }
+  };
+
+  const onWheel = (e) => {
+    e.preventDefault();
+    camDist = Math.max(1.5, Math.min(28.0, camDist + e.deltaY * 0.01));
+  };
+
+  canvas.addEventListener('contextmenu', onContextMenu);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  globalThis.addEventListener?.('pointermove', onPointerMove);
+  globalThis.addEventListener?.('pointerup', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+
+  (async () => {
+    try {
+      const adapter = await globalThis.navigator.gpu.requestAdapter();
+      if (!adapter) throw new Error('No WebGPU GPUAdapter found.');
+      const device = await adapter.requestDevice();
+      if (destroyed) return;
+
+      const ctx = canvas.getContext('webgpu');
+      const format = globalThis.navigator.gpu.getPreferredCanvasFormat();
+      ctx.configure({ device, format, alphaMode: 'opaque' });
+
+      const pendingMeshes = new Set();
+      const uploadMesh = (key, evaluated) => {
+        const vbuf = device.createBuffer({
+          size: evaluated.vertexBuffer.byteLength,
+          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+        device.queue.writeBuffer(vbuf, 0, evaluated.vertexBuffer);
+        const ibuf = device.createBuffer({
+          size: evaluated.indices.byteLength,
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        });
+        device.queue.writeBuffer(ibuf, 0, evaluated.indices);
+        gpuMeshes.set(key, {
+          vbuf,
+          ibuf,
+          count: evaluated.indices.length,
+          bounds: evaluated.bounds,
+          positions: evaluated.positions,
+          indices: evaluated.indices,
+        });
+      };
+      uploadMesh('__box__', createBoxFallback());
+
+      const uniformBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const instBuf = device.createBuffer({ size: 256 * 160, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const lightBuf = device.createBuffer({ size: 256 * 128, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const paletteBuf = device.createBuffer({ size: 16 * 128 * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const capsuleBuf = device.createBuffer({ size: 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const postUniformBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+      const shadowAtlasTex = device.createTexture({
+        size: [2048, 2048, 1],
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const shadowSampler = device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' });
+      const texSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
+      const hdrSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+
+      const make1x1 = (rgba) => {
+        const t = device.createTexture({
+          size: [1, 1, 1],
+          format: 'rgba8unorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        device.queue.writeTexture({ texture: t }, new Uint8Array(rgba), { bytesPerRow: 4 }, [1, 1, 1]);
+        return t.createView();
+      };
+      const neutralAlbedo = make1x1([255, 255, 255, 255]);
+      const neutralNorm = make1x1([128, 128, 255, 255]);
+      const neutralSss = make1x1([128, 128, 255, 255]);
+      const neutralEmissive = make1x1([0, 0, 0, 255]);
+
+      const sceneBgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+        ],
+      });
+      const skinBgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+      });
+
+      const sceneBg = device.createBindGroup({
+        layout: sceneBgl,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: { buffer: instBuf } },
+          { binding: 2, resource: { buffer: lightBuf } },
+          { binding: 3, resource: { buffer: paletteBuf } },
+          { binding: 4, resource: { buffer: capsuleBuf } },
+          { binding: 5, resource: shadowAtlasTex.createView() },
+          { binding: 6, resource: shadowSampler },
+        ],
+      });
+      const defaultSkinBg = device.createBindGroup({
+        layout: skinBgl,
+        entries: [
+          { binding: 0, resource: neutralAlbedo },
+          { binding: 1, resource: neutralNorm },
+          { binding: 2, resource: neutralSss },
+          { binding: 3, resource: neutralEmissive },
+          { binding: 4, resource: texSampler },
+        ],
+      });
+
+      const skinBgCache = new Map();
+      const pendingSkins = new Set();
+      const getSkinBindGroup = (skinPaths) => {
+        if (!skinPaths || (!skinPaths.albedo && !skinPaths.normal && !skinPaths.sss && !skinPaths.emissive)) return defaultSkinBg;
+        const key = `${skinPaths.albedo || ''}|${skinPaths.normal || ''}|${skinPaths.sss || ''}|${skinPaths.emissive || ''}`;
+        if (skinBgCache.has(key)) return skinBgCache.get(key);
+        if (!pendingSkins.has(key)) {
+          pendingSkins.add(key);
+          void Promise.all([
+            loadRgbaTextureFromUrl(device, skinPaths.albedo),
+            loadRgbaTextureFromUrl(device, skinPaths.normal),
+            loadRgbaTextureFromUrl(device, skinPaths.sss),
+            loadRgbaTextureFromUrl(device, skinPaths.emissive),
+          ]).then(([a, n, s, e]) => {
+            pendingSkins.delete(key);
+            if (!destroyed) {
+              skinBgCache.set(
+                key,
+                device.createBindGroup({
+                  layout: skinBgl,
+                  entries: [
+                    { binding: 0, resource: a || neutralAlbedo },
+                    { binding: 1, resource: n || neutralNorm },
+                    { binding: 2, resource: s || neutralSss },
+                    { binding: 3, resource: e || neutralEmissive },
+                    { binding: 4, resource: texSampler },
+                  ],
+                })
+              );
+            }
+          });
+        }
+        return defaultSkinBg;
+      };
+
+      const scenePl = device.createPipelineLayout({ bindGroupLayouts: [sceneBgl, skinBgl] });
+      const shaderModule = device.createShaderModule({ code: ELEMENTAL_PBR_WGSL });
+      const vertexState = {
+        module: shaderModule,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: 72,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x4' },
+              { shaderLocation: 3, offset: 40, format: 'float32x2' },
+              { shaderLocation: 4, offset: 48, format: 'uint16x4' },
+              { shaderLocation: 5, offset: 56, format: 'float32x4' },
+            ],
+          },
+        ],
+      };
+      const hdrFragmentState = {
+        module: shaderModule,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format: 'rgba16float',
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+            },
+          },
+        ],
+      };
+
+      const pipeline = device.createRenderPipeline({
+        layout: scenePl,
+        vertex: vertexState,
+        fragment: hdrFragmentState,
+        primitive: { topology: 'triangle-list', cullMode: 'back' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
+      });
+
+      const transparentPipeline = device.createRenderPipeline({
+        layout: scenePl,
+        vertex: vertexState,
+        fragment: hdrFragmentState,
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
+      });
+
+      const gizmoPipeline = device.createRenderPipeline({
+        layout: scenePl,
+        vertex: vertexState,
+        fragment: hdrFragmentState,
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
+      });
+
+      // Wireframe pipeline for [L] Light Radius / Cone gizmos
+      const wireShader = device.createShaderModule({
+        code: `
+          struct FrameU { vp: mat4x4<f32>, };
+          @group(0) @binding(0) var<uniform> frame_u: FrameU;
+          @vertex fn vs_main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
+            return frame_u.vp * vec4<f32>(p, 1.0);
+          }
+          @fragment fn fs_main() -> @location(0) vec4<f32> {
+            return vec4<f32>(1.0, 0.78, 0.25, 0.9);
+          }
+        `,
+      });
+      const wirePipeline = device.createRenderPipeline({
+        layout: 'auto',
+        vertex: {
+          module: wireShader,
+          entryPoint: 'vs_main',
+          buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
+        },
+        fragment: { module: wireShader, entryPoint: 'fs_main', targets: [{ format: 'rgba16float' }] },
+        primitive: { topology: 'line-list' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
+      });
+      const wireBindGroup = device.createBindGroup({
+        layout: wirePipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: uniformBuf, size: 64 } }],
+      });
+      const wireBuf = device.createBuffer({ size: 256 * 1024, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+
+      const postModule = device.createShaderModule({ code: POST_TONEMAP_WGSL });
+      const postPipeline = device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module: postModule, entryPoint: 'vs_main' },
+        fragment: { module: postModule, entryPoint: 'fs_main', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' },
+      });
+
+      let depthTex = null;
+      let hdrTex = null;
+      let postBg = null;
+      let depthW = 0;
+      let depthH = 0;
+      const tStart = performance.now();
+      let lastFrameNow = tStart;
+      let animPlayClockS = 0.0;
+
+      const renderFrame = () => {
+        if (destroyed) return;
+        const nowMs = performance.now();
+        const frameDt = Math.min(0.05, Math.max(0.0, (nowMs - lastFrameNow) * 0.001));
+        lastFrameNow = nowMs;
+        const { cssW, cssH } = getViewportCssSize();
+        const dpr = globalThis.devicePixelRatio || 1;
+        const w = Math.max(1, Math.round(cssW * dpr));
+        const h = Math.max(1, Math.round(cssH * dpr));
+        if (viewportSizeDirty || canvas.width !== w || canvas.height !== h || !depthTex || depthW !== w || depthH !== h) {
+          viewportSizeDirty = false;
+          canvas.width = w;
+          canvas.height = h;
+          depthTex?.destroy?.();
+          hdrTex?.destroy?.();
+          depthTex = device.createTexture({
+            size: [w, h],
+            format: 'depth32float',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+          });
+          hdrTex = device.createTexture({
+            size: [w, h],
+            format: 'rgba16float',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+          });
+          postBg = device.createBindGroup({
+            layout: postPipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: postUniformBuf } },
+              { binding: 1, resource: hdrTex.createView() },
+              { binding: 2, resource: hdrSampler },
+            ],
+          });
+          depthW = w;
+          depthH = h;
+        }
+
+        const st = getState();
+        let evalAnimT = null;
+        if (st.previewMode === 'object' && st.animEditor) {
+          const dur = Math.max(0.05, Number(st.animEditor.durationS) || 0.6);
+          if (st.animEditor.playing) {
+            const cycleSpan = st.animEditor.looping ? dur : dur + 0.18;
+            animPlayClockS = (animPlayClockS + frameDt * (Number(st.animEditor.speed) || 1.0)) % cycleSpan;
+            evalAnimT = Math.min(dur, animPlayClockS);
+          } else {
+            animPlayClockS = Number(st.animEditor.timeS || 0);
+            evalAnimT = animPlayClockS;
+          }
+        }
+        const { draws, lights, selectedRef, dialTop, dialBottom, grade, animPaletteFloats } = collectPreviewDraws(
+          st,
+          evalAnimT
+        );
+        if (animPaletteFloats) {
+          device.queue.writeBuffer(paletteBuf, 0, animPaletteFloats);
+        }
+
+        if (st.cameraCommand && st.cameraCommand.nonce !== lastCameraNonce) {
+          lastCameraNonce = st.cameraCommand.nonce;
+          if (st.cameraCommand.type === 'center' && selectedRef) {
+            const p = selectedRef.position || [0, 0, 0];
+            camTarget = [p[0], p[1] + 0.5, p[2]];
+            camDist = Math.min(camDist, 5.5);
+          } else if (st.cameraCommand.type === 'top') {
+            const p = selectedRef?.position || [0, 0, 0];
+            camTarget = [p[0], 0, p[2]];
+            camYaw = 0;
+            camPitch = 1.48;
+            camDist = 11.0;
+          } else if (st.cameraCommand.type === 'reset') {
+            camTarget = [0, 0.7, 0];
+            camYaw = 0.45;
+            camPitch = 0.44;
+            camDist = 9.8;
+          }
+        }
+
+        const { eye, vp } = getCameraState(cssW / cssH, st.previewMode, isHumanoidObjectPreview(st));
+
+        let gizmoDraws = [];
+        if (st.previewMode === 'cell' && selectedRef && st.gizmoMode !== 'select') {
+          const pivot = selectedRef.position || [0, 0, 0];
+          const gScale = computeGizmoScale(eye, pivot);
+          gizmoDraws = buildGizmoDraws(pivot, st.gizmoMode, gScale, activeAxis || hoveredAxis);
+        } else if (st.previewMode === 'object' && st.gizmoMode === 'translate') {
+          const emitPivot = getIsoLightEmitPivot(st);
+          if (emitPivot) {
+            const gScale = computeGizmoScale(eye, emitPivot);
+            gizmoDraws = buildGizmoDraws(emitPivot, 'translate', gScale, activeAxis || hoveredAxis);
+          }
+        }
+
+        const instFloats = [];
+        for (const d of draws) {
+          const meshKey = drawMeshKey(d);
+          d._meshKey = meshKey;
+          if (d.meshPath && !gpuMeshes.has(meshKey) && !pendingMeshes.has(meshKey)) {
+            pendingMeshes.add(meshKey);
+            void fetchGlbMesh(`${d.meshPath}?rev=${st.assetRev || 0}`).then((parsed) => {
+              pendingMeshes.delete(meshKey);
+              if (parsed && !destroyed) {
+                uploadMesh(meshKey, evaluateMorphedGlb(parsed, d.bodyPreset, d.bodyWeight));
+              }
+            });
+          }
+          const m = d.customModelMat || mat4ModelEuler(d.pos, d.rotDeg, d.scale);
+          const er = d.elemRatios || [0, 0, 0, 0];
+          const hasMaps = Boolean(d.skinPaths && (d.skinPaths.albedo || d.skinPaths.normal || d.skinPaths.sss || d.skinPaths.emissive));
+          const palOff = d.paletteOffset !== undefined ? d.paletteOffset : -1.0;
+          instFloats.push(
+            ...m,
+            d.albedo[0], d.albedo[1], d.albedo[2], d.metallic,
+            d.roughness, d.matClass === 1.0 ? 0.65 : 0.25, d.tempK, d.flux,
+            0.0, 0.0, 0.0, 0.0,
+            d.thinFilm, 0.4, d.isWater, d.isWing,
+            d.matClass || 0.0, palOff, hasMaps ? 1.0 : 0.0, d.matClass === 1.0 ? 0.24 : 0.04,
+            er[0], er[1], er[2], er[3]
+          );
+        }
+
+        for (const g of gizmoDraws) {
+          instFloats.push(
+            ...g.model,
+            g.color[0], g.color[1], g.color[2], 0.0,
+            1.0, 0.0, 1500.0, 2.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 0.0,
+            0.0, -1.0, 0.0, 0.04,
+            0.0, 0.0, 0.0, 0.0
+          );
+        }
+
+        if (instFloats.length > 0) {
+          device.queue.writeBuffer(instBuf, 0, new Float32Array(instFloats));
+        }
+
+        const lightFloats = [];
+        for (const l of lights.slice(0, 256)) {
+          lightFloats.push(
+            l.position[0], l.position[1], l.position[2], l.radiusM,
+            l.colorLinear[0], l.colorLinear[1], l.colorLinear[2], l.lumenFade,
+            l.direction[0], l.direction[1], l.direction[2], l.innerCos,
+            l.isSpot ? 1.0 : 0.0, l.outerCos, -1.0, l.sourceRadiusM,
+            1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
+          );
+        }
+        if (lightFloats.length > 0) {
+          device.queue.writeBuffer(lightBuf, 0, new Float32Array(lightFloats));
+        }
+
+        const timeS = (performance.now() - tStart) * 0.001;
+        const uBuf = new Float32Array(40);
+        uBuf.set(vp, 0);
+        uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
+        uBuf.set([dialTop[0], dialTop[1], dialTop[2], grade.exposure], 20);
+        uBuf.set([dialBottom[0], dialBottom[1], dialBottom[2], Math.min(lights.length, 256)], 24);
+        uBuf.set([grade.accentRgb[0], grade.accentRgb[1], grade.accentRgb[2], st.abBypass ? 1.0 : 0.0], 28);
+        uBuf.set([0.65, 1.0, 1.0, 0.0], 32);
+        uBuf.set([0.012, 0.015, 0.032, grade.fogDensity], 36);
+        device.queue.writeBuffer(uniformBuf, 0, uBuf);
+
+        device.queue.writeBuffer(
+          postUniformBuf,
+          0,
+          new Float32Array([
+            grade.exposure,
+            grade.bloomIntensity,
+            grade.bloomThreshold,
+            format.endsWith('-srgb') ? 1.0 : 0.0,
+            grade.contrast,
+            0.22,
+            0.0,
+            0.0,
+          ])
+        );
+
+        let wireVertCount = 0;
+        if (st.showLightRadii !== false && lights.length > 0) {
+          const wv = buildLightWireframeVertices(lights);
+          wireVertCount = Math.min(wv.length / 3, Math.floor(wireBuf.size / 12));
+          if (wireVertCount > 0) {
+            device.queue.writeBuffer(wireBuf, 0, wv.subarray(0, wireVertCount * 3));
+          }
+        }
+
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+          colorAttachments: [
+            {
+              view: hdrTex.createView(),
+              clearValue: { r: 0.008, g: 0.006, b: 0.015, a: 1.0 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+          depthStencilAttachment: {
+            view: depthTex.createView(),
+            depthClearValue: 0.0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        pass.setBindGroup(0, sceneBg);
+        for (const transparentPass of [false, true]) {
+          pass.setPipeline(transparentPass ? transparentPipeline : pipeline);
+          draws.forEach((d, idx) => {
+            const isTrans = d.isWater > 0.5 || d.isWing > 0.5;
+            if (isTrans !== transparentPass) return;
+            const gm = (d._meshKey && gpuMeshes.get(d._meshKey)) || gpuMeshes.get('__box__');
+            pass.setBindGroup(1, getSkinBindGroup(d.skinPaths));
+            pass.setVertexBuffer(0, gm.vbuf);
+            pass.setIndexBuffer(gm.ibuf, 'uint32');
+            pass.drawIndexed(gm.count, 1, 0, 0, idx);
+          });
+        }
+
+        if (wireVertCount > 0) {
+          pass.setPipeline(wirePipeline);
+          pass.setBindGroup(0, wireBindGroup);
+          pass.setVertexBuffer(0, wireBuf);
+          pass.draw(wireVertCount);
+        }
+
+        if (gizmoDraws.length > 0) {
+          const box = gpuMeshes.get('__box__');
+          pass.setPipeline(gizmoPipeline);
+          pass.setBindGroup(0, sceneBg);
+          pass.setBindGroup(1, defaultSkinBg);
+          pass.setVertexBuffer(0, box.vbuf);
+          pass.setIndexBuffer(box.ibuf, 'uint32');
+          const baseIdx = draws.length;
+          for (let i = 0; i < gizmoDraws.length; i += 1) {
+            pass.drawIndexed(box.count, 1, 0, 0, baseIdx + i);
+          }
+        }
+
+        pass.end();
+
+        const postPass = enc.beginRenderPass({
+          colorAttachments: [
+            {
+              view: ctx.getCurrentTexture().createView(),
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+        });
+        postPass.setPipeline(postPipeline);
+        postPass.setBindGroup(0, postBg);
+        postPass.draw(3);
+        postPass.end();
+
+        device.queue.submit([enc.finish()]);
+
+        const modeLabel = st.gizmoMode.toUpperCase();
+        const selLabel = selectedRef
+          ? `${selectedRef.ref_id} [${(selectedRef.position || [0, 0, 0]).map((n) => Number(n).toFixed(2)).join(', ')}]`
+          : 'None';
+        hud.hidden = st.showViewportHud === false;
+        hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
+        rafId = globalThis.requestAnimationFrame?.(renderFrame);
+      };
+      rafId = globalThis.requestAnimationFrame?.(renderFrame);
+    } catch (err) {
+      if (!destroyed) hud.textContent = `WebGPU Error: ${err.message}`;
+    }
+  })();
+
+  return {
+    isWebGpuActive: true,
+    destroy() {
+      destroyed = true;
+      resizeObserver?.disconnect?.();
+      if (rafId != null) globalThis.cancelAnimationFrame?.(rafId);
+      wrap.removeEventListener('dragover', onDragOver);
+      wrap.removeEventListener('dragleave', onDragLeave);
+      wrap.removeEventListener('drop', onDrop);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      globalThis.removeEventListener?.('pointermove', onPointerMove);
+      globalThis.removeEventListener?.('pointerup', onPointerUp);
+      canvas.removeEventListener('wheel', onWheel);
+      hostEl.replaceChildren();
+    },
+  };
+}

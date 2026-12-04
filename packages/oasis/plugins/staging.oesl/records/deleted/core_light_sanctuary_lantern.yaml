@@ -1,0 +1,4 @@
+record_type: Light
+override: core:light_sanctuary_lantern
+deleted: true
+data: {}

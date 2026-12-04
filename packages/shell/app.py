@@ -39,6 +39,7 @@ from fediverse.routes.social_accounts import social_accounts_bp
 from fediverse.routes.social_bridge import social_bridge_bp
 from fediverse.routes.social_drafts import social_drafts_bp
 from fediverse.routes.social_linked_posts import social_linked_posts_bp
+from oasis.routes.oasis import oasis_bp
 from shell.routes.keepassxc import keepassxc_bp
 from shell.vault import social_vault
 from sanctuary.utils.session_data import migrate_session_files
@@ -93,6 +94,7 @@ app.register_blueprint(social_drafts_bp)
 app.register_blueprint(social_linked_posts_bp)
 app.register_blueprint(browser_vault_bp)
 app.register_blueprint(keepassxc_bp)
+app.register_blueprint(oasis_bp)
 
 migrated_sessions, session_migration_errors = migrate_session_files(
     os.path.join(st.base_dir, "core", "programs")
@@ -138,6 +140,7 @@ def check_program_change():
         "/pending_tool_call",
         "/api/generation_status",
         "/api/events/",
+        "/api/oasis/",
         "/api/social/",
         "/api/browser/",
         "/api/keepassxc/",

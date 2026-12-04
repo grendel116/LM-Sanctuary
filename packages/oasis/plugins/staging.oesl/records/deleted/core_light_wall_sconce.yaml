@@ -1,0 +1,4 @@
+record_type: Light
+override: core:light_wall_sconce
+deleted: true
+data: {}

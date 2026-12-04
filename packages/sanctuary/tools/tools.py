@@ -663,7 +663,14 @@ def query_searxng(query: str, base_url: str = None, engines: str = "") -> list:
         if engines:
             params["engines"] = engines
         response = requests.get(f"{clean_base}/search", params=params, headers=headers, timeout=4.0)
+        if response.status_code == 403:
+            print(f"[SearXNG] {clean_base} returned HTTP 403 (enable 'json' under search.formats in SearXNG settings.yml).")
+            return []
         if response.status_code == 200:
+            ctype = str(response.headers.get("Content-Type") or "").lower()
+            if "json" not in ctype:
+                print(f"[SearXNG] {clean_base} returned non-JSON Content-Type '{ctype}' (requires unauthenticated JSON API, not HTML login); skipping.")
+                return []
             results = response.json().get("results", [])
             return [
                 {
@@ -975,14 +982,15 @@ def web_search(query: str) -> str:
             if searxng_url:
                 collected_hits.extend(query_searxng(query, base_url=searxng_url))
 
-            try:
-                greenpt_hits = v1_client.websearch(query, count=6, full_page_content="auto")
-                if greenpt_hits:
-                    collected_hits.extend(greenpt_hits)
-                    used_greenpt = True
-            except Exception as e:
-                cloud_note = f"[Cloud search unavailable: {e}. Results below come from fallback search.]"
-                print(f"[Cloud WebSearch] Fallback to local search ({e})", flush=True)
+            if v1_client.is_v1_enabled(require_coop_extensions=True):
+                try:
+                    greenpt_hits = v1_client.websearch(query, count=6, full_page_content="auto")
+                    if greenpt_hits:
+                        collected_hits.extend(greenpt_hits)
+                        used_greenpt = True
+                except Exception as e:
+                    cloud_note = f"[/v1/tools/websearch error: {e}]"
+                    print(f"[Cloud WebSearch] /v1/tools/websearch failed ({e})", flush=True)
 
             if not collected_hits:
                 collected_hits.extend(run_duckduckgo(query))
@@ -1960,6 +1968,51 @@ def set_working_folder(path: str = "", folder: str = "", **kwargs) -> str:
     rp._settings_cache = None
     rp._settings_mtime = 0.0
     return f"Default working folder set to {target}."
+
+
+_VALID_V1_IMAGE_SIZES = frozenset({"512x512", "768x768", "1024x1024", "1024x768", "768x1024"})
+
+
+@track_tool_activity
+def generate_v1_image(prompt: str, size: str = "1024x1024", model: str = "") -> str:
+    """Generate a general non-portrait image via `/v1/images/generations` (e.g. `regolo/qwen-image`).
+
+    Dedicated exclusively to general illustrations, diagrams, landscapes, and assets.
+    Never use for Program character self-portraits (use `generate_local_image` for character portraits).
+    """
+    import uuid
+    import time
+    from sanctuary.core import v1_client
+    from sanctuary.runners.program import get_active_program
+    import sanctuary.state as st
+
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        return "Error: `prompt` is required for generate_v1_image."
+    clean_size = str(size or "1024x1024").strip().lower()
+    if clean_size not in _VALID_V1_IMAGE_SIZES:
+        return f"Error: Invalid image size '{size}'. Choose one of: {', '.join(sorted(_VALID_V1_IMAGE_SIZES))}."
+
+    try:
+        raw_bytes, ext, used_model = v1_client.generate_image(
+            clean_prompt,
+            size=clean_size,
+            model=str(model or "").strip() or None,
+        )
+    except Exception as exc:
+        return f"Error: {exc}"
+
+    active_program = current_speaker_id.get() or get_active_program() or "sebile"
+    uploads_dir = os.path.normpath(os.path.join(st.get_program_dir(active_program), "uploads"))
+    os.makedirs(uploads_dir, exist_ok=True)
+    fname = f"v1img_{int(time.time())}_{uuid.uuid4().hex[:10]}{ext}"
+    out_path = os.path.join(uploads_dir, fname)
+    with open(out_path, "wb") as fp:
+        fp.write(raw_bytes)
+
+    alt = clean_prompt[:80].replace("[", "(").replace("]", ")")
+    return f"![{alt}](/images/uploads/{fname})\nGenerated with `{used_model}` ({clean_size})."
+
 
 
 

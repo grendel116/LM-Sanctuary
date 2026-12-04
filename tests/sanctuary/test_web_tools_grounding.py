@@ -205,8 +205,100 @@ class TestWebToolsGrounding(unittest.TestCase):
                 self.assertEqual(v1_client.resolve_v1_tier_model("deep"), "greenpt/glm-5.3")
                 self.assertEqual(v1_client.resolve_v1_tier_model("vision", has_vision=True), "deepseek-flash-green")
                 self.assertEqual(v1_client.resolve_v1_tier_model("deep", sensitive=True), "glm-tee")
+                self.assertEqual(v1_client.resolve_v1_tier_model("fast", sensitive=True), "tinfoil/gpt-oss-120b")
                 self.assertEqual(v1_client.resolve_v1_tier_model("vision", has_vision=True, sensitive=True), "deepseek-flash-tee")
                 self.assertTrue(v1_client.supports_systemone())
+
+                # Inference Co-op private_tee keeps deep, fast (Tinfoil low gear), vision, and subagents strictly on TEE aliases
+                from sanctuary.core import openhands_harness as _oh
+
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump({**coop_cfg, "routing_policy": "private_tee"}, f)
+                oh_tee = _oh.resolve_v1_config(model="auto", settings_path=tmp_path)
+                self.assertEqual(oh_tee["raw_model"], "glm-tee")
+                self.assertEqual(oh_tee["fast_litellm_model"], "openai/tinfoil/gpt-oss-120b")
+                self.assertEqual(oh_tee["vision_litellm_model"], "openai/deepseek-flash-tee")
+                oh_tee_sub = _oh.resolve_v1_config(model="auto", subagent="researcher", settings_path=tmp_path)
+                self.assertEqual(oh_tee_sub["raw_model"], "tinfoil/gpt-oss-120b")
+                # Metis is strictly skipped under private_tee
+                with patch("requests.post") as m_skip_metis:
+                    self.assertIsNone(v1_client.systemone_decide("state", {"q": {"type": "noul"}}))
+                    m_skip_metis.assert_not_called()
+
+                # Inference Co-op sovereign_zdr selects Regolo open/ZDR models and skips Metis
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump({**coop_cfg, "routing_policy": "sovereign_zdr"}, f)
+                self.assertEqual(v1_client.resolve_v1_tier_model("deep"), "regolo/apertus-70b")
+                self.assertEqual(v1_client.resolve_v1_tier_model("fast"), "regolo/mistral-small-4-119b")
+                self.assertEqual(v1_client.resolve_v1_tier_model("vision", has_vision=True), "regolo/gemma4-31b")
+                oh_zdr = _oh.resolve_v1_config(model="auto", settings_path=tmp_path)
+                self.assertEqual(oh_zdr["raw_model"], "regolo/apertus-70b")
+                self.assertEqual(oh_zdr["fast_litellm_model"], "openai/regolo/mistral-small-4-119b")
+                self.assertIsNone(v1_client.systemone_decide("state", {"q": {"type": "noul"}}))
+
+                # LiteLLM BudgetExceeded & offline ConnectionError trigger downshift, while 401/500 fail loud
+                self.assertTrue(_oh._is_cloud_baton_downshift_error("HTTP 400: Budget has been exceeded! Max budget: 15.0"))
+                self.assertTrue(_oh._is_cloud_baton_downshift_error("APIConnectionError: [Errno 11001] getaddrinfo failed"))
+                self.assertFalse(_oh._is_cloud_baton_downshift_error("APIError status_code=401: invalid api key"))
+                self.assertFalse(_oh._is_cloud_baton_downshift_error("APIError status_code=500: internal server error"))
+                v1_client.clear_quota_cooldown()
+
+                # Dedicated /v1/images/generations (`regolo/qwen-image`) + alias separation from generate_local_image
+                from sanctuary.utils import utils as _utils
+                from sanctuary.tools import tools as _tools
+
+                self.assertEqual(_utils._normalize_tool_name("generate_general_image"), "generate_v1_image")
+                self.assertEqual(_utils._normalize_tool_name("generate_program_portrait"), "generate_local_image")
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(coop_cfg, f)
+                png_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                img_resp = MagicMock(status_code=200, content=b'{"data":[{}]}')
+                img_resp.json.return_value = {"data": [{"b64_json": png_1x1}]}
+                with patch("requests.post", return_value=img_resp) as m_img:
+                    raw_img, ext, used_m = v1_client.generate_image("mountain lake watercolor", size="512x512")
+                    self.assertEqual(ext, ".png")
+                    self.assertEqual(used_m, "regolo/qwen-image")
+                    self.assertGreater(len(raw_img), 20)
+                    self.assertEqual(m_img.call_args[0][0], "https://gateway.inference.coop/v1/images/generations")
+
+                # SearXNG HTML SSO login page (200 text/html) & 403 return [] cleanly without JSONDecodeError
+                html_searx = MagicMock(status_code=200, headers={"Content-Type": "text/html; charset=utf-8"}, text="<html>login</html>")
+                forbidden_searx = MagicMock(status_code=403, headers={"Content-Type": "text/plain"}, text="Forbidden")
+                with patch("requests.get", return_value=html_searx):
+                    self.assertEqual(_tools.query_searxng("test", base_url="https://search.inference.coop"), [])
+                with patch("requests.get", return_value=forbidden_searx):
+                    self.assertEqual(_tools.query_searxng("test", base_url="http://127.0.0.1:8080"), [])
+
+                # Metis borderline calibration in TransmissionController under auto policy
+                from sanctuary.core.transmission import TransmissionController
+
+                metis_resp = MagicMock(status_code=200, content=b'{}')
+                metis_resp.json.return_value = {
+                    "engage_coding": {"true": 0.88, "false": 0.12},
+                    "tier": {"local": 0.05, "fast": 0.15, "deep": 0.80},
+                }
+                with (
+                    patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.36, "casual": 0.31}),
+                    patch("requests.post", return_value=metis_resp),
+                ):
+                    tc = TransmissionController(utterance="Check why the pool shader flickers", routing_policy="auto")
+                    self.assertTrue(tc.coding_engaged)
+                    self.assertEqual(tc.throttle_reason, "metis_coding_intent")
+
+                # Endpoint-agnostic /v1/models discovery (Inference Co-op & custom /v1 hosts)
+                models_resp = MagicMock(
+                    status_code=200,
+                    content=b'{"data":[{"id":"tinfoil/glm-5.3"},{"id":"greenpt/deepseek-v4.1-flash"}]}',
+                )
+                models_resp.json.return_value = {
+                    "data": [{"id": "tinfoil/glm-5.3"}, {"id": "greenpt/deepseek-v4.1-flash"}]
+                }
+                with patch("requests.get", return_value=models_resp) as m_get:
+                    listed = v1_client.list_v1_models(force_refresh=True)
+                    self.assertTrue(listed["ok"])
+                    self.assertEqual(listed["provider"], "inference_coop")
+                    self.assertEqual(listed["models"], ["greenpt/deepseek-v4.1-flash", "tinfoil/glm-5.3"])
+                    self.assertEqual(m_get.call_args[0][0], "https://gateway.inference.coop/v1/models")
 
                 # Custom role-slot override + Regolo Apertus preset
                 with open(tmp_path, "w", encoding="utf-8") as f:

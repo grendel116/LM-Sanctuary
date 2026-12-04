@@ -287,13 +287,17 @@ export async function createThreadsContainer({
   if (text && !isCarouselItem) params.set('text', text);
   if (imageUrl) params.set('image_url', imageUrl);
   if (videoUrl) params.set('video_url', videoUrl);
-  if (altText) params.set('alt_text', altText);
+  if (altText) params.set('alt_text', String(altText).slice(0, 1000));
   if (isCarouselItem) params.set('is_carousel_item', 'true');
   if (replyToId) params.set('reply_to_id', replyToId);
+  let autoLinkAttached = false;
   if (!isCarouselItem) {
     if (mediaType === 'TEXT') {
       const resolvedLink = extractThreadsLinkAttachment(text, linkAttachment);
-      if (resolvedLink) params.set('link_attachment', resolvedLink);
+      if (resolvedLink) {
+        params.set('link_attachment', resolvedLink);
+        autoLinkAttached = !linkAttachment;
+      }
     } else if (linkAttachment && isAllowedSocialUrl(linkAttachment)) {
       params.set('link_attachment', new URL(linkAttachment).href);
     }
@@ -318,6 +322,12 @@ export async function createThreadsContainer({
       });
     } catch (err) {
       lastErr = err;
+      // If Meta's link scraper rejected an auto-extracted link_attachment, retry once with the URL in text only
+      if (autoLinkAttached && params.has('link_attachment') && err instanceof FetchError && err.status !== 401 && err.status !== 403) {
+        params.delete('link_attachment');
+        autoLinkAttached = false;
+        continue;
+      }
       const canRetry = replyToId ? isTransientThreadsLag(err) : isExplicitThreadsLag(err);
       if (attempt + 1 < maxAttempts && canRetry) {
         if (pollDelayMs > 0) await sleep(pollDelayMs * (1 + attempt * 0.75));
@@ -534,6 +544,13 @@ export async function publishThreadsPost({
     quotePostId,
     replyControl,
     pollDelayMs,
+    fetchImpl,
+  });
+  await waitThreadsContainerReady({
+    containerId: carousel.id,
+    accessToken,
+    pollDelayMs,
+    maxPolls: 15,
     fetchImpl,
   });
   return publishThreadsContainer({

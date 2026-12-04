@@ -1,0 +1,4902 @@
+use crate::behavior::BehaviorSystem;
+use crate::camera::SkyrimCamera;
+use crate::input::{GameAction, InputState};
+use crate::selection::{evaluate_selection, SelectionAction, SelectionState};
+use oasis_core::glb_mesh::GlbMesh;
+use oasis_core::opak::OpakArchive;
+use oasis_core::reactions::{ReactionEvent, ReactionPlayer, ReactionsDef};
+use oasis_core::records::{
+    ActivatorKind, ControlScheme, DialogueCameraConfig, EquipSlot, SelectionConfig, WeaponClass,
+};
+use oasis_core::skeleton::{
+    apply_directional_lean, apply_foot_ik_detailed, apply_look_at_ik, apply_tdm_headtrack,
+    mat4_from_trs, mat4_identity, mat4_mul, quat_from_euler_xyz_deg, quat_rotate_vec3,
+    AnimEvalContext, AnimGraphPlayer, AnimationClip, CompiledSkeleton, Mat4, MeleeAttackKind,
+    ReplacerRulesFile, SkeletonDef, MAX_BONES,
+};
+use oasis_core::texture_gen::decode_png_rgba8;
+use oasis_core::vfs::OasisVfs;
+use oasis_core::xpbd::{
+    measure_morphed_actor_regions, ActorSoftbodyCtx, GrabTether, MeasuredActorRegions,
+    PhysicsRigDef, SoftbodyPresetsDef, StaticObstacle, XpbdElementalMat, XpbdWorld,
+};
+use oasis_sim::{ActorIntent, SimWorld, FIXED_DT};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::net::TcpStream;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+const HEAVY_WEAPON_MASS_KG: f32 = 3.5;
+
+pub struct SkinTextureImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub struct LoadedAssets {
+    pub meshes: BTreeMap<String, GlbMesh>,
+    pub textures: BTreeMap<String, SkinTextureImage>,
+    pub skeleton: CompiledSkeleton,
+    pub physics_rig: PhysicsRigDef,
+    pub softbody_presets: SoftbodyPresetsDef,
+    pub reactions: ReactionsDef,
+    pub clips: BTreeMap<String, AnimationClip>,
+    pub rules: ReplacerRulesFile,
+    pub shader_wgsl: String,
+    pub shadow_wgsl: String,
+    pub post_wgsl: String,
+    pub hud_wgsl: String,
+    pub controls: Option<ControlScheme>,
+    pub selection_cfg: SelectionConfig,
+    pub dialogue_cam_cfg: DialogueCameraConfig,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct EquippedWeapon {
+    pub ref_id: String,
+    pub base_editor_id: String,
+    pub mesh_path: String,
+    pub slot: EquipSlot,
+    pub class: WeaponClass,
+    pub grip_offset: [f32; 3],
+    pub grip_euler_deg: [f32; 3],
+    pub mass_kg: f32,
+}
+
+impl EquippedWeapon {
+    pub fn is_shield(&self) -> bool {
+        self.class == WeaponClass::Shield
+    }
+
+    pub fn is_heavy(&self) -> bool {
+        self.class == WeaponClass::Long
+            || (!self.is_shield() && self.mass_kg >= HEAVY_WEAPON_MASS_KG)
+    }
+
+    pub fn requires_two_hands(&self) -> bool {
+        self.is_heavy() || self.class == WeaponClass::Bow
+    }
+
+    pub fn class_prefix(&self) -> &'static str {
+        if self.class == WeaponClass::Bow {
+            return "bow";
+        }
+        if self.is_heavy() {
+            return "long";
+        }
+        match self.class {
+            WeaponClass::Short => "short",
+            WeaponClass::Long => "long",
+            WeaponClass::Bow => "bow",
+            WeaponClass::Shield => "short",
+        }
+    }
+
+    pub fn hold_clip_name(&self) -> &'static str {
+        if self.class == WeaponClass::Bow {
+            return "bow_carry";
+        }
+        if self.is_heavy() {
+            return "long_carry";
+        }
+        match self.class {
+            WeaponClass::Short => "short_carry",
+            WeaponClass::Long => "long_carry",
+            WeaponClass::Bow => "bow_carry",
+            WeaponClass::Shield => "idle_breathe",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EquipHand {
+    Left,
+    Right,
+    TwoHand,
+}
+
+#[derive(Debug, Clone)]
+pub enum HandItem {
+    SpellForcePulse,
+    Weapon(EquippedWeapon),
+}
+
+#[derive(Debug, Clone)]
+pub struct EquippedDraw {
+    pub ref_id: String,
+    pub mesh_path: String,
+    pub world_mat: Mat4,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpellOrbDraw {
+    pub pos: [f32; 3],
+    pub hand: EquipHand,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlayerHands {
+    pub left: Option<HandItem>,
+    pub right: Option<HandItem>,
+    pub two_handed: Option<EquippedWeapon>,
+    pub sheathed: bool,
+}
+
+impl PlayerHands {
+    pub fn equip_to_hand(&mut self, item: HandItem, hand: EquipHand) {
+        if let HandItem::Weapon(w) = &item {
+            if w.is_shield() {
+                self.two_handed = None;
+                self.sheathed = false;
+                if matches!(&self.right, Some(HandItem::Weapon(rw)) if rw.ref_id == w.ref_id) {
+                    self.right = None;
+                }
+                self.left = Some(item);
+                return;
+            }
+            if w.requires_two_hands() || hand == EquipHand::TwoHand {
+                self.left = None;
+                self.right = None;
+                self.two_handed = Some(w.clone());
+                self.sheathed = false;
+                return;
+            }
+        }
+        self.two_handed = None;
+        self.sheathed = false;
+        match hand {
+            EquipHand::Left => {
+                if let HandItem::Weapon(w) = &item {
+                    if matches!(&self.right, Some(HandItem::Weapon(rw)) if rw.ref_id == w.ref_id) {
+                        self.right = None;
+                    }
+                }
+                self.left = Some(item);
+            }
+            EquipHand::Right | EquipHand::TwoHand => {
+                if let HandItem::Weapon(w) = &item {
+                    if matches!(&self.left, Some(HandItem::Weapon(lw)) if lw.ref_id == w.ref_id) {
+                        self.left = None;
+                    }
+                }
+                self.right = Some(item);
+            }
+        }
+    }
+
+    pub fn toggle_spell_in_hand(&mut self, hand: EquipHand) -> bool {
+        let h = if hand == EquipHand::Left { EquipHand::Left } else { EquipHand::Right };
+        if !self.sheathed {
+            if h == EquipHand::Left && matches!(self.left, Some(HandItem::SpellForcePulse)) {
+                self.left = None;
+                return false;
+            }
+            if h == EquipHand::Right && matches!(self.right, Some(HandItem::SpellForcePulse)) {
+                self.right = None;
+                return false;
+            }
+        }
+        self.equip_to_hand(HandItem::SpellForcePulse, h);
+        true
+    }
+
+    pub fn toggle_weapon_in_hand(&mut self, w: EquippedWeapon, hand: EquipHand) -> bool {
+        if w.is_shield() {
+            if !self.sheathed
+                && matches!(&self.left, Some(HandItem::Weapon(lw)) if lw.ref_id == w.ref_id)
+            {
+                self.left = None;
+                return false;
+            }
+            self.equip_to_hand(HandItem::Weapon(w), EquipHand::Left);
+            return true;
+        }
+        if w.requires_two_hands() || hand == EquipHand::TwoHand {
+            if !self.sheathed && self.two_handed.as_ref().is_some_and(|tw| tw.ref_id == w.ref_id) {
+                self.sheathed = true;
+                return false;
+            }
+            self.equip_to_hand(HandItem::Weapon(w), EquipHand::TwoHand);
+            return true;
+        }
+        if !self.sheathed {
+            if hand == EquipHand::Left
+                && matches!(&self.left, Some(HandItem::Weapon(lw)) if lw.ref_id == w.ref_id)
+            {
+                self.left = None;
+                return false;
+            }
+            if hand == EquipHand::Right
+                && matches!(&self.right, Some(HandItem::Weapon(rw)) if rw.ref_id == w.ref_id)
+            {
+                self.right = None;
+                return false;
+            }
+        }
+        let target = if hand == EquipHand::Left { EquipHand::Left } else { EquipHand::Right };
+        self.equip_to_hand(HandItem::Weapon(w), target);
+        true
+    }
+
+    /// SkyUI `[F]` key selection on a Spell:
+    /// 1st press = Left Click (`RH`), 2nd press = adds other hand (`LH+RH`), 3rd press = unequip.
+    pub fn press_f_on_spell(&mut self) -> (EquipHand, bool) {
+        let in_r = !self.sheathed && matches!(self.right, Some(HandItem::SpellForcePulse));
+        let in_l = !self.sheathed && matches!(self.left, Some(HandItem::SpellForcePulse));
+        if !in_r {
+            self.equip_to_hand(HandItem::SpellForcePulse, EquipHand::Right);
+            (EquipHand::Right, true)
+        } else if !in_l {
+            self.equip_to_hand(HandItem::SpellForcePulse, EquipHand::Left);
+            (EquipHand::Left, true)
+        } else {
+            self.left = None;
+            self.right = None;
+            (EquipHand::TwoHand, false)
+        }
+    }
+
+    /// SkyUI `[F]` key selection on a Weapon/Shield:
+    /// Shield -> always `LH`; 2H -> toggles `2H`; 1H -> 1st press `RH` (Left Click), 2nd press `LH`, 3rd unequip.
+    pub fn press_f_on_weapon(&mut self, w: EquippedWeapon) -> (EquipHand, bool) {
+        if w.is_shield() {
+            let eq = self.toggle_weapon_in_hand(w, EquipHand::Left);
+            return (EquipHand::Left, eq);
+        }
+        if w.requires_two_hands() {
+            let eq = self.toggle_weapon_in_hand(w, EquipHand::TwoHand);
+            return (EquipHand::TwoHand, eq);
+        }
+        let in_r = !self.sheathed
+            && matches!(&self.right, Some(HandItem::Weapon(rw)) if rw.ref_id == w.ref_id);
+        let in_l = !self.sheathed
+            && matches!(&self.left, Some(HandItem::Weapon(lw)) if lw.ref_id == w.ref_id);
+        if !in_r && !in_l {
+            self.equip_to_hand(HandItem::Weapon(w), EquipHand::Right);
+            (EquipHand::Right, true)
+        } else if in_r {
+            self.equip_to_hand(HandItem::Weapon(w), EquipHand::Left);
+            (EquipHand::Left, true)
+        } else {
+            self.left = None;
+            (EquipHand::Left, false)
+        }
+    }
+
+    pub fn has_shield_drawn(&self) -> bool {
+        !self.sheathed && matches!(&self.left, Some(HandItem::Weapon(w)) if w.is_shield())
+    }
+
+    pub fn can_block_on_rmb(&self) -> bool {
+        if self.sheathed {
+            return false;
+        }
+        if let Some(tw) = &self.two_handed {
+            return tw.class != WeaponClass::Bow;
+        }
+        if self.has_shield_drawn() {
+            return true;
+        }
+        self.left.is_none()
+            && matches!(&self.right, Some(HandItem::Weapon(w)) if !w.is_shield())
+    }
+
+    pub fn remove_weapon_ref(&mut self, ref_id: &str) {
+        if self.two_handed.as_ref().is_some_and(|w| w.ref_id == ref_id) {
+            self.two_handed = None;
+        }
+        if matches!(&self.left, Some(HandItem::Weapon(w)) if w.ref_id == ref_id) {
+            self.left = None;
+        }
+        if matches!(&self.right, Some(HandItem::Weapon(w)) if w.ref_id == ref_id) {
+            self.right = None;
+        }
+    }
+
+    pub fn has_anything_assigned(&self) -> bool {
+        self.two_handed.is_some() || self.left.is_some() || self.right.is_some()
+    }
+
+    pub fn has_anything_drawn(&self) -> bool {
+        !self.sheathed && self.has_anything_assigned()
+    }
+
+    pub fn primary_drawn_weapon(&self) -> Option<&EquippedWeapon> {
+        if self.sheathed {
+            return None;
+        }
+        if let Some(tw) = &self.two_handed {
+            return Some(tw);
+        }
+        if let Some(HandItem::Weapon(rw)) = &self.right {
+            return Some(rw);
+        }
+        if let Some(HandItem::Weapon(lw)) = &self.left {
+            return Some(lw);
+        }
+        None
+    }
+
+    pub fn drawn_weapon_mass_kg(&self) -> f32 {
+        if self.sheathed {
+            return 0.0;
+        }
+        if let Some(tw) = &self.two_handed {
+            return tw.mass_kg;
+        }
+        let lm = match &self.left {
+            Some(HandItem::Weapon(w)) => w.mass_kg,
+            _ => 0.0,
+        };
+        let rm = match &self.right {
+            Some(HandItem::Weapon(w)) => w.mass_kg,
+            _ => 0.0,
+        };
+        lm + rm
+    }
+
+    pub fn is_weapon_drawn(&self, ref_id: &str) -> bool {
+        !self.sheathed
+            && (self.two_handed.as_ref().is_some_and(|w| w.ref_id == ref_id)
+                || matches!(&self.left, Some(HandItem::Weapon(w)) if w.ref_id == ref_id)
+                || matches!(&self.right, Some(HandItem::Weapon(w)) if w.ref_id == ref_id))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TdmState {
+    pub player_walking: bool,
+    pub player_move_dir: &'static str,
+    pub smooth_yaw_rad: f32,
+    pub last_written_yaw_deg: f32,
+    pub yaw_vel_rad_s: f32,
+    pub lean_roll_rad: f32,
+    pub lean_pitch_rad: f32,
+    pub headtrack_yaw_rad: f32,
+    pub headtrack_pitch_rad: f32,
+    pub was_moving: bool,
+    pub was_grounded: bool,
+    pub was_sprinting_or_running: bool,
+    pub swing_combo_alt: bool,
+    pub swing_total_s: f32,
+    pub bow_aim_pitch_rad: f32,
+    pub bow_aim_weight: f32,
+    pub bow_aim_yaw_residual_rad: f32,
+}
+
+impl Default for TdmState {
+    fn default() -> Self {
+        Self {
+            player_walking: false,
+            player_move_dir: "forward",
+            smooth_yaw_rad: std::f32::consts::PI,
+            last_written_yaw_deg: 180.0,
+            yaw_vel_rad_s: 0.0,
+            lean_roll_rad: 0.0,
+            lean_pitch_rad: 0.0,
+            headtrack_yaw_rad: 0.0,
+            headtrack_pitch_rad: 0.0,
+            was_moving: false,
+            was_grounded: true,
+            was_sprinting_or_running: false,
+            swing_combo_alt: false,
+            swing_total_s: 0.55,
+            bow_aim_pitch_rad: 0.0,
+            bow_aim_weight: 0.0,
+            bow_aim_yaw_residual_rad: 0.0,
+        }
+    }
+}
+
+#[inline]
+fn shortest_angle_diff_rad(from: f32, to: f32) -> f32 {
+    let mut d = (to - from).rem_euclid(std::f32::consts::TAU);
+    if d > std::f32::consts::PI {
+        d -= std::f32::consts::TAU;
+    }
+    d
+}
+
+#[derive(Debug, Clone)]
+pub struct PopBurst {
+    pub pos: [f32; 3],
+    pub age_s: f32,
+    pub duration_s: f32,
+    pub color_rgb: [f32; 3],
+    pub scale: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct FlyingArrow {
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub dir: [f32; 3],
+    pub age_s: f32,
+    pub stuck: bool,
+    pub power: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SiphonBeamVfx {
+    pub source_world: [f32; 3],
+    pub label: String,
+}
+
+pub struct GameSession {
+    pub world: SimWorld,
+    pub assets: LoadedAssets,
+    pub input: InputState,
+    pub camera: SkyrimCamera,
+    pub player_vel_y: f32,
+    pub player_grounded: bool,
+    pub player_moving: bool,
+    pub player_sprinting: bool,
+    pub hands: PlayerHands,
+    pub player_wearing_wrap: bool,
+    pub picked_up_items: BTreeSet<String>,
+    pub tdm: TdmState,
+    pub selection: SelectionState,
+    pub behavior: BehaviorSystem,
+    pub active_prompt: Option<String>,
+    pub sanctuary_url: String,
+    pub time_s: f32,
+    pub xpbd: XpbdWorld,
+    pub anim_players: BTreeMap<String, AnimGraphPlayer>,
+    pub reaction_players: BTreeMap<String, ReactionPlayer>,
+    pub actor_measured_regions: BTreeMap<String, MeasuredActorRegions>,
+    pub actor_palettes: BTreeMap<String, [Mat4; MAX_BONES]>,
+    pub actor_head_world: BTreeMap<String, [f32; 3]>,
+    pub first_person_head_local: [f32; 3],
+    pub actor_equipped_draws: Vec<EquippedDraw>,
+    pub actor_spell_orbs: Vec<SpellOrbDraw>,
+    pub viewport_size: [u32; 2],
+    pub activate_hold_s: f32,
+    pub activate_consumed_grab: bool,
+    pub grab_latched: bool,
+    pub grab_dist: f32,
+    pub active_seat_y: BTreeMap<String, f32>,
+    pub active_seat_yaw_deg: BTreeMap<String, f32>,
+    pub status_flash: Option<(String, f32)>,
+    pub lmb_hold_s: f32,
+    pub rmb_hold_s: f32,
+    pub swing_timer_s: f32,
+    pub swing_hit_applied: bool,
+    pub swing_is_heavy: bool,
+    pub swing_weapon_mass_kg: f32,
+    pub active_swing_kind: MeleeAttackKind,
+    pub active_swing_hand: EquipHand,
+    pub swing_combo_lh_alt: bool,
+    pub block_weight: f32,
+    pub bump_cooldown_s: f32,
+    pub last_impact_vy: f32,
+    pub prev_player_wet: bool,
+    pub pop_bursts: Vec<PopBurst>,
+    pub last_player_hand_world: [f32; 3],
+    pub last_player_left_hand_world: [f32; 3],
+    pub last_player_heart_world: [f32; 3],
+    pub flying_arrows: Vec<FlyingArrow>,
+    pub nocked_arrow: Option<([f32; 3], [f32; 3])>,
+    pub tween_ui: crate::tween_ui::TweenUiState,
+    pub inventory_weapons: Vec<EquippedWeapon>,
+    pub spell_cooldown_s: f32,
+    pub left_cast_pulse_s: f32,
+    pub right_cast_pulse_s: f32,
+    pub siphon_beam: Option<SiphonBeamVfx>,
+}
+
+impl LoadedAssets {
+    pub fn load_from_vfs(vfs: &OasisVfs) -> Result<Self, String> {
+        let skel_raw = vfs.read_to_string("meshes/actors/humanoid/skeleton.yaml")?;
+        let skel_def: SkeletonDef =
+            serde_yaml::from_str(&skel_raw).map_err(|e| format!("Invalid skeleton.yaml: {e}"))?;
+        let skeleton = CompiledSkeleton::from_def(&skel_def)?;
+
+        let rig_raw =
+            vfs.read_to_string("meshes/actors/humanoid/physics/physics_rig.yaml")?;
+        let physics_rig: PhysicsRigDef = serde_yaml::from_str(&rig_raw)
+            .map_err(|e| format!("Invalid physics_rig.yaml: {e}"))?;
+
+        let soft_raw =
+            vfs.read_to_string("meshes/actors/humanoid/physics/softbody_presets.yaml")?;
+        let softbody_presets: SoftbodyPresetsDef = serde_yaml::from_str(&soft_raw)
+            .map_err(|e| format!("Invalid softbody_presets.yaml: {e}"))?;
+
+        let react_raw =
+            vfs.read_to_string("meshes/actors/humanoid/physics/reactions.yaml")?;
+        let reactions: ReactionsDef = serde_yaml::from_str(&react_raw)
+            .map_err(|e| format!("Invalid reactions.yaml: {e}"))?;
+
+        let rules_raw =
+            vfs.read_to_string("meshes/actors/humanoid/animations/replacer_rules.yaml")?;
+        let rules: ReplacerRulesFile = serde_yaml::from_str(&rules_raw)
+            .map_err(|e| format!("Invalid replacer_rules.yaml: {e}"))?;
+
+        let mut clips = BTreeMap::new();
+        let mut meshes = BTreeMap::new();
+        let mut textures = BTreeMap::new();
+
+        for summary in vfs.manifest() {
+            let vp = &summary.virtual_path;
+            if vp.ends_with(".anim.yaml") {
+                let raw = vfs.read_to_string(vp)?;
+                let clip: AnimationClip = serde_yaml::from_str(&raw)
+                    .map_err(|e| format!("Invalid anim '{vp}': {e}"))?;
+                clips.insert(clip.name.clone(), clip);
+            } else if vp.ends_with(".anim.glb") {
+                let bytes = vfs.read_bytes(vp)?;
+                let fname = Path::new(vp)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .strip_suffix(".anim.glb")
+                    .unwrap_or("anim");
+                let loaded = AnimationClip::from_glb_bytes(&bytes, &skeleton, false)?;
+                for mut c in loaded {
+                    if c.name.starts_with("anim_") {
+                        c.name = fname.to_string();
+                    }
+                    clips.insert(c.name.clone(), c);
+                }
+            } else if vp.ends_with(".glb") {
+                let bytes = vfs.read_bytes(vp)?;
+                let parsed = GlbMesh::from_glb_bytes(&bytes)?;
+                meshes.insert(vp.clone(), parsed);
+            } else if vp.ends_with(".png") {
+                let bytes = vfs.read_bytes(vp)?;
+                let (width, height, rgba) = decode_png_rgba8(&bytes)?;
+                textures.insert(
+                    vp.clone(),
+                    SkinTextureImage {
+                        width,
+                        height,
+                        rgba,
+                    },
+                );
+            }
+        }
+
+        let shader_wgsl = vfs.read_to_string("shaders/elemental_pbr.wgsl")?;
+        let shadow_wgsl = vfs.read_to_string("shaders/shadow_depth.wgsl")?;
+        let post_wgsl = vfs.read_to_string("shaders/post_tonemap.wgsl")?;
+        let hud_wgsl = vfs.read_to_string("shaders/hud_overlay.wgsl")?;
+        let controls = vfs
+            .read_to_string("interface/controls.yaml")
+            .ok()
+            .and_then(|raw| serde_yaml::from_str::<ControlScheme>(&raw).ok());
+        let selection_cfg = match vfs.read_to_string("interface/selection.yaml") {
+            Ok(raw) => serde_yaml::from_str::<SelectionConfig>(&raw)
+                .map_err(|e| format!("Invalid interface/selection.yaml: {e}"))?,
+            Err(_) => SelectionConfig::default(),
+        };
+        let dialogue_cam_cfg = match vfs.read_to_string("interface/dialogue_camera.yaml") {
+            Ok(raw) => serde_yaml::from_str::<DialogueCameraConfig>(&raw)
+                .map_err(|e| format!("Invalid interface/dialogue_camera.yaml: {e}"))?,
+            Err(_) => DialogueCameraConfig::default(),
+        };
+
+        Ok(Self {
+            meshes,
+            textures,
+            skeleton,
+            physics_rig,
+            softbody_presets,
+            reactions,
+            clips,
+            rules,
+            shader_wgsl,
+            shadow_wgsl,
+            post_wgsl,
+            hud_wgsl,
+            controls,
+            selection_cfg,
+            dialogue_cam_cfg,
+        })
+    }
+
+    pub fn apply_animation_records(
+        &mut self,
+        vfs: &OasisVfs,
+        records: &[oasis_core::records::ResolvedRecord],
+    ) -> Result<(), String> {
+        for rec in records {
+            if rec.deleted || rec.disabled {
+                continue;
+            }
+            if let oasis_core::records::ResolvedRecordData::Animation {
+                clip_name,
+                duration_s,
+                looping,
+                clip_path,
+                tracks,
+                ..
+            } = &rec.data
+            {
+                if !tracks.is_empty() {
+                    let mut converted = BTreeMap::new();
+                    for (bone, keys) in tracks {
+                        converted.insert(
+                            bone.clone(),
+                            keys.iter()
+                                .map(|k| oasis_core::skeleton::BoneKeyframe {
+                                    time_s: k.time_s,
+                                    rot_deg: k.rot_deg,
+                                    rot_quat: k.rot_quat,
+                                    pos_offset: k.pos_offset,
+                                })
+                                .collect(),
+                        );
+                    }
+                    self.clips.insert(
+                        clip_name.clone(),
+                        AnimationClip {
+                            schema_version: 1,
+                            name: clip_name.clone(),
+                            duration_s: *duration_s,
+                            looping: *looping,
+                            tracks: converted,
+                        },
+                    );
+                } else if let Some(cp) = clip_path {
+                    if !self.clips.contains_key(clip_name) {
+                        if cp.ends_with(".anim.yaml") {
+                            let raw = vfs.read_to_string(cp)?;
+                            let mut clip: AnimationClip = serde_yaml::from_str(&raw)
+                                .map_err(|e| format!("Invalid anim '{cp}': {e}"))?;
+                            clip.name = clip_name.clone();
+                            clip.looping = *looping;
+                            self.clips.insert(clip_name.clone(), clip);
+                        } else if cp.ends_with(".anim.glb") {
+                            let bytes = vfs.read_bytes(cp)?;
+                            let loaded =
+                                AnimationClip::from_glb_bytes(&bytes, &self.skeleton, *looping)?;
+                            if let Some(mut first) = loaded.into_iter().next() {
+                                first.name = clip_name.clone();
+                                first.looping = *looping;
+                                self.clips.insert(clip_name.clone(), first);
+                            }
+                        }
+                    } else if let Some(existing) = self.clips.get_mut(clip_name) {
+                        existing.looping = *looping;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn post_activate_program_async(sanctuary_url: String, body_json: String) {
+    thread::spawn(move || {
+        let trimmed = sanctuary_url
+            .trim_start_matches("http://")
+            .trim_start_matches("https://");
+        let host_port = trimmed.split('/').next().unwrap_or("127.0.0.1:5000");
+        if let Ok(mut stream) = TcpStream::connect(host_port) {
+            let req = format!(
+                "POST /api/oasis/game/activate_program HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body_json.len(),
+                body_json
+            );
+            let _ = stream.write_all(req.as_bytes());
+        }
+    });
+}
+
+fn ground_height_at(pool: Option<&oasis_core::records::WaterPoolSpec>, x: f32, z: f32) -> f32 {
+    if let Some(wp) = pool {
+        if (x - wp.center[0]).abs() <= wp.size[0] * 0.5
+            && (z - wp.center[2]).abs() <= wp.size[2] * 0.5
+        {
+            return -0.55;
+        }
+    }
+    0.0
+}
+
+impl GameSession {
+    pub fn new(
+        opak_path: &Path,
+        loadorder_path: &Path,
+        cell_id: &str,
+        sanctuary_url: String,
+    ) -> Result<Self, String> {
+        let archive = OpakArchive::open_mmap(opak_path)?;
+        let world = SimWorld::from_archive(&archive, cell_id, 42)?;
+        let vfs = OasisVfs::from_loadorder(loadorder_path)?;
+        let mut assets = LoadedAssets::load_from_vfs(&vfs)?;
+        assets.apply_animation_records(&vfs, &archive.payload.records)?;
+
+        for ent in world.entities.iter().filter(|e| e.kind == "Actor") {
+            let Some(preset) = ent.body_preset.as_deref() else { continue };
+            let body_path = ent
+                .body_meshes
+                .get("body")
+                .ok_or_else(|| format!("Actor '{}' has body_preset '{preset}' but no 'body' mesh", ent.ref_id))?;
+            let mesh = assets
+                .meshes
+                .get(body_path)
+                .ok_or_else(|| format!("Actor '{}' body mesh '{body_path}' not in VFS", ent.ref_id))?;
+            let low = format!("{preset}_low");
+            if !mesh.morph_targets.iter().any(|t| t.name == low) {
+                let available: Vec<&str> = mesh
+                    .morph_targets
+                    .iter()
+                    .filter_map(|t| t.name.strip_suffix("_low"))
+                    .collect();
+                return Err(format!(
+                    "Actor '{}' body_preset '{preset}' not found in '{body_path}' (available: {})",
+                    ent.ref_id,
+                    available.join(", ")
+                ));
+            }
+        }
+
+        let mut xpbd = XpbdWorld::new(
+            world.cell.bounds_m,
+            world.cell.water_pool.clone(),
+            &assets.physics_rig,
+        );
+        let mut anim_players = BTreeMap::new();
+        let mut reaction_players = BTreeMap::new();
+        let mut active_seat_y = BTreeMap::new();
+        let mut actor_measured_regions = BTreeMap::new();
+
+        for ent in &world.entities {
+            if ent.kind == "Actor" {
+                let is_player = ent.ref_id == "visitor_01";
+                xpbd.add_actor_rig(
+                    &ent.ref_id,
+                    ent.position,
+                    ent.rotation_deg[1],
+                    ent.scale,
+                    is_player,
+                    ent.mass_kg,
+                    &assets.skeleton,
+                    &assets.physics_rig,
+                );
+                if let Some(body_path) = ent.body_meshes.get("body") {
+                    if let Some(mesh) = assets.meshes.get(body_path) {
+                        let morphed =
+                            mesh.evaluate_morphed_vertices(ent.body_preset.as_deref(), ent.body_weight);
+                        let is_female = ent.sex.as_deref() == Some("female");
+                        actor_measured_regions.insert(
+                            ent.ref_id.clone(),
+                            measure_morphed_actor_regions(&morphed, is_female),
+                        );
+                    }
+                }
+                anim_players.insert(ent.ref_id.clone(), AnimGraphPlayer::default());
+                reaction_players.insert(ent.ref_id.clone(), ReactionPlayer::new());
+                if !is_player && ent.posture.starts_with("sitting") {
+                    active_seat_y.insert(ent.ref_id.clone(), 0.19);
+                }
+            } else if ent.base_editor_id == "core:item_basalt_pillar" {
+                xpbd.static_obstacles.push(StaticObstacle::Cylinder {
+                    center: ent.position,
+                    radius: 0.48 * ent.scale,
+                    half_height: 2.6 * ent.scale,
+                });
+            } else if ent.base_editor_id == "core:light_ember_brazier" {
+                xpbd.static_obstacles.push(StaticObstacle::Cylinder {
+                    center: ent.position,
+                    radius: 0.36 * ent.scale,
+                    half_height: 0.52 * ent.scale,
+                });
+            } else if ent.base_editor_id == "core:item_poolside_lounge" {
+                let p = ent.position;
+                let s = ent.scale;
+                let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
+                let rot_off = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
+                    [p[0] + (lx * cy + lz * sy) * s, p[1] + ly * s, p[2] + (-lx * sy + lz * cy) * s]
+                };
+                let rot_half = |hx: f32, hy: f32, hz: f32| -> [f32; 3] {
+                    [
+                        (hx * cy.abs() + hz * sy.abs()) * s,
+                        hy * s,
+                        (hx * sy.abs() + hz * cy.abs()) * s,
+                    ]
+                };
+                // Seat deck + backrest + left/right rolled bolster armrests
+                xpbd.static_obstacles.push(StaticObstacle::Box {
+                    center: rot_off(0.0, -0.145, 0.0),
+                    half: rot_half(1.28, 0.235, 0.51),
+                });
+                xpbd.static_obstacles.push(StaticObstacle::Box {
+                    center: rot_off(0.0, 0.24, -0.38),
+                    half: rot_half(1.24, 0.24, 0.14),
+                });
+                for sx in [-1.17f32, 1.17] {
+                    xpbd.static_obstacles.push(StaticObstacle::Box {
+                        center: rot_off(sx, 0.12, 0.06),
+                        half: rot_half(0.11, 0.11, 0.36),
+                    });
+                }
+            } else if ent.base_editor_id == "sanctuary:item_interior_castle_door" {
+                let p = ent.position;
+                let s = ent.scale;
+                // Recessed sealed gate leaves + flanking stone jambs
+                xpbd.static_obstacles.push(StaticObstacle::Box {
+                    center: [p[0], p[1] + 1.50 * s, p[2]],
+                    half: [0.92 * s, 1.50 * s, 0.14 * s],
+                });
+                for sx in [-1.05f32, 1.05] {
+                    xpbd.static_obstacles.push(StaticObstacle::Box {
+                        center: [p[0] + sx * s, p[1] + 1.55 * s, p[2]],
+                        half: [0.20 * s, 1.55 * s, 0.21 * s],
+                    });
+                }
+            } else if ent
+                .activators
+                .iter()
+                .any(|a| a.kind == ActivatorKind::Pickup)
+            {
+                let xmat = XpbdElementalMat::from_ratios(
+                    ent.material.metallic,
+                    ent.material.mineral_ratio,
+                    ent.material.fiber_ratio,
+                    ent.material.organic_ratio,
+                );
+                let is_shield_prop = ent
+                    .activators
+                    .iter()
+                    .any(|a| a.weapon_class == Some(WeaponClass::Shield));
+                if !is_shield_prop
+                    && (ent.activators.iter().any(|a| a.equip_slot.is_some())
+                        || ent.dimensions_m[1] > ent.dimensions_m[0] * 2.2)
+                {
+                    let half_h = (ent.dimensions_m[1] * 0.42 * ent.scale).max(0.15);
+                    let radius = (ent.dimensions_m[0] * 0.24 * ent.scale).max(0.045);
+                    xpbd.add_dynamic_capsule_with_mat(
+                        &ent.ref_id,
+                        ent.position,
+                        ent.rotation_quat,
+                        half_h,
+                        radius,
+                        ent.mass_kg,
+                        ent.volume_m3,
+                        xmat,
+                    );
+                } else if ent.base_editor_id == "core:item_plush_cushion"
+                    || ent.dimensions_m[1] < ent.dimensions_m[0] * 0.55
+                {
+                    let radius = (ent.dimensions_m[0] * 0.5 * ent.scale).max(0.12);
+                    let half_thick = (ent.dimensions_m[1] * 0.5 * ent.scale).max(0.05);
+                    xpbd.add_dynamic_cushion_with_mat(
+                        &ent.ref_id,
+                        ent.position,
+                        ent.rotation_quat,
+                        radius,
+                        half_thick,
+                        ent.mass_kg,
+                        ent.volume_m3,
+                        xmat,
+                    );
+                } else {
+                    let half = [
+                        (ent.dimensions_m[0] * 0.5 * ent.scale).max(0.06),
+                        (ent.dimensions_m[1] * 0.5 * ent.scale).max(0.06),
+                        (ent.dimensions_m[2] * 0.5 * ent.scale).max(0.06),
+                    ];
+                    xpbd.add_dynamic_box_with_mat(
+                        &ent.ref_id,
+                        ent.position,
+                        ent.rotation_quat,
+                        half,
+                        ent.mass_kg,
+                        ent.volume_m3,
+                        xmat,
+                    );
+                }
+            }
+        }
+
+        let input = InputState::from_control_scheme(assets.controls.as_ref());
+
+        Ok(Self {
+            world,
+            assets,
+            input,
+            camera: SkyrimCamera::default(),
+            player_vel_y: 0.0,
+            player_grounded: true,
+            player_moving: false,
+            player_sprinting: false,
+            hands: PlayerHands::default(),
+            player_wearing_wrap: false,
+            picked_up_items: BTreeSet::new(),
+            tdm: TdmState::default(),
+            selection: SelectionState::default(),
+            behavior: BehaviorSystem::default(),
+            active_prompt: None,
+            sanctuary_url,
+            time_s: 0.0,
+            xpbd,
+            anim_players,
+            reaction_players,
+            actor_measured_regions,
+            actor_palettes: BTreeMap::new(),
+            actor_head_world: BTreeMap::new(),
+            first_person_head_local: [0.0, 1.57, 0.0],
+            actor_equipped_draws: Vec::new(),
+            actor_spell_orbs: Vec::new(),
+            viewport_size: [1600, 900],
+            activate_hold_s: 0.0,
+            activate_consumed_grab: false,
+            grab_latched: false,
+            grab_dist: 2.2,
+            active_seat_y,
+            active_seat_yaw_deg: BTreeMap::new(),
+            status_flash: None,
+            lmb_hold_s: 0.0,
+            rmb_hold_s: 0.0,
+            swing_timer_s: 0.0,
+            swing_hit_applied: false,
+            swing_is_heavy: false,
+            swing_weapon_mass_kg: 2.0,
+            active_swing_kind: MeleeAttackKind::SwipeRight,
+            active_swing_hand: EquipHand::Right,
+            swing_combo_lh_alt: false,
+            block_weight: 0.0,
+            bump_cooldown_s: 0.0,
+            last_impact_vy: 0.0,
+            prev_player_wet: false,
+            pop_bursts: Vec::new(),
+            last_player_hand_world: [0.0, 1.05, 0.0],
+            last_player_left_hand_world: [0.0, 1.05, 0.0],
+            last_player_heart_world: [0.0, 1.28, 4.2],
+            flying_arrows: Vec::new(),
+            nocked_arrow: None,
+            tween_ui: crate::tween_ui::TweenUiState::default(),
+            inventory_weapons: Vec::new(),
+            spell_cooldown_s: 0.0,
+            left_cast_pulse_s: 0.0,
+            right_cast_pulse_s: 0.0,
+            siphon_beam: None,
+        })
+    }
+
+    pub fn spawn_hand_pop(&mut self, hand: EquipHand, is_pickup: bool, scale: f32) {
+        match hand {
+            EquipHand::Left => {
+                self.spawn_pop_burst(self.last_player_left_hand_world, is_pickup, scale);
+            }
+            EquipHand::Right => {
+                self.spawn_pop_burst(self.last_player_hand_world, is_pickup, scale);
+            }
+            EquipHand::TwoHand => {
+                self.spawn_pop_burst(self.last_player_left_hand_world, is_pickup, scale * 0.92);
+                self.spawn_pop_burst(self.last_player_hand_world, is_pickup, scale * 0.92);
+            }
+        }
+    }
+
+    pub fn spawn_active_hands_pop(&mut self, is_pickup: bool, scale: f32) {
+        if self.hands.two_handed.is_some() {
+            self.spawn_hand_pop(EquipHand::TwoHand, is_pickup, scale);
+            return;
+        }
+        let has_l = self.hands.left.is_some();
+        let has_r = self.hands.right.is_some();
+        if has_l {
+            self.spawn_hand_pop(EquipHand::Left, is_pickup, scale);
+        }
+        if has_r {
+            self.spawn_hand_pop(EquipHand::Right, is_pickup, scale);
+        }
+    }
+
+    pub fn spawn_pop_burst(&mut self, pos: [f32; 3], is_pickup: bool, scale: f32) {
+        if self.pop_bursts.len() >= 8 {
+            self.pop_bursts.remove(0);
+        }
+        self.pop_bursts.push(PopBurst {
+            pos,
+            age_s: 0.0,
+            duration_s: 0.28,
+            color_rgb: if is_pickup {
+                [1.0, 0.88, 0.52]
+            } else {
+                [0.62, 0.92, 1.0]
+            },
+            scale,
+        });
+    }
+
+    pub(crate) fn camera_forward(&self) -> [f32; 3] {
+        let (sy, cy) = self.camera.yaw.sin_cos();
+        let (sp, cp) = self.camera.pitch.sin_cos();
+        [sy * cp, sp, cy * cp]
+    }
+
+    pub(crate) fn current_player_pos(&self) -> [f32; 3] {
+        self.world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .map(|e| e.position)
+            .unwrap_or([0.0, 0.0, 4.2])
+    }
+
+    pub fn camera_head_pos(&self) -> [f32; 3] {
+        let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == "visitor_01") else {
+            return [0.0, 1.57, 4.2];
+        };
+        if self.actor_head_world.contains_key("visitor_01") {
+            let rot = quat_from_euler_xyz_deg(ent.rotation_deg);
+            let off = quat_rotate_vec3(rot, self.first_person_head_local);
+            return [
+                ent.position[0] + off[0],
+                ent.position[1] + off[1],
+                ent.position[2] + off[2],
+            ];
+        }
+        let mut y = ent.position[1] + if self.input.sneaking { 1.24 } else { 1.57 };
+        if let Some(&seat_y) = self.active_seat_y.get("visitor_01") {
+            y += (seat_y + 0.085) - 0.90;
+        }
+        [ent.position[0], y, ent.position[2]]
+    }
+
+    pub fn close_dialogue_all(&mut self) {
+        self.behavior.close_dialogue();
+        self.camera.exit_dialogue(&self.assets.dialogue_cam_cfg);
+    }
+
+    pub fn on_dialogue_left_click(&mut self) {
+        let closed = self.behavior.on_left_click(
+            &mut self.world,
+            &self.sanctuary_url,
+            self.input.cursor_pos,
+            self.viewport_size[0],
+            self.viewport_size[1],
+            self.assets.dialogue_cam_cfg.hide_menu_while_speaking,
+        );
+        if closed {
+            self.camera.exit_dialogue(&self.assets.dialogue_cam_cfg);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn on_dialogue_pov_key(&mut self, down: bool) {
+        let player_head = self.camera_head_pos();
+        let room_half = self.world.cell.bounds_m[0] * 0.5;
+        self.camera.on_dialogue_pov_key(
+            down,
+            player_head,
+            room_half,
+            &self.assets.dialogue_cam_cfg,
+        );
+    }
+
+    pub fn on_dialogue_pov_scroll(&mut self, scroll: f32) {
+        let player_head = self.camera_head_pos();
+        let room_half = self.world.cell.bounds_m[0] * 0.5;
+        self.camera.on_dialogue_scroll_zoom(
+            scroll,
+            player_head,
+            room_half,
+            &self.assets.dialogue_cam_cfg,
+        );
+    }
+
+    pub fn step_frame(&mut self, dt: f32) {
+        self.time_s += dt;
+        let dt = dt.clamp(0.001, 0.05);
+        self.bump_cooldown_s = (self.bump_cooldown_s - dt).max(0.0);
+        self.spell_cooldown_s = (self.spell_cooldown_s - dt).max(0.0);
+        self.left_cast_pulse_s = (self.left_cast_pulse_s - dt * 3.8).max(0.0);
+        self.right_cast_pulse_s = (self.right_cast_pulse_s - dt * 3.8).max(0.0);
+        self.siphon_beam = None;
+        let dialogue_locked = self.camera.is_gameplay_input_locked();
+
+        if !dialogue_locked {
+            if self.input.take_pressed(GameAction::TweenMenu) {
+                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::TweenHub);
+            }
+            if self.input.take_pressed(GameAction::Bag) {
+                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::Bag);
+            }
+            if self.input.take_pressed(GameAction::Synthesis) {
+                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::Synthesis);
+            }
+            if self.input.take_pressed(GameAction::Social) {
+                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::Social);
+            }
+            if self.input.take_pressed(GameAction::WorldMap) {
+                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::WorldMap);
+            }
+            if self.input.take_pressed(GameAction::Favorites) {
+                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::QuickFavorites);
+            }
+            if !self.tween_ui.is_open() {
+                for (slot, act) in [
+                    (0usize, GameAction::Quick1),
+                    (1usize, GameAction::Quick2),
+                    (2usize, GameAction::Quick3),
+                    (3usize, GameAction::Quick4),
+                ] {
+                    if self.input.take_pressed(act) {
+                        crate::tween_ui::activate_quick_slot(self, slot);
+                    }
+                }
+            }
+        }
+        let ui_locked = dialogue_locked || self.tween_ui.is_open();
+
+        if !ui_locked {
+            if self.input.take_pressed(GameAction::TogglePov) {
+                self.camera.toggle_pov();
+            }
+            if self.xpbd.grab_tether.is_some() && self.input.scroll_delta.abs() > 0.01 {
+                self.grab_dist = (self.grab_dist + self.input.scroll_delta * 0.25).clamp(1.0, 4.5);
+            } else if self
+                .input
+                .is_key_name_held(&self.assets.selection_cfg.cycle_modifier_key)
+                && self.input.scroll_delta.abs() > 0.01
+            {
+                self.selection.apply_cycle_scroll(self.input.scroll_delta);
+            } else {
+                self.camera.apply_scroll(self.input.scroll_delta);
+            }
+            if self.input.cursor_locked {
+                self.camera.apply_mouse_look(self.input.mouse_delta);
+            }
+        } else {
+            let _ = self.input.take_pressed(GameAction::TogglePov);
+            let _ = self.input.take_pressed(GameAction::Jump);
+            let _ = self.input.take_pressed(GameAction::ReadyWeapon);
+            let _ = self.input.take_pressed(GameAction::Activate);
+            self.input.lmb_held = false;
+            self.input.lmb_pressed = false;
+            self.input.lmb_released = false;
+            self.input.rmb_held = false;
+            self.input.rmb_pressed = false;
+            self.input.rmb_released = false;
+            self.lmb_hold_s = 0.0;
+            self.rmb_hold_s = 0.0;
+            self.swing_timer_s = 0.0;
+            self.block_weight = 0.0;
+            self.world.player_block_mitigation = 0.0;
+        }
+        self.camera.update_zoom(dt);
+
+        let player_ragdolled = self
+            .xpbd
+            .actors
+            .iter()
+            .find(|a| a.is_player)
+            .is_some_and(|a| a.is_ragdolled());
+        let siphoning = !ui_locked && !player_ragdolled && self.input.is_held(GameAction::Siphon);
+
+        // Player movement relative to camera yaw (holding [E] Siphon roots Visitor in place!)
+        let mut fwd = 0.0f32;
+        let mut strafe = 0.0f32;
+        if !ui_locked && !siphoning {
+            if self.input.is_held(GameAction::Forward) || self.input.auto_move {
+                fwd += 1.0;
+            }
+            if self.input.is_held(GameAction::Back) {
+                fwd -= 1.0;
+            }
+            if self.input.is_held(GameAction::StrafeRight) {
+                strafe += 1.0;
+            }
+            if self.input.is_held(GameAction::StrafeLeft) {
+                strafe -= 1.0;
+            }
+        }
+
+        let mag = (fwd * fwd + strafe * strafe).sqrt();
+        self.player_moving = !siphoning && mag > 0.01;
+        let walking = (!self.input.always_run) ^ self.input.is_held(GameAction::WalkHold);
+        self.tdm.player_walking = walking;
+        self.player_sprinting =
+            self.player_moving && self.input.is_held(GameAction::Sprint) && !self.input.sneaking;
+        if self.player_sprinting && !self.world.try_spend_stamina(12.0 * dt) {
+            self.player_sprinting = false;
+        }
+
+        if !ui_locked
+            && !siphoning
+            && !player_ragdolled
+            && self.input.take_pressed(GameAction::Jump)
+            && self.player_grounded
+            && self.world.try_spend_stamina(10.0)
+        {
+            self.player_vel_y = 4.6;
+            self.player_grounded = false;
+            if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                ap.trigger_action("hop_launch", true);
+            }
+        }
+
+        let pool_spec = self.world.cell.water_pool.clone();
+        let bounds = self.world.cell.bounds_m;
+
+        for b in &mut self.pop_bursts {
+            b.age_s += dt;
+        }
+        self.pop_bursts.retain(|b| b.age_s < b.duration_s);
+
+        let player_pos = if player_ragdolled {
+            self.xpbd
+                .actors
+                .iter()
+                .find(|a| a.is_player)
+                .and_then(|a| a.body_indices.first().copied())
+                .map(|bi| self.xpbd.bodies[bi].pos)
+                .unwrap_or([0.0, 0.9, 4.2])
+        } else {
+            self.world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "visitor_01")
+                .map(|e| e.position)
+                .unwrap_or([0.0, 0.0, 4.2])
+        };
+        let cam_head_pos = if player_ragdolled {
+            [player_pos[0], player_pos[1] + 0.35, player_pos[2]]
+        } else {
+            self.camera_head_pos()
+        };
+        let (cam_eye, sight_dir) = self.camera.sight_ray(cam_head_pos, bounds[0] * 0.5);
+        let cam_fwd = self.camera_forward();
+
+        if !ui_locked && self.input.take_pressed(GameAction::ReadyWeapon) {
+            if self.hands.has_anything_drawn() {
+                self.spawn_active_hands_pop(false, 1.0);
+                self.hands.sheathed = true;
+                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                    if ap.overlay_hold_end {
+                        ap.clear_overlay();
+                    }
+                }
+                if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                    self.xpbd.add_actor_impact(pai, [cam_fwd[0] * 0.08, -0.06, cam_fwd[2] * 0.08]);
+                }
+            } else {
+                let max_r = self.assets.selection_cfg.max_interaction_range_m;
+                let near_weapon = self.world.entities.iter().filter_map(|w| {
+                    if self.picked_up_items.contains(&w.ref_id) {
+                        return None;
+                    }
+                    let act = w.activators.iter().find(|a| {
+                        a.kind == ActivatorKind::Pickup
+                            && a.equip_slot.is_some()
+                            && a.weapon_class.is_some()
+                    })?;
+                    let dx = w.position[0] - player_pos[0];
+                    let dz = w.position[2] - player_pos[2];
+                    let d = (dx * dx + dz * dz).sqrt();
+                    if d <= max_r {
+                        Some((d, EquippedWeapon {
+                            ref_id: w.ref_id.clone(),
+                            base_editor_id: w.base_editor_id.clone(),
+                            mesh_path: w.mesh_path.clone().unwrap_or_default(),
+                            slot: act.equip_slot?,
+                            class: act.weapon_class?,
+                            grip_offset: act.offset,
+                            grip_euler_deg: act.grip_euler_deg,
+                            mass_kg: w.mass_kg,
+                        }))
+                    } else {
+                        None
+                    }
+                }).min_by(|a, b| a.0.total_cmp(&b.0));
+
+                if let Some((_, eq)) = near_weapon {
+                    self.picked_up_items.insert(eq.ref_id.clone());
+                    if !self.inventory_weapons.iter().any(|w| w.ref_id == eq.ref_id) {
+                        self.inventory_weapons.push(eq.clone());
+                    }
+                    self.xpbd.set_prop_active(&eq.ref_id, false);
+                    let target_hand = if eq.is_shield() {
+                        EquipHand::Left
+                    } else if eq.requires_two_hands() {
+                        EquipHand::TwoHand
+                    } else if matches!(self.hands.right, Some(HandItem::Weapon(_))) && self.hands.left.is_none() {
+                        EquipHand::Left
+                    } else {
+                        EquipHand::Right
+                    };
+                    self.hands.equip_to_hand(HandItem::Weapon(eq), target_hand);
+                    self.spawn_hand_pop(target_hand, true, 1.05);
+                    if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                        self.xpbd.add_actor_impact(pai, [0.0, 0.14, 0.0]);
+                    }
+                } else if self.hands.has_anything_assigned() {
+                    self.hands.sheathed = false;
+                    self.spawn_active_hands_pop(true, 1.0);
+                } else {
+                    self.status_flash = Some((
+                        "Pick up a weapon with [F] or equip in Bag [B]".to_string(),
+                        1.5,
+                    ));
+                }
+            }
+        }
+
+        // Unified 1st & 3rd person selection evaluation
+        evaluate_selection(
+            &mut self.selection,
+            &self.assets.selection_cfg,
+            &self.world,
+            &self.xpbd,
+            &self.camera,
+            player_pos,
+            cam_head_pos,
+            self.input.sneaking,
+            self.hands.primary_drawn_weapon(),
+            &self.picked_up_items,
+            dt,
+        );
+
+        if let Some((msg, rem)) = &mut self.status_flash {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.status_flash = None;
+            } else {
+                self.active_prompt = Some(msg.clone());
+            }
+        }
+        if self.status_flash.is_none() {
+            self.active_prompt = self
+                .selection
+                .focused
+                .as_ref()
+                .map(|f| f.window_prompt.clone());
+        }
+
+        // Unified Hold-[F] Toggle Lift vs Tap-[F] Activate
+        let pressed_activate = if ui_locked {
+            false
+        } else {
+            self.input.take_pressed(GameAction::Activate)
+        };
+        if ui_locked {
+            self.selection.hold_progress = 0.0;
+            self.activate_hold_s = 0.0;
+            self.activate_consumed_grab = false;
+        } else if self.grab_latched {
+            self.selection.hold_progress = 0.0;
+            if let Some(tether) = &mut self.xpbd.grab_tether {
+                tether.target_world = [
+                    cam_eye[0] + sight_dir[0] * self.grab_dist,
+                    (cam_eye[1] + sight_dir[1] * self.grab_dist).max(0.10),
+                    cam_eye[2] + sight_dir[2] * self.grab_dist,
+                ];
+                self.active_prompt =
+                    Some("[F] Drop Object | [Wheel] Distance".to_string());
+                if pressed_activate {
+                    let drop_pop_pos = tether.target_world;
+                    self.xpbd.grab_tether = None;
+                    self.grab_latched = false;
+                    self.activate_consumed_grab = true;
+                    self.spawn_pop_burst(drop_pop_pos, false, 0.85);
+                }
+            } else {
+                self.grab_latched = false;
+            }
+            if !self.input.is_held(GameAction::Activate) {
+                self.activate_hold_s = 0.0;
+                self.activate_consumed_grab = false;
+            }
+        } else if self.input.is_held(GameAction::Activate) {
+            let two_hands_occupied = !self.hands.sheathed && self.hands.two_handed.is_some();
+            self.activate_hold_s += dt;
+            self.selection.hold_progress = if self.activate_consumed_grab || two_hands_occupied {
+                0.0
+            } else {
+                (self.activate_hold_s / 0.22).clamp(0.0, 1.0)
+            };
+            if self.activate_hold_s >= 0.22 && !self.activate_consumed_grab && !two_hands_occupied {
+                let mut latched = false;
+                if let Some(focused) = &self.selection.focused {
+                    if let Some(body_idx) = focused.lift_body_idx {
+                        let b = &self.xpbd.bodies[body_idx];
+                        let pickup_anc = focused.lift_local_anchor;
+                        let anc_w_off = quat_rotate_vec3(b.rot, pickup_anc);
+                        let anc_w = [
+                            b.pos[0] + anc_w_off[0],
+                            b.pos[1] + anc_w_off[1],
+                            b.pos[2] + anc_w_off[2],
+                        ];
+                        self.grab_dist = ((anc_w[0] - cam_eye[0]).powi(2)
+                            + (anc_w[1] - cam_eye[1]).powi(2)
+                            + (anc_w[2] - cam_eye[2]).powi(2))
+                        .sqrt()
+                        .clamp(0.85, 4.2);
+                        self.xpbd.grab_tether = Some(GrabTether {
+                            body_idx,
+                            local_anchor: pickup_anc,
+                            target_world: [
+                                cam_eye[0] + sight_dir[0] * self.grab_dist,
+                                (cam_eye[1] + sight_dir[1] * self.grab_dist).max(0.10),
+                                cam_eye[2] + sight_dir[2] * self.grab_dist,
+                            ],
+                            compliance: 0.00005,
+                            damping: 14.0,
+                        });
+                        self.grab_latched = true;
+                        self.activate_consumed_grab = true;
+                        latched = true;
+                        self.spawn_pop_burst(anc_w, true, 0.85);
+                    }
+                }
+                if !latched {
+                    let max_r = self.assets.selection_cfg.max_interaction_range_m;
+                    let cam_to_p = ((player_pos[0] - cam_eye[0]) * sight_dir[0]
+                        + (player_pos[1] + 1.02 - cam_eye[1]) * sight_dir[1]
+                        + (player_pos[2] - cam_eye[2]) * sight_dir[2])
+                        .max(0.0);
+                    let grab_start = [
+                        cam_eye[0] + sight_dir[0] * cam_to_p,
+                        cam_eye[1] + sight_dir[1] * cam_to_p,
+                        cam_eye[2] + sight_dir[2] * cam_to_p,
+                    ];
+                    if let Some((body_idx, local_anc, _hit_dist)) = self
+                        .xpbd
+                        .raycast_grab_target(grab_start, sight_dir, max_r, Some("visitor_01"))
+                    {
+                        let b = &self.xpbd.bodies[body_idx];
+                        let body_mass = (1.0 / b.inv_mass.max(1e-4)).max(0.25);
+                        if body_mass <= oasis_core::xpbd::MAX_LIFT_MASS_KG || b.owner_actor.is_some() {
+                            let anc_w_off = quat_rotate_vec3(b.rot, local_anc);
+                            let anc_w = [
+                                b.pos[0] + anc_w_off[0],
+                                b.pos[1] + anc_w_off[1],
+                                b.pos[2] + anc_w_off[2],
+                            ];
+                            self.grab_dist = ((anc_w[0] - cam_eye[0]).powi(2)
+                                + (anc_w[1] - cam_eye[1]).powi(2)
+                                + (anc_w[2] - cam_eye[2]).powi(2))
+                            .sqrt()
+                            .clamp(0.85, 4.2);
+                            self.xpbd.grab_tether = Some(GrabTether {
+                                body_idx,
+                                local_anchor: local_anc,
+                                target_world: [
+                                    cam_eye[0] + sight_dir[0] * self.grab_dist,
+                                    (cam_eye[1] + sight_dir[1] * self.grab_dist).max(0.10),
+                                    cam_eye[2] + sight_dir[2] * self.grab_dist,
+                                ],
+                                compliance: 0.00005,
+                                damping: 14.0,
+                            });
+                            self.grab_latched = true;
+                            self.activate_consumed_grab = true;
+                            self.spawn_pop_burst(anc_w, true, 0.85);
+                        }
+                    }
+                }
+            }
+        } else {
+            self.selection.hold_progress = 0.0;
+            if self.activate_hold_s > 0.0 && !self.activate_consumed_grab {
+                if let Some(action) = self.selection.focused.as_ref().map(|f| f.action.clone()) {
+                    match action {
+                        SelectionAction::Program(ref_id) => {
+                            if self.camera.in_dialogue() {
+                                self.close_dialogue_all();
+                            } else if let Some(seb_info) = self
+                                .world
+                                .entities
+                                .iter()
+                                .find(|e| e.ref_id == ref_id)
+                                .map(|s| (s.position, s.posture.clone()))
+                            {
+                                let fallback_h = if seb_info.1.starts_with("sitting") {
+                                    1.20
+                                } else {
+                                    1.52
+                                };
+                                let head_w = self
+                                    .actor_head_world
+                                    .get(&ref_id)
+                                    .copied()
+                                    .unwrap_or([
+                                        seb_info.0[0],
+                                        seb_info.0[1] + fallback_h,
+                                        seb_info.0[2],
+                                    ]);
+                                self.camera.enter_dialogue(
+                                    head_w,
+                                    cam_head_pos,
+                                    bounds[0] * 0.5,
+                                    &self.assets.dialogue_cam_cfg,
+                                );
+                                let _ = self.world.apply_intent(
+                                    &ref_id,
+                                    ActorIntent::LookAt {
+                                        target_id: "visitor_01".to_string(),
+                                    },
+                                );
+                                let _ = self.world.apply_intent(
+                                    &ref_id,
+                                    ActorIntent::PulseField { intensity: 2.4 },
+                                );
+                                self.behavior.open_dialogue(&self.world, &ref_id, &self.sanctuary_url);
+                                let payload = serde_json::json!({
+                                    "program_id": "sebile",
+                                    "actor_id": ref_id,
+                                    "player_pos": player_pos,
+                                    "sebile_posture": seb_info.1,
+                                })
+                                .to_string();
+                                post_activate_program_async(self.sanctuary_url.clone(), payload);
+                            }
+                        }
+                        SelectionAction::EquipWeapon(eq) => {
+                            self.picked_up_items.insert(eq.ref_id.clone());
+                            if !self.inventory_weapons.iter().any(|w| w.ref_id == eq.ref_id) {
+                                self.inventory_weapons.push(eq.clone());
+                            }
+                            self.xpbd.set_prop_active(&eq.ref_id, false);
+                            let target_hand = if eq.is_shield() {
+                                EquipHand::Left
+                            } else if eq.requires_two_hands() {
+                                EquipHand::TwoHand
+                            } else if matches!(self.hands.right, Some(HandItem::Weapon(_)))
+                                && self.hands.left.is_none()
+                            {
+                                EquipHand::Left
+                            } else {
+                                EquipHand::Right
+                            };
+                            self.hands.equip_to_hand(HandItem::Weapon(eq), target_hand);
+                            self.spawn_hand_pop(target_hand, true, 1.05);
+                            if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                                self.xpbd.add_actor_impact(pai, [0.0, 0.14, 0.0]);
+                            }
+                        }
+                        SelectionAction::Sit {
+                            seat_pos,
+                            yaw_deg,
+                            posture,
+                        } => {
+                            if let Some(player) =
+                                self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01")
+                            {
+                                player.position = [seat_pos[0], 0.0, seat_pos[2]];
+                                player.rotation_deg[1] = yaw_deg;
+                                player.posture = posture;
+                                player.move_target = None;
+                                self.active_seat_y.insert("visitor_01".to_string(), seat_pos[1]);
+                                self.active_seat_yaw_deg
+                                    .insert("visitor_01".to_string(), yaw_deg);
+                                self.tdm.smooth_yaw_rad = yaw_deg.to_radians();
+                                self.tdm.last_written_yaw_deg = yaw_deg;
+                                self.tdm.yaw_vel_rad_s = 0.0;
+                            }
+                        }
+                        SelectionAction::WarmHands => {
+                            self.active_seat_y.remove("visitor_01");
+                            self.active_seat_yaw_deg.remove("visitor_01");
+                            let brazier_pos = self.selection.focused.as_ref().map(|f| f.anchor_world);
+                            if let Some(player) =
+                                self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01")
+                            {
+                                if let Some(bpos) = brazier_pos {
+                                    let dx = bpos[0] - player.position[0];
+                                    let dz = bpos[2] - player.position[2];
+                                    if dx * dx + dz * dz > 1e-4 {
+                                        let yaw_deg = dx.atan2(dz).to_degrees();
+                                        player.rotation_deg[1] = yaw_deg;
+                                        self.tdm.smooth_yaw_rad = yaw_deg.to_radians();
+                                        self.tdm.last_written_yaw_deg = yaw_deg;
+                                    }
+                                }
+                                player.posture = "warming_hands".to_string();
+                                player.material.temperature_k =
+                                    (player.material.temperature_k + 0.6).min(311.0);
+                            }
+                        }
+                        SelectionAction::PickupWearable(ref_id) => {
+                            self.picked_up_items.insert(ref_id.clone());
+                            self.xpbd.set_prop_active(&ref_id, false);
+                            if ref_id == "silk_wrap_01" {
+                                self.player_wearing_wrap = true;
+                            }
+                            let pop_pos = self.last_player_hand_world;
+                            self.spawn_pop_burst(pop_pos, true, 0.9);
+                            self.status_flash =
+                                Some(("Picked up Silk Sanctuary Wrap".to_string(), 1.4));
+                        }
+                        SelectionAction::InspectGate(_) => {
+                            self.status_flash = Some((
+                                "Sealed Gate to the Interior Castle - gather Elements and prepare your Party.".to_string(),
+                                2.8,
+                            ));
+                        }
+                        SelectionAction::LiftOnly => {
+                            self.status_flash =
+                                Some(("Hold [F] briefly to lift".to_string(), 1.1));
+                        }
+                    }
+                }
+            }
+            self.activate_hold_s = 0.0;
+            self.activate_consumed_grab = false;
+        }
+
+        // [E] Channeled Deconstruct / Siphon ONLY (Dazed Monsters & Mineral Deposits -> Heartspace)
+        if siphoning {
+            let (cam_sy, cam_cy) = self.camera.yaw.sin_cos();
+            let mut siphon_cand: Option<(oasis_sim::SiphonSource, [f32; 3])> = None;
+
+            if let Some(f) = &self.selection.focused {
+                let d = ((f.anchor_world[0] - player_pos[0]).powi(2)
+                    + (f.anchor_world[2] - player_pos[2]).powi(2))
+                .sqrt();
+                let is_siphonable = self
+                    .world
+                    .entities
+                    .iter()
+                    .find(|e| e.ref_id == f.host_ref_id)
+                    .is_some_and(|e| e.kind == "Monster" || e.kind == "MineralDeposit");
+                if d <= 4.5 && is_siphonable {
+                    siphon_cand = Some((
+                        oasis_sim::SiphonSource::Entity(f.host_ref_id.clone()),
+                        f.anchor_world,
+                    ));
+                }
+            }
+
+            if siphon_cand.is_none() {
+                // Generous 3rd-person lock onto nearby Dazed Monsters or Mineral Deposits
+                let best_ent = self
+                    .world
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        (e.kind == "Monster" || e.kind == "MineralDeposit")
+                            && !self.picked_up_items.contains(&e.ref_id)
+                    })
+                    .filter_map(|e| {
+                        let dx = e.position[0] - player_pos[0];
+                        let dz = e.position[2] - player_pos[2];
+                        let dist_xz = (dx * dx + dz * dz).sqrt();
+                        if dist_xz > 4.5 {
+                            return None;
+                        }
+                        let horiz_dot = if dist_xz > 0.05 {
+                            (dx * cam_sy + dz * cam_cy) / dist_xz
+                        } else {
+                            1.0
+                        };
+                        if dist_xz <= 1.8 || horiz_dot >= 0.25 {
+                            let is_dazed_wild = self
+                                .world
+                                .monsters
+                                .get(&e.ref_id)
+                                .is_some_and(|m| m.dazed_remaining_s > 0.0);
+                            let prio = if is_dazed_wild { 0.0 } else { 2.0 } + dist_xz;
+                            Some((
+                                prio,
+                                e.ref_id.clone(),
+                                [e.position[0], e.position[1] + e.dimensions_m[1] * 0.45, e.position[2]],
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+
+                if let Some((_, rid, anc)) = best_ent {
+                    siphon_cand = Some((oasis_sim::SiphonSource::Entity(rid), anc));
+                }
+            }
+
+            if let Some((src, anchor)) = siphon_cand {
+                let mp_cost = 16.0 * dt;
+                if self.world.player_mp < mp_cost {
+                    self.status_flash = Some(("Not enough Magic to Siphon".to_string(), 0.85));
+                } else {
+                    match self.world.siphon_target(src, dt) {
+                        Ok(out) => {
+                            let _ = self.world.try_spend_magic(mp_cost);
+                            self.siphon_beam = Some(SiphonBeamVfx {
+                                source_world: anchor,
+                                label: out.source_label,
+                            });
+                            if let Some(dep_id) = out.depleted_ref_id {
+                                self.xpbd.set_prop_active(&dep_id, false);
+                                self.inventory_weapons.retain(|w| w.ref_id != dep_id);
+                                self.spawn_pop_burst(anchor, true, 1.05);
+                            }
+                        }
+                        Err(msg) => {
+                            self.status_flash = Some((msg, 0.85));
+                        }
+                    }
+                }
+            } else {
+                self.status_flash = Some((
+                    "Hold [E] near a Dazed Monster or Mineral Deposit".to_string(),
+                    0.9,
+                ));
+            }
+        }
+
+        // Pure Camera Crosshair Ray (strictly distinct from `self.selection.focused`!)
+        let cam_to_player = ((player_pos[0] - cam_eye[0]) * sight_dir[0]
+            + (player_pos[1] + 1.25 - cam_eye[1]) * sight_dir[1]
+            + (player_pos[2] - cam_eye[2]) * sight_dir[2])
+            .max(0.0);
+        let fwd_ray_start = [
+            cam_eye[0] + sight_dir[0] * (cam_to_player + 0.35),
+            cam_eye[1] + sight_dir[1] * (cam_to_player + 0.35),
+            cam_eye[2] + sight_dir[2] * (cam_to_player + 0.35),
+        ];
+        // Room slab intersection along sight_dir so 3rd-person parallax converges on walls/floor
+        let mut room_hit_t = 28.0f32;
+        let half_x = bounds[0] * 0.5;
+        let half_z = bounds[2] * 0.5;
+        if sight_dir[0].abs() > 1e-4 {
+            let tx = ((sight_dir[0].signum() * half_x) - fwd_ray_start[0]) / sight_dir[0];
+            if tx > 0.2 {
+                room_hit_t = room_hit_t.min(tx);
+            }
+        }
+        if sight_dir[2].abs() > 1e-4 {
+            let tz = ((sight_dir[2].signum() * half_z) - fwd_ray_start[2]) / sight_dir[2];
+            if tz > 0.2 {
+                room_hit_t = room_hit_t.min(tz);
+            }
+        }
+        if sight_dir[1].abs() > 1e-4 {
+            let target_y = if sight_dir[1] < 0.0 { 0.0 } else { bounds[1] };
+            let ty = (target_y - fwd_ray_start[1]) / sight_dir[1];
+            if ty > 0.2 {
+                room_hit_t = room_hit_t.min(ty);
+            }
+        }
+        let prop_hit_t = self
+            .xpbd
+            .raycast_grab_target(fwd_ray_start, sight_dir, room_hit_t, Some("visitor_01"))
+            .map(|(_, _, hd)| hd)
+            .unwrap_or(room_hit_t);
+        let conv_t = prop_hit_t.min(room_hit_t).max(4.0);
+        let crosshair_world = [
+            fwd_ray_start[0] + sight_dir[0] * conv_t,
+            fwd_ray_start[1] + sight_dir[1] * conv_t,
+            fwd_ray_start[2] + sight_dir[2] * conv_t,
+        ];
+
+        // Melee attacks, blocks & spells always go directly along the camera facing direction
+        let combat_dir = sight_dir;
+        let combat_yaw = self.camera.yaw;
+
+        // Bow aiming converges from the bow hand directly onto the camera crosshair target
+        let bow_origin = if self.tdm.bow_aim_weight > 0.25 {
+            self.last_player_left_hand_world
+        } else {
+            [player_pos[0], player_pos[1] + 1.34, player_pos[2]]
+        };
+        let bdx = crosshair_world[0] - bow_origin[0];
+        let bdy = crosshair_world[1] - bow_origin[1];
+        let bdz = crosshair_world[2] - bow_origin[2];
+        let blen = (bdx * bdx + bdy * bdy + bdz * bdz).sqrt();
+        let arrow_dir = if blen > 1e-3 {
+            [bdx / blen, bdy / blen, bdz / blen]
+        } else {
+            sight_dir
+        };
+        let bhoriz = (bdx * bdx + bdz * bdz).sqrt();
+        let arrow_yaw = if bhoriz > 0.15 {
+            bdx.atan2(bdz)
+        } else {
+            self.camera.yaw
+        };
+
+        // SkyUI Readied Combat Routing:
+        // - Left Click (LMB) = Right Hand (RH) or 2H Weapon / Bow
+        // - Right Click (RMB) = Left Hand (LH) Spell/1H Weapon, OR Block (Shield in LH, 2H Weapon, or single RH 1H)
+        let blocking_now = !ui_locked
+            && !siphoning
+            && !player_ragdolled
+            && self.input.rmb_held
+            && self.swing_timer_s <= 0.0
+            && self.hands.can_block_on_rmb();
+        let blk_target = if blocking_now { 1.0 } else { 0.0 };
+        self.block_weight += (blk_target - self.block_weight) * (14.0 * dt).min(1.0);
+        self.world.player_block_mitigation = if blocking_now {
+            if self.hands.has_shield_drawn() {
+                0.72
+            } else {
+                0.55
+            }
+        } else {
+            0.0
+        };
+
+        let choose_attack_kind = |sprinting: bool,
+                                  moving: bool,
+                                  fwd_in: f32,
+                                  strafe_in: f32,
+                                  combo_alt: &mut bool|
+         -> MeleeAttackKind {
+            if sprinting {
+                MeleeAttackKind::SprintJab
+            } else if moving && fwd_in > 0.22 && fwd_in.abs() >= strafe_in.abs() {
+                MeleeAttackKind::ForwardDiagDown
+            } else if moving && fwd_in < -0.22 && fwd_in.abs() >= strafe_in.abs() {
+                MeleeAttackKind::BackwardUpward
+            } else if moving && strafe_in < -0.22 && strafe_in.abs() > fwd_in.abs() {
+                MeleeAttackKind::SwipeLeft
+            } else if moving && strafe_in > 0.22 && strafe_in.abs() > fwd_in.abs() {
+                MeleeAttackKind::SwipeRight
+            } else {
+                *combo_alt = !*combo_alt;
+                if *combo_alt {
+                    MeleeAttackKind::SwipeRight
+                } else {
+                    MeleeAttackKind::SwipeLeft
+                }
+            }
+        };
+
+        let melee_clip_name = |hand: EquipHand, kind: MeleeAttackKind| -> &'static str {
+            match (hand, kind) {
+                (EquipHand::Right, MeleeAttackKind::SwipeLeft) => "attack_rh_swipe_left",
+                (EquipHand::Right, MeleeAttackKind::SwipeRight) => "attack_rh_swipe_right",
+                (EquipHand::Right, MeleeAttackKind::ForwardDiagDown) => "attack_rh_diag_down",
+                (EquipHand::Right, MeleeAttackKind::BackwardUpward) => "attack_rh_upward",
+                (EquipHand::Right, MeleeAttackKind::SprintJab) => "attack_rh_jab",
+                (EquipHand::Left, MeleeAttackKind::SwipeLeft) => "attack_lh_swipe_left",
+                (EquipHand::Left, MeleeAttackKind::SwipeRight) => "attack_lh_swipe_right",
+                (EquipHand::Left, MeleeAttackKind::ForwardDiagDown) => "attack_lh_diag_down",
+                (EquipHand::Left, MeleeAttackKind::BackwardUpward) => "attack_lh_upward",
+                (EquipHand::Left, MeleeAttackKind::SprintJab) => "attack_lh_jab",
+                (EquipHand::TwoHand, MeleeAttackKind::SwipeLeft) => "attack_2h_swipe_left",
+                (EquipHand::TwoHand, MeleeAttackKind::SwipeRight) => "attack_2h_swipe_right",
+                (EquipHand::TwoHand, MeleeAttackKind::ForwardDiagDown) => "attack_2h_diag_down",
+                (EquipHand::TwoHand, MeleeAttackKind::BackwardUpward) => "attack_2h_upward",
+                (EquipHand::TwoHand, MeleeAttackKind::SprintJab) => "attack_2h_jab",
+            }
+        };
+
+        self.nocked_arrow = None;
+        if ui_locked || siphoning || !self.hands.has_anything_drawn() {
+            self.lmb_hold_s = 0.0;
+            self.rmb_hold_s = 0.0;
+            self.swing_timer_s = 0.0;
+        } else if let Some(eq) = self.hands.two_handed.clone() {
+            self.rmb_hold_s = 0.0;
+            match eq.class {
+                WeaponClass::Long | WeaponClass::Short | WeaponClass::Shield => {
+                    if self.input.lmb_held && !blocking_now {
+                        self.lmb_hold_s += dt;
+                    } else if self.lmb_hold_s > 0.0 && self.swing_timer_s <= 0.0 {
+                        let raw_heavy = self.lmb_hold_s >= 0.24;
+                        self.swing_is_heavy = raw_heavy && self.world.try_spend_stamina(18.0);
+                        self.swing_weapon_mass_kg = eq.mass_kg;
+                        let kind = choose_attack_kind(
+                            self.player_sprinting,
+                            self.player_moving,
+                            fwd,
+                            strafe,
+                            &mut self.tdm.swing_combo_alt,
+                        );
+                        if kind == MeleeAttackKind::SprintJab {
+                            let _ = self.world.try_spend_stamina(12.0);
+                        }
+                        self.active_swing_kind = kind;
+                        self.active_swing_hand = EquipHand::TwoHand;
+                        let clip_name = melee_clip_name(EquipHand::TwoHand, kind);
+                        let base_dur = self
+                            .assets
+                            .clips
+                            .get(clip_name)
+                            .map(|c| c.duration_s.clamp(0.38, 1.25))
+                            .unwrap_or(0.68);
+                        let clip_dur = if self.swing_is_heavy {
+                            (base_dur * 1.15).min(1.25)
+                        } else {
+                            base_dur
+                        };
+                        self.tdm.swing_total_s = clip_dur;
+                        self.swing_timer_s = clip_dur;
+                        self.swing_hit_applied = false;
+                        if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                            ap.trigger_action(clip_name, false);
+                        }
+                        if self.swing_is_heavy || eq.is_heavy() {
+                            if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                                let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
+                                let mult = if self.swing_is_heavy { 1.0 } else { 0.65 };
+                                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale * mult, [0.0, 0.0, 1.0]) {
+                                    if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                                        self.xpbd.add_actor_impact(pai, imp);
+                                    }
+                                }
+                            }
+                        }
+                        self.lmb_hold_s = 0.0;
+                    } else {
+                        self.lmb_hold_s = 0.0;
+                    }
+                }
+                WeaponClass::Bow => {
+                    if self.input.lmb_held && self.swing_timer_s <= 0.0 {
+                        if self.lmb_hold_s == 0.0 {
+                            if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                                ap.trigger_action_hold_end("bow_draw", false);
+                            }
+                        }
+                        self.lmb_hold_s += dt;
+                        let pull_01 = (self.lmb_hold_s / 0.65).clamp(0.0, 1.0);
+                        let back_shift = 0.04 + 0.16 * pull_01;
+                        let hand = self.last_player_left_hand_world;
+                        self.nocked_arrow = Some((
+                            [
+                                hand[0] - arrow_dir[0] * back_shift,
+                                hand[1] - arrow_dir[1] * back_shift,
+                                hand[2] - arrow_dir[2] * back_shift,
+                            ],
+                            arrow_dir,
+                        ));
+                    } else if !self.input.lmb_held && self.lmb_hold_s > 0.0 && self.swing_timer_s <= 0.0 {
+                        let power = (self.lmb_hold_s / 0.65).clamp(0.35, 1.0);
+                        self.swing_is_heavy = power >= 0.7;
+                        let _ = self.world.try_spend_stamina(8.0 * power);
+                        let clip_dur = self
+                            .assets
+                            .clips
+                            .get("bow_loose")
+                            .map(|c| c.duration_s.clamp(0.28, 0.85))
+                            .unwrap_or(0.40);
+                        self.tdm.swing_total_s = clip_dur;
+                        self.swing_timer_s = clip_dur;
+                        self.swing_hit_applied = true;
+                        if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                            ap.trigger_action("bow_loose", false);
+                        }
+                        if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                            if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, 0.75, [0.0, 0.0, 1.0]) {
+                                if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                                    self.xpbd.add_actor_impact(pai, imp);
+                                }
+                            }
+                        }
+                        let arrow_speed = 16.0 + 18.0 * power;
+                        let spawn_pos = self.last_player_left_hand_world;
+                        if self.flying_arrows.len() >= 16 {
+                            self.flying_arrows.remove(0);
+                        }
+                        self.flying_arrows.push(FlyingArrow {
+                            pos: spawn_pos,
+                            vel: [
+                                arrow_dir[0] * arrow_speed,
+                                arrow_dir[1] * arrow_speed,
+                                arrow_dir[2] * arrow_speed,
+                            ],
+                            dir: arrow_dir,
+                            age_s: 0.0,
+                            stuck: false,
+                            power,
+                        });
+                        self.spawn_pop_burst(spawn_pos, true, 0.50);
+                        self.lmb_hold_s = 0.0;
+                    } else if !self.input.lmb_held {
+                        self.lmb_hold_s = 0.0;
+                    }
+                }
+            }
+        } else {
+            let right_slot = self.hands.right.clone();
+            let left_slot = self.hands.left.clone();
+
+            let mut fire_spell_hand: Option<EquipHand> = None;
+            let mut trigger_1h_swing: Option<(EquipHand, EquippedWeapon, bool)> = None;
+
+            // Left Click (LMB) -> Right Hand (RH)
+            if let Some(item) = right_slot {
+                match item {
+                    HandItem::SpellForcePulse => {
+                        self.lmb_hold_s = 0.0;
+                        if self.input.lmb_pressed && self.spell_cooldown_s <= 0.0 {
+                            fire_spell_hand = Some(EquipHand::Right);
+                        }
+                    }
+                    HandItem::Weapon(eq) if !eq.is_shield() => {
+                        if self.input.lmb_held {
+                            self.lmb_hold_s += dt;
+                        } else if self.lmb_hold_s > 0.0 && self.swing_timer_s <= 0.0 {
+                            let heavy = self.lmb_hold_s >= 0.24;
+                            self.lmb_hold_s = 0.0;
+                            trigger_1h_swing = Some((EquipHand::Right, eq, heavy));
+                        } else {
+                            self.lmb_hold_s = 0.0;
+                        }
+                    }
+                    HandItem::Weapon(_) => {
+                        self.lmb_hold_s = 0.0;
+                    }
+                }
+            } else {
+                self.lmb_hold_s = 0.0;
+            }
+
+            // Right Click (RMB) -> Block (if shield / empty offhand) OR Left Hand (LH) Spell / 1H Weapon
+            if blocking_now {
+                self.rmb_hold_s = 0.0;
+            } else if let Some(item) = left_slot {
+                match item {
+                    HandItem::SpellForcePulse => {
+                        self.rmb_hold_s = 0.0;
+                        if self.input.rmb_pressed
+                            && self.spell_cooldown_s <= 0.0
+                            && fire_spell_hand.is_none()
+                        {
+                            fire_spell_hand = Some(EquipHand::Left);
+                        }
+                    }
+                    HandItem::Weapon(eq) if !eq.is_shield() => {
+                        if self.input.rmb_held {
+                            self.rmb_hold_s += dt;
+                        } else if self.rmb_hold_s > 0.0
+                            && self.swing_timer_s <= 0.0
+                            && trigger_1h_swing.is_none()
+                        {
+                            let heavy = self.rmb_hold_s >= 0.24;
+                            self.rmb_hold_s = 0.0;
+                            trigger_1h_swing = Some((EquipHand::Left, eq, heavy));
+                        } else {
+                            self.rmb_hold_s = 0.0;
+                        }
+                    }
+                    HandItem::Weapon(_) => {
+                        self.rmb_hold_s = 0.0;
+                    }
+                }
+            } else {
+                self.rmb_hold_s = 0.0;
+            }
+
+            if let Some(hand) = fire_spell_hand {
+                if !self.world.try_spend_magic(14.0) {
+                    self.status_flash = Some(("Not enough Magic".to_string(), 1.1));
+                } else {
+                    self.spell_cooldown_s = 0.55;
+                    if hand == EquipHand::Left {
+                        self.left_cast_pulse_s = 1.0;
+                    } else {
+                        self.right_cast_pulse_s = 1.0;
+                    }
+                    self.xpbd.apply_cone_shockwave(
+                        [player_pos[0], player_pos[1] + 0.85, player_pos[2]],
+                        combat_dir,
+                        2.6,
+                        0.35,
+                        9.0,
+                        0.03,
+                        Some("visitor_01"),
+                    );
+                    let hits = self.world.damage_monsters_in_cone(player_pos, combat_dir, 2.6, 0.35, 3.0);
+                    for h in hits {
+                        self.spawn_pop_burst(h.pos, true, 0.35);
+                        if h.became_dazed {
+                            self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", h.display_name), 2.0));
+                        }
+                    }
+                    let origin = if hand == EquipHand::Left {
+                        self.last_player_left_hand_world
+                    } else {
+                        self.last_player_hand_world
+                    };
+                    self.spawn_pop_burst(
+                        [
+                            origin[0] + combat_dir[0] * 0.45,
+                            origin[1] + combat_dir[1] * 0.45,
+                            origin[2] + combat_dir[2] * 0.45,
+                        ],
+                        true,
+                        0.30,
+                    );
+                }
+            }
+
+            if let Some((hand, eq, raw_heavy)) = trigger_1h_swing {
+                let is_heavy = raw_heavy && self.world.try_spend_stamina(16.0);
+                self.swing_is_heavy = is_heavy;
+                self.swing_weapon_mass_kg = eq.mass_kg;
+                let combo_ref = if hand == EquipHand::Left {
+                    &mut self.swing_combo_lh_alt
+                } else {
+                    &mut self.tdm.swing_combo_alt
+                };
+                let kind = choose_attack_kind(
+                    self.player_sprinting,
+                    self.player_moving,
+                    fwd,
+                    strafe,
+                    combo_ref,
+                );
+                if kind == MeleeAttackKind::SprintJab {
+                    let _ = self.world.try_spend_stamina(12.0);
+                }
+                self.active_swing_kind = kind;
+                self.active_swing_hand = hand;
+                let clip_name = melee_clip_name(hand, kind);
+                let base_dur = self
+                    .assets
+                    .clips
+                    .get(clip_name)
+                    .map(|c| c.duration_s.clamp(0.38, 1.15))
+                    .unwrap_or(0.54);
+                let clip_dur = if is_heavy {
+                    (base_dur * 1.15).min(1.15)
+                } else {
+                    base_dur
+                };
+                self.tdm.swing_total_s = clip_dur;
+                self.swing_timer_s = clip_dur;
+                self.swing_hit_applied = false;
+                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                    ap.trigger_action(clip_name, false);
+                }
+                if is_heavy {
+                    if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                        let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
+                        if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale, [0.0, 0.0, 1.0]) {
+                            if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                                self.xpbd.add_actor_impact(pai, imp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.swing_timer_s > 0.0 {
+            self.swing_timer_s = (self.swing_timer_s - dt).max(0.0);
+            let total = self.tdm.swing_total_s.max(0.2);
+            let elapsed = total - self.swing_timer_s;
+            let hit_frac = if self.active_swing_kind == MeleeAttackKind::SprintJab {
+                0.36
+            } else {
+                0.42
+            };
+            if !self.swing_hit_applied && elapsed >= total * hit_frac {
+                self.swing_hit_applied = true;
+                let w_mass = self.swing_weapon_mass_kg.max(1.0);
+                let heft = (w_mass / 5.5).sqrt().clamp(0.45, 1.8);
+                let is_jab = self.active_swing_kind == MeleeAttackKind::SprintJab;
+                let base_imp = if self.swing_is_heavy {
+                    175.0
+                } else if is_jab {
+                    115.0
+                } else {
+                    85.0
+                } * heft;
+                let reach = if is_jab { 3.05 } else { 2.65 };
+                self.xpbd.apply_cone_shockwave(
+                    [player_pos[0], player_pos[1] + 0.85, player_pos[2]],
+                    combat_dir,
+                    reach - 0.15,
+                    if is_jab { 0.35 } else { 0.15 },
+                    base_imp,
+                    if self.swing_is_heavy { 0.30 } else { 0.16 },
+                    Some("visitor_01"),
+                );
+                let melee_dmg = if self.swing_is_heavy {
+                    42.0
+                } else if is_jab {
+                    30.0
+                } else {
+                    24.0
+                };
+                let hits = self.world.damage_monsters_in_cone(
+                    [player_pos[0], player_pos[1] + 0.6, player_pos[2]],
+                    combat_dir,
+                    reach,
+                    if is_jab { 0.32 } else { 0.15 },
+                    melee_dmg,
+                );
+                if !hits.is_empty() {
+                    if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                        ap.trigger_hit_stop(if self.swing_is_heavy { 0.065 } else { 0.038 });
+                    }
+                }
+                for h in hits {
+                    self.spawn_pop_burst(h.pos, false, 0.85);
+                    if h.became_dazed {
+                        self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", h.display_name), 2.0));
+                    }
+                }
+            }
+        }
+
+        // Step flying arrows (ballistic arc, swept XPBD impact, floor/wall stick)
+        let mut arrow_impacts: Vec<([f32; 3], f32)> = Vec::new();
+        for arr in &mut self.flying_arrows {
+            arr.age_s += dt;
+            if arr.stuck {
+                continue;
+            }
+            arr.vel[1] -= 9.81 * dt;
+            let seg = [arr.vel[0] * dt, arr.vel[1] * dt, arr.vel[2] * dt];
+            let seg_len = (seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2]).sqrt();
+            if seg_len > 1e-4 {
+                let seg_dir = [seg[0] / seg_len, seg[1] / seg_len, seg[2] / seg_len];
+                arr.dir = seg_dir;
+                if let Some(hit) = self.world.damage_monster_near_point(
+                    arr.pos,
+                    0.58,
+                    26.0 + 28.0 * arr.power,
+                    arr.dir,
+                ) {
+                    arr.stuck = true;
+                    arr.vel = [0.0; 3];
+                    arrow_impacts.push((hit.pos, 0.80));
+                    if hit.became_dazed {
+                        self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", hit.display_name), 2.0));
+                    }
+                    continue;
+                }
+                if let Some((body_idx, _, hit_dist)) =
+                    self.xpbd
+                        .raycast_grab_target(arr.pos, seg_dir, seg_len + 0.08, Some("visitor_01"))
+                {
+                    let hit_pt = [
+                        arr.pos[0] + seg_dir[0] * hit_dist,
+                        arr.pos[1] + seg_dir[1] * hit_dist,
+                        arr.pos[2] + seg_dir[2] * hit_dist,
+                    ];
+                    arr.pos = hit_pt;
+                    arr.stuck = true;
+                    arr.vel = [0.0; 3];
+                    let imp = 38.0 + 75.0 * arr.power;
+                    self.xpbd.apply_world_impulse(
+                        body_idx,
+                        hit_pt,
+                        [
+                            seg_dir[0] * imp,
+                            (seg_dir[1] + 0.12) * imp,
+                            seg_dir[2] * imp,
+                        ],
+                    );
+                    arrow_impacts.push((hit_pt, 0.70));
+                    continue;
+                }
+            }
+            arr.pos[0] += seg[0];
+            arr.pos[1] += seg[1];
+            arr.pos[2] += seg[2];
+            let floor_h = ground_height_at(pool_spec.as_ref(), arr.pos[0], arr.pos[2]);
+            if arr.pos[1] <= floor_h + 0.03
+                || arr.pos[0].abs() >= bounds[0] * 0.5 - 0.08
+                || arr.pos[2].abs() >= bounds[2] * 0.5 - 0.08
+                || arr.pos[1] >= bounds[1] - 0.08
+            {
+                arr.pos[1] = arr.pos[1].max(floor_h + 0.03).min(bounds[1] - 0.08);
+                arr.stuck = true;
+                arr.vel = [0.0; 3];
+            }
+        }
+        for (hp, sc) in arrow_impacts {
+            self.spawn_pop_burst(hp, true, sc);
+        }
+        self.flying_arrows.retain(|a| a.age_s < 12.0);
+
+        // Apply True Directional Movement (TDM) 360° locomotion, banking & collisions to visitor_01
+        if !player_ragdolled {
+        if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            player.move_target = None;
+            if (player.rotation_deg[1] - self.tdm.last_written_yaw_deg).abs() > 0.05 {
+                self.tdm.smooth_yaw_rad = player.rotation_deg[1].to_radians();
+            }
+
+            let (sy, cy) = self.camera.yaw.sin_cos();
+            let right = [-cy, sy];
+            let mut move_x = sy * fwd + right[0] * strafe;
+            let mut move_z = cy * fwd + right[1] * strafe;
+            let mlen = (move_x * move_x + move_z * move_z).sqrt();
+            let in_pool = ground_height_at(pool_spec.as_ref(), player.position[0], player.position[2]) < -0.1;
+
+            let bow_aiming = self
+                .hands
+                .primary_drawn_weapon()
+                .is_some_and(|e| e.class == WeaponClass::Bow)
+                && (self.lmb_hold_s > 0.0 || self.swing_timer_s > 0.0);
+
+            self.tdm.player_move_dir = if !self.camera.first_person
+                && !bow_aiming
+                && !blocking_now
+                && self.swing_timer_s <= 0.0
+            {
+                "forward"
+            } else if fwd.abs() >= strafe.abs() {
+                if fwd >= 0.0 { "forward" } else { "backward" }
+            } else if strafe >= 0.0 {
+                "right"
+            } else {
+                "left"
+            };
+
+            let prev_yaw = self.tdm.smooth_yaw_rad;
+            let base_turn = 10.5f32;
+            let aim_alpha = 1.0 - (-18.0 * dt).exp();
+            let target_bow_w = if bow_aiming { 1.0 } else { 0.0 };
+            let target_bow_p = if bow_aiming {
+                arrow_dir[1].clamp(-0.82, 0.82).asin()
+            } else {
+                0.0
+            };
+            self.tdm.bow_aim_weight += (target_bow_w - self.tdm.bow_aim_weight) * aim_alpha;
+            self.tdm.bow_aim_pitch_rad += (target_bow_p - self.tdm.bow_aim_pitch_rad) * aim_alpha;
+
+            let seated_yaw_opt = if mlen <= 0.001 && self.player_grounded {
+                self.active_seat_yaw_deg.get("visitor_01").copied()
+            } else {
+                None
+            };
+            if let Some(seat_yaw_deg) = seated_yaw_opt {
+                if self.camera.first_person && !self.camera.in_dialogue() {
+                    let seat_yaw_rad = seat_yaw_deg.to_radians();
+                    let diff = shortest_angle_diff_rad(seat_yaw_rad, self.camera.yaw);
+                    if diff.abs() > 2.05 {
+                        self.camera.yaw = seat_yaw_rad + 2.05 * diff.signum();
+                    }
+                }
+            }
+
+            let (desired_yaw, rot_speed) = if let Some(seat_yaw_deg) = seated_yaw_opt {
+                (seat_yaw_deg.to_radians(), 1000.0)
+            } else if self.camera.first_person {
+                (self.camera.yaw, 1000.0)
+            } else if bow_aiming {
+                let raw_diff = shortest_angle_diff_rad(prev_yaw, arrow_yaw);
+                let max_twist = 0.60f32; // ~34 deg torso twist comfort window before hips step to follow
+                if mlen > 0.001 {
+                    (arrow_yaw, -1.0)
+                } else if raw_diff.abs() > max_twist {
+                    let target_hip_yaw = arrow_yaw - 0.48 * raw_diff.signum();
+                    (target_hip_yaw, -1.0)
+                } else {
+                    (prev_yaw, 0.0)
+                }
+            } else if blocking_now || self.left_cast_pulse_s > 0.15 || self.right_cast_pulse_s > 0.15 {
+                (combat_yaw, base_turn * 3.5)
+            } else if self.swing_timer_s > 0.0 {
+                let prog = 1.0 - (self.swing_timer_s / self.tdm.swing_total_s.max(0.2));
+                let mult = if prog < 0.28 {
+                    6.0
+                } else if prog < 0.65 {
+                    1.2
+                } else {
+                    0.0
+                };
+                (combat_yaw, base_turn * mult)
+            } else if self.input.auto_move {
+                (self.camera.yaw, base_turn * 2.0)
+            } else if mlen > 0.001 {
+                let target_yaw = move_x.atan2(move_z);
+                let mult = if !self.player_grounded {
+                    if in_pool { 2.0 } else { 0.35 }
+                } else if in_pool {
+                    0.65
+                } else if self.player_sprinting {
+                    2.0
+                } else if !walking && !self.input.sneaking {
+                    1.5
+                } else {
+                    1.2
+                };
+                (target_yaw, base_turn * mult)
+            } else {
+                (prev_yaw, 0.0)
+            };
+
+            let yaw_diff = shortest_angle_diff_rad(prev_yaw, desired_yaw);
+            if rot_speed >= 999.0 {
+                self.tdm.smooth_yaw_rad = desired_yaw;
+                self.tdm.yaw_vel_rad_s = 0.0;
+            } else if rot_speed < 0.0 {
+                let step = yaw_diff * (1.0 - (-14.0 * dt).exp());
+                self.tdm.smooth_yaw_rad = prev_yaw + step;
+                self.tdm.yaw_vel_rad_s = step / dt;
+            } else if rot_speed > 0.0 {
+                let max_step = rot_speed * dt;
+                let step = yaw_diff.clamp(-max_step, max_step);
+                self.tdm.smooth_yaw_rad = prev_yaw + step;
+                self.tdm.yaw_vel_rad_s = step / dt;
+            } else {
+                self.tdm.yaw_vel_rad_s = 0.0;
+            }
+            self.tdm.bow_aim_yaw_residual_rad = if bow_aiming || self.tdm.bow_aim_weight > 0.02 {
+                shortest_angle_diff_rad(self.tdm.smooth_yaw_rad, arrow_yaw)
+            } else {
+                0.0
+            };
+            player.rotation_deg[1] = self.tdm.smooth_yaw_rad.to_degrees();
+            self.tdm.last_written_yaw_deg = player.rotation_deg[1];
+
+            let mut speed_norm = 0.0f32;
+            if mlen > 0.001 {
+                self.active_seat_y.remove("visitor_01");
+                self.active_seat_yaw_deg.remove("visitor_01");
+                move_x /= mlen;
+                move_z /= mlen;
+                let mut speed = if self.player_sprinting {
+                    speed_norm = 1.0;
+                    5.4
+                } else if self.input.sneaking || walking {
+                    speed_norm = 0.35;
+                    1.6
+                } else {
+                    speed_norm = 0.65;
+                    3.85
+                };
+                if in_pool {
+                    speed *= 0.68;
+                }
+                if blocking_now {
+                    speed *= 0.62;
+                } else if bow_aiming {
+                    speed *= 0.68;
+                }
+                if self.player_grounded && !self.camera.first_person && yaw_diff.abs() > 2.35 && speed_norm > 0.5 {
+                    speed *= 0.45;
+                }
+                player.position[0] += move_x * speed * dt;
+                player.position[2] += move_z * speed * dt;
+                player.posture = if in_pool && !self.player_grounded {
+                    "swimming".to_string()
+                } else if self.input.sneaking {
+                    "sneaking".to_string()
+                } else {
+                    "standing".to_string()
+                };
+            } else if in_pool && !self.player_grounded {
+                player.posture = "swimming".to_string();
+            } else if player.posture == "swimming" && !in_pool {
+                player.posture = "standing".to_string();
+            } else if player.posture == "warming_hands" {
+                if !self.player_grounded || self.swing_timer_s > 0.0 {
+                    player.posture = "standing".to_string();
+                } else {
+                    player.material.temperature_k =
+                        (player.material.temperature_k + 0.35 * dt).min(311.0);
+                    player.material.wetness_ratio =
+                        (player.material.wetness_ratio - 0.08 * dt).max(0.0);
+                }
+            }
+
+            let max_lean = 10.0f32.to_radians();
+            let target_roll = if self.player_grounded && !self.camera.first_person {
+                (-self.tdm.yaw_vel_rad_s * 0.055 * speed_norm * 2.0).clamp(-max_lean, max_lean)
+            } else {
+                0.0
+            };
+            let target_pitch = if self.player_grounded && self.player_moving {
+                if self.player_sprinting { 0.08 } else if !walking { 0.04 } else { 0.0 }
+            } else {
+                0.0
+            };
+            let lean_alpha = (4.0 * dt).min(1.0);
+            self.tdm.lean_roll_rad += (target_roll - self.tdm.lean_roll_rad) * lean_alpha;
+            self.tdm.lean_pitch_rad += (target_pitch - self.tdm.lean_pitch_rad) * lean_alpha;
+
+            if !self.player_grounded {
+                self.active_seat_y.remove("visitor_01");
+                self.active_seat_yaw_deg.remove("visitor_01");
+            }
+
+            let is_sitting = self.active_seat_y.contains_key("visitor_01");
+            let ([cx, cz], floor_y) = if is_sitting {
+                ([player.position[0], player.position[2]], 0.0)
+            } else {
+                self.xpbd
+                    .clamp_chamber_walkable([player.position[0], player.position[2]], player.position[1], 0.34)
+            };
+            player.position[0] = cx;
+            player.position[2] = cz;
+
+            let grav = if floor_y < -0.1 && player.position[1] < -0.15 {
+                -2.2
+            } else {
+                -13.5
+            };
+            self.player_vel_y += grav * dt;
+            if floor_y < -0.1 && player.position[1] < -0.15 {
+                self.player_vel_y *= (1.0 - 4.5 * dt).max(0.2);
+            }
+            player.position[1] += self.player_vel_y * dt;
+            if player.position[1] <= floor_y {
+                self.last_impact_vy = (-self.player_vel_y).max(0.0);
+                player.position[1] = floor_y;
+                self.player_vel_y = 0.0;
+                self.player_grounded = true;
+            }
+        }
+        }
+
+        // Natural walking/sprinting foot-kick on floor props
+        if self.player_moving {
+            let p_now = self
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "visitor_01")
+                .map(|e| e.position)
+                .unwrap_or(player_pos);
+            let p_speed = if self.player_sprinting { 5.4 } else { 3.2 };
+            let grabbed_bi = self.xpbd.grab_tether.as_ref().map(|g| g.body_idx);
+            let mut kicks: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
+            for (bi, b) in self.xpbd.bodies.iter().enumerate() {
+                if !b.active || b.kinematic || b.owner_actor.is_some() || grabbed_bi == Some(bi) {
+                    continue;
+                }
+                if b.pos[1] < p_now[1] - 0.15 || b.pos[1] > p_now[1] + 0.65 {
+                    continue;
+                }
+                let prop_r = match b.shape {
+                    oasis_core::xpbd::XpbdShape::RoundCushion { .. } => 0.32,
+                    _ => 0.18,
+                };
+                let dx = b.pos[0] - p_now[0];
+                let dz = b.pos[2] - p_now[2];
+                let d_xz = (dx * dx + dz * dz).sqrt();
+                if d_xz < 0.34 + prop_r && d_xz > 1e-4 {
+                    let nx = dx / d_xz;
+                    let nz = dz / d_xz;
+                    let v_along = b.vel[0] * nx + b.vel[2] * nz;
+                    if v_along < p_speed * 0.85 {
+                        let body_mass = (1.0 / b.inv_mass.max(1e-4)).max(0.25);
+                        let kick_ns =
+                            (if self.player_sprinting { 3.4 } else { 1.7 }) * body_mass.clamp(0.35, 3.5);
+                        kicks.push((
+                            bi,
+                            [b.pos[0], b.pos[1] - 0.02, b.pos[2]],
+                            [nx * kick_ns, 0.22 * kick_ns, nz * kick_ns],
+                        ));
+                    }
+                }
+            }
+            for (bi, pt, imp) in kicks {
+                self.xpbd.apply_world_impulse(bi, pt, imp);
+            }
+        }
+
+        // Landing, Big-Fall Ragdoll, Water Entry, Pivot & Move-Stop triggers
+        let player_ai_opt = self.xpbd.actors.iter().position(|a| a.is_player);
+        let held_mass_kg = self.hands.drawn_weapon_mass_kg();
+        if let Some(pai) = player_ai_opt {
+            self.xpbd.set_actor_held_mass(pai, held_mass_kg);
+        }
+        let weight_scale = 1.0 + (held_mass_kg / 8.0).clamp(0.0, 0.9);
+        let now_wet = self
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .is_some_and(|e| ground_height_at(pool_spec.as_ref(), e.position[0], e.position[2]) < -0.1);
+        if !self.prev_player_wet && now_wet {
+            if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::WaterEntry, 1.0, [0.0, 0.2, 1.0]) {
+                    if let Some(pai) = player_ai_opt {
+                        self.xpbd.add_actor_impact(pai, imp);
+                    }
+                }
+            }
+        }
+        self.prev_player_wet = now_wet;
+
+        if self.tdm.yaw_vel_rad_s.abs() > 3.5 && self.player_grounded {
+            if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::TurnPivot, 0.85 * weight_scale, [self.tdm.yaw_vel_rad_s.signum(), 0.0, 0.4]) {
+                    if let Some(pai) = player_ai_opt {
+                        self.xpbd.add_actor_impact(pai, imp);
+                    }
+                }
+            }
+        }
+
+        if !self.tdm.was_grounded && self.player_grounded {
+            let impact_vy = self.last_impact_vy;
+            self.last_impact_vy = 0.0;
+            if impact_vy > 8.5 {
+                if let Some(pai) = player_ai_opt {
+                    self.xpbd.trigger_actor_ragdoll(pai, [0.0, -impact_vy * 0.45, 0.0], 0.85);
+                }
+            } else {
+                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                    ap.trigger_action("hop_land", false);
+                }
+                if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                    let scale = (impact_vy / 5.5).clamp(0.45, 1.6) * weight_scale;
+                    if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::JumpLand, scale, [0.0, -0.3, 1.0]) {
+                        if let Some(pai) = player_ai_opt {
+                            self.xpbd.add_actor_impact(pai, imp);
+                        }
+                    }
+                }
+            }
+        } else if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+            if self.tdm.was_sprinting_or_running
+                && !self.player_moving
+                && self.player_grounded
+                && self.swing_timer_s <= 0.0
+                && !ap.is_action_active()
+            {
+                ap.trigger_action("halt_settle", true);
+                if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                    if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, weight_scale, [0.0, 0.0, 1.0]) {
+                        if let Some(pai) = player_ai_opt {
+                            self.xpbd.add_actor_impact(pai, imp);
+                        }
+                    }
+                }
+            } else if self.player_moving && ap.overlay_clip.as_deref() == Some("halt_settle") {
+                ap.clear_overlay();
+            }
+        }
+        self.tdm.was_moving = self.player_moving;
+        self.tdm.was_grounded = self.player_grounded;
+        self.tdm.was_sprinting_or_running =
+            self.player_moving && (self.player_sprinting || (!walking && !self.input.sneaking));
+
+        // Sprinting body-bump against other actors
+        if self.player_sprinting && self.bump_cooldown_s <= 0.0 {
+            let p_now = self
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "visitor_01")
+                .map(|e| (e.position, e.rotation_deg[1].to_radians()))
+                .unwrap_or(([0.0; 3], 0.0));
+            for (ai, actor) in self.xpbd.actors.iter().enumerate() {
+                if actor.is_player || actor.is_ragdolled() {
+                    continue;
+                }
+                let dx = actor.actor_pos[0] - p_now.0[0];
+                let dz = actor.actor_pos[2] - p_now.0[2];
+                let d = (dx * dx + dz * dz).sqrt();
+                if d < 0.82 && d > 0.05 {
+                    let chest_b = actor.body_indices[2];
+                    let ref_id = actor.ref_id.clone();
+                    let pt = self.xpbd.bodies[chest_b].pos;
+                    self.xpbd
+                        .apply_world_impulse(chest_b, pt, [dx / d * 56.0, 6.0, dz / d * 56.0]);
+                    if let Some(rp) = self.reaction_players.get_mut(&ref_id) {
+                        if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::BodyBump, 1.1, [-dx / d, 0.2, -dz / d]) {
+                            self.xpbd.add_actor_impact(ai, imp);
+                        }
+                    }
+                    if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                        if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::BodyBump, 0.8, [dx / d, 0.1, dz / d]) {
+                            if let Some(pai) = player_ai_opt {
+                                self.xpbd.add_actor_impact(pai, imp);
+                            }
+                        }
+                    }
+                    self.bump_cooldown_s = 1.0;
+                    break;
+                }
+            }
+        }
+
+        self.behavior.step(
+            &mut self.world,
+            &self.sanctuary_url,
+            self.hands.primary_drawn_weapon().is_some(),
+            dt,
+        );
+        self.world.step_one_tick();
+        for ent in &self.world.entities {
+            if ent.kind == "Actor" && ent.ref_id != "visitor_01" {
+                if ent.posture.starts_with("sitting") {
+                    let seat_y = ent
+                        .pending_seat
+                        .as_ref()
+                        .map(|ps| ps.seat_pos[1])
+                        .unwrap_or_else(|| {
+                            if ent.posture == "sitting_lounge" {
+                                0.49
+                            } else {
+                                0.19
+                            }
+                        });
+                    self.active_seat_y.insert(ent.ref_id.clone(), seat_y);
+                } else {
+                    self.active_seat_y.remove(&ent.ref_id);
+                }
+            }
+        }
+        if self.behavior.dialogue.partner_ref_id.is_none() && self.camera.in_dialogue() {
+            self.camera.exit_dialogue(&self.assets.dialogue_cam_cfg);
+        }
+        if let Some(pid) = self.behavior.dialogue.partner_ref_id.clone() {
+            if let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == pid) {
+                let fallback_head = [
+                    ent.position[0],
+                    ent.position[1] + if ent.posture.starts_with("sitting") { 1.20 } else { 1.52 },
+                    ent.position[2],
+                ];
+                let head_w = self.actor_head_world.get(&pid).copied().unwrap_or(fallback_head);
+                self.camera.dialogue.target_head_world = Some(head_w);
+            }
+        }
+        {
+            let (p_sit, mut p_yaw) = self
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "visitor_01")
+                .map(|e| (e.posture.starts_with("sitting"), e.rotation_deg[1]))
+                .unwrap_or((false, 180.0));
+            let player_head = self.camera_head_pos();
+            let room_half = self.world.cell.bounds_m[0] * 0.5;
+            self.camera.step_dialogue(
+                player_head,
+                p_sit,
+                &mut p_yaw,
+                room_half,
+                &self.assets.dialogue_cam_cfg,
+                dt,
+            );
+            if self.camera.in_dialogue() && !p_sit {
+                if let Some(p_ent) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                    p_ent.rotation_deg[1] = p_yaw;
+                }
+            }
+        }
+        self.input.clear_frame_deltas();
+
+        // Evaluate quaternion AnimGraph + Foot IK + Look-At IK, then sync XPBD targets
+        let wind_world = [
+            (self.time_s * 1.1).sin() * 0.22,
+            0.0,
+            (self.time_s * 0.85).cos() * 0.18,
+        ];
+
+        let player_now = self
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .map(|e| e.position)
+            .unwrap_or([0.0; 3]);
+        let sebile_now = self
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "sebile_01")
+            .map(|e| e.position);
+
+        let primary_weap = self.hands.primary_drawn_weapon().cloned();
+        let right_hold_clip = if self.hands.sheathed {
+            None
+        } else if let Some(tw) = &self.hands.two_handed {
+            Some(tw.hold_clip_name())
+        } else if let Some(HandItem::Weapon(rw)) = &self.hands.right {
+            Some(rw.hold_clip_name())
+        } else {
+            None
+        };
+
+        let mut cached_world_mats: Vec<([Mat4; MAX_BONES], [Mat4; MAX_BONES], f32)> = Vec::new();
+        for (ai, ent) in self
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == "Actor")
+            .enumerate()
+        {
+            let is_player = ent.ref_id == "visitor_01";
+            let moving = if is_player {
+                self.player_moving
+            } else {
+                ent.move_target.is_some()
+            };
+            let sprinting = if is_player { self.player_sprinting } else { false };
+            let sneaking = if is_player { self.input.sneaking } else { false };
+            let walking_now = if is_player {
+                self.tdm.player_walking
+            } else {
+                ent.posture == "walking"
+            };
+            let airborne_now = if is_player { !self.player_grounded && ent.posture != "swimming" } else { false };
+            let weapon_type = if is_player {
+                primary_weap
+                    .as_ref()
+                    .map(|e| e.class_prefix())
+                    .unwrap_or("unarmed")
+            } else {
+                "unarmed"
+            };
+            let move_dir = if is_player { self.tdm.player_move_dir } else { "forward" };
+            let wet = self.world.cell.water_pool.as_ref().is_some_and(|wp| {
+                (ent.position[0] - wp.center[0]).abs() <= wp.size[0] * 0.5
+                    && (ent.position[2] - wp.center[2]).abs() <= wp.size[2] * 0.5
+            });
+
+            let desired_clip = self
+                .assets
+                .rules
+                .select_clip(&AnimEvalContext {
+                    actor_id: &ent.base_editor_id,
+                    posture: &ent.posture,
+                    weapon_type,
+                    moving,
+                    walking: walking_now,
+                    sprinting,
+                    sneaking,
+                    wet,
+                    airborne: airborne_now,
+                    move_dir,
+                })
+                .unwrap_or("idle_breathe")
+                .to_string();
+
+            let ap = self.anim_players.entry(ent.ref_id.clone()).or_default();
+            if is_player {
+                ap.set_hold_clip(right_hold_clip);
+            }
+            ap.set_base_clip(&desired_clip);
+            let mut pose = ap.step_and_evaluate(&self.assets.skeleton, &self.assets.clips, dt);
+
+            if is_player && !self.hands.sheathed && self.hands.two_handed.is_none() {
+                let left_swinging =
+                    self.swing_timer_s > 0.0 && self.active_swing_hand == EquipHand::Left;
+                let right_swinging =
+                    self.swing_timer_s > 0.0 && self.active_swing_hand == EquipHand::Right;
+                let left_ready = self.hands.left.is_some() && !left_swinging;
+                let right_ready =
+                    matches!(self.hands.right, Some(HandItem::SpellForcePulse)) && !right_swinging;
+                if left_ready || right_ready {
+                    pose.apply_hand_ready_pose(
+                        &self.assets.skeleton,
+                        left_ready,
+                        right_ready,
+                        self.left_cast_pulse_s,
+                        self.right_cast_pulse_s,
+                    );
+                }
+            }
+
+            if is_player && self.block_weight > 0.005 {
+                pose.apply_block_pose(
+                    &self.assets.skeleton,
+                    self.block_weight,
+                    self.hands.has_shield_drawn(),
+                    self.hands.two_handed.is_some(),
+                );
+            }
+
+            if is_player
+                && self.camera.is_first_person_view()
+                && !self.camera.in_dialogue()
+                && !self.hands.sheathed
+                && self.tdm.bow_aim_weight < 0.15
+            {
+                let left_drawn = self.hands.two_handed.is_some() || self.hands.left.is_some();
+                let right_drawn = self.hands.two_handed.is_some() || self.hands.right.is_some();
+                pose.apply_first_person_arm_aim(
+                    &self.assets.skeleton,
+                    self.camera.pitch,
+                    left_drawn,
+                    right_drawn,
+                );
+            }
+
+            if is_player && self.tdm.bow_aim_weight > 0.005 {
+                let draw_pull_01 = if self.lmb_hold_s > 0.0 {
+                    (self.lmb_hold_s / 0.65).clamp(0.0, 1.0)
+                } else {
+                    0.15
+                };
+                pose.apply_archer_draw_pose(
+                    &self.assets.skeleton,
+                    self.tdm.bow_aim_weight,
+                    draw_pull_01,
+                    self.tdm.bow_aim_yaw_residual_rad,
+                    self.tdm.bow_aim_pitch_rad,
+                );
+            }
+            if is_player && self.player_grounded && matches!(ent.posture.as_str(), "standing" | "sneaking") {
+                apply_directional_lean(
+                    &self.assets.skeleton,
+                    &mut pose,
+                    self.tdm.lean_roll_rad,
+                    self.tdm.lean_pitch_rad,
+                );
+                if self.swing_timer_s > 0.0
+                    && (self.swing_is_heavy || primary_weap.as_ref().is_some_and(|e| e.is_heavy()))
+                {
+                    let held_mass_now = self.swing_weapon_mass_kg.max(1.4);
+                    let prog = 1.0 - (self.swing_timer_s / self.tdm.swing_total_s.max(0.2));
+                    let intensity = ((held_mass_now - 1.0) / 4.5).clamp(0.45, 1.0)
+                        * if self.swing_is_heavy { 1.0 } else { 0.75 };
+                    let (csy, ccy) = self.camera.yaw.sin_cos();
+                    let wx = csy * fwd - ccy * strafe;
+                    let wz = ccy * fwd + csy * strafe;
+                    let (asy, acy) = ent.rotation_deg[1].to_radians().sin_cos();
+                    let loc_x = wx * acy - wz * asy;
+                    let loc_z = wx * asy + wz * acy;
+                    pose.apply_heavy_swing_brace(
+                        &self.assets.skeleton,
+                        prog,
+                        intensity,
+                        [loc_x, loc_z],
+                    );
+                }
+            }
+
+            // Apply XPBD impact spring + procedural reaction behaviours (player & Sebile)
+            if !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled()) {
+                let mut weights = self
+                    .reaction_players
+                    .entry(ent.ref_id.clone())
+                    .or_default()
+                    .step_and_weights(dt);
+                if is_player && self.hands.has_anything_drawn() {
+                    weights.arms_spread = 0.0;
+                }
+                let imp_off = self.xpbd.actor_impact_offset(ai);
+                pose.apply_impact_spring(&self.assets.skeleton, imp_off, &weights);
+            }
+
+            // Align seated Pelvis height flush onto the active Sit activator surface
+            if ent.posture.starts_with("sitting") {
+                if let (Some(&seat_y), Some(pelv_i)) = (
+                    self.active_seat_y.get(&ent.ref_id),
+                    self.assets.skeleton.bone_index("Pelvis"),
+                ) {
+                    pose.local_pos[pelv_i][1] =
+                        ((seat_y - ent.position[1]) / ent.scale.max(0.05)) + 0.085;
+                }
+            }
+
+            // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment & pelvis height adaptation
+            if matches!(ent.posture.as_str(), "standing" | "sneaking" | "wading")
+                && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled())
+            {
+                let (pre_wm, _, _) = self.assets.skeleton.pose_to_world_and_palette(&pose);
+                let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
+                let s = ent.scale.max(0.05);
+                let fl = self
+                    .assets
+                    .skeleton
+                    .bone_index("Foot.L")
+                    .map(|i| [pre_wm[i][12], pre_wm[i][14]])
+                    .unwrap_or([0.095, 0.02]);
+                let fr = self
+                    .assets
+                    .skeleton
+                    .bone_index("Foot.R")
+                    .map(|i| [pre_wm[i][12], pre_wm[i][14]])
+                    .unwrap_or([-0.095, 0.02]);
+                let lx = ent.position[0] + (fl[0] * cy + fl[1] * sy) * s;
+                let lz = ent.position[2] + (-fl[0] * sy + fl[1] * cy) * s;
+                let rx = ent.position[0] + (fr[0] * cy + fr[1] * sy) * s;
+                let rz = ent.position[2] + (-fr[0] * sy + fr[1] * cy) * s;
+                let (hl, wnl) = self.xpbd.support_height_and_normal(lx, lz, ent.position[1] + 0.12);
+                let (hr, wnr) = self.xpbd.support_height_and_normal(rx, rz, ent.position[1] + 0.12);
+                let lnl = [wnl[0] * cy - wnl[2] * sy, wnl[1], wnl[0] * sy + wnl[2] * cy];
+                let lnr = [wnr[0] * cy - wnr[2] * sy, wnr[1], wnr[0] * sy + wnr[2] * cy];
+                apply_foot_ik_detailed(
+                    &self.assets.skeleton,
+                    &mut pose,
+                    [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
+                    [lnl, lnr],
+                    &mut ap.pelvis_ik_y,
+                    dt,
+                );
+            }
+
+            // Head/Neck Look-At IK (Sebile glances at Visitor when near; Visitor turns head slightly with camera)
+            if !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled()) {
+                if !is_player {
+                    let dx = player_now[0] - ent.position[0];
+                    let dz = player_now[2] - ent.position[2];
+                    if dx * dx + dz * dz < 25.0 {
+                        let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
+                        let local_t = [
+                            dx * cy - dz * sy,
+                            player_now[1] + 1.56 - ent.position[1],
+                            dx * sy + dz * cy,
+                        ];
+                        apply_look_at_ik(&self.assets.skeleton, &mut pose, local_t, 0.85);
+                    }
+                } else if !self.camera.is_first_person_view() && self.tdm.bow_aim_weight < 0.10 {
+                    let (mut target_yaw, mut target_pitch) = (0.0f32, 0.0f32);
+                    if let Some(seb_p) = sebile_now {
+                        let dx = seb_p[0] - ent.position[0];
+                        let dz = seb_p[2] - ent.position[2];
+                        let d2 = dx * dx + dz * dz;
+                        if d2 < 20.25 && !self.player_sprinting {
+                            let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
+                            let lx = dx * cy - dz * sy;
+                            let lz = dx * sy + dz * cy;
+                            if lz > 0.1 {
+                                let dy = (seb_p[1] + 1.38) - (ent.position[1] + 1.56);
+                                let horiz = (lx * lx + lz * lz).sqrt().max(0.1);
+                                target_yaw = lx.atan2(lz).clamp(-0.95, 0.95) * 0.75;
+                                target_pitch = (-dy).atan2(horiz).clamp(-0.50, 0.50) * 0.75;
+                            }
+                        }
+                    }
+                    let ht_alpha = (6.0 * dt).min(1.0);
+                    self.tdm.headtrack_yaw_rad += (target_yaw - self.tdm.headtrack_yaw_rad) * ht_alpha;
+                    self.tdm.headtrack_pitch_rad += (target_pitch - self.tdm.headtrack_pitch_rad) * ht_alpha;
+                    apply_tdm_headtrack(
+                        &self.assets.skeleton,
+                        &mut pose,
+                        self.tdm.headtrack_yaw_rad,
+                        self.tdm.headtrack_pitch_rad,
+                        true,
+                    );
+                }
+            }
+
+            let (world_mats, world_rots, palette) =
+                self.assets.skeleton.pose_to_world_and_palette(&pose);
+            self.xpbd.sync_actor_animation_targets(
+                ai,
+                ent.position,
+                ent.rotation_deg[1],
+                ent.scale,
+                &world_mats,
+                &world_rots,
+                dt,
+            );
+            cached_world_mats.push((world_mats, palette, ent.material.wetness_ratio));
+        }
+
+        // Step XPBD physics world (8 sub-steps)
+        self.xpbd.step(dt, wind_world);
+
+        // Apply ragdoll recovery snapshots, sync dynamic props & final hair/palettes
+        for actor in &mut self.xpbd.actors {
+            if let Some((is_front, snap, ground_pos, yaw)) = actor.pending_get_up.take() {
+                if let Some(ap) = self.anim_players.get_mut(&actor.ref_id) {
+                    ap.begin_ragdoll_recovery(
+                        snap,
+                        if is_front { "rise_front" } else { "rise_back" },
+                    );
+                }
+                if let Some(ent) = self
+                    .world
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.ref_id == actor.ref_id)
+                {
+                    let fy = ground_height_at(pool_spec.as_ref(), ground_pos[0], ground_pos[2]);
+                    ent.position = [ground_pos[0], fy, ground_pos[2]];
+                    ent.rotation_deg[1] = yaw;
+                }
+            }
+        }
+
+        for b in &self.xpbd.bodies {
+            if b.owner_actor.is_none() && b.active {
+                if let Some(rid) = &b.ref_id {
+                    if let Some(ent) = self.world.entities.iter_mut().find(|e| e.ref_id == *rid) {
+                        ent.position = b.pos;
+                        ent.rotation_quat = b.rot;
+                    }
+                }
+            }
+        }
+
+        for (ai, (mut wm, mut pal, wetness)) in cached_world_mats.into_iter().enumerate() {
+            let ref_id = self.xpbd.actors[ai].ref_id.clone();
+            self.xpbd
+                .write_actor_palette_from_ragdoll(ai, &self.assets.skeleton, &mut wm, &mut pal);
+            let actor_ent = self.world.entities.iter().find(|e| e.ref_id == ref_id);
+            let ctx = ActorSoftbodyCtx {
+                sex: actor_ent.and_then(|e| e.sex.as_deref()),
+                body_preset: actor_ent.and_then(|e| e.body_preset.as_deref()),
+                body_weight: actor_ent.map(|e| e.body_weight).unwrap_or(0.5),
+                measured_regions: self.actor_measured_regions.get(&ref_id).copied(),
+                temperature_k: actor_ent.map(|e| e.material.temperature_k).unwrap_or(309.65),
+                wetness_ratio: wetness,
+                wearing_cloth: ref_id == "visitor_01" && self.player_wearing_wrap,
+                seat_y: self.active_seat_y.get(&ref_id).copied(),
+                time_s: self.time_s,
+            };
+            self.xpbd.step_actor_softbody_and_cloth(
+                ai,
+                &self.assets.skeleton,
+                &self.assets.softbody_presets,
+                &ctx,
+                wind_world,
+                dt,
+                &mut wm,
+                &mut pal,
+            );
+
+            if let (Some(ent), Some(head_i)) = (actor_ent, self.assets.skeleton.bone_index("Head")) {
+                let s = ent.scale;
+                let local_head = [wm[head_i][12] * s, wm[head_i][13] * s, wm[head_i][14] * s];
+                if ref_id == "visitor_01" {
+                    if !self.actor_head_world.contains_key("visitor_01") {
+                        self.first_person_head_local = local_head;
+                    } else {
+                        let a = (1.0 - (-22.0 * dt).exp()).clamp(0.0, 1.0);
+                        self.first_person_head_local[0] +=
+                            (local_head[0] - self.first_person_head_local[0]) * a;
+                        self.first_person_head_local[1] +=
+                            (local_head[1] - self.first_person_head_local[1]) * a;
+                        self.first_person_head_local[2] +=
+                            (local_head[2] - self.first_person_head_local[2]) * a;
+                    }
+                }
+                let actor_m = mat4_from_trs(
+                    ent.position,
+                    quat_from_euler_xyz_deg(ent.rotation_deg),
+                    [s, s, s],
+                );
+                let hm = mat4_mul(&actor_m, &wm[head_i]);
+                self.actor_head_world
+                    .insert(ref_id.clone(), [hm[12], hm[13], hm[14]]);
+            }
+
+            if ref_id == "visitor_01" {
+                self.actor_equipped_draws.clear();
+                self.actor_spell_orbs.clear();
+                if let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == "visitor_01") {
+                    let actor_m = mat4_from_trs(
+                        ent.position,
+                        quat_from_euler_xyz_deg(ent.rotation_deg),
+                        [ent.scale, ent.scale, ent.scale],
+                    );
+                    let equip_actor_m = actor_m;
+                    if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
+                        let hw = mat4_mul(&equip_actor_m, &wm[wh_i]);
+                        self.last_player_hand_world = [hw[12], hw[13], hw[14]];
+                    }
+                    if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                        let hlw = mat4_mul(&equip_actor_m, &wm[hl_i]);
+                        self.last_player_left_hand_world = [hlw[12], hlw[13], hlw[14]];
+                    }
+                    if let Some(ch_i) = self.assets.skeleton.bone_index("Chest") {
+                        let cw = mat4_mul(&actor_m, &wm[ch_i]);
+                        self.last_player_heart_world = [
+                            cw[12] + cw[8] * 0.06,
+                            cw[13] - 0.02,
+                            cw[14] + cw[10] * 0.06,
+                        ];
+                    }
+
+                    let exact_arrow_dir = {
+                        let edx = crosshair_world[0] - self.last_player_left_hand_world[0];
+                        let edy = crosshair_world[1] - self.last_player_left_hand_world[1];
+                        let edz = crosshair_world[2] - self.last_player_left_hand_world[2];
+                        let elen = (edx * edx + edy * edy + edz * edz).sqrt();
+                        if elen > 1e-3 {
+                            [edx / elen, edy / elen, edz / elen]
+                        } else {
+                            sight_dir
+                        }
+                    };
+
+                    if let Some((npos, ndir)) = &mut self.nocked_arrow {
+                        let pull_01 = (self.lmb_hold_s / 0.65).clamp(0.0, 1.0);
+                        let back_shift = 0.04 + 0.16 * pull_01;
+                        *npos = [
+                            self.last_player_left_hand_world[0] - exact_arrow_dir[0] * back_shift,
+                            self.last_player_left_hand_world[1] - exact_arrow_dir[1] * back_shift,
+                            self.last_player_left_hand_world[2] - exact_arrow_dir[2] * back_shift,
+                        ];
+                        *ndir = exact_arrow_dir;
+                    }
+
+                    if !self.hands.sheathed {
+                        if let Some(eq) = &self.hands.two_handed {
+                            match eq.class {
+                                WeaponClass::Bow => {
+                                    if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                                        let world_mat = if self.tdm.bow_aim_weight > 0.12 {
+                                            // Sight-aligned upright Recurve Bow riser (+Z toward crosshair, +Y upright with 9 deg archer cant)
+                                            let f = exact_arrow_dir;
+                                            let (csy, ccy) = self.camera.yaw.sin_cos();
+                                            let cam_right = [-ccy, 0.0, csy];
+                                            let up_cant = [
+                                                -cam_right[0] * 0.16,
+                                                0.987,
+                                                -cam_right[2] * 0.16,
+                                            ];
+                                            let mut bx = [
+                                                up_cant[1] * f[2] - up_cant[2] * f[1],
+                                                up_cant[2] * f[0] - up_cant[0] * f[2],
+                                                up_cant[0] * f[1] - up_cant[1] * f[0],
+                                            ];
+                                            let bxl = (bx[0] * bx[0] + bx[1] * bx[1] + bx[2] * bx[2]).sqrt();
+                                            if bxl > 1e-4 {
+                                                bx = [bx[0] / bxl, bx[1] / bxl, bx[2] / bxl];
+                                            } else {
+                                                bx = [1.0, 0.0, 0.0];
+                                            }
+                                            let by = [
+                                                f[1] * bx[2] - f[2] * bx[1],
+                                                f[2] * bx[0] - f[0] * bx[2],
+                                                f[0] * bx[1] - f[1] * bx[0],
+                                            ];
+                                            let s = ent.scale;
+                                            let hp = self.last_player_left_hand_world;
+                                            [
+                                                bx[0] * s, bx[1] * s, bx[2] * s, 0.0,
+                                                by[0] * s, by[1] * s, by[2] * s, 0.0,
+                                                f[0] * s,  f[1] * s,  f[2] * s,  0.0,
+                                                hp[0],     hp[1],     hp[2],     1.0,
+                                            ]
+                                        } else {
+                                            let rot_m = mat4_from_trs(
+                                                [0.0, 0.0, 0.0],
+                                                quat_from_euler_xyz_deg(eq.grip_euler_deg),
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let neg_grip_t = mat4_from_trs(
+                                                [-eq.grip_offset[0], -eq.grip_offset[1], -eq.grip_offset[2]],
+                                                [0.0, 0.0, 0.0, 1.0],
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let grip_m = mat4_mul(&rot_m, &neg_grip_t);
+                                            mat4_mul(&equip_actor_m, &mat4_mul(&wm[hl_i], &grip_m))
+                                        };
+                                        self.actor_equipped_draws.push(EquippedDraw {
+                                            ref_id: eq.ref_id.clone(),
+                                            mesh_path: eq.mesh_path.clone(),
+                                            world_mat,
+                                        });
+                                    }
+                                }
+                                WeaponClass::Long | WeaponClass::Short | WeaponClass::Shield => {
+                                    if let (Some(wh_i), Some(hl_i)) = (
+                                        self.assets.skeleton.bone_index("WeaponHand.R"),
+                                        self.assets.skeleton.bone_index("Hand.L"),
+                                    ) {
+                                        let p_r = [wm[wh_i][12], wm[wh_i][13], wm[wh_i][14]];
+                                        let hl_m = &wm[hl_i];
+                                        let p_l = [
+                                            hl_m[4] * -0.04 + hl_m[8] * 0.04 + hl_m[12],
+                                            hl_m[5] * -0.04 + hl_m[9] * 0.04 + hl_m[13],
+                                            hl_m[6] * -0.04 + hl_m[10] * 0.04 + hl_m[14],
+                                        ];
+                                        let norm3_safe = |v: [f32; 3], fallback: [f32; 3]| -> [f32; 3] {
+                                            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                                            if l > 1e-4 { [v[0] / l, v[1] / l, v[2] / l] } else { fallback }
+                                        };
+                                        let cross3_v = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+                                            [
+                                                a[1] * b[2] - a[2] * b[1],
+                                                a[2] * b[0] - a[0] * b[2],
+                                                a[0] * b[1] - a[1] * b[0],
+                                            ]
+                                        };
+                                        let shaft_y = norm3_safe(
+                                            [p_r[0] - p_l[0], p_r[1] - p_l[1], p_r[2] - p_l[2]],
+                                            [0.0, 1.0, 0.0],
+                                        );
+                                        let palm_z = [wm[wh_i][8], wm[wh_i][9], wm[wh_i][10]];
+                                        let ref_fwd = norm3_safe(
+                                            [
+                                                -palm_z[0] * 0.45,
+                                                -palm_z[1] * 0.45 - 0.15 * 0.55,
+                                                -palm_z[2] * 0.45 + 0.55,
+                                            ],
+                                            [0.0, -0.15, 1.0],
+                                        );
+                                        let z_side = norm3_safe(cross3_v(ref_fwd, shaft_y), [1.0, 0.0, 0.0]);
+                                        let x_strike = norm3_safe(cross3_v(shaft_y, z_side), [0.0, 0.0, 1.0]);
+                                        let grip_y = eq.grip_offset[1];
+                                        let origin = [
+                                            p_r[0] - shaft_y[0] * grip_y,
+                                            p_r[1] - shaft_y[1] * grip_y,
+                                            p_r[2] - shaft_y[2] * grip_y,
+                                        ];
+                                        let w_actor_m: Mat4 = [
+                                            x_strike[0], x_strike[1], x_strike[2], 0.0,
+                                            shaft_y[0],  shaft_y[1],  shaft_y[2],  0.0,
+                                            z_side[0],   z_side[1],   z_side[2],   0.0,
+                                            origin[0],   origin[1],   origin[2],   1.0,
+                                        ];
+                                        self.actor_equipped_draws.push(EquippedDraw {
+                                            ref_id: eq.ref_id.clone(),
+                                            mesh_path: eq.mesh_path.clone(),
+                                            world_mat: mat4_mul(&equip_actor_m, &w_actor_m),
+                                        });
+                                    }
+                                }
+                            }
+                        } else {
+                            if let Some(item_r) = &self.hands.right {
+                                match item_r {
+                                    HandItem::Weapon(rw) => {
+                                        if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
+                                            let rot_m = mat4_from_trs(
+                                                [0.0, 0.0, 0.0],
+                                                quat_from_euler_xyz_deg(rw.grip_euler_deg),
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let neg_grip_t = mat4_from_trs(
+                                                [-rw.grip_offset[0], -rw.grip_offset[1], -rw.grip_offset[2]],
+                                                [0.0, 0.0, 0.0, 1.0],
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let grip_m = mat4_mul(&rot_m, &neg_grip_t);
+                                            self.actor_equipped_draws.push(EquippedDraw {
+                                                ref_id: rw.ref_id.clone(),
+                                                mesh_path: rw.mesh_path.clone(),
+                                                world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[wh_i], &grip_m)),
+                                            });
+                                        }
+                                    }
+                                    HandItem::SpellForcePulse => {
+                                        if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
+                                            let palm_t = mat4_from_trs(
+                                                [0.0, -0.02, 0.08],
+                                                [0.0, 0.0, 0.0, 1.0],
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let om = mat4_mul(&equip_actor_m, &mat4_mul(&wm[wh_i], &palm_t));
+                                            self.actor_spell_orbs.push(SpellOrbDraw {
+                                                pos: [om[12], om[13], om[14]],
+                                                hand: EquipHand::Right,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(item_l) = &self.hands.left {
+                                match item_l {
+                                    HandItem::Weapon(lw) => {
+                                        if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                                            let grip_m = if lw.is_shield() {
+                                                let arm_t = mat4_from_trs(
+                                                    [0.035, 0.06, 0.04],
+                                                    [0.0, 0.0, 0.0, 1.0],
+                                                    [1.0, 1.0, 1.0],
+                                                );
+                                                let rot_m = mat4_from_trs(
+                                                    [0.0, 0.0, 0.0],
+                                                    quat_from_euler_xyz_deg(lw.grip_euler_deg),
+                                                    [1.0, 1.0, 1.0],
+                                                );
+                                                let neg_grip_t = mat4_from_trs(
+                                                    [-lw.grip_offset[0], -lw.grip_offset[1], -lw.grip_offset[2]],
+                                                    [0.0, 0.0, 0.0, 1.0],
+                                                    [1.0, 1.0, 1.0],
+                                                );
+                                                mat4_mul(&arm_t, &mat4_mul(&rot_m, &neg_grip_t))
+                                            } else {
+                                                let palm_t = mat4_from_trs(
+                                                    [0.0, -0.04, 0.04],
+                                                    [0.0, 0.0, 0.0, 1.0],
+                                                    [1.0, 1.0, 1.0],
+                                                );
+                                                let rot_m = mat4_from_trs(
+                                                    [0.0, 0.0, 0.0],
+                                                    quat_from_euler_xyz_deg([
+                                                        lw.grip_euler_deg[0],
+                                                        -lw.grip_euler_deg[1],
+                                                        -lw.grip_euler_deg[2],
+                                                    ]),
+                                                    [1.0, 1.0, 1.0],
+                                                );
+                                                let neg_grip_t = mat4_from_trs(
+                                                    [-lw.grip_offset[0], -lw.grip_offset[1], -lw.grip_offset[2]],
+                                                    [0.0, 0.0, 0.0, 1.0],
+                                                    [1.0, 1.0, 1.0],
+                                                );
+                                                mat4_mul(&palm_t, &mat4_mul(&rot_m, &neg_grip_t))
+                                            };
+                                            self.actor_equipped_draws.push(EquippedDraw {
+                                                ref_id: lw.ref_id.clone(),
+                                                mesh_path: lw.mesh_path.clone(),
+                                                world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[hl_i], &grip_m)),
+                                            });
+                                        }
+                                    }
+                                    HandItem::SpellForcePulse => {
+                                        if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                                            let palm_t = mat4_from_trs(
+                                                [0.0, -0.04, 0.11],
+                                                [0.0, 0.0, 0.0, 1.0],
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let om = mat4_mul(&equip_actor_m, &mat4_mul(&wm[hl_i], &palm_t));
+                                            self.actor_spell_orbs.push(SpellOrbDraw {
+                                                pos: [om[12], om[13], om[14]],
+                                                hand: EquipHand::Left,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.actor_palettes.insert(ref_id, pal);
+        }
+    }
+
+    pub fn evaluate_actor_palette(
+        &self,
+        actor_id: &str,
+        posture: &str,
+        moving: bool,
+        sprinting: bool,
+        sneaking: bool,
+        wet: bool,
+    ) -> [Mat4; MAX_BONES] {
+        let clip_name = self
+            .assets
+            .rules
+            .select_clip(&AnimEvalContext {
+                actor_id,
+                posture,
+                weapon_type: "unarmed",
+                moving,
+                walking: false,
+                sprinting,
+                sneaking,
+                wet,
+                airborne: false,
+                move_dir: "forward",
+            });
+        let clip = clip_name.and_then(|n| self.assets.clips.get(n));
+        if clip.is_some() {
+            self.assets.skeleton.evaluate_palette(clip, self.time_s)
+        } else {
+            [mat4_identity(); MAX_BONES]
+        }
+    }
+}
+
+pub fn run_headless_smoke(
+    opak_path: &Path,
+    loadorder_path: &Path,
+    cell_id: &str,
+    frames: u64,
+) -> Result<(), String> {
+    let mut session = GameSession::new(
+        opak_path,
+        loadorder_path,
+        cell_id,
+        "http://127.0.0.1:5000".to_string(),
+    )?;
+    assert_eq!(
+        session.input.key_to_action.get(&winit::keyboard::KeyCode::KeyF),
+        Some(&GameAction::Activate)
+    );
+    for _ in 0..frames {
+        session.step_frame(FIXED_DT);
+    }
+    let _pal = session.evaluate_actor_palette(
+        "sanctuary:actor_sebile",
+        "sitting_poolside",
+        false,
+        false,
+        false,
+        false,
+    );
+    let audit = session.world.pools.audit();
+    if !audit.all_conserved {
+        return Err(format!("ResourcePools drift: {}", audit.total_delta_mg));
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": true,
+            "frames": frames,
+            "meshes_loaded": session.assets.meshes.len(),
+            "bones": session.assets.skeleton.names.len(),
+            "clips_loaded": session.assets.clips.len(),
+            "pools_conserved": audit.all_conserved,
+            "activate_key": "KeyF"
+        })
+    );
+    Ok(())
+}
+
+pub fn spawn_ipc_server(shared: Arc<Mutex<GameSession>>, port: u16) {
+    thread::spawn(move || {
+        let addr = format!("127.0.0.1:{port}");
+        let Ok(server) = tiny_http::Server::http(&addr) else {
+            return;
+        };
+        for mut req in server.incoming_requests() {
+            let url = req.url().to_string();
+            let path_only = url.split('?').next().unwrap_or(&url);
+            let mut body_str = String::new();
+            if matches!(req.method(), tiny_http::Method::Post) {
+                let _ = req.as_reader().read_to_string(&mut body_str);
+            }
+            let (code, resp_json) = {
+                let mut sess = shared.lock().unwrap();
+                match (req.method(), path_only) {
+                    (tiny_http::Method::Get, "/health") => (
+                        200,
+                        serde_json::json!({
+                            "ok": true,
+                            "mode": "oasis-game",
+                            "tick": sess.world.tick,
+                        })
+                        .to_string(),
+                    ),
+                    (tiny_http::Method::Get, "/world/snapshot") => {
+                        (200, serde_json::to_string(&sess.world.snapshot()).unwrap())
+                    }
+                    (tiny_http::Method::Get, "/actor/perceive") => {
+                        let actor = url
+                            .split('?')
+                            .nth(1)
+                            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("actor=")))
+                            .unwrap_or("sebile_01");
+                        match sess.world.perceive(actor) {
+                            Ok(p) => (200, serde_json::to_string(&p).unwrap()),
+                            Err(e) => (404, serde_json::json!({ "error": e }).to_string()),
+                        }
+                    }
+                    (tiny_http::Method::Post, "/actor/intent") => {
+                        #[derive(serde::Deserialize)]
+                        struct IReq {
+                            actor_id: String,
+                            #[serde(flatten)]
+                            intent: ActorIntent,
+                        }
+                        match serde_json::from_str::<IReq>(&body_str) {
+                            Ok(ir) => match sess.world.apply_intent(&ir.actor_id, ir.intent) {
+                                Ok(ent) => (200, serde_json::to_string(&ent).unwrap()),
+                                Err(e) => (404, serde_json::json!({ "error": e }).to_string()),
+                            },
+                            Err(e) => (400, serde_json::json!({ "error": e.to_string() }).to_string()),
+                        }
+                    }
+                    _ => (404, serde_json::json!({ "error": "Not found" }).to_string()),
+                }
+            };
+            let hdr = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
+            let _ = req.respond(
+                tiny_http::Response::from_string(resp_json)
+                    .with_status_code(tiny_http::StatusCode(code))
+                    .with_header(hdr),
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn strafe_right_and_left_match_camera_screen_axes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        sess.camera.yaw = std::f32::consts::PI;
+        let x0 = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[0];
+
+        sess.input.on_key(KeyCode::KeyD, true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyD, false);
+        let x_after_d = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[0];
+        assert!(x_after_d > x0, "KeyD at yaw=PI should move +X (screen right)");
+
+        sess.input.on_key(KeyCode::KeyA, true);
+        sess.step_frame(FIXED_DT);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyA, false);
+        let x_after_a = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[0];
+        assert!(x_after_a < x_after_d, "KeyA at yaw=PI should move -X (screen left)");
+
+        sess.camera.yaw = 0.0;
+        let x1 = x_after_a;
+        sess.input.on_key(KeyCode::KeyD, true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyD, false);
+        let x1_after_d = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[0];
+        assert!(x1_after_d < x1, "KeyD at yaw=0 should move -X (screen right)");
+    }
+
+    #[test]
+    fn v_toggles_first_person_without_cursor_lock() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        assert!(!sess.input.cursor_locked);
+        assert!(!sess.camera.first_person);
+
+        sess.input.on_key(KeyCode::KeyV, true);
+        sess.input.on_key(KeyCode::KeyV, false);
+        for _ in 0..60 {
+            sess.step_frame(FIXED_DT);
+        }
+
+        assert!(sess.camera.first_person, "KeyV should toggle first_person");
+        assert!(
+            sess.camera.third_person_dist < 0.15,
+            "camera distance should zoom to < 0.15, got {}",
+            sess.camera.third_person_dist
+        );
+
+        // Equip Force Pulse (L) and Short Sword (R) and verify 3rd-person animated spell orb & weapon appear in 1st person
+        let sw_ent = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "short_sword_display")
+            .unwrap()
+            .clone();
+        let sw_act = sw_ent.activators.iter().find(|a| a.equip_slot.is_some()).unwrap();
+        let sword = EquippedWeapon {
+            ref_id: sw_ent.ref_id.clone(),
+            base_editor_id: sw_ent.base_editor_id.clone(),
+            mesh_path: sw_ent.mesh_path.clone().unwrap_or_default(),
+            slot: sw_act.equip_slot.unwrap(),
+            class: sw_act.weapon_class.unwrap(),
+            grip_offset: sw_act.offset,
+            grip_euler_deg: sw_act.grip_euler_deg,
+            mass_kg: sw_ent.mass_kg,
+        };
+        sess.hands.equip_to_hand(HandItem::SpellForcePulse, EquipHand::Left);
+        sess.hands.equip_to_hand(HandItem::Weapon(sword), EquipHand::Right);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.actor_spell_orbs.len(), 1, "Left-hand spell orb should be active in 1st person");
+        assert_eq!(sess.actor_equipped_draws.len(), 1, "Right-hand 1H weapon should be active in 1st person");
+
+        let head_pos = sess.camera_head_pos();
+        let (eye, _) = sess.camera.compute_eye_and_target(
+            head_pos,
+            sess.world.cell.bounds_m[0] * 0.5,
+        );
+        let (sy, cy) = sess.camera.yaw.sin_cos();
+        let look_down = (-sess.camera.pitch).max(0.0);
+        let lens_fwd = 0.16 + 0.09 * look_down.sin();
+        assert!((eye[0] - (head_pos[0] + sy * lens_fwd)).abs() < 1e-3);
+        assert!((eye[1] - (head_pos[1] + 0.015 - 0.025 * look_down.sin())).abs() < 1e-3);
+        assert!((eye[2] - (head_pos[2] + cy * lens_fwd)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn active_ragdoll_and_weapon_ready_recover_cleanly() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        sess.xpbd.trigger_actor_ragdoll(0, [0.0, 1.5, -5.5], 0.95);
+        sess.step_frame(FIXED_DT);
+        assert!(
+            sess.xpbd.actors[0].is_ragdolled(),
+            "Triggering actor ragdoll should enter active ragdoll"
+        );
+
+        for _ in 0..260 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert!(
+            !sess.xpbd.actors[0].is_ragdolled(),
+            "Sebile should settle and recover back to Animated get-up"
+        );
+
+        // Ready warhammer when standing near it -> weapon_world transform becomes active
+        if let Some(wh_pos) = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "warhammer_display")
+            .map(|e| e.position)
+        {
+            if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                p.position = [wh_pos[0] + 1.0, 0.0, wh_pos[2]];
+            }
+        }
+        sess.input.on_key(KeyCode::KeyZ, true);
+        sess.input.on_key(KeyCode::KeyZ, false);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.hands.two_handed.is_some());
+        assert_eq!(sess.actor_equipped_draws.len(), 1);
+    }
+
+    #[test]
+    fn skyrim_grab_toggle_activators_alcoves_and_seated_alignment() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. Sebile seated Pelvis height sits flush on 0.19m coping (0.275m, not floating at 0.54m)
+        sess.step_frame(FIXED_DT);
+        let seb_cap = sess.xpbd.actors[0].body_indices[0];
+        let pelv_y = sess.xpbd.bodies[seb_cap].pos[1];
+        assert!(
+            (pelv_y - 0.30).abs() < 0.08,
+            "Sebile Pelvis should sit near 0.275m on 0.19m coping, got y={pelv_y}"
+        );
+
+        // 2. Skyrim Hold-[F] toggle lift on cushion_west & tap-[F] drop (no auto-walk to Sebile)
+        let cw_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "cushion_west")
+            .unwrap()
+            .position;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [cw_pos[0] - 1.55, 0.0, cw_pos[2]];
+        }
+        sess.camera.toggle_pov();
+        sess.camera.third_person_dist = 0.0;
+        sess.camera.yaw = std::f32::consts::FRAC_PI_2;
+        sess.camera.pitch = -0.74;
+        sess.step_frame(FIXED_DT);
+
+        sess.input.on_key(KeyCode::KeyF, true);
+        for _ in 0..16 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.on_key(KeyCode::KeyF, false);
+        assert!(sess.grab_latched, "Holding F should latch telekinetic lift");
+        assert!(sess.xpbd.grab_tether.is_some());
+
+        // Tap F again to drop
+        sess.input.on_key(KeyCode::KeyF, true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyF, false);
+        assert!(!sess.grab_latched, "Second F tap should drop held object");
+        assert!(
+            sess.world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "visitor_01")
+                .unwrap()
+                .move_target
+                .is_none(),
+            "Tapping F near cushion must never auto-walk Visitor to Sebile"
+        );
+
+        // 3. Visitor can step into North alcove (z < -7.5, y = 0.08m)
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 0.0, -6.5];
+        }
+        sess.camera.yaw = std::f32::consts::PI;
+        sess.input.on_key(KeyCode::KeyW, true);
+        for _ in 0..35 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.on_key(KeyCode::KeyW, false);
+        let p_alc = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap();
+        assert!(p_alc.position[2] < -7.1, "Visitor should step into North alcove, got z={}", p_alc.position[2]);
+        assert!((p_alc.position[1] - 0.08).abs() < 0.02, "Alcove dais floor is 0.08m, got y={}", p_alc.position[1]);
+    }
+
+    #[test]
+    fn warhammer_ragdolls_before_pickup_two_handed_grip_and_occupied_seat_blocked() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. Warhammer tips and ragdolls onto the floor before pickup
+        for _ in 0..180 {
+            sess.step_frame(FIXED_DT);
+        }
+        let wh_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "warhammer_display")
+            .unwrap()
+            .position;
+        assert!(
+            wh_pos[1] < 0.20,
+            "Unequipped warhammer should tip and ragdoll onto floor, got y={}",
+            wh_pos[1]
+        );
+
+        // 2. Equipping warhammer places head above chest and striking face (+X) pointing forward
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            let pz = if wh_pos[2].abs() < 2.6 && wh_pos[0].abs() < 2.6 {
+                3.45
+            } else {
+                (wh_pos[2] + 0.65).clamp(-8.2, 8.2)
+            };
+            p.position = [wh_pos[0].clamp(-8.2, 8.2), 0.0, pz];
+            p.rotation_deg[1] = 0.0;
+        }
+        sess.camera.yaw = 0.0;
+        sess.input.on_key(KeyCode::KeyZ, true);
+        sess.input.on_key(KeyCode::KeyZ, false);
+        for _ in 0..90 {
+            sess.step_frame(FIXED_DT);
+        }
+        let wm = sess.actor_equipped_draws.first().expect("actor_equipped_draws").world_mat;
+        let head_y = wm[4] * 0.0 + wm[5] * 0.49 + wm[13];
+        assert!(
+            head_y > 0.70 && head_y < 1.35,
+            "Two-handed warhammer head should be held at two-handed ready height, got y={head_y}"
+        );
+        let strike_dot_fwd = wm[2]; // world Z component of weapon +X striking face (actor yaw=0 -> +Z)
+        assert!(
+            strike_dot_fwd > 0.35,
+            "Warhammer striking face (+X) should point forward (+Z), dot={strike_dot_fwd}"
+        );
+
+        // 3. Sebile's occupied seat_north is blocked; standing beside her sits next to Sebile at x = +-0.78
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [-0.68, 0.0, -3.55];
+            p.rotation_deg[1] = 0.0;
+        }
+        sess.step_frame(FIXED_DT);
+        assert_ne!(
+            sess.active_prompt.as_deref(),
+            Some("[F] Sit on Pool Ledge"),
+            "Prompt next to Sebile should say Sit Next to Sebile or Activate Sebile"
+        );
+        // Move to x = -0.78 aiming straight down onto seat_north_west (-0.78, 0.14, -3.16)
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [-0.78, 0.0, -3.65];
+        }
+        sess.camera.first_person = true;
+        sess.camera.third_person_dist = 0.0;
+        sess.camera.target_dist = 0.0;
+        sess.camera.yaw = 0.0;
+        sess.camera.pitch = -1.25;
+        for _ in 0..15 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert_eq!(sess.active_prompt.as_deref(), Some("[F] Sit Next to Sebile"));
+        sess.input.on_key(KeyCode::KeyF, true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyF, false);
+        sess.step_frame(FIXED_DT);
+        let v_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position;
+        assert!(
+            (v_pos[0] - (-0.78)).abs() < 0.05 && (v_pos[2] - (-3.16)).abs() < 0.05,
+            "Visitor should sit beside Sebile at [-0.78, 0, -3.16], got {:?}",
+            v_pos
+        );
+    }
+
+    #[test]
+    fn tdm_directional_movement_lean_and_smooth_moveset_clips_work() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. Verify imported HKX .anim.glb clips loaded with native looping flags & >=18 tracks
+        assert!(
+            sess.assets.clips.len() >= 38,
+            "Expected >= 38 imported clips, got {}",
+            sess.assets.clips.len()
+        );
+        for (name, exp_loop) in [
+            ("idle_breathe", true),
+            ("warm_hands", true),
+            ("stroll_fwd", true),
+            ("jog_fwd", true),
+            ("dash_fwd", true),
+            ("halt_settle", false),
+            ("long_carry", true),
+            ("long_swipe", false),
+            ("short_carry", true),
+            ("short_swipe", false),
+            ("bow_carry", true),
+            ("bow_draw", false),
+            ("bow_loose", false),
+        ] {
+            let clip = sess
+                .assets
+                .clips
+                .get(name)
+                .unwrap_or_else(|| panic!("Missing clip '{name}'"));
+            assert_eq!(clip.looping, exp_loop, "looping mismatch on '{name}'");
+            assert!(
+                clip.tracks.len() >= 18,
+                "Expected >= 18 tracks on '{name}', got {}",
+                clip.tracks.len()
+            );
+        }
+
+        // 2. TDM 360° smooth turning + directional lean when pressing KeyD
+        sess.camera.yaw = std::f32::consts::PI; // facing -Z (180 deg)
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.rotation_deg[1] = 180.0;
+        }
+        sess.step_frame(FIXED_DT);
+
+        sess.input.on_key(KeyCode::KeyD, true);
+        sess.step_frame(FIXED_DT);
+        let yaw_after_1 = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .rotation_deg[1];
+        // Camera yaw=PI -> KeyD moves +X (target yaw = 90 deg). TDM must interpolate, not snap!
+        assert!(
+            yaw_after_1 > 160.0 && yaw_after_1 < 180.0,
+            "TDM should smoothly interpolate yaw on frame 1, got {yaw_after_1}"
+        );
+
+        for _ in 0..24 {
+            sess.step_frame(FIXED_DT);
+        }
+        let yaw_after_25 = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .rotation_deg[1];
+        assert!(
+            (yaw_after_25 - 90.0).abs() < 15.0,
+            "TDM should converge toward +X (90 deg), got {yaw_after_25}"
+        );
+        assert!(
+            sess.tdm.lean_roll_rad.abs() > 1e-3,
+            "TDM directional lean should be active during turn"
+        );
+        sess.input.on_key(KeyCode::KeyD, false);
+
+        // 3. Equip warhammer -> full-body 2hw locomotion + bFaceCrosshairWhileAttacking + combo
+        let wh_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "warhammer_display")
+            .unwrap()
+            .position;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            let pz = if wh_pos[2].abs() < 2.6 && wh_pos[0].abs() < 2.6 {
+                3.45
+            } else {
+                (wh_pos[2] + 0.65).clamp(-8.2, 8.2)
+            };
+            p.position = [wh_pos[0].clamp(-8.2, 8.2), 0.0, pz];
+        }
+        sess.input.on_key(KeyCode::KeyZ, true);
+        sess.input.on_key(KeyCode::KeyZ, false);
+        for _ in 0..90 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert!(sess.hands.primary_drawn_weapon().is_some());
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe");
+        assert_eq!(
+            sess.anim_players["visitor_01"].hold_clip.as_deref(),
+            Some("long_carry")
+        );
+        {
+            let mut ap_snap = sess.anim_players["visitor_01"].clone();
+            let pose = ap_snap.step_and_evaluate(&sess.assets.skeleton, &sess.assets.clips, 0.0);
+            let (wm, _, _) = sess.assets.skeleton.pose_to_world_and_palette(&pose);
+            let hl_i = sess.assets.skeleton.bone_index("Hand.L").unwrap();
+            let wh_i = sess.assets.skeleton.bone_index("WeaponHand.R").unwrap();
+            let hl = [wm[hl_i][12], wm[hl_i][13], wm[hl_i][14]];
+            let wh = [wm[wh_i][12], wm[wh_i][13], wm[wh_i][14]];
+            let hand_dist = ((hl[0] - wh[0]).powi(2) + (hl[1] - wh[1]).powi(2) + (hl[2] - wh[2]).powi(2)).sqrt();
+            assert!(
+                hand_dist < 0.72 && hl[2] > 0.15,
+                "Expected two-handed long_carry grip with Hand.L forward on haft (dist={hand_dist:.3}, hl={hl:?}, wh={wh:?})"
+            );
+        }
+
+        // Move forward (run) -> universal jog_fwd while holding weapon on torso
+        sess.input.on_key(KeyCode::KeyW, true);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        let run_wm = sess
+            .actor_equipped_draws
+            .first()
+            .expect("actor_equipped_draws while running")
+            .world_mat;
+        let run_head_y = run_wm[5] * 0.49 + run_wm[13];
+        assert!(run_head_y > 0.70, "two-handed hold maintained while running, got y={run_head_y}");
+
+        // Hold walk -> universal stroll_fwd
+        sess.input.on_key(KeyCode::AltLeft, true);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_fwd");
+        sess.input.on_key(KeyCode::AltLeft, false);
+
+        // Hold sprint -> universal dash_fwd
+        sess.input.on_key(KeyCode::ShiftLeft, true);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "dash_fwd");
+        sess.input.on_key(KeyCode::ShiftLeft, false);
+        sess.input.on_key(KeyCode::KeyW, false);
+
+        // Stop -> triggers universal halt_settle and returns base clip to idle_breathe
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe");
+        assert_eq!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("halt_settle")
+        );
+
+        // LMB light swing rotates toward camera.yaw (bFaceCrosshairWhileAttacking) and alternates combo
+        sess.camera.yaw = 0.0;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.rotation_deg[1] = 120.0;
+        }
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("attack_2h_swipe_right")
+        );
+        for _ in 0..8 {
+            sess.step_frame(FIXED_DT);
+        }
+        let swing_yaw = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .rotation_deg[1];
+        assert!(
+            swing_yaw < 110.0,
+            "Attack should rotate player toward camera.yaw (0 deg), got {swing_yaw}"
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn toon_moveset_reactions_and_weapon_classes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. Pose metrics: arms out at sides in idle_breathe; hold pose preserved in carry clips
+        let skel = &sess.assets.skeleton;
+        let check_arm_spread = |clip_name: &str| -> f32 {
+            let mut ap = AnimGraphPlayer::default();
+            ap.set_base_clip(clip_name);
+            let pose = ap.step_and_evaluate(skel, &sess.assets.clips, 0.0);
+            let (wm, _, _) = skel.pose_to_world_and_palette(&pose);
+            let hl = skel.bone_index("Hand.L").unwrap();
+            let hr = skel.bone_index("Hand.R").unwrap();
+            (wm[hl][12] - wm[hr][12]).abs()
+        };
+        let idle_spread = check_arm_spread("idle_breathe");
+        assert!(idle_spread > 0.28, "idle_breathe hands should be out at sides, spread={idle_spread}");
+        assert!(check_arm_spread("short_carry") > 0.20);
+        assert!(check_arm_spread("bow_carry") > 0.20);
+
+        // 2. Equip short sword and bow via [Z]/[F] and verify torso hold + universal locomotion + weapon transforms
+        for (ref_id, expected_hold) in [
+            ("short_sword_display", "short_carry"),
+            ("recurve_bow_display", "bow_carry"),
+        ] {
+            let pos = sess
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == ref_id)
+                .unwrap_or_else(|| panic!("Missing {ref_id} in sanctuary_pool"))
+                .position;
+            if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                p.position = [pos[0], 0.0, pos[2] + 0.8];
+            }
+            sess.input.on_key(KeyCode::KeyZ, true);
+            sess.input.on_key(KeyCode::KeyZ, false);
+            for _ in 0..75 {
+                sess.step_frame(FIXED_DT);
+            }
+            assert!(sess.hands.primary_drawn_weapon().is_some(), "Should equip {ref_id}");
+            let wm = sess
+                .actor_equipped_draws
+                .first()
+                .expect("Should compute weapon_world")
+                .world_mat;
+            assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe");
+            assert_eq!(
+                sess.anim_players["visitor_01"].hold_clip.as_deref(),
+                Some(expected_hold)
+            );
+            if ref_id == "short_sword_display" {
+                let eq = sess.hands.primary_drawn_weapon().unwrap();
+                let grip_w = [
+                    wm[0] * eq.grip_offset[0] + wm[4] * eq.grip_offset[1] + wm[8] * eq.grip_offset[2] + wm[12],
+                    wm[1] * eq.grip_offset[0] + wm[5] * eq.grip_offset[1] + wm[9] * eq.grip_offset[2] + wm[13],
+                    wm[2] * eq.grip_offset[0] + wm[6] * eq.grip_offset[1] + wm[10] * eq.grip_offset[2] + wm[14],
+                ];
+                let p_ent = sess.world.entities.iter().find(|e| e.ref_id == "visitor_01").unwrap();
+                assert!(grip_w[1] > p_ent.position[1] + 0.5, "Sword grip should be held at hand height, got {:?}", grip_w);
+            }
+
+            sess.input.on_key(KeyCode::KeyW, true);
+            sess.step_frame(FIXED_DT);
+            assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
+            sess.input.on_key(KeyCode::KeyW, false);
+
+            // Unequip / Sheathe
+            sess.input.on_key(KeyCode::KeyZ, true);
+            sess.input.on_key(KeyCode::KeyZ, false);
+            sess.step_frame(FIXED_DT);
+            assert!(sess.hands.primary_drawn_weapon().is_none());
+        }
+
+        // 3. Reaction pulses affect both player and Sebile, and held mass increases impact deflection
+        let pai = sess.xpbd.actors.iter().position(|a| a.is_player).unwrap();
+        let sai = sess.xpbd.actors.iter().position(|a| a.ref_id == "sebile_01").unwrap();
+        sess.xpbd.set_actor_held_mass(pai, 0.0);
+        let imp_light = sess.reaction_players.get_mut("visitor_01").unwrap()
+            .trigger(&sess.assets.reactions, ReactionEvent::JumpLand, 1.0, [0.0, -0.3, 1.0]).unwrap();
+        sess.xpbd.add_actor_impact(pai, imp_light);
+        for _ in 0..4 {
+            sess.step_frame(FIXED_DT);
+        }
+        let light_y = sess.xpbd.actor_impact_offset(pai)[1].abs();
+        assert!(light_y > 1e-4, "Player impact spring should deflect");
+
+        let imp_s = sess.reaction_players.get_mut("sebile_01").unwrap()
+            .trigger(&sess.assets.reactions, ReactionEvent::BodyBump, 1.0, [0.0, 0.2, -1.0]).unwrap();
+        sess.xpbd.add_actor_impact(sai, imp_s);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.xpbd.actor_impact_offset(sai)[2].abs() > 1e-4, "Sebile impact spring should deflect");
+
+        // 4. Big fall (> 8.5 m/s) triggers real XPBD ragdoll stumble on player and recovers via rise_front/back
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 5.5, 4.2];
+        }
+        sess.player_grounded = false;
+        sess.player_vel_y = -10.5;
+        sess.tdm.was_grounded = false;
+        for _ in 0..45 {
+            sess.step_frame(FIXED_DT);
+            if sess.xpbd.actors[pai].is_ragdolled() {
+                break;
+            }
+        }
+        assert!(sess.xpbd.actors[pai].is_ragdolled(), "Fall > 8.5 m/s should trigger real ragdoll stumble");
+        for _ in 0..280 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert!(!sess.xpbd.actors[pai].is_ragdolled(), "Player should recover from big-fall ragdoll");
+    }
+
+    #[test]
+    fn water_only_slowdown_pop_burst_and_warm_hands_work() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. Wet actor OUTSIDE pool has full run speed (~3.85 m/s) and jog_fwd (not wade_fwd)
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [-2.4, 0.0, 3.8];
+            p.rotation_deg[1] = 0.0;
+            p.material.wetness_ratio = 0.95;
+        }
+        sess.camera.yaw = 0.0;
+        sess.step_frame(FIXED_DT);
+        let start_z = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[2];
+        sess.input.on_key(KeyCode::KeyW, true);
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        let end_z = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[2];
+        let dry_land_speed = (end_z - start_z) / (30.0 * FIXED_DT);
+        assert!(
+            dry_land_speed > 3.55,
+            "Wet player outside pool should move at full run speed (~3.85 m/s), got {dry_land_speed:.2}"
+        );
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
+
+        // 2. Inside pool -> slowed (~0.68x) and plays wade_fwd
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, -0.45, -1.0];
+        }
+        for _ in 0..5 {
+            sess.step_frame(FIXED_DT);
+        }
+        let pool_start_z = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[2];
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        let pool_end_z = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position[2];
+        let pool_speed = (pool_end_z - pool_start_z) / (30.0 * FIXED_DT);
+        assert!(
+            pool_speed < 2.9,
+            "Player inside pool should be slowed, got {pool_speed:.2}"
+        );
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "wade_fwd");
+        sess.input.on_key(KeyCode::KeyW, false);
+
+        // 3. Equip & drop weapon spawns PopBurst at hand location without slow equip/unequip overlay
+        let sword_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "short_sword_display")
+            .unwrap()
+            .position;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [sword_pos[0], 0.0, sword_pos[2] + 0.8];
+        }
+        sess.pop_bursts.clear();
+        sess.input.on_key(KeyCode::KeyZ, true);
+        sess.input.on_key(KeyCode::KeyZ, false);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.hands.primary_drawn_weapon().is_some());
+        assert_eq!(sess.pop_bursts.len(), 1, "Equip should spawn PopBurst");
+        assert_ne!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("short_equip")
+        );
+
+        sess.input.on_key(KeyCode::KeyZ, true);
+        sess.input.on_key(KeyCode::KeyZ, false);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.hands.primary_drawn_weapon().is_none());
+        assert_eq!(sess.pop_bursts.len(), 2, "Drop should spawn PopBurst");
+
+        // 4. Warm hands posture selects warm_hands clip
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.posture = "warming_hands".to_string();
+        }
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "warm_hands");
+
+        // 5. Bow hold-to-draw holds bow_draw + nocked_arrow and releasing LMB fires a FlyingArrow
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.posture = "standing".to_string();
+        }
+        let bow_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "recurve_bow_display")
+            .unwrap()
+            .position;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [bow_pos[0], 0.0, bow_pos[2] + 0.8];
+        }
+        sess.input.on_key(KeyCode::KeyZ, true);
+        sess.input.on_key(KeyCode::KeyZ, false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(
+            sess.hands.primary_drawn_weapon().map(|e| e.class),
+            Some(WeaponClass::Bow)
+        );
+        sess.input.on_mouse_left(true);
+        for _ in 0..95 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert_eq!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("bow_draw"),
+            "Holding LMB should hold bow_draw at full draw"
+        );
+        assert!(sess.nocked_arrow.is_some(), "Drawing bow should show nocked arrow");
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.flying_arrows.len(), 1, "Releasing LMB should fire a flying arrow");
+        assert!(sess.nocked_arrow.is_none());
+    }
+
+    #[test]
+    fn holding_siphon_roots_player_and_draws_dazed_monster_into_heartspace() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join("oasis_game_siphon_test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // Condense and daze a wild Pool Slime right in front of Visitor
+        let wild_id = sess.world.condense_wild_pool_slime().unwrap();
+        if let Some(m) = sess.world.entities.iter_mut().find(|e| e.ref_id == wild_id) {
+            m.position = [0.0, 0.0, 2.2];
+        }
+        let hit = sess
+            .world
+            .apply_damage_to_monster(&wild_id, 120.0, [0.0, 0.0, -1.0])
+            .unwrap();
+        assert!(hit.became_dazed);
+
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 0.0, 3.6];
+        }
+        sess.camera.yaw = std::f32::consts::PI;
+        sess.camera.pitch = -0.30;
+        let start_pos = sess.current_player_pos();
+
+        sess.input.on_key(KeyCode::KeyE, true);
+        sess.input.on_key(KeyCode::KeyW, true);
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+        }
+        let end_pos = sess.current_player_pos();
+        let moved = ((end_pos[0] - start_pos[0]).powi(2) + (end_pos[2] - start_pos[2]).powi(2)).sqrt();
+        assert!(moved < 0.01, "Holding [E] must root Visitor in place, moved {moved:.4}m");
+        assert!(!sess.player_moving);
+        assert!(
+            sess.world.player_elements_mg.get("H2O").copied().unwrap_or(0) > 0,
+            "Siphoning dazed slime should collect H2O into Elements"
+        );
+        assert!(
+            sess.world.player_mp < sess.world.player_max_mp,
+            "Siphoning should consume Magic (MP)"
+        );
+        assert!(sess.siphon_beam.is_some());
+        let audit = sess.world.pools.audit();
+        assert!(audit.all_conserved);
+        assert_eq!(audit.total_delta_mg, 0);
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn skyui_hands_shield_block_magic_and_directional_attacks_work() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join("oasis_game_skyui_combat_test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. [F] once on spell -> RH; [F] twice -> LH+RH also; [F] thrice -> unequipped
+        let (h1, eq1) = sess.hands.press_f_on_spell();
+        assert_eq!((h1, eq1), (EquipHand::Right, true));
+        assert!(matches!(sess.hands.right, Some(HandItem::SpellForcePulse)));
+        assert!(sess.hands.left.is_none());
+
+        let (h2, eq2) = sess.hands.press_f_on_spell();
+        assert_eq!((h2, eq2), (EquipHand::Left, true));
+        assert!(matches!(sess.hands.right, Some(HandItem::SpellForcePulse)));
+        assert!(matches!(sess.hands.left, Some(HandItem::SpellForcePulse)));
+
+        // Casting Force Pulse on LMB (RH) spends Magic
+        let mp_before = sess.world.player_mp;
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        assert!(sess.world.player_mp < mp_before, "Casting Force Pulse must spend MP");
+
+        // 2. Shield is always LH (Right Click) and blocks on RMB while Sword in RH swings on LMB
+        let shield = EquippedWeapon {
+            ref_id: "aegis_shield_display".to_string(),
+            base_editor_id: "sanctuary:item_aegis_shield".to_string(),
+            mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb".to_string(),
+            slot: EquipSlot::LeftHand,
+            class: WeaponClass::Shield,
+            grip_offset: [0.0, 0.0, -0.042],
+            grip_euler_deg: [0.0, 28.0, 0.0],
+            mass_kg: 2.6,
+        };
+        let sword = EquippedWeapon {
+            ref_id: "short_sword_display".to_string(),
+            base_editor_id: "sanctuary:item_short_sword".to_string(),
+            mesh_path: "meshes/weapons/sanctuary_short_sword.glb".to_string(),
+            slot: EquipSlot::RightHand,
+            class: WeaponClass::Short,
+            grip_offset: [0.0, -0.22, 0.0],
+            grip_euler_deg: [90.0, 0.0, 0.0],
+            mass_kg: 2.4,
+        };
+        sess.hands.equip_to_hand(HandItem::Weapon(shield), EquipHand::Right);
+        assert!(sess.hands.has_shield_drawn(), "Shield must always equip to LH");
+        sess.hands.equip_to_hand(HandItem::Weapon(sword.clone()), EquipHand::Right);
+        assert!(sess.hands.has_shield_drawn());
+        assert!(sess.hands.can_block_on_rmb());
+
+        sess.input.on_mouse_right(true);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.world.player_block_mitigation > 0.70, "Holding RMB with shield should block");
+        sess.input.on_mouse_right(false);
+        sess.step_frame(FIXED_DT);
+
+        // 3. Directional RH attacks on LMB: standing alternates SwipeRight/SwipeLeft, W -> ForwardDiagDown, S -> BackwardUpward, Sprint -> SprintJab
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_hand, EquipHand::Right);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeRight);
+        sess.swing_timer_s = 0.0;
+
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeLeft);
+        sess.swing_timer_s = 0.0;
+
+        sess.input.on_key(KeyCode::KeyW, true);
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::ForwardDiagDown);
+        sess.input.on_key(KeyCode::KeyW, false);
+        sess.swing_timer_s = 0.0;
+
+        sess.input.on_key(KeyCode::KeyS, true);
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::BackwardUpward);
+        sess.input.on_key(KeyCode::KeyS, false);
+        sess.swing_timer_s = 0.0;
+
+        sess.input.on_key(KeyCode::KeyA, true);
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeLeft);
+        assert_eq!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("attack_rh_swipe_left")
+        );
+        sess.input.on_key(KeyCode::KeyA, false);
+        sess.swing_timer_s = 0.0;
+
+        sess.input.on_key(KeyCode::KeyD, true);
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeRight);
+        assert_eq!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("attack_rh_swipe_right")
+        );
+        sess.input.on_key(KeyCode::KeyD, false);
+        sess.swing_timer_s = 0.0;
+
+        sess.input.on_key(KeyCode::KeyW, true);
+        sess.input.on_key(KeyCode::ShiftLeft, true);
+        sess.input.on_mouse_left(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_left(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SprintJab);
+        sess.input.on_key(KeyCode::ShiftLeft, false);
+        sess.input.on_key(KeyCode::KeyW, false);
+        sess.swing_timer_s = 0.0;
+
+        // 4. LH weapon swings on RMB and 2H Warhammer blocks on RMB
+        sess.hands.equip_to_hand(HandItem::Weapon(sword), EquipHand::Left);
+        sess.hands.right = None;
+        sess.input.on_mouse_right(true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_mouse_right(false);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.active_swing_hand, EquipHand::Left);
+        sess.swing_timer_s = 0.0;
+
+        let hammer = EquippedWeapon {
+            ref_id: "warhammer_display".to_string(),
+            base_editor_id: "core:item_runed_warhammer".to_string(),
+            mesh_path: "meshes/weapons/runed_warhammer.glb".to_string(),
+            slot: EquipSlot::RightHand,
+            class: WeaponClass::Long,
+            grip_offset: [0.0, -0.35, 0.0],
+            grip_euler_deg: [90.0, 0.0, 0.0],
+            mass_kg: 5.5,
+        };
+        sess.hands.equip_to_hand(HandItem::Weapon(hammer), EquipHand::TwoHand);
+        assert!(sess.hands.can_block_on_rmb(), "2H melee weapon must block on RMB");
+        sess.input.on_mouse_right(true);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.world.player_block_mitigation > 0.50);
+        sess.input.on_mouse_right(false);
+
+        // 5. Bow aiming locks arrow onto camera crosshair (ignoring focused activator) with torso twist + lower-body pivot
+        let bow = EquippedWeapon {
+            ref_id: "recurve_bow_display".to_string(),
+            base_editor_id: "sanctuary:item_recurve_bow".to_string(),
+            mesh_path: "meshes/weapons/sanctuary_recurve_bow.glb".to_string(),
+            slot: EquipSlot::LeftHand,
+            class: WeaponClass::Bow,
+            grip_offset: [0.0, 0.0, 0.0],
+            grip_euler_deg: [42.0, 0.0, 0.0],
+            mass_kg: 1.4,
+        };
+        sess.hands.equip_to_hand(HandItem::Weapon(bow), EquipHand::TwoHand);
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 0.0, 3.8];
+            p.rotation_deg[1] = 180.0;
+        }
+        sess.camera.yaw = std::f32::consts::PI; // Facing -Z across pool while Pool Ledge activator is right below/sideways
+        sess.camera.pitch = 0.05;
+        sess.input.on_mouse_left(true);
+        for _ in 0..35 {
+            sess.step_frame(FIXED_DT);
+        }
+        let (_, ndir) = sess.nocked_arrow.expect("nocked_arrow");
+        assert!(
+            ndir[2] < -0.92 && ndir[1] > -0.15,
+            "Bow arrow must point along camera crosshair (-Z), not down at nearby Pool Ledge activator: ndir={ndir:?}"
+        );
+
+        // Small camera pan (22 deg): lower body stays planted while torso twists to keep arrow on crosshair
+        let base_hip_yaw = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .rotation_deg[1];
+        sess.camera.yaw = std::f32::consts::PI + 0.38;
+        for _ in 0..10 {
+            sess.step_frame(FIXED_DT);
+        }
+        let hip_after_small = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .rotation_deg[1];
+        assert!(
+            (hip_after_small - base_hip_yaw).abs() < 2.0,
+            "Small aim pan should twist torso without spinning planted hips"
+        );
+        assert!(
+            sess.tdm.bow_aim_yaw_residual_rad.abs() > 0.25,
+            "Torso residual yaw should absorb small aim pan"
+        );
+
+        // Large camera pan (85 deg): lower body smoothly pivots to follow so spine stays comfortable
+        sess.camera.yaw = std::f32::consts::PI + 1.48;
+        for _ in 0..45 {
+            sess.step_frame(FIXED_DT);
+        }
+        let hip_after_large = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .rotation_deg[1];
+        assert!(
+            (hip_after_large - base_hip_yaw).abs() > 35.0,
+            "Large aim pan must pivot lower body to follow crosshair"
+        );
+        let (_, ndir2) = sess.nocked_arrow.expect("nocked_arrow after pan");
+        let (_, sdir2) = sess.camera.sight_ray(
+            sess.camera_head_pos(),
+            sess.world.cell.bounds_m[0] * 0.5,
+        );
+        let dot_sight = ndir2[0] * sdir2[0] + ndir2[1] * sdir2[1] + ndir2[2] * sdir2[2];
+        assert!(
+            dot_sight > 0.94,
+            "Arrow must remain locked toward camera crosshair after large pan, dot={dot_sight:.3}"
+        );
+        sess.input.on_mouse_left(false);
+        sess.swing_timer_s = 0.0;
+
+        // 6. Seated 1st-person look-around + zoom out to 3rd-person preserves exact furniture orientation
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [1.2, 0.0, 3.05];
+            p.rotation_deg[1] = 180.0;
+            p.posture = "sitting_poolside".to_string();
+        }
+        sess.active_seat_y.insert("visitor_01".to_string(), 0.19);
+        sess.active_seat_yaw_deg
+            .insert("visitor_01".to_string(), 180.0);
+        sess.tdm.smooth_yaw_rad = 180.0f32.to_radians();
+        sess.camera.toggle_pov(); // Enter 1st person while seated
+        assert!(sess.camera.first_person);
+        sess.camera.yaw = std::f32::consts::PI + 1.40; // Look ~80 deg sideways (e.g. toward Sebile)
+        for _ in 0..10 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.camera.apply_scroll(-6.0); // Zoom out to 3rd person
+        assert!(!sess.camera.first_person);
+        for _ in 0..10 {
+            sess.step_frame(FIXED_DT);
+        }
+        let p_seated = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap();
+        assert_eq!(p_seated.posture, "sitting_poolside");
+        assert!(
+            (p_seated.rotation_deg[1] - 180.0).abs() < 0.05,
+            "Seated actor must remain aligned with furniture after 1st-person look + zoom-out, got {}",
+            p_seated.rotation_deg[1]
+        );
+
+        // 7. 1st-person head-replacement camera stays ahead of leaned sneaking head/collarbone
+        sess.active_seat_y.remove("visitor_01");
+        sess.active_seat_yaw_deg.remove("visitor_01");
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 0.0, 3.5];
+            p.posture = "sneaking".to_string();
+        }
+        sess.input.sneaking = true;
+        sess.camera.toggle_pov();
+        assert!(sess.camera.is_first_person_view());
+        sess.camera.yaw = std::f32::consts::PI; // Facing -Z
+        sess.camera.pitch = -1.30; // Steep downward look
+        sess.input.on_key(KeyCode::KeyW, true);
+        for _ in 0..25 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.on_key(KeyCode::KeyW, false);
+        let head_w = sess.actor_head_world["visitor_01"];
+        let (eye_1p, _) = sess
+            .camera
+            .compute_eye_and_target(sess.camera_head_pos(), sess.world.cell.bounds_m[0] * 0.5);
+        let fwd_ahead_of_head = head_w[2] - eye_1p[2]; // Facing -Z -> smaller Z is further ahead
+        assert!(
+            fwd_ahead_of_head > 0.16,
+            "1st-person lens must sit strictly in front of sneaking Head bone (got {fwd_ahead_of_head:.3}m, head={head_w:?}, eye={eye_1p:?})"
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+}

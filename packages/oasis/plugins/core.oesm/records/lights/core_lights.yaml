@@ -1,0 +1,130 @@
+- record_type: "Light"
+  local_id: 0x000501
+  editor_id: "core:light_ember_brazier"
+  keywords: ["core:kw_heat_source", "core:kw_luminous"]
+  data:
+    display_name: "Ember Pedestal Brazier"
+    light_kind:
+      type: "omni"
+    color_rgb: [226, 140, 63]
+    lumen_fade: 22.0
+    radius_m: 9.5
+    source_radius_m: 0.24
+    emit_offset: [0.0, 0.54, 0.0]
+    heat_temp_k: 950.0
+    mesh_archetype: "brazier_pedestal"
+    mesh_path: "meshes/furniture/ember_brazier.glb"
+    dimensions_m: [0.65, 1.05, 0.65]
+    activators:
+      - id: "warm_hands"
+        kind: "interact"
+        offset: [0.0, 0.40, 0.0]
+        prompt: "Warm Hands at Brazier"
+    parts:
+      bowl:
+        material_mg: { Fe: 12000000, Cu: 1500000 }
+        pigment_rgb: [0.24, 0.21, 0.20]
+        finish_roughness: 0.42
+      embers:
+        material_mg: { C: 3500000, S: 120000 }
+        pigment_rgb: [0.92, 0.34, 0.08]
+    flags: ["shadow_caster", "inverse_square"]
+    flicker:
+      period_s: 1.8
+      keys:
+        - time_s: 0.0
+          value: 0.94
+        - time_s: 0.5
+          value: 1.08
+        - time_s: 1.0
+          value: 0.88
+        - time_s: 1.45
+          value: 1.05
+        - time_s: 1.8
+          value: 0.94
+- record_type: "Light"
+  local_id: 0x000502
+  editor_id: "core:light_sanctuary_lantern"
+  keywords: ["core:kw_luminous"]
+  data:
+    display_name: "Sanctuary Lantern Light"
+    light_kind:
+      type: "omni"
+    color_rgb: [217, 184, 255]
+    lumen_fade: 14.0
+    radius_m: 6.0
+    flags: ["inverse_square"]
+- record_type: "Light"
+  local_id: 0x000503
+  editor_id: "core:light_aperture_shaft_spot"
+  keywords: ["core:kw_luminous"]
+  data:
+    display_name: "Aperture Shaft Spot"
+    light_kind:
+      type: "spot"
+      inner_deg: 28.0
+      outer_deg: 58.0
+    color_rgb: [148, 168, 255]
+    lumen_fade: 20.0
+    radius_m: 11.0
+    source_radius_m: 0.45
+    flags: ["shadow_caster", "inverse_square"]
+- record_type: "Light"
+  local_id: 0x000504
+  editor_id: "core:light_pool_glow"
+  keywords: ["core:kw_luminous"]
+  data:
+    display_name: "Pool Bioluminescent Glow"
+    light_kind:
+      type: "omni"
+    color_rgb: [68, 168, 255]
+    lumen_fade: 24.0
+    radius_m: 8.5
+    source_radius_m: 1.4
+    flags: ["inverse_square"]
+    flicker:
+      period_s: 3.2
+      keys:
+        - time_s: 0.0
+          value: 0.95
+        - time_s: 1.1
+          value: 1.05
+        - time_s: 2.2
+          value: 0.96
+        - time_s: 3.2
+          value: 0.95
+- record_type: "Light"
+  local_id: 0x000505
+  editor_id: "core:light_wall_sconce"
+  keywords: ["core:kw_heat_source", "core:kw_luminous"]
+  data:
+    display_name: "Alcove Wall Sconce"
+    light_kind:
+      type: "omni"
+    color_rgb: [236, 152, 74]
+    lumen_fade: 3.2
+    radius_m: 6.5
+    source_radius_m: 0.10
+    emit_offset: [0.0, 0.32, 0.08]
+    heat_temp_k: 680.0
+    mesh_archetype: "wall_sconce"
+    mesh_path: "meshes/furniture/wall_sconce.glb"
+    dimensions_m: [0.28, 0.48, 0.32]
+    parts:
+      bracket:
+        material_mg: { Fe: 2400000, Cu: 300000 }
+        pigment_rgb: [0.22, 0.19, 0.17]
+        finish_roughness: 0.45
+      embers:
+        material_mg: { C: 450000, S: 20000 }
+        pigment_rgb: [0.94, 0.42, 0.12]
+    flags: ["inverse_square"]
+    flicker:
+      period_s: 1.5
+      keys:
+        - time_s: 0.0
+          value: 0.95
+        - time_s: 0.75
+          value: 1.06
+        - time_s: 1.5
+          value: 0.95

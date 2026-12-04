@@ -1,0 +1,304 @@
+- record_type: "Animation"
+  local_id: 0x000701
+  editor_id: "core:anim_idle_breathe"
+  keywords: []
+  data:
+    clip_name: "idle_breathe"
+    category: "Posture & Idle"
+    duration_s: 3.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/idle_breathe.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000702
+  editor_id: "core:anim_warm_hands"
+  keywords: []
+  data:
+    clip_name: "warm_hands"
+    category: "Posture & Idle"
+    duration_s: 3.0
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/warm_hands.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000703
+  editor_id: "core:anim_sit_poolside"
+  keywords: []
+  data:
+    clip_name: "sit_poolside"
+    category: "Posture & Idle"
+    duration_s: 3.0
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/sit_poolside.anim.yaml"
+
+- record_type: "Animation"
+  local_id: 0x000704
+  editor_id: "core:anim_sit_lounge"
+  keywords: []
+  data:
+    clip_name: "sit_lounge"
+    category: "Posture & Idle"
+    duration_s: 3.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/sit_lounge.anim.yaml"
+
+- record_type: "Animation"
+  local_id: 0x000705
+  editor_id: "core:anim_halt_settle"
+  keywords: []
+  data:
+    clip_name: "halt_settle"
+    category: "Locomotion"
+    duration_s: 0.55
+    looping: false
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/halt_settle.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000706
+  editor_id: "core:anim_stroll_fwd"
+  keywords: []
+  data:
+    clip_name: "stroll_fwd"
+    category: "Locomotion"
+    duration_s: 1.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/stroll_fwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000707
+  editor_id: "core:anim_stroll_bwd"
+  keywords: []
+  data:
+    clip_name: "stroll_bwd"
+    category: "Locomotion"
+    duration_s: 1.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/stroll_bwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000708
+  editor_id: "core:anim_stroll_left"
+  keywords: []
+  data:
+    clip_name: "stroll_left"
+    category: "Locomotion"
+    duration_s: 1.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/stroll_left.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000709
+  editor_id: "core:anim_stroll_right"
+  keywords: []
+  data:
+    clip_name: "stroll_right"
+    category: "Locomotion"
+    duration_s: 1.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/stroll_right.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00070A
+  editor_id: "core:anim_jog_fwd"
+  keywords: []
+  data:
+    clip_name: "jog_fwd"
+    category: "Locomotion"
+    duration_s: 0.78
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/jog_fwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00070B
+  editor_id: "core:anim_jog_bwd"
+  keywords: []
+  data:
+    clip_name: "jog_bwd"
+    category: "Locomotion"
+    duration_s: 0.78
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/jog_bwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00070C
+  editor_id: "core:anim_jog_left"
+  keywords: []
+  data:
+    clip_name: "jog_left"
+    category: "Locomotion"
+    duration_s: 0.78
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/jog_left.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00070D
+  editor_id: "core:anim_jog_right"
+  keywords: []
+  data:
+    clip_name: "jog_right"
+    category: "Locomotion"
+    duration_s: 0.78
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/jog_right.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00070E
+  editor_id: "core:anim_dash_fwd"
+  keywords: []
+  data:
+    clip_name: "dash_fwd"
+    category: "Locomotion"
+    duration_s: 0.58
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/dash_fwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00070F
+  editor_id: "core:anim_prowl_idle"
+  keywords: []
+  data:
+    clip_name: "prowl_idle"
+    category: "Locomotion"
+    duration_s: 2.6
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/prowl_idle.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000710
+  editor_id: "core:anim_prowl_fwd"
+  keywords: []
+  data:
+    clip_name: "prowl_fwd"
+    category: "Locomotion"
+    duration_s: 1.0
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/prowl_fwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000711
+  editor_id: "core:anim_wade_fwd"
+  keywords: []
+  data:
+    clip_name: "wade_fwd"
+    category: "Locomotion"
+    duration_s: 1.2
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/wade_fwd.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000712
+  editor_id: "core:anim_hop_launch"
+  keywords: []
+  data:
+    clip_name: "hop_launch"
+    category: "Locomotion"
+    duration_s: 0.45
+    looping: false
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/hop_launch.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000713
+  editor_id: "core:anim_hop_airborne"
+  keywords: []
+  data:
+    clip_name: "hop_airborne"
+    category: "Locomotion"
+    duration_s: 0.85
+    looping: true
+    full_body: true
+    clip_path: "meshes/actors/humanoid/animations/hop_airborne.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000714
+  editor_id: "core:anim_hop_land"
+  keywords: []
+  data:
+    clip_name: "hop_land"
+    category: "Locomotion"
+    duration_s: 0.42
+    looping: false
+    full_body: false
+    clip_path: "meshes/actors/humanoid/animations/hop_land.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000715
+  editor_id: "core:anim_short_carry"
+  keywords: []
+  data:
+    clip_name: "short_carry"
+    category: "Combat Carry"
+    duration_s: 2.4
+    looping: true
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    clip_path: "meshes/actors/humanoid/animations/short_carry.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000716
+  editor_id: "core:anim_long_carry"
+  keywords: []
+  data:
+    clip_name: "long_carry"
+    category: "Combat Carry"
+    duration_s: 2.6
+    looping: true
+    full_body: false
+    preview_weapon: "core:item_runed_warhammer"
+    clip_path: "meshes/actors/humanoid/animations/long_carry.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000717
+  editor_id: "core:anim_bow_carry"
+  keywords: []
+  data:
+    clip_name: "bow_carry"
+    category: "Archery"
+    duration_s: 2.4
+    looping: true
+    full_body: false
+    preview_weapon: "sanctuary:item_recurve_bow"
+    clip_path: "meshes/actors/humanoid/animations/bow_carry.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000718
+  editor_id: "core:anim_bow_draw"
+  keywords: []
+  data:
+    clip_name: "bow_draw"
+    category: "Archery"
+    duration_s: 0.65
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_recurve_bow"
+    clip_path: "meshes/actors/humanoid/animations/bow_draw.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x000719
+  editor_id: "core:anim_bow_loose"
+  keywords: []
+  data:
+    clip_name: "bow_loose"
+    category: "Archery"
+    duration_s: 0.40
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_recurve_bow"
+    clip_path: "meshes/actors/humanoid/animations/bow_loose.anim.glb"

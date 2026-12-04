@@ -1,0 +1,7 @@
+schema_version: 1
+id: "sanctuary"
+kind: "plugin"
+version: "0.1.0"
+author: "LM-Sanctuary"
+masters: ["core"]
+description: "The inaugural Sanctuary 3D cell with the pool, cushions, ember braziers, and Sebile embodied in 3D space."

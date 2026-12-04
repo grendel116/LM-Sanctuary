@@ -58,10 +58,12 @@ function computeConnectionFlags(accounts = []) {
   const isMastodonConnected = accounts.some((a) => a.platform === 'fediverse' || a.platform === 'mastodon');
   const isBlueskyConnected = accounts.some((a) => a.platform === 'bluesky');
   const isThreadsConnected = accounts.some((a) => a.platform === 'threads');
+  const isMatrixConnected = accounts.some((a) => a.platform === 'matrix');
   return {
     isMastodonConnected,
     isBlueskyConnected,
     isThreadsConnected,
+    isMatrixConnected,
     tightestCharLimit: isBlueskyConnected ? 300 : 500,
   };
 }
@@ -72,9 +74,11 @@ function createInitialAuthState() {
     activeFediverseId: null,
     activeBlueskyId: null,
     activeThreadsId: null,
+    activeMatrixId: null,
     isMastodonConnected: false,
     isBlueskyConnected: false,
     isThreadsConnected: false,
+    isMatrixConnected: false,
     tightestCharLimit: 500,
     retryQueue: [],
     publicMediaBaseUrl: '',
@@ -94,6 +98,7 @@ function activeFieldForPlatform(platform) {
   if (norm === 'fediverse') return 'activeFediverseId';
   if (norm === 'bluesky') return 'activeBlueskyId';
   if (norm === 'threads') return 'activeThreadsId';
+  if (norm === 'matrix') return 'activeMatrixId';
   throw new TypeError(`Unsupported social platform: ${platform}`);
 }
 
@@ -104,6 +109,7 @@ async function persistAuthMetadata() {
     activeFediverseId: s.activeFediverseId,
     activeBlueskyId: s.activeBlueskyId,
     activeThreadsId: s.activeThreadsId,
+    activeMatrixId: s.activeMatrixId,
   });
 }
 
@@ -283,6 +289,7 @@ export async function hydrateAuthStore() {
     activeFediverseId: pickValidActive('fediverse', activeMap?.activeFediverseId),
     activeBlueskyId: pickValidActive('bluesky', activeMap?.activeBlueskyId),
     activeThreadsId: pickValidActive('threads', activeMap?.activeThreadsId),
+    activeMatrixId: pickValidActive('matrix', activeMap?.activeMatrixId),
     ...computeConnectionFlags(normalizedAccounts),
     publicMediaBaseUrl: typeof publicMediaBaseUrl === 'string' ? publicMediaBaseUrl : '',
     hydrated: true,

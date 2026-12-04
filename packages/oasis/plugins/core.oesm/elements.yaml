@@ -1,0 +1,309 @@
+schema_version: 1
+genesis_ambient_kg:
+  Fe: 50000
+  Cu: 20000
+  Al: 30000
+  Ti: 10000
+  Au: 2000
+  Ag: 5000
+  C: 40000
+  Si: 150000
+  H2O: 500000
+  Bio: 50000
+  HC: 25000
+  O2: 80000
+  Ca: 60000
+  AlSi: 200000
+  NaCl: 15000
+  S: 10000
+  Iso: 1000
+  Ex: 500
+elements:
+  - index: 0
+    symbol: "Fe"
+    name: "Iron"
+    category: "Metal"
+    density_kg_m3: 7870.0
+    melt_c: 1538.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 80.0
+    base_albedo_rgb: [0.56, 0.57, 0.58]
+    metallic: 1.0
+    roughness: 0.35
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: true
+    pyrolyzes_to: null
+  - index: 1
+    symbol: "Cu"
+    name: "Copper"
+    category: "Metal"
+    density_kg_m3: 8960.0
+    melt_c: 1085.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 401.0
+    base_albedo_rgb: [0.95, 0.64, 0.54]
+    metallic: 1.0
+    roughness: 0.25
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: true
+    pyrolyzes_to: null
+  - index: 2
+    symbol: "Al"
+    name: "Aluminum"
+    category: "Metal"
+    density_kg_m3: 2700.0
+    melt_c: 660.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 237.0
+    base_albedo_rgb: [0.86, 0.89, 0.93]
+    metallic: 1.0
+    roughness: 0.22
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 3
+    symbol: "Ti"
+    name: "Titanium"
+    category: "Metal"
+    density_kg_m3: 4506.0
+    melt_c: 1668.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 21.9
+    base_albedo_rgb: [0.62, 0.64, 0.67]
+    metallic: 0.95
+    roughness: 0.28
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.65
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 4
+    symbol: "Au"
+    name: "Gold"
+    category: "Metal"
+    density_kg_m3: 19300.0
+    melt_c: 1064.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 318.0
+    base_albedo_rgb: [1.0, 0.78, 0.34]
+    metallic: 1.0
+    roughness: 0.18
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 5
+    symbol: "Ag"
+    name: "Silver"
+    category: "Metal"
+    density_kg_m3: 10490.0
+    melt_c: 962.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 429.0
+    base_albedo_rgb: [0.97, 0.96, 0.91]
+    metallic: 1.0
+    roughness: 0.16
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 6
+    symbol: "C"
+    name: "Carbon"
+    category: "Nonmetal"
+    density_kg_m3: 2260.0
+    melt_c: 3550.0
+    boil_or_ignite_c: 400.0
+    thermal_conductivity: 120.0
+    base_albedo_rgb: [0.08, 0.08, 0.09]
+    metallic: 0.10
+    roughness: 0.85
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 7
+    symbol: "Si"
+    name: "Silicon"
+    category: "Mineral"
+    density_kg_m3: 2330.0
+    melt_c: 1414.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 1.5
+    base_albedo_rgb: [0.48, 0.46, 0.43]
+    metallic: 0.0
+    roughness: 0.75
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 8
+    symbol: "H2O"
+    name: "Water"
+    category: "Fluid"
+    density_kg_m3: 1000.0
+    melt_c: 0.0
+    boil_or_ignite_c: 100.0
+    thermal_conductivity: 0.6
+    base_albedo_rgb: [0.15, 0.25, 0.30]
+    metallic: 0.0
+    roughness: 0.05
+    subsurface: 0.1
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 9
+    symbol: "Bio"
+    name: "Biomass"
+    category: "Organic"
+    density_kg_m3: 950.0
+    melt_c: null
+    boil_or_ignite_c: 250.0
+    thermal_conductivity: 0.2
+    base_albedo_rgb: [0.36, 0.25, 0.16]
+    metallic: 0.0
+    roughness: 0.80
+    subsurface: 0.40
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: "C"
+  - index: 10
+    symbol: "HC"
+    name: "Hydrocarbon"
+    category: "Organic"
+    density_kg_m3: 850.0
+    melt_c: -20.0
+    boil_or_ignite_c: 180.0
+    thermal_conductivity: 0.15
+    base_albedo_rgb: [0.12, 0.10, 0.14]
+    metallic: 0.05
+    roughness: 0.14
+    subsurface: 0.05
+    luminescence: 0.0
+    thin_film_iridescence: 0.75
+    oxidizes: false
+    pyrolyzes_to: "C"
+  - index: 11
+    symbol: "O2"
+    name: "Oxygen"
+    category: "Gas"
+    density_kg_m3: 1.43
+    melt_c: -218.0
+    boil_or_ignite_c: -183.0
+    thermal_conductivity: 0.03
+    base_albedo_rgb: [0.90, 0.95, 1.00]
+    metallic: 0.0
+    roughness: 0.0
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 12
+    symbol: "Ca"
+    name: "Calcium"
+    category: "Mineral"
+    density_kg_m3: 1550.0
+    melt_c: 842.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 0.9
+    base_albedo_rgb: [0.84, 0.81, 0.73]
+    metallic: 0.0
+    roughness: 0.70
+    subsurface: 0.15
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 13
+    symbol: "AlSi"
+    name: "Aluminosilicate"
+    category: "Mineral"
+    density_kg_m3: 2000.0
+    melt_c: 1200.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 1.1
+    base_albedo_rgb: [0.42, 0.39, 0.36]
+    metallic: 0.0
+    roughness: 0.85
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 14
+    symbol: "NaCl"
+    name: "Halide"
+    category: "Salt"
+    density_kg_m3: 2160.0
+    melt_c: 801.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 6.0
+    base_albedo_rgb: [0.92, 0.93, 0.95]
+    metallic: 0.0
+    roughness: 0.35
+    subsurface: 0.1
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 15
+    symbol: "S"
+    name: "Sulfur"
+    category: "Nonmetal"
+    density_kg_m3: 2070.0
+    melt_c: 115.0
+    boil_or_ignite_c: 232.0
+    thermal_conductivity: 0.2
+    base_albedo_rgb: [0.88, 0.82, 0.20]
+    metallic: 0.0
+    roughness: 0.65
+    subsurface: 0.0
+    luminescence: 0.0
+    thin_film_iridescence: 0.0
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 16
+    symbol: "Iso"
+    name: "Heavy Isotope"
+    category: "Exotic"
+    density_kg_m3: 19050.0
+    melt_c: 1132.0
+    boil_or_ignite_c: null
+    thermal_conductivity: 27.5
+    base_albedo_rgb: [0.32, 0.42, 0.38]
+    metallic: 0.85
+    roughness: 0.32
+    subsurface: 0.0
+    luminescence: 0.6
+    thin_film_iridescence: 0.15
+    oxidizes: false
+    pyrolyzes_to: null
+  - index: 17
+    symbol: "Ex"
+    name: "Exotic Field"
+    category: "Field"
+    density_kg_m3: 0.01
+    melt_c: null
+    boil_or_ignite_c: null
+    thermal_conductivity: 5.0
+    base_albedo_rgb: [0.66, 0.33, 0.97]
+    metallic: 0.20
+    roughness: 0.15
+    subsurface: 0.30
+    luminescence: 1.5
+    thin_film_iridescence: 0.95
+    oxidizes: false
+    pyrolyzes_to: null

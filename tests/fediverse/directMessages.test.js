@@ -85,12 +85,48 @@ test('Direct Messages: local suggestions, unread badges, mark-as-read, getLog po
           ],
           last_status: {
             id: 'st_1',
-            content: '<p>Hi from Mastodon</p>',
+            visibility: 'direct',
+            content: '<p>I&#39;m here from Mastodon</p>',
             created_at: '2026-11-25T10:00:00.000Z',
             account: { id: 'u_bob', acct: 'bob@mastodon.social', username: 'bob', display_name: 'Bob' },
           },
         },
+        {
+          id: 'f_convo_public_thread',
+          unread: false,
+          accounts: [
+            {
+              id: 'u_dan',
+              username: 'danaukes',
+              acct: 'danaukes@mastodon.social',
+              display_name: 'Dan Aukes',
+              avatar: '',
+            },
+          ],
+          last_status: {
+            id: 'st_comment_reply',
+            visibility: 'direct',
+            in_reply_to_id: 'st_public_root',
+            content: '<p>@danaukes I&#39;m replying in a public comment thread</p>',
+            created_at: '2026-11-25T09:00:00.000Z',
+            account: { id: 'u_me', acct: 'me@mastodon.social', username: 'me', display_name: 'Me' },
+          },
+        },
       ]);
+    }
+    if (u.includes('/api/v1/statuses/st_comment_reply/context')) {
+      return jsonResponse({
+        ancestors: [
+          {
+            id: 'st_public_root',
+            visibility: 'public',
+            content: '<p>Public thread root</p>',
+            created_at: '2026-11-25T08:00:00.000Z',
+            account: { id: 'u_dan', acct: 'danaukes@mastodon.social', username: 'danaukes', display_name: 'Dan Aukes' },
+          },
+        ],
+        descendants: [],
+      });
     }
     if (u.includes('/api/v1/statuses/st_1/context')) {
       return jsonResponse({ ancestors: [], descendants: [] });
@@ -137,9 +173,11 @@ test('Direct Messages: local suggestions, unread badges, mark-as-read, getLog po
     });
     await new Promise((r) => setTimeout(r, 40));
 
-    // 1. Unread badges rendered inside avatarWrap
+    // 1. Unread badges rendered inside avatarWrap; HTML entities decoded; public comment threads excluded
     const humanRows = Array.from(host.querySelectorAll('.convo-row--human'));
     assert.equal(humanRows.length, 2);
+    assert.ok(humanRows.some((r) => r.textContent.includes("I'm here from Mastodon")));
+    assert.ok(!humanRows.some((r) => r.textContent.includes('&#39;') || r.textContent.includes('Dan Aukes')));
     assert.ok(humanRows.every((r) => r.classList.contains('is-unread')));
     assert.ok(humanRows.every((r) => r.querySelector('.convo-avatar-wrap .convo-badge')));
 

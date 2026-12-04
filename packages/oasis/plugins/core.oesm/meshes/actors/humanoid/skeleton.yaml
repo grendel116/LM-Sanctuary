@@ -1,0 +1,110 @@
+schema_version: 1
+bones:
+  - { name: "Root", parent: null, rest_pos: [0.0, 0.0, 0.0] }
+  - { name: "Pelvis", parent: "Root", rest_pos: [0.0, 0.90, 0.0] }
+  - { name: "Spine0", parent: "Pelvis", rest_pos: [0.0, 0.12, 0.0] }
+  - { name: "Spine1", parent: "Spine0", rest_pos: [0.0, 0.14, 0.0] }
+  - { name: "Chest", parent: "Spine1", rest_pos: [0.0, 0.16, 0.0] }
+  - { name: "Neck", parent: "Chest", rest_pos: [0.0, 0.12, 0.0] }
+  - { name: "Head", parent: "Neck", rest_pos: [0.0, 0.13, 0.0] }
+  - { name: "Clavicle.L", parent: "Chest", rest_pos: [0.08, 0.06, 0.0] }
+  - { name: "UpperArm.L", parent: "Clavicle.L", rest_pos: [0.13, -0.04, 0.0] }
+  - { name: "Forearm.L", parent: "UpperArm.L", rest_pos: [0.0, -0.26, 0.0] }
+  - { name: "Hand.L", parent: "Forearm.L", rest_pos: [0.0, -0.24, 0.02] }
+  - { name: "Clavicle.R", parent: "Chest", rest_pos: [-0.08, 0.06, 0.0] }
+  - { name: "UpperArm.R", parent: "Clavicle.R", rest_pos: [-0.13, -0.04, 0.0] }
+  - { name: "Forearm.R", parent: "UpperArm.R", rest_pos: [0.0, -0.26, 0.0] }
+  - { name: "Hand.R", parent: "Forearm.R", rest_pos: [0.0, -0.24, 0.02] }
+  - { name: "Thigh.L", parent: "Pelvis", rest_pos: [0.095, -0.04, 0.0] }
+  - { name: "Calf.L", parent: "Thigh.L", rest_pos: [0.0, -0.40, 0.0] }
+  - { name: "Foot.L", parent: "Calf.L", rest_pos: [0.0, -0.38, 0.02] }
+  - { name: "Thigh.R", parent: "Pelvis", rest_pos: [-0.095, -0.04, 0.0] }
+  - { name: "Calf.R", parent: "Thigh.R", rest_pos: [0.0, -0.40, 0.0] }
+  - { name: "Foot.R", parent: "Calf.R", rest_pos: [0.0, -0.38, 0.02] }
+  - { name: "WingRoot.L", parent: "Chest", rest_pos: [0.10, 0.02, -0.14] }
+  - { name: "WingRoot.R", parent: "Chest", rest_pos: [-0.10, 0.02, -0.14] }
+  - { name: "WeaponHand.R", parent: "Hand.R", rest_pos: [0.0, -0.04, 0.04] }
+  - { name: "HairFront.L.1", parent: "Head", rest_pos: [0.055, 0.055, 0.055] }
+  - { name: "HairFront.L.2", parent: "HairFront.L.1", rest_pos: [0.015, -0.085, 0.012] }
+  - { name: "HairFront.L.3", parent: "HairFront.L.2", rest_pos: [0.008, -0.095, 0.008] }
+  - { name: "HairFront.R.1", parent: "Head", rest_pos: [-0.055, 0.055, 0.055] }
+  - { name: "HairFront.R.2", parent: "HairFront.R.1", rest_pos: [-0.015, -0.085, 0.012] }
+  - { name: "HairFront.R.3", parent: "HairFront.R.2", rest_pos: [-0.008, -0.095, 0.008] }
+  - { name: "HairSide.L.1", parent: "Head", rest_pos: [0.082, 0.020, -0.005] }
+  - { name: "HairSide.L.2", parent: "HairSide.L.1", rest_pos: [0.022, -0.115, 0.005] }
+  - { name: "HairSide.L.3", parent: "HairSide.L.2", rest_pos: [0.012, -0.125, 0.010] }
+  - { name: "HairSide.R.1", parent: "Head", rest_pos: [-0.082, 0.020, -0.005] }
+  - { name: "HairSide.R.2", parent: "HairSide.R.1", rest_pos: [-0.022, -0.115, 0.005] }
+  - { name: "HairSide.R.3", parent: "HairSide.R.2", rest_pos: [-0.012, -0.125, 0.010] }
+  - { name: "HairBack.1", parent: "Head", rest_pos: [0.0, 0.015, -0.082] }
+  - { name: "HairBack.2", parent: "HairBack.1", rest_pos: [0.0, -0.125, -0.022] }
+  - { name: "HairBack.3", parent: "HairBack.2", rest_pos: [0.0, -0.135, -0.015] }
+  - { name: "HairBack.4", parent: "HairBack.3", rest_pos: [0.0, -0.135, -0.008] }
+  - { name: "Breast.L", parent: "Chest", rest_pos: [0.068, -0.065, 0.088] }
+  - { name: "Breast.R", parent: "Chest", rest_pos: [-0.068, -0.065, 0.088] }
+  - { name: "Glute.L", parent: "Pelvis", rest_pos: [0.068, -0.015, -0.088] }
+  - { name: "Glute.R", parent: "Pelvis", rest_pos: [-0.068, -0.015, -0.088] }
+  - { name: "Belly", parent: "Spine0", rest_pos: [0.0, 0.025, 0.078] }
+  - { name: "ThighSoft.L", parent: "Thigh.L", rest_pos: [0.0, -0.14, -0.015] }
+  - { name: "ThighSoft.R", parent: "Thigh.R", rest_pos: [0.0, -0.14, -0.015] }
+  - { name: "Scrotum", parent: "Pelvis", rest_pos: [0.0, -0.082, 0.072] }
+  - { name: "Anatomy.1", parent: "Pelvis", rest_pos: [0.0, -0.045, 0.082] }
+  - { name: "Anatomy.2", parent: "Anatomy.1", rest_pos: [0.0, -0.030, 0.038] }
+  - { name: "Anatomy.3", parent: "Anatomy.2", rest_pos: [0.0, -0.032, 0.014] }
+  - { name: "WingMid.L", parent: "WingRoot.L", rest_pos: [0.34, 0.14, -0.08] }
+  - { name: "WingTip.L", parent: "WingMid.L", rest_pos: [0.42, 0.22, -0.04] }
+  - { name: "WingMid.R", parent: "WingRoot.R", rest_pos: [-0.34, 0.14, -0.08] }
+  - { name: "WingTip.R", parent: "WingMid.R", rest_pos: [-0.42, 0.22, -0.04] }
+  - { name: "ClothFront.L.1", parent: "Pelvis", rest_pos: [0.088, -0.02, 0.088] }
+  - { name: "ClothFront.L.2", parent: "ClothFront.L.1", rest_pos: [0.010, -0.14, 0.012] }
+  - { name: "ClothFront.L.3", parent: "ClothFront.L.2", rest_pos: [0.010, -0.15, 0.010] }
+  - { name: "ClothFront.R.1", parent: "Pelvis", rest_pos: [-0.088, -0.02, 0.088] }
+  - { name: "ClothFront.R.2", parent: "ClothFront.R.1", rest_pos: [-0.010, -0.14, 0.012] }
+  - { name: "ClothFront.R.3", parent: "ClothFront.R.2", rest_pos: [-0.010, -0.15, 0.010] }
+  - { name: "ClothBack.L.1", parent: "Pelvis", rest_pos: [0.088, -0.02, -0.088] }
+  - { name: "ClothBack.L.2", parent: "ClothBack.L.1", rest_pos: [0.010, -0.14, -0.012] }
+  - { name: "ClothBack.L.3", parent: "ClothBack.L.2", rest_pos: [0.010, -0.15, -0.010] }
+  - { name: "ClothBack.R.1", parent: "Pelvis", rest_pos: [-0.088, -0.02, -0.088] }
+  - { name: "ClothBack.R.2", parent: "ClothBack.R.1", rest_pos: [-0.010, -0.14, -0.012] }
+  - { name: "ClothBack.R.3", parent: "ClothBack.R.2", rest_pos: [-0.010, -0.15, -0.010] }
+retarget_aliases:
+  Hips: "Pelvis"
+  "mixamorig:Hips": "Pelvis"
+  Spine: "Spine0"
+  "mixamorig:Spine": "Spine0"
+  Spine1: "Spine1"
+  "mixamorig:Spine1": "Spine1"
+  Spine2: "Chest"
+  "mixamorig:Spine2": "Chest"
+  Neck: "Neck"
+  "mixamorig:Neck": "Neck"
+  Head: "Head"
+  "mixamorig:Head": "Head"
+  LeftShoulder: "Clavicle.L"
+  "mixamorig:LeftShoulder": "Clavicle.L"
+  LeftArm: "UpperArm.L"
+  "mixamorig:LeftArm": "UpperArm.L"
+  LeftForeArm: "Forearm.L"
+  "mixamorig:LeftForeArm": "Forearm.L"
+  LeftHand: "Hand.L"
+  "mixamorig:LeftHand": "Hand.L"
+  RightShoulder: "Clavicle.R"
+  "mixamorig:RightShoulder": "Clavicle.R"
+  RightArm: "UpperArm.R"
+  "mixamorig:RightArm": "UpperArm.R"
+  RightForeArm: "Forearm.R"
+  "mixamorig:RightForeArm": "Forearm.R"
+  RightHand: "Hand.R"
+  "mixamorig:RightHand": "Hand.R"
+  LeftUpLeg: "Thigh.L"
+  "mixamorig:LeftUpLeg": "Thigh.L"
+  LeftLeg: "Calf.L"
+  "mixamorig:LeftLeg": "Calf.L"
+  LeftFoot: "Foot.L"
+  "mixamorig:LeftFoot": "Foot.L"
+  RightUpLeg: "Thigh.R"
+  "mixamorig:RightUpLeg": "Thigh.R"
+  RightLeg: "Calf.R"
+  "mixamorig:RightLeg": "Calf.R"
+  RightFoot: "Foot.R"
+  "mixamorig:RightFoot": "Foot.R"

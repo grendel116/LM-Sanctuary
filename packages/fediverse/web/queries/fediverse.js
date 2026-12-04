@@ -1570,6 +1570,8 @@ export async function searchFediverse({
   };
 }
 
+const _CONVO_IS_COMMENT_THREAD_CACHE = new Map();
+
 export async function getConversations({ instanceUrl, accessToken, maxId = '', limit = 20, fetchImpl }) {
   const origin = normalizeInstanceUrl(instanceUrl);
   const params = new URLSearchParams({ limit: String(limit) });
@@ -1578,17 +1580,50 @@ export async function getConversations({ instanceUrl, accessToken, maxId = '', l
     headers: authHeaders(accessToken),
     fetchImpl,
   });
-  return Array.isArray(list)
-    ? list.map((convo) => ({
-        id: String(convo.id),
-        network: 'fediverse',
-        unread: Boolean(convo.unread),
-        accounts: Array.isArray(convo.accounts)
-          ? convo.accounts.map((a) => normalizeMastodonAccount(a, origin))
-          : [],
-        lastStatus: convo.last_status ? normalizeMastodonStatus(convo.last_status, origin) : null,
-      }))
-    : [];
+  if (!Array.isArray(list)) return [];
+
+  const normalized = list
+    .filter((convo) => {
+      const rawVis = convo?.last_status?.visibility;
+      return !rawVis || String(rawVis).toLowerCase() === 'direct';
+    })
+    .map((convo) => ({
+      id: String(convo.id),
+      network: 'fediverse',
+      unread: Boolean(convo.unread),
+      accounts: Array.isArray(convo.accounts)
+        ? convo.accounts.map((a) => normalizeMastodonAccount(a, origin))
+        : [],
+      lastStatus: convo.last_status ? normalizeMastodonStatus(convo.last_status, origin) : null,
+    }));
+
+  // Exclude public/unlisted comment threads that received a `direct` reply
+  const checked = await Promise.all(
+    normalized.map(async (convo) => {
+      const st = convo.lastStatus;
+      if (!st?.id || !st.inReplyToId) return convo;
+      const cacheKey = `${origin}:${st.id}`;
+      let isCommentThread = _CONVO_IS_COMMENT_THREAD_CACHE.get(cacheKey);
+      if (isCommentThread === undefined) {
+        try {
+          const ctx = await getStatusContext({
+            instanceUrl: origin,
+            accessToken,
+            statusId: st.id,
+            fetchImpl,
+          });
+          isCommentThread = (ctx.ancestors || []).some(
+            (anc) => anc?.visibility && String(anc.visibility).toLowerCase() !== 'direct'
+          );
+        } catch {
+          isCommentThread = false;
+        }
+        _CONVO_IS_COMMENT_THREAD_CACHE.set(cacheKey, isCommentThread);
+      }
+      return isCommentThread ? null : convo;
+    })
+  );
+  return checked.filter(Boolean);
 }
 
 export async function markConversationRead({ instanceUrl, accessToken, conversationId, fetchImpl }) {

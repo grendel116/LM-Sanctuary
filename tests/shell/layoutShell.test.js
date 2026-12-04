@@ -104,7 +104,7 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     const mobileTabs = host.querySelectorAll('.primary-tab-btn:not(.desktop-only-tab)');
     assert.deepEqual(
       Array.from(desktopTabs).map((b) => b.dataset.tab),
-      ['browser', 'home', 'search', 'messages', 'activity']
+      ['browser', 'home', 'search', 'messages', 'activity', 'oasis']
     );
     assert.deepEqual(
       Array.from(mobileTabs).map((b) => b.dataset.tab),

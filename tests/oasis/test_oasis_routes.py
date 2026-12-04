@@ -1,0 +1,566 @@
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PACKAGES_DIR = REPO_ROOT / "packages"
+if str(PACKAGES_DIR) not in sys.path:
+    sys.path.insert(0, str(PACKAGES_DIR))
+
+from shell.paths import ensure_packages_path
+
+ensure_packages_path()
+
+from flask import Flask
+from oasis.routes.oasis import (
+    LOADORDER_PATH,
+    PLUGINS_DIR,
+    POOLS_STATE_PATH,
+    _run_cli_json,
+    oasis_bp,
+    resolve_engine_binary,
+    stop_game_process,
+)
+from sanctuary.core.openhands_harness import OasisEngineAction, _OasisEngineExecutor
+
+
+class OasisBuilderRoutesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = Flask(__name__)
+        cls.app.register_blueprint(oasis_bp)
+        cls.client = cls.app.test_client()
+        cls.orig_loadorder = LOADORDER_PATH.read_text(encoding="utf-8")
+        staging_dir = PLUGINS_DIR / "staging.oesl"
+        cls.had_staging = staging_dir.exists()
+        cls.orig_staging_backup = Path(tempfile.mkdtemp(prefix="oasis_staging_bak_"))
+        if cls.had_staging:
+            shutil.copytree(staging_dir, cls.orig_staging_backup / "staging.oesl")
+
+    @classmethod
+    def tearDownClass(cls):
+        stop_game_process()
+        LOADORDER_PATH.write_text(cls.orig_loadorder, encoding="utf-8")
+        staging_dir = PLUGINS_DIR / "staging.oesl"
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir)
+        if cls.had_staging and (cls.orig_staging_backup / "staging.oesl").exists():
+            shutil.copytree(cls.orig_staging_backup / "staging.oesl", staging_dir)
+        shutil.rmtree(cls.orig_staging_backup, ignore_errors=True)
+        cls.client.post("/api/oasis/compile")
+
+    def test_ck_catalog_vfs_staging_edit_and_resource_pools(self):
+        val = self.client.post("/api/oasis/validate")
+        self.assertEqual(val.status_code, 200)
+        vdata = val.get_json()
+        self.assertTrue(vdata["ok"], msg=f"Validation errors: {vdata.get('errors')}")
+
+        cat = self.client.get("/api/oasis/ck/catalog")
+        self.assertEqual(cat.status_code, 200)
+        cdata = cat.get_json()
+        self.assertTrue(cdata["ok"])
+        self.assertTrue(cdata["pools"]["audit"]["all_conserved"])
+        self.assertEqual(cdata["pools"]["audit"]["total_delta_mg"], 0)
+        self.assertGreaterEqual(len(cdata["vfs_assets"]), 11)
+        self.assertIn("light_placer_rules", cdata)
+        brazier_rec = next(r for r in cdata["records"] if r["editor_id"] == "core:light_ember_brazier")
+        self.assertEqual(brazier_rec["record_type"], "Light")
+        self.assertTrue((brazier_rec.get("defining_file") or "").endswith(".yaml"))
+        self.assertIn("staging.oesl/records/objects/", brazier_rec.get("staging_file") or "")
+        self.assertEqual(brazier_rec["data"]["emit_offset"], [0.0, 0.54, 0.0])
+        self.assertEqual(brazier_rec["data"]["heat_temp_k"], 950.0)
+        self.assertEqual(brazier_rec["data"]["mesh_path"], "meshes/furniture/ember_brazier.glb")
+
+        sebile_rec = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:actor_sebile")
+        self.assertEqual(sebile_rec["data"]["body_meshes"]["hair"], "meshes/actors/sebile/long_fae_hair.glb")
+        self.assertEqual(sebile_rec["data"]["body_meshes"]["ears"], "meshes/actors/sebile/elven_ears.glb")
+        self.assertEqual(sebile_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/sebile/violet_eye_d.png")
+
+        visitor_rec = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:actor_visitor")
+        self.assertEqual(visitor_rec["data"]["body_meshes"]["hair"], "meshes/actors/visitor/asym_fringe_hair.glb")
+        self.assertEqual(visitor_rec["data"]["body_meshes"]["facial_hair"], "meshes/actors/visitor/chevron_goatee.glb")
+        self.assertEqual(visitor_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/visitor/amber_eye_d.png")
+        fem_presets = cdata["body_presets"]["meshes/actors/humanoid/female_body.glb"]
+        self.assertIn("Regular - Athletic", fem_presets)
+        self.assertIn("Lusty - Luscious", fem_presets)
+        self.assertNotIn("Mara - Dibella", fem_presets)
+
+        # VFS serves binary .glb mesh and procedural .png skin map, and rejects traversal
+        glb_res = self.client.get("/api/oasis/vfs/meshes/furniture/plush_cushion.glb")
+        self.assertEqual(glb_res.status_code, 200)
+        self.assertEqual(glb_res.mimetype, "model/gltf-binary")
+        self.assertEqual(glb_res.get_data()[:4], b"glTF")
+
+        png_res = self.client.get("/api/oasis/vfs/textures/actors/humanoid/female_skin_albedo.png")
+        self.assertEqual(png_res.status_code, 200)
+        self.assertEqual(png_res.mimetype, "image/png")
+        self.assertEqual(png_res.get_data()[:8], b"\x89PNG\r\n\x1a\n")
+
+        bad_vfs = self.client.get("/api/oasis/vfs/..%2Fsecret.txt")
+        self.assertEqual(bad_vfs.status_code, 400)
+
+        # Save cell ref edit to staging.oesl
+        edit_res = self.client.post(
+            "/api/oasis/ck/cell_ref",
+            json={
+                "cell_id": "sanctuary:cell_sanctuary_pool",
+                "ref_id": "cushion_north",
+                "position": [-1.5, 0.12, -3.55],
+                "rotation_deg": [0.0, 24.0, 0.0],
+                "scale": 1.1,
+                "disabled": False,
+            },
+        )
+        self.assertEqual(edit_res.status_code, 200)
+        self.assertTrue((PLUGINS_DIR / "staging.oesl").is_dir())
+        edited_data = edit_res.get_json()
+        cell = next(r for r in edited_data["records"] if r["editor_id"] == "sanctuary:cell_sanctuary_pool")
+        cushion = next(r for r in cell["data"]["placed_refs"] if r["ref_id"] == "cushion_north")
+        self.assertAlmostEqual(cushion["position"][0], -1.5)
+        self.assertAlmostEqual(cushion["scale"], 1.1)
+
+        # Save actor physique preset + weight to staging.oesl
+        actor_res = self.client.post(
+            "/api/oasis/ck/cell_ref",
+            json={
+                "cell_id": "sanctuary:cell_sanctuary_pool",
+                "ref_id": "sebile_01",
+                "body_preset": "Lusty - Luscious",
+                "body_weight": 0.42,
+            },
+        )
+        self.assertEqual(actor_res.status_code, 200)
+        actor_data = actor_res.get_json()
+        acell = next(r for r in actor_data["records"] if r["editor_id"] == "sanctuary:cell_sanctuary_pool")
+        sebile = next(r for r in acell["data"]["placed_refs"] if r["ref_id"] == "sebile_01")
+        self.assertEqual(sebile["body_preset"], "Lusty - Luscious")
+        self.assertAlmostEqual(sebile["body_weight"], 0.42)
+
+        # Base Object CRUD in staging.oesl (create, copy, delete, fail-loud rollback)
+        create_item = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "create",
+                "record_type": "Item",
+                "editor_id": "staging:item_test_urn",
+                "data": {
+                    "item_class": "Furniture",
+                    "mesh_archetype": "test_urn",
+                    "mesh_path": "meshes/furniture/plush_cushion.glb",
+                    "dimensions_m": [0.5, 0.7, 0.5],
+                    "parts": {"primary": {"material_mg": {"AlSi": 2000000}}},
+                },
+            },
+        )
+        self.assertEqual(create_item.status_code, 200, msg=create_item.get_data(as_text=True))
+        ci_data = create_item.get_json()
+        self.assertTrue(ci_data["pools"]["audit"]["all_conserved"])
+        self.assertTrue(any(r["editor_id"] == "staging:item_test_urn" for r in ci_data["records"]))
+
+        create_light = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "create",
+                "record_type": "Light",
+                "editor_id": "staging:light_test_orb",
+                "data": {
+                    "display_name": "Test Orb",
+                    "light_kind": {"type": "omni"},
+                    "color_rgb": [255, 200, 140],
+                    "lumen_fade": 10.0,
+                    "radius_m": 6.0,
+                    "flags": ["inverse_square"],
+                },
+            },
+        )
+        self.assertEqual(create_light.status_code, 200, msg=create_light.get_data(as_text=True))
+        self.assertTrue(any(r["editor_id"] == "staging:light_test_orb" for r in create_light.get_json()["records"]))
+
+        copy_res = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "copy", "source_editor_id": "core:item_plush_cushion"},
+        )
+        self.assertEqual(copy_res.status_code, 200, msg=copy_res.get_data(as_text=True))
+        copy_data = copy_res.get_json()
+        copied_rec = next((r for r in copy_data["records"] if r["editor_id"] == "staging:item_plush_cushion_copy"), None)
+        self.assertIsNotNone(copied_rec)
+        self.assertEqual(copied_rec["form_id"] >> 24, 0xFE)
+
+        # Fail-loud rollback on missing VFS mesh
+        bad_create = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "create",
+                "record_type": "Item",
+                "editor_id": "staging:item_broken",
+                "data": {
+                    "item_class": "Furniture",
+                    "mesh_archetype": "broken",
+                    "mesh_path": "meshes/missing.glb",
+                    "dimensions_m": [1.0, 1.0, 1.0],
+                    "parts": {"primary": {"material_mg": {"AlSi": 1000000}}},
+                },
+            },
+        )
+        self.assertEqual(bad_create.status_code, 400)
+
+        # Manual Form update + rollback on dangling keyword + revert via /api/oasis/ck/object
+        sword_rec = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:item_short_sword")
+        patched_sword_data = dict(sword_rec["data"])
+        patched_sword_data["dimensions_m"] = [0.16, 0.78, 0.05]
+
+        bad_upd = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "update",
+                "editor_id": "sanctuary:item_short_sword",
+                "keywords": ["core:kw_missing_dangling"],
+                "data": patched_sword_data,
+            },
+        )
+        self.assertEqual(bad_upd.status_code, 400)
+
+        upd_form = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "update",
+                "editor_id": "sanctuary:item_short_sword",
+                "keywords": ["core:kw_conductive"],
+                "data": patched_sword_data,
+            },
+        )
+        self.assertEqual(upd_form.status_code, 200, msg=upd_form.get_data(as_text=True))
+        upd_sword = next(r for r in upd_form.get_json()["records"] if r["editor_id"] == "sanctuary:item_short_sword")
+        self.assertEqual(upd_sword["data"]["dimensions_m"], [0.16, 0.78, 0.05])
+        self.assertIn("core:kw_conductive", upd_sword["keywords"])
+        self.assertEqual(upd_sword["winning_plugin"], "staging")
+
+        rev_form = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "revert", "editor_id": "sanctuary:item_short_sword"},
+        )
+        self.assertEqual(rev_form.status_code, 200, msg=rev_form.get_data(as_text=True))
+        rev_sword = next(r for r in rev_form.get_json()["records"] if r["editor_id"] == "sanctuary:item_short_sword")
+        self.assertEqual(rev_sword["winning_plugin"], "sanctuary")
+
+        # Delete staged object & delete master object (removing placed_refs cleanly)
+        del_staged = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "delete", "editor_id": "staging:light_test_orb"},
+        )
+        self.assertEqual(del_staged.status_code, 200, msg=del_staged.get_data(as_text=True))
+        self.assertFalse(any(r["editor_id"] == "staging:light_test_orb" for r in del_staged.get_json()["records"]))
+
+        # Blender/GLB import bridge: status, override core:item_runed_warhammer with compressed PNG + revert, update_light, fail-loud 409
+        f3d_status = self.client.get("/api/oasis/ck/forge3d/status")
+        self.assertEqual(f3d_status.status_code, 200)
+        f3d_json = f3d_status.get_json()
+        self.assertIn("dcc_ready", f3d_json)
+
+        import base64
+        import io
+        from PIL import Image
+
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (16, 16), (220, 140, 110, 255)).save(png_buf, format="PNG")
+        png_b64 = base64.b64encode(png_buf.getvalue()).decode("ascii")
+
+        imp_res = self.client.post(
+            "/api/oasis/ck/forge3d/import_glb",
+            json={
+                "editor_id": "core:item_runed_warhammer",
+                "maps": {"diffuse": png_b64},
+            },
+        )
+        self.assertEqual(imp_res.status_code, 200, msg=imp_res.get_data(as_text=True))
+        imp_data = imp_res.get_json()
+        self.assertEqual(imp_data["editor_id"], "core:item_runed_warhammer")
+        self.assertTrue(imp_data["pools"]["audit"]["all_conserved"])
+        self.assertEqual(imp_data["pools"]["audit"]["total_delta_mg"], 0)
+        imp_rec = next(r for r in imp_data["records"] if r["editor_id"] == "core:item_runed_warhammer")
+        self.assertTrue(any((p.get("diffuse_map") or "").endswith("_d.png") for p in imp_rec["data"]["parts"].values()))
+
+        # Verify oasis-game.exe --headless-smoke loads the compressed Pillow PNG via decode_png_rgba8 cleanly
+        game_exe = resolve_engine_binary("oasis-game")
+        smoke_png = subprocess.run(
+            [
+                str(game_exe),
+                "--plugins",
+                str(PLUGINS_DIR),
+                "--opak",
+                str(REPO_ROOT / "data" / "oasis" / "world.opak"),
+                "--headless-smoke",
+                "30",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(smoke_png.returncode, 0, msg=smoke_png.stderr)
+
+        # Revert staged override on core:item_runed_warhammer
+        rev_res = self.client.post(
+            "/api/oasis/ck/forge3d/revert",
+            json={"editor_id": "core:item_runed_warhammer"},
+        )
+        self.assertEqual(rev_res.status_code, 200, msg=rev_res.get_data(as_text=True))
+        rev_rec = next(r for r in rev_res.get_json()["records"] if r["editor_id"] == "core:item_runed_warhammer")
+        self.assertTrue(all(p.get("diffuse_map") is None for p in rev_rec["data"]["parts"].values()))
+
+        # Update Light emit_offset & heat_temp_k on core:light_ember_brazier
+        upd_light = self.client.post(
+            "/api/oasis/ck/forge3d/update_light",
+            json={
+                "editor_id": "core:light_ember_brazier",
+                "emit_offset": [0.0, 0.62, 0.0],
+                "heat_temp_k": 980.0,
+            },
+        )
+        self.assertEqual(upd_light.status_code, 200, msg=upd_light.get_data(as_text=True))
+        upd_rec = next(r for r in upd_light.get_json()["records"] if r["editor_id"] == "core:light_ember_brazier")
+        self.assertEqual(upd_rec["data"]["emit_offset"], [0.0, 0.62, 0.0])
+        self.assertEqual(upd_rec["data"]["heat_temp_k"], 980.0)
+
+        # Animation Forms: catalog count, track loading (.anim.glb + inline), staging save, and rigged .glb export/import
+        cat_anim = self.client.get("/api/oasis/ck/catalog").get_json()
+        anim_recs = [r for r in cat_anim["records"] if r["record_type"] == "Animation"]
+        self.assertGreaterEqual(len(anim_recs), 40)
+        self.assertEqual(len(cat_anim["skeleton"]["bones"]), 67)
+
+        tr_inline = self.client.get("/api/oasis/ck/animation/tracks?editor_id=core:anim_attack_rh_swipe_left")
+        self.assertEqual(tr_inline.status_code, 200)
+        tr_inline_json = tr_inline.get_json()
+        self.assertIn("UpperArm.R", tr_inline_json["tracks"])
+        self.assertNotIn("UpperArm.L", tr_inline_json["tracks"])
+
+        tr_glb = self.client.get("/api/oasis/ck/animation/tracks?editor_id=core:anim_idle_breathe")
+        self.assertEqual(tr_glb.status_code, 200)
+        self.assertGreaterEqual(len(tr_glb.get_json()["tracks"]), 18)
+
+        exp_glb = self.client.get("/api/oasis/ck/animation/export_glb?editor_id=core:anim_attack_rh_swipe_left")
+        self.assertEqual(exp_glb.status_code, 200)
+        raw_anim_glb = exp_glb.data
+        self.assertEqual(raw_anim_glb[:4], b"glTF")
+
+        imp_anim = self.client.post(
+            "/api/oasis/ck/animation/import_glb",
+            json={
+                "editor_id": "core:anim_attack_rh_swipe_left",
+                "glb_base64": base64.b64encode(raw_anim_glb).decode("ascii"),
+            },
+        )
+        self.assertEqual(imp_anim.status_code, 200, msg=imp_anim.get_data(as_text=True))
+        self.assertIn("UpperArm.R", imp_anim.get_json()["tracks"])
+
+        save_anim = self.client.post(
+            "/api/oasis/ck/animation/save",
+            json={
+                "editor_id": "core:anim_attack_rh_swipe_left",
+                "clip_name": "attack_rh_swipe_left",
+                "category": "Combat 1H (Right Hand)",
+                "duration_s": 0.52,
+                "looping": False,
+                "full_body": False,
+                "preview_weapon": "sanctuary:item_short_sword",
+                "tracks": {
+                    "UpperArm.R": [
+                        {"time_s": 0.0, "rot_deg": [-28.0, 8.0, -12.0]},
+                        {"time_s": 0.26, "rot_deg": [-90.0, 12.0, -82.0]},
+                        {"time_s": 0.52, "rot_deg": [-28.0, 8.0, -12.0]},
+                    ]
+                },
+            },
+        )
+        self.assertEqual(save_anim.status_code, 200, msg=save_anim.get_data(as_text=True))
+        saved_anim_rec = next(
+            r for r in save_anim.get_json()["records"] if r["editor_id"] == "core:anim_attack_rh_swipe_left"
+        )
+        self.assertEqual(saved_anim_rec["winning_plugin"], "staging")
+        self.assertAlmostEqual(saved_anim_rec["data"]["duration_s"], 0.52, places=3)
+
+        if not f3d_json["dcc_ready"]:
+            dcc_409 = self.client.post(
+                "/api/oasis/ck/forge3d/open_dcc",
+                json={"editor_id": "core:item_plush_cushion"},
+            )
+            self.assertEqual(dcc_409.status_code, 409)
+
+        del_master = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "delete", "editor_id": "core:item_runed_warhammer", "remove_placed_refs": True},
+        )
+        self.assertEqual(del_master.status_code, 200, msg=del_master.get_data(as_text=True))
+        dm_data = del_master.get_json()
+        self.assertFalse(any(r["editor_id"] == "core:item_runed_warhammer" for r in dm_data["records"]))
+        dm_cell = next(r for r in dm_data["records"] if r["editor_id"] == "sanctuary:cell_sanctuary_pool")
+        self.assertFalse(any(pr["base"] == "core:item_runed_warhammer" for pr in dm_cell["data"]["placed_refs"]))
+
+        # Restore clean loadorder and recompile before tool & smoke checks
+        LOADORDER_PATH.write_text(self.orig_loadorder, encoding="utf-8")
+        staging_dir = PLUGINS_DIR / "staging.oesl"
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir)
+        if self.had_staging and (self.orig_staging_backup / "staging.oesl").exists():
+            shutil.copytree(self.orig_staging_backup / "staging.oesl", staging_dir)
+        self.client.post("/api/oasis/compile")
+
+        # Verify OasisEngineTool simulate, audit_pools, inspect, list_forms, save_form, revert_form, headless_smoke
+        exec_tool = _OasisEngineExecutor()
+        sim_obs = exec_tool(OasisEngineAction(command="simulate", ticks=120))
+        self.assertFalse(sim_obs.is_error)
+        self.assertTrue(json.loads(sim_obs.text)["pools_audit"]["all_conserved"])
+
+        audit_obs = exec_tool(OasisEngineAction(command="audit_pools"))
+        self.assertFalse(audit_obs.is_error)
+        self.assertTrue(json.loads(audit_obs.text)["all_conserved"])
+
+        insp_obs = exec_tool(OasisEngineAction(command="inspect", form_or_editor_id="sanctuary:item_short_sword"))
+        self.assertFalse(insp_obs.is_error)
+        insp_data = json.loads(insp_obs.text)
+        self.assertEqual(insp_data["editor_id"], "sanctuary:item_short_sword")
+        self.assertTrue((insp_data.get("defining_file") or "").endswith(".yaml"))
+        self.assertIn("staging.oesl/records/objects/", insp_data.get("staging_file") or "")
+
+        list_obs = exec_tool(OasisEngineAction(command="list_forms", record_type="Item", query="short_sword"))
+        self.assertFalse(list_obs.is_error)
+        list_data = json.loads(list_obs.text)
+        self.assertGreaterEqual(list_data["count"], 1)
+        self.assertEqual(list_data["forms"][0]["editor_id"], "sanctuary:item_short_sword")
+
+        edited_sword = dict(insp_data["data"])
+        edited_sword["dimensions_m"] = [0.15, 0.76, 0.05]
+        save_obs = exec_tool(
+            OasisEngineAction(
+                command="save_form",
+                form_or_editor_id="sanctuary:item_short_sword",
+                data=edited_sword,
+            )
+        )
+        self.assertFalse(save_obs.is_error, msg=save_obs.text)
+        save_data = json.loads(save_obs.text)
+        self.assertTrue(save_data["ok"])
+        self.assertTrue(save_data["pools_conserved"])
+        self.assertEqual(save_data["record"]["data"]["dimensions_m"], [0.15, 0.76, 0.05])
+
+        revert_obs = exec_tool(
+            OasisEngineAction(command="revert_form", form_or_editor_id="sanctuary:item_short_sword")
+        )
+        self.assertFalse(revert_obs.is_error, msg=revert_obs.text)
+        self.assertEqual(json.loads(revert_obs.text)["record"]["winning_plugin"], "sanctuary")
+
+        smoke_obs = exec_tool(OasisEngineAction(command="headless_smoke", ticks=20))
+        self.assertFalse(smoke_obs.is_error, msg=smoke_obs.text)
+        self.assertTrue(json.loads(smoke_obs.text)["ok"])
+
+        from types import SimpleNamespace
+        from openhands.tools.terminal.definition import TerminalAction
+        from sanctuary.core.openhands_harness import GitBashTerminalExecutor, is_readonly_action
+        from sanctuary.core.transmission import TransmissionController
+        from sanctuary.routes.chat import _format_shared_post_llm_text, _sanitize_shared_post
+
+        term_exec = GitBashTerminalExecutor(working_dir=str(REPO_ROOT))
+        term_obs = term_exec(TerminalAction(command="forge-pack validate packages/oasis/plugins/loadorder.yaml --json"))
+        self.assertFalse(term_obs.is_error, msg=term_obs.text)
+        self.assertTrue(json.loads(term_obs.text)["ok"])
+
+        self.assertTrue(
+            is_readonly_action(
+                SimpleNamespace(tool_name="oasis_engine", action=OasisEngineAction(command="inspect", form_or_editor_id="sanctuary:item_short_sword"))
+            )
+        )
+        self.assertFalse(
+            is_readonly_action(
+                SimpleNamespace(tool_name="oasis_engine", action=OasisEngineAction(command="save_form", form_or_editor_id="sanctuary:item_short_sword", data={}))
+            )
+        )
+
+        tc = TransmissionController(utterance="Increase blade reach to 1.6m", has_oasis_attachment=True)
+        shift = tc.shift(
+            iteration=1,
+            estimated_tokens=500,
+            local_budget=8192,
+            has_vision_attachment=False,
+            cloud_available=True,
+        )
+        self.assertEqual(shift.tool_band, "coding")
+        self.assertEqual(shift.gear, "deep")
+
+        sanitized_sp = _sanitize_shared_post(
+            {
+                "authorName": "sanctuary:item_short_sword",
+                "authorHandle": "Item · 0x01000102",
+                "text": "Sanctuary Short Sword · Winning YAML: packages/oasis/plugins/sanctuary.oesp/records/items.yaml",
+                "network": "oasis",
+                "oasisForm": {
+                    "editor_id": "sanctuary:item_short_sword",
+                    "form_id": "0x01000102",
+                    "record_type": "Item",
+                    "defining_file": "packages/oasis/plugins/sanctuary.oesp/records/items.yaml",
+                    "winning_file": "packages/oasis/plugins/sanctuary.oesp/records/items.yaml",
+                    "staging_file": "packages/oasis/plugins/staging.oesl/records/objects/sanctuary__item_short_sword.yaml",
+                    "data_json": '{\n  "item_class": "Weapon"\n}',
+                },
+            }
+        )
+        self.assertIsNotNone(sanitized_sp)
+        self.assertEqual(sanitized_sp["network"], "oasis")
+        llm_txt = _format_shared_post_llm_text(sanitized_sp, "Make it swing faster")
+        self.assertIn("[Shared Oasis Form: sanctuary:item_short_sword (Item · 0x01000102)]", llm_txt)
+        self.assertIn("Staging override YAML:", llm_txt)
+        self.assertIn('"item_class": "Weapon"', llm_txt)
+        self.assertTrue(llm_txt.endswith("Make it swing faster"))
+
+        # Verify standalone oasis-game.exe --headless-smoke
+        game_exe = resolve_engine_binary("oasis-game")
+        smoke = subprocess.run(
+            [
+                str(game_exe),
+                "--plugins",
+                str(PLUGINS_DIR),
+                "--opak",
+                str(REPO_ROOT / "data" / "oasis" / "world.opak"),
+                "--headless-smoke",
+                "60",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(smoke.returncode, 0, msg=smoke.stderr)
+        smoke_json = json.loads(smoke.stdout)
+        self.assertTrue(smoke_json["ok"])
+        self.assertEqual(smoke_json["activate_key"], "KeyF")
+        self.assertTrue(smoke_json["pools_conserved"])
+
+        # Regression: game_status_dict() and /api/oasis/ck/catalog must succeed while _GAME_PROC is alive
+        import oasis.routes.oasis as oasis_mod
+
+        class _DummyLiveProc:
+            pid = 42424
+
+            @staticmethod
+            def poll():
+                return None
+
+        prev_proc = oasis_mod._GAME_PROC
+        try:
+            oasis_mod._GAME_PROC = _DummyLiveProc()  # type: ignore[assignment]
+            gs = self.client.get("/api/oasis/game/status")
+            self.assertEqual(gs.status_code, 200)
+            self.assertTrue(gs.get_json()["running"])
+            self.assertEqual(gs.get_json()["pid"], 42424)
+            cat_live = self.client.get("/api/oasis/ck/catalog")
+            self.assertEqual(cat_live.status_code, 200)
+            self.assertTrue(cat_live.get_json()["game"]["running"])
+        finally:
+            oasis_mod._GAME_PROC = prev_proc
+
+
+if __name__ == "__main__":
+    unittest.main()

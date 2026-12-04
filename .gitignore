@@ -26,6 +26,9 @@ packages/sanctuary/variables/project_settings.json
 # Runtime state, vaults, logs, models, and compiled outputs
 data/
 dist/
+packages/oasis/engine/target/
+packages/oasis/plugins/local_bodies.oesp/
+packages/oasis/plugins/core.oesm/meshes/actors/humanoid/animations/*.anim.glb
 backups/
 scratch/
 reports/

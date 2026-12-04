@@ -1,0 +1,135 @@
+record_type: "Cell"
+local_id: 0x000300
+editor_id: "sanctuary:cell_sanctuary_pool"
+keywords: ["core:kw_architecture", "core:kw_luminous"]
+data:
+  display_name: "The Sanctuary"
+  interior: true
+  ambient_temp_k: 294.15
+  weather: "core:weather_still_sanctuary"
+  location_grade: "sanctuary:grade_sanctuary_serenity"
+  bounds_m: [14.0, 6.0, 14.0]
+  water_pool:
+    center: [0.0, -0.55, 0.0]
+    size: [6.0, 1.1, 6.0]
+    temp_k: 301.15
+    clarity: 0.92
+  placed_refs:
+    - ref_id: "floor_01"
+      base: "core:item_stone_chamber_floor"
+      position: [0.0, -0.2, 0.0]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "pool_rim_01"
+      base: "core:item_pool_basin_rim"
+      position: [0.0, 0.05, 0.0]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "pillar_nw"
+      base: "core:item_basalt_pillar"
+      position: [-5.2, 2.5, -5.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "pillar_ne"
+      base: "core:item_basalt_pillar"
+      position: [5.2, 2.5, -5.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "pillar_sw"
+      base: "core:item_basalt_pillar"
+      position: [-5.2, 2.5, 5.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "pillar_se"
+      base: "core:item_basalt_pillar"
+      position: [5.2, 2.5, 5.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "cushion_north"
+      base: "core:item_plush_cushion"
+      position: [-0.78, 0.62, -4.55]
+      rotation_deg: [0.0, 18.0, 0.0]
+    - ref_id: "lounge_north"
+      base: "core:item_poolside_lounge"
+      position: [0.0, 0.38, -4.65]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "silk_wrap_01"
+      base: "core:item_silk_sanctuary_wrap"
+      position: [0.78, 0.52, -4.55]
+      rotation_deg: [0.0, -14.0, 0.0]
+    - ref_id: "sconce_north"
+      base: "core:light_wall_sconce"
+      position: [0.0, 2.45, -8.02]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "sconce_west"
+      base: "core:light_wall_sconce"
+      position: [-8.02, 2.45, 0.0]
+      rotation_deg: [0.0, 90.0, 0.0]
+    - ref_id: "sconce_east"
+      base: "core:light_wall_sconce"
+      position: [8.02, 2.45, 0.0]
+      rotation_deg: [0.0, -90.0, 0.0]
+    - ref_id: "sconce_south"
+      base: "core:light_wall_sconce"
+      position: [0.0, 3.55, 6.58]
+      rotation_deg: [0.0, 180.0, 0.0]
+    - ref_id: "door_interior_castle"
+      base: "sanctuary:item_interior_castle_door"
+      position: [0.0, 0.0, 6.56]
+      rotation_deg: [0.0, 180.0, 0.0]
+    - ref_id: "cushion_west"
+      base: "core:item_plush_cushion"
+      position: [-3.65, 0.12, 0.4]
+      rotation_deg: [0.0, 82.0, 0.0]
+    - ref_id: "cushion_east"
+      base: "core:item_plush_cushion"
+      position: [3.65, 0.12, -0.3]
+      rotation_deg: [0.0, -75.0, 0.0]
+    - ref_id: "brazier_nw"
+      base: "core:light_ember_brazier"
+      position: [-4.2, 0.52, -4.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "brazier_ne"
+      base: "core:light_ember_brazier"
+      position: [4.2, 0.52, -4.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "brazier_sw"
+      base: "core:light_ember_brazier"
+      position: [-4.2, 0.52, 4.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "brazier_se"
+      base: "core:light_ember_brazier"
+      position: [4.2, 0.52, 4.2]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "warhammer_display"
+      base: "core:item_runed_warhammer"
+      position: [-3.8, 0.68, -2.0]
+      rotation_deg: [22.0, 25.0, -14.0]
+    - ref_id: "short_sword_display"
+      base: "sanctuary:item_short_sword"
+      position: [3.4, 0.12, -1.2]
+      rotation_deg: [88.0, -35.0, 0.0]
+    - ref_id: "aegis_shield_display"
+      base: "sanctuary:item_aegis_shield"
+      position: [3.4, 0.14, 0.3]
+      rotation_deg: [82.0, -90.0, 0.0]
+    - ref_id: "recurve_bow_display"
+      base: "sanctuary:item_recurve_bow"
+      position: [3.4, 0.58, 1.8]
+      rotation_deg: [8.0, 55.0, -10.0]
+    - ref_id: "aperture_shaft_01"
+      base: "core:light_aperture_shaft_spot"
+      position: [0.0, 6.45, 0.0]
+      rotation_deg: [-90.0, 0.0, 0.0]
+    - ref_id: "pool_glow_01"
+      base: "core:light_pool_glow"
+      position: [0.0, 0.22, 0.0]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "sebile_01"
+      base: "sanctuary:actor_sebile"
+      position: [0.0, 0.0, -3.16]
+      rotation_deg: [0.0, 0.0, 0.0]
+      posture: "sitting_poolside"
+      body_preset: "Regular - Athletic"
+      body_weight: 0.65
+    - ref_id: "visitor_01"
+      base: "sanctuary:actor_visitor"
+      position: [0.0, 0.0, 4.2]
+      rotation_deg: [0.0, 180.0, 0.0]
+      posture: "standing"
+      body_preset: "Regular - Muscular"
+      body_weight: 0.60

@@ -36,7 +36,8 @@ argument-hint: Fix, edit, revise, code.
 - If `packages/sanctuary/web/app/programThread.js` is ever corrupted again: the Firefox cache2 profile at `data/browser/gecko_profile/cache2/entries/` holds full-size copies of served JS/assets (body at byte 0, length encoded in the ETag). Same trick works for `data/browser/webview_data/EBWebView/Default/Service Worker/CacheStorage/**`.
 
 ## Tests
-- Frontend: `node --test tests/shell/*.test.js tests/sanctuary/*.test.js tests/browser/*.test.js tests/fediverse/*.test.js` (npm.ps1 is blocked by execution policy; invoke `node --test` or `npm.cmd` directly).
+- Frontend: `node --test tests/shell/*.test.js tests/sanctuary/*.test.js tests/browser/*.test.js tests/fediverse/*.test.js tests/oasis/*.test.js` (npm.ps1 is blocked by execution policy; invoke `node --test` or `npm.cmd` directly).
+- Oasis backend & Rust workspace: `.venv/Scripts/python.exe -m unittest tests/oasis/test_oasis_routes.py` and `cargo test --workspace` inside `packages/oasis/engine` (`packages/oasis/plugins/staging.oesl` holds user Oasis Builder overrides — preserve it).
 - Use `--test-reporter=tap` when parsing results; default reporter symbols can garble under console encoding.
 - Some suites fail on mock-DOM globals when run in parallel; rerun a single file for isolation.
 

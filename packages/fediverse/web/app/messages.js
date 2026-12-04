@@ -22,6 +22,7 @@ import {
 } from '#fediverse/queries/bluesky.js';
 import {
   cleanMastodonMediaUrl,
+  decodeHtmlEntities,
   getConversations,
   getStatusContext,
   markConversationRead,
@@ -30,6 +31,17 @@ import {
   searchFediverse,
   uploadMedia,
 } from '#fediverse/queries/fediverse.js';
+import {
+  acceptMatrixInvite,
+  fetchMatrixMediaBlobUrl,
+  getMatrixRoomMessages,
+  isMatrixHandleOrRoom,
+  listMatrixConversations,
+  searchMatrixUsers,
+  sendMatrixRoomMessage,
+  startOrJoinMatrixTarget,
+  uploadMatrixMedia,
+} from '#fediverse/queries/matrix.js';
 import { describeFetchError } from '#shell/queries/fetch/FetchError.js';
 import {
   createSession,
@@ -172,7 +184,9 @@ function formatDmTimestamp(raw) {
 
 export function getDirectConvoKey(convo) {
   if (!convo || typeof convo !== 'object') return '';
-  const network = convo.network === 'bluesky' ? 'bluesky' : 'fediverse';
+  const network = convo.network === 'bluesky'
+    ? 'bluesky'
+    : (convo.network === 'matrix' ? 'matrix' : 'fediverse');
   const idPart = String(convo.id || '').trim();
   const handlePart = String(convo.handle || '').trim().replace(/^@/, '').toLowerCase();
   return `${network}:${idPart || (handlePart ? `new:${handlePart}` : '')}`;
@@ -193,17 +207,36 @@ async function withBskyChatRefusal(peerHandle, call) {
  */
 export async function resolveDirectConversationTarget(
   recipient,
-  { fediConvos = [], bskyConvos = [] } = {}
+  { fediConvos = [], bskyConvos = [], matrixConvos = [] } = {}
 ) {
   const isObj = Boolean(recipient && typeof recipient === 'object');
-  const rawHandle = String(isObj ? (recipient.handle || recipient.did || '') : (recipient || ''))
-    .trim()
-    .replace(/^@/, '');
+  const rawFull = String(isObj ? (recipient.handle || recipient.did || '') : (recipient || '')).trim();
+  const rawHandle = rawFull.replace(/^@/, '');
   const explicitProto = isObj ? String(recipient.protocol || recipient.network || '').toLowerCase() : '';
   const rawDid = isObj ? String(recipient.did || '').trim() : '';
   if (!rawHandle && !rawDid) return null;
 
   const authState = authStore.get();
+  const looksMatrix = explicitProto === 'matrix' || (!explicitProto && isMatrixHandleOrRoom(rawFull));
+  if (looksMatrix) {
+    const mx = await getAuthenticatedAccount('matrix');
+    if (!mx) throw new Error('Connect Matrix under Profile → Accounts & Bridges.');
+    const resolved = await startOrJoinMatrixTarget({
+      homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
+      ownUserId: mx.meta.userId || mx.meta.acct || '',
+      targetInput: rawFull,
+      existingConvos: matrixConvos,
+      accessToken: mx.secrets.accessToken,
+      refreshToken: mx.secrets.refreshToken,
+      tokenEndpoint: mx.secrets.tokenEndpoint,
+      clientId: mx.secrets.clientId,
+      onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
+    });
+    return {
+      kind: 'human',
+      ...resolved,
+    };
+  }
   const looksBluesky = explicitProto === 'bluesky'
     || (
       !explicitProto
@@ -283,6 +316,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
   const doc = containerEl?.ownerDocument || globalThis.document;
   let threadDestroyed = false;
   let lastReplyStatusId = convo?.rawConvo?.lastStatus?.id || null;
+  const allocatedBlobUrls = [];
 
   containerEl.replaceChildren();
   const wrap = doc.createElement('section');
@@ -313,7 +347,10 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
   const peerHandle = doc.createElement('span');
   peerHandle.className = 'post-author-handle';
-  peerHandle.textContent = convo?.handle ? `@${String(convo.handle).replace(/^@/, '')}` : '';
+  const rawConvoHandle = String(convo?.handle || '').trim();
+  peerHandle.textContent = rawConvoHandle
+    ? (rawConvoHandle.startsWith('#') || rawConvoHandle.startsWith('!') ? rawConvoHandle : `@${rawConvoHandle.replace(/^@/, '')}`)
+    : '';
   metaCol.append(peerTitle, peerHandle);
   titleArea.append(backBtn, avatarImg, metaCol);
 
@@ -321,14 +358,16 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
   headerActions.className = 'header-actions';
   const netPill = doc.createElement('span');
   netPill.className = 'badge-default dm-network-pill';
-  netPill.textContent = convo?.network === 'bluesky' ? 'Bluesky' : 'Fediverse';
+  netPill.textContent = convo?.network === 'bluesky'
+    ? 'Bluesky'
+    : (convo?.network === 'matrix' ? 'Matrix' : 'Fediverse');
   headerActions.appendChild(netPill);
 
   header.append(titleArea, headerActions);
 
   const streamEl = doc.createElement('div');
   streamEl.className = 'sanctuary-chat-container human-dm-messages';
-  if (convo?.rawConvo || convo?.network === 'bluesky') {
+  if (convo?.rawConvo || convo?.network === 'bluesky' || convo?.network === 'matrix') {
     streamEl.appendChild(createLoadingState('Loading messages…', { doc, compact: true }));
   } else {
     const promptEl = doc.createElement('p');
@@ -337,7 +376,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     streamEl.appendChild(promptEl);
   }
 
-  function buildDmBubbleRow({ isMe, text = '', html = '', emojis = [], media = [], timestamp = '' }) {
+  function buildDmBubbleRow({ isMe, senderLabel = '', text = '', html = '', emojis = [], media = [], mxcLoader = null, timestamp = '' }) {
     const row = doc.createElement('div');
     row.className = `message-row ${isMe ? 'user-row' : 'program-row'}`;
 
@@ -359,13 +398,22 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     bubble.className = `message ${isMe ? 'user' : 'program'}`;
 
     const formattedTime = formatDmTimestamp(timestamp);
-    if (formattedTime) {
+    if (formattedTime || (!isMe && senderLabel)) {
       const actions = doc.createElement('div');
       actions.className = 'message-actions';
-      const timeEl = doc.createElement('span');
-      timeEl.className = 'message-timestamp';
-      timeEl.textContent = formattedTime;
-      actions.appendChild(timeEl);
+      if (!isMe && senderLabel) {
+        const senderEl = doc.createElement('strong');
+        senderEl.className = 'dm-sender-label';
+        senderEl.style.marginRight = '6px';
+        senderEl.textContent = senderLabel;
+        actions.appendChild(senderEl);
+      }
+      if (formattedTime) {
+        const timeEl = doc.createElement('span');
+        timeEl.className = 'message-timestamp';
+        timeEl.textContent = formattedTime;
+        actions.appendChild(timeEl);
+      }
       bubble.appendChild(actions);
     }
 
@@ -397,6 +445,21 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
       }
     }
 
+    if (typeof mxcLoader === 'function') {
+      const mediaWrap = doc.createElement('div');
+      mediaWrap.className = 'dm-message-media';
+      bubble.appendChild(mediaWrap);
+      void mxcLoader().then((blobUrl) => {
+        if (threadDestroyed || !blobUrl) return;
+        allocatedBlobUrls.push(blobUrl);
+        const mImg = doc.createElement('img');
+        mImg.src = blobUrl;
+        mImg.alt = text || 'Matrix attachment';
+        mImg.loading = 'lazy';
+        mediaWrap.appendChild(mImg);
+      });
+    }
+
     bubblesContainer.appendChild(bubble);
     row.appendChild(bubblesContainer);
     return row;
@@ -408,6 +471,109 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
   async function loadMessages() {
     if (threadDestroyed || !convo) return;
+    if (convo.network === 'matrix') {
+      const mx = await getAuthenticatedAccount('matrix');
+      if (!mx || threadDestroyed) return;
+      if (convo.isInvite || convo.status === 'request') {
+        const invCard = doc.createElement('div');
+        invCard.className = 'empty-state';
+        const invText = doc.createElement('p');
+        invText.textContent = convo.snippet || `Invitation to join ${convo.displayName || convo.id}`;
+        const acceptBtn = doc.createElement('button');
+        acceptBtn.type = 'button';
+        acceptBtn.className = 'edit-btn edit-save-btn';
+        acceptBtn.style.marginTop = '8px';
+        acceptBtn.textContent = 'Accept Matrix Invitation';
+        acceptBtn.addEventListener('click', async () => {
+          acceptBtn.disabled = true;
+          try {
+            await acceptMatrixInvite({
+              homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
+              roomIdOrAlias: convo.id,
+              accessToken: mx.secrets.accessToken,
+              refreshToken: mx.secrets.refreshToken,
+              tokenEndpoint: mx.secrets.tokenEndpoint,
+              clientId: mx.secrets.clientId,
+              onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
+            });
+            convo.status = 'accepted';
+            convo.isInvite = false;
+            convo.unread = false;
+            onMessageSent?.(convo);
+            if (!convo.isSpace) await loadMessages();
+            else onBack?.();
+          } catch (err) {
+            showAlert('Matrix Join Failed', describeFetchError(err, 'Unable to join room.'));
+            acceptBtn.disabled = false;
+          }
+        });
+        invCard.append(invText, acceptBtn);
+        streamEl.replaceChildren(invCard);
+        return;
+      }
+
+      if (convo.encrypted) {
+        const encEl = doc.createElement('p');
+        encEl.className = 'empty-state';
+        encEl.textContent = 'Encrypted Matrix room (E2EE) — Megolm device keys are not managed in this lightweight bridge. Unencrypted rooms and Inference Cooperative spaces work natively.';
+        streamEl.replaceChildren(encEl);
+        return;
+      }
+
+      const data = await getMatrixRoomMessages({
+        homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
+        roomId: convo.id,
+        accessToken: mx.secrets.accessToken,
+        refreshToken: mx.secrets.refreshToken,
+        tokenEndpoint: mx.secrets.tokenEndpoint,
+        clientId: mx.secrets.clientId,
+        onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
+      });
+      if (threadDestroyed) return;
+      if (data.hasEncryptedEvents && data.messages.length === 0) {
+        convo.encrypted = true;
+        const encEl = doc.createElement('p');
+        encEl.className = 'empty-state';
+        encEl.textContent = 'Encrypted Matrix room (E2EE) — messages require an E2EE device session.';
+        streamEl.replaceChildren(encEl);
+        return;
+      }
+      if (data.messages.length === 0) {
+        const emptyEl = doc.createElement('p');
+        emptyEl.className = 'empty-state';
+        emptyEl.textContent = `Start a Matrix conversation in ${convo.displayName || convo.handle || 'this room'}.`;
+        streamEl.replaceChildren(emptyEl);
+        return;
+      }
+      const ownUserId = String(mx.meta?.userId || mx.meta?.acct || '');
+      streamEl.replaceChildren(
+        ...data.messages.map((m) => {
+          const isMe = Boolean(ownUserId && m.sender === ownUserId);
+          const isImageMsg = m.msgtype === 'm.image' && m.mxcUrl;
+          return buildDmBubbleRow({
+            isMe,
+            senderLabel: convo.isRoom && !isMe ? m.sender : '',
+            text: m.text || '',
+            html: m.html || '',
+            mxcLoader: isImageMsg
+              ? () => fetchMatrixMediaBlobUrl({
+                  homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
+                  mxcUri: m.mxcUrl,
+                  accessToken: mx.secrets.accessToken,
+                  refreshToken: mx.secrets.refreshToken,
+                  tokenEndpoint: mx.secrets.tokenEndpoint,
+                  clientId: mx.secrets.clientId,
+                  onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
+                })
+              : null,
+            timestamp: m.timestamp || '',
+          });
+        })
+      );
+      scrollStreamToBottom();
+      return;
+    }
+
     if (convo.network === 'bluesky') {
       const bsky = await getAuthenticatedAccount('bluesky');
       if (!bsky || threadDestroyed) return;
@@ -593,7 +759,56 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     if ((!text && !(allowMedia && stagedFile)) || threadDestroyed) return;
     sendBtn.disabled = true;
     try {
-      if (convo.network === 'bluesky') {
+      if (convo.network === 'matrix') {
+        const mx = await getAuthenticatedAccount('matrix');
+        if (!mx) throw new Error('Connect Matrix under Profile → Accounts & Bridges.');
+        if (convo.encrypted) {
+          throw new Error('Refusing to send plaintext into an E2EE-enabled Matrix room.');
+        }
+        const hs = mx.meta.instanceUrl || mx.meta.serviceUrl;
+        const refreshCb = (tok) => updateAccountTokens(mx.meta.id, tok);
+        if (convo.isInvite || convo.status === 'request') {
+          await acceptMatrixInvite({
+            homeserverUrl: hs,
+            roomIdOrAlias: convo.id,
+            accessToken: mx.secrets.accessToken,
+            refreshToken: mx.secrets.refreshToken,
+            tokenEndpoint: mx.secrets.tokenEndpoint,
+            clientId: mx.secrets.clientId,
+            onSessionRefreshed: refreshCb,
+          });
+          convo.status = 'accepted';
+          convo.isInvite = false;
+        }
+        const uploaded = stagedFile
+          ? await uploadMatrixMedia({
+              homeserverUrl: hs,
+              accessToken: mx.secrets.accessToken,
+              refreshToken: mx.secrets.refreshToken,
+              tokenEndpoint: mx.secrets.tokenEndpoint,
+              clientId: mx.secrets.clientId,
+              onSessionRefreshed: refreshCb,
+              file: stagedFile,
+            })
+          : null;
+        await sendMatrixRoomMessage({
+          homeserverUrl: hs,
+          roomId: convo.id,
+          accessToken: mx.secrets.accessToken,
+          refreshToken: mx.secrets.refreshToken,
+          tokenEndpoint: mx.secrets.tokenEndpoint,
+          clientId: mx.secrets.clientId,
+          onSessionRefreshed: refreshCb,
+          text,
+          attachment: uploaded,
+        });
+        stagedFile = null;
+        if (fileInput) fileInput.value = '';
+        syncAttachmentUi();
+        input.value = '';
+        syncInputState();
+        await loadMessages();
+      } else if (convo.network === 'bluesky') {
         const bsky = await getAuthenticatedAccount('bluesky');
         if (!bsky) throw new Error('Connect Bluesky under Profile → Accounts & Bridges.');
         if (convo.status === 'request') {
@@ -662,7 +877,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     }
   });
 
-  if (convo?.rawConvo || convo?.network === 'bluesky') {
+  if (convo?.rawConvo || convo?.network === 'bluesky' || convo?.network === 'matrix') {
     void loadMessages();
   }
 
@@ -671,6 +886,10 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     refresh: loadMessages,
     destroy() {
       threadDestroyed = true;
+      for (const u of allocatedBlobUrls) {
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+      allocatedBlobUrls.length = 0;
     },
   };
 }
@@ -703,6 +922,7 @@ export function mountMessagesScreen(containerEl, {
   let selectedDirectKey = activeDirectConvoKey || '';
   let fediConvos = [];
   let bskyConvos = [];
+  let matrixConvos = [];
   let dmLoading = false;
   let bskyLogCursor = '';
   let dmPollInFlight = false;
@@ -721,10 +941,10 @@ export function mountMessagesScreen(containerEl, {
 
   function hasConnectedDmAccount(authState = authStore.get()) {
     if (!authState) return false;
-    if (authState.isMastodonConnected || authState.isBlueskyConnected) return true;
+    if (authState.isMastodonConnected || authState.isBlueskyConnected || authState.isMatrixConnected) return true;
     return Array.isArray(authState.accounts)
       && authState.accounts.some(
-        (a) => a.platform === 'fediverse' || a.platform === 'mastodon' || a.platform === 'bluesky'
+        (a) => a.platform === 'fediverse' || a.platform === 'mastodon' || a.platform === 'bluesky' || a.platform === 'matrix'
       );
   }
 
@@ -893,10 +1113,11 @@ export function mountMessagesScreen(containerEl, {
   async function refreshLists({ silent = false, skipBskyConvos = false } = {}) {
     if (!silent) dmLoading = true;
     try {
-      const [progsFromStore, fediAuth, bskyAuth] = await Promise.all([
+      const [progsFromStore, fediAuth, bskyAuth, matrixAuth] = await Promise.all([
         getCachedProgramsDirectory().catch(() => []),
         getAuthenticatedAccount('fediverse'),
         getAuthenticatedAccount('bluesky'),
+        getAuthenticatedAccount('matrix'),
       ]);
       if (destroyed) return;
       cachedPrograms = progsFromStore;
@@ -916,7 +1137,12 @@ export function mountMessagesScreen(containerEl, {
                 displayName: c.accounts[0]?.displayName || c.accounts[0]?.acct || 'Direct Message',
                 handle: c.accounts[0]?.acct || '',
                 avatar: c.accounts[0]?.avatar || '',
-                snippet: String(c.lastStatus?.contentHtml || '').replace(/<[^>]*>/g, '').slice(0, 120),
+                snippet: decodeHtmlEntities(
+                  String(c.lastStatus?.contentHtml || '')
+                    .replace(/<br\s*\/?>/gi, ' ')
+                    .replace(/<\/p\s*>/gi, ' ')
+                    .replace(/<[^>]*>/g, '')
+                ).replace(/\s+/g, ' ').trim().slice(0, 120),
                 unread: c.unread,
                 status: 'accepted',
                 rawConvo: c,
@@ -976,6 +1202,29 @@ export function mountMessagesScreen(containerEl, {
         bskyLogCursor = '';
       }
 
+      if (matrixAuth) {
+        tasks.push(
+          listMatrixConversations({
+            homeserverUrl: matrixAuth.meta.instanceUrl || matrixAuth.meta.serviceUrl,
+            userId: matrixAuth.meta.userId || matrixAuth.meta.acct || '',
+            accessToken: matrixAuth.secrets.accessToken,
+            refreshToken: matrixAuth.secrets.refreshToken,
+            tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
+            clientId: matrixAuth.secrets.clientId,
+            onSessionRefreshed: (tok) => updateAccountTokens(matrixAuth.meta.id, tok),
+          })
+            .then((res) => {
+              matrixConvos = (res?.conversations || []).map((c) => ({
+                kind: 'human',
+                ...c,
+              }));
+            })
+            .catch(() => {})
+        );
+      } else {
+        matrixConvos = [];
+      }
+
       if (getProgramsDirectory().length > 0 && sessionsByProgram.size === 0) {
         tasks.push(loadAllProgramSessions());
       }
@@ -995,11 +1244,12 @@ export function mountMessagesScreen(containerEl, {
     if (destroyed || dmPollInFlight || doc.visibilityState === 'hidden') return;
     dmPollInFlight = true;
     try {
-      const [fediAuth, bskyAuth] = await Promise.all([
+      const [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
         getAuthenticatedAccount('fediverse').catch(() => null),
         getAuthenticatedAccount('bluesky').catch(() => null),
+        getAuthenticatedAccount('matrix').catch(() => null),
       ]);
-      if (destroyed || (!fediAuth && !bskyAuth)) return;
+      if (destroyed || (!fediAuth && !bskyAuth && !matrixAuth)) return;
       let bskyChanged = Boolean(bskyAuth);
       if (bskyAuth && bskyLogCursor) {
         const logRes = await getBskyConvoLog({
@@ -1014,9 +1264,9 @@ export function mountMessagesScreen(containerEl, {
           bskyChanged = logRes.logs.length > 0;
         }
       }
-      if (!fediAuth && !bskyChanged) return;
+      if (!fediAuth && !bskyChanged && !matrixAuth) return;
       await refreshLists({ silent: true, skipBskyConvos: Boolean(bskyAuth && !bskyChanged) });
-      if (!destroyed && inlineDmHandle?.refresh && (fediAuth || bskyChanged)) {
+      if (!destroyed && inlineDmHandle?.refresh && (fediAuth || bskyChanged || matrixAuth)) {
         await inlineDmHandle.refresh().catch?.(() => {});
       }
     } finally {
@@ -1343,14 +1593,16 @@ export function mountMessagesScreen(containerEl, {
     const wasUnread = Boolean(convo.unread || (convo.unreadCount && convo.unreadCount > 0));
     convo.unread = false;
     convo.unreadCount = 0;
-    const list = convo.network === 'bluesky' ? bskyConvos : fediConvos;
+    const list = convo.network === 'bluesky'
+      ? bskyConvos
+      : (convo.network === 'matrix' ? matrixConvos : fediConvos);
     for (const item of list) {
       if (item.id === convo.id) {
         item.unread = false;
         item.unreadCount = 0;
       }
     }
-    if (!wasUnread || !convo.id) return;
+    if (!wasUnread || !convo.id || convo.network === 'matrix') return;
     try {
       if (convo.network === 'bluesky') {
         const bsky = await getAuthenticatedAccount('bluesky');
@@ -1394,7 +1646,7 @@ export function mountMessagesScreen(containerEl, {
   }
 
   async function startDirectConversation(recipient) {
-    const convo = await resolveDirectConversationTarget(recipient, { fediConvos, bskyConvos });
+    const convo = await resolveDirectConversationTarget(recipient, { fediConvos, bskyConvos, matrixConvos });
     if (!convo || destroyed) return;
     activeTab = 'direct';
     activateDirectConversation(convo);
@@ -1416,9 +1668,10 @@ export function mountMessagesScreen(containerEl, {
     const handleInput = doc.createElement('input');
     handleInput.type = 'search';
     handleInput.className = 'onboarding-input';
-    handleInput.placeholder = authState.isBlueskyConnected
-      ? '@user@instance or handle.bsky.social'
-      : '@user@instance';
+    const placeholderParts = ['@user@instance'];
+    if (authState.isBlueskyConnected) placeholderParts.push('handle.bsky.social');
+    if (authState.isMatrixConnected) placeholderParts.push('@user:server');
+    handleInput.placeholder = placeholderParts.join(' or ');
     handleInput.setAttribute('aria-label', 'Recipient handle');
     handleInput.setAttribute('autocomplete', 'off');
     handleInput.setAttribute('autocorrect', 'off');
@@ -1432,7 +1685,8 @@ export function mountMessagesScreen(containerEl, {
 
     newDmForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const raw = handleInput.value.trim().replace(/^@/, '');
+      const rawInput = handleInput.value.trim();
+      const raw = isMatrixHandleOrRoom(rawInput) ? rawInput : rawInput.replace(/^@/, '');
       if (!raw) {
         onOpenCompose?.({ visibility: 'direct' });
         return;
@@ -1456,16 +1710,18 @@ export function mountMessagesScreen(containerEl, {
         const q = String(rawQ || '').trim().replace(/^@/, '').toLowerCase();
         if (!q) return [];
         const matches = [];
-        for (const c of [...fediConvos, ...bskyConvos]) {
-          const acct = String(c?.peerAcct || c?.peerHandle || c?.handle || c?.acct || '').replace(/^@/, '');
+        for (const c of [...fediConvos, ...bskyConvos, ...matrixConvos]) {
+          const rawAcct = String(c?.peerAcct || c?.peerHandle || c?.handle || c?.acct || '');
+          const acct = c?.network === 'matrix' ? rawAcct : rawAcct.replace(/^@/, '');
           const name = String(c?.peerName || c?.displayName || '');
           if (!acct) continue;
           if (acct.toLowerCase().includes(q) || name.toLowerCase().includes(q)) {
+            const sublabel = acct.startsWith('@') || acct.startsWith('#') || acct.startsWith('!') ? acct : `@${acct}`;
             matches.push({
               kind: 'account',
               icon: 'account',
-              label: name || `@${acct}`,
-              sublabel: `@${acct}`,
+              label: name || sublabel,
+              sublabel,
               value: acct,
             });
           }
@@ -1476,11 +1732,12 @@ export function mountMessagesScreen(containerEl, {
       fetchRemoteSuggestions: async (rawQ) => {
         const cleanQ = String(rawQ || '').trim().replace(/^@/, '');
         if (!cleanQ) return [];
-        const [fediAuth, bskyAuth] = await Promise.all([
+        const [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
           getAuthenticatedAccount('fediverse').catch(() => null),
           getAuthenticatedAccount('bluesky').catch(() => null),
+          getAuthenticatedAccount('matrix').catch(() => null),
         ]);
-        const [fediRes, bskyActors] = await Promise.all([
+        const [fediRes, bskyActors, mxUsers] = await Promise.all([
           fediAuth?.secrets?.accessToken
             ? searchFediverse({
                 instanceUrl: fediAuth.meta?.instanceUrl,
@@ -1497,6 +1754,18 @@ export function mountMessagesScreen(containerEl, {
                 limit: 4,
                 serviceUrl: bskyAuth.meta?.serviceUrl,
                 accessJwt: bskyAuth.secrets.accessJwt,
+              }).catch(() => [])
+            : Promise.resolve([]),
+          matrixAuth?.secrets?.accessToken
+            ? searchMatrixUsers({
+                homeserverUrl: matrixAuth.meta?.instanceUrl || matrixAuth.meta?.serviceUrl,
+                query: cleanQ,
+                limit: 4,
+                accessToken: matrixAuth.secrets.accessToken,
+                refreshToken: matrixAuth.secrets.refreshToken,
+                tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
+                clientId: matrixAuth.secrets.clientId,
+                onSessionRefreshed: (tok) => updateAccountTokens(matrixAuth.meta.id, tok),
               }).catch(() => [])
             : Promise.resolve([]),
         ]);
@@ -1520,6 +1789,16 @@ export function mountMessagesScreen(containerEl, {
             label: b.displayName || h,
             sublabel: `@${h}`,
             value: h,
+          });
+        }
+        for (const m of Array.isArray(mxUsers) ? mxUsers : []) {
+          if (!m?.userId) continue;
+          items.push({
+            kind: 'account',
+            icon: 'account',
+            label: m.displayName || m.userId,
+            sublabel: m.userId,
+            value: m.userId,
           });
         }
         return items;
@@ -1551,7 +1830,7 @@ export function mountMessagesScreen(containerEl, {
 
     const rowsHost = doc.createElement('div');
     rowsHost.className = 'messages-rows-list';
-    const humanPool = [...fediConvos, ...bskyConvos];
+    const humanPool = [...fediConvos, ...bskyConvos, ...matrixConvos];
 
     for (const convo of humanPool) {
       const convoKey = getDirectConvoKey(convo);
@@ -1586,7 +1865,10 @@ export function mountMessagesScreen(containerEl, {
       if (convo.handle) {
         const handleEl = doc.createElement('span');
         handleEl.className = 'post-author-handle';
-        handleEl.textContent = `@${String(convo.handle).replace(/^@/, '')}`;
+        const rawRowHandle = String(convo.handle).trim();
+        handleEl.textContent = rawRowHandle.startsWith('#') || rawRowHandle.startsWith('!')
+          ? rawRowHandle
+          : `@${rawRowHandle.replace(/^@/, '')}`;
         topLine.appendChild(handleEl);
       }
 
@@ -1609,7 +1891,7 @@ export function mountMessagesScreen(containerEl, {
         rowsHost.appendChild(
           createOfflineNotice({
             variant: 'info',
-            message: 'Connect Mastodon or Bluesky under Profile → Accounts & Bridges.',
+            message: 'Connect Mastodon, Bluesky, or Matrix under Profile → Accounts & Bridges.',
             actionLabel: 'Accounts',
             onAction: () => onOpenAccounts?.(),
           })

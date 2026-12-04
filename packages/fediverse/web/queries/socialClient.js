@@ -832,6 +832,23 @@ export async function refreshConnectedThreadsToken() {
   return { expiresIn, expiresAt };
 }
 
+export async function refreshConnectedThreadsProfile() {
+  const threadsAuth = await getAuthenticatedAccount('threads');
+  if (!threadsAuth?.secrets?.accessToken) return null;
+  const me = await verifyThreadsToken({ accessToken: threadsAuth.secrets.accessToken });
+  if (!me?.id) return null;
+  const username = String(me.username || threadsAuth.meta.handle || '').replace(/^@/, '');
+  return upsertSocialAccount({
+    ...threadsAuth.meta,
+    handle: username,
+    acct: username,
+    displayName: me.name || threadsAuth.meta.displayName || username,
+    avatar: me.threads_profile_picture_url || threadsAuth.meta.avatar || '',
+    noteText: me.threads_biography ?? threadsAuth.meta.noteText ?? '',
+    isVerified: Boolean(me.is_verified),
+  });
+}
+
 async function getClientAdapters() {
   const [mastoAuth, bskyAuth, threadsAuth] = await Promise.all([
     getAuthenticatedAccount('fediverse'),

@@ -1,0 +1,44 @@
+schema_version: 1
+name: "sit_lounge"
+duration_s: 3.4
+looping: true
+tracks:
+  Pelvis:
+    - { time_s: 0.0, rot_deg: [-4.0, 0.0, 0.0], pos_offset: [0.0, -0.44, 0.0] }
+    - { time_s: 3.4, rot_deg: [-4.0, 0.0, 0.0], pos_offset: [0.0, -0.44, 0.0] }
+  Spine:
+    - { time_s: 0.0, rot_deg: [-4.0, 0.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [-4.0, 0.0, 0.0] }
+  Chest:
+    - { time_s: 0.0, rot_deg: [-5.0, 0.0, 0.0] }
+    - { time_s: 1.7, rot_deg: [-7.5, 0.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [-5.0, 0.0, 0.0] }
+  Head:
+    - { time_s: 0.0, rot_deg: [8.0, 0.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [8.0, 0.0, 0.0] }
+  UpperArm.L:
+    - { time_s: 0.0, rot_deg: [8.0, 0.0, 10.0] }
+    - { time_s: 3.4, rot_deg: [8.0, 0.0, 10.0] }
+  Forearm.L:
+    - { time_s: 0.0, rot_deg: [-28.0, 14.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [-28.0, 14.0, 0.0] }
+  UpperArm.R:
+    - { time_s: 0.0, rot_deg: [8.0, 0.0, -10.0] }
+    - { time_s: 3.4, rot_deg: [8.0, 0.0, -10.0] }
+  Forearm.R:
+    - { time_s: 0.0, rot_deg: [-28.0, -14.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [-28.0, -14.0, 0.0] }
+  Thigh.L:
+    - { time_s: 0.0, rot_deg: [-82.0, 0.0, 5.0] }
+    - { time_s: 3.4, rot_deg: [-82.0, 0.0, 5.0] }
+  Thigh.R:
+    - { time_s: 0.0, rot_deg: [-82.0, 0.0, -5.0] }
+    - { time_s: 3.4, rot_deg: [-82.0, 0.0, -5.0] }
+  Calf.L:
+    - { time_s: 0.0, rot_deg: [82.0, 0.0, 0.0] }
+    - { time_s: 1.7, rot_deg: [79.0, 0.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [82.0, 0.0, 0.0] }
+  Calf.R:
+    - { time_s: 0.0, rot_deg: [79.0, 0.0, 0.0] }
+    - { time_s: 1.7, rot_deg: [82.0, 0.0, 0.0] }
+    - { time_s: 3.4, rot_deg: [79.0, 0.0, 0.0] }

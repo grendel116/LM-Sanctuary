@@ -72,8 +72,8 @@ except ImportError:
     AgentErrorEvent = None  # type: ignore[assignment,misc]
     _RESULT_EVENT_TYPES = (ObservationEvent, UserRejectObservation)
 
-from sanctuary.core import program_config, v1_client
-from shell.paths import SANCTUARY_DATA_DIR
+from sanctuary.core import honey, program_config, v1_client
+from shell.paths import OASIS_DIR, SANCTUARY_DATA_DIR
 from shell.utils import lifecycle
 from sanctuary.variables.settings import (
     BASE_DIR as SANCTUARY_DIR,
@@ -114,12 +114,8 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "Read-only codebase investigator. Searches symbols, inspects files, and gathers "
             "concrete evidence without modifying files."
         ),
-        "tools": ["file_editor", "grep", "glob", "terminal"],
-        "system_prompt": (
-            "You are the `researcher` subagent. Inspect files via `file_editor` (`view`), `grep`, `glob`, "
-            "and strictly read-only `terminal` commands (`git grep -n`, `git status`, `git diff`, `git log`). "
-            "Never modify files."
-        ),
+        "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
+        "system_prompt": honey.HONEY_SUBAGENT_PROMPTS["researcher"],
     },
     {
         "name": "implementer",
@@ -128,11 +124,8 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "Focused software implementer. Applies minimal, verified edits using root-code "
             "design and consolidates shared helpers rather than duplicating logic."
         ),
-        "tools": ["file_editor", "grep", "glob", "terminal"],
-        "system_prompt": (
-            "You are the `implementer` subagent. Read exact target definitions first, make minimal "
-            "consolidated edits with `file_editor`, and verify syntax/tests on the touched paths via `terminal`."
-        ),
+        "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
+        "system_prompt": honey.HONEY_SUBAGENT_PROMPTS["implementer"],
     },
     {
         "name": "verifier",
@@ -141,12 +134,8 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "Independent verification subagent. Runs targeted tests, builds, linters, and git "
             "diff checks after edits and reports exact observed outputs without editing product code."
         ),
-        "tools": ["file_editor", "grep", "glob", "terminal"],
-        "system_prompt": (
-            "You are the `verifier` subagent. Independently inspect the modified diff (`file_editor` "
-            "`view`, `git diff`) and execute exact tests/linters/builds via `terminal`. "
-            "Never edit source files unless explicitly asked to fix a test; report only observed outputs."
-        ),
+        "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
+        "system_prompt": honey.HONEY_SUBAGENT_PROMPTS["verifier"],
     },
 )
 
@@ -276,9 +265,25 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
         else:
             wrapped = clean_cmd
 
+        proc_env = os.environ.copy()
+        extra_bin_dirs = [
+            os.path.join(os.path.expanduser("~"), ".cargo", "bin"),
+            os.path.join(self._cwd, "packages", "oasis", "engine", "target", "release"),
+            os.path.join(str(OASIS_DIR), "engine", "target", "release"),
+            os.path.join(str(OASIS_DIR), "engine", "target", "debug"),
+        ]
+        existing_bins: list[str] = []
+        for d in extra_bin_dirs:
+            if os.path.isdir(d) and d not in existing_bins:
+                existing_bins.append(d)
+        if existing_bins:
+            cur_path = proc_env.get("PATH") or proc_env.get("Path") or ""
+            proc_env["PATH"] = os.pathsep.join([*existing_bins, cur_path]) if cur_path else os.pathsep.join(existing_bins)
+
         proc = subprocess.Popen(
             shell_argv + [wrapped],
             cwd=self._cwd,
+            env=proc_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -326,7 +331,8 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
             if new_pwd and os.path.isdir(new_pwd) and _path_within_roots(new_pwd, self._allowed_roots):
                 self._cwd = os.path.abspath(new_pwd)
 
-        out_text = _truncate_cmd_output(text.strip())
+        compressed_text, _, _ = honey.compress_terminal_output(text.strip())
+        out_text = _truncate_cmd_output(compressed_text)
         exit_code = -1 if (cancelled or timed_out) else int(proc.returncode or 0)
         if cancelled:
             out_text = "Cancelled by user."
@@ -1100,9 +1106,47 @@ class GenerateLocalImageTool(ToolDefinition[GenerateLocalImageAction, GenerateLo
             cls(
                 action_type=GenerateLocalImageAction,
                 observation_type=GenerateLocalImageObservation,
-                description="Generate character portrait image(s) using ComfyUI with comma-separated visual tags.",
+                description="Generate character portrait image(s) using local ComfyUI (strictly for Program character portraits).",
                 annotations=ToolAnnotations(readOnlyHint=True),
                 executor=_GenerateLocalImageExecutor(),
+            )
+        ]
+
+
+class GenerateV1ImageAction(Action):
+    prompt: str = Field(description="Visual description of the general illustration, diagram, landscape, or asset to generate.")
+    size: str = Field(default="1024x1024", description="Image dimensions: 512x512, 768x768, 1024x1024, 1024x768, or 768x1024.")
+    model: str = Field(default="", description="Optional /v1 image model override (blank = endpoint default such as regolo/qwen-image).")
+
+
+class GenerateV1ImageObservation(Observation):
+    pass
+
+
+class _GenerateV1ImageExecutor(ToolExecutor[GenerateV1ImageAction, GenerateV1ImageObservation]):
+    def __call__(self, action: GenerateV1ImageAction, conversation: Any = None) -> GenerateV1ImageObservation:
+        from sanctuary.tools import tools as tools_mod
+
+        fn = getattr(tools_mod.generate_v1_image, "__wrapped__", tools_mod.generate_v1_image)
+        out = str(fn(prompt=action.prompt, size=action.size, model=action.model) or "")
+        return GenerateV1ImageObservation.from_text(out, is_error=out.startswith("Error"))
+
+
+class GenerateV1ImageTool(ToolDefinition[GenerateV1ImageAction, GenerateV1ImageObservation]):
+    name = "generate_v1_image"
+
+    @classmethod
+    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["GenerateV1ImageTool"]:
+        return [
+            cls(
+                action_type=GenerateV1ImageAction,
+                observation_type=GenerateV1ImageObservation,
+                description=(
+                    "Generate a general non-portrait image (illustration, diagram, scene, or asset) via `/v1/images/generations`. "
+                    "Never use for Program character self-portraits (use `generate_local_image` for character portraits)."
+                ),
+                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
+                executor=_GenerateV1ImageExecutor(),
             )
         ]
 
@@ -1318,6 +1362,259 @@ class TuneFeedAlgorithmTool(ToolDefinition[TuneFeedAlgorithmAction, TuneFeedAlgo
         ]
 
 
+_OASIS_READONLY_COMMANDS = frozenset({
+    "perceive",
+    "validate",
+    "inspect",
+    "list_forms",
+    "simulate",
+    "headless_smoke",
+    "audit_pools",
+})
+
+
+class OasisEngineAction(Action):
+    command: str = Field(
+        default="perceive",
+        description=(
+            "One of: perceive, act, inspect, list_forms, save_form, revert_form, "
+            "update_cell_ref, validate, compile, init_assets, simulate, headless_smoke, audit_pools"
+        ),
+    )
+    actor_id: str = Field(default="sebile_01", description="Actor ref_id or program_id (e.g. sebile_01)")
+    intent_action: str = Field(
+        default="idle",
+        description="For command='act': idle, move_to, sit_by_pool, wade_in_pool, approach_actor, look_at, pulse_field, gesture, speak",
+    )
+    target_pos: list[float] | None = Field(default=None, description="Target [x, y, z] for move_to or update_cell_ref")
+    target_id: str | None = Field(default=None, description="Target actor/ref id for approach_actor or look_at")
+    intensity: float | None = Field(default=None, description="Exotic field pulse intensity for pulse_field")
+    text: str | None = Field(default=None, description="Speech text or gesture kind")
+    ticks: int = Field(default=120, description="Ticks/frames for command='simulate' or 'headless_smoke'")
+    cell_id: str = Field(default="sanctuary:cell_sanctuary_pool", description="Target cell EditorID")
+    form_or_editor_id: str | None = Field(
+        default=None,
+        description="FormID or EditorID (e.g. 'sanctuary:item_short_sword') for inspect, save_form, or revert_form",
+    )
+    record_type: str | None = Field(
+        default=None,
+        description="Record type filter for list_forms, or type for save_form create=True (Item, Actor, Animation, Light, BehaviorPackage, Keyword, ShaderFeatureOverride)",
+    )
+    query: str | None = Field(default=None, description="Case-insensitive substring filter for command='list_forms'")
+    data: dict[str, Any] | str | None = Field(
+        default=None,
+        description="Full Form 'data' object (or JSON string) for command='save_form'",
+    )
+    keywords: list[str] | None = Field(default=None, description="Optional keywords list for command='save_form'")
+    disabled: bool | None = Field(default=None, description="Optional disabled flag for save_form or update_cell_ref")
+    create: bool = Field(default=False, description="Set True with save_form to create a brand-new Form in staging.oesl")
+    ref_id: str | None = Field(default=None, description="Placed reference ID in cell for command='update_cell_ref'")
+    base_editor_id: str | None = Field(default=None, description="Base Form EditorID when placing a new ref via update_cell_ref")
+    rotation_deg: list[float] | None = Field(default=None, description="[rx, ry, rz] degrees for update_cell_ref")
+    scale: float | None = Field(default=None, description="Uniform scale for update_cell_ref")
+
+
+class OasisEngineObservation(Observation):
+    pass
+
+
+class _OasisEngineExecutor(ToolExecutor[OasisEngineAction, OasisEngineObservation]):
+    def __call__(self, action: OasisEngineAction, conversation: Any = None) -> OasisEngineObservation:
+        try:
+            from oasis.routes.oasis import (
+                GAME_IPC_URL,
+                OPAK_PATH,
+                PLUGINS_DIR,
+                POOLS_STATE_PATH,
+                _mutate_ck_object,
+                _run_cli_json,
+                _save_staging_cell_ref,
+                build_ck_catalog,
+                compile_world,
+                game_status_dict,
+                inspect_form_detailed,
+                run_headless_simulation,
+                validate_plugins,
+            )
+            import requests as _req
+
+            cmd = str(action.command or "perceive").strip().lower()
+            if cmd == "perceive":
+                if game_status_dict().get("running"):
+                    data = _req.get(f"{GAME_IPC_URL}/actor/perceive?actor={action.actor_id}", timeout=3.0).json()
+                else:
+                    rep = run_headless_simulation(cell_id=action.cell_id, ticks=0)
+                    data = {
+                        "mode": "offline_preview",
+                        "actor": next((a for a in rep.get("final_actors", []) if a.get("ref_id") == action.actor_id), None),
+                        "pools_conserved": rep.get("pools_audit", {}).get("all_conserved"),
+                    }
+            elif cmd == "act":
+                if not game_status_dict().get("running"):
+                    return OasisEngineObservation.from_text(
+                        "Error: Oasis Game window is not running. Click 'Launch Oasis Game' first.",
+                        is_error=True,
+                    )
+                payload: dict[str, Any] = {
+                    "actor_id": action.actor_id,
+                    "action": str(action.intent_action or "idle").strip().lower(),
+                }
+                if action.target_pos is not None:
+                    payload["target"] = action.target_pos
+                if action.target_id is not None:
+                    payload["target_id"] = action.target_id
+                if action.intensity is not None:
+                    payload["intensity"] = float(action.intensity)
+                if action.text is not None:
+                    if payload["action"] == "gesture":
+                        payload["kind"] = action.text
+                    else:
+                        payload["text"] = action.text
+                data = _req.post(f"{GAME_IPC_URL}/actor/intent", json=payload, timeout=3.0).json()
+            elif cmd == "inspect":
+                if not action.form_or_editor_id:
+                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for inspect", is_error=True)
+                data = inspect_form_detailed(action.form_or_editor_id)
+            elif cmd == "list_forms":
+                cat = build_ck_catalog(cell_id=action.cell_id)
+                rtype_filter = str(action.record_type or "").strip().lower()
+                q_filter = str(action.query or "").strip().lower()
+                rows = []
+                for rec in cat.get("records", []):
+                    rt = str(rec.get("record_type") or "")
+                    eid = str(rec.get("editor_id") or "")
+                    disp = str((rec.get("data") or {}).get("display_name") or "")
+                    if rtype_filter and rt.lower() != rtype_filter:
+                        continue
+                    if q_filter and q_filter not in eid.lower() and q_filter not in disp.lower() and q_filter not in rt.lower():
+                        continue
+                    rows.append({
+                        "editor_id": eid,
+                        "form_id": rec.get("form_id"),
+                        "record_type": rt,
+                        "winning_plugin": rec.get("winning_plugin"),
+                        "winning_file": rec.get("winning_file"),
+                    })
+                data = {"count": len(rows), "forms": rows}
+            elif cmd == "save_form":
+                if not action.form_or_editor_id:
+                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for save_form", is_error=True)
+                if action.data is None:
+                    return OasisEngineObservation.from_text("Error: data object required for save_form", is_error=True)
+                mut_body: dict[str, Any] = {
+                    "action": "create" if action.create else "update",
+                    "cell_id": action.cell_id,
+                    "editor_id": action.form_or_editor_id,
+                    "data": action.data,
+                }
+                if action.record_type:
+                    mut_body["record_type"] = action.record_type
+                if action.keywords is not None:
+                    mut_body["keywords"] = action.keywords
+                if action.disabled is not None:
+                    mut_body["disabled"] = action.disabled
+                mut_res = _mutate_ck_object(mut_body)
+                target_eid = mut_res.get("created_editor_id") or mut_res.get("updated_editor_id") or action.form_or_editor_id
+                data = {
+                    "ok": True,
+                    "editor_id": target_eid,
+                    "record": inspect_form_detailed(str(target_eid)),
+                    "pools_conserved": ((mut_res.get("pools") or {}).get("audit") or {}).get("all_conserved"),
+                }
+            elif cmd == "revert_form":
+                if not action.form_or_editor_id:
+                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for revert_form", is_error=True)
+                mut_res = _mutate_ck_object({
+                    "action": "revert",
+                    "cell_id": action.cell_id,
+                    "editor_id": action.form_or_editor_id,
+                })
+                restored = next(
+                    (r for r in mut_res.get("records", []) if r.get("editor_id") == action.form_or_editor_id),
+                    None,
+                )
+                data = {
+                    "ok": True,
+                    "reverted_editor_id": action.form_or_editor_id,
+                    "record": inspect_form_detailed(action.form_or_editor_id) if restored else None,
+                    "pools_conserved": ((mut_res.get("pools") or {}).get("audit") or {}).get("all_conserved"),
+                }
+            elif cmd == "update_cell_ref":
+                if not action.ref_id:
+                    return OasisEngineObservation.from_text("Error: ref_id required for update_cell_ref", is_error=True)
+                ref_body: dict[str, Any] = {"cell_id": action.cell_id, "ref_id": action.ref_id}
+                if action.base_editor_id:
+                    ref_body["base"] = action.base_editor_id
+                if action.target_pos is not None:
+                    ref_body["position"] = action.target_pos
+                if action.rotation_deg is not None:
+                    ref_body["rotation_deg"] = action.rotation_deg
+                if action.scale is not None:
+                    ref_body["scale"] = float(action.scale)
+                if action.disabled is not None:
+                    ref_body["disabled"] = bool(action.disabled)
+                cat = _save_staging_cell_ref(ref_body)
+                cell_rec = next((r for r in cat.get("records", []) if r.get("editor_id") == action.cell_id), None) or {}
+                placed = next(
+                    (pr for pr in (cell_rec.get("data") or {}).get("placed_refs", []) if pr.get("ref_id") == action.ref_id),
+                    None,
+                )
+                data = {"ok": True, "cell_id": action.cell_id, "ref": placed}
+            elif cmd == "validate":
+                data = validate_plugins()
+            elif cmd == "compile":
+                data = compile_world()
+            elif cmd == "init_assets":
+                data = _run_cli_json("forge-pack", ["init-assets", str(PLUGINS_DIR)], timeout=60.0)
+            elif cmd == "simulate":
+                data = run_headless_simulation(cell_id=action.cell_id, ticks=max(1, int(action.ticks)))
+            elif cmd == "headless_smoke":
+                data = _run_cli_json(
+                    "oasis-game",
+                    [
+                        "--plugins",
+                        str(PLUGINS_DIR),
+                        "--opak",
+                        str(OPAK_PATH),
+                        "--cell",
+                        action.cell_id,
+                        "--headless-smoke",
+                        str(max(1, int(action.ticks))),
+                    ],
+                    timeout=60.0,
+                )
+            elif cmd == "audit_pools":
+                data = _run_cli_json(
+                    "oasis-mcp",
+                    ["call", "audit_resource_pools", json.dumps({"pools_state_path": str(POOLS_STATE_PATH)})],
+                )
+            else:
+                return OasisEngineObservation.from_text(f"Error: Unknown oasis_engine command '{cmd}'", is_error=True)
+            return OasisEngineObservation.from_text(json.dumps(data, separators=(",", ":")), is_error=False)
+        except Exception as exc:
+            return OasisEngineObservation.from_text(f"Error: {exc}", is_error=True)
+
+
+class OasisEngineTool(ToolDefinition[OasisEngineAction, OasisEngineObservation]):
+    name = "oasis_engine"
+
+    @classmethod
+    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["OasisEngineTool"]:
+        return [
+            cls(
+                action_type=OasisEngineAction,
+                observation_type=OasisEngineObservation,
+                description=(
+                    "Inspect, list, create/update/revert Oasis Forms in staging.oesl, place/move cell refs, "
+                    "validate/compile world.opak, regenerate VFS assets, run headless simulations/smoke tests, "
+                    "or perceive/control Sebile's 3D body."
+                ),
+                annotations=ToolAnnotations(readOnlyHint=False),
+                executor=_OasisEngineExecutor(),
+            )
+        ]
+
+
 _ASSISTANT_SKILL_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "web_browsing": ("web_search", "read_webpage", "http_probe", "open_in_browser", "browser_action"),
     "portrait_generation": ("generate_local_image", "apply_comfy_workflow"),
@@ -1325,6 +1622,7 @@ _ASSISTANT_SKILL_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "log_journaling": ("add_journal_entry",),
     "music_discovery": ("search_music", "read_webpage"),
     "feed_tuning": ("tune_feed_algorithm",),
+    "oasis-embodiment": ("oasis_engine",),
 }
 _ALL_ASSISTANT_TOOL_NAMES: tuple[str, ...] = (
     "web_search",
@@ -1333,11 +1631,13 @@ _ALL_ASSISTANT_TOOL_NAMES: tuple[str, ...] = (
     "open_in_browser",
     "browser_action",
     "generate_local_image",
+    "generate_v1_image",
     "apply_comfy_workflow",
     "add_quest",
     "add_journal_entry",
     "search_music",
     "tune_feed_algorithm",
+    "oasis_engine",
 )
 
 
@@ -1395,11 +1695,13 @@ def register_sanctuary_openhands_tools() -> None:
         register_tool(OpenInBrowserTool.name, OpenInBrowserTool)
         register_tool(BrowserActionTool.name, BrowserActionTool)
         register_tool(GenerateLocalImageTool.name, GenerateLocalImageTool)
+        register_tool(GenerateV1ImageTool.name, GenerateV1ImageTool)
         register_tool(ApplyComfyWorkflowTool.name, ApplyComfyWorkflowTool)
         register_tool(AddQuestTool.name, AddQuestTool)
         register_tool(AddJournalEntryTool.name, AddJournalEntryTool)
         register_tool(SearchMusicTool.name, SearchMusicTool)
         register_tool(TuneFeedAlgorithmTool.name, TuneFeedAlgorithmTool)
+        register_tool(OasisEngineTool.name, OasisEngineTool)
         _TOOLS_REGISTERED = True
 
 
@@ -1466,13 +1768,59 @@ def _is_quota_error_text(text: str) -> bool:
             "out of credits",
             "quota exceeded",
             "budgetexceeded",
+            "budget has been exceeded",
+            "exceededbudget",
+            "max_budget",
+            "key budget",
+            "team budget",
         )
     )
 
 
+_HTTP_STATUS_FAILURE_TOKENS = (
+    "status_code=401",
+    "status_code=403",
+    "status_code=404",
+    "status_code=500",
+    "status_code=502",
+    "status_code=503",
+    "status_code=504",
+    "http 401",
+    "http 403",
+    "http 404",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+)
+_OFFLINE_ERROR_TOKENS = (
+    "apiconnectionerror",
+    "connectionerror",
+    "nameresolutionerror",
+    "failed to establish a new connection",
+    "temporary failure in name resolution",
+    "getaddrinfo failed",
+    "network is unreachable",
+    "no route to host",
+    "endpoint unreachable",
+)
+
+
+def _is_offline_connection_error_text(text: str) -> bool:
+    low = (text or "").lower()
+    if any(tok in low for tok in _HTTP_STATUS_FAILURE_TOKENS):
+        return False
+    return any(tok in low for tok in _OFFLINE_ERROR_TOKENS)
+
+
 def _is_cloud_baton_downshift_error(text: str) -> bool:
-    """Return True only when a Cloud gear error is quota exhaustion (402) so transient 5xx/timeouts fail loud."""
-    return _is_quota_error_text(text)
+    """Return True when a pre-tool Cloud gear error is quota/budget exhaustion or network-offline unreachable."""
+    if _is_quota_error_text(text):
+        return True
+    if _is_offline_connection_error_text(text):
+        v1_client.mark_endpoint_unreachable()
+        return True
+    return False
 
 
 def resolve_v1_config(
@@ -1524,19 +1872,44 @@ def resolve_v1_config(
         cfg_priv = v1_cfg["private_model"]
         cfg_deep = str(settings.get("openhands_model") or "").strip() or os.getenv("OPENHANDS_MODEL", "").strip()
         if provider == "inference_coop" and (not cfg_deep or cfg_deep == DEFAULT_OPENHANDS_MODEL):
-            cfg_deep = preset.get("private" if routing_policy == "private_tee" else "deep", DEFAULT_OPENHANDS_MODEL)
+            if routing_policy == "private_tee":
+                cfg_deep = preset.get("private", DEFAULT_OPENHANDS_MODEL)
+            elif routing_policy == "sovereign_zdr":
+                cfg_deep = preset.get("zdr_deep", DEFAULT_OPENHANDS_MODEL)
+            else:
+                cfg_deep = preset.get("deep", DEFAULT_OPENHANDS_MODEL)
 
         is_known_multi_tier = (
             v1_client.supports_coop_extensions(base_url)
             or provider in ("inference_coop", "tinfoil", "regolo")
             or bool(cfg_fast)
         )
-        fast_target = cfg_fast or preset.get("fast") or (
-            "glm-5.3-flash" if is_known_multi_tier and (not cfg_deep or cfg_deep == DEFAULT_OPENHANDS_MODEL) else ""
+        is_private_tee = routing_policy == "private_tee"
+        is_sovereign_zdr = routing_policy == "sovereign_zdr"
+        fast_target = cfg_fast or (
+            (preset.get("private_fast") or preset.get("private"))
+            if is_private_tee
+            else (
+                (preset.get("zdr_fast") or preset.get("zdr_deep"))
+                if is_sovereign_zdr
+                else preset.get("fast")
+            )
+        ) or (
+            "glm-5.3-flash"
+            if is_known_multi_tier and not is_private_tee and not is_sovereign_zdr and (not cfg_deep or cfg_deep == DEFAULT_OPENHANDS_MODEL)
+            else ""
         )
         if is_auto_model:
-            if routing_policy == "private_tee":
-                target = cfg_priv or preset.get("private") or cfg_deep or DEFAULT_OPENHANDS_MODEL
+            if is_private_tee:
+                if clean_sub in ("researcher", "verifier") and fast_target:
+                    target = fast_target
+                else:
+                    target = cfg_priv or preset.get("private") or cfg_deep or DEFAULT_OPENHANDS_MODEL
+            elif is_sovereign_zdr:
+                if clean_sub in ("researcher", "verifier") and fast_target:
+                    target = fast_target
+                else:
+                    target = preset.get("zdr_deep") or cfg_deep or DEFAULT_OPENHANDS_MODEL
             elif clean_sub in ("researcher", "verifier"):
                 target = fast_target or cfg_deep or DEFAULT_OPENHANDS_MODEL
             else:
@@ -1550,7 +1923,15 @@ def resolve_v1_config(
         else:
             fast_litellm_model = ""
 
-        vision_target = v1_cfg.get("vision_model") or preset.get("vision") or ""
+        vision_target = v1_cfg.get("vision_model") or (
+            (preset.get("private_vision") or preset.get("private"))
+            if is_private_tee
+            else (
+                (preset.get("zdr_vision") or preset.get("vision"))
+                if is_sovereign_zdr
+                else preset.get("vision")
+            )
+        ) or ""
         if vision_target and vision_target != raw_model:
             _, vision_litellm_model = resolve_openhands_model(vision_target, settings_path=path)
         else:
@@ -1843,6 +2224,7 @@ _READONLY_TOOL_NAMES = frozenset({
     "open_in_browser",
     "browser_action",
     "generate_local_image",
+    "generate_v1_image",
     "apply_comfy_workflow",
     "add_quest",
     "add_journal_entry",
@@ -1941,6 +2323,8 @@ def _is_readonly_shell_cmd(cmd: str) -> bool:
             return False
         if head == "git" and len(parts) >= 2 and parts[1].lower() in _READONLY_GIT_SUBCMDS:
             continue
+        if head in ("forge-pack", "forge-pack.exe") and len(parts) >= 2 and parts[1].lower() in ("validate", "inspect"):
+            continue
         if head in ("python", "python3") and len(parts) >= 3 and parts[1] == "-m" and parts[2] == "py_compile":
             continue
         return False
@@ -1957,6 +2341,8 @@ def is_readonly_action(action_event: Any) -> bool:
         return sub_type in ("researcher", "code-explorer")
     if tool_name == "file_editor":
         return (getattr(action, "command", None) or "") == "view"
+    if tool_name == "oasis_engine":
+        return str(getattr(action, "command", "") or "").strip().lower() in _OASIS_READONLY_COMMANDS
     if tool_name == "terminal":
         return _is_readonly_shell_cmd(str(getattr(action, "command", None) or ""))
     return False
@@ -1976,6 +2362,12 @@ def _summarize_action_args(tool_name: str, action: Any) -> dict[str, Any]:
     for key in (
         "command",
         "action",
+        "form_or_editor_id",
+        "record_type",
+        "cell_id",
+        "ref_id",
+        "actor_id",
+        "intent_action",
         "ref",
         "path",
         "pattern",
@@ -2181,6 +2573,11 @@ def run_coding_turn(
         temperature=temperature,
     )
 
+    honey_mode = honey.resolve_honey_mode(
+        task_query.strip() or clean_task,
+        settings=_read_project_settings(settings_path),
+    )
+
     if eff_band == "assistant":
         agent_tools = _build_assistant_tools(matched_skills, active_story_mode)
         suffix_parts: list[str] = [
@@ -2203,9 +2600,11 @@ def run_coding_turn(
             Tool(name=ReadWebpageTool.name),
             Tool(name=HttpProbeTool.name),
             Tool(name=AskUserTool.name),
+            Tool(name=OasisEngineTool.name),
         ]
         if not cfg.get("is_local"):
             agent_tools.append(Tool(name=TaskToolSet.name))
+            agent_tools.append(Tool(name=GenerateV1ImageTool.name))
         if has_active_plan:
             agent_tools.append(Tool(name=UpdatePlanStepTool.name))
 
@@ -2235,6 +2634,12 @@ def run_coding_turn(
                 "Verify touched code via `terminal` (`" + workspace_python(cwd) + "` / `node --test`), "
                 "and call `finish` with your concise user-facing response in character."
             )
+        honey_prompt = honey.build_honey_prompt(honey_mode)
+        if honey_prompt:
+            suffix_parts.append(honey_prompt)
+        repo_map = honey.build_repo_map(cwd, mode=honey_mode)
+        if repo_map:
+            suffix_parts.append(repo_map)
         from sanctuary.core.program_config import load_agents_md
 
         agents_md = load_agents_md(cwd)
@@ -2294,8 +2699,35 @@ def run_coding_turn(
     recorded_pairs: list[dict[str, Any]] = []
     last_error = ""
 
+    metis_baton_checked_err = False
+    metis_baton_checked_ro = False
+
+    def _should_escalate_with_metis(reason_tag: str, detail: str) -> bool:
+        if cfg.get("routing_policy") not in ("auto", "eco_flash"):
+            return False
+        if not v1_client.supports_systemone(cfg.get("base_url")):
+            return False
+        dec = v1_client.systemone_decide(
+            state=f"reason={reason_tag}\ntask={clean_task[:300]}\ndetail={detail[:300]}",
+            questions={
+                "escalate": {
+                    "type": "noul",
+                    "instructions": "Should the coding harness switch from the fast model up to the flagship deep coding model now?",
+                    "criteria": {
+                        "true": "task hit a non-trivial error or unproductive search loop needing flagship reasoning",
+                        "false": "minor/expected step that the fast model can finish",
+                    },
+                }
+            },
+            sensitive=False,
+            timeout=2.5,
+        )
+        if isinstance(dec, dict) and isinstance(dec.get("escalate"), dict):
+            return float(dec["escalate"].get("true", 0.0)) >= 0.65
+        return False
+
     def on_event(event: Any) -> None:
-        nonlocal last_error, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output
+        nonlocal last_error, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
         if isinstance(event, ActionEvent) and event.action is not None:
             call_id = str(event.tool_call_id or event.id)
             if call_id in seen_calls:
@@ -2313,12 +2745,22 @@ def run_coding_turn(
                 baton_enabled
                 and current_llm_role == "fast"
                 and not kicked_down
-                and readonly_action_streak >= 12
                 and conversation is not None
+                and (
+                    readonly_action_streak >= 12
+                    or (
+                        readonly_action_streak == 6
+                        and not metis_baton_checked_ro
+                        and _should_escalate_with_metis("readonly_streak_6", f"{t_name}({args})")
+                    )
+                )
             ):
+                metis_baton_checked_ro = True
                 conversation.switch_llm(deep_llm)
                 current_llm_role = "deep"
                 kicked_down = True
+            elif readonly_action_streak == 6:
+                metis_baton_checked_ro = True
 
             if session_id:
                 with tools_mod.session_tool_calls_lock:
@@ -2353,11 +2795,22 @@ def run_coding_turn(
             if t_name != "finish":
                 if is_err:
                     consecutive_errors += 1
+                    should_kick = consecutive_errors >= 2
+                    if (
+                        not should_kick
+                        and consecutive_errors == 1
+                        and baton_enabled
+                        and current_llm_role == "fast"
+                        and not kicked_down
+                        and not metis_baton_checked_err
+                    ):
+                        metis_baton_checked_err = True
+                        should_kick = _should_escalate_with_metis("first_tool_error", f"{t_name}: {out_text}")
                     if (
                         baton_enabled
                         and current_llm_role == "fast"
                         and not kicked_down
-                        and consecutive_errors >= 2
+                        and should_kick
                         and conversation is not None
                     ):
                         conversation.switch_llm(deep_llm)
@@ -2374,6 +2827,7 @@ def run_coding_turn(
                         and (
                             t_name == "task_tracker"
                             or (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
+                            or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile"))
                         )
                     ):
                         conversation.switch_llm(fast_llm)
@@ -2444,6 +2898,7 @@ def run_coding_turn(
     run_entry: dict[str, Any] | None = None
     final_text = ""
     exec_status = ConversationExecutionStatus.FINISHED
+    honey_token = honey.set_active_honey_mode(honey_mode)
     try:
         conversation = Conversation(**conv_kwargs)
         use_always_confirm = is_plan_turn or cfg["security_preset"] == "ask_always"
@@ -2551,6 +3006,7 @@ def run_coding_turn(
             v1_client.mark_quota_exhausted(cfg["api_key"])
         return f"Error: [OpenHands] {type(exc).__name__}: {exc}", recorded_pairs
     finally:
+        honey.reset_active_honey_mode(honey_token)
         if run_entry is not None:
             _unregister_run(session_id, run_entry)
         if conversation is not None:

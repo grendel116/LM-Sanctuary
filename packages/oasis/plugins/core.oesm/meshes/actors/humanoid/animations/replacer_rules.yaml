@@ -1,0 +1,136 @@
+schema_version: 1
+rules:
+  - priority: 100
+    clip: "sebile_lounge"
+    condition:
+      actor_id: "sanctuary:actor_sebile"
+      posture: "sitting_lounge"
+
+  - priority: 100
+    clip: "sebile_poolside"
+    condition:
+      actor_id: "sanctuary:actor_sebile"
+      posture: "sitting_poolside"
+
+  - priority: 98
+    clip: "sit_lounge"
+    condition:
+      posture: "sitting_lounge"
+
+  - priority: 98
+    clip: "sit_poolside"
+    condition:
+      posture: "sitting_poolside"
+
+  - priority: 95
+    clip: "warm_hands"
+    condition:
+      posture: "warming_hands"
+
+  - priority: 90
+    clip: "hop_airborne"
+    condition:
+      airborne: true
+
+  # Swimming
+  - priority: 85
+    clip: "paddle_fwd"
+    condition:
+      posture: "swimming"
+      moving: true
+      move_dir: "forward"
+  - priority: 85
+    clip: "paddle_bwd"
+    condition:
+      posture: "swimming"
+      moving: true
+      move_dir: "backward"
+  - priority: 85
+    clip: "paddle_left"
+    condition:
+      posture: "swimming"
+      moving: true
+      move_dir: "left"
+  - priority: 85
+    clip: "paddle_right"
+    condition:
+      posture: "swimming"
+      moving: true
+      move_dir: "right"
+  - priority: 84
+    clip: "paddle_tread"
+    condition:
+      posture: "swimming"
+
+  - priority: 80
+    clip: "wade_fwd"
+    condition:
+      wet: true
+      moving: true
+
+  # Universal Sneak & Locomotion (held weapons blend on torso via hold_clip)
+  - priority: 60
+    clip: "prowl_fwd"
+    condition:
+      sneaking: true
+      moving: true
+  - priority: 58
+    clip: "prowl_idle"
+    condition:
+      sneaking: true
+
+  - priority: 55
+    clip: "dash_fwd"
+    condition:
+      sprinting: true
+      moving: true
+
+  - priority: 50
+    clip: "stroll_fwd"
+    condition:
+      walking: true
+      moving: true
+      move_dir: "forward"
+  - priority: 50
+    clip: "stroll_bwd"
+    condition:
+      walking: true
+      moving: true
+      move_dir: "backward"
+  - priority: 50
+    clip: "stroll_left"
+    condition:
+      walking: true
+      moving: true
+      move_dir: "left"
+  - priority: 50
+    clip: "stroll_right"
+    condition:
+      walking: true
+      moving: true
+      move_dir: "right"
+
+  - priority: 40
+    clip: "jog_fwd"
+    condition:
+      moving: true
+      move_dir: "forward"
+  - priority: 40
+    clip: "jog_bwd"
+    condition:
+      moving: true
+      move_dir: "backward"
+  - priority: 40
+    clip: "jog_left"
+    condition:
+      moving: true
+      move_dir: "left"
+  - priority: 40
+    clip: "jog_right"
+    condition:
+      moving: true
+      move_dir: "right"
+
+  - priority: 10
+    clip: "idle_breathe"
+    condition: {}

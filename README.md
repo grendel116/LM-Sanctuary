@@ -1,8 +1,8 @@
 # LM-Sanctuary
 
-**A private browser, open social app, and local AI assistant on your own computer.**
+**A private browser, open social client, 3D world engine, and local-first AI assistant on your own computer.**
 
-Chats, memories, bookmarks, and passwords stay on your hardware. Local, federated, sovereign.
+Chats, memories, bookmarks, and credentials stay on your hardware. Local, federated, sovereign.
 
 > **The Sanctuary Ethos**: AI and public communication are means of production. Seize them from the hyperscale data centers and walled gardens, and return them to the people. The code, the models, and the social graph belong to users and workers—not shareholders.
 
@@ -14,22 +14,23 @@ Chats, memories, bookmarks, and passwords stay on your hardware. Local, federate
 
 ## What's Inside
 
-* **Social feeds you control** — Read and post on Mastodon and the Fediverse; optionally crosspost to Bluesky and Threads. **Following** stays in time order. The **Feed** tab ranks posts locally: Bluesky custom feeds, #hashtags, trusted servers, Interested / Not Interested, export as JSON. All notifications in one place.
-* **Local AI chat, voice & creative tools** — Chat or voice-call AI Programs on your PC, generate images locally, keep quests and journals, import SillyTavern cards and lorebooks.
-* **Coding & web research** — Your AI can search the web, read pages, plan changes (`/plan`), edit files, and run commands via the built-in OpenHands + Git Bash harness. By default (**Always Ask**), nothing touches your project without your OK.
-* **Private browser & one-password vault** — Split view, reader mode, ad & tracker blocking, encrypted bookmarks. Lock logins, social accounts, chats, journals, and cloud keys behind one master password in a `.kdbx` vault (KeePassXC / KeePassDX compatible).
+* **Social feeds & Direct Messages** — Read and post on Mastodon/Fediverse with optional Bluesky and Threads cross-posting. **Following** stays chronological; **Feed** ranks locally (custom feeds, `#hashtags`, trusted servers, Interested/Not Interested, JSON export). **Messages → Direct** unifies Fediverse DMs, Bluesky chat, **Matrix** (`@user:server`, MSC2965 OIDC SSO, rooms & spaces), and Program chats.
+* **Local AI chat, voice & portraits** — Chat or voice-call AI Programs on your PC using local GGUF models (`llama.cpp`), generate character portraits locally via ComfyUI, keep quests and journals, and import SillyTavern character cards and lorebooks.
+* **Coding harness & endpoint-agnostic `/v1`** — Plan (`/plan`), edit files, search the web, and run commands via the in-process OpenHands + Git Bash harness with **Honey** token discipline (`off`/`lite`/`full`/`ultra`, repo map, compact subagent handoffs). Works offline on local GGUF by default, or connects to any OpenAI-compatible `/v1` endpoint (e.g. [Inference Cooperative](https://inference.coop)) with **Auto Baton**, **Confidential TEE**, **Sovereign Open / ZDR**, Metis `/v1/systemone` calibration, and `/v1/images/generations`—shifting cleanly back to local models when offline or out of credits.
+* **Oasis 3D Engine & Oasis Builder** — Native Rust + `wgpu` 3D world (`oasis-game`) paired with the in-app **Oasis Builder** (`packages/oasis/`). Inspect, manually edit, or **Send to Program** any Form (`Item`, `Actor`, `Animation`, `BehaviorPackage`, `Light`, `Cell`, `ShaderFeatureOverride`), sculpt keyframes in the 3D Animation Studio or round-trip rigged `.glb` assets with Blender, and save non-destructive overrides via YAML plugins (`core.oesm` → `sanctuary.oesp` → `staging.oesl` → `world.opak`) with conserved periodic-table resource pools (`Δmass = 0 mg`) and live AI embodiment (`oasis_engine`).
+* **Private browser & `.kdbx` vault** — Embedded Gecko browser with split view, reader mode, ad/tracker blocking, and encrypted bookmarks. Lock logins, social/Matrix tokens, chats, journals, quests, and API keys behind one master password in a KeePassXC/KeePassDX-compatible `.kdbx` vault (fails closed until unlocked).
 
 ---
 
 ## How to Run
 
-**Requirements**: Python 3.11 or 3.12 on Windows, Linux, or macOS. No C++ compiler needed.
+**Requirements**: Python 3.11 or 3.12 on Windows, Linux, or macOS. (Rust toolchain optional, only needed when rebuilding Oasis engine binaries from source.)
 
 **Quick start**
 * **Windows**: double-click `run_local.bat`
 * **Linux / macOS**: run `./run_local.sh`
 
-First launch sets up `.venv`, detects your GPU (CUDA / DirectML / CPU), and downloads the AI runner. Later launches open right away.
+First launch sets up `.venv`, detects your GPU (CUDA / DirectML / CPU), and downloads the local AI runner. Later launches open right away.
 
 **Manual**
 ```bash
@@ -39,13 +40,23 @@ python packages/shell/desktop.py   # Desktop app
 python packages/shell/app.py       # Web server at http://localhost:5000
 ```
 
+**Oasis Rust engine & procedural VFS assets (optional)**
+```bash
+cd packages/oasis/engine
+cargo test --workspace
+cargo build --release --workspace
+./target/release/forge-pack init-assets ../plugins
+./target/release/forge-pack build ../plugins/loadorder.yaml --out ../../../data/oasis/world.opak
+```
+
 ---
 
 ## Adding Models (Optional)
 
-* **Chat models**: `.gguf` files in `data/sanctuary/models/llm/` (LM Studio models auto-detected).
-* **Image models**: Stable Diffusion / SDXL checkpoints in `data/sanctuary/models/checkpoints/`.
-* **Cloud `/v1` & coding**: add any OpenAI-compatible `/v1` endpoint and key in **Settings → Project** for automatic gear-shifting and OpenHands coding.
+* **Local chat**: `.gguf` files in `data/sanctuary/models/llm/` (LM Studio models auto-detected).
+* **Actor SLM sidecar (Oasis dialogue)**: lightweight `.gguf` models in `data/sanctuary/models/slm/` (or downloadable from **Oasis Builder → Character → Actor SLM Sidecar**).
+* **Local portraits**: Stable Diffusion / SDXL checkpoints in `data/sanctuary/models/checkpoints/`.
+* **Cloud `/v1` (optional)**: set any OpenAI-compatible `/v1` base URL (such as `https://gateway.inference.coop/v1`) and Bearer key in **Settings → Project**, then click **Sync** to pull live `/v1/models`.
 
 | Model | File | VRAM | Best For |
 | :--- | :--- | :--- | :--- |
@@ -58,12 +69,19 @@ python packages/shell/app.py       # Web server at http://localhost:5000
 ## Docs
 
 * [Architecture & Module Map](./docs/ARCHITECTURE.md)
+* [Licensing, Attribution & Legal Notices](./LICENSING.md)
 * [Desktop Gecko Browser Guide](./packages/browser/gecko/README.md)
 
 ---
 
-## License
+## Legal, Trademarks & Open-Source Licensing
 
-Copyright (C) 2026 Davy & Sebile. Licensed under **AGPL-3.0-or-later**. Combines Mozilla Gecko (`MPL-2.0`), [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0`), and [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (`GPL-3.0`, combined via AGPL Section 13). Not affiliated with or endorsed by any of them.
+Copyright (C) 2026 Davy & Sebile.
 
-Free software, no warranty. See [LICENSING.md](./LICENSING.md) for the full multi-license breakdown.
+**LM-Sanctuary** (including **Oasis Engine** and **Oasis Builder**) is free software licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** ([LICENSE](./LICENSE)):
+
+* **Copyleft & Weak-Copyleft Components**: Combines Mozilla Gecko / Firefox ESR (`MPL-2.0`, [LICENSES/MPL-2.0.txt](./LICENSES/MPL-2.0.txt), per MPL-2.0 Section 3.3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (`GPL-3.0`, [LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt), combined via GNU AGPLv3 Section 13), [Ultralytics](https://github.com/ultralytics/ultralytics) (`AGPL-3.0`), and [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0` / `MIT` Character Card V2/V3 spec).
+* **Permissive & Ecosystem Libraries**: Uses `wgpu`, `winit`, `blake3`, `serde`, `llama.cpp`, `OpenHands` (`openhands-sdk` / `openhands-tools`), `PyTorch`, `Hugging Face Transformers / Diffusers / Safetensors`, `Kokoro ONNX`, `faster-whisper`, `Flask`, `marked`, `Cropper.js`, `Highlight.js`, and `@capacitor/*` under their respective `MIT`, `Apache-2.0`, `BSD-3-Clause`, and `CC0-1.0` licenses ([LICENSES/](./LICENSES/)).
+* **Non-Affiliation & Trademarks**: LM-Sanctuary is an independent project and is **not affiliated with, endorsed by, or sponsored by** the Mozilla Foundation, SillyTavern, ComfyUI, All Hands AI (OpenHands), Ultralytics, Blender Foundation, The Matrix.org Foundation, Mastodon gGmbH, Bluesky Social PBC, or Meta Platforms. All third-party product and company names are trademarks of their respective holders.
+
+Distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**. See [LICENSING.md](./LICENSING.md) for the complete multi-license breakdown and attribution notices.

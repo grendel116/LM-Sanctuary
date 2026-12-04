@@ -1,0 +1,80 @@
+- record_type: "BehaviorPackage"
+  local_id: 0x000500
+  editor_id: "sanctuary:pkg_sebile_dialogue"
+  keywords: []
+  data:
+    display_name: "Converse with Visitor"
+    conditions:
+      - type: "in_dialogue"
+        value: true
+    procedure:
+      type: "dialogue_converse"
+    slm_brain:
+      enabled: true
+      card_id: "sebile"
+      goal_directive: "Respond warmly and in character to Visitor's words. You may stay where you are or choose a natural Sanctuary action if Visitor asks you to sit, warm up, wade, roam, or come closer."
+      allowed_actions: ["stay", "sit_poolside", "sit_lounge", "sit_near_player", "warm_at_brazier", "wade_in_pool", "roam_sanctuary", "come_to_player", "pulse_wings"]
+      decision_interval_s: 0.0
+      speak_on_enter: false
+
+- record_type: "BehaviorPackage"
+  local_id: 0x000501
+  editor_id: "sanctuary:pkg_sebile_companion_sit"
+  keywords: []
+  data:
+    display_name: "Sit Beside Visitor"
+    conditions:
+      - type: "player_posture_prefix"
+        prefix: "sitting"
+      - type: "player_distance_max_m"
+        meters: 6.5
+    procedure:
+      type: "companion_sit_near_player"
+      max_dist_m: 6.5
+    slm_brain:
+      enabled: true
+      card_id: "sebile"
+      goal_directive: "Visitor just sat down nearby. Sit beside them on an open cushion or ledge and share a brief, warm Sanctuary remark."
+      allowed_actions: ["sit_near_player", "stay", "pulse_wings"]
+      decision_interval_s: 24.0
+      speak_on_enter: true
+
+- record_type: "BehaviorPackage"
+  local_id: 0x000502
+  editor_id: "sanctuary:pkg_sebile_warm_up"
+  keywords: []
+  data:
+    display_name: "Warm Hands at Brazier"
+    conditions:
+      - type: "actor_temp_below_k"
+        temp_k: 306.8
+    procedure:
+      type: "warm_at_brazier"
+      max_dist_m: 8.0
+    slm_brain:
+      enabled: true
+      card_id: "sebile"
+      goal_directive: "You feel chilled from the cool air or water. Move near an ember brazier to warm up and mention it briefly if Visitor is close."
+      allowed_actions: ["warm_at_brazier", "stay"]
+      decision_interval_s: 20.0
+      speak_on_enter: true
+
+- record_type: "BehaviorPackage"
+  local_id: 0x000503
+  editor_id: "sanctuary:pkg_sebile_poolside_sandbox"
+  keywords: []
+  data:
+    display_name: "Poolside Sanctuary Sandbox"
+    conditions: []
+    procedure:
+      type: "sandbox"
+      radius_m: 6.0
+      dwell_s: 16.0
+      preferred_refs: ["pool_rim_01", "lounge_north"]
+    slm_brain:
+      enabled: true
+      card_id: "sebile"
+      goal_directive: "Relax peacefully in the Sanctuary around the pool rim, velvet lounge, and warm water. Speak only occasionally if Visitor is nearby."
+      allowed_actions: ["stay", "sit_poolside", "sit_lounge", "wade_in_pool", "roam_sanctuary", "pulse_wings"]
+      decision_interval_s: 25.0
+      speak_on_enter: false

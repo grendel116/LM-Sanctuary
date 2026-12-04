@@ -1,0 +1,1273 @@
+use oasis_core::elements::{ElementTable, ElementsFile};
+use oasis_core::form_id::FormId;
+use oasis_core::opak::{OpakArchive, OpakPayload};
+use oasis_core::records::{
+    AuthoringRecord, CompiledPluginInfo, KeywordsAuthoring, LoadOrderFile, LightPlacerFile,
+    LightPlacerRule, PluginKind, PluginManifest, RecordType, ResolvedRecord, ResolvedRecordData,
+};
+use oasis_core::vfs::OasisVfs;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LintDiagnostic {
+    pub code: String,
+    pub severity: String,
+    pub plugin: String,
+    pub file: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValidationReport {
+    pub ok: bool,
+    pub errors: Vec<LintDiagnostic>,
+    pub warnings: Vec<LintDiagnostic>,
+    pub plugins: Vec<CompiledPluginInfo>,
+    pub record_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildReport {
+    pub ok: bool,
+    pub opak_path: String,
+    pub blake3: String,
+    pub compile_ms: u128,
+    pub record_counts: BTreeMap<String, usize>,
+    pub validation: ValidationReport,
+}
+
+#[derive(Debug, Clone)]
+struct WorkingRecord {
+    form_id: FormId,
+    editor_id: String,
+    record_type: RecordType,
+    disabled: bool,
+    deleted: bool,
+    keywords: Vec<String>,
+    defining_plugin: String,
+    winning_plugin: String,
+    override_chain: Vec<String>,
+    raw_data: serde_json::Value,
+}
+
+fn push_err(
+    errors: &mut Vec<LintDiagnostic>,
+    code: &str,
+    plugin: &str,
+    file: &Path,
+    message: impl Into<String>,
+) {
+    errors.push(LintDiagnostic {
+        code: code.to_string(),
+        severity: "error".to_string(),
+        plugin: plugin.to_string(),
+        file: file.display().to_string(),
+        message: message.into(),
+    });
+}
+
+fn push_warn(
+    warnings: &mut Vec<LintDiagnostic>,
+    code: &str,
+    plugin: &str,
+    file: &Path,
+    message: impl Into<String>,
+) {
+    warnings.push(LintDiagnostic {
+        code: code.to_string(),
+        severity: "warning".to_string(),
+        plugin: plugin.to_string(),
+        file: file.display().to_string(),
+        message: message.into(),
+    });
+}
+
+fn collect_yaml_files(dir: &Path, is_records_root: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read directory {}: {e}", dir.display()))?
+        .filter_map(|res| res.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        if path.is_dir() {
+            if !is_records_root {
+                let dir_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if matches!(
+                    dir_name,
+                    "light_placer" | "meshes" | "textures" | "shaders" | "interface"
+                ) {
+                    continue;
+                }
+            }
+            collect_yaml_files(&path, is_records_root, out)?;
+        } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+            if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name != "plugin.yaml" && name != "elements.yaml" {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_json_value(dst: &mut serde_json::Value, patch: &serde_json::Value) {
+    match (dst, patch) {
+        (serde_json::Value::Object(dst_map), serde_json::Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                match dst_map.get_mut(k) {
+                    Some(existing) => merge_json_value(existing, v),
+                    None => {
+                        dst_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (dst_slot, patch_val) => {
+            *dst_slot = patch_val.clone();
+        }
+    }
+}
+
+fn parse_resolved_data(
+    record_type: RecordType,
+    raw: &serde_json::Value,
+) -> Result<ResolvedRecordData, String> {
+    let tag = match record_type {
+        RecordType::Keyword => "keyword",
+        RecordType::ResourcePoolDef => "resource_pool_def",
+        RecordType::Item => "item",
+        RecordType::Actor => "actor",
+        RecordType::Animation => "animation",
+        RecordType::MonsterRecipe => "monster_recipe",
+        RecordType::BehaviorPackage => "behavior_package",
+        RecordType::Light => "light",
+        RecordType::Cell => "cell",
+        RecordType::WeatherProfile => "weather_profile",
+        RecordType::LocationGrade => "location_grade",
+        RecordType::WindProfile => "wind_profile",
+        RecordType::ShaderFeatureOverride => "shader_feature_override",
+    };
+
+    let mut tagged = match raw {
+        serde_json::Value::Object(map) => map.clone(),
+        _ => return Err("Record 'data' must be a YAML mapping".to_string()),
+    };
+    tagged.insert(
+        "kind".to_string(),
+        serde_json::Value::String(tag.to_string()),
+    );
+    serde_json::from_value(serde_json::Value::Object(tagged))
+        .map_err(|e| format!("Schema error for {:?}: {e}", record_type))
+}
+
+fn check_part_elements(
+    part_name: &str,
+    mat: &BTreeMap<String, u64>,
+    coat: &BTreeMap<String, u64>,
+    elements: &ElementTable,
+    plugin: &str,
+    editor_id: &str,
+    errors: &mut Vec<LintDiagnostic>,
+) {
+    for sym in mat.keys().chain(coat.keys()) {
+        if elements.index_of(sym).is_none() {
+            errors.push(LintDiagnostic {
+                code: "E_ELEMENT_UNKNOWN".to_string(),
+                severity: "error".to_string(),
+                plugin: plugin.to_string(),
+                file: editor_id.to_string(),
+                message: format!(
+                    "Record '{editor_id}' part '{part_name}' references unknown element '{sym}'"
+                ),
+            });
+        }
+    }
+}
+
+pub fn compile_plugins(
+    loadorder_path: &Path,
+) -> (ValidationReport, Option<OpakPayload>) {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    let loadorder_raw = match fs::read_to_string(loadorder_path) {
+        Ok(s) => s,
+        Err(e) => {
+            push_err(
+                &mut errors,
+                "E_LOADORDER_IO",
+                "loadorder",
+                loadorder_path,
+                format!("Failed to read loadorder.yaml: {e}"),
+            );
+            return (
+                ValidationReport {
+                    ok: false,
+                    errors,
+                    warnings,
+                    plugins: vec![],
+                    record_count: 0,
+                },
+                None,
+            );
+        }
+    };
+
+    let loadorder: LoadOrderFile = match serde_yaml::from_str(&loadorder_raw) {
+        Ok(lo) => lo,
+        Err(e) => {
+            push_err(
+                &mut errors,
+                "E_PARSE_ERROR",
+                "loadorder",
+                loadorder_path,
+                format!("Invalid loadorder.yaml: {e}"),
+            );
+            return (
+                ValidationReport {
+                    ok: false,
+                    errors,
+                    warnings,
+                    plugins: vec![],
+                    record_count: 0,
+                },
+                None,
+            );
+        }
+    };
+
+    let base_dir = loadorder_path.parent().unwrap_or_else(|| Path::new("."));
+    struct LoadedPlugin {
+        manifest: PluginManifest,
+        dir: PathBuf,
+        full_slot: Option<u8>,
+        light_slot: Option<u16>,
+        slot_display: String,
+    }
+
+    let mut loaded_plugins: Vec<LoadedPlugin> = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_non_master = false;
+    let mut next_full_slot: u16 = 0;
+    let mut next_light_slot: u16 = 0;
+
+    for entry in loadorder.plugins.iter().filter(|p| p.enabled) {
+        let plugin_dir = base_dir.join(&entry.path);
+        let manifest_path = plugin_dir.join("plugin.yaml");
+        let manifest_raw = match fs::read_to_string(&manifest_path) {
+            Ok(s) => s,
+            Err(e) => {
+                push_err(
+                    &mut errors,
+                    "E_PLUGIN_MISSING",
+                    &entry.path,
+                    &manifest_path,
+                    format!("Missing plugin.yaml: {e}"),
+                );
+                continue;
+            }
+        };
+        let manifest: PluginManifest = match serde_yaml::from_str(&manifest_raw) {
+            Ok(m) => m,
+            Err(e) => {
+                push_err(
+                    &mut errors,
+                    "E_PARSE_ERROR",
+                    &entry.path,
+                    &manifest_path,
+                    format!("Invalid plugin.yaml: {e}"),
+                );
+                continue;
+            }
+        };
+
+        if !seen_ids.insert(manifest.id.clone()) {
+            push_err(
+                &mut errors,
+                "E_DUPLICATE_PLUGIN",
+                &manifest.id,
+                &manifest_path,
+                format!("Duplicate plugin id '{}'", manifest.id),
+            );
+            continue;
+        }
+
+        match manifest.kind {
+            PluginKind::Master => {
+                if seen_non_master {
+                    push_err(
+                        &mut errors,
+                        "E_MASTER_ORDER",
+                        &manifest.id,
+                        &manifest_path,
+                        format!(
+                            "Master plugin '{}' appears after non-master plugins in loadorder.yaml",
+                            manifest.id
+                        ),
+                    );
+                }
+            }
+            PluginKind::Plugin | PluginKind::Light => {
+                seen_non_master = true;
+            }
+        }
+
+        // Verify all declared masters loaded strictly earlier (acyclic DAG).
+        for req_master in &manifest.masters {
+            if req_master == &manifest.id {
+                push_err(
+                    &mut errors,
+                    "E_CYCLIC_MASTER",
+                    &manifest.id,
+                    &manifest_path,
+                    format!("Plugin '{}' lists itself as a master", manifest.id),
+                );
+            } else if !loaded_plugins.iter().any(|p| &p.manifest.id == req_master) {
+                push_err(
+                    &mut errors,
+                    "E_MISSING_MASTER",
+                    &manifest.id,
+                    &manifest_path,
+                    format!(
+                        "Plugin '{}' requires master '{}' to appear earlier in loadorder.yaml",
+                        manifest.id, req_master
+                    ),
+                );
+            }
+        }
+
+        let (full_slot, light_slot, slot_display) = match manifest.kind {
+            PluginKind::Master | PluginKind::Plugin => {
+                if next_full_slot > 0xFD {
+                    push_err(
+                        &mut errors,
+                        "E_FULL_SLOT_OVERFLOW",
+                        &manifest.id,
+                        &manifest_path,
+                        "Exceeded 254 full plugin slots (0x00..=0xFD)",
+                    );
+                    continue;
+                }
+                let s = next_full_slot as u8;
+                next_full_slot += 1;
+                (Some(s), None, format!("0x{s:02X}"))
+            }
+            PluginKind::Light => {
+                if next_light_slot > 0xFFF {
+                    push_err(
+                        &mut errors,
+                        "E_LIGHT_SLOT_OVERFLOW",
+                        &manifest.id,
+                        &manifest_path,
+                        "Exceeded 4,096 light plugin slots (0xFE000..=0xFEFFF)",
+                    );
+                    continue;
+                }
+                let s = next_light_slot;
+                next_light_slot += 1;
+                (None, Some(s), format!("0xFE{s:03X}"))
+            }
+        };
+
+        loaded_plugins.push(LoadedPlugin {
+            manifest,
+            dir: plugin_dir,
+            full_slot,
+            light_slot,
+            slot_display,
+        });
+    }
+
+    // Load periodic table from first plugin that defines elements.yaml
+    let mut element_table: Option<ElementTable> = None;
+    for lp in &loaded_plugins {
+        let el_path = lp.dir.join("elements.yaml");
+        if el_path.is_file() {
+            match fs::read_to_string(&el_path) {
+                Ok(raw) => match serde_yaml::from_str::<ElementsFile>(&raw) {
+                    Ok(spec) => match ElementTable::from_file_spec(spec) {
+                        Ok(tbl) => {
+                            element_table = Some(tbl);
+                            break;
+                        }
+                        Err(msg) => push_err(&mut errors, "E_ELEMENTS", &lp.manifest.id, &el_path, msg),
+                    },
+                    Err(e) => push_err(
+                        &mut errors,
+                        "E_PARSE_ERROR",
+                        &lp.manifest.id,
+                        &el_path,
+                        format!("Invalid elements.yaml: {e}"),
+                    ),
+                },
+                Err(e) => push_err(
+                    &mut errors,
+                    "E_ELEMENTS_IO",
+                    &lp.manifest.id,
+                    &el_path,
+                    format!("Failed to read elements.yaml: {e}"),
+                ),
+            }
+        }
+    }
+
+    let element_table = match element_table {
+        Some(tbl) => tbl,
+        None => {
+            push_err(
+                &mut errors,
+                "E_ELEMENTS_MISSING",
+                "core",
+                loadorder_path,
+                "No enabled plugin provides elements.yaml",
+            );
+            return (
+                ValidationReport {
+                    ok: false,
+                    errors,
+                    warnings,
+                    plugins: vec![],
+                    record_count: 0,
+                },
+                None,
+            );
+        }
+    };
+
+    let mut working_records: Vec<WorkingRecord> = Vec::new();
+    let mut editor_to_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut plugin_record_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for lp in &loaded_plugins {
+        let mut yaml_files = Vec::new();
+        let records_root = lp.dir.join("records");
+        let is_records_root = records_root.is_dir();
+        let scan_root = if is_records_root {
+            &records_root
+        } else {
+            &lp.dir
+        };
+        if let Err(e) = collect_yaml_files(scan_root, is_records_root, &mut yaml_files) {
+            push_err(&mut errors, "E_PLUGIN_IO", &lp.manifest.id, scan_root, e);
+            continue;
+        }
+        let mut seen_local_ids = BTreeSet::new();
+
+        for file in yaml_files {
+            let raw = match fs::read_to_string(&file) {
+                Ok(s) => s,
+                Err(e) => {
+                    push_err(
+                        &mut errors,
+                        "E_RECORD_IO",
+                        &lp.manifest.id,
+                        &file,
+                        format!("Failed to read record file: {e}"),
+                    );
+                    continue;
+                }
+            };
+
+            let docs: Vec<AuthoringRecord> = match serde_yaml::from_str::<AuthoringRecord>(&raw) {
+                Ok(single) => vec![single],
+                Err(single_err) => match serde_yaml::from_str::<Vec<AuthoringRecord>>(&raw) {
+                    Ok(list) => list,
+                    Err(list_err) => {
+                        let diag = if raw.trim_start().starts_with('-') {
+                            list_err
+                        } else {
+                            single_err
+                        };
+                        push_err(
+                            &mut errors,
+                            "E_PARSE_ERROR",
+                            &lp.manifest.id,
+                            &file,
+                            format!("Invalid record YAML: {diag}"),
+                        );
+                        continue;
+                    }
+                },
+            };
+
+            for rec in docs {
+                if let Some(target_editor_id) = &rec.override_target {
+                    let Some(&idx) = editor_to_idx.get(target_editor_id) else {
+                        push_err(
+                            &mut errors,
+                            "E_DANGLING_REF",
+                            &lp.manifest.id,
+                            &file,
+                            format!("Override target '{target_editor_id}' does not exist in earlier masters"),
+                        );
+                        continue;
+                    };
+
+                    let existing = &mut working_records[idx];
+                    if existing.record_type != rec.record_type {
+                        push_err(
+                            &mut errors,
+                            "E_OVERRIDE_TYPE_MISMATCH",
+                            &lp.manifest.id,
+                            &file,
+                            format!(
+                                "Override '{target_editor_id}' has type {:?}, expected {:?}",
+                                rec.record_type, existing.record_type
+                            ),
+                        );
+                        continue;
+                    }
+
+                    let prev_data = existing.raw_data.clone();
+                    let prev_keywords = existing.keywords.clone();
+                    let prev_disabled = existing.disabled;
+                    let prev_deleted = existing.deleted;
+
+                    merge_json_value(&mut existing.raw_data, &rec.data);
+                    if let Some(d) = rec.disabled {
+                        existing.disabled = d;
+                    }
+                    if let Some(del) = rec.deleted {
+                        existing.deleted = del;
+                    }
+                    if let Some(kw) = &rec.keywords {
+                        match kw {
+                            KeywordsAuthoring::List(list) => existing.keywords = list.clone(),
+                            KeywordsAuthoring::Patch(patch) => {
+                                existing.keywords.retain(|k| !patch.remove.contains(k));
+                                for add_k in &patch.add {
+                                    if !existing.keywords.contains(add_k) {
+                                        existing.keywords.push(add_k.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if existing.raw_data == prev_data
+                        && existing.keywords == prev_keywords
+                        && existing.disabled == prev_disabled
+                        && existing.deleted == prev_deleted
+                    {
+                        push_warn(
+                            &mut warnings,
+                            "W_ITM_OVERRIDE",
+                            &lp.manifest.id,
+                            &file,
+                            format!(
+                                "Identical-to-master override on '{target_editor_id}' in plugin '{}'",
+                                lp.manifest.id
+                            ),
+                        );
+                    }
+
+                    existing.winning_plugin = lp.manifest.id.clone();
+                    existing.override_chain.push(lp.manifest.id.clone());
+                    *plugin_record_counts.entry(lp.manifest.id.clone()).or_insert(0) += 1;
+                    continue;
+                }
+
+                // New record definition
+                let (Some(local_id), Some(editor_id)) = (rec.local_id, rec.editor_id.clone()) else {
+                    push_err(
+                        &mut errors,
+                        "E_RECORD_ID_MISSING",
+                        &lp.manifest.id,
+                        &file,
+                        "New record must specify both 'local_id' and 'editor_id' (or 'override')",
+                    );
+                    continue;
+                };
+
+                if !seen_local_ids.insert(local_id) {
+                    push_err(
+                        &mut errors,
+                        "E_DUPLICATE_LOCAL_ID",
+                        &lp.manifest.id,
+                        &file,
+                        format!("Duplicate local_id 0x{local_id:X} in plugin '{}'", lp.manifest.id),
+                    );
+                    continue;
+                }
+                if editor_to_idx.contains_key(&editor_id) {
+                    push_err(
+                        &mut errors,
+                        "E_DUPLICATE_EDITOR_ID",
+                        &lp.manifest.id,
+                        &file,
+                        format!("Duplicate editor_id '{editor_id}'"),
+                    );
+                    continue;
+                }
+
+                let form_id = match (lp.full_slot, lp.light_slot) {
+                    (Some(slot), None) => match FormId::new_full(slot, local_id) {
+                        Ok(fid) => fid,
+                        Err(e) => {
+                            push_err(&mut errors, "E_FORM_ID", &lp.manifest.id, &file, e.to_string());
+                            continue;
+                        }
+                    },
+                    (None, Some(lslot)) => match FormId::new_light(lslot, local_id) {
+                        Ok(fid) => fid,
+                        Err(e) => {
+                            push_err(
+                                &mut errors,
+                                "E_LIGHT_ID_OVERFLOW",
+                                &lp.manifest.id,
+                                &file,
+                                e.to_string(),
+                            );
+                            continue;
+                        }
+                    },
+                    _ => continue,
+                };
+
+                let keywords = match rec.keywords {
+                    Some(KeywordsAuthoring::List(l)) => l,
+                    Some(KeywordsAuthoring::Patch(p)) => p.add,
+                    None => Vec::new(),
+                };
+
+                let idx = working_records.len();
+                editor_to_idx.insert(editor_id.clone(), idx);
+                working_records.push(WorkingRecord {
+                    form_id,
+                    editor_id,
+                    record_type: rec.record_type,
+                    disabled: rec.disabled.unwrap_or(false),
+                    deleted: rec.deleted.unwrap_or(false),
+                    keywords,
+                    defining_plugin: lp.manifest.id.clone(),
+                    winning_plugin: lp.manifest.id.clone(),
+                    override_chain: vec![lp.manifest.id.clone()],
+                    raw_data: rec.data,
+                });
+                *plugin_record_counts.entry(lp.manifest.id.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    // Typed resolution + cross-reference + element/PBR checks
+    let mut resolved_records = Vec::with_capacity(working_records.len());
+    for wr in &working_records {
+        match parse_resolved_data(wr.record_type, &wr.raw_data) {
+            Ok(data) => resolved_records.push(ResolvedRecord {
+                form_id: wr.form_id,
+                editor_id: wr.editor_id.clone(),
+                record_type: wr.record_type,
+                disabled: wr.disabled,
+                deleted: wr.deleted,
+                keywords: wr.keywords.clone(),
+                defining_plugin: wr.defining_plugin.clone(),
+                winning_plugin: wr.winning_plugin.clone(),
+                override_chain: wr.override_chain.clone(),
+                data,
+            }),
+            Err(msg) => {
+                push_err(
+                    &mut errors,
+                    "E_SCHEMA_INVALID",
+                    &wr.winning_plugin,
+                    Path::new(&wr.editor_id),
+                    format!("Record '{}': {msg}", wr.editor_id),
+                );
+            }
+        }
+    }
+
+    let mut active_by_editor: BTreeMap<String, &ResolvedRecord> = BTreeMap::new();
+    for rec in &resolved_records {
+        active_by_editor.insert(rec.editor_id.clone(), rec);
+    }
+
+    let check_ref = |target: &str,
+                     referrer_plugin: &str,
+                     referrer_id: &str,
+                     errors: &mut Vec<LintDiagnostic>| {
+        match active_by_editor.get(target) {
+            None => errors.push(LintDiagnostic {
+                code: "E_DANGLING_REF".to_string(),
+                severity: "error".to_string(),
+                plugin: referrer_plugin.to_string(),
+                file: referrer_id.to_string(),
+                message: format!("Record '{referrer_id}' references missing record '{target}'"),
+            }),
+            Some(found) if found.deleted => errors.push(LintDiagnostic {
+                code: "E_UDR_DELETED_REF".to_string(),
+                severity: "error".to_string(),
+                plugin: referrer_plugin.to_string(),
+                file: referrer_id.to_string(),
+                message: format!(
+                    "UDR error: '{referrer_id}' references deleted record '{target}' (use disabled: true instead)"
+                ),
+            }),
+            Some(_) => {}
+        }
+    };
+
+    let mounted_dirs: Vec<(String, PathBuf)> = loaded_plugins
+        .iter()
+        .map(|lp| (lp.manifest.id.clone(), lp.dir.clone()))
+        .collect();
+    let vfs = match OasisVfs::from_plugin_dirs(base_dir.to_path_buf(), &mounted_dirs) {
+        Ok(v) => v,
+        Err(msg) => {
+            push_err(&mut errors, "E_VFS", "vfs", loadorder_path, msg);
+            OasisVfs::default()
+        }
+    };
+
+    let check_vfs_asset = |vpath: &str,
+                           plugin: &str,
+                           rec_id: &str,
+                           errors: &mut Vec<LintDiagnostic>| {
+        match vfs.resolve(vpath) {
+            Ok(Some(_)) => {}
+            Ok(None) => errors.push(LintDiagnostic {
+                code: "E_ASSET_MISSING".to_string(),
+                severity: "error".to_string(),
+                plugin: plugin.to_string(),
+                file: rec_id.to_string(),
+                message: format!("Record '{rec_id}' references missing VFS asset '{vpath}'"),
+            }),
+            Err(e) => errors.push(LintDiagnostic {
+                code: "E_ASSET_PATH".to_string(),
+                severity: "error".to_string(),
+                plugin: plugin.to_string(),
+                file: rec_id.to_string(),
+                message: e,
+            }),
+        }
+    };
+
+    for rec in &resolved_records {
+        if rec.deleted {
+            continue;
+        }
+        for kw in &rec.keywords {
+            check_ref(kw, &rec.winning_plugin, &rec.editor_id, &mut errors);
+        }
+        match &rec.data {
+            ResolvedRecordData::Item {
+                mesh_path,
+                activators,
+                parts,
+                creation_rule,
+                ..
+            } => {
+                for act in activators {
+                    if act.kind == oasis_core::records::ActivatorKind::Pickup
+                        && (act.equip_slot.is_some() != act.weapon_class.is_some())
+                    {
+                        push_err(
+                            &mut errors,
+                            "E_EQUIP_CLASS",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Pickup activator '{}' in '{}' must set both equip_slot and weapon_class (or neither)",
+                                act.id, rec.editor_id
+                            ),
+                        );
+                    }
+                }
+                if let Some(mp) = mesh_path {
+                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for (pname, part) in parts {
+                    check_part_elements(
+                        pname,
+                        &part.material_mg,
+                        &part.surface_coat_mg,
+                        &element_table,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                    for opt_map in [&part.diffuse_map, &part.normal_map, &part.pbr_map, &part.emissive_map] {
+                        if let Some(mp) = opt_map {
+                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                        }
+                    }
+                }
+                if let Some(rule) = creation_rule {
+                    for pool_ref in &rule.requires_local_pool {
+                        check_ref(pool_ref, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    }
+                    for sym in rule.waste_byproduct_mg.keys() {
+                        if element_table.index_of(sym).is_none() {
+                            push_err(
+                                &mut errors,
+                                "E_ELEMENT_UNKNOWN",
+                                &rec.winning_plugin,
+                                Path::new(&rec.editor_id),
+                                format!("Unknown waste byproduct element '{sym}' in '{}'", rec.editor_id),
+                            );
+                        }
+                    }
+                }
+            }
+            ResolvedRecordData::Actor {
+                mind,
+                body_parts,
+                skin_albedo_path,
+                skin_normal_path,
+                skin_sss_path,
+                skeleton_path,
+                body_meshes,
+                anim_rules_path,
+                ..
+            } => {
+                for pkg_id in &mind.packages {
+                    check_ref(pkg_id, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    if let Some(pkg_rec) = resolved_records.iter().find(|r| r.editor_id == *pkg_id) {
+                        if pkg_rec.record_type != RecordType::BehaviorPackage {
+                            push_err(
+                                &mut errors,
+                                "E_REF_TYPE_MISMATCH",
+                                &rec.winning_plugin,
+                                Path::new(&rec.editor_id),
+                                format!(
+                                    "Actor '{}' mind package '{}' has type {:?}, expected BehaviorPackage",
+                                    rec.editor_id, pkg_id, pkg_rec.record_type
+                                ),
+                            );
+                        }
+                    }
+                }
+                for opt_tex in [skin_albedo_path, skin_normal_path, skin_sss_path] {
+                    if let Some(tp) = opt_tex {
+                        check_vfs_asset(tp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    }
+                }
+                if let Some(sp) = skeleton_path {
+                    check_vfs_asset(sp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for mp in body_meshes.values() {
+                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                if let Some(ap) = anim_rules_path {
+                    check_vfs_asset(ap, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for (pname, part) in body_parts {
+                    check_part_elements(
+                        pname,
+                        &part.material_mg,
+                        &part.surface_coat_mg,
+                        &element_table,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                    for opt_map in [&part.diffuse_map, &part.normal_map, &part.pbr_map, &part.emissive_map] {
+                        if let Some(mp) = opt_map {
+                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                        }
+                    }
+                }
+            }
+            ResolvedRecordData::Animation {
+                clip_name,
+                duration_s,
+                clip_path,
+                ..
+            } => {
+                if clip_name.trim().is_empty() {
+                    push_err(
+                        &mut errors,
+                        "E_ANIM_CLIP_NAME",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Animation '{}' must specify a non-empty clip_name", rec.editor_id),
+                    );
+                }
+                if *duration_s <= 0.0 {
+                    push_err(
+                        &mut errors,
+                        "E_ANIM_DURATION",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Animation '{}' duration_s must be > 0, got {duration_s}", rec.editor_id),
+                    );
+                }
+                if let Some(cp) = clip_path {
+                    check_vfs_asset(cp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+            }
+            ResolvedRecordData::MonsterRecipe {
+                mesh_path,
+                parts,
+                ..
+            } => {
+                check_vfs_asset(mesh_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                if parts.is_empty() {
+                    push_err(
+                        &mut errors,
+                        "E_RECIPE_EMPTY",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("MonsterRecipe '{}' must define at least one part composition", rec.editor_id),
+                    );
+                }
+                for (pname, part) in parts {
+                    check_part_elements(
+                        pname,
+                        &part.material_mg,
+                        &part.surface_coat_mg,
+                        &element_table,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                }
+            }
+            ResolvedRecordData::Light {
+                mesh_path,
+                parts,
+                ..
+            } => {
+                if let Some(mp) = mesh_path {
+                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for (pname, part) in parts {
+                    check_part_elements(
+                        pname,
+                        &part.material_mg,
+                        &part.surface_coat_mg,
+                        &element_table,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                    for opt_map in [&part.diffuse_map, &part.normal_map, &part.pbr_map, &part.emissive_map] {
+                        if let Some(mp) = opt_map {
+                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                        }
+                    }
+                }
+            }
+            ResolvedRecordData::Cell {
+                weather,
+                location_grade,
+                placed_refs,
+                ..
+            } => {
+                if let Some(w) = weather {
+                    check_ref(w, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                if let Some(lg) = location_grade {
+                    check_ref(lg, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for pr in placed_refs {
+                    check_ref(&pr.base, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+            }
+            ResolvedRecordData::WeatherProfile {
+                precipitation_element: Some(sym),
+                ..
+            } => {
+                if element_table.index_of(sym).is_none() {
+                    push_err(
+                        &mut errors,
+                        "E_ELEMENT_UNKNOWN",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Unknown precipitation element '{sym}' in '{}'", rec.editor_id),
+                    );
+                }
+            }
+            ResolvedRecordData::LocationGrade {
+                ambient_rgb,
+                accent_rgb,
+                ..
+            } => {
+                for c in ambient_rgb.iter().chain(accent_rgb.iter()) {
+                    if !(*c >= 0.0 && *c <= 1.0) {
+                        push_err(
+                            &mut errors,
+                            "E_PBR_BOUNDS",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!("LocationGrade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let plugins: Vec<CompiledPluginInfo> = loaded_plugins
+        .iter()
+        .map(|lp| CompiledPluginInfo {
+            id: lp.manifest.id.clone(),
+            kind: lp.manifest.kind,
+            version: lp.manifest.version.clone(),
+            author: lp.manifest.author.clone(),
+            masters: lp.manifest.masters.clone(),
+            slot_display: lp.slot_display.clone(),
+            full_slot: lp.full_slot,
+            light_slot: lp.light_slot,
+            record_count: plugin_record_counts
+                .get(&lp.manifest.id)
+                .copied()
+                .unwrap_or(0),
+        })
+        .collect();
+
+    // Load and validate LightPlacer attachment rules across enabled plugins
+    let mut light_placer_rules: Vec<LightPlacerRule> = Vec::new();
+    for lp in &loaded_plugins {
+        let lp_dir = lp.dir.join("light_placer");
+        if !lp_dir.is_dir() {
+            continue;
+        }
+        let mut lp_files = Vec::new();
+        if let Err(e) = collect_yaml_files(&lp_dir, true, &mut lp_files) {
+            push_err(&mut errors, "E_LIGHT_PLACER_IO", &lp.manifest.id, &lp_dir, e);
+            continue;
+        }
+        for lpf in lp_files {
+            match fs::read_to_string(&lpf) {
+                Ok(raw) => match serde_yaml::from_str::<LightPlacerFile>(&raw) {
+                    Ok(parsed) => {
+                        for rule in parsed.rules {
+                            for att in &rule.lights {
+                                match active_by_editor.get(&att.light) {
+                                    None => push_err(
+                                        &mut errors,
+                                        "E_DANGLING_REF",
+                                        &lp.manifest.id,
+                                        &lpf,
+                                        format!("LightPlacer references missing Light '{}'", att.light),
+                                    ),
+                                    Some(found) if found.deleted => push_err(
+                                        &mut errors,
+                                        "E_UDR_DELETED_REF",
+                                        &lp.manifest.id,
+                                        &lpf,
+                                        format!("UDR error: LightPlacer references deleted Light '{}'", att.light),
+                                    ),
+                                    Some(found) if found.record_type != RecordType::Light => push_err(
+                                        &mut errors,
+                                        "E_LIGHT_TYPE",
+                                        &lp.manifest.id,
+                                        &lpf,
+                                        format!("LightPlacer '{}' target '{}' is not a Light record", lpf.display(), att.light),
+                                    ),
+                                    Some(_) => {}
+                                }
+                            }
+                            light_placer_rules.push(rule);
+                        }
+                    }
+                    Err(e) => push_err(&mut errors, "E_PARSE_ERROR", &lp.manifest.id, &lpf, format!("Invalid light_placer YAML: {e}")),
+                },
+                Err(e) => push_err(&mut errors, "E_LIGHT_PLACER_IO", &lp.manifest.id, &lpf, e.to_string()),
+            }
+        }
+    }
+
+    let ok = errors.is_empty();
+    let report = ValidationReport {
+        ok,
+        errors,
+        warnings,
+        plugins: plugins.clone(),
+        record_count: resolved_records.len(),
+    };
+
+    let payload = if ok {
+        Some(OpakPayload {
+            plugins,
+            elements: element_table,
+            records: resolved_records,
+            vfs_assets: vfs.manifest(),
+            light_placer_rules,
+        })
+    } else {
+        None
+    };
+
+    (report, payload)
+}
+
+pub fn build_opak(loadorder_path: &Path, output_opak: &Path) -> BuildReport {
+    let t0 = Instant::now();
+    let (validation, payload_opt) = compile_plugins(loadorder_path);
+
+    let mut record_counts = BTreeMap::new();
+    let mut blake3 = String::new();
+    let mut ok = validation.ok;
+
+    if let Some(payload) = payload_opt {
+        for rec in &payload.records {
+            let key = format!("{:?}", rec.record_type);
+            *record_counts.entry(key).or_insert(0) += 1;
+        }
+        match OpakArchive::write_to_file(output_opak, &payload) {
+            Ok(h) => blake3 = h,
+            Err(_) => ok = false,
+        }
+    }
+
+    BuildReport {
+        ok,
+        opak_path: output_opak.display().to_string(),
+        blake3,
+        compile_ms: t0.elapsed().as_millis(),
+        record_counts,
+        validation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_workspace(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("oasis_forge_test_{tag}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_minimal_core(root: &Path) {
+        let core = root.join("core.oesm");
+        fs::create_dir_all(core.join("items")).unwrap();
+        fs::write(
+            core.join("plugin.yaml"),
+            "schema_version: 1\nid: core\nkind: master\nversion: '0.1.0'\nauthor: test\nmasters: []\ndescription: core\n",
+        )
+        .unwrap();
+        fs::write(
+            core.join("elements.yaml"),
+            "schema_version: 1\ngenesis_ambient_kg:\n  Fe: 1000\n  Cu: 1000\nelements:\n  - index: 0\n    symbol: Fe\n    name: Iron\n    category: Metal\n    density_kg_m3: 7870.0\n    melt_c: 1538.0\n    boil_or_ignite_c: null\n    thermal_conductivity: 80.0\n    base_albedo_rgb: [0.56, 0.57, 0.58]\n    metallic: 1.0\n    roughness: 0.35\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: true\n    pyrolyzes_to: null\n  - index: 1\n    symbol: Cu\n    name: Copper\n    category: Metal\n    density_kg_m3: 8960.0\n    melt_c: 1085.0\n    boil_or_ignite_c: null\n    thermal_conductivity: 401.0\n    base_albedo_rgb: [0.95, 0.64, 0.54]\n    metallic: 1.0\n    roughness: 0.25\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: true\n    pyrolyzes_to: null\n",
+        )
+        .unwrap();
+        fs::write(
+            core.join("items/blade.yaml"),
+            "record_type: Item\nlocal_id: 0x000100\neditor_id: core:item_blade\nkeywords: []\ndata:\n  item_class: Weapon\n  mesh_archetype: blade_01\n  dimensions_m: [0.1, 0.9, 0.04]\n  parts:\n    edge:\n      material_mg: { Fe: 1200000 }\n    grip:\n      material_mg: { Cu: 200000 }\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn subrecord_override_preserves_unmentioned_parts_and_packs_opak() {
+        let root = temp_workspace("override");
+        write_minimal_core(&root);
+
+        let patch = root.join("patch.oesl");
+        fs::create_dir_all(patch.join("overrides")).unwrap();
+        fs::write(
+            patch.join("plugin.yaml"),
+            "schema_version: 1\nid: patch\nkind: light\nversion: '0.1.0'\nauthor: test\nmasters: [core]\ndescription: patch\n",
+        )
+        .unwrap();
+        fs::write(
+            patch.join("overrides/blade.yaml"),
+            "record_type: Item\noverride: core:item_blade\ndata:\n  parts:\n    edge:\n      material_mg: { Fe: 1000000, Cu: 200000 }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n  - path: patch.oesl\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let opak_path = root.join("out.opak");
+        let build = build_opak(&root.join("loadorder.yaml"), &opak_path);
+        assert!(build.ok, "errors: {:?}", build.validation.errors);
+
+        let archive = OpakArchive::open_mmap(&opak_path).unwrap();
+        let blade = archive.lookup("core:item_blade").unwrap();
+        assert_eq!(blade.form_id.to_hex_string(), "0x00000100");
+        assert_eq!(blade.winning_plugin, "patch");
+        if let ResolvedRecordData::Item { parts, .. } = &blade.data {
+            assert_eq!(parts["edge"].material_mg.get("Cu"), Some(&200_000));
+            assert_eq!(parts["grip"].material_mg.get("Cu"), Some(&200_000));
+        } else {
+            panic!("expected Item");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detects_light_id_overflow_missing_master_and_udr() {
+        let root = temp_workspace("lints");
+        write_minimal_core(&root);
+
+        let bad_light = root.join("bad.oesl");
+        fs::create_dir_all(&bad_light).unwrap();
+        fs::write(
+            bad_light.join("plugin.yaml"),
+            "schema_version: 1\nid: bad\nkind: light\nversion: '0.1.0'\nauthor: test\nmasters: [missing_master]\ndescription: bad\n",
+        )
+        .unwrap();
+        fs::write(
+            bad_light.join("overflow.yaml"),
+            "record_type: Keyword\nlocal_id: 0x1000\neditor_id: bad:kw_overflow\ndata:\n  label: Overflow\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n  - path: bad.oesl\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let (report, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(!report.ok);
+        let codes: Vec<&str> = report.errors.iter().map(|e| e.code.as_str()).collect();
+        assert!(codes.contains(&"E_MISSING_MASTER"));
+        assert!(codes.contains(&"E_LIGHT_ID_OVERFLOW"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn compiles_behavior_packages_and_rejects_missing_package_refs() {
+        let root = temp_workspace("behavior_packages");
+        write_minimal_core(&root);
+        let core_dir = root.join("core.oesm");
+        fs::write(
+            core_dir.join("packages.yaml"),
+            "- record_type: BehaviorPackage\n  local_id: 0x000300\n  editor_id: core:pkg_sandbox\n  keywords: []\n  data:\n    display_name: Sandbox\n    conditions: []\n    procedure:\n      type: sandbox\n      radius_m: 4.0\n      dwell_s: 15.0\n",
+        )
+        .unwrap();
+        fs::write(
+            core_dir.join("actor.yaml"),
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n    packages:\n      - core:pkg_sandbox\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let (ok_rep, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(ok_rep.ok, "errors: {:?}", ok_rep.errors);
+
+        fs::write(
+            core_dir.join("actor.yaml"),
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n    packages:\n      - core:pkg_missing\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+        )
+        .unwrap();
+        let (bad_rep, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(!bad_rep.ok);
+        assert!(bad_rep.errors.iter().any(|e| e.code == "E_DANGLING_REF"));
+        let _ = fs::remove_dir_all(root);
+    }
+}

@@ -18,7 +18,7 @@ export function shouldShrinkImageBlob(blob) {
     && type.startsWith('image/')
     // Re-encoding a GIF through canvas destroys its animation; pass GIFs through.
     && type !== 'image/gif'
-    && blob.size > CROSSPOST_IMAGE_MAX_BYTES,
+    && (blob.size > CROSSPOST_IMAGE_MAX_BYTES || type === 'image/webp' || type === 'image/avif'),
   );
 }
 

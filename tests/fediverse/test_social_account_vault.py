@@ -60,6 +60,31 @@ def run_tests():
         assert client.get("/api/social/accounts").status_code == 200
         assert client.delete(f"/api/social/accounts/{account_id}").status_code == 204
         assert client.get("/api/social/accounts").get_json()["accounts"] == []
+
+        mx_id = "matrix:8a9b0c1d2e3f4a5b6c7d"
+        mx_secret = "mdat_secret_matrix_oidc_token"
+        mx_saved = client.put(
+            f"/api/social/accounts/{mx_id}",
+            json={
+                "meta": {
+                    "id": mx_id,
+                    "platform": "matrix",
+                    "instanceUrl": "https://matrix.inference.coop",
+                    "handle": "@grendel116:inference.coop",
+                    "acct": "@grendel116:inference.coop",
+                },
+                "secrets": {"accessToken": mx_secret, "refreshToken": "mref_123"},
+            },
+        )
+        assert mx_saved.status_code == 200, mx_saved.get_data(as_text=True)
+        raw_db_mx = (temp_dir / "accounts.sqlite3").read_bytes()
+        assert mx_secret.encode("utf-8") not in raw_db_mx
+        assert b"grendel116" not in raw_db_mx
+        loaded_mx = client.get("/api/social/accounts").get_json()["accounts"]
+        assert len(loaded_mx) == 1
+        assert loaded_mx[0]["meta"]["platform"] == "matrix"
+        assert loaded_mx[0]["secrets"]["accessToken"] == mx_secret
+        assert client.delete(f"/api/social/accounts/{mx_id}").status_code == 204
         print("SERVER_SOCIAL_ACCOUNT_VAULT_VERIFIED")
     finally:
         social_vault.DATA_DIR = original_data_dir

@@ -695,6 +695,11 @@ export function saveProjectSettings(settings, opts = {}) {
   });
 }
 
+export function fetchV1Models({ refresh = false, ...opts } = {}) {
+  const qs = refresh ? '?refresh=1' : '';
+  return requestNode(`/api/v1/models${qs}`, opts);
+}
+
 export function saveGenerationParams(temperature, opts = {}) {
   return requestNode('/api/save_generation_params', {
     method: 'POST',

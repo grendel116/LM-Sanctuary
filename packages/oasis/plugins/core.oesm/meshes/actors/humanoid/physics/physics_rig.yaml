@@ -1,0 +1,72 @@
+schema_version: 1
+substeps: 8
+thresholds:
+  flinch_impulse_ns: 18.0
+  stumble_impulse_ns: 45.0
+  knockdown_impulse_ns: 115.0
+  auto_recover_delay_s: 0.85
+impact_spring:
+  stiffness: 140.0
+  damping: 9.0
+
+bodies:
+  - { name: "Pelvis", bone: "Pelvis", offset: [0.0, 0.04, 0.0], half_height: 0.07, radius: 0.125, mass_share: 0.16 }
+  - { name: "Spine0", bone: "Spine0", offset: [0.0, 0.07, 0.0], half_height: 0.07, radius: 0.115, mass_share: 0.12 }
+  - { name: "Chest", bone: "Chest", offset: [0.0, 0.08, 0.0], half_height: 0.09, radius: 0.135, mass_share: 0.18 }
+  - { name: "Head", bone: "Head", offset: [0.0, 0.07, 0.0], half_height: 0.06, radius: 0.105, mass_share: 0.08 }
+
+  - { name: "UpperArm.L", bone: "UpperArm.L", offset: [0.0, -0.13, 0.0], half_height: 0.10, radius: 0.052, mass_share: 0.035 }
+  - { name: "Forearm.L", bone: "Forearm.L", offset: [0.0, -0.12, 0.01], half_height: 0.09, radius: 0.042, mass_share: 0.025 }
+  - { name: "Hand.L", bone: "Hand.L", offset: [0.0, -0.04, 0.01], half_height: 0.03, radius: 0.035, mass_share: 0.010 }
+
+  - { name: "UpperArm.R", bone: "UpperArm.R", offset: [0.0, -0.13, 0.0], half_height: 0.10, radius: 0.052, mass_share: 0.035 }
+  - { name: "Forearm.R", bone: "Forearm.R", offset: [0.0, -0.12, 0.01], half_height: 0.09, radius: 0.042, mass_share: 0.025 }
+  - { name: "Hand.R", bone: "Hand.R", offset: [0.0, -0.04, 0.01], half_height: 0.03, radius: 0.035, mass_share: 0.010 }
+
+  - { name: "Thigh.L", bone: "Thigh.L", offset: [0.0, -0.20, 0.0], half_height: 0.16, radius: 0.078, mass_share: 0.10 }
+  - { name: "Calf.L", bone: "Calf.L", offset: [0.0, -0.19, 0.0], half_height: 0.15, radius: 0.056, mass_share: 0.05 }
+  - { name: "Foot.L", bone: "Foot.L", offset: [0.0, -0.03, 0.04], half_height: 0.04, radius: 0.048, mass_share: 0.015 }
+
+  - { name: "Thigh.R", bone: "Thigh.R", offset: [0.0, -0.20, 0.0], half_height: 0.16, radius: 0.078, mass_share: 0.10 }
+  - { name: "Calf.R", bone: "Calf.R", offset: [0.0, -0.19, 0.0], half_height: 0.15, radius: 0.056, mass_share: 0.05 }
+  - { name: "Foot.R", bone: "Foot.R", offset: [0.0, -0.03, 0.04], half_height: 0.04, radius: 0.048, mass_share: 0.015 }
+
+joints:
+  - { name: "waist", parent_body: "Pelvis", child_body: "Spine0", swing1_deg: 35.0, swing2_deg: 28.0, twist_min_deg: -30.0, twist_max_deg: 30.0, muscle_stiffness: 320.0, muscle_damping: 26.0, max_torque: 180.0 }
+  - { name: "torso", parent_body: "Spine0", child_body: "Chest", swing1_deg: 35.0, swing2_deg: 28.0, twist_min_deg: -30.0, twist_max_deg: 30.0, muscle_stiffness: 320.0, muscle_damping: 26.0, max_torque: 180.0 }
+  - { name: "neck", parent_body: "Chest", child_body: "Head", swing1_deg: 42.0, swing2_deg: 36.0, twist_min_deg: -48.0, twist_max_deg: 48.0, muscle_stiffness: 180.0, muscle_damping: 16.0, max_torque: 95.0 }
+
+  - { name: "shoulder_l", parent_body: "Chest", child_body: "UpperArm.L", swing1_deg: 95.0, swing2_deg: 80.0, twist_min_deg: -55.0, twist_max_deg: 55.0, muscle_stiffness: 140.0, muscle_damping: 14.0, max_torque: 85.0 }
+  - { name: "elbow_l", parent_body: "UpperArm.L", child_body: "Forearm.L", swing1_deg: 85.0, swing2_deg: 22.0, twist_min_deg: -30.0, twist_max_deg: 30.0, muscle_stiffness: 110.0, muscle_damping: 10.0, max_torque: 65.0 }
+  - { name: "wrist_l", parent_body: "Forearm.L", child_body: "Hand.L", swing1_deg: 55.0, swing2_deg: 35.0, twist_min_deg: -35.0, twist_max_deg: 35.0, muscle_stiffness: 65.0, muscle_damping: 6.0, max_torque: 35.0 }
+
+  - { name: "shoulder_r", parent_body: "Chest", child_body: "UpperArm.R", swing1_deg: 95.0, swing2_deg: 80.0, twist_min_deg: -55.0, twist_max_deg: 55.0, muscle_stiffness: 140.0, muscle_damping: 14.0, max_torque: 85.0 }
+  - { name: "elbow_r", parent_body: "UpperArm.R", child_body: "Forearm.R", swing1_deg: 85.0, swing2_deg: 22.0, twist_min_deg: -30.0, twist_max_deg: 30.0, muscle_stiffness: 110.0, muscle_damping: 10.0, max_torque: 65.0 }
+  - { name: "wrist_r", parent_body: "Forearm.R", child_body: "Hand.R", swing1_deg: 55.0, swing2_deg: 35.0, twist_min_deg: -35.0, twist_max_deg: 35.0, muscle_stiffness: 65.0, muscle_damping: 6.0, max_torque: 35.0 }
+
+  - { name: "hip_l", parent_body: "Pelvis", child_body: "Thigh.L", swing1_deg: 85.0, swing2_deg: 55.0, twist_min_deg: -35.0, twist_max_deg: 35.0, muscle_stiffness: 290.0, muscle_damping: 22.0, max_torque: 190.0 }
+  - { name: "knee_l", parent_body: "Thigh.L", child_body: "Calf.L", swing1_deg: 90.0, swing2_deg: 16.0, twist_min_deg: -12.0, twist_max_deg: 12.0, muscle_stiffness: 250.0, muscle_damping: 18.0, max_torque: 160.0 }
+  - { name: "ankle_l", parent_body: "Calf.L", child_body: "Foot.L", swing1_deg: 48.0, swing2_deg: 24.0, twist_min_deg: -20.0, twist_max_deg: 20.0, muscle_stiffness: 140.0, muscle_damping: 12.0, max_torque: 90.0 }
+
+  - { name: "hip_r", parent_body: "Pelvis", child_body: "Thigh.R", swing1_deg: 85.0, swing2_deg: 55.0, twist_min_deg: -35.0, twist_max_deg: 35.0, muscle_stiffness: 290.0, muscle_damping: 22.0, max_torque: 190.0 }
+  - { name: "knee_r", parent_body: "Thigh.R", child_body: "Calf.R", swing1_deg: 90.0, swing2_deg: 16.0, twist_min_deg: -12.0, twist_max_deg: 12.0, muscle_stiffness: 250.0, muscle_damping: 18.0, max_torque: 160.0 }
+  - { name: "ankle_r", parent_body: "Calf.R", child_body: "Foot.R", swing1_deg: 48.0, swing2_deg: 24.0, twist_min_deg: -20.0, twist_max_deg: 20.0, muscle_stiffness: 140.0, muscle_damping: 12.0, max_torque: 90.0 }
+
+non_colliding_pairs:
+  - ["Pelvis", "Spine0"]
+  - ["Spine0", "Chest"]
+  - ["Chest", "Head"]
+  - ["Chest", "UpperArm.L"]
+  - ["UpperArm.L", "Forearm.L"]
+  - ["Forearm.L", "Hand.L"]
+  - ["Chest", "UpperArm.R"]
+  - ["UpperArm.R", "Forearm.R"]
+  - ["Forearm.R", "Hand.R"]
+  - ["Pelvis", "Thigh.L"]
+  - ["Thigh.L", "Calf.L"]
+  - ["Calf.L", "Foot.L"]
+  - ["Pelvis", "Thigh.R"]
+  - ["Thigh.R", "Calf.R"]
+  - ["Calf.R", "Foot.R"]
+  - ["Thigh.L", "Thigh.R"]
+  - ["Pelvis", "Chest"]

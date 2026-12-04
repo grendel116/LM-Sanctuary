@@ -1,6 +1,7 @@
 import { createUserIconSvg, DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import { bskyPdsFromDidDoc, DEFAULT_THREADS_SCOPES } from '#shell/constants/endpoints.js';
 import { createBskySession, getBskyProfile } from '#fediverse/queries/bluesky.js';
+import { loginMatrixWithSecret, startMatrixOidcLogin } from '#fediverse/queries/matrix.js';
 import {
   buildOAuthAuthorizeUrl,
   registerOAuthApp,
@@ -11,6 +12,7 @@ import {
   connectThreadsToken,
   dismissBridgeRetry,
   fetchSocialBridgeStatus,
+  refreshConnectedThreadsProfile,
   refreshConnectedThreadsToken,
   runBridgeRetry,
   startThreadsOAuthFlow,
@@ -400,6 +402,11 @@ export function openUserModal({
         avatar.className = 'account-connected-avatar';
         avatar.src = acc.avatar || DEFAULT_AVATAR_DATA_URI;
         avatar.alt = '';
+        avatar.addEventListener('error', () => {
+          if (avatar.src !== DEFAULT_AVATAR_DATA_URI) {
+            avatar.src = DEFAULT_AVATAR_DATA_URI;
+          }
+        });
 
         const info = doc.createElement('div');
         info.className = 'account-connected-text';
@@ -410,7 +417,10 @@ export function openUserModal({
         name.textContent = acc.displayName || acc.handle || acc.acct;
         const protoBadge = doc.createElement('span');
         protoBadge.className = 'post-protocol-badge';
-        protoBadge.textContent = acc.platform === 'fediverse' ? 'Mastodon · Primary' : `${acc.platform === 'bluesky' ? 'Bluesky' : 'Threads'} · Connected`;
+        const platformLabel = acc.platform === 'bluesky'
+          ? 'Bluesky'
+          : (acc.platform === 'matrix' ? 'Matrix' : (acc.platform === 'threads' ? 'Threads' : 'Mastodon'));
+        protoBadge.textContent = acc.platform === 'fediverse' ? 'Mastodon · Primary' : `${platformLabel} · Connected`;
         titleRow.append(name, protoBadge);
 
         const sub = doc.createElement('span');
@@ -969,6 +979,98 @@ export function openUserModal({
     );
     wrap.appendChild(threadsForm);
 
+    // 4. Matrix Chat (Direct Messages & Spaces)
+    const matrixForm = doc.createElement('form');
+    matrixForm.className = 'form-card-container account-login-card';
+    const matrixHead = doc.createElement('div');
+    matrixHead.className = 'option-header';
+    const matrixH = doc.createElement('h4');
+    matrixH.style.margin = '0';
+    matrixH.textContent = 'Matrix Chat';
+    const matrixBadge = doc.createElement('span');
+    matrixBadge.className = `status-badge ${s.isMatrixConnected ? 'status-online' : ''}`;
+    matrixBadge.textContent = s.isMatrixConnected ? 'Connected' : 'Optional';
+    matrixHead.append(matrixH, matrixBadge);
+
+    const matrixHint = doc.createElement('p');
+    matrixHint.className = 'account-card-hint';
+    matrixHint.textContent = 'Connect Inference Cooperative (@you:inference.coop) or any Matrix homeserver for Direct Messages and spaces.';
+
+    const matrixFields = doc.createElement('div');
+    matrixFields.className = 'classic-two-col';
+
+    const mxIdGroup = doc.createElement('div');
+    mxIdGroup.className = 'input-group';
+    const mxIdLbl = doc.createElement('label');
+    mxIdLbl.setAttribute('for', 'user-matrix-id');
+    mxIdLbl.textContent = 'Matrix ID or Homeserver';
+    const mxIdIn = doc.createElement('input');
+    mxIdIn.type = 'text';
+    mxIdIn.id = 'user-matrix-id';
+    mxIdIn.className = 'onboarding-input';
+    mxIdIn.placeholder = '@you:inference.coop';
+    mxIdIn.value = 'https://matrix.inference.coop';
+    mxIdIn.setAttribute('autocorrect', 'off');
+    mxIdIn.setAttribute('autocapitalize', 'none');
+    mxIdIn.setAttribute('spellcheck', 'false');
+    mxIdGroup.append(mxIdLbl, mxIdIn);
+
+    const mxSecretGroup = doc.createElement('div');
+    mxSecretGroup.className = 'input-group';
+    const mxSecretLbl = doc.createElement('label');
+    mxSecretLbl.setAttribute('for', 'user-matrix-secret');
+    mxSecretLbl.textContent = 'Password / Token (optional)';
+    const mxSecretIn = doc.createElement('input');
+    mxSecretIn.type = 'password';
+    mxSecretIn.id = 'user-matrix-secret';
+    mxSecretIn.className = 'onboarding-input';
+    mxSecretIn.placeholder = 'Blank for SSO (inference.coop / matrix.org)';
+    mxSecretGroup.append(mxSecretLbl, mxSecretIn);
+
+    matrixFields.append(mxIdGroup, mxSecretGroup);
+
+    const matrixBtn = doc.createElement('button');
+    matrixBtn.type = 'submit';
+    matrixBtn.className = 'onboarding-btn';
+    matrixBtn.textContent = s.isMatrixConnected ? 'Reconnect Matrix' : 'Connect Matrix';
+    matrixForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const target = mxIdIn.value.trim();
+      const secret = mxSecretIn.value.trim();
+      if (!target) {
+        setStatus('Enter your Matrix ID (e.g. @you:inference.coop) or homeserver URL.');
+        return;
+      }
+      matrixBtn.disabled = true;
+      try {
+        if (secret) {
+          const { meta, secrets } = await loginMatrixWithSecret({
+            homeserverInput: target,
+            secret,
+          });
+          await upsertSocialAccount(meta, secrets);
+          mxSecretIn.value = '';
+          setStatus(`Connected ${meta.acct}`);
+          await onAccountsUpdated?.();
+          renderBody();
+        } else {
+          const redirectUri = `${globalThis.location.origin}${globalThis.location.pathname}`;
+          const { authorizeUrl, pendingState } = await startMatrixOidcLogin({
+            homeserverInput: target,
+            redirectUri,
+          });
+          await kvSet('pending_matrix_oauth', pendingState);
+          globalThis.location.assign(authorizeUrl);
+        }
+      } catch (err) {
+        setStatus(err?.message || 'Matrix connection failed.');
+      } finally {
+        matrixBtn.disabled = false;
+      }
+    });
+    matrixForm.append(matrixHead, matrixHint, matrixFields, matrixBtn);
+    wrap.appendChild(matrixForm);
+
     bodyHost.replaceChildren(desc, wrap);
   }
 
@@ -998,6 +1100,9 @@ export function openUserModal({
   renderBody();
   void refreshModalVaultStatus();
   void fetchSocialBridgeStatus().catch(() => {});
+  if (authStore.get().isThreadsConnected) {
+    void refreshConnectedThreadsProfile().catch(() => {});
+  }
   modal.open();
   return modal;
 }

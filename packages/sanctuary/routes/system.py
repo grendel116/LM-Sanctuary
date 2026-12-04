@@ -91,7 +91,9 @@ _OPENHANDS_ENV_FIELDS = (
     ("cloud_vision_model", "CLOUD_VISION_MODEL", ""),
     ("cloud_private_model", "CLOUD_PRIVATE_MODEL", ""),
     ("cloud_checkpoint_model", "CLOUD_CHECKPOINT_MODEL", ""),
+    ("cloud_image_model", "CLOUD_IMAGE_MODEL", ""),
     ("routing_policy", "SANCTUARY_ROUTING_POLICY", "auto"),
+    ("honey_mode", "SANCTUARY_HONEY_MODE", "full"),
 )
 
 
@@ -222,12 +224,14 @@ def project_settings():
         "artifact_review_policy": "ask_always",
         "greenpt_api_key": os.getenv("GREENPT_API_KEY", "").strip(),
         "greenpt_base_url": (os.getenv("GREENPT_BASE_URL", "https://api.greenpt.ai/v1").strip() or "https://api.greenpt.ai/v1"),
-        "routing_policy": (os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() if os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() in ("auto", "local_only", "eco_flash", "private_tee") else "auto"),
+        "routing_policy": (os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() if os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr") else "auto"),
+        "honey_mode": (os.getenv("SANCTUARY_HONEY_MODE", "full").strip().lower() if os.getenv("SANCTUARY_HONEY_MODE", "full").strip().lower() in ("off", "lite", "full", "ultra") else "full"),
         "openhands_model": (os.getenv("OPENHANDS_MODEL", "glm-5.3").strip() or "glm-5.3"),
         "cloud_fast_model": os.getenv("CLOUD_FAST_MODEL", "").strip(),
         "cloud_vision_model": os.getenv("CLOUD_VISION_MODEL", "").strip(),
         "cloud_private_model": os.getenv("CLOUD_PRIVATE_MODEL", "").strip(),
         "cloud_checkpoint_model": os.getenv("CLOUD_CHECKPOINT_MODEL", "").strip(),
+        "cloud_image_model": os.getenv("CLOUD_IMAGE_MODEL", "").strip(),
         "search_engine": "web_crawling",
         "searxng_url": "",
         "browser_search_engine": "",
@@ -418,7 +422,7 @@ def project_settings():
             for field_key, _env_key, default_val in _OPENHANDS_ENV_FIELDS:
                 if field_key in data:
                     val = str(data.get(field_key) or "").strip()
-                    allow_empty = field_key in ("greenpt_api_key", "cloud_fast_model", "cloud_vision_model", "cloud_private_model", "cloud_checkpoint_model")
+                    allow_empty = field_key in ("greenpt_api_key", "cloud_fast_model", "cloud_vision_model", "cloud_private_model", "cloud_checkpoint_model", "cloud_image_model")
                     oh_updates[field_key] = val if (val or allow_empty) else default_val
                 else:
                     oh_updates[field_key] = (
@@ -426,10 +430,15 @@ def project_settings():
                         or default_val
                     )
 
-            if oh_updates["routing_policy"].lower() not in ("auto", "local_only", "eco_flash", "private_tee"):
+            if oh_updates["routing_policy"].lower() not in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr"):
                 oh_updates["routing_policy"] = "auto"
             else:
                 oh_updates["routing_policy"] = oh_updates["routing_policy"].lower()
+
+            if oh_updates["honey_mode"].lower() not in ("off", "lite", "full", "ultra"):
+                oh_updates["honey_mode"] = "full"
+            else:
+                oh_updates["honey_mode"] = oh_updates["honey_mode"].lower()
 
             try:
                 from sanctuary.core import v1_client
@@ -486,6 +495,18 @@ def project_settings():
         except Exception as e:
             print(f"Error saving project settings: {e}")
             return jsonify({"error": str(e)}), 500
+
+
+@system_bp.route('/api/v1/models', methods=['GET'])
+@st.requires_auth
+def list_v1_endpoint_models():
+    """Query the active OpenAI-compatible `/v1/models` endpoint for live model discovery."""
+    from sanctuary.core import v1_client
+
+    refresh = str(request.args.get('refresh', '')).strip().lower() in ('1', 'true', 'yes')
+    result = v1_client.list_v1_models(force_refresh=refresh)
+    status = 200 if result.get("ok") else 503
+    return jsonify(result), status
 
 
 @system_bp.route('/api/browse_folder', methods=['POST'])

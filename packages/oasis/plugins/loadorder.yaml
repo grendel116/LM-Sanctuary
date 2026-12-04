@@ -1,0 +1,10 @@
+schema_version: 1
+plugins:
+- path: core.oesm
+  enabled: true
+- path: sanctuary.oesp
+  enabled: true
+- path: shader_preset.oesl
+  enabled: true
+- path: staging.oesl
+  enabled: true

@@ -1,0 +1,1653 @@
+"""Flask Blueprint for Oasis Builder, VFS asset server, and standalone oasis-game launcher."""
+
+from __future__ import annotations
+
+import atexit
+import json
+import os
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+import yaml
+from flask import Blueprint, Response, jsonify, request
+
+from shell.paths import OASIS_DATA_DIR, OASIS_DIR
+
+oasis_bp = Blueprint("oasis", __name__, url_prefix="/api/oasis")
+
+PLUGINS_DIR = OASIS_DIR / "plugins"
+LOADORDER_PATH = PLUGINS_DIR / "loadorder.yaml"
+ENGINE_DIR = OASIS_DIR / "engine"
+TARGET_RELEASE_DIR = ENGINE_DIR / "target" / "release"
+TARGET_DEBUG_DIR = ENGINE_DIR / "target" / "debug"
+OPAK_PATH = OASIS_DATA_DIR / "world.opak"
+POOLS_STATE_PATH = OASIS_DATA_DIR / "pools_state.json"
+DEFAULT_CELL_ID = "sanctuary:cell_sanctuary_pool"
+GAME_IPC_PORT = int(os.getenv("OASIS_GAME_IPC_PORT", "5191"))
+GAME_IPC_URL = f"http://127.0.0.1:{GAME_IPC_PORT}"
+
+_GAME_LOCK = threading.Lock()
+_GAME_PROC: subprocess.Popen[bytes] | None = None
+_EVENTS_LOCK = threading.Lock()
+_PROGRAM_ACTIVATION_EVENTS: list[dict[str, Any]] = []
+
+_ASSET_ROOTS = ("meshes", "textures", "light_placer", "shaders", "materials", "scripts", "sound", "interface")
+
+
+def resolve_engine_binary(name: str) -> Path:
+    exe = f"{name}.exe" if os.name == "nt" else name
+    for folder in (TARGET_RELEASE_DIR, TARGET_DEBUG_DIR):
+        candidate = folder / exe
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        f"Oasis engine binary '{exe}' not found in {TARGET_RELEASE_DIR} or {TARGET_DEBUG_DIR}. "
+        "Run `cargo build --release --workspace` inside packages/oasis/engine."
+    )
+
+
+def _run_cli_json(binary_name: str, args: list[str], timeout: float = 30.0) -> dict[str, Any]:
+    exe = resolve_engine_binary(binary_name)
+    proc = subprocess.run(
+        [str(exe), *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=timeout,
+        check=False,
+    )
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    if not stdout:
+        raise RuntimeError(f"{binary_name} exited {proc.returncode}: {stderr or 'no output'}")
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{binary_name} returned invalid JSON: {exc}\n{stdout}") from exc
+    if proc.returncode != 0 and data.get("ok") is not False:
+        raise RuntimeError(f"{binary_name} failed ({proc.returncode}): {stderr or stdout}")
+    return data
+
+
+def validate_plugins(loadorder_path: Path = LOADORDER_PATH) -> dict[str, Any]:
+    return _run_cli_json("forge-pack", ["validate", str(loadorder_path), "--json"])
+
+
+def compile_world(loadorder_path: Path = LOADORDER_PATH, output_opak: Path = OPAK_PATH) -> dict[str, Any]:
+    OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return _run_cli_json("forge-pack", ["build", str(loadorder_path), "--out", str(output_opak), "--json"])
+
+
+def inspect_form(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -> dict[str, Any]:
+    ensure_world_compiled()
+    return _run_cli_json("forge-pack", ["inspect", str(opak_path), form_or_editor_id, "--json"])
+
+
+def run_headless_simulation(
+    cell_id: str = DEFAULT_CELL_ID,
+    ticks: int = 120,
+    seed: int = 42,
+    opak_path: Path = OPAK_PATH,
+) -> dict[str, Any]:
+    ensure_world_compiled()
+    return _run_cli_json(
+        "oasis-sim",
+        [
+            "run",
+            "--opak",
+            str(opak_path),
+            "--cell",
+            cell_id,
+            "--ticks",
+            str(ticks),
+            "--seed",
+            str(seed),
+            "--pools-out",
+            str(POOLS_STATE_PATH),
+            "--json",
+        ],
+    )
+
+
+def _latest_plugin_mtime() -> float:
+    latest = 0.0
+    for path in PLUGINS_DIR.rglob("*"):
+        if path.is_file():
+            latest = max(latest, path.stat().st_mtime)
+    return latest
+
+
+def ensure_world_compiled(force: bool = False) -> dict[str, Any] | None:
+    if not force and OPAK_PATH.is_file():
+        if OPAK_PATH.stat().st_mtime >= _latest_plugin_mtime():
+            return None
+    report = compile_world()
+    if not report.get("ok"):
+        raise RuntimeError(f"forge-pack build failed: {report.get('validation', {}).get('errors')}")
+    return report
+
+
+def _read_opak_payload(opak_path: Path = OPAK_PATH) -> dict[str, Any]:
+    ensure_world_compiled()
+    raw = opak_path.read_bytes()
+    if len(raw) < 44 or raw[:4] != b"OPAK":
+        raise RuntimeError(f"Invalid .opak archive: {opak_path}")
+    body_len = struct.unpack_from("<I", raw, 40)[0]
+    return json.loads(raw[44 : 44 + body_len].decode("utf-8"))
+
+
+def _resolve_vfs_file(virtual_path: str) -> Path | None:
+    cleaned = str(virtual_path or "").replace("\\", "/").lstrip("/")
+    if not cleaned:
+        raise ValueError("Empty virtual asset path")
+    parts = cleaned.split("/")
+    if any(seg in ("", ".", "..") for seg in parts):
+        raise ValueError(f"Invalid virtual asset path: {virtual_path}")
+    if parts[0] not in _ASSET_ROOTS:
+        raise ValueError(f"Virtual path must start with one of {_ASSET_ROOTS}: {virtual_path}")
+
+    lo = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    winner: Path | None = None
+    for entry in lo.get("plugins", []):
+        if not entry.get("enabled"):
+            continue
+        candidate = PLUGINS_DIR / str(entry["path"]) / Path(*parts)
+        if candidate.is_file():
+            winner = candidate
+    return winner
+
+
+def game_status_dict() -> dict[str, Any]:
+    global _GAME_PROC
+    with _GAME_LOCK:
+        if _GAME_PROC is not None and _GAME_PROC.poll() is None:
+            return {"running": True, "pid": _GAME_PROC.pid, "ipc_url": GAME_IPC_URL}
+        _GAME_PROC = None
+    try:
+        r = requests.get(f"{GAME_IPC_URL}/health", timeout=0.25)
+        if r.ok:
+            return {"running": True, "pid": None, "ipc_url": GAME_IPC_URL}
+    except requests.RequestException:
+        pass
+    return {"running": False, "pid": None, "ipc_url": GAME_IPC_URL}
+
+
+def stop_game_process() -> dict[str, Any]:
+    global _GAME_PROC
+    with _GAME_LOCK:
+        if _GAME_PROC is not None and _GAME_PROC.poll() is None:
+            _GAME_PROC.terminate()
+            try:
+                _GAME_PROC.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                _GAME_PROC.kill()
+        _GAME_PROC = None
+    return {"running": False, "pid": None}
+
+
+atexit.register(stop_game_process)
+
+
+def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
+    global _GAME_PROC
+    ensure_world_compiled()
+    from oasis.slm_sidecar import ensure_slm_sidecar_started_async
+
+    slm_boot = ensure_slm_sidecar_started_async()
+    with _GAME_LOCK:
+        if _GAME_PROC is not None and _GAME_PROC.poll() is None:
+            return {"running": True, "pid": _GAME_PROC.pid, "ipc_url": GAME_IPC_URL, "slm": slm_boot}
+        exe = resolve_engine_binary("oasis-game")
+        sanctuary_url = os.getenv("SANCTUARY_BASE_URL", "http://127.0.0.1:5000")
+        OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = OASIS_DATA_DIR / "oasis_game.log"
+        log_f = log_path.open("wb")
+        popen_kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            # Explicitly pass SW_SHOWNORMAL (1) so lifecycle.py's pythonw Popen wrapper never injects SW_HIDE (0).
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 1
+            popen_kwargs["startupinfo"] = si
+        try:
+            proc = subprocess.Popen(
+                [
+                    str(exe),
+                    "--plugins",
+                    str(PLUGINS_DIR),
+                    "--opak",
+                    str(OPAK_PATH),
+                    "--cell",
+                    cell_id,
+                    "--sanctuary-url",
+                    sanctuary_url,
+                    "--ipc-port",
+                    str(GAME_IPC_PORT),
+                ],
+                cwd=str(OASIS_DIR.parents[1]),
+                stdin=subprocess.DEVNULL,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                **popen_kwargs,
+            )
+        finally:
+            log_f.close()
+        _GAME_PROC = proc
+        time.sleep(0.35)
+        if _GAME_PROC.poll() is not None:
+            rc = _GAME_PROC.returncode
+            _GAME_PROC = None
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:].strip()
+            raise RuntimeError(f"oasis-game exited immediately (code {rc}): {tail}")
+        return {"running": True, "pid": _GAME_PROC.pid, "ipc_url": GAME_IPC_URL, "slm": slm_boot}
+
+
+def _glb_preset_names(disk_path: Path) -> list[str]:
+    """Body presets stored in a .glb as `<preset>_low` / `<preset>_high` morph target names."""
+    raw = disk_path.read_bytes()
+    if len(raw) < 20 or raw[:4] != b"glTF":
+        raise ValueError(f"{disk_path}: not a binary glTF file")
+    json_len = int.from_bytes(raw[12:16], "little")
+    if raw[16:20] != b"JSON":
+        raise ValueError(f"{disk_path}: first GLB chunk is not JSON")
+    gltf = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    names: list[str] = []
+    for mesh in gltf.get("meshes", []):
+        for target in (mesh.get("extras") or {}).get("targetNames", []):
+            for suffix in ("_low", "_high"):
+                if target.endswith(suffix):
+                    base = target[: -len(suffix)]
+                    if base not in names:
+                        names.append(base)
+    return names
+
+
+def _body_presets_for_records(records: list[dict[str, Any]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for rec in records:
+        if rec.get("record_type") != "Actor":
+            continue
+        body_path = (rec.get("data", {}).get("body_meshes") or {}).get("body")
+        if not body_path or body_path in out:
+            continue
+        disk_path = _resolve_vfs_file(body_path)
+        if disk_path is None:
+            raise ValueError(f"Actor '{rec.get('editor_id')}' body mesh '{body_path}' not found in VFS")
+        out[body_path] = _glb_preset_names(disk_path)
+    return out
+
+
+def _repo_relpath(path: Path) -> str:
+    repo_root = OASIS_DIR.parents[1]
+    try:
+        return path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def index_record_source_files(loadorder_path: Path = LOADORDER_PATH) -> dict[str, dict[str, str]]:
+    """Map editor_id -> {'defining_file': ..., 'winning_file': ...} across enabled plugins."""
+    skip_dirs = {"light_placer", "meshes", "textures", "shaders", "interface", "materials", "scripts", "sound"}
+    lo = yaml.safe_load(loadorder_path.read_text(encoding="utf-8")) or {}
+    out: dict[str, dict[str, str]] = {}
+    for entry in lo.get("plugins", []):
+        if not entry.get("enabled"):
+            continue
+        pdir = PLUGINS_DIR / str(entry.get("path") or "")
+        if not pdir.is_dir():
+            continue
+        yaml_files = sorted(
+            p
+            for p in list(pdir.rglob("*.yaml")) + list(pdir.rglob("*.yml"))
+            if p.name not in ("plugin.yaml", "elements.yaml")
+            and not any(part in skip_dirs for part in p.relative_to(pdir).parts[:-1])
+        )
+        for ypath in yaml_files:
+            try:
+                parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            docs = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+            rel = _repo_relpath(ypath)
+            for doc in docs:
+                if not isinstance(doc, dict):
+                    continue
+                eid = str(doc.get("editor_id") or "").strip()
+                ovr = str(doc.get("override") or "").strip()
+                if eid:
+                    slot = out.setdefault(eid, {"defining_file": rel, "winning_file": rel})
+                    slot["winning_file"] = rel
+                elif ovr:
+                    slot = out.setdefault(ovr, {"defining_file": rel, "winning_file": rel})
+                    slot["winning_file"] = rel
+    return out
+
+
+def staging_override_relpath(editor_id: str, record_type: str = "Item") -> str:
+    sub = "cells" if record_type == "Cell" else "objects"
+    stem = _safe_file_stem(editor_id)
+    return _repo_relpath(PLUGINS_DIR / "staging.oesl" / "records" / sub / f"{stem}.yaml")
+
+
+def inspect_form_detailed(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -> dict[str, Any]:
+    rec = inspect_form(form_or_editor_id, opak_path=opak_path)
+    eid = str(rec.get("editor_id") or "")
+    rtype = str(rec.get("record_type") or "Item")
+    src_map = index_record_source_files()
+    src_info = src_map.get(eid, {})
+    rec["defining_file"] = src_info.get("defining_file")
+    rec["winning_file"] = src_info.get("winning_file")
+    rec["staging_file"] = staging_override_relpath(eid, rtype)
+    resolved_vfs: dict[str, str] = {}
+    data = rec.get("data") or {}
+    if isinstance(data.get("mesh_path"), str) and data["mesh_path"]:
+        dp = _resolve_vfs_file(data["mesh_path"])
+        if dp:
+            resolved_vfs[data["mesh_path"]] = _repo_relpath(dp)
+    if isinstance(data.get("clip_path"), str) and data["clip_path"]:
+        dp = _resolve_vfs_file(data["clip_path"])
+        if dp:
+            resolved_vfs[data["clip_path"]] = _repo_relpath(dp)
+    for mpath in (data.get("body_meshes") or {}).values() if isinstance(data.get("body_meshes"), dict) else ():
+        if isinstance(mpath, str) and mpath:
+            dp = _resolve_vfs_file(mpath)
+            if dp:
+                resolved_vfs[mpath] = _repo_relpath(dp)
+    if resolved_vfs:
+        rec["resolved_vfs_files"] = resolved_vfs
+    return rec
+
+
+def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
+    from oasis.anim_io import load_skeleton_def
+
+    payload = _read_opak_payload()
+    sim_rep = run_headless_simulation(cell_id=cell_id, ticks=0)
+    src_map = index_record_source_files()
+    records: list[dict[str, Any]] = []
+    for r in payload.get("records", []):
+        if r.get("deleted"):
+            continue
+        eid = str(r.get("editor_id") or "")
+        rtype = str(r.get("record_type") or "Item")
+        src_info = src_map.get(eid, {})
+        enriched = {
+            **r,
+            "defining_file": src_info.get("defining_file"),
+            "winning_file": src_info.get("winning_file"),
+            "staging_file": staging_override_relpath(eid, rtype),
+        }
+        records.append(enriched)
+    return {
+        "ok": True,
+        "plugins": payload.get("plugins", []),
+        "elements": payload.get("elements", {}).get("elements", []),
+        "records": records,
+        "light_placer_rules": payload.get("light_placer_rules", []),
+        "body_presets": _body_presets_for_records(records),
+        "skeleton": load_skeleton_def(_resolve_vfs_file),
+        "vfs_assets": payload.get("vfs_assets", []),
+        "pools": {
+            "audit": sim_rep.get("pools_audit"),
+        },
+        "game": game_status_dict(),
+    }
+
+
+def _ensure_plugin_in_loadorder(folder_name: str, manifest: dict[str, Any]) -> None:
+    pdir = PLUGINS_DIR / folder_name
+    pdir.mkdir(parents=True, exist_ok=True)
+    manifest_path = pdir / "plugin.yaml"
+    if not manifest_path.is_file():
+        manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+
+    lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8"))
+    plugins = lo_data.get("plugins", [])
+    if not any(p.get("path") == folder_name for p in plugins):
+        plugins.append({"path": folder_name, "enabled": True})
+        lo_data["plugins"] = plugins
+        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+
+
+def _ensure_staging_plugin() -> Path:
+    lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    plugins = lo_data.get("plugins", [])
+    earlier_ids: list[str] = []
+    for entry in plugins:
+        if not entry.get("enabled"):
+            continue
+        folder = str(entry.get("path") or "")
+        if not folder or folder == "staging.oesl":
+            continue
+        mpath = PLUGINS_DIR / folder / "plugin.yaml"
+        if mpath.is_file():
+            mdata = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
+            pid = str(mdata.get("id") or "").strip()
+            if pid and pid not in earlier_ids:
+                earlier_ids.append(pid)
+
+    staging_dir = PLUGINS_DIR / "staging.oesl"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    staging_manifest = {
+        "schema_version": 1,
+        "id": "staging",
+        "kind": "light",
+        "version": "0.1.0",
+        "author": "OasisBuilder",
+        "masters": earlier_ids or ["core", "sanctuary"],
+        "description": "Oasis Builder cell reference and base object edits saved non-destructively.",
+    }
+    (staging_dir / "plugin.yaml").write_text(
+        yaml.safe_dump(staging_manifest, sort_keys=False), encoding="utf-8"
+    )
+    if not any(p.get("path") == "staging.oesl" for p in plugins):
+        plugins.append({"path": "staging.oesl", "enabled": True})
+        lo_data["plugins"] = plugins
+        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+    return staging_dir
+
+
+def _next_staging_local_id(staging_dir: Path) -> int:
+    used: set[int] = set()
+    for ypath in list(staging_dir.rglob("*.yaml")) + list(staging_dir.rglob("*.yml")):
+        if ypath.name == "plugin.yaml":
+            continue
+        parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+        docs = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+        for doc in docs:
+            if isinstance(doc, dict) and doc.get("local_id") is not None:
+                try:
+                    used.add(int(doc["local_id"]))
+                except (TypeError, ValueError):
+                    pass
+    for candidate in range(0x001, 0x1000):
+        if candidate not in used:
+            return candidate
+    raise ValueError("staging.oesl light-plugin local_id space (0x001..0xFFF) is exhausted")
+
+
+def _clean_record_data_for_yaml(data: Any, *, is_root: bool = True) -> Any:
+    if isinstance(data, dict):
+        out: dict[str, Any] = {}
+        for k, v in data.items():
+            if is_root and k == "kind":
+                continue
+            if v is None:
+                continue
+            out[k] = _clean_record_data_for_yaml(v, is_root=False)
+        return out
+    if isinstance(data, list):
+        return [_clean_record_data_for_yaml(item, is_root=False) for item in data]
+    return data
+
+
+def _clean_override_data_for_yaml(
+    new_data: Any,
+    prev_data: Any = None,
+    *,
+    is_root: bool = True,
+) -> Any:
+    """Clean edited Form data for YAML while preserving explicit null overrides on fields that had values."""
+    if isinstance(new_data, dict):
+        prev_dict = prev_data if isinstance(prev_data, dict) else {}
+        out: dict[str, Any] = {}
+        for k, v in new_data.items():
+            if is_root and k == "kind":
+                continue
+            prev_v = prev_dict.get(k)
+            if v is None:
+                if prev_v is not None:
+                    out[k] = None
+                continue
+            out[k] = _clean_override_data_for_yaml(v, prev_v, is_root=False)
+        for pk, pv in prev_dict.items():
+            if is_root and pk == "kind":
+                continue
+            if pk not in new_data and pv is not None:
+                out[pk] = None
+        return out
+    if isinstance(new_data, list):
+        return [_clean_record_data_for_yaml(item, is_root=False) for item in new_data]
+    return new_data
+
+
+def _safe_file_stem(editor_id: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in editor_id)
+
+
+def _normalize_new_editor_id(raw_id: str) -> str:
+    cleaned = str(raw_id or "").strip().lower()
+    if not cleaned:
+        raise ValueError("Missing 'editor_id'")
+    if ":" not in cleaned:
+        cleaned = f"staging:{cleaned}"
+    ns, local = cleaned.split(":", 1)
+    if not ns or not local:
+        raise ValueError(f"Invalid editor_id '{raw_id}': must be '<namespace>:<name>'")
+    if not all(ch.isalnum() or ch in ("_", "-") for ch in ns) or not all(
+        ch.isalnum() or ch in ("_", "-") for ch in local
+    ):
+        raise ValueError(f"Invalid editor_id '{raw_id}': only letters, digits, '_' and '-' are allowed")
+    return f"{ns}:{local}"
+
+
+def _run_staging_tx(mutator_fn):
+    import shutil
+
+    orig_lo = LOADORDER_PATH.read_bytes()
+    staging_dir = PLUGINS_DIR / "staging.oesl"
+    had_staging = staging_dir.exists()
+    snapshot: dict[Path, bytes] = {}
+    if had_staging:
+        for p in staging_dir.rglob("*"):
+            if p.is_file():
+                snapshot[p.relative_to(staging_dir)] = p.read_bytes()
+
+    def _restore() -> None:
+        LOADORDER_PATH.write_bytes(orig_lo)
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir)
+        if had_staging:
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            for rel, raw in snapshot.items():
+                dest = staging_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw)
+
+    try:
+        result = mutator_fn()
+        build = compile_world()
+        if not build.get("ok"):
+            errs = build.get("validation", {}).get("errors") or []
+            msg = "; ".join(f"{e.get('code', 'ERR')}: {e.get('message', '')}" for e in errs) or "Unknown validation error"
+            _restore()
+            raise ValueError(msg)
+        return result
+    except Exception:
+        _restore()
+        raise
+
+
+def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
+    cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+    ref_id = str(body.get("ref_id") or "").strip()
+    if not ref_id:
+        raise ValueError("Missing 'ref_id'")
+
+    payload = _read_opak_payload()
+    cell_rec = next((r for r in payload.get("records", []) if r.get("editor_id") == cell_id), None)
+    if not cell_rec:
+        raise ValueError(f"Cell '{cell_id}' not found")
+
+    staging_dir = _ensure_staging_plugin()
+
+    safe_cell = _safe_file_stem(cell_id)
+    cell_file = staging_dir / "records" / "cells" / f"{safe_cell}.yaml"
+    cell_file.parent.mkdir(parents=True, exist_ok=True)
+
+    existing_refs: list[dict[str, Any]] = list(cell_rec.get("data", {}).get("placed_refs", []))
+    updated = False
+    for ref in existing_refs:
+        if ref.get("ref_id") == ref_id:
+            if "position" in body:
+                ref["position"] = [float(x) for x in body["position"]]
+            if "rotation_deg" in body:
+                ref["rotation_deg"] = [float(x) for x in body["rotation_deg"]]
+            if "scale" in body:
+                ref["scale"] = float(body["scale"])
+            if "body_preset" in body:
+                preset = str(body["body_preset"] or "").strip()
+                if preset:
+                    ref["body_preset"] = preset
+                else:
+                    ref.pop("body_preset", None)
+            if "body_weight" in body and body["body_weight"] is not None:
+                ref["body_weight"] = max(0.0, min(1.0, float(body["body_weight"])))
+            if "disabled" in body:
+                ref["disabled"] = bool(body["disabled"])
+            updated = True
+            break
+
+    if not updated:
+        base_id = str(body.get("base") or "").strip()
+        if not base_id:
+            raise ValueError("Missing 'base' EditorID for newly placed reference")
+        new_ref: dict[str, Any] = {
+            "ref_id": ref_id,
+            "base": base_id,
+            "position": [float(x) for x in body.get("position", [0.0, 0.0, 0.0])],
+            "rotation_deg": [float(x) for x in body.get("rotation_deg", [0.0, 0.0, 0.0])],
+            "scale": float(body.get("scale", 1.0)),
+            "disabled": bool(body.get("disabled", False)),
+        }
+        if body.get("body_preset"):
+            new_ref["body_preset"] = str(body["body_preset"]).strip()
+        if body.get("body_weight") is not None:
+            new_ref["body_weight"] = max(0.0, min(1.0, float(body["body_weight"])))
+        existing_refs.append(new_ref)
+
+    override_doc = {
+        "record_type": "Cell",
+        "override": cell_id,
+        "data": {"placed_refs": existing_refs},
+    }
+    cell_file.write_text(yaml.safe_dump(override_doc, sort_keys=False), encoding="utf-8")
+    build = compile_world()
+    if not build.get("ok"):
+        raise RuntimeError(f"Failed to compile staging edit: {build.get('validation', {}).get('errors')}")
+    return build_ck_catalog(cell_id=cell_id)
+
+
+def _save_sparse_shader_override(feature: str, enabled: bool, settings: dict[str, Any]) -> dict[str, Any]:
+    manifest = {
+        "schema_version": 1,
+        "id": "user_shader_overrides",
+        "kind": "light",
+        "version": "0.1.0",
+        "author": "User",
+        "masters": ["core", "sanctuary", "shader_preset"],
+        "description": "Live sparse Shaders Dock overrides saved from Oasis Builder.",
+    }
+    _ensure_plugin_in_loadorder("user_shader_overrides.oesl", manifest)
+
+    safe_name = "".join(ch.lower() for ch in feature if ch.isalnum() or ch in ("_", "-")) or "feature"
+    override_doc = {
+        "record_type": "ShaderFeatureOverride",
+        "local_id": 0x000100 + (sum(ord(c) for c in safe_name) % 0xE00),
+        "editor_id": f"user_shader_overrides:fx_{safe_name}",
+        "keywords": [],
+        "data": {
+            "feature": feature,
+            "enabled": bool(enabled),
+            "settings": settings,
+        },
+    }
+    target_yaml = PLUGINS_DIR / "user_shader_overrides.oesl" / "records" / "shaders" / f"{safe_name}.yaml"
+    target_yaml.parent.mkdir(parents=True, exist_ok=True)
+    target_yaml.write_text(yaml.safe_dump(override_doc, sort_keys=False), encoding="utf-8")
+
+    build_report = compile_world()
+    return {"ok": bool(build_report.get("ok")), "file": str(target_yaml), "build": build_report}
+
+
+@oasis_bp.route("/status", methods=["GET"])
+def oasis_status():
+    try:
+        ensure_world_compiled()
+        return jsonify({"ok": True, "opak_path": str(OPAK_PATH), "game": game_status_dict()})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/catalog", methods=["GET"])
+def oasis_ck_catalog():
+    try:
+        cell_id = request.args.get("cell", DEFAULT_CELL_ID)
+        return jsonify(build_ck_catalog(cell_id=cell_id))
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/vfs/<path:virtual_path>", methods=["GET"])
+def oasis_vfs_file(virtual_path: str):
+    try:
+        disk_path = _resolve_vfs_file(virtual_path)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if disk_path is None:
+        return jsonify({"ok": False, "error": f"VFS asset '{virtual_path}' not found"}), 404
+    suffix = disk_path.suffix.lower()
+    if suffix == ".glb":
+        return Response(disk_path.read_bytes(), status=200, mimetype="model/gltf-binary")
+    if suffix == ".png":
+        return Response(disk_path.read_bytes(), status=200, mimetype="image/png")
+    return Response(disk_path.read_text(encoding="utf-8"), status=200, mimetype="text/plain; charset=utf-8")
+
+
+_ALLOWED_CREATE_TYPES = {
+    "Item",
+    "Actor",
+    "Animation",
+    "BehaviorPackage",
+    "Light",
+    "WeatherProfile",
+    "LocationGrade",
+    "WindProfile",
+    "ShaderFeatureOverride",
+    "Keyword",
+}
+
+
+def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
+    cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+    action = str(body.get("action") or "").strip().lower()
+    payload = _read_opak_payload()
+    all_records = payload.get("records", [])
+    by_id = {r.get("editor_id"): r for r in all_records}
+
+    if action == "create":
+        record_type = str(body.get("record_type") or "").strip()
+        if record_type not in _ALLOWED_CREATE_TYPES:
+            raise ValueError(f"Unsupported record_type '{record_type}'")
+        editor_id = _normalize_new_editor_id(body.get("editor_id") or "")
+        if editor_id in by_id:
+            raise ValueError(f"Editor ID '{editor_id}' already exists; choose a unique Editor ID")
+        raw_data = body.get("data")
+        if not isinstance(raw_data, dict):
+            raise ValueError("'data' must be an object")
+        keywords = [str(k) for k in (body.get("keywords") or []) if str(k).strip()]
+        clean_data = _clean_record_data_for_yaml(raw_data)
+
+        def _do_create() -> str:
+            staging_dir = _ensure_staging_plugin()
+            del_path = staging_dir / "records" / "deleted" / f"{_safe_file_stem(editor_id)}.yaml"
+            if del_path.is_file():
+                del_path.unlink()
+            local_id = _next_staging_local_id(staging_dir)
+            obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+            obj_path.parent.mkdir(parents=True, exist_ok=True)
+            doc = {
+                "record_type": record_type,
+                "local_id": local_id,
+                "editor_id": editor_id,
+                "keywords": keywords,
+                "data": clean_data,
+            }
+            obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+            return editor_id
+
+        created_id = _run_staging_tx(_do_create)
+        return {"created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)}
+
+    if action == "copy":
+        source_id = str(body.get("source_editor_id") or "").strip()
+        src = by_id.get(source_id)
+        if not src or src.get("deleted"):
+            raise ValueError(f"Source record '{source_id}' not found")
+        if src.get("record_type") in ("ResourcePoolDef", "Cell"):
+            raise ValueError(f"Cannot copy '{src.get('record_type')}' record from Object Window")
+
+        raw_new = body.get("new_editor_id")
+        if raw_new:
+            new_editor_id = _normalize_new_editor_id(str(raw_new))
+            if new_editor_id in by_id:
+                raise ValueError(f"Editor ID '{new_editor_id}' already exists; choose a unique Editor ID")
+        else:
+            short = source_id.split(":", 1)[-1]
+            candidate = _normalize_new_editor_id(f"staging:{short}_copy")
+            suffix = 2
+            while candidate in by_id:
+                candidate = _normalize_new_editor_id(f"staging:{short}_copy_{suffix}")
+                suffix += 1
+            new_editor_id = candidate
+
+        clean_data = _clean_record_data_for_yaml(src.get("data") or {})
+        keywords = list(src.get("keywords") or [])
+        rec_type = src["record_type"]
+
+        def _do_copy() -> str:
+            staging_dir = _ensure_staging_plugin()
+            local_id = _next_staging_local_id(staging_dir)
+            obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(new_editor_id)}.yaml"
+            obj_path.parent.mkdir(parents=True, exist_ok=True)
+            doc = {
+                "record_type": rec_type,
+                "local_id": local_id,
+                "editor_id": new_editor_id,
+                "keywords": keywords,
+                "data": clean_data,
+            }
+            obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+            return new_editor_id
+
+        created_id = _run_staging_tx(_do_copy)
+        return {"created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)}
+
+    if action == "delete":
+        editor_id = str(body.get("editor_id") or "").strip()
+        target = by_id.get(editor_id)
+        if not target or target.get("deleted"):
+            raise ValueError(f"Record '{editor_id}' not found")
+        if target.get("record_type") in ("ResourcePoolDef", "Cell"):
+            raise ValueError(f"Cannot delete '{target.get('record_type')}' record from Object Window")
+        remove_placed_refs = bool(body.get("remove_placed_refs", True))
+
+        def _do_delete() -> str:
+            staging_dir = _ensure_staging_plugin()
+            if remove_placed_refs:
+                cells_dir = staging_dir / "records" / "cells"
+                cells_dir.mkdir(parents=True, exist_ok=True)
+                for rec in all_records:
+                    if rec.get("deleted") or rec.get("record_type") != "Cell":
+                        continue
+                    refs = list((rec.get("data") or {}).get("placed_refs") or [])
+                    filtered = [pr for pr in refs if pr.get("base") != editor_id]
+                    if len(filtered) != len(refs):
+                        cell_file = cells_dir / f"{_safe_file_stem(rec['editor_id'])}.yaml"
+                        override_doc = {
+                            "record_type": "Cell",
+                            "override": rec["editor_id"],
+                            "data": {"placed_refs": filtered},
+                        }
+                        cell_file.write_text(yaml.safe_dump(override_doc, sort_keys=False), encoding="utf-8")
+
+            obj_dir = staging_dir / "records" / "objects"
+            if obj_dir.is_dir():
+                for ypath in list(obj_dir.glob("*.yaml")) + list(obj_dir.glob("*.yml")):
+                    parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict) and (
+                        parsed.get("editor_id") == editor_id or parsed.get("override") == editor_id
+                    ):
+                        ypath.unlink()
+
+            if target.get("defining_plugin") != "staging":
+                del_dir = staging_dir / "records" / "deleted"
+                del_dir.mkdir(parents=True, exist_ok=True)
+                del_path = del_dir / f"{_safe_file_stem(editor_id)}.yaml"
+                del_doc = {
+                    "record_type": target["record_type"],
+                    "override": editor_id,
+                    "deleted": True,
+                    "data": {},
+                }
+                del_path.write_text(yaml.safe_dump(del_doc, sort_keys=False), encoding="utf-8")
+            return editor_id
+
+        deleted_id = _run_staging_tx(_do_delete)
+        return {"deleted_editor_id": deleted_id, **build_ck_catalog(cell_id=cell_id)}
+
+    if action == "update":
+        from oasis.forge3d import _load_existing_yaml_doc
+
+        editor_id = str(body.get("editor_id") or "").strip()
+        target = by_id.get(editor_id)
+        if not target or target.get("deleted"):
+            raise ValueError(f"Record '{editor_id}' not found")
+        rec_type = str(target.get("record_type") or "")
+        if rec_type == "ResourcePoolDef":
+            raise ValueError("ResourcePoolDef records are governed by elements.yaml conservation rules")
+
+        raw_data = body.get("data")
+        if isinstance(raw_data, str):
+            try:
+                raw_data = json.loads(raw_data)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid Form JSON data: {exc}") from exc
+        if not isinstance(raw_data, dict):
+            raise ValueError("'data' must be a JSON object")
+
+        has_keywords = "keywords" in body and body.get("keywords") is not None
+        keywords = (
+            [str(k).strip() for k in (body.get("keywords") or []) if str(k).strip()]
+            if has_keywords
+            else list(target.get("keywords") or [])
+        )
+        has_disabled = "disabled" in body and body.get("disabled") is not None
+        disabled_val = bool(body["disabled"]) if has_disabled else bool(target.get("disabled", False))
+
+        def _do_update() -> str:
+            staging_dir = _ensure_staging_plugin()
+            sub = "cells" if rec_type == "Cell" else "objects"
+            obj_path = staging_dir / "records" / sub / f"{_safe_file_stem(editor_id)}.yaml"
+            obj_path.parent.mkdir(parents=True, exist_ok=True)
+            prev_doc = _load_existing_yaml_doc(obj_path)
+
+            if target.get("defining_plugin") != "staging":
+                clean_patch = _clean_override_data_for_yaml(raw_data, target.get("data") or {})
+                doc: dict[str, Any] = {
+                    "record_type": rec_type,
+                    "override": editor_id,
+                    "disabled": disabled_val,
+                    "keywords": keywords,
+                    "data": clean_patch,
+                }
+            else:
+                clean_full = _clean_record_data_for_yaml(raw_data)
+                local_id = (prev_doc or {}).get("local_id") or _next_staging_local_id(staging_dir)
+                doc = {
+                    "record_type": rec_type,
+                    "local_id": local_id,
+                    "editor_id": editor_id,
+                    "disabled": disabled_val,
+                    "keywords": keywords,
+                    "data": clean_full,
+                }
+            obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+            return editor_id
+
+        updated_id = _run_staging_tx(_do_update)
+        return {"updated_editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)}
+
+    if action == "revert":
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            raise ValueError("Missing 'editor_id'")
+
+        def _do_revert_any() -> str:
+            staging_dir = PLUGINS_DIR / "staging.oesl"
+            stem = _safe_file_stem(editor_id)
+            for sub in ("objects", "cells", "deleted"):
+                cand = staging_dir / "records" / sub / f"{stem}.yaml"
+                if cand.is_file():
+                    cand.unlink()
+            return editor_id
+
+        reverted_id = _run_staging_tx(_do_revert_any)
+        return {"reverted_editor_id": reverted_id, **build_ck_catalog(cell_id=cell_id)}
+
+    raise ValueError(f"Unsupported ck/object action '{action}'; expected create, copy, update, revert, or delete")
+
+
+@oasis_bp.route("/ck/cell_ref", methods=["POST"])
+def oasis_ck_cell_ref():
+    try:
+        body = request.get_json(silent=True) or {}
+        return jsonify(_save_staging_cell_ref(body))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/object", methods=["POST"])
+def oasis_ck_object():
+    try:
+        body = request.get_json(silent=True) or {}
+        return jsonify(_mutate_ck_object(body))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/status", methods=["GET"])
+def oasis_ck_forge3d_status():
+    try:
+        from oasis.forge3d import get_forge3d_status
+
+        return jsonify(get_forge3d_status())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/import_glb", methods=["POST"])
+def oasis_ck_forge3d_import_glb():
+    try:
+        from oasis.forge3d import (
+            _decode_b64,
+            apply_forged_assets_to_record,
+            normalize_rgba_png_bytes,
+            short_content_hash,
+            validate_glb_bytes,
+        )
+
+        body = request.get_json(silent=True) or {}
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        payload = _read_opak_payload()
+        all_records = payload.get("records", [])
+
+        raw_eid = str(body.get("editor_id") or "").strip()
+        existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
+        editor_id = raw_eid if existing else _normalize_new_editor_id(raw_eid)
+
+        glb_raw: bytes | None = None
+        auto_dims: list[float] | None = None
+        if body.get("glb_base64"):
+            glb_raw = _decode_b64(str(body.get("glb_base64") or ""))
+            _nv, auto_dims = validate_glb_bytes(glb_raw)
+
+        maps_dict = body.get("maps") if isinstance(body.get("maps"), dict) else {}
+        maps: dict[str, bytes] = {}
+        for dict_key, b64_key, suffix in (
+            ("diffuse", "diffuse_png_base64", "d"),
+            ("normal", "normal_png_base64", "n"),
+            ("pbr", "pbr_png_base64", "pbr"),
+            ("emissive", "emissive_png_base64", "e"),
+        ):
+            raw_b64 = maps_dict.get(dict_key) or body.get(b64_key)
+            if raw_b64:
+                maps[suffix] = normalize_rgba_png_bytes(_decode_b64(str(raw_b64)), suffix)
+
+        if glb_raw is None and (not existing or not maps):
+            raise ValueError("Provide a .glb mesh or at least one PNG texture map for an existing object")
+
+        dims_raw = body.get("dimensions_m")
+        ex_dims = (existing.get("data") or {}).get("dimensions_m") if existing else None
+        dims = (
+            [float(x) for x in dims_raw[:3]]
+            if isinstance(dims_raw, list) and len(dims_raw) >= 3
+            else (ex_dims if existing and glb_raw is None else auto_dims)
+        )
+        item_class = str(body.get("item_class") or body.get("category") or "Furniture").strip()
+        primary_el = str(body.get("primary_element") or "AlSi").strip()
+        mass_mg = int(body.get("mass_mg") or 2500000)
+        slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+
+        def _do_import() -> str:
+            staging_dir = _ensure_staging_plugin()
+            mesh_vpath: str | None = None
+            if glb_raw is not None:
+                mh = short_content_hash(glb_raw)
+                mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
+                mesh_disk = staging_dir / mesh_vpath
+                mesh_disk.parent.mkdir(parents=True, exist_ok=True)
+                mesh_disk.write_bytes(glb_raw)
+
+            vpaths: dict[str, str | None] = {"d": None, "n": None, "pbr": None, "e": None}
+            for suffix, raw_png in maps.items():
+                th = short_content_hash(raw_png)
+                vp = f"textures/forged/{slug}_{th}_{suffix}.png"
+                tp = staging_dir / vp
+                tp.parent.mkdir(parents=True, exist_ok=True)
+                tp.write_bytes(raw_png)
+                vpaths[suffix] = vp
+
+            apply_forged_assets_to_record(
+                editor_id=editor_id,
+                item_class=item_class,
+                primary_element=primary_el,
+                mass_mg=mass_mg,
+                dimensions_m=dims,
+                mesh_vpath=mesh_vpath,
+                diffuse_vpath=vpaths["d"],
+                normal_vpath=vpaths["n"],
+                pbr_vpath=vpaths["pbr"],
+                emissive_vpath=vpaths["e"],
+                existing_records=all_records,
+                ensure_staging_fn=_ensure_staging_plugin,
+                next_local_id_fn=_next_staging_local_id,
+                safe_stem_fn=_safe_file_stem,
+            )
+            return editor_id
+
+        created_id = _run_staging_tx(_do_import)
+        return jsonify({"editor_id": created_id, "created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/update_light", methods=["POST"])
+def oasis_ck_forge3d_update_light():
+    try:
+        from oasis.forge3d import _load_existing_yaml_doc
+
+        body = request.get_json(silent=True) or {}
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+
+        payload = _read_opak_payload()
+        rec = next((r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")), None)
+        if not rec or rec.get("record_type") != "Light":
+            return jsonify({"ok": False, "error": f"Light record '{editor_id}' not found"}), 404
+
+        def _do_update() -> str:
+            staging_dir = _ensure_staging_plugin()
+            obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+            obj_path.parent.mkdir(parents=True, exist_ok=True)
+            prev_doc = _load_existing_yaml_doc(obj_path)
+            prev_data = dict(prev_doc.get("data") or {}) if prev_doc else {}
+
+            if isinstance(body.get("emit_offset"), list) and len(body["emit_offset"]) >= 3:
+                prev_data["emit_offset"] = [round(float(v), 4) for v in body["emit_offset"][:3]]
+            if "heat_temp_k" in body:
+                ht = body["heat_temp_k"]
+                prev_data["heat_temp_k"] = None if ht is None or float(ht) <= 0.0 else float(ht)
+            if body.get("lumen_fade") is not None:
+                prev_data["lumen_fade"] = max(0.0, float(body["lumen_fade"]))
+            if body.get("radius_m") is not None:
+                prev_data["radius_m"] = max(0.2, float(body["radius_m"]))
+            if isinstance(body.get("color_rgb"), list) and len(body["color_rgb"]) >= 3:
+                prev_data["color_rgb"] = [max(0, min(255, int(c))) for c in body["color_rgb"][:3]]
+
+            if rec.get("defining_plugin") != "staging":
+                doc = {"record_type": "Light", "override": editor_id, "data": prev_data}
+            else:
+                full_data = dict(rec.get("data") or {})
+                full_data.pop("kind", None)
+                full_data.update(prev_data)
+                local_id = (prev_doc or {}).get("local_id") or _next_staging_local_id(staging_dir)
+                doc = {
+                    "record_type": "Light",
+                    "local_id": local_id,
+                    "editor_id": editor_id,
+                    "keywords": list(rec.get("keywords") or []),
+                    "data": full_data,
+                }
+            obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+            return editor_id
+
+        updated_id = _run_staging_tx(_do_update)
+        return jsonify({"ok": True, "editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/revert", methods=["POST"])
+def oasis_ck_forge3d_revert():
+    try:
+        body = request.get_json(silent=True) or {}
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+
+        def _do_revert() -> str:
+            staging_dir = PLUGINS_DIR / "staging.oesl"
+            stem = _safe_file_stem(editor_id)
+            for sub in ("objects", "cells", "deleted"):
+                cand = staging_dir / "records" / sub / f"{stem}.yaml"
+                if cand.is_file():
+                    cand.unlink()
+            return editor_id
+
+        reverted_id = _run_staging_tx(_do_revert)
+        return jsonify({"ok": True, "editor_id": reverted_id, **build_ck_catalog(cell_id=cell_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/open_dcc", methods=["POST"])
+def oasis_ck_forge3d_open_dcc():
+    try:
+        import shutil
+        from oasis.forge3d import detect_dcc_executable, launch_dcc_for_glb
+
+        dcc_exe = detect_dcc_executable()
+        if not dcc_exe:
+            return jsonify({
+                "ok": False,
+                "error": (
+                    "No Mixar or Blender executable found. Install Blender or Mixar-AI/mixar-app, "
+                    "or set OASIS_DCC_EXE to its executable path."
+                ),
+            }), 409
+
+        body = request.get_json(silent=True) or {}
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+
+        payload = _read_opak_payload()
+        rec = next((r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")), None)
+        if not rec:
+            return jsonify({"ok": False, "error": f"Record '{editor_id}' not found"}), 404
+
+        if rec.get("record_type") == "Animation":
+            from oasis.anim_io import export_rigged_animation_glb_bytes
+
+            slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+            dcc_dir = OASIS_DATA_DIR / "dcc_staging"
+            dcc_dir.mkdir(parents=True, exist_ok=True)
+            target_disk = dcc_dir / f"{slug}.glb"
+            target_disk.write_bytes(export_rigged_animation_glb_bytes(rec, _resolve_vfs_file))
+            res = launch_dcc_for_glb(target_disk)
+            return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
+
+        mesh_vpath = (rec.get("data") or {}).get("mesh_path")
+        if not mesh_vpath:
+            return jsonify({"ok": False, "error": f"Record '{editor_id}' has no mesh_path"}), 400
+        src_disk = _resolve_vfs_file(mesh_vpath)
+        if src_disk is None or not src_disk.is_file():
+            return jsonify({"ok": False, "error": f"Mesh '{mesh_vpath}' not found in VFS"}), 404
+
+        if rec.get("defining_plugin") != "staging":
+            slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+            staged_vpath = f"meshes/edited/{slug}.glb"
+
+            def _do_stage_mesh() -> Path:
+                staging_dir = _ensure_staging_plugin()
+                dest = staging_dir / staged_vpath
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_disk, dest)
+                obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+                obj_path.parent.mkdir(parents=True, exist_ok=True)
+                obj_doc = {
+                    "record_type": rec["record_type"],
+                    "override": editor_id,
+                    "data": {"mesh_path": staged_vpath},
+                }
+                obj_path.write_text(yaml.safe_dump(obj_doc, sort_keys=False), encoding="utf-8")
+                return dest
+
+            target_disk = _run_staging_tx(_do_stage_mesh)
+        else:
+            target_disk = src_disk
+
+        res = launch_dcc_for_glb(target_disk)
+        return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+def _write_animation_override_or_record(
+    rec: dict[str, Any],
+    *,
+    clip_name: str,
+    category: str,
+    duration_s: float,
+    looping: bool,
+    full_body: bool,
+    preview_weapon: str | None,
+    tracks: dict[str, list[dict[str, Any]]],
+) -> str:
+    from oasis.forge3d import _load_existing_yaml_doc
+
+    editor_id = str(rec["editor_id"])
+    staging_dir = _ensure_staging_plugin()
+    obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+    obj_path.parent.mkdir(parents=True, exist_ok=True)
+    prev_doc = _load_existing_yaml_doc(obj_path)
+
+    data_out: dict[str, Any] = {
+        "clip_name": clip_name,
+        "category": category,
+        "duration_s": round(max(0.05, float(duration_s)), 4),
+        "looping": bool(looping),
+        "full_body": bool(full_body),
+        "tracks": tracks,
+    }
+    if preview_weapon:
+        data_out["preview_weapon"] = preview_weapon
+    ex_clip_path = (rec.get("data") or {}).get("clip_path")
+    if ex_clip_path:
+        data_out["clip_path"] = ex_clip_path
+
+    if rec.get("defining_plugin") != "staging":
+        doc = {
+            "record_type": "Animation",
+            "override": editor_id,
+            "data": data_out,
+        }
+    else:
+        local_id = (prev_doc or {}).get("local_id") or _next_staging_local_id(staging_dir)
+        doc = {
+            "record_type": "Animation",
+            "local_id": local_id,
+            "editor_id": editor_id,
+            "keywords": list(rec.get("keywords") or []),
+            "data": data_out,
+        }
+    obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return editor_id
+
+
+@oasis_bp.route("/ck/animation/tracks", methods=["GET"])
+def oasis_ck_animation_tracks():
+    try:
+        from oasis.anim_io import read_animation_form_tracks
+
+        editor_id = str(request.args.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+        payload = _read_opak_payload()
+        rec = next(
+            (r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")),
+            None,
+        )
+        if not rec or rec.get("record_type") != "Animation":
+            return jsonify({"ok": False, "error": f"Animation record '{editor_id}' not found"}), 404
+        resolved = read_animation_form_tracks(rec, _resolve_vfs_file)
+        return jsonify({"ok": True, "editor_id": editor_id, **resolved})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/animation/save", methods=["POST"])
+def oasis_ck_animation_save():
+    try:
+        from oasis.anim_io import load_skeleton_def, normalize_tracks_payload
+
+        body = request.get_json(silent=True) or {}
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+
+        payload = _read_opak_payload()
+        rec = next(
+            (r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")),
+            None,
+        )
+        if not rec or rec.get("record_type") != "Animation":
+            return jsonify({"ok": False, "error": f"Animation record '{editor_id}' not found"}), 404
+
+        cur_data = rec.get("data") or {}
+        clip_name = str(body.get("clip_name") or cur_data.get("clip_name") or "").strip()
+        if not clip_name:
+            raise ValueError("clip_name must not be empty")
+        category = str(body.get("category") or cur_data.get("category") or "Custom").strip()
+        duration_s = float(body.get("duration_s") or cur_data.get("duration_s") or 0.6)
+        looping = bool(body["looping"]) if "looping" in body else bool(cur_data.get("looping", False))
+        full_body = bool(body["full_body"]) if "full_body" in body else bool(cur_data.get("full_body", False))
+        pw_raw = body.get("preview_weapon", cur_data.get("preview_weapon"))
+        preview_weapon = str(pw_raw).strip() if pw_raw else None
+
+        skel_def = load_skeleton_def(_resolve_vfs_file)
+        tracks = normalize_tracks_payload(body.get("tracks") or {}, skel_def)
+
+        def _do_save() -> str:
+            return _write_animation_override_or_record(
+                rec,
+                clip_name=clip_name,
+                category=category,
+                duration_s=duration_s,
+                looping=looping,
+                full_body=full_body,
+                preview_weapon=preview_weapon,
+                tracks=tracks,
+            )
+
+        saved_id = _run_staging_tx(_do_save)
+        return jsonify({"ok": True, "editor_id": saved_id, "tracks": tracks, **build_ck_catalog(cell_id=cell_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/animation/export_glb", methods=["GET"])
+def oasis_ck_animation_export_glb():
+    try:
+        from oasis.anim_io import export_rigged_animation_glb_bytes
+
+        editor_id = str(request.args.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+        payload = _read_opak_payload()
+        rec = next(
+            (r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")),
+            None,
+        )
+        if not rec or rec.get("record_type") != "Animation":
+            return jsonify({"ok": False, "error": f"Animation record '{editor_id}' not found"}), 404
+
+        glb_bytes = export_rigged_animation_glb_bytes(rec, _resolve_vfs_file)
+        slug = _safe_file_stem(editor_id.split(":", 1)[-1]) or "animation"
+        return Response(
+            glb_bytes,
+            status=200,
+            mimetype="model/gltf-binary",
+            headers={"Content-Disposition": f'attachment; filename="{slug}.glb"'},
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/animation/import_glb", methods=["POST"])
+def oasis_ck_animation_import_glb():
+    try:
+        from oasis.anim_io import load_skeleton_def, parse_animation_glb_bytes
+        from oasis.forge3d import _decode_b64
+
+        body = request.get_json(silent=True) or {}
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+        raw_b64 = body.get("glb_base64")
+        if not raw_b64:
+            raise ValueError("Missing 'glb_base64' payload")
+
+        payload = _read_opak_payload()
+        rec = next(
+            (r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")),
+            None,
+        )
+        if not rec or rec.get("record_type") != "Animation":
+            return jsonify({"ok": False, "error": f"Animation record '{editor_id}' not found"}), 404
+
+        skel_def = load_skeleton_def(_resolve_vfs_file)
+        dur, loop_opt, tracks = parse_animation_glb_bytes(_decode_b64(str(raw_b64)), skel_def)
+        cur_data = rec.get("data") or {}
+        looping = bool(body["looping"]) if "looping" in body else (loop_opt if loop_opt is not None else bool(cur_data.get("looping", False)))
+
+        def _do_import_anim() -> str:
+            return _write_animation_override_or_record(
+                rec,
+                clip_name=str(body.get("clip_name") or cur_data.get("clip_name") or "custom_anim"),
+                category=str(body.get("category") or cur_data.get("category") or "Custom"),
+                duration_s=dur,
+                looping=looping,
+                full_body=bool(body.get("full_body", cur_data.get("full_body", False))),
+                preview_weapon=cur_data.get("preview_weapon"),
+                tracks=tracks,
+            )
+
+        saved_id = _run_staging_tx(_do_import_anim)
+        return jsonify({
+            "ok": True,
+            "editor_id": saved_id,
+            "duration_s": dur,
+            "tracks": tracks,
+            **build_ck_catalog(cell_id=cell_id),
+        })
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/validate", methods=["POST"])
+def oasis_validate():
+    try:
+        return jsonify(validate_plugins())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/compile", methods=["POST"])
+def oasis_compile():
+    try:
+        report = compile_world()
+        return jsonify(report), (200 if report.get("ok") else 400)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/pools", methods=["GET"])
+def oasis_pools():
+    try:
+        sim_rep = run_headless_simulation(cell_id=DEFAULT_CELL_ID, ticks=0)
+        return jsonify({"audit": sim_rep.get("pools_audit")})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/game/launch", methods=["POST"])
+def oasis_game_launch():
+    try:
+        body = request.get_json(silent=True) or {}
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID)
+        return jsonify({"ok": True, **launch_game_process(cell_id=cell_id)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/game/status", methods=["GET"])
+def oasis_game_status():
+    try:
+        return jsonify({"ok": True, **game_status_dict()})
+    except Exception as exc:
+        return jsonify({"ok": False, "running": False, "pid": None, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/game/stop", methods=["POST"])
+def oasis_game_stop():
+    return jsonify({"ok": True, **stop_game_process()})
+
+
+@oasis_bp.route("/game/activate_program", methods=["POST"])
+def oasis_game_activate_program():
+    body = request.get_json(silent=True) or {}
+    evt = {
+        "timestamp": time.time(),
+        "program_id": body.get("program_id", "sebile"),
+        "actor_id": body.get("actor_id", "sebile_01"),
+        "player_pos": body.get("player_pos"),
+        "sebile_posture": body.get("sebile_posture"),
+    }
+    with _EVENTS_LOCK:
+        _PROGRAM_ACTIVATION_EVENTS.append(evt)
+        if len(_PROGRAM_ACTIVATION_EVENTS) > 32:
+            _PROGRAM_ACTIVATION_EVENTS.pop(0)
+    return jsonify({"ok": True, "event": evt})
+
+
+@oasis_bp.route("/game/events", methods=["GET"])
+def oasis_game_events():
+    since = float(request.args.get("since", "0") or 0)
+    with _EVENTS_LOCK:
+        evts = [e for e in _PROGRAM_ACTIVATION_EVENTS if e["timestamp"] > since]
+    return jsonify({"ok": True, "events": evts})
+
+
+@oasis_bp.route("/actor/perceive", methods=["GET"])
+def oasis_actor_perceive():
+    actor = request.args.get("actor", "sebile_01")
+    if game_status_dict()["running"]:
+        resp = requests.get(f"{GAME_IPC_URL}/actor/perceive?actor={actor}", timeout=3.0)
+        return jsonify(resp.json()), resp.status_code
+    rep = run_headless_simulation(cell_id=DEFAULT_CELL_ID, ticks=0)
+    found = next((a for a in rep.get("final_actors", []) if a.get("ref_id") == actor), None)
+    if not found:
+        return jsonify({"error": f"Actor '{actor}' not found"}), 404
+    return jsonify({"tick": 0, "actor": found, "pools_conserved": rep["pools_audit"]["all_conserved"]})
+
+
+@oasis_bp.route("/actor/intent", methods=["POST"])
+def oasis_actor_intent():
+    body = request.get_json(silent=True) or {}
+    if game_status_dict()["running"]:
+        resp = requests.post(f"{GAME_IPC_URL}/actor/intent", json=body, timeout=3.0)
+        return jsonify(resp.json()), resp.status_code
+    return jsonify({"ok": False, "error": "Launch Oasis Game window to control live actors."}), 409
+
+
+@oasis_bp.route("/shaders/override", methods=["POST"])
+def oasis_shader_override():
+    try:
+        body = request.get_json(silent=True) or {}
+        feature = str(body.get("feature") or "").strip()
+        if not feature:
+            return jsonify({"ok": False, "error": "Missing 'feature'"}), 400
+        enabled = bool(body.get("enabled", True))
+        settings = body.get("settings") if isinstance(body.get("settings"), dict) else {}
+        res = _save_sparse_shader_override(feature, enabled, settings)
+        return jsonify(res), (200 if res.get("ok") else 400)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/status", methods=["GET"])
+def oasis_slm_status():
+    try:
+        from oasis.slm_sidecar import slm_status_dict
+
+        return jsonify(slm_status_dict())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/start", methods=["POST"])
+def oasis_slm_start():
+    try:
+        from oasis.slm_sidecar import start_slm_sidecar
+
+        body = request.get_json(silent=True) or {}
+        res = start_slm_sidecar(
+            model_name=body.get("model_name"),
+            cpu_only=bool(body.get("cpu_only", False)),
+            ctx_size=int(body.get("ctx_size") or 2048),
+        )
+        return jsonify(res)
+    except FileNotFoundError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/ensure_started", methods=["POST"])
+def oasis_slm_ensure_started():
+    try:
+        from oasis.slm_sidecar import ensure_slm_sidecar_started_async
+
+        body = request.get_json(silent=True) or {}
+        res = ensure_slm_sidecar_started_async(
+            model_name=body.get("model_name"),
+            cpu_only=bool(body.get("cpu_only", False)),
+        )
+        return jsonify(res)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/stop", methods=["POST"])
+def oasis_slm_stop():
+    try:
+        from oasis.slm_sidecar import stop_slm_sidecar
+
+        return jsonify(stop_slm_sidecar())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/download", methods=["POST"])
+def oasis_slm_download():
+    try:
+        from oasis.slm_sidecar import start_slm_download
+
+        body = request.get_json(silent=True) or {}
+        model_id = str(body.get("model_id") or "").strip()
+        if not model_id:
+            return jsonify({"ok": False, "error": "Missing 'model_id'"}), 400
+        return jsonify({"ok": True, **start_slm_download(model_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/card_theme/<card_id>", methods=["GET"])
+def oasis_slm_card_theme(card_id: str):
+    try:
+        from oasis.slm_sidecar import load_public_card_and_theme
+
+        card, theme = load_public_card_and_theme(card_id)
+        return jsonify({"ok": True, "name": card["name"], "theme": theme})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/slm/decide", methods=["POST"])
+def oasis_slm_decide():
+    try:
+        from oasis.slm_sidecar import decide_package_action
+
+        body = request.get_json(silent=True) or {}
+        return jsonify(decide_package_action(body))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500

@@ -11,6 +11,7 @@ _ASSISTANT_TOOL_SKILLS = frozenset({
     "log_journaling",
     "music_discovery",
     "feed_tuning",
+    "oasis-embodiment",
 })
 _STORY_TOOL_SKILLS = frozenset({
     "portrait_generation",
@@ -22,6 +23,7 @@ TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
         "Edit this file in the repository, fix the bug in the codebase, and run the unit tests.",
         "Inspect the project directory, search for where this component is implemented, and refactor it.",
         "Add a new feature to the frontend or backend code and verify it builds.",
+        "Edit this Oasis Form, plugin YAML, animation track, WGSL shader, or Rust engine crate and compile world.opak.",
     ),
     "webpage_followup": (
         "Look at the webpage please.",
@@ -110,6 +112,7 @@ class TransmissionController:
         prior_coding_turn: bool = False,
         has_active_research: bool = False,
         has_active_plan: bool = False,
+        has_oasis_attachment: bool = False,
         routing_policy: str = "auto",
         matched_skills: tuple[str, ...] | list[str] = (),
     ) -> None:
@@ -121,6 +124,7 @@ class TransmissionController:
         self.prior_coding_turn = bool(prior_coding_turn)
         self.has_active_research = bool(has_active_research)
         self.has_active_plan = bool(has_active_plan)
+        self.has_oasis_attachment = bool(has_oasis_attachment)
         self.routing_policy = (routing_policy or "auto").strip().lower()
         self.matched_skills = tuple(str(s).strip() for s in (matched_skills or ()) if str(s).strip())
 
@@ -151,12 +155,13 @@ class TransmissionController:
             self.is_plan_turn
             or self.is_proceed_turn
             or self.has_active_plan
+            or self.has_oasis_attachment
             or "```" in self.utterance
             or "Traceback (most recent call last)" in self.utterance
         ):
             self.throttle_tier = "deep"
-            self.throttle_reason = "complex_topic"
-            if self.is_plan_turn or self.is_proceed_turn or self.has_active_plan:
+            self.throttle_reason = "oasis_form_work" if self.has_oasis_attachment else "complex_topic"
+            if self.is_plan_turn or self.is_proceed_turn or self.has_active_plan or self.has_oasis_attachment:
                 self.coding_engaged = True
             return
 
@@ -171,6 +176,24 @@ class TransmissionController:
                 ("accuracy_or_research", "fast", scores.get("accuracy_or_research", 0.0)),
             )
             best_reason, best_tier, best_score = max(candidates, key=lambda item: item[2])
+            if best_score >= 0.48 and (best_score - casual_score) >= 0.08:
+                self.throttle_tier = best_tier
+                self.throttle_reason = best_reason
+                if best_reason == "coding_intent" or (
+                    self.prior_coding_turn and best_reason in ("urgency_or_correction", "complex_topic")
+                ):
+                    self.coding_engaged = True
+                    self.throttle_tier = "deep"
+                elif best_reason == "urgency_or_correction":
+                    self.kickdown = True
+                return
+
+            # Borderline calibration via Metis (/v1/systemone) when Green/Auto /v1 is active
+            if 0.28 <= best_score < 0.48 and self.routing_policy in ("auto", "eco_flash"):
+                calibrated = self._calibrate_borderline_with_metis(best_reason, best_tier, best_score, casual_score)
+                if calibrated:
+                    return
+
             if best_score >= 0.42 and (best_score - casual_score) >= 0.08:
                 self.throttle_tier = best_tier
                 self.throttle_reason = best_reason
@@ -193,6 +216,70 @@ class TransmissionController:
         if self.has_active_research:
             self.throttle_tier = "fast"
             self.throttle_reason = "accuracy_or_research"
+
+    def _calibrate_borderline_with_metis(
+        self,
+        best_reason: str,
+        best_tier: str,
+        best_score: float,
+        casual_score: float,
+    ) -> bool:
+        """Query Metis `/v1/systemone` on ambiguous local pedal scores (`0.28 <= score < 0.48`)."""
+        try:
+            from sanctuary.core import v1_client
+
+            if not v1_client.is_v1_enabled(require_coop_extensions=False):
+                return False
+            if not v1_client.supports_systemone():
+                return False
+            dec = v1_client.systemone_decide(
+                state=(
+                    f"prior_coding={self.prior_coding_turn} local_best={best_reason}:{best_score:.2f} "
+                    f"casual={casual_score:.2f}\nuser_message: {self.utterance[:500]}"
+                ),
+                questions={
+                    "engage_coding": {
+                        "type": "noul",
+                        "instructions": "Does this request require inspecting, editing, or testing repository source code?",
+                        "criteria": {"true": "repository coding task", "false": "conversation or general question"},
+                    },
+                    "tier": {
+                        "type": "choice",
+                        "instructions": "Which reasoning tier fits this user message?",
+                        "criteria": {
+                            "local": "casual chat or simple reply",
+                            "fast": "quick lookup or straightforward question",
+                            "deep": "complex technical reasoning or architecture",
+                        },
+                    },
+                },
+                sensitive=False,
+                timeout=2.5,
+            )
+            if not isinstance(dec, dict):
+                return False
+            coding_q = dec.get("engage_coding")
+            p_coding = float(coding_q.get("true", 0.0)) if isinstance(coding_q, dict) else 0.0
+            tier_q = dec.get("tier")
+            chosen_tier = ""
+            if isinstance(tier_q, dict):
+                chosen_tier = max(("local", "fast", "deep"), key=lambda k: float(tier_q.get(k, 0.0)))
+            if p_coding >= 0.65:
+                self.coding_engaged = True
+                self.throttle_tier = "deep"
+                self.throttle_reason = "metis_coding_intent"
+                return True
+            if chosen_tier in ("fast", "deep"):
+                self.throttle_tier = chosen_tier
+                self.throttle_reason = f"metis_{chosen_tier}"
+                return True
+            if chosen_tier == "local":
+                self.throttle_tier = None
+                self.throttle_reason = "metis_local"
+                return True
+        except Exception:
+            return False
+        return False
 
     def shift(
         self,

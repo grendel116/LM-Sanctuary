@@ -1,0 +1,1221 @@
+import { computeDropToFloorY } from '#oasis/renderer/gizmoMath.js';
+import { createStore } from '#shell/state/store.js';
+
+const DEFAULT_EXPANDED_GROUPS = ['Actors', 'Items', 'WorldObjects', 'WorldData', 'SpecialEffect'];
+
+function createInitialState() {
+  return {
+    status: 'idle',
+    error: null,
+    activeModal: null, // null | 'plugins' | 'pools' | 'elements' | 'form_inspector' | 'character_rig' | 'actor_perceive' | 'controls_map' | 'object_create' | 'object_delete'
+    inspectedFormId: null,
+    createObjectCategory: 'Furniture',
+    deleteTargetEditorId: null,
+    contextMenu: null,
+    objectForgeOpen: true,
+    liveEmitOffset: null,
+    assetRev: 0,
+    forge3d: {
+      tab: 'import',
+      status: null,
+      busy: false,
+      error: null,
+      info: null,
+    },
+    formEditor: {
+      busy: false,
+      error: null,
+    },
+    animEditor: {
+      editorId: null,
+      loading: false,
+      playing: true,
+      timeS: 0.0,
+      speed: 1.0,
+      selectedBone: 'UpperArm.R',
+      clipName: '',
+      category: 'Custom',
+      durationS: 0.6,
+      looping: false,
+      fullBody: false,
+      previewWeapon: '',
+      tracks: null,
+      dirty: false,
+    },
+    modalData: {
+      loading: false,
+      error: null,
+      rigText: '',
+      rulesText: '',
+      controlsText: '',
+      perceiveData: null,
+    },
+    openMenuId: null, // null | 'file' | 'edit' | 'view' | 'world' | 'character' | 'gameplay' | 'shaders'
+    showObjectWindow: true,
+    showCellView: true,
+    showViewportHud: true,
+    showLightRadii: true,
+    expandedTreeGroups: [...DEFAULT_EXPANDED_GROUPS],
+    previewMode: 'cell', // 'cell' | 'object'
+    activeCellId: 'sanctuary:cell_sanctuary_pool',
+    selectedObjectId: null,
+    selectedRefId: null,
+    selectedCategory: 'All',
+    objectSearch: '',
+    objectActiveOnly: false,
+    cellWorldSpace: 'Interiors',
+    cellFilter: '',
+    refFilter: '',
+    refVisibleOnly: false,
+    refSelectedOnly: false,
+    refActiveOnly: false,
+    leftSplitPct: 38,
+    renderSplitPct: 54,
+    gizmoMode: 'translate', // 'select' | 'translate' | 'rotate' | 'scale'
+    snapGrid: true,
+    gridStep: 0.25,
+    snapAngle: true,
+    angleStep: 15,
+    cameraCommand: null,
+    liveRefTransform: null,
+    shaderDockOpen: false,
+    abBypass: false,
+    shaderSearch: '',
+    catalog: null,
+    validation: null,
+    compileProgress: { active: false, pct: 0, label: '' },
+    saveNotice: null,
+    gameStatus: { running: false, pid: null },
+  };
+}
+
+let saveNoticeTimer = null;
+
+function clearSaveNoticeTimer() {
+  if (saveNoticeTimer) {
+    clearTimeout(saveNoticeTimer);
+    saveNoticeTimer = null;
+  }
+}
+
+export function notifyCkFeedback(kind, text, ttlMs = 3800) {
+  clearSaveNoticeTimer();
+  const nonce = Date.now() + Math.random();
+  oasisStore.set({ saveNotice: { kind, text, nonce } });
+  if (ttlMs > 0) {
+    saveNoticeTimer = setTimeout(() => {
+      if (oasisStore.get().saveNotice?.nonce === nonce) {
+        oasisStore.set({ saveNotice: null });
+      }
+    }, ttlMs);
+  }
+}
+
+export const oasisStore = createStore(createInitialState());
+
+export function resetOasisStoreForTests() {
+  clearSaveNoticeTimer();
+  oasisStore.set(createInitialState());
+}
+
+export function getActiveCellRecord(state = oasisStore.get()) {
+  const records = state.catalog?.records || [];
+  const cells = records.filter((r) => r.record_type === 'Cell');
+  return cells.find((c) => c.editor_id === state.activeCellId) || cells[0] || null;
+}
+
+export function getEffectivePlacedRefs(state = oasisStore.get()) {
+  const cell = getActiveCellRecord(state);
+  const refs = cell?.data?.placed_refs || [];
+  const live = state.liveRefTransform;
+  if (!live?.ref_id) return refs;
+  return refs.map((ref) =>
+    ref.ref_id === live.ref_id
+      ? {
+          ...ref,
+          position: live.position ? [...live.position] : ref.position,
+          rotation_deg: live.rotation_deg ? [...live.rotation_deg] : ref.rotation_deg,
+          scale: live.scale ?? ref.scale,
+        }
+      : ref
+  );
+}
+
+export function getSelectedPlacedRef(state = oasisStore.get()) {
+  const refs = getEffectivePlacedRefs(state);
+  if (state.selectedRefId) {
+    const found = refs.find((r) => r.ref_id === state.selectedRefId);
+    if (found) return found;
+  }
+  return refs[0] || null;
+}
+
+export function toggleTreeGroup(groupId) {
+  oasisStore.set((prev) => {
+    const cur = prev.expandedTreeGroups || [];
+    const next = cur.includes(groupId) ? cur.filter((id) => id !== groupId) : [...cur, groupId];
+    return { expandedTreeGroups: next };
+  });
+}
+
+export function formatFormIdHex(formId) {
+  if (typeof formId === 'string' && formId.startsWith('0x')) return formId;
+  const n = Number(formId);
+  if (!Number.isFinite(n)) return String(formId ?? '—');
+  return `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+export function buildOasisFormShareCard(rec) {
+  if (!rec || typeof rec !== 'object') return null;
+  const cleanData = { ...(rec.data || {}) };
+  delete cleanData.kind;
+  const hexId = formatFormIdHex(rec.form_id);
+  const chain = Array.isArray(rec.override_chain) && rec.override_chain.length > 0
+    ? rec.override_chain.join(' -> ')
+    : (rec.winning_plugin || rec.defining_plugin || 'core');
+  const srcFile = rec.winning_file || rec.defining_file || '';
+  const stgFile = rec.staging_file || '';
+  const summaryParts = [`Chain: ${chain}`];
+  if (srcFile) summaryParts.push(`File: ${srcFile}`);
+  if (Array.isArray(rec.keywords) && rec.keywords.length > 0) {
+    summaryParts.push(`Keywords: ${rec.keywords.join(', ')}`);
+  }
+  return {
+    authorName: String(rec.editor_id || 'oasis:form'),
+    authorHandle: `${rec.record_type || 'Form'} · ${hexId}`,
+    authorAvatar: '',
+    text: summaryParts.join(' · '),
+    mediaUrl: '',
+    mediaAlt: '',
+    url: '',
+    network: 'oasis',
+    oasisForm: {
+      editor_id: String(rec.editor_id || ''),
+      form_id: hexId,
+      record_type: String(rec.record_type || ''),
+      defining_plugin: String(rec.defining_plugin || ''),
+      winning_plugin: String(rec.winning_plugin || ''),
+      override_chain: Array.isArray(rec.override_chain) ? rec.override_chain : [],
+      defining_file: String(rec.defining_file || ''),
+      winning_file: String(rec.winning_file || ''),
+      staging_file: stgFile,
+      keywords: Array.isArray(rec.keywords) ? rec.keywords : [],
+      disabled: Boolean(rec.disabled),
+      data_json: JSON.stringify(cleanData, null, 2).slice(0, 12000),
+    },
+  };
+}
+
+export async function saveBaseFormOverride({ editor_id, data, keywords, disabled }) {
+  if (!editor_id) return null;
+  const st = oasisStore.get();
+  oasisStore.set({ formEditor: { busy: true, error: null } });
+  try {
+    const res = await apiJson('/api/oasis/ck/object', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'update',
+        cell_id: st.activeCellId,
+        editor_id,
+        data,
+        keywords,
+        disabled,
+      }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set((prev) => ({
+      catalog,
+      assetRev: (prev.assetRev || 0) + 1,
+      formEditor: { busy: false, error: null },
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Saved form · ${editor_id}`);
+    if (oasisStore.get().animEditor?.editorId === editor_id) {
+      await loadAnimationForPreview(editor_id);
+    }
+    return res;
+  } catch (err) {
+    oasisStore.set({ formEditor: { busy: false, error: err.message } });
+    notifyCkFeedback('error', `Form save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+export function openFormInspector(editorId) {
+  if (!editorId) return;
+  oasisStore.set({
+    selectedObjectId: editorId,
+    inspectedFormId: editorId,
+    activeModal: 'form_inspector',
+    openMenuId: null,
+    formEditor: { busy: false, error: null },
+  });
+}
+
+export function closeModal() {
+  oasisStore.set({ activeModal: null });
+}
+
+export async function openModal(modalId) {
+  oasisStore.set({
+    activeModal: modalId,
+    openMenuId: null,
+    modalData: { ...oasisStore.get().modalData, loading: false, error: null },
+  });
+
+  if (modalId === 'character_rig') {
+    oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+    try {
+      const [rigRes, rulesRes] = await Promise.all([
+        fetch('/api/oasis/vfs/meshes/actors/humanoid/skeleton.yaml'),
+        fetch('/api/oasis/vfs/meshes/actors/humanoid/animations/replacer_rules.yaml'),
+      ]);
+      const rigText = rigRes.ok ? await rigRes.text() : `HTTP ${rigRes.status}`;
+      const rulesText = rulesRes.ok ? await rulesRes.text() : `HTTP ${rulesRes.status}`;
+      oasisStore.set({
+        modalData: { ...oasisStore.get().modalData, loading: false, error: null, rigText, rulesText },
+      });
+    } catch (err) {
+      oasisStore.set({
+        modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+      });
+    }
+  } else if (modalId === 'actor_perceive') {
+    oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+    try {
+      const res = await fetch('/api/oasis/actor/perceive?actor=sebile_01');
+      const data = await res.json();
+      oasisStore.set({
+        modalData: { ...oasisStore.get().modalData, loading: false, error: null, perceiveData: data },
+      });
+    } catch (err) {
+      oasisStore.set({
+        modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+      });
+    }
+  } else if (modalId === 'controls_map') {
+    oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+    try {
+      const res = await fetch('/api/oasis/vfs/interface/controls.yaml');
+      const controlsText = res.ok ? await res.text() : `HTTP ${res.status}`;
+      oasisStore.set({
+        modalData: { ...oasisStore.get().modalData, loading: false, error: null, controlsText },
+      });
+    } catch (err) {
+      oasisStore.set({
+        modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+      });
+    }
+  } else if (modalId === 'slm_sidecar') {
+    await refreshSlmStatus();
+  }
+}
+
+export async function refreshSlmStatus() {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    const slmStatus = await apiJson('/api/oasis/slm/status');
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: null, slmStatus },
+    });
+    return slmStatus;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function startSlmSidecar({ modelName = null, cpuOnly = false } = {}) {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    const slmStatus = await apiJson('/api/oasis/slm/start', {
+      method: 'POST',
+      body: JSON.stringify({ model_name: modelName, cpu_only: Boolean(cpuOnly) }),
+    });
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: null, slmStatus },
+    });
+    return slmStatus;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function stopSlmSidecar() {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    const slmStatus = await apiJson('/api/oasis/slm/stop', { method: 'POST', body: '{}' });
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: null, slmStatus },
+    });
+    return slmStatus;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function downloadSlmModel(modelId) {
+  try {
+    await apiJson('/api/oasis/slm/download', {
+      method: 'POST',
+      body: JSON.stringify({ model_id: modelId }),
+    });
+    return refreshSlmStatus();
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, error: err.message },
+    });
+    return null;
+  }
+}
+
+async function apiJson(url, opts = {}) {
+  const { timeoutMs = 25000, ...fetchOpts } = opts;
+  const canAbort = typeof AbortController === 'function' && !fetchOpts.signal && timeoutMs > 0;
+  const controller = canAbort ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { 'content-type': 'application/json', ...(fetchOpts.headers || {}) },
+      ...(controller ? { signal: controller.signal } : {}),
+      ...fetchOpts,
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s (${url})`);
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  const raw = await res.text();
+  let data = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${url}`);
+      }
+      throw new Error(`Invalid JSON response from ${url}`);
+    }
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status} from ${url}`);
+  }
+  return data || {};
+}
+
+export async function refreshCkCatalog(cellId = oasisStore.get().activeCellId) {
+  try {
+    const catalog = await apiJson(`/api/oasis/ck/catalog?cell=${encodeURIComponent(cellId)}`);
+    oasisStore.set({
+      status: 'ready',
+      error: null,
+      catalog,
+      gameStatus: catalog.game || { running: false, pid: null },
+    });
+    return catalog;
+  } catch (err) {
+    oasisStore.set({ status: 'error', error: err.message });
+    throw err;
+  }
+}
+
+
+export async function validateAndCompileOasis() {
+  if (oasisStore.get().compileProgress?.active) {
+    return oasisStore.get().validation;
+  }
+  clearSaveNoticeTimer();
+  oasisStore.set({
+    compileProgress: { active: true, pct: 24, label: 'Validating plugins…' },
+    saveNotice: null,
+  });
+  try {
+    const validation = await apiJson('/api/oasis/validate', { method: 'POST', body: '{}' });
+    if (!validation.ok) {
+      oasisStore.set({
+        validation,
+        compileProgress: { active: false, pct: 0, label: '' },
+      });
+      notifyCkFeedback('error', `Validation failed (${validation.errors?.length || 1} issue)`);
+      return validation;
+    }
+    oasisStore.set({
+      validation,
+      compileProgress: { active: true, pct: 65, label: 'Packing world.opak…' },
+    });
+    const compiled = await apiJson('/api/oasis/compile', { method: 'POST', body: '{}' });
+    oasisStore.set({
+      compileProgress: { active: true, pct: 90, label: 'Reloading catalog…' },
+    });
+    await refreshCkCatalog();
+    oasisStore.set({
+      compileProgress: { active: false, pct: 100, label: '' },
+    });
+    const recCount = oasisStore.get().catalog?.records?.length ?? 0;
+    const msTag = compiled?.compile_ms != null ? ` (${compiled.compile_ms} ms)` : '';
+    notifyCkFeedback('ok', `Compiled world.opak · ${recCount} records${msTag}`);
+    return validation;
+  } catch (err) {
+    oasisStore.set({
+      compileProgress: { active: false, pct: 0, label: '' },
+    });
+    notifyCkFeedback('error', `Compile failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function saveCellRefEdit(payload) {
+  try {
+    const catalog = await apiJson('/api/oasis/ck/cell_ref', {
+      method: 'POST',
+      body: JSON.stringify({ cell_id: oasisStore.get().activeCellId, ...payload }),
+    });
+    oasisStore.set({ catalog, error: null, liveRefTransform: null });
+    notifyCkFeedback('ok', `Saved ${payload.ref_id || 'cell ref'} to staging.oesl`);
+    return catalog;
+  } catch (err) {
+    notifyCkFeedback('error', `Save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function saveSelectedRefCurrentTransform() {
+  const ref = getSelectedPlacedRef(oasisStore.get());
+  if (!ref) return null;
+  return saveCellRefEdit({
+    ref_id: ref.ref_id,
+    position: [...(ref.position || [0, 0, 0])],
+    rotation_deg: [...(ref.rotation_deg || [0, 0, 0])],
+    scale: ref.scale ?? 1.0,
+    disabled: Boolean(ref.disabled),
+  });
+}
+
+export async function placeObjectInActiveCell(editorId, position = [0.0, 0.0, 2.0]) {
+  if (!editorId) return null;
+  const short = String(editorId).split(':').pop() || 'ref';
+  const refId = `placed_${short}_${Date.now().toString(36).slice(-4)}`;
+  const catalog = await saveCellRefEdit({
+    ref_id: refId,
+    base: editorId,
+    position,
+    rotation_deg: [0, 0, 0],
+    scale: 1.0,
+    disabled: false,
+  });
+  oasisStore.set({ selectedRefId: refId, previewMode: 'cell' });
+  return { refId, catalog };
+}
+
+export async function duplicateSelectedRef() {
+  const st = oasisStore.get();
+  const ref = getSelectedPlacedRef(st);
+  if (!ref) return null;
+  const step = st.gridStep || 0.5;
+  const refId = `${ref.ref_id}_copy_${Date.now().toString(36).slice(-3)}`;
+  const pos = ref.position || [0, 0, 0];
+  const catalog = await saveCellRefEdit({
+    ref_id: refId,
+    base: ref.base,
+    position: [Number((pos[0] + step).toFixed(3)), pos[1], pos[2]],
+    rotation_deg: [...(ref.rotation_deg || [0, 0, 0])],
+    scale: ref.scale ?? 1.0,
+    disabled: Boolean(ref.disabled),
+  });
+  oasisStore.set({ selectedRefId: refId, previewMode: 'cell' });
+  return { refId, catalog };
+}
+
+export async function toggleDisableSelectedRef() {
+  const ref = getSelectedPlacedRef(oasisStore.get());
+  if (!ref) return null;
+  return saveCellRefEdit({
+    ref_id: ref.ref_id,
+    disabled: !ref.disabled,
+  });
+}
+
+export async function dropSelectedRefToFloor() {
+  const st = oasisStore.get();
+  const cell = getActiveCellRecord(st);
+  const ref = getSelectedPlacedRef(st);
+  if (!ref) return null;
+  const pos = ref.position || [0, 0, 0];
+  const floorY = computeDropToFloorY(pos, cell?.data);
+  return saveCellRefEdit({
+    ref_id: ref.ref_id,
+    position: [pos[0], floorY, pos[2]],
+  });
+}
+
+export function toggleLightRadii() {
+  oasisStore.set((prev) => ({ showLightRadii: prev.showLightRadii === false }));
+}
+
+export function issueCameraCommand(type) {
+  oasisStore.set({ cameraCommand: { type, nonce: Date.now() + Math.random() } });
+}
+
+export async function launchOasisGame() {
+  if (oasisStore.get().gameStatus?.launching) {
+    return oasisStore.get().gameStatus;
+  }
+  oasisStore.set((prev) => ({
+    gameStatus: { ...prev.gameStatus, launching: true },
+  }));
+  notifyCkFeedback('ok', 'Launching Oasis Game…', 15000);
+  try {
+    const res = await apiJson('/api/oasis/game/launch', {
+      method: 'POST',
+      timeoutMs: 30000,
+      body: JSON.stringify({ cell_id: oasisStore.get().activeCellId }),
+    });
+    oasisStore.set({ gameStatus: { running: Boolean(res.running), pid: res.pid ?? null, launching: false } });
+    notifyCkFeedback('ok', `Oasis Game running${res.pid ? ` (PID ${res.pid})` : ''}`);
+    return res;
+  } catch (err) {
+    oasisStore.set((prev) => ({
+      gameStatus: { ...prev.gameStatus, running: false, launching: false },
+    }));
+    notifyCkFeedback('error', `Launch failed: ${err.message}`, 6000);
+    throw err;
+  }
+}
+
+export async function stopOasisGame() {
+  try {
+    const res = await apiJson('/api/oasis/game/stop', { method: 'POST', body: '{}', timeoutMs: 10000 });
+    oasisStore.set({ gameStatus: { running: Boolean(res.running), pid: null, launching: false } });
+    notifyCkFeedback('ok', 'Stopped Oasis Game');
+    return res;
+  } catch (err) {
+    notifyCkFeedback('error', `Stop failed: ${err.message}`);
+    throw err;
+  }
+}
+
+export async function refreshGameStatus() {
+  const res = await apiJson('/api/oasis/game/status', { timeoutMs: 3500 });
+  oasisStore.set((prev) => ({
+    gameStatus: { ...prev.gameStatus, running: Boolean(res.running), pid: res.pid ?? null },
+  }));
+  return res;
+}
+
+export async function saveSparseShaderOverride(feature, enabled, settings) {
+  try {
+    const res = await apiJson('/api/oasis/shaders/override', {
+      method: 'POST',
+      body: JSON.stringify({ feature, enabled, settings }),
+    });
+    await refreshCkCatalog();
+    notifyCkFeedback('ok', `Saved shader override · ${feature}`);
+    return res;
+  } catch (err) {
+    notifyCkFeedback('error', `Shader save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export function openObjectContextMenu(menu) {
+  oasisStore.set({ contextMenu: menu, openMenuId: null });
+}
+
+export function closeObjectContextMenu() {
+  if (oasisStore.get().contextMenu) {
+    oasisStore.set({ contextMenu: null });
+  }
+}
+
+export function openCreateObjectModal(category = 'Furniture') {
+  const st = oasisStore.get();
+  oasisStore.set({
+    activeModal: 'object_create',
+    createObjectCategory: category || 'Furniture',
+    contextMenu: null,
+    openMenuId: null,
+    modalData: { ...st.modalData, loading: false, error: null },
+  });
+}
+
+export function openDeleteObjectModal(editorId) {
+  if (!editorId) return;
+  const st = oasisStore.get();
+  oasisStore.set({
+    activeModal: 'object_delete',
+    deleteTargetEditorId: editorId,
+    contextMenu: null,
+    openMenuId: null,
+    modalData: { ...st.modalData, loading: false, error: null },
+  });
+}
+
+export async function createBaseObject(payload) {
+  const st = oasisStore.get();
+  try {
+    const res = await apiJson('/api/oasis/ck/object', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'create', cell_id: st.activeCellId, ...payload }),
+    });
+    oasisStore.set({
+      catalog: res,
+      selectedObjectId: res.created_editor_id || payload.editor_id || st.selectedObjectId,
+      activeModal: null,
+      error: null,
+      modalData: { ...st.modalData, loading: false, error: null },
+    });
+    notifyCkFeedback('ok', `Created ${res.created_editor_id || payload.editor_id}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Create failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function copyBaseObject(sourceEditorId, newEditorId = null) {
+  if (!sourceEditorId) return null;
+  const st = oasisStore.get();
+  try {
+    const res = await apiJson('/api/oasis/ck/object', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'copy',
+        cell_id: st.activeCellId,
+        source_editor_id: sourceEditorId,
+        ...(newEditorId ? { new_editor_id: newEditorId } : {}),
+      }),
+    });
+    oasisStore.set({
+      catalog: res,
+      selectedObjectId: res.created_editor_id || st.selectedObjectId,
+      contextMenu: null,
+      error: null,
+    });
+    notifyCkFeedback('ok', `Copied to ${res.created_editor_id || 'staging.oesl'}`);
+    return res;
+  } catch (err) {
+    notifyCkFeedback('error', `Copy failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function deleteBaseObject(editorId, removePlacedRefs = true) {
+  if (!editorId) return null;
+  const st = oasisStore.get();
+  try {
+    const res = await apiJson('/api/oasis/ck/object', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'delete',
+        cell_id: st.activeCellId,
+        editor_id: editorId,
+        remove_placed_refs: removePlacedRefs,
+      }),
+    });
+    const curSelRef = getSelectedPlacedRef({ ...st, catalog: res });
+    const nextRefId = curSelRef && curSelRef.base !== editorId ? curSelRef.ref_id : null;
+    oasisStore.set({
+      catalog: res,
+      selectedObjectId: st.selectedObjectId === editorId ? null : st.selectedObjectId,
+      selectedRefId: st.selectedRefId && nextRefId ? st.selectedRefId : null,
+      activeModal: null,
+      deleteTargetEditorId: null,
+      error: null,
+      modalData: { ...st.modalData, loading: false, error: null },
+    });
+    notifyCkFeedback('ok', `Deleted ${editorId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Delete failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function refreshForge3dStatus() {
+  const st = oasisStore.get();
+  try {
+    const status = await apiJson('/api/oasis/ck/forge3d/status');
+    oasisStore.set({
+      forge3d: { ...st.forge3d, status, error: null },
+    });
+    return status;
+  } catch (err) {
+    oasisStore.set({
+      forge3d: { ...oasisStore.get().forge3d, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function isolateObjectForForge(editorId, tab = null) {
+  if (!editorId) return;
+  const st = oasisStore.get();
+  const rec = (st.catalog?.records || []).find((r) => r.editor_id === editorId);
+  if (rec?.record_type === 'Animation') {
+    await loadAnimationForPreview(editorId);
+    return;
+  }
+  const defaultTab = rec?.record_type === 'Light' ? 'emitter' : 'import';
+  oasisStore.set({
+    selectedObjectId: editorId,
+    previewMode: 'object',
+    objectForgeOpen: true,
+    liveEmitOffset: null,
+    openMenuId: null,
+    contextMenu: null,
+    forge3d: {
+      ...st.forge3d,
+      tab: tab || defaultTab,
+      error: null,
+      info: null,
+    },
+  });
+  await refreshForge3dStatus();
+}
+
+export async function importExternalGlbObject(payload) {
+  const st = oasisStore.get();
+  const targetId = payload?.editor_id || st.selectedObjectId;
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: null },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/forge3d/import_glb', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, editor_id: targetId, cell_id: st.activeCellId }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set({
+      catalog,
+      selectedObjectId: res.editor_id || res.created_editor_id || targetId,
+      previewMode: 'object',
+      assetRev: (st.assetRev || 0) + 1,
+      forge3d: {
+        ...oasisStore.get().forge3d,
+        busy: false,
+        info: `Applied .glb/maps to ${res.editor_id || targetId}`,
+        error: null,
+      },
+      error: null,
+    });
+    notifyCkFeedback('ok', `Saved 3D asset · ${res.editor_id || targetId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
+    });
+    notifyCkFeedback('error', `3D save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function saveLightEmitterOverride(payload) {
+  const st = oasisStore.get();
+  const targetId = payload?.editor_id || st.selectedObjectId;
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: null },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/forge3d/update_light', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, editor_id: targetId, cell_id: st.activeCellId }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set({
+      catalog,
+      liveEmitOffset: null,
+      forge3d: {
+        ...oasisStore.get().forge3d,
+        busy: false,
+        info: `Saved Light emitter for ${targetId}`,
+        error: null,
+      },
+      error: null,
+    });
+    notifyCkFeedback('ok', `Saved light emitter · ${targetId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Light save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function revertObjectOverride(editorId) {
+  if (!editorId) return null;
+  const st = oasisStore.get();
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: null },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/forge3d/revert', {
+      method: 'POST',
+      body: JSON.stringify({ editor_id: editorId, cell_id: st.activeCellId }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set({
+      catalog,
+      liveEmitOffset: null,
+      assetRev: (st.assetRev || 0) + 1,
+      forge3d: {
+        ...oasisStore.get().forge3d,
+        busy: false,
+        info: `Reverted staged override for ${editorId}`,
+        error: null,
+      },
+      error: null,
+    });
+    notifyCkFeedback('ok', `Reverted override · ${editorId}`);
+    if (oasisStore.get().animEditor?.editorId === editorId) {
+      await loadAnimationForPreview(editorId);
+    }
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Revert failed: ${err.message}`);
+    throw err;
+  }
+}
+
+
+export async function openObjectInDcc(editorId) {
+  if (!editorId) return null;
+  const st = oasisStore.get();
+  try {
+    const res = await apiJson('/api/oasis/ck/forge3d/open_dcc', {
+      method: 'POST',
+      body: JSON.stringify({ editor_id: editorId }),
+    });
+    oasisStore.set({
+      contextMenu: null,
+      error: null,
+      forge3d: {
+        ...st.forge3d,
+        info: `Opened ${res.glb_path || editorId} in ${res.dcc_exe || 'DCC'}`,
+        error: null,
+      },
+    });
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      contextMenu: null,
+      forge3d: { ...oasisStore.get().forge3d, error: err.message },
+      error: err.message,
+    });
+    throw err;
+  }
+}
+
+function pickInitialAnimBone(tracks) {
+  const keys = Object.keys(tracks || {});
+  for (const pref of ['UpperArm.R', 'UpperArm.L', 'Chest', 'Pelvis', 'Spine0']) {
+    if (keys.includes(pref)) return pref;
+  }
+  return keys[0] || 'UpperArm.R';
+}
+
+export async function loadAnimationForPreview(editorId) {
+  if (!editorId) return null;
+  const st = oasisStore.get();
+  const rec = (st.catalog?.records || []).find((r) => r.editor_id === editorId) || null;
+  const inlineTracks = rec?.data?.tracks && Object.keys(rec.data.tracks).length > 0 ? structuredClone(rec.data.tracks) : null;
+
+  oasisStore.set({
+    selectedObjectId: editorId,
+    previewMode: 'object',
+    objectForgeOpen: true,
+    openMenuId: null,
+    contextMenu: null,
+    forge3d: { ...st.forge3d, error: null, info: null },
+    animEditor: {
+      editorId,
+      loading: !inlineTracks,
+      playing: true,
+      timeS: 0.0,
+      speed: st.animEditor?.speed || 1.0,
+      selectedBone: inlineTracks ? pickInitialAnimBone(inlineTracks) : 'UpperArm.R',
+      clipName: rec?.data?.clip_name || '',
+      category: rec?.data?.category || 'Custom',
+      durationS: Number(rec?.data?.duration_s) || 0.6,
+      looping: Boolean(rec?.data?.looping),
+      fullBody: Boolean(rec?.data?.full_body),
+      previewWeapon: rec?.data?.preview_weapon || '',
+      tracks: inlineTracks || {},
+      dirty: false,
+    },
+  });
+
+  void refreshForge3dStatus();
+
+  try {
+    const res = await apiJson(`/api/oasis/ck/animation/tracks?editor_id=${encodeURIComponent(editorId)}`);
+    if (oasisStore.get().animEditor?.editorId === editorId) {
+      const tracks = res.tracks || inlineTracks || {};
+      oasisStore.set((prev) => ({
+        animEditor: {
+          ...prev.animEditor,
+          loading: false,
+          selectedBone: pickInitialAnimBone(tracks),
+          clipName: res.clip_name || prev.animEditor.clipName,
+          category: res.category || prev.animEditor.category,
+          durationS: Number(res.duration_s) || prev.animEditor.durationS,
+          looping: Boolean(res.looping),
+          fullBody: Boolean(res.full_body),
+          previewWeapon: res.preview_weapon || prev.animEditor.previewWeapon || '',
+          tracks,
+          dirty: false,
+        },
+      }));
+    }
+    return res;
+  } catch (err) {
+    oasisStore.set((prev) => ({
+      animEditor: { ...prev.animEditor, loading: false },
+      forge3d: { ...prev.forge3d, error: inlineTracks ? null : err.message },
+    }));
+    return null;
+  }
+}
+
+export function setAnimEditorPatch(patch) {
+  oasisStore.set((prev) => ({
+    animEditor: {
+      ...prev.animEditor,
+      ...patch,
+    },
+  }));
+}
+
+export function upsertAnimKeyframe(bone, timeS, rotDeg, posOffset = null) {
+  if (!bone) return;
+  const clampedT = Math.max(0, Number(Number(timeS || 0).toFixed(3)));
+  const cleanRot = [
+    Number(Number(rotDeg?.[0] || 0).toFixed(2)),
+    Number(Number(rotDeg?.[1] || 0).toFixed(2)),
+    Number(Number(rotDeg?.[2] || 0).toFixed(2)),
+  ];
+
+  oasisStore.set((prev) => {
+    const ae = prev.animEditor;
+    const nextTracks = structuredClone(ae.tracks || {});
+    const list = Array.isArray(nextTracks[bone]) ? nextTracks[bone] : [];
+    const existingIdx = list.findIndex((k) => Math.abs(Number(k.time_s) - clampedT) <= 0.015);
+    const entry = {
+      time_s: clampedT,
+      rot_deg: cleanRot,
+    };
+    if (posOffset && posOffset.some((v) => Math.abs(Number(v || 0)) > 1e-4)) {
+      entry.pos_offset = [
+        Number(Number(posOffset[0] || 0).toFixed(4)),
+        Number(Number(posOffset[1] || 0).toFixed(4)),
+        Number(Number(posOffset[2] || 0).toFixed(4)),
+      ];
+    } else if (existingIdx >= 0 && list[existingIdx].pos_offset) {
+      entry.pos_offset = [...list[existingIdx].pos_offset];
+    }
+
+    if (existingIdx >= 0) {
+      list[existingIdx] = entry;
+    } else {
+      list.push(entry);
+      list.sort((a, b) => Number(a.time_s) - Number(b.time_s));
+    }
+    nextTracks[bone] = list;
+    return {
+      animEditor: {
+        ...ae,
+        playing: false,
+        timeS: clampedT,
+        selectedBone: bone,
+        durationS: Math.max(ae.durationS || 0.1, clampedT),
+        tracks: nextTracks,
+        dirty: true,
+      },
+    };
+  });
+}
+
+export function deleteAnimKeyframe(bone, keyIndex) {
+  oasisStore.set((prev) => {
+    const ae = prev.animEditor;
+    const nextTracks = structuredClone(ae.tracks || {});
+    const list = Array.isArray(nextTracks[bone]) ? nextTracks[bone] : [];
+    if (keyIndex >= 0 && keyIndex < list.length) {
+      list.splice(keyIndex, 1);
+      if (list.length === 0) {
+        delete nextTracks[bone];
+      } else {
+        nextTracks[bone] = list;
+      }
+    }
+    return {
+      animEditor: {
+        ...ae,
+        tracks: nextTracks,
+        dirty: true,
+      },
+    };
+  });
+}
+
+export function mirrorAnimationLR() {
+  const mirrorBoneName = (name) => {
+    if (name.includes('.L')) return name.replace('.L', '.R');
+    if (name.includes('.R')) return name.replace('.R', '.L');
+    return name;
+  };
+  oasisStore.set((prev) => {
+    const ae = prev.animEditor;
+    const srcTracks = ae.tracks || {};
+    const mirrored = {};
+    for (const [bone, keys] of Object.entries(srcTracks)) {
+      const dstBone = mirrorBoneName(bone);
+      mirrored[dstBone] = (keys || []).map((k) => {
+        const rd = k.rot_deg || [0, 0, 0];
+        const out = {
+          time_s: Number(k.time_s || 0),
+          rot_deg: [Number(rd[0] || 0), -Number(rd[1] || 0), -Number(rd[2] || 0)],
+        };
+        if (Array.isArray(k.pos_offset)) {
+          out.pos_offset = [-Number(k.pos_offset[0] || 0), Number(k.pos_offset[1] || 0), Number(k.pos_offset[2] || 0)];
+        }
+        return out;
+      });
+    }
+    return {
+      animEditor: {
+        ...ae,
+        selectedBone: mirrorBoneName(ae.selectedBone || 'UpperArm.R'),
+        tracks: mirrored,
+        dirty: true,
+      },
+    };
+  });
+}
+
+export async function saveAnimationFormOverride() {
+  const st = oasisStore.get();
+  const ae = st.animEditor;
+  const targetId = ae?.editorId || st.selectedObjectId;
+  if (!targetId) return null;
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: null },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/animation/save', {
+      method: 'POST',
+      body: JSON.stringify({
+        editor_id: targetId,
+        cell_id: st.activeCellId,
+        clip_name: ae.clipName,
+        category: ae.category,
+        duration_s: ae.durationS,
+        looping: ae.looping,
+        full_body: ae.fullBody,
+        preview_weapon: ae.previewWeapon || null,
+        tracks: ae.tracks || {},
+      }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set((prev) => ({
+      catalog,
+      animEditor: {
+        ...prev.animEditor,
+        tracks: res.tracks || prev.animEditor.tracks,
+        dirty: false,
+      },
+      forge3d: {
+        ...prev.forge3d,
+        busy: false,
+        info: `Saved Animation Form ${targetId} to staging.oesl`,
+        error: null,
+      },
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Saved animation · ${targetId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set((prev) => ({
+      forge3d: { ...prev.forge3d, busy: false, error: err.message },
+    }));
+    notifyCkFeedback('error', `Animation save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+export async function importAnimationGlbFile(payload) {
+  const st = oasisStore.get();
+  const targetId = payload?.editor_id || st.animEditor?.editorId || st.selectedObjectId;
+  if (!targetId) return null;
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: null },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/animation/import_glb', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        editor_id: targetId,
+        cell_id: st.activeCellId,
+      }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    const tracks = res.tracks || {};
+    oasisStore.set((prev) => ({
+      catalog,
+      animEditor: {
+        ...prev.animEditor,
+        durationS: Number(res.duration_s) || prev.animEditor.durationS,
+        selectedBone: pickInitialAnimBone(tracks),
+        tracks,
+        dirty: false,
+      },
+      forge3d: {
+        ...prev.forge3d,
+        busy: false,
+        info: `Imported .glb animation into ${targetId}`,
+        error: null,
+      },
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Imported .glb animation · ${targetId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set((prev) => ({
+      forge3d: { ...prev.forge3d, busy: false, error: err.message },
+    }));
+    notifyCkFeedback('error', `Animation import failed: ${err.message}`);
+    throw err;
+  }
+}
+

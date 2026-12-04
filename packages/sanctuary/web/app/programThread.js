@@ -381,7 +381,9 @@ export function mountProgramThread(containerEl, {
       return;
     }
     textarea.placeholder = attachedSharedPost
-      ? 'Add a message or press Enter to send...'
+      ? (attachedSharedPost.network === 'oasis'
+          ? `Describe edits or ask about ${attachedSharedPost.authorName}…`
+          : 'Add a message or press Enter to send...')
       : `Ask ${activeDisplayName}`;
   }
 
@@ -514,6 +516,18 @@ export function mountProgramThread(containerEl, {
       : (Array.isArray(res?.tool_calls) ? res.tool_calls : []);
     if (calls.some((tc) => tc?.name === 'tune_feed_algorithm')) {
       void syncFeedTuningFromSanctuary();
+    }
+    const touchedOasis = calls.some((tc) => {
+      if (!tc || tc.type === 'response' || tc.type === 'result') return false;
+      if (tc.name === 'oasis_engine') return true;
+      if (tc.name === 'file_editor' || tc.name === 'terminal') {
+        const argText = JSON.stringify(tc.args || {});
+        return argText.includes('oasis') || argText.includes('.oes') || argText.includes('.opak');
+      }
+      return false;
+    });
+    if (touchedOasis) {
+      dispatchClientActionOnce(dispatchedKeys, { type: 'refresh_oasis_ck' });
     }
     for (const tc of calls) {
       if (tc?.type === 'response' || tc?.type === 'result') continue;
@@ -1541,6 +1555,29 @@ export function mountProgramThread(containerEl, {
       void refreshSession();
     }
   });
+  const offHealth = onSanctuaryEvent('sanctuary:health', (e) => {
+    if (destroyed || generating) return;
+    const snap = sessionStore.get();
+    if (snap.vaultLocked) return;
+    const programs = Array.isArray(e?.detail?.programs) ? e.detail.programs : [];
+    const prog = programs.find((p) => p?.id === currentProgramId);
+    const serverTs = Number(prog?.last_active || 0);
+    if (!serverTs) return;
+    const localMaxTs = (Array.isArray(snap.messages) ? snap.messages : []).reduce(
+      (mx, m) => Math.max(mx, Number(m?.timestamp) || 0),
+      0,
+    );
+    if (serverTs > localMaxTs + 0.05) {
+      void refreshSession();
+    }
+  });
+  const onWindowFocus = () => {
+    if (destroyed || generating || connectionStore.get().mode !== 'online') return;
+    void refreshSession();
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', onWindowFocus);
+  }
 
   void refreshModelsAndConfig();
   void refreshSession();
@@ -1578,6 +1615,10 @@ export function mountProgramThread(containerEl, {
       unsubOutbox();
       offOnline();
       offVaultChanged();
+      offHealth();
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onWindowFocus);
+      }
     },
   };
 }

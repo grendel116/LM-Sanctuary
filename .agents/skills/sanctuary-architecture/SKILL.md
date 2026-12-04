@@ -6,11 +6,13 @@ description: Core architectural map, Root Code Focus rules, OpenAI-compatible /v
 # LM-Sanctuary Architecture Guide
 
 ## Key Subsystems
-- **Workspace Layout**: `packages/{shell,sanctuary,browser,fediverse}/` (pure source; Vite builds web assets to `dist/web/`), `data/{vault,sanctuary,browser}/` (gitignored runtime state, KDBX vault, models, profiles), and `tests/{mocks,shell,sanctuary,browser,fediverse}/`.
+- **Workspace Layout**: `packages/{shell,sanctuary,browser,fediverse,oasis}/` (pure source; Vite builds web assets to `dist/web/`), `data/{vault,sanctuary,browser,oasis}/` (gitignored runtime state, KDBX vault, models, profiles, compiled `world.opak`), and `tests/{mocks,shell,sanctuary,browser,fediverse,oasis}/`.
 - **3-Gear Continuum**:
   - Gear 1 (Local GGUF): `packages/sanctuary/runners/runner.py` + `packages/sanctuary/adapters/history_adapters.py`
   - Gear 2 (Cloud `/v1` Endpoint): `packages/sanctuary/core/v1_client.py` + `packages/sanctuary/core/transmission.py` (`websearch`, `scrape_markdown`, `convert_document`, `rerank`, `sync_skill`, `chat_completion`) + `consult_cloud` in `packages/sanctuary/tools/tools.py`
-  - Gear 3 (In-Process OpenHands + Git Bash Coding): `packages/sanctuary/core/openhands_harness.py` (`GitBashTerminalTool`, `FileEditorTool`, `GrepTool`, `GlobTool`, `LLMSummarizingCondenser`, `stuck_detection=True`, subagents)
+  - Gear 3 (In-Process OpenHands + Git Bash Coding): `packages/sanctuary/core/openhands_harness.py` (`GitBashTerminalTool`, `FileEditorTool`, `GrepTool`, `GlobTool`, `OasisEngineTool`, `LLMSummarizingCondenser`, `stuck_detection=True`, subagents)
+- **Oasis 3D Engine & Oasis Builder (`packages/oasis/`)**:
+  - Rust workspace (`packages/oasis/engine/crates/{oasis-core,forge-pack,oasis-sim,oasis-mcp,oasis-game}`), YAML plugin stack (`packages/oasis/plugins/{core.oesm,sanctuary.oesp,shader_preset.oesl,staging.oesl}`), Oasis Builder routes (`packages/oasis/routes/oasis.py`), and Oasis Builder WebGPU UI (`packages/oasis/web/`). Forms sent via **Send to Program** arrive as `[Shared Oasis Form: ...]` cards (`network: 'oasis'`) and can be inspected/edited with `oasis_engine` or `file_editor` (see `.agents/skills/oasis-engine/SKILL.md`).
 - **Skills & Subagents**:
   - Assistant skills (`packages/sanctuary/core/skills/*/SKILL.md`): Indexed by `packages/sanctuary/core/skill_retriever.py` and synced lazily to `/v1/skills` when supported. Must keep `name` (`[a-z0-9-_]`), `title`, and `description` (`<= 500` chars).
   - Engineering skills (`.agents/skills/*/SKILL.md`) & custom subagents (`.agents/agents/*.md`): Auto-loaded by OpenHands `AgentContext(load_project_skills=True)`.

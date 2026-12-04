@@ -49,6 +49,7 @@ export default defineConfig({
       '#sanctuary': path.resolve(__dirname, 'packages/sanctuary/web'),
       '#browser': path.resolve(__dirname, 'packages/browser/web'),
       '#fediverse': path.resolve(__dirname, 'packages/fediverse/web'),
+      '#oasis': path.resolve(__dirname, 'packages/oasis/web'),
     },
   },
   build: {

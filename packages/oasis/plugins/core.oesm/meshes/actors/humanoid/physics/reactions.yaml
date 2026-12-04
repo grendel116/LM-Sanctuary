@@ -1,0 +1,37 @@
+schema_version: 1
+rows:
+  - event: jump_land
+    intensity: 0.85
+    impulse_local: [0.0, -2.6, 0.25]
+    duration_s: 0.36
+    behaviours: [squash_stretch, arms_spread, head_bob]
+
+  - event: move_stop
+    intensity: 0.55
+    impulse_local: [0.0, -0.45, 1.35]
+    duration_s: 0.22
+    behaviours: [lean, head_bob]
+
+  - event: heavy_swing
+    intensity: 0.70
+    impulse_local: [0.65, -0.35, 1.15]
+    duration_s: 0.28
+    behaviours: [lean, squash_stretch]
+
+  - event: body_bump
+    intensity: 0.75
+    impulse_local: [0.0, 0.25, -1.65]
+    duration_s: 0.32
+    behaviours: [lean, arms_spread, reach]
+
+  - event: turn_pivot
+    intensity: 0.45
+    impulse_local: [0.85, -0.15, 0.0]
+    duration_s: 0.20
+    behaviours: [lean, head_bob]
+
+  - event: water_entry
+    intensity: 0.65
+    impulse_local: [0.0, -1.55, 0.0]
+    duration_s: 0.30
+    behaviours: [arms_spread, squash_stretch]

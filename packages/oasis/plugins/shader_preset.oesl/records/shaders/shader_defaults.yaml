@@ -1,0 +1,85 @@
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000101
+  editor_id: "shader_preset:fx_reverse_z"
+  keywords: []
+  data:
+    feature: "ReverseZ"
+    enabled: true
+    settings:
+      depth_format: "depth32float"
+      near_plane_m: 0.08
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000102
+  editor_id: "shader_preset:fx_true_pbr"
+  keywords: []
+  data:
+    feature: "TruePBR"
+    enabled: true
+    settings:
+      micro_shadows: 0.35
+      specular_aa: 0.5
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000103
+  editor_id: "shader_preset:fx_detail_maps"
+  keywords: []
+  data:
+    feature: "DetailMaps"
+    enabled: true
+    settings:
+      detail_strength: 0.65
+      fade_distance_m: 14.0
+      glint_intensity: 0.55
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000104
+  editor_id: "shader_preset:fx_fur_shells"
+  keywords: []
+  data:
+    feature: "FurShells"
+    enabled: true
+    settings:
+      ShellCount: 10
+      Length: 1.24
+      BodyLength: 0.44
+      Droop: 0.12
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000105
+  editor_id: "shader_preset:fx_wetness_effects"
+  keywords: []
+  data:
+    feature: "WetnessEffects"
+    enabled: true
+    settings:
+      wet_roughness_floor: 0.05
+      porosity_darken: 0.42
+      ripple_speed: 1.4
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000106
+  editor_id: "shader_preset:fx_heat_haze"
+  keywords: []
+  data:
+    feature: "HeatHaze"
+    enabled: true
+    settings:
+      threshold_k: 450.0
+      refraction_strength: 0.018
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000107
+  editor_id: "shader_preset:fx_camera_fx"
+  keywords: []
+  data:
+    feature: "CameraFX"
+    enabled: true
+    settings:
+      lens_bloom: 0.48
+      vignette: 0.22
+- record_type: "ShaderFeatureOverride"
+  local_id: 0x000108
+  editor_id: "shader_preset:fx_effects11"
+  keywords: []
+  data:
+    feature: "Effects11"
+    enabled: true
+    settings:
+      tonemap: "renodx_aces"
+      exposure: 1.05
+      contrast: 1.12

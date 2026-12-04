@@ -8,6 +8,7 @@ import { toUnifiedItem } from '#fediverse/core/schema/unifiedItem.js';
 import { NEWTAB_URL, stripTrackingParams } from '#browser/core/urlPrivacy.js';
 import { refreshKeePassStatus, subscribeBrowserHostEvents } from '#browser/adapters/browserBridge.js';
 import { exchangeOAuthCode, verifyCredentials } from '#fediverse/queries/fediverse.js';
+import { completeMatrixOidcFlow } from '#fediverse/queries/matrix.js';
 import { describeFetchError } from '#shell/queries/fetch/FetchError.js';
 import {
   completeThreadsOAuthFlow,
@@ -57,6 +58,7 @@ import { renderPostThreadView } from '#fediverse/app/postThread.js';
 import { mountProfileScreen, openEditPostDialog } from '#fediverse/app/profile.js';
 import { mountProgramThread } from '#sanctuary/app/programThread.js';
 import { mountSearchScreen } from '#fediverse/app/search.js';
+import { mountOasisScreen } from '#oasis/app/oasis.js';
 
 const GLOBE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>`;
 
@@ -100,6 +102,12 @@ const NAV_ITEMS = [
     mobileOnly: true,
     iconSvg: createUserIconSvg({ size: 22, strokeWidth: 2 }),
   },
+  {
+    id: 'oasis',
+    label: 'Oasis',
+    desktopOnly: true,
+    iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`,
+  },
 ];
 
 const PANEL_COLLAPSE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="15" y1="3" x2="15" y2="21"></line><polyline points="10 9 13 12 10 15"></polyline></svg>`;
@@ -118,6 +126,7 @@ const TAB_TITLES = {
   activity: 'Activity',
   profile: 'Profile',
   sanctuary: 'Sanctuary',
+  oasis: 'Oasis Builder',
 };
 
 function dismissSplashOverlay(doc) {
@@ -144,6 +153,23 @@ async function handlePendingOAuthCallback() {
         globalThis.history?.replaceState?.(null, '', cleanUrl);
         return true;
       } catch {
+        return false;
+      }
+    }
+  }
+
+  const pendingMatrix = await kvGet('pending_matrix_oauth', null);
+  if (pendingMatrix?.clientId && pendingMatrix?.tokenEndpoint && pendingMatrix?.codeVerifier) {
+    if (!pendingMatrix.state || params.get('state') === pendingMatrix.state) {
+      try {
+        const { meta, secrets } = await completeMatrixOidcFlow({ pending: pendingMatrix, code });
+        await upsertSocialAccount(meta, secrets);
+        await kvDelete('pending_matrix_oauth');
+        const cleanUrl = `${loc.origin}${loc.pathname}${loc.hash || ''}`;
+        globalThis.history?.replaceState?.(null, '', cleanUrl);
+        return true;
+      } catch {
+        await kvDelete('pending_matrix_oauth');
         return false;
       }
     }
@@ -209,6 +235,7 @@ export function createAppShell(
   let activeTab = isPrivateWindow ? 'browser' : (TAB_TITLES[initialTab] ? initialTab : 'home');
   let feedScreenHandle = null;
   let browserScreenHandle = null;
+  let oasisScreenHandle = null;
   let activeScreenHandle = null;
   let threadScreenHandle = null;
   let savedHomeScrollTop = 0;
@@ -366,11 +393,15 @@ export function createAppShell(
   browserHostEl.className = 'stage-browser-host';
   browserHostEl.hidden = true;
 
+  const oasisHostEl = doc.createElement('div');
+  oasisHostEl.className = 'stage-oasis-host';
+  oasisHostEl.hidden = true;
+
   const subScreenHostEl = doc.createElement('div');
   subScreenHostEl.className = 'stage-subscreen-host';
   subScreenHostEl.hidden = true;
 
-  screenHostEl.append(feedHostEl, browserHostEl, subScreenHostEl);
+  screenHostEl.append(feedHostEl, browserHostEl, oasisHostEl, subScreenHostEl);
 
   const threadHostEl = doc.createElement('div');
   threadHostEl.className = 'stage-thread-host';
@@ -501,6 +532,15 @@ export function createAppShell(
     return browserScreenHandle;
   }
 
+  function ensureOasisScreenMounted() {
+    if (!oasisScreenHandle) {
+      oasisScreenHandle = mountOasisScreen(oasisHostEl, {
+        onSendToProgram: (formCard) => askSanctuaryAboutPost(formCard),
+      });
+    }
+    return oasisScreenHandle;
+  }
+
   function openExternalInBrowser(rawUrl, { activate = true, inSplit = false } = {}) {
     const useStrip = browserStore.get().privacy.stripTrackingParams !== false;
     const cleanUrl = useStrip ? stripTrackingParams(rawUrl) : String(rawUrl || '').trim();
@@ -531,6 +571,8 @@ export function createAppShell(
     onClientAction: (action) => {
       if (action?.type === 'open_browser_tab' && action.url) {
         openExternalInBrowser(action.url, { activate: true, inSplit: Boolean(action.split) });
+      } else if (action?.type === 'refresh_oasis_ck') {
+        void oasisScreenHandle?.refreshCatalog?.();
       }
     },
     onBrowserCommand: (cmd) =>
@@ -717,9 +759,11 @@ export function createAppShell(
     else mobileSearchBtn.removeAttribute('aria-current');
 
     const isBrowser = activeTab === 'browser';
+    const isOasis = activeTab === 'oasis';
     shell.classList.toggle('is-mobile-sanctuary-active', activeTab === 'sanctuary');
     shell.classList.toggle('is-browser-stage-active', isBrowser);
-    mobileBar.hidden = isBrowser;
+    shell.classList.toggle('is-oasis-stage-active', isOasis);
+    mobileBar.hidden = isBrowser || isOasis;
     doc.title = isPrivateWindow ? 'Private Browsing — Sanctuary Browser' : (TAB_TITLES[activeTab] || 'Sanctuary Browser');
     syncActivityUnreadBadge();
   }
@@ -736,12 +780,17 @@ export function createAppShell(
   }
   const unsubActivityBadge = activityStore.subscribe(() => syncActivityUnreadBadge());
   const onRequestUnlock = (e) => promptUnlockVault({ onUnlocked: async () => { await e?.detail?.onUnlocked?.(); } });
+  const onShareToProgram = (e) => {
+    if (e?.detail) askSanctuaryAboutPost(e.detail);
+  };
   globalThis.addEventListener?.('sanctuary:request-unlock', onRequestUnlock);
+  globalThis.addEventListener?.('sanctuary:share-to-program', onShareToProgram);
 
   function askSanctuaryAboutPost(post) {
     closeDirectConvoInDock();
     if (isSanctuaryCollapsed) setSanctuaryCollapsed(false);
-    sanctuaryCtrl.attachSharedPost(post?.network === 'web' ? post : toUnifiedItem(post));
+    const directCard = post?.network === 'web' || post?.network === 'oasis';
+    sanctuaryCtrl.attachSharedPost(directCard ? post : toUnifiedItem(post));
     if (Number(globalThis.innerWidth || 1280) < 1024) {
       navigateToTab('sanctuary');
     }
@@ -795,6 +844,8 @@ export function createAppShell(
       subScreenHostEl.hidden = true;
       browserHostEl.hidden = true;
       browserHostEl.setAttribute('inert', '');
+      oasisHostEl.hidden = true;
+      oasisHostEl.setAttribute('inert', '');
       browserScreenHandle?.syncViewport?.();
       feedHostEl.hidden = false;
       feedHostEl.removeAttribute('inert');
@@ -823,6 +874,8 @@ export function createAppShell(
       subScreenHostEl.hidden = true;
       feedHostEl.hidden = true;
       feedHostEl.setAttribute('inert', '');
+      oasisHostEl.hidden = true;
+      oasisHostEl.setAttribute('inert', '');
       browserHostEl.hidden = false;
       browserHostEl.removeAttribute('inert');
       centerWrap.scrollTop = 0;
@@ -831,10 +884,29 @@ export function createAppShell(
       return;
     }
 
+    if (activeTab === 'oasis') {
+      activeScreenHandle?.destroy?.();
+      activeScreenHandle = null;
+      subScreenHostEl.replaceChildren();
+      subScreenHostEl.hidden = true;
+      feedHostEl.hidden = true;
+      feedHostEl.setAttribute('inert', '');
+      browserHostEl.hidden = true;
+      browserHostEl.setAttribute('inert', '');
+      browserScreenHandle?.syncViewport?.();
+      oasisHostEl.hidden = false;
+      oasisHostEl.removeAttribute('inert');
+      centerWrap.scrollTop = 0;
+      ensureOasisScreenMounted();
+      return;
+    }
+
     feedHostEl.hidden = true;
     feedHostEl.setAttribute('inert', '');
     browserHostEl.hidden = true;
     browserHostEl.setAttribute('inert', '');
+    oasisHostEl.hidden = true;
+    oasisHostEl.setAttribute('inert', '');
     browserScreenHandle?.syncViewport?.();
     centerWrap.scrollTop = 0;
     activeScreenHandle?.destroy?.();
@@ -1377,10 +1449,12 @@ export function createAppShell(
       unsubAuthActivity();
       unsubActivityBadge();
       globalThis.removeEventListener?.('sanctuary:request-unlock', onRequestUnlock);
+      globalThis.removeEventListener?.('sanctuary:share-to-program', onShareToProgram);
       unsubComposeVaultLock();
       closePostThread({ restoreScroll: false });
       feedScreenHandle?.destroy?.();
       browserScreenHandle?.destroy?.();
+      oasisScreenHandle?.destroy?.();
       activeScreenHandle?.destroy?.();
       activeDmDockHandle?.destroy?.();
       sanctuaryCtrl.destroy();

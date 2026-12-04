@@ -12,6 +12,7 @@ import {
   fetchKeePassXCStatus,
   fetchNativeModels,
   fetchProjectSettings,
+  fetchV1Models,
   loadNativeLlm,
   lockKeePassXC,
   openKeePassXCFile,
@@ -211,11 +212,13 @@ export function openSettingsModal({
     folders: [],
     security_preset: 'ask_always',
     artifact_review_policy: 'ask_always',
+    honey_mode: 'full',
     greenpt_api_key: '',
     greenpt_base_url: 'https://api.greenpt.ai/v1',
     openhands_model: 'glm-5.3',
     cloud_fast_model: '',
     cloud_vision_model: '',
+    cloud_image_model: '',
     cloud_private_model: '',
     searxng_url: '',
     browser_search_engine: '',
@@ -1205,13 +1208,27 @@ export function openSettingsModal({
       await patchProjectSettings({ greenpt_base_url: nextUrl });
     });
     const baseUrlWrap = doc.createElement('div');
-    baseUrlWrap.append(baseUrlIn, endpointPresets);
+    baseUrlWrap.style.display = 'flex';
+    baseUrlWrap.style.gap = '6px';
+    baseUrlWrap.style.alignItems = 'center';
+    const syncModelsBtn = doc.createElement('button');
+    syncModelsBtn.type = 'button';
+    syncModelsBtn.className = 'edit-btn';
+    syncModelsBtn.style.whiteSpace = 'nowrap';
+    syncModelsBtn.textContent = 'Sync';
+    syncModelsBtn.title = 'Fetch live /v1/models catalog from this endpoint';
+    baseUrlWrap.append(baseUrlIn, syncModelsBtn, endpointPresets);
     const baseUrlRow = makeSettingRow(
       'project-greenpt-base-url',
       'Cloud /v1 Endpoint',
-      'Any OpenAI-compatible /v1 endpoint (e.g. a worker co-op or regional host).',
+      'Any OpenAI-compatible /v1 endpoint (e.g. Inference Co-op, GreenPT, Regolo, Tinfoil, or custom).',
       baseUrlWrap,
     );
+    const v1StatusNote = doc.createElement('p');
+    v1StatusNote.className = 'classic-card-subtext';
+    v1StatusNote.style.marginTop = '4px';
+    v1StatusNote.hidden = true;
+    baseUrlRow.firstChild?.appendChild(v1StatusNote);
 
     const routingSelect = doc.createElement('select');
     routingSelect.id = 'project-routing-policy';
@@ -1220,7 +1237,8 @@ export function openSettingsModal({
     [
       ['auto', 'Auto Baton'],
       ['eco_flash', 'Eco Flash'],
-      ['private_tee', 'Confidential TEE / ZDR'],
+      ['private_tee', 'Confidential TEE / Enclave'],
+      ['sovereign_zdr', 'Sovereign Open / ZDR'],
       ['local_only', 'Local Only (Air-Gapped)'],
     ].forEach(([val, label]) => {
       const opt = doc.createElement('option');
@@ -1228,7 +1246,7 @@ export function openSettingsModal({
       opt.textContent = label;
       routingSelect.appendChild(opt);
     });
-    routingSelect.value = ['auto', 'eco_flash', 'private_tee', 'local_only'].includes(projectSettings.routing_policy)
+    routingSelect.value = ['auto', 'eco_flash', 'private_tee', 'sovereign_zdr', 'local_only'].includes(projectSettings.routing_policy)
       ? projectSettings.routing_policy
       : 'auto';
     routingSelect.addEventListener('change', async () => {
@@ -1241,16 +1259,77 @@ export function openSettingsModal({
       routingSelect,
     );
 
-    const modelList = doc.createElement('datalist');
-    modelList.id = 'greenpt-models-list';
+    const honeySelect = doc.createElement('select');
+    honeySelect.id = 'project-honey-mode';
+    honeySelect.className = 'onboarding-input glass-select';
+    honeySelect.style.width = '210px';
     [
+      ['full', 'Full (Default)'],
+      ['lite', 'Lite (Keep Explanations)'],
+      ['ultra', 'Ultra (Answer-Only)'],
+      ['off', 'Off'],
+    ].forEach(([val, label]) => {
+      const opt = doc.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      honeySelect.appendChild(opt);
+    });
+    honeySelect.value = ['off', 'lite', 'full', 'ultra'].includes(projectSettings.honey_mode)
+      ? projectSettings.honey_mode
+      : 'full';
+    honeySelect.addEventListener('change', async () => {
+      await patchProjectSettings({ honey_mode: honeySelect.value });
+    });
+    const honeyRow = makeSettingRow(
+      'project-honey-mode',
+      'Honey Token Discipline',
+      'Minimum code, terse prose, repo map, log compression, and compact subagent handoffs.',
+      honeySelect,
+    );
+
+    const DEFAULT_V1_MODEL_SUGGESTIONS = [
       'glm-5.3', 'glm-5.3-flash', 'deepseek-v4.1-flash-1017', 'kimi-k3.1-pro', 'green-r', 'green-l',
       'glm-flash-green', 'deepseek-flash-green', 'glm-tee', 'deepseek-flash-tee',
-      'greenpt/glm-5.3', 'regolo/apertus-70b', 'regolo/qwen3.5-122b', 'regolo/gemma4-31b',
-    ].forEach((m) => {
-      const opt = doc.createElement('option');
-      opt.value = m;
-      modelList.appendChild(opt);
+      'greenpt/glm-5.3', 'greenpt/glm-5.3-flash', 'greenpt/deepseek-v4.1-flash',
+      'tinfoil/glm-5.3', 'tinfoil/deepseek-v4-1-flash', 'tinfoil/gpt-oss-120b',
+      'regolo/apertus-70b', 'regolo/qwen3.5-122b', 'regolo/gemma4-31b', 'regolo/mistral-small-4-119b',
+    ];
+    const modelList = doc.createElement('datalist');
+    modelList.id = 'greenpt-models-list';
+    const populateModelList = (models) => {
+      modelList.replaceChildren();
+      const seen = new Set();
+      for (const m of models) {
+        const id = String(m || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const opt = doc.createElement('option');
+        opt.value = id;
+        modelList.appendChild(opt);
+      }
+    };
+    populateModelList(DEFAULT_V1_MODEL_SUGGESTIONS);
+
+    const refreshV1Models = async (forceRefresh = false) => {
+      syncModelsBtn.disabled = true;
+      v1StatusNote.hidden = false;
+      v1StatusNote.textContent = 'Querying /v1/models...';
+      try {
+        const res = await fetchV1Models({ refresh: forceRefresh });
+        if (res?.ok && Array.isArray(res.models) && res.models.length > 0) {
+          populateModelList([...res.models, ...DEFAULT_V1_MODEL_SUGGESTIONS]);
+          v1StatusNote.textContent = `Connected (${res.provider || 'v1'}) · ${res.models.length} models`;
+        } else {
+          v1StatusNote.textContent = res?.error || 'No models returned by endpoint.';
+        }
+      } catch (err) {
+        v1StatusNote.textContent = formatApiErrorMessage(err, 'Failed to query /v1/models');
+      } finally {
+        syncModelsBtn.disabled = false;
+      }
+    };
+    syncModelsBtn.addEventListener('click', () => {
+      void refreshV1Models(true);
     });
 
     const modelIn = makeTextInput('project-openhands-model', {
@@ -1306,6 +1385,23 @@ export function openSettingsModal({
       visionModelIn,
     );
 
+    const imageModelIn = makeTextInput('project-cloud-image-model', {
+      value: projectSettings.cloud_image_model || '',
+      placeholder: 'regolo/qwen-image',
+      list: 'greenpt-models-list',
+    });
+    imageModelIn.addEventListener('change', async () => {
+      const nextVal = imageModelIn.value.trim();
+      imageModelIn.value = nextVal;
+      await patchProjectSettings({ cloud_image_model: nextVal });
+    });
+    const imageModelRow = makeSettingRow(
+      'project-cloud-image-model',
+      'General Image Model (/v1/images)',
+      'Model for general non-portrait illustrations via /v1/images/generations (portraits stay on local ComfyUI).',
+      imageModelIn,
+    );
+
     const advDetails = doc.createElement('details');
     advDetails.className = 'advanced-openhands-disclosure';
     advDetails.style.marginTop = '8px';
@@ -1313,9 +1409,9 @@ export function openSettingsModal({
     advSummary.className = 'classic-card-subtext';
     advSummary.style.cssText = 'cursor: pointer; user-select: none; padding: 6px 0; font-weight: 500;';
     advSummary.textContent = 'Advanced OpenHands & Model Overrides';
-    advDetails.append(advSummary, modelRow, fastModelRow, visionModelRow);
+    advDetails.append(advSummary, modelRow, fastModelRow, visionModelRow, imageModelRow);
 
-    progBlock.append(ph, secRow, revRow, apiKeyRow, baseUrlRow, routingRow, advDetails);
+    progBlock.append(ph, secRow, revRow, apiKeyRow, baseUrlRow, routingRow, honeyRow, advDetails);
 
     // Search Settings
     const searchBlock = doc.createElement('div');
@@ -1386,9 +1482,16 @@ export function openSettingsModal({
     searxIn.spellcheck = false;
     searxIn.className = 'onboarding-input';
     searxIn.style.width = '210px';
-    searxIn.placeholder = 'https://searx.example.org';
+    const searxPresets = doc.createElement('datalist');
+    searxPresets.id = 'searxng-endpoints-list';
+    const localSearxOpt = doc.createElement('option');
+    localSearxOpt.value = 'http://127.0.0.1:8080';
+    searxPresets.appendChild(localSearxOpt);
+    searxIn.setAttribute('list', searxPresets.id);
+    searxIn.placeholder = 'http://127.0.0.1:8080';
+    searxIn.title = 'Self-hosted SearXNG base URL with JSON format enabled (note: search.inference.coop is internal to chat.inference.coop)';
     searxIn.value = projectSettings.searxng_url || '';
-    searxRow.append(searxLbl, searxIn);
+    searxRow.append(searxLbl, searxIn, searxPresets);
 
     const customRow = doc.createElement('div');
     customRow.className = 'classic-setting-row';

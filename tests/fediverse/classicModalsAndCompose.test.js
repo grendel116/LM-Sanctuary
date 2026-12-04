@@ -448,7 +448,7 @@ test('Messages lists all Program chats under Program Chats in Direct and restric
     assert.ok(host.textContent.includes('Theory Notes'));
     assert.ok(host.textContent.includes('You: Discuss dialectic'));
     assert.equal(host.querySelector('#messages-session-select'), null);
-    assert.ok(host.textContent.includes('Connect Mastodon or Bluesky under Profile'));
+    assert.ok(host.textContent.includes('Connect Mastodon, Bluesky, or Matrix under Profile'));
 
     // Connecting Mastodon & Bluesky removes the connect prompt even with 0 active DM threads
     await upsertSocialAccount(

@@ -1,0 +1,42 @@
+- record_type: "Keyword"
+  local_id: 0x000010
+  editor_id: "core:kw_conductive"
+  keywords: []
+  data:
+    label: "Conductive"
+    color_hex: "#38BDF8"
+- record_type: "Keyword"
+  local_id: 0x000011
+  editor_id: "core:kw_luminous"
+  keywords: []
+  data:
+    label: "Luminous"
+    color_hex: "#A855F7"
+- record_type: "Keyword"
+  local_id: 0x000012
+  editor_id: "core:kw_furniture"
+  keywords: []
+  data:
+    label: "Furniture"
+    color_hex: "#C084FC"
+- record_type: "Keyword"
+  local_id: 0x000013
+  editor_id: "core:kw_heat_source"
+  keywords: []
+  data:
+    label: "Heat Source"
+    color_hex: "#F97316"
+- record_type: "Keyword"
+  local_id: 0x000014
+  editor_id: "core:kw_architecture"
+  keywords: []
+  data:
+    label: "Architecture"
+    color_hex: "#94A3B8"
+- record_type: "Keyword"
+  local_id: 0x000015
+  editor_id: "core:kw_embodied_program"
+  keywords: []
+  data:
+    label: "Embodied Program"
+    color_hex: "#A855F7"

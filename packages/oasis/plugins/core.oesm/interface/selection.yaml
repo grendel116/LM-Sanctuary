@@ -1,0 +1,32 @@
+schema_version: 1
+enabled_first_person: true
+enabled_third_person: true
+enabled_weapons_drawn: true
+max_interaction_range_m: 2.35
+max_angle_dif_third_person: 0.48
+max_angle_dif_first_person: 0.18
+hide_furniture_while_sneaking: true
+cycle_modifier_key: "AltLeft"
+continuous_cycle: true
+traces_horizontal: 3
+traces_vertical: 3
+priority:
+  angle_mult: 5.0
+  dist_mult: 1.0
+  type_mult: 0.35
+  direct_ray_bonus: 0.55
+  sticky_previous_bonus: 0.14
+  actor_bonus: 0.22
+widget:
+  enabled_3d_first_person: true
+  enabled_3d_third_person: true
+  show_activation_button: true
+  show_item_info: true
+  show_divider: false
+  opacity: 0.72
+  z_offset_m: 0.16
+  z_offset_first_person_m: 0.05
+  z_offset_actor_m: 0.24
+  size_min: 0.65
+  size_max: 1.15
+  fade_speed: 10.0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import mimetypes
@@ -21,7 +22,7 @@ DEEP_CLOUD_MODEL = "glm-5.3"
 VISION_CLOUD_MODEL = "deepseek-v4.1-flash-1017"
 RERANK_MODEL = "green-rerank"
 
-VALID_ROUTING_POLICIES = frozenset({"auto", "local_only", "eco_flash", "private_tee"})
+VALID_ROUTING_POLICIES = frozenset({"auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr"})
 
 PROVIDER_ROLE_DEFAULTS: dict[str, dict[str, str]] = {
     "greenpt": {
@@ -35,19 +36,29 @@ PROVIDER_ROLE_DEFAULTS: dict[str, dict[str, str]] = {
         "deep": "greenpt/glm-5.3",
         "vision": "deepseek-flash-green",
         "private": "glm-tee",
+        "private_fast": "tinfoil/gpt-oss-120b",
         "private_vision": "deepseek-flash-tee",
+        "zdr_deep": "regolo/apertus-70b",
+        "zdr_fast": "regolo/mistral-small-4-119b",
+        "zdr_vision": "regolo/gemma4-31b",
+        "image": "regolo/qwen-image",
     },
     "tinfoil": {
         "fast": "gpt-oss-120b",
         "deep": "glm-5.3",
         "vision": "deepseek-v4-1-flash",
         "private": "glm-5.3",
+        "private_fast": "gpt-oss-120b",
     },
     "regolo": {
         "fast": "mistral-small-4-119b",
         "deep": "apertus-70b",
         "vision": "gemma4-31b",
         "private": "apertus-70b",
+        "zdr_deep": "apertus-70b",
+        "zdr_fast": "mistral-small-4-119b",
+        "zdr_vision": "gemma4-31b",
+        "image": "qwen-image",
     },
 }
 
@@ -57,8 +68,11 @@ _SKILL_SYNC_CACHE_PATH = str(SANCTUARY_DATA_DIR / "state" / "greenpt_skills_sync
 
 _STATE_LOCK = threading.Lock()
 _QUOTA_COOLDOWN_SECONDS = 120.0
+_OFFLINE_COOLDOWN_SECONDS = 30.0
 _quota_exhausted_until: float = 0.0
 _quota_exhausted_key_fp: str = ""
+_network_offline_until: float = 0.0
+_network_offline_host: str = ""
 _MODEL_INFO_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
 
 _ORIG_POST = requests.post
@@ -128,6 +142,7 @@ def _resolve_api_key(raw: dict[str, Any]) -> tuple[str, str]:
         or str(raw.get("greenpt_api_key") or "").strip()
         or os.getenv("V1_API_KEY", "").strip()
         or os.getenv("CLOUD_API_KEY", "").strip()
+        or os.getenv("INFERENCE_COOP_API_KEY", "").strip()
         or os.getenv("GREENPT_API_KEY", "").strip()
     )
     return key, "" if key else "no Cloud API key configured"
@@ -171,7 +186,12 @@ def get_v1_settings(settings_path: str | None = None) -> dict[str, Any]:
         or DEEP_CLOUD_MODEL
     )
     if provider == "inference_coop" and default_model == DEEP_CLOUD_MODEL:
-        default_model = "glm-tee" if policy == "private_tee" else "greenpt/glm-5.3"
+        if policy == "private_tee":
+            default_model = "glm-tee"
+        elif policy == "sovereign_zdr":
+            default_model = "regolo/apertus-70b"
+        else:
+            default_model = "greenpt/glm-5.3"
 
     fast_model = (
         str(raw.get("cloud_fast_model") or "").strip()
@@ -190,6 +210,12 @@ def get_v1_settings(settings_path: str | None = None) -> dict[str, Any]:
         or str(raw.get("cloud_checkpoint_model") or "").strip()
         or os.getenv("V1_CHECKPOINT_MODEL", "").strip()
         or os.getenv("CLOUD_CHECKPOINT_MODEL", "").strip()
+    )
+    image_model = (
+        str(raw.get("v1_image_model") or "").strip()
+        or str(raw.get("cloud_image_model") or "").strip()
+        or os.getenv("V1_IMAGE_MODEL", "").strip()
+        or os.getenv("CLOUD_IMAGE_MODEL", "").strip()
     )
 
     def _int_setting(keys: tuple[str, ...], env_keys: tuple[str, ...], default: int, minimum: int) -> tuple[int, bool]:
@@ -238,6 +264,7 @@ def get_v1_settings(settings_path: str | None = None) -> dict[str, Any]:
         "vision_model": vision_model,
         "private_model": private_model,
         "checkpoint_model": checkpoint_model,
+        "image_model": image_model,
         "context_tokens": context_tokens,
         "context_tokens_explicit": context_tokens_explicit,
         "max_output_tokens": max_output_tokens,
@@ -297,10 +324,36 @@ def mark_quota_exhausted(api_key: str | None = None, cooldown: float = _QUOTA_CO
 
 def clear_quota_cooldown() -> None:
     with _STATE_LOCK:
-        global _quota_exhausted_until, _quota_exhausted_key_fp
+        global _quota_exhausted_until, _quota_exhausted_key_fp, _network_offline_until, _network_offline_host
         _quota_exhausted_until = 0.0
         _quota_exhausted_key_fp = ""
+        _network_offline_until = 0.0
+        _network_offline_host = ""
         _MODEL_INFO_CACHE.clear()
+
+
+def mark_endpoint_unreachable(base_url: str | None = None, cooldown: float = _OFFLINE_COOLDOWN_SECONDS) -> None:
+    url = base_url if base_url is not None else get_v1_settings()["base_url"]
+    if is_local_endpoint(url):
+        return
+    host = (urlparse(url or "").hostname or "").lower()
+    if not host:
+        return
+    with _STATE_LOCK:
+        global _network_offline_until, _network_offline_host
+        _network_offline_host = host
+        _network_offline_until = time.monotonic() + max(5.0, cooldown)
+
+
+def is_endpoint_unreachable(base_url: str | None = None) -> bool:
+    url = base_url if base_url is not None else get_v1_settings()["base_url"]
+    if is_local_endpoint(url):
+        return False
+    host = (urlparse(url or "").hostname or "").lower()
+    with _STATE_LOCK:
+        if not _network_offline_until or host != _network_offline_host:
+            return False
+        return time.monotonic() < _network_offline_until
 
 
 def v1_unavailable_reason(require_coop_extensions: bool = False) -> str:
@@ -313,7 +366,9 @@ def v1_unavailable_reason(require_coop_extensions: bool = False) -> str:
     if require_coop_extensions and not supports_coop_extensions(cfg["base_url"]):
         return "endpoint does not advertise cooperative /v1 extensions"
     if is_quota_exhausted(cfg["api_key"]):
-        return "HTTP 402 quota cooldown"
+        return "HTTP 402 / budget quota cooldown"
+    if is_endpoint_unreachable(cfg["base_url"]):
+        return "endpoint unreachable (offline cooldown)"
     return ""
 
 
@@ -331,10 +386,28 @@ def _auth_headers(api_key: str, json_body: bool = True) -> dict[str, str]:
     return headers
 
 
-def _check_402(resp: requests.Response, api_key: str) -> None:
-    if resp.status_code == 402:
+_LITELLM_BUDGET_TOKENS = (
+    "budget has been exceeded",
+    "exceededbudget",
+    "max_budget",
+    "key budget",
+    "team budget",
+    "insufficient credits",
+    "out of credits",
+    "insufficient_quota",
+)
+
+
+def _check_quota_or_budget(resp: requests.Response, api_key: str) -> None:
+    code = resp.status_code
+    if code == 402:
         mark_quota_exhausted(api_key)
         raise V1QuotaError(f"HTTP 402: {resp.text[:240]}")
+    if code in (400, 429):
+        body_low = (resp.text or "").lower()
+        if any(tok in body_low for tok in _LITELLM_BUDGET_TOKENS):
+            mark_quota_exhausted(api_key)
+            raise V1QuotaError(f"HTTP {code} budget exhausted: {resp.text[:240]}")
 
 
 def _first_positive_int(obj: dict[str, Any], keys: tuple[str, ...], minimum: int) -> int | None:
@@ -356,6 +429,82 @@ def _first_positive_int(obj: dict[str, Any], keys: tuple[str, ...], minimum: int
     return None
 
 
+def _parse_v1_models_payload(body: Any) -> dict[str, dict[str, Any]]:
+    rows = body.get("data") if isinstance(body, dict) else body
+    fetched: dict[str, dict[str, Any]] = {}
+    if not isinstance(rows, list):
+        return fetched
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid:
+            continue
+        ctx = _first_positive_int(
+            item, ("context_length", "contextWindowTokens", "max_model_len", "context_window"), 4096
+        )
+        out_max = _first_positive_int(
+            item, ("max_output_tokens", "maxOutputTokens", "max_completion_tokens"), 1024
+        )
+        uncapped = (
+            ("maxOutputTokens" in item and item["maxOutputTokens"] is None)
+            or ("max_output_tokens" in item and item["max_output_tokens"] is None)
+        )
+        params = item.get("supported_parameters")
+        supports_re = ("reasoning_effort" in params) if isinstance(params, list) else None
+        fetched[mid] = {
+            "context_tokens": ctx,
+            "max_output_tokens": out_max,
+            "output_uncapped": uncapped,
+            "supports_reasoning_effort": supports_re,
+        }
+    return fetched
+
+
+def list_v1_models(force_refresh: bool = False, timeout: float = 5.0) -> dict[str, Any]:
+    """Query the configured `/v1/models` endpoint (provider-agnostic) and return discovered model IDs."""
+    cfg = get_v1_settings()
+    base = cfg["base_url"]
+    provider = cfg["provider"]
+    if not base:
+        return {"ok": False, "provider": provider, "base_url": base, "models": [], "error": "no /v1 base URL configured"}
+    if not cfg["api_key"] and not is_local_endpoint(base):
+        return {
+            "ok": False,
+            "provider": provider,
+            "base_url": base,
+            "models": [],
+            "error": cfg["key_unavailable_reason"] or "no Cloud API key configured",
+        }
+    if force_refresh:
+        with _STATE_LOCK:
+            _MODEL_INFO_CACHE.pop(base, None)
+    with _STATE_LOCK:
+        cached = _MODEL_INFO_CACHE.get(base)
+    if cached is not None and not force_refresh:
+        return {"ok": True, "provider": provider, "base_url": base, "models": sorted(cached.keys())}
+
+    try:
+        resp = _http_get(f"{base}/models", headers=_auth_headers(cfg["api_key"]), timeout=timeout)
+        _check_quota_or_budget(resp, cfg["api_key"])
+        if resp.status_code != 200:
+            return {
+                "ok": False,
+                "provider": provider,
+                "base_url": base,
+                "models": [],
+                "error": f"HTTP {resp.status_code}: {resp.text[:160]}",
+            }
+        fetched = _parse_v1_models_payload(resp.json() if resp.content else {})
+        with _STATE_LOCK:
+            _MODEL_INFO_CACHE[base] = fetched
+        return {"ok": True, "provider": provider, "base_url": base, "models": sorted(fetched.keys())}
+    except V1QuotaError as exc:
+        return {"ok": False, "provider": provider, "base_url": base, "models": [], "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "provider": provider, "base_url": base, "models": [], "error": f"{type(exc).__name__}: {exc}"}
+
+
 def get_v1_model_info(model: str) -> dict[str, Any]:
     """Return context_tokens, max_output_tokens, output_uncapped, and supports_reasoning_effort via `/v1/models` + `/v1/pricing`."""
     cfg = get_v1_settings()
@@ -370,37 +519,7 @@ def get_v1_model_info(model: str) -> dict[str, Any]:
         try:
             resp = _http_get(f"{base}/models", headers=_auth_headers(cfg["api_key"]), timeout=4.0)
             if resp.status_code == 200 and resp.content:
-                body = resp.json()
-                rows = body.get("data") if isinstance(body, dict) else body
-                if isinstance(rows, list):
-                    for item in rows:
-                        if not isinstance(item, dict):
-                            continue
-                        mid = str(item.get("id") or "").strip()
-                        if not mid:
-                            continue
-                        ctx = _first_positive_int(
-                            item, ("context_length", "contextWindowTokens", "max_model_len", "context_window"), 4096
-                        )
-                        out_max = _first_positive_int(
-                            item, ("max_output_tokens", "maxOutputTokens", "max_completion_tokens"), 1024
-                        )
-                        uncapped = (
-                            ("maxOutputTokens" in item and item["maxOutputTokens"] is None)
-                            or ("max_output_tokens" in item and item["max_output_tokens"] is None)
-                        )
-                        params = item.get("supported_parameters")
-                        supports_re = (
-                            ("reasoning_effort" in params)
-                            if isinstance(params, list)
-                            else None
-                        )
-                        fetched[mid] = {
-                            "context_tokens": ctx,
-                            "max_output_tokens": out_max,
-                            "output_uncapped": uncapped,
-                            "supports_reasoning_effort": supports_re,
-                        }
+                fetched = _parse_v1_models_payload(resp.json())
         except Exception:
             pass
 
@@ -505,7 +624,7 @@ def websearch(
         },
         timeout=timeout,
     )
-    _check_402(resp, cfg["api_key"])
+    _check_quota_or_budget(resp, cfg["api_key"])
     if resp.status_code != 200:
         raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
 
@@ -556,7 +675,7 @@ def scrape_markdown(url: str, timeout: float = 20.0) -> str:
         json={"url": clean_url, "format": "markdown"},
         timeout=timeout,
     )
-    _check_402(resp, cfg["api_key"])
+    _check_quota_or_budget(resp, cfg["api_key"])
     if resp.status_code != 200:
         return ""
 
@@ -593,7 +712,7 @@ def convert_document(file_path: str, filename: str | None = None, timeout: float
             data={"to_formats": "md"},
             timeout=timeout,
         )
-    _check_402(resp, cfg["api_key"])
+    _check_quota_or_budget(resp, cfg["api_key"])
     if resp.status_code != 200:
         return ""
 
@@ -635,7 +754,7 @@ def rerank(
         },
         timeout=timeout,
     )
-    _check_402(resp, cfg["api_key"])
+    _check_quota_or_budget(resp, cfg["api_key"])
     if resp.status_code != 200:
         return []
 
@@ -713,7 +832,7 @@ def sync_skill(record: dict[str, Any], timeout: float = 10.0) -> str | None:
 
     if not skill_id:
         list_resp = _http_get(f"{base}/skills", headers=headers, timeout=timeout)
-        _check_402(list_resp, cfg["api_key"])
+        _check_quota_or_budget(list_resp, cfg["api_key"])
         if list_resp.status_code == 200:
             body = list_resp.json() if list_resp.content else {}
             skills_list = body.get("data") if isinstance(body, dict) else body
@@ -737,7 +856,7 @@ def sync_skill(record: dict[str, Any], timeout: float = 10.0) -> str | None:
             json=payload,
             timeout=timeout,
         )
-    _check_402(resp, cfg["api_key"])
+    _check_quota_or_budget(resp, cfg["api_key"])
     if resp.status_code not in (200, 201):
         return None
 
@@ -755,6 +874,7 @@ def resolve_v1_tier_model(tier: str = "fast", has_vision: bool = False, sensitiv
     cfg = get_v1_settings()
     preset = PROVIDER_ROLE_DEFAULTS.get(cfg["provider"], {})
     is_private = bool(sensitive or cfg["routing_policy"] == "private_tee")
+    is_zdr = cfg["routing_policy"] == "sovereign_zdr"
     clean_tier = (tier or "fast").strip().lower()
 
     if has_vision or clean_tier in ("vision", "multimodal"):
@@ -765,13 +885,19 @@ def resolve_v1_tier_model(tier: str = "fast", has_vision: bool = False, sensitiv
                 or preset.get("vision")
                 or cfg["default_model"]
             )
+        if is_zdr:
+            return cfg["vision_model"] or preset.get("zdr_vision") or preset.get("vision") or cfg["default_model"]
         return cfg["vision_model"] or preset.get("vision") or cfg["default_model"]
 
-    if is_private and (
-        clean_tier in ("plan", "deep_plan", "deep_recovery", "deep", "pro", "architect", "coding", "private")
-        or cfg["routing_policy"] == "private_tee"
-    ):
+    if is_private:
+        if clean_tier == "fast":
+            return cfg["private_model"] or preset.get("private_fast") or preset.get("private") or cfg["default_model"]
         return cfg["private_model"] or preset.get("private") or cfg["default_model"]
+
+    if is_zdr:
+        if clean_tier == "fast":
+            return cfg["fast_model"] or preset.get("zdr_fast") or preset.get("zdr_deep") or cfg["default_model"]
+        return preset.get("zdr_deep") or cfg["default_model"]
 
     if clean_tier in ("plan", "deep_plan", "deep_recovery"):
         return cfg["default_model"] or preset.get("deep") or DEEP_CLOUD_MODEL
@@ -794,12 +920,15 @@ def systemone_decide(
     state: str,
     questions: dict[str, dict[str, Any]],
     *,
+    sensitive: bool = False,
     timeout: float = 6.0,
 ) -> dict[str, Any] | None:
-    """Call `/v1/systemone` for calibrated non-prose decisions."""
-    if not state or not questions or not is_v1_enabled(require_coop_extensions=False):
+    """Call `/v1/systemone` for calibrated non-prose decisions (Green/Auto routes only)."""
+    if sensitive or not state or not questions or not is_v1_enabled(require_coop_extensions=False):
         return None
     cfg = get_v1_settings()
+    if cfg["routing_policy"] in ("local_only", "private_tee", "sovereign_zdr"):
+        return None
     if not supports_systemone(cfg["base_url"]):
         return None
     try:
@@ -809,14 +938,80 @@ def systemone_decide(
             json={"model": "metis", "state": str(state), "questions": questions},
             timeout=timeout,
         )
-        _check_402(resp, cfg["api_key"])
+        _check_quota_or_budget(resp, cfg["api_key"])
         if resp.status_code != 200:
             return None
         return resp.json() if resp.content else None
     except V1QuotaError:
         raise
+    except requests.ConnectionError:
+        mark_endpoint_unreachable(cfg["base_url"])
+        return None
     except Exception:
         return None
+
+
+def generate_image(
+    prompt: str,
+    *,
+    size: str = "1024x1024",
+    model: str | None = None,
+    timeout: float = 60.0,
+) -> tuple[bytes, str, str]:
+    """Generate a general non-portrait image via `POST /v1/images/generations`.
+
+    Returns `(image_bytes, extension, model_used)`. Raises RuntimeError / V1QuotaError on failure.
+    """
+    clean_prompt = (prompt or "").strip()
+    if not clean_prompt:
+        raise ValueError("Image prompt is required.")
+    reason = v1_unavailable_reason(require_coop_extensions=False)
+    if reason:
+        raise RuntimeError(f"/v1/images/generations unavailable ({reason})")
+
+    cfg = get_v1_settings()
+    preset = PROVIDER_ROLE_DEFAULTS.get(cfg["provider"], {})
+    chosen_model = (model or "").strip() or cfg.get("image_model") or preset.get("image") or ""
+    if not chosen_model:
+        raise RuntimeError(
+            f"No image model configured for {cfg['base_url']}. Set `cloud_image_model` in Settings (e.g. 'regolo/qwen-image')."
+        )
+
+    endpoint_url = f"{cfg['base_url']}/images/generations"
+    try:
+        resp = _http_post(
+            endpoint_url,
+            headers=_auth_headers(cfg["api_key"]),
+            json={"model": chosen_model, "prompt": clean_prompt, "n": 1, "size": size},
+            timeout=timeout,
+        )
+    except requests.ConnectionError as exc:
+        mark_endpoint_unreachable(cfg["base_url"])
+        raise RuntimeError(f"POST {endpoint_url} unreachable: {exc}") from exc
+
+    _check_quota_or_budget(resp, cfg["api_key"])
+    if resp.status_code != 200:
+        raise RuntimeError(f"POST {endpoint_url} HTTP {resp.status_code} (model={chosen_model}): {resp.text[:300]}")
+
+    body = resp.json() if resp.content else {}
+    items = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        raise RuntimeError(f"POST {endpoint_url} returned empty `data` payload.")
+
+    first = items[0]
+    b64_data = str(first.get("b64_json") or "").strip()
+    if b64_data:
+        raw_bytes = base64.b64decode(b64_data)
+    elif first.get("url"):
+        dl = _http_get(str(first["url"]), timeout=30.0)
+        if dl.status_code != 200 or not dl.content:
+            raise RuntimeError(f"Failed to fetch generated image URL (HTTP {dl.status_code}).")
+        raw_bytes = dl.content
+    else:
+        raise RuntimeError(f"POST {endpoint_url} item contained neither `b64_json` nor `url`.")
+
+    ext = ".png" if raw_bytes[:8] == b"\x89PNG\r\n\x1a\n" else (".webp" if raw_bytes[:4] == b"RIFF" else ".jpg")
+    return raw_bytes, ext, chosen_model
 
 
 _INT_TOOL_ARG_KEYS = frozenset({"start_line", "end_line", "timeout"})
@@ -1076,14 +1271,18 @@ def chat_completion_step(
             pass
 
     endpoint_url = f"{cfg['base_url']}/chat/completions"
-    resp = _http_post(
-        endpoint_url,
-        headers=_auth_headers(cfg["api_key"]),
-        json=payload,
-        stream=True,
-        timeout=(15.0, max(30.0, float(timeout))),
-    )
-    _check_402(resp, cfg["api_key"])
+    try:
+        resp = _http_post(
+            endpoint_url,
+            headers=_auth_headers(cfg["api_key"]),
+            json=payload,
+            stream=True,
+            timeout=(15.0, max(30.0, float(timeout))),
+        )
+    except requests.ConnectionError as exc:
+        mark_endpoint_unreachable(cfg["base_url"])
+        raise RuntimeError(f"POST {endpoint_url} unreachable: {exc}") from exc
+    _check_quota_or_budget(resp, cfg["api_key"])
     if resp.status_code != 200:
         raise RuntimeError(f"POST {endpoint_url} HTTP {resp.status_code} (model={chosen_model}): {resp.text[:400]}")
 
