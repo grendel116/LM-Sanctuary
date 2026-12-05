@@ -54,7 +54,7 @@ cargo build --release --workspace
 ## Adding Models (Optional)
 
 * **Local chat**: `.gguf` files in `data/sanctuary/models/llm/` (LM Studio models auto-detected).
-* **Actor SLM sidecar (Oasis dialogue)**: lightweight `.gguf` models in `data/sanctuary/models/slm/` (or downloadable from **Oasis Builder → Character → Actor SLM Sidecar**).
+* **Actor SLM sidecar (Oasis dialogue and behavior)**: lightweight `.gguf` models in `data/sanctuary/models/slm/` (or downloadable from **Oasis Builder → Character → Actor SLM Sidecar**). Oasis does not fall back to Sanctuary's main model; character prompts use the card's description and response instructions.
 * **Local portraits**: Stable Diffusion / SDXL checkpoints in `data/sanctuary/models/checkpoints/`.
 * **Cloud `/v1` (optional)**: set any OpenAI-compatible `/v1` base URL (such as `https://gateway.inference.coop/v1`) and Bearer key in **Settings → Project**, then click **Sync** to pull live `/v1/models`.
 

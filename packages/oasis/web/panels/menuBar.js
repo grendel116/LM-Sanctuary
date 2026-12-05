@@ -71,6 +71,7 @@ function buildMenus(state, actions) {
       label: 'Character',
       items: [
         { label: 'Actor Forms', onSelect: () => actions.filterCategory('Actor') },
+        { label: 'Monster Recipes (Slimes, Wisps)', onSelect: () => actions.filterCategory('MonsterRecipe') },
         { label: 'Animation Forms (3D Studio)', onSelect: () => actions.filterCategory('Animation') },
         { label: 'Behavior Packages', onSelect: () => actions.filterCategory('BehaviorPackage') },
         { label: 'Behavior Actions', onSelect: () => actions.filterCategory('BehaviorAction') },

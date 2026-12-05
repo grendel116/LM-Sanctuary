@@ -19,7 +19,7 @@ from typing import Any
 import requests
 
 from sanctuary.runners.local_server import SERVER_EXE, _win_no_window_kwargs
-from sanctuary.variables.settings import LOCAL_SERVER_URL, PROGRAMS_DIR, get_local_server_headers
+from sanctuary.variables.settings import PROGRAMS_DIR
 from shell.paths import SANCTUARY_DATA_DIR
 
 SLM_PORT = int(os.getenv("OASIS_SLM_PORT", "8082"))
@@ -64,6 +64,7 @@ _SLM_STARTING: bool = False
 _LAST_START_ERROR: str | None = None
 _TURNS_LOCK = threading.Lock()
 _ACTOR_TURNS: dict[str, deque[dict[str, str]]] = {}
+MAX_ACTOR_TURNS = 10
 _DOWNLOAD_LOCK = threading.Lock()
 _DOWNLOAD_STATE: dict[str, Any] = {
     "downloading": False,
@@ -174,32 +175,9 @@ def check_slm_health() -> bool:
         return False
 
 
-def _resolve_active_chat_endpoint() -> tuple[str | None, dict[str, str]]:
-    """Returns (chat_completions_url, headers) for :8082 sidecar or active Sanctuary local llama-server."""
+def _resolve_slm_chat_endpoint() -> tuple[str | None, dict[str, str]]:
     if check_slm_health():
         return f"{SLM_SERVER_URL}/v1/chat/completions", {"Content-Type": "application/json"}
-
-    candidates: list[str] = []
-    for raw in (LOCAL_SERVER_URL, "http://127.0.0.1:1234", "http://127.0.0.1:8080"):
-        u = str(raw or "").strip().rstrip("/")
-        if not u:
-            continue
-        if u.endswith("/v1/chat/completions"):
-            base = u[: -len("/v1/chat/completions")]
-        elif u.endswith("/v1"):
-            base = u[: -len("/v1")]
-        else:
-            base = u
-        if base and base != SLM_SERVER_URL and base not in candidates:
-            candidates.append(base)
-
-    for base in candidates:
-        try:
-            r = _HTTP.get(f"{base}/health", timeout=0.35)
-            if r.status_code == 200:
-                return f"{base}/v1/chat/completions", get_local_server_headers()
-        except requests.RequestException:
-            continue
     return None, {}
 
 
@@ -474,6 +452,8 @@ def build_slm_messages(
     *,
     card: dict[str, Any] | None,
     inline_persona: str | None,
+    actor_name: str | None,
+    user_name: str,
     package_id: str,
     goal_directive: str,
     allowed_actions: list[str],
@@ -483,15 +463,11 @@ def build_slm_messages(
     history: list[dict[str, str]],
     trigger: str = "periodic",
 ) -> list[dict[str, str]]:
-    name = (card or {}).get("name") or "NPC"
+    name = (card or {}).get("name") or actor_name or "NPC"
     sys_parts = [f"You are {name} inside a 3D interactive world."]
     if card:
         if card.get("description"):
             sys_parts.append(f"Character: {card['description']}")
-        if card.get("personality"):
-            sys_parts.append(f"Personality: {card['personality']}")
-        if card.get("scenario"):
-            sys_parts.append(f"Setting: {card['scenario']}")
         if card.get("system_prompt"):
             sys_parts.append(f"Style: {card['system_prompt']}")
     elif inline_persona:
@@ -510,15 +486,36 @@ def build_slm_messages(
     sys_parts.append(
         f"Active BehaviorPackage ({package_id}): {goal_directive}\n"
         f"Pick one action strictly from {json.dumps(allowed_actions)}. {priority_note}\n"
-        "Respond with JSON only: {\"action\": string, \"speech\": \"1-2 short natural spoken sentences only, no asterisks or stage directions\"}. /no_think"
+        f"The speaking user is {user_name}. Stay in character and answer {user_name}'s latest "
+        "message directly before discussing anything else. Never copy, paraphrase, or reuse "
+        "recent assistant wording. Do not repeat the same greeting or offer across turns. "
+        "Use the current situation and nearby objects rather than generic filler. "
+        "Use 1-2 short natural spoken sentences; no asterisks or stage directions. "
+        'Respond with JSON only: {"action": string, "speech": string}. /no_think'
     )
     messages: list[dict[str, str]] = [{"role": "system", "content": "\n".join(sys_parts)}]
     for turn in history:
         messages.append(turn)
 
     user_ctx = f"Perception: {json.dumps(perception, separators=(',', ':'))}"
+    recent_speech = [
+        str(turn.get("content") or "").strip()
+        for turn in history
+        if turn.get("role") == "assistant"
+    ][-3:]
+    if recent_speech:
+        user_ctx += (
+            "\nRecent assistant replies (do not repeat their wording or opening): "
+            + json.dumps(recent_speech)
+        )
     if player_message:
-        user_ctx += f"\nVisitor says: {player_message}\nReply directly to Visitor in spoken words inside \"speech\"."
+        user_ctx += (
+            f"\n{user_name} says: {player_message}"
+            "\nReply directly to Visitor in spoken words inside \"speech\". "
+            "If Visitor asks what to do or for ideas, propose 1-2 concrete options "
+            "from the \"actions\" list in Perception (by their human-readable label), "
+            "or something visible in \"nearby\" — never just repeat Visitor's question."
+        )
     elif trigger == "talk_open":
         user_ctx += "\nVisitor just stepped up to speak with you. Greet them warmly in 1-2 short spoken sentences inside \"speech\"."
     else:
@@ -552,6 +549,8 @@ def _parse_slm_json_response(raw_content: str, allowed_actions: list[str], expec
 
 def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
     actor_id = str(payload.get("actor_id") or "sebile_01").strip()
+    actor_name = str(payload.get("actor_name") or "").strip() or None
+    user_name = str(payload.get("user_name") or "Visitor").strip() or "Visitor"
     card_id = str(payload.get("card_id") or "").strip() or None
     inline_persona = str(payload.get("inline_persona") or "").strip() or None
     package_id = str(payload.get("package_id") or "default").strip()
@@ -573,14 +572,14 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
     if card_id:
         card, theme = load_public_card_and_theme(card_id)
 
-    speaker_name = (card or {}).get("name") or actor_id
+    speaker_name = (card or {}).get("name") or actor_name or actor_id
 
-    chat_url, chat_headers = _resolve_active_chat_endpoint()
+    chat_url, chat_headers = _resolve_slm_chat_endpoint()
     if not chat_url and _SLM_STARTING and trigger in ("talk_open", "player_chat", "beckon"):
         wait_deadline = time.monotonic() + 12.0
         while _SLM_STARTING and time.monotonic() < wait_deadline:
             time.sleep(0.2)
-            chat_url, chat_headers = _resolve_active_chat_endpoint()
+            chat_url, chat_headers = _resolve_slm_chat_endpoint()
             if chat_url:
                 break
 
@@ -599,7 +598,7 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
         elif dl_now.get("error"):
             notice = f"SLM download error: {dl_now.get('error')}"
         else:
-            notice = "Local LLM/SLM offline — start Local Server or download SLM in Oasis Builder."
+            notice = "Actor SLM offline — start or download an SLM in Oasis Builder."
 
         if trigger == "talk_open" and card and card.get("first_mes"):
             spk = _extract_spoken_only(card["first_mes"])
@@ -643,16 +642,18 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
             "theme": theme,
             "action": default_action,
             "speech": "",
-            "offline_notice": notice if trigger == "talk_open" else None,
+            "offline_notice": notice if trigger in ("talk_open", "player_chat") else None,
         }
 
     with _TURNS_LOCK:
-        hist_buf = _ACTOR_TURNS.setdefault(actor_id, deque(maxlen=6))
+        hist_buf = _ACTOR_TURNS.setdefault(actor_id, deque(maxlen=MAX_ACTOR_TURNS))
         history = list(hist_buf)
 
     messages = build_slm_messages(
         card=card,
         inline_persona=inline_persona,
+        actor_name=actor_name,
+        user_name=user_name,
         package_id=package_id,
         goal_directive=goal_directive,
         allowed_actions=allowed_actions,
@@ -665,18 +666,22 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
 
     body: dict[str, Any] = {
         "messages": messages,
-        "temperature": 0.65,
+        "temperature": 0.82,
+        "top_p": 0.92,
+        "frequency_penalty": 0.35,
+        "presence_penalty": 0.25,
         "max_tokens": 180,
         "chat_template_kwargs": {"enable_thinking": False},
         "response_format": {"type": "json_object"},
     }
-
     resp = _HTTP.post(chat_url, headers=chat_headers, json=body, timeout=22.0)
     if resp.status_code == 400:
         body.pop("response_format", None)
         resp = _HTTP.post(chat_url, headers=chat_headers, json=body, timeout=22.0)
     resp.raise_for_status()
     data = resp.json()
+    if isinstance(data.get("error"), dict):
+        raise requests.RequestException(str(data["error"].get("message") or "Actor SLM error"))
     raw_content = (
         ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "{}"
     )
@@ -685,7 +690,7 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
 
     if player_message or speech:
         with _TURNS_LOCK:
-            buf = _ACTOR_TURNS.setdefault(actor_id, deque(maxlen=6))
+            buf = _ACTOR_TURNS.setdefault(actor_id, deque(maxlen=MAX_ACTOR_TURNS))
             if player_message:
                 buf.append({"role": "user", "content": player_message})
             if speech:

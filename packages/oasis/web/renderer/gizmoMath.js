@@ -371,7 +371,7 @@ export function pickRenderedDraw(
     if (!gm || !gm.bounds || !gm.positions || !gm.indices) continue;
     testedRefsWithMesh.add(d.refId);
 
-    const model = mat4ModelEuler(d.pos || [0, 0, 0], d.rotDeg || [0, 0, 0], d.scale || [1, 1, 1]);
+    const model = d.customModelMat || mat4ModelEuler(d.pos || [0, 0, 0], d.rotDeg || [0, 0, 0], d.scale || [1, 1, 1]);
     const invModel = mat4Invert(model);
     if (!invModel) continue;
 

@@ -1,0 +1,32 @@
+- record_type: "Prefab"
+  local_id: 0x00011B
+  editor_id: "core:prefab_ember_brazier"
+  keywords: ["core:kw_heat_source", "core:kw_luminous"]
+  data:
+    display_name: "Ember Brazier Prefab"
+    members:
+      - ref_id: "brazier"
+        base: "core:object_ember_brazier"
+        offset_m: [0.0, 0.525, 0.0]
+        activators:
+          - id: "warm_hands"
+            activator: "core:activator_warm_hands"
+            offset: [0.0, 0.40, 0.0]
+      - ref_id: "light"
+        base: "core:light_ember_brazier"
+        offset_m: [0.0, 0.52, 0.0]
+      - ref_id: "flame_center"
+        base: "core:particle_brazier_flame"
+        offset_m: [0.0, 1.0, 0.0]
+      - ref_id: "flame_left"
+        base: "core:particle_brazier_flame"
+        offset_m: [-0.12, 0.98, 0.0]
+      - ref_id: "flame_right"
+        base: "core:particle_brazier_flame"
+        offset_m: [0.12, 0.98, 0.0]
+      - ref_id: "flame_front"
+        base: "core:particle_brazier_flame"
+        offset_m: [0.0, 0.98, 0.12]
+      - ref_id: "flame_back"
+        base: "core:particle_brazier_flame"
+        offset_m: [0.0, 0.98, -0.12]

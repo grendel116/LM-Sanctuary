@@ -692,6 +692,95 @@ pub fn gen_lounge_glb() -> GlbMesh {
     b.build()
 }
 
+pub fn gen_side_table_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_box([0.0, 0.525, 0.0], [0.70, 0.07, 0.56]);
+    for x in [-0.29f32, 0.29] {
+        for z in [-0.22f32, 0.22] {
+            b.add_box([x, 0.255, z], [0.052, 0.51, 0.052]);
+        }
+    }
+    for z in [-0.22f32, 0.22] {
+        b.add_box([0.0, 0.43, z], [0.60, 0.10, 0.04]);
+    }
+    for x in [-0.29f32, 0.29] {
+        b.add_box([x, 0.43, 0.0], [0.04, 0.10, 0.40]);
+    }
+    b.build()
+}
+
+pub fn gen_candle_menorah_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_lathe_rings(
+        &[
+            ([0.0, 0.01, 0.0], 0.14, 0.12),
+            ([0.0, 0.04, 0.0], 0.14, 0.12),
+            ([0.0, 0.07, 0.0], 0.08, 0.07),
+        ],
+        16,
+    );
+    b.add_swept_tube(
+        &[[0.0, 0.06, 0.0], [0.0, 0.25, 0.0], [0.0, 0.49, 0.0]],
+        &[0.025, 0.018, 0.014],
+        12,
+    );
+
+    for sign in [-1.0f32, 1.0] {
+        for x in [0.08f32, 0.16, 0.24] {
+            b.add_swept_tube(
+                &[
+                    [0.0, 0.16, 0.0],
+                    [sign * x * 0.34, 0.23, 0.0],
+                    [sign * x * 0.72, 0.34, 0.0],
+                    [sign * x, 0.42, 0.0],
+                ],
+                &[0.014, 0.013, 0.012, 0.014],
+                10,
+            );
+            b.add_lathe_rings(
+                &[
+                    ([sign * x, 0.40, 0.0], 0.025, 0.025),
+                    ([sign * x, 0.42, 0.0], 0.031, 0.031),
+                    ([sign * x, 0.43, 0.0], 0.022, 0.022),
+                ],
+                12,
+            );
+        }
+    }
+    b.add_lathe_rings(
+        &[
+            ([0.0, 0.48, 0.0], 0.025, 0.025),
+            ([0.0, 0.50, 0.0], 0.031, 0.031),
+            ([0.0, 0.51, 0.0], 0.022, 0.022),
+        ],
+        12,
+    );
+    b.build()
+}
+
+pub fn gen_menorah_candles_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    for (x, base_y) in [
+        (0.0f32, 0.51),
+        (-0.08, 0.43),
+        (0.08, 0.43),
+        (-0.16, 0.43),
+        (0.16, 0.43),
+        (-0.24, 0.43),
+        (0.24, 0.43),
+    ] {
+        b.add_lathe_rings(
+            &[
+                ([x, base_y, 0.0], 0.021, 0.021),
+                ([x, base_y + 0.12, 0.0], 0.021, 0.021),
+                ([x, base_y + 0.13, 0.0], 0.018, 0.018),
+            ],
+            12,
+        );
+    }
+    b.build()
+}
+
 pub fn gen_wall_sconce_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
     // Wrought-iron wall backplate + curved arm + flared sconce cup + ember core
@@ -1228,6 +1317,9 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
         (core_m.join("furniture/plush_cushion.glb"), gen_plush_cushion_glb().to_glb_bytes()),
         (core_m.join("furniture/ember_brazier.glb"), gen_ember_brazier_glb().to_glb_bytes()),
         (core_m.join("furniture/lounge.glb"), gen_lounge_glb().to_glb_bytes()),
+        (core_m.join("furniture/side_table.glb"), gen_side_table_glb().to_glb_bytes()),
+        (core_m.join("furniture/candle_menorah.glb"), gen_candle_menorah_glb().to_glb_bytes()),
+        (core_m.join("furniture/menorah_candles.glb"), gen_menorah_candles_glb().to_glb_bytes()),
         (core_m.join("furniture/wall_sconce.glb"), gen_wall_sconce_glb().to_glb_bytes()),
         (core_m.join("furniture/display_mount.glb"), gen_display_mount_glb().to_glb_bytes()),
         (core_m.join("weapons/runed_warhammer.glb"), gen_warhammer_glb(skel.as_ref()).to_glb_bytes()),
@@ -1385,6 +1477,9 @@ mod tests {
             gen_plush_cushion_glb(),
             gen_ember_brazier_glb(),
             gen_lounge_glb(),
+            gen_side_table_glb(),
+            gen_candle_menorah_glb(),
+            gen_menorah_candles_glb(),
             gen_wall_sconce_glb(),
             gen_display_mount_glb(),
             gen_warhammer_glb(None),

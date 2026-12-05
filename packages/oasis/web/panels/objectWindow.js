@@ -4,7 +4,7 @@ const TREE_GROUPS = [
   {
     id: 'Actors',
     label: 'Actors',
-    children: ['Actor', 'Skeleton', 'BodyPreset', 'BodyPhysics', 'Animation', 'BehaviorPackage', 'BehaviorAction'],
+    children: ['Actor', 'MonsterRecipe', 'Skeleton', 'BodyPreset', 'BodyPhysics', 'Animation', 'BehaviorPackage', 'BehaviorAction'],
   },
   {
     id: 'Items',
@@ -14,7 +14,7 @@ const TREE_GROUPS = [
   {
     id: 'WorldObjects',
     label: 'WorldObjects',
-    children: ['Object', 'Architecture', 'Furniture', 'Light', 'Activator', 'BuildingPiece'],
+    children: ['Object', 'Architecture', 'Furniture', 'Light', 'Activator', 'BuildingPiece', 'Prefab'],
   },
   {
     id: 'WorldData',
@@ -24,7 +24,7 @@ const TREE_GROUPS = [
   {
     id: 'SpecialEffect',
     label: 'SpecialEffect',
-    children: ['ShaderFeatureOverride'],
+    children: ['ParticleEmitter', 'Substance', 'Basin', 'FluidEmitter', 'ShaderFeatureOverride'],
   },
 ];
 
@@ -251,7 +251,12 @@ export function renderObjectWindow(
       rec.record_type === 'Item' ||
       rec.record_type === 'Object' ||
       rec.record_type === 'Actor' ||
-      rec.record_type === 'Light';
+      rec.record_type === 'Light' ||
+      rec.record_type === 'Prefab' ||
+      rec.record_type === 'BuildingPiece' ||
+      rec.record_type === 'ParticleEmitter' ||
+      rec.record_type === 'Basin' ||
+      rec.record_type === 'FluidEmitter';
     if (placeable) {
       tr.draggable = true;
       tr.title = 'Drag into 3D Preview to place, right-click for New / Copy / Delete, or double-click to inspect';

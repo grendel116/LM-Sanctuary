@@ -81,20 +81,20 @@ data:
       position: [3.65, 0.12, -0.3]
       rotation_deg: [0.0, -75.0, 0.0]
     - ref_id: "brazier_nw"
-      base: "core:object_ember_brazier"
-      position: [-4.2, 0.52, -4.2]
+      base: "core:prefab_ember_brazier"
+      position: [-4.25, 0.0, -4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_ne"
-      base: "core:object_ember_brazier"
-      position: [4.2, 0.52, -4.2]
+      base: "core:prefab_ember_brazier"
+      position: [4.25, 0.0, -4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_sw"
-      base: "core:object_ember_brazier"
-      position: [-4.2, 0.52, 4.2]
+      base: "core:prefab_ember_brazier"
+      position: [-4.25, 0.0, 4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_se"
-      base: "core:object_ember_brazier"
-      position: [4.2, 0.52, 4.2]
+      base: "core:prefab_ember_brazier"
+      position: [4.25, 0.0, 4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "display_mount_north"
       base: "core:object_display_mount"

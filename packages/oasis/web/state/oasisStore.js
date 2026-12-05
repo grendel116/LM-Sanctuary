@@ -74,6 +74,8 @@ function createInitialState() {
     gizmoMode: 'translate', // 'select' | 'translate' | 'rotate' | 'scale'
     snapGrid: true,
     gridStep: 0.25,
+    activePlane: 0,
+    hideAbovePlane: false,
     snapAngle: true,
     angleStep: 15,
     cameraCommand: null,

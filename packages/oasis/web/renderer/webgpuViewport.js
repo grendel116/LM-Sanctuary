@@ -285,7 +285,7 @@ function resolveLightRecord(lightRec, pos, rotDeg = [0, 0, 0], overrides = {}) {
 function buildLightWireframeVertices(lights) {
   const verts = [];
   const pushSeg = (ax, ay, az, bx, by, bz) => {
-    verts.push(ax, ay, az, bx, by, bz);
+    verts.push(ax, ay, az, 1.0, 0.78, 0.25, bx, by, bz, 1.0, 0.78, 0.25);
   };
   for (const l of lights) {
     const [px, py, pz] = l.position;
@@ -327,6 +327,53 @@ function buildLightWireframeVertices(lights) {
         pushSeg(px + Math.cos(a0) * r, py, pz + Math.sin(a0) * r, px + Math.cos(a1) * r, py, pz + Math.sin(a1) * r);
         pushSeg(px + Math.cos(a0) * r, py + Math.sin(a0) * r, pz, px + Math.cos(a1) * r, py + Math.sin(a1) * r, pz);
       }
+    }
+  }
+  return new Float32Array(verts);
+}
+
+function buildGridAndPlacementWireframe(state, placementEditorId, placementRecord) {
+  const verts = [];
+  const pushSeg = (ax, ay, az, bx, by, bz, color) => {
+    verts.push(ax, ay, az, color[0], color[1], color[2], bx, by, bz, color[0], color[1], color[2]);
+  };
+
+  if (state.snapGrid) {
+    const step = Number(state.gridStep) || 0.25;
+    const y = (Number(state.activePlane) || 0) * 3.0;
+    const extent = 8.0;
+    const gridColor = [0.24, 0.36, 0.48];
+    for (let x = -extent; x <= extent + 1e-5; x += step) {
+      pushSeg(x, y, -extent, x, y, extent, gridColor);
+    }
+    for (let z = -extent; z <= extent + 1e-5; z += step) {
+      pushSeg(-extent, y, z, extent, y, z, gridColor);
+    }
+  }
+
+  if (placementEditorId && placementRecord) {
+    const pos = placementRecord.position || [0, 0, 0];
+    const y = (Number(state.activePlane) || 0) * 3.0;
+    if (placementRecord.recordType === 'BuildingPiece') {
+      const span = Array.isArray(placementRecord.tileSpan) ? placementRecord.tileSpan : [1, 1];
+      const flags = Number(placementRecord.collisionFlags) || 0;
+      const solid = (flags & 1) !== 0 || (flags & (1 << 7)) !== 0;
+      const losPassable = (flags & (1 << 1)) !== 0;
+      const color = solid ? [1.0, 0.28, 0.28] : losPassable ? [1.0, 0.72, 0.22] : [0.28, 0.82, 0.52];
+      const hx = span[0] * 1.0;
+      const hz = span[1] * 1.0;
+      const x0 = pos[0] - hx;
+      const x1 = pos[0] + hx;
+      const z0 = pos[2] - hz;
+      const z1 = pos[2] + hz;
+      pushSeg(x0, y + 0.012, z0, x1, y + 0.012, z0, color);
+      pushSeg(x1, y + 0.012, z0, x1, y + 0.012, z1, color);
+      pushSeg(x1, y + 0.012, z1, x0, y + 0.012, z1, color);
+      pushSeg(x0, y + 0.012, z1, x0, y + 0.012, z0, color);
+    } else if (placementRecord.recordType === 'ParticleEmitter') {
+      const color = [0.22, 0.62, 1.0];
+      pushSeg(pos[0] - 0.12, y + 0.012, pos[2], pos[0] + 0.12, y + 0.012, pos[2], color);
+      pushSeg(pos[0], y + 0.012, pos[2] - 0.12, pos[0], y + 0.012, pos[2] + 0.12, color);
     }
   }
   return new Float32Array(verts);
@@ -414,8 +461,56 @@ function bodyPresetMorphWeights(records, presetName, bodyMeshPath, slot) {
   return weights && Object.keys(weights).length ? weights : null;
 }
 
+function expandPrefabRefs(refs, byId) {
+  return refs.flatMap((ref) => {
+    const prefab = byId.get(ref.base);
+    if (prefab?.record_type !== 'Prefab' || ref.disabled) return [ref];
+    const pos = ref.position || [0, 0, 0];
+    const rot = ref.rotation_deg || [0, 0, 0];
+    const scale = ref.scale ?? 1;
+    const anchor = mat4FromQuatPos(quatFromEulerXyzDeg(rot), pos);
+    return (prefab.data?.members || []).filter((member) => !member.disabled).map((member) => {
+      if (!byId.has(member.base)) {
+        throw new Error(`Prefab ${ref.base}: member ${member.ref_id} references missing form ${member.base}`);
+      }
+      const offset = (member.offset_m || [0, 0, 0]).map((v) => v * scale);
+      const rotation = member.rotation_deg || [0, 0, 0];
+      return {
+        ...member,
+        ref_id: ref.ref_id,
+        position: [
+          pos[0] + anchor[0] * offset[0] + anchor[4] * offset[1] + anchor[8] * offset[2],
+          pos[1] + anchor[1] * offset[0] + anchor[5] * offset[1] + anchor[9] * offset[2],
+          pos[2] + anchor[2] * offset[0] + anchor[6] * offset[1] + anchor[10] * offset[2],
+        ],
+        rotation_deg: rot.map((v, i) => v + rotation[i]),
+        scale: scale * (member.scale ?? 1),
+        prefabAnchorBase: ref.base,
+      };
+    });
+  });
+}
+
+function prefabModel(ref, pos, rotDeg, scale) {
+  if (!ref.prefabAnchorBase) return undefined;
+  const model = mat4FromQuatPos(quatFromEulerXyzDeg(rotDeg), pos);
+  for (let column = 0; column < 3; column += 1) {
+    for (let row = 0; row < 3; row += 1) model[column * 4 + row] *= scale;
+  }
+  return model;
+}
+
 export function collectPreviewDraws(state, animTimeOverride = null) {
-  const { catalog, previewMode, activeCellId, selectedObjectId, selectedRefId, liveRefTransform } = state;
+  const {
+    catalog,
+    previewMode,
+    activeCellId,
+    selectedObjectId,
+    selectedRefId,
+    liveRefTransform,
+    hideAbovePlane = false,
+    activePlane = 0,
+  } = state;
   const defaultGrade = {
     exposure: 1.0,
     bloomIntensity: 0.42,
@@ -434,7 +529,27 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
 
   if (previewMode === 'object' && selectedObjectId) {
     const rec = byId.get(selectedObjectId);
-    if (rec?.record_type === 'Item' || rec?.record_type === 'Object') {
+    if (rec?.record_type === 'Prefab') {
+      const cellId = Symbol('prefab-preview-cell');
+      const preview = collectPreviewDraws({
+        ...state,
+        previewMode: 'cell',
+        activeCellId: cellId,
+        selectedRefId: null,
+        liveRefTransform: null,
+        hideAbovePlane: false,
+        catalog: {
+          ...catalog,
+          records: [...records, {
+            editor_id: cellId,
+            record_type: 'Cell',
+            data: { placed_refs: [{ ref_id: 'prefab-preview', base: rec.editor_id }] },
+          }],
+        },
+      }, animTimeOverride);
+      draws.push(...preview.draws);
+      lights.push(...preview.lights);
+    } else if (rec?.record_type === 'Item' || rec?.record_type === 'Object') {
       const hints = computePartMaterialHints(rec.data?.parts);
       draws.push({
         meshPath: rec.data?.mesh_path || null,
@@ -621,7 +736,21 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const weapRec = previewWeapId ? byId.get(previewWeapId) : null;
       if (weapRec?.data?.mesh_path && animEval) {
         const clipName = String((ae.editorId === rec.editor_id ? ae.clipName : null) || rec.data?.clip_name || '');
-        const pickupAct = (weapRec.data?.activators || []).find((a) => a.kind === 'pickup') || {};
+        const pickupAct =
+          (weapRec.data?.activators || [])
+            .map((attachment) => {
+              const activator = byId.get(attachment.activator);
+              const definition = activator?.record_type === 'Activator' ? activator.data || {} : {};
+              return {
+                ...definition,
+                ...attachment,
+                kind: attachment.kind ?? attachment.activator_kind ?? definition.activator_kind,
+                equip_slot: attachment.equip_slot ?? definition.equip_slot,
+                weapon_class: attachment.weapon_class ?? definition.weapon_class,
+                grip_euler_deg: attachment.grip_euler_deg ?? definition.grip_euler_deg,
+              };
+            })
+            .find((a) => a.kind === 'pickup') || {};
         const isShield = pickupAct.weapon_class === 'shield';
         const useLeftHand =
           clipName.includes('_lh_') ||
@@ -818,10 +947,15 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     });
   }
 
-  const effectiveRefs = resolveEffectiveRefs(cell, liveRefTransform);
+  const effectiveRefsRaw = resolveEffectiveRefs(cell, liveRefTransform);
+  const effectiveRefs = hideAbovePlane
+    ? effectiveRefsRaw.filter(
+        (ref) => (Number(ref.position?.[1]) || 0) <= (Number(activePlane) || 0) * 3.0
+      )
+    : effectiveRefsRaw;
   const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId && !r.disabled) || null;
 
-  for (const ref of effectiveRefs) {
+  for (const ref of expandPrefabRefs(effectiveRefs, byId)) {
     if (ref.disabled) continue;
     const base = byId.get(ref.base);
     if (!base) continue;
@@ -831,6 +965,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     const isSel = ref.ref_id === selectedRefId;
 
     if (base.record_type === 'Light') {
+      if (ref.prefabAnchorBase && ref.light_enabled === false && !base.data?.mesh_path) continue;
       const off = base.data?.emit_offset || [0, 0, 0];
       const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
       const sy = Math.sin(yaw);
@@ -838,19 +973,22 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const ox = off[0] * cy + off[2] * sy;
       const oz = -off[0] * sy + off[2] * cy;
       const emitWorldPos = [pos[0] + ox * sc, pos[1] + off[1] * sc, pos[2] + oz * sc];
-      lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
+      if (!ref.prefabAnchorBase || ref.light_enabled !== false) {
+        lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
+      }
 
       if (base.data?.mesh_path) {
         const hints = computePartMaterialHints(base.data?.parts);
         const effTemp = ref.initial_temp_k ?? base.data?.heat_temp_k ?? 294.15;
         draws.push({
           refId: ref.ref_id,
-          editorId: ref.base,
+          editorId: ref.prefabAnchorBase || ref.base,
           meshPath: base.data.mesh_path,
           skinPaths: hints.skinPaths,
           pos,
           rotDeg,
           scale: [sc, sc, sc],
+          customModelMat: prefabModel(ref, pos, rotDeg, sc),
           albedo: isSel ? [1.0, 0.85, 0.25] : hints.pigment || [0.36, 0.34, 0.32],
           metallic: 0.72,
           roughness: hints.finishRoughness ?? 0.42,
@@ -865,7 +1003,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       } else {
         draws.push({
           refId: ref.ref_id,
-          editorId: ref.base,
+          editorId: ref.prefabAnchorBase || ref.base,
           meshPath: null,
           pos: emitWorldPos,
           rotDeg,
@@ -907,7 +1045,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
         draws.push({
           refId: ref.ref_id,
-          editorId: ref.base,
+          editorId: ref.prefabAnchorBase || ref.base,
           meshPath: mpath,
           bodyPreset: preset,
           bodyWeight: weight,
@@ -918,6 +1056,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           pos,
           rotDeg,
           scale: [sc, sc, sc],
+          customModelMat: prefabModel(ref, pos, rotDeg, sc),
           albedo: isSel
             ? [1.0, 0.9, 0.3]
             : pSpec?.pigment_rgb ||
@@ -958,12 +1097,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const hints = computePartMaterialHints(base.data?.parts);
       draws.push({
         refId: ref.ref_id,
-        editorId: ref.base,
+        editorId: ref.prefabAnchorBase || ref.base,
         meshPath: base.data?.mesh_path || null,
         skinPaths: hints.skinPaths,
         pos,
         rotDeg,
         scale: [sc, sc, sc],
+        customModelMat: prefabModel(ref, pos, rotDeg, sc),
         albedo: isSel
           ? [1.0, 0.85, 0.25]
           : hints.pigment
@@ -1040,6 +1180,9 @@ export function mountWebGpuViewport(
 ) {
   const doc = globalThis.document;
   hostEl.replaceChildren();
+  let placementDragEditorId = null;
+  let placementDragRecord = null;
+  let placementPointerPos = null;
 
   const wrap = doc.createElement('div');
   wrap.className = 'oasis-viewport-wrap';
@@ -1077,11 +1220,12 @@ export function mountWebGpuViewport(
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
     const ray = screenPointToWorldRay(ndcX, ndcY, invVp, eye);
-    const hit = intersectRayPlane(ray.origin, ray.dir, [0, 0, 0], [0, 1, 0]);
+    const activePlaneY = (Number(st.activePlane) || 0) * 3.0;
+    const hit = intersectRayPlane(ray.origin, ray.dir, [0, activePlaneY, 0], [0, 1, 0]);
     if (!hit) return [0.0, 0.0, 2.0];
     return [
       Math.max(-8, Math.min(8, snapValue(hit.point[0], st.gridStep, st.snapGrid))),
-      0.0,
+      (Number(st.activePlane) || 0) * 3.0,
       Math.max(-8, Math.min(8, snapValue(hit.point[2], st.gridStep, st.snapGrid))),
     ];
   };
@@ -1089,9 +1233,28 @@ export function mountWebGpuViewport(
   const onDragOver = (e) => {
     e.preventDefault();
     wrap.classList.add('is-drop-target');
+    placementDragEditorId =
+      e.dataTransfer?.getData('text/oasis-editor-id') || placementDragEditorId;
+    if (placementDragEditorId) {
+      const rec = (getState().catalog?.records || []).find(
+        (candidate) => candidate.editor_id === placementDragEditorId
+      );
+      if (rec) {
+        placementDragRecord = {
+          recordType: rec.record_type,
+          tileSpan: rec.data?.tile_span,
+          collisionFlags: rec.data?.collision_flags,
+          position: computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0),
+        };
+        placementPointerPos = [...placementDragRecord.position];
+      }
+    }
   };
   const onDragLeave = () => {
     wrap.classList.remove('is-drop-target');
+    placementDragEditorId = null;
+    placementDragRecord = null;
+    placementPointerPos = null;
   };
   const onDrop = (e) => {
     e.preventDefault();
@@ -1101,6 +1264,9 @@ export function mountWebGpuViewport(
       const dropPos = computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0);
       onDropCreateRef?.(editorId, dropPos);
     }
+    placementDragEditorId = null;
+    placementDragRecord = null;
+    placementPointerPos = null;
   };
   wrap.addEventListener('dragover', onDragOver);
   wrap.addEventListener('dragleave', onDragLeave);
@@ -1646,11 +1812,21 @@ export function mountWebGpuViewport(
         code: `
           struct FrameU { vp: mat4x4<f32>, };
           @group(0) @binding(0) var<uniform> frame_u: FrameU;
-          @vertex fn vs_main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-            return frame_u.vp * vec4<f32>(p, 1.0);
+          struct VertexOut {
+            @builtin(position) position: vec4<f32>,
+            @location(0) color: vec3<f32>,
+          };
+          @vertex fn vs_main(
+            @location(0) p: vec3<f32>,
+            @location(1) color: vec3<f32>
+          ) -> VertexOut {
+            var out: VertexOut;
+            out.position = frame_u.vp * vec4<f32>(p, 1.0);
+            out.color = color;
+            return out;
           }
-          @fragment fn fs_main() -> @location(0) vec4<f32> {
-            return vec4<f32>(1.0, 0.78, 0.25, 0.9);
+          @fragment fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+            return vec4<f32>(in.color, 0.9);
           }
         `,
       });
@@ -1659,7 +1835,13 @@ export function mountWebGpuViewport(
         vertex: {
           module: wireShader,
           entryPoint: 'vs_main',
-          buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
+          buffers: [{
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          }],
         },
         fragment: { module: wireShader, entryPoint: 'fs_main', targets: [{ format: 'rgba16float' }] },
         primitive: { topology: 'line-list' },
@@ -1887,11 +2069,33 @@ export function mountWebGpuViewport(
         );
 
         let wireVertCount = 0;
+        const wireArrays = [];
         if (st.showLightRadii !== false && lights.length > 0) {
-          const wv = buildLightWireframeVertices(lights);
-          wireVertCount = Math.min(wv.length / 3, Math.floor(wireBuf.size / 12));
+          wireArrays.push(buildLightWireframeVertices(lights));
+        }
+        const gridAndGhost = buildGridAndPlacementWireframe(
+          st,
+          placementDragEditorId,
+          placementDragRecord
+        );
+        if (gridAndGhost.length > 0) {
+          wireArrays.push(gridAndGhost);
+        }
+        if (wireArrays.length > 0) {
+          const combined = new Float32Array(
+            wireArrays.reduce((sum, arr) => sum + arr.length, 0)
+          );
+          let offset = 0;
+          for (const arr of wireArrays) {
+            combined.set(arr, offset);
+            offset += arr.length;
+          }
+          wireVertCount = Math.min(
+            combined.length / 6,
+            Math.floor(wireBuf.size / 24)
+          );
           if (wireVertCount > 0) {
-            device.queue.writeBuffer(wireBuf, 0, wv.subarray(0, wireVertCount * 3));
+            device.queue.writeBuffer(wireBuf, 0, combined.subarray(0, wireVertCount * 6));
           }
         }
 
@@ -1970,7 +2174,7 @@ export function mountWebGpuViewport(
           ? `${selectedRef.ref_id} [${(selectedRef.position || [0, 0, 0]).map((n) => Number(n).toFixed(2)).join(', ')}]`
           : 'None';
         hud.hidden = st.showViewportHud === false;
-        hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
+        hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Plane: ${Number(st.activePlane) || 0}${st.hideAbovePlane ? ' (hide above)' : ''} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
         rafId = globalThis.requestAnimationFrame?.(renderFrame);
       };
       rafId = globalThis.requestAnimationFrame?.(renderFrame);

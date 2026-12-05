@@ -5,7 +5,7 @@ use crate::skeleton::{
     CompiledSkeleton, Mat4, Quat, SkeletonPose, MAX_BONES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const MAX_LIFT_MASS_KG: f32 = 22.0;
 
@@ -79,6 +79,13 @@ pub enum XpbdShape {
     Capsule { half_height: f32, radius: f32 },
     Box { half_extents: [f32; 3] },
     RoundCushion { radius: f32, half_thickness: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XpbdColliderMode {
+    Static,
+    Dynamic,
+    Kinematic,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -670,6 +677,41 @@ fn body_bounding_radius(b: &XpbdRigidBody) -> f32 {
     }
 }
 
+fn body_collision_pairs(bodies: &[XpbdRigidBody]) -> Vec<(usize, usize)> {
+    let cell_size = 1.0f32;
+    let mut grid: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
+    for (index, body) in bodies.iter().enumerate().filter(|(_, body)| body.active) {
+        let radius = body_bounding_radius(body);
+        let min = [
+            ((body.pos[0] - radius) / cell_size).floor() as i32,
+            ((body.pos[1] - radius) / cell_size).floor() as i32,
+            ((body.pos[2] - radius) / cell_size).floor() as i32,
+        ];
+        let max = [
+            ((body.pos[0] + radius) / cell_size).floor() as i32,
+            ((body.pos[1] + radius) / cell_size).floor() as i32,
+            ((body.pos[2] + radius) / cell_size).floor() as i32,
+        ];
+        for x in min[0]..=max[0] {
+            for y in min[1]..=max[1] {
+                for z in min[2]..=max[2] {
+                    grid.entry([x, y, z]).or_default().push(index);
+                }
+            }
+        }
+    }
+
+    let mut pairs = BTreeSet::new();
+    for indices in grid.values() {
+        for (offset, &i) in indices.iter().enumerate() {
+            for &j in &indices[offset + 1..] {
+                pairs.insert((i.min(j), i.max(j)));
+            }
+        }
+    }
+    pairs.into_iter().collect()
+}
+
 fn push_out_sphere(p: &mut [f32; 3], center: [f32; 3], radius: f32) {
     let d = sub3(*p, center);
     let dist = len3(d);
@@ -818,6 +860,17 @@ fn sphere_vs_oriented_shape_contact(
             Some((ca, cb, mul3(diff, 1.0 / d), min_d - d))
         }
     }
+}
+
+fn push_soft_sphere_out_of_shape(
+    position: &mut [f32; 3],
+    radius: f32,
+    body: &XpbdRigidBody,
+) -> Option<([f32; 3], f32)> {
+    let (_, _, normal_to_body, penetration) =
+        sphere_vs_oriented_shape_contact(*position, radius, body)?;
+    *position = sub3(*position, mul3(normal_to_body, penetration));
+    Some((normal_to_body, penetration))
 }
 
 /// Deep body-pair narrowphase supporting Capsule, Oriented Box (OBB), and flat beveled RoundCushion.
@@ -1015,6 +1068,62 @@ impl XpbdWorld {
             ang_damp: mat.ang_damp,
             volume_m3,
             kinematic: false,
+            active: true,
+            sleep_frames: 0,
+            owner_actor: None,
+            rig_part_idx: None,
+            ref_id: Some(ref_id.to_string()),
+        });
+        idx
+    }
+
+    pub fn add_authored_collider(
+        &mut self,
+        ref_id: &str,
+        pos: [f32; 3],
+        rot: Quat,
+        shape: XpbdShape,
+        mode: XpbdColliderMode,
+        mass_kg: f32,
+        volume_m3: f32,
+        friction: f32,
+        restitution: f32,
+    ) -> usize {
+        let dynamic = mode == XpbdColliderMode::Dynamic;
+        let mass = mass_kg.max(0.25);
+        let q = quat_normalize(rot);
+        let inv_inertia_local = if dynamic {
+            match shape {
+                XpbdShape::Box { half_extents } => box_inv_inertia(mass, half_extents),
+                XpbdShape::Capsule {
+                    half_height,
+                    radius,
+                } => capsule_inv_inertia(mass, half_height, radius),
+                XpbdShape::RoundCushion {
+                    radius,
+                    half_thickness,
+                } => box_inv_inertia(mass, [radius * 0.85, half_thickness, radius * 0.85]),
+            }
+        } else {
+            [0.0; 3]
+        };
+        let idx = self.bodies.len();
+        self.bodies.push(XpbdRigidBody {
+            pos,
+            prev_pos: pos,
+            vel: [0.0; 3],
+            rot: q,
+            prev_rot: q,
+            ang_vel: [0.0; 3],
+            inv_mass: if dynamic { 1.0 / mass } else { 0.0 },
+            inv_inertia_local,
+            shape,
+            friction,
+            restitution,
+            lin_damp: 0.25,
+            ang_damp: 0.6,
+            volume_m3,
+            kinematic: mode == XpbdColliderMode::Kinematic,
             active: true,
             sleep_frames: 0,
             owner_actor: None,
@@ -2279,10 +2388,9 @@ impl XpbdWorld {
     }
 
     fn solve_body_pair_collisions(&mut self) {
-        let n = self.bodies.len();
+        let candidate_pairs = body_collision_pairs(&self.bodies);
         let sub_h = (1.0 / 60.0) / self.substeps as f32;
-        for i in 0..n {
-            for j in (i + 1)..n {
+        for (i, j) in candidate_pairs {
                 let bi = &self.bodies[i];
                 let bj = &self.bodies[j];
                 if !bi.active || !bj.active || (bi.kinematic && bj.kinematic) {
@@ -2320,6 +2428,13 @@ impl XpbdWorld {
                     } else {
                         (j, i, mul3(n_dir, -1.0))
                     };
+                    if self.bodies[dyn_idx].inv_mass <= 0.0 {
+                        let depen = mul3(push_dir, -pen);
+                        let kin_b = &mut self.bodies[kin_idx];
+                        kin_b.pos = add3(kin_b.pos, depen);
+                        kin_b.prev_pos = add3(kin_b.prev_pos, depen);
+                        continue;
+                    }
                     let kin_vel = self.bodies[kin_idx].vel;
                     let dyn_b = &mut self.bodies[dyn_idx];
                     dyn_b.sleep_frames = 0;
@@ -2346,7 +2461,6 @@ impl XpbdWorld {
                 let corr = mul3(n_dir, pen / w_sum);
                 apply_body_pos_correction(&mut self.bodies[i], r_a, mul3(corr, -1.0));
                 apply_body_pos_correction(&mut self.bodies[j], r_b, corr);
-            }
         }
     }
 
@@ -2414,8 +2528,7 @@ impl XpbdWorld {
         };
         let dt_clamped = dt.clamp(0.001, 0.04);
 
-        // Gather external dynamic prop spheres and other actors' hand/limb spheres for live collision
-        let mut ext_spheres: Vec<([f32; 3], f32)> = Vec::new();
+        let mut ext_bodies = Vec::new();
         for b in &self.bodies {
             if !b.active {
                 continue;
@@ -2426,19 +2539,10 @@ impl XpbdWorld {
                 }
                 // Other actor forearms/hands/chest
                 if matches!(b.rig_part_idx, Some(2) | Some(5) | Some(7)) {
-                    let r = match b.shape {
-                        XpbdShape::Capsule { radius, .. } => radius,
-                        _ => 0.09,
-                    };
-                    ext_spheres.push((b.pos, r));
+                    ext_bodies.push(b.clone());
                 }
             } else {
-                let r = match b.shape {
-                    XpbdShape::RoundCushion { radius, .. } => radius * 0.85,
-                    XpbdShape::Capsule { radius, .. } => radius * 1.15,
-                    XpbdShape::Box { half_extents } => len3(half_extents) * 0.6,
-                };
-                ext_spheres.push((b.pos, r));
+                ext_bodies.push(b.clone());
             }
         }
 
@@ -2574,19 +2678,26 @@ impl XpbdWorld {
                 state.vel_world = mul3(state.vel_world, damp);
                 state.pos_world = add3(state.pos_world, mul3(state.vel_world, h_sub));
 
-                // Collide against dynamic props and other-actor hands
-                for &(ec, er) in &ext_spheres {
-                    let diff = sub3(state.pos_world, ec);
-                    let dist = len3(diff);
-                    let min_d = er + spec.collider_radius_m;
-                    if dist < min_d && dist > 1e-5 {
-                        let pen = min_d - dist;
-                        max_pen_m = max_pen_m.max(pen);
-                        let n = mul3(diff, 1.0 / dist);
-                        state.pos_world = add3(state.pos_world, mul3(n, pen));
-                        let vn = dot3(state.vel_world, n);
-                        if vn < 0.0 {
-                            state.vel_world = sub3(state.vel_world, mul3(n, vn));
+                for body in &ext_bodies {
+                    if let Some((normal_to_body, penetration)) =
+                        push_soft_sphere_out_of_shape(
+                            &mut state.pos_world,
+                            spec.collider_radius_m,
+                            body,
+                        )
+                    {
+                        max_pen_m = max_pen_m.max(penetration);
+                        let normal_speed = dot3(state.vel_world, normal_to_body);
+                        if normal_speed > 0.0 {
+                            let normal_velocity = mul3(normal_to_body, normal_speed);
+                            let tangent_velocity = sub3(state.vel_world, normal_velocity);
+                            state.vel_world = add3(
+                                mul3(normal_velocity, -body.restitution),
+                                mul3(
+                                    tangent_velocity,
+                                    (1.0 - body.friction * h_sub).clamp(0.0, 1.0),
+                                ),
+                            );
                         }
                     }
                 }
@@ -2743,8 +2854,12 @@ impl XpbdWorld {
                     for i in 1..n_nodes {
                         push_out_sphere(&mut actor.anatomy_chain.pos[i], col_th_l_top, 0.088 * actor.actor_scale);
                         push_out_sphere(&mut actor.anatomy_chain.pos[i], col_th_r_top, 0.088 * actor.actor_scale);
-                        for &(ec, er) in &ext_spheres {
-                            push_out_sphere(&mut actor.anatomy_chain.pos[i], ec, er + 0.022);
+                        for body in &ext_bodies {
+                            push_soft_sphere_out_of_shape(
+                                &mut actor.anatomy_chain.pos[i],
+                                0.022,
+                                body,
+                            );
                         }
                     }
                 }
@@ -2966,8 +3081,8 @@ impl XpbdWorld {
                     push_out_sphere(&mut chain.pos[i], col_clav_r, 0.095 * actor.actor_scale);
                     push_out_sphere(&mut chain.pos[i], col_hand_l, 0.055 * actor.actor_scale);
                     push_out_sphere(&mut chain.pos[i], col_hand_r, 0.055 * actor.actor_scale);
-                    for &(ec, er) in &ext_spheres {
-                        push_out_sphere(&mut chain.pos[i], ec, er + 0.015);
+                    for body in &ext_bodies {
+                        push_soft_sphere_out_of_shape(&mut chain.pos[i], 0.015, body);
                     }
                 }
             }
@@ -3114,8 +3229,12 @@ impl XpbdWorld {
                                 push_out_sphere(&mut actor.cloth_grid[q][r], col_th_r_mid, 0.085 * actor.actor_scale);
                                 push_out_sphere(&mut actor.cloth_grid[q][r], col_hand_l, 0.06 * actor.actor_scale);
                                 push_out_sphere(&mut actor.cloth_grid[q][r], col_hand_r, 0.06 * actor.actor_scale);
-                                for &(ec, er) in &ext_spheres {
-                                    push_out_sphere(&mut actor.cloth_grid[q][r], ec, er + 0.02);
+                                for body in &ext_bodies {
+                                    push_soft_sphere_out_of_shape(
+                                        &mut actor.cloth_grid[q][r],
+                                        0.02,
+                                        body,
+                                    );
                                 }
                                 if let Some(sy) = ctx.seat_y {
                                     if actor.cloth_grid[q][r][1] < sy + 0.01 {
@@ -3216,6 +3335,7 @@ mod tests {
             size: [6.0, 1.1, 6.0],
             temp_k: 301.15,
             clarity: 0.92,
+            initial_fill: 1.0,
         };
         let mut world = XpbdWorld::new([14.0, 6.0, 14.0], Some(pool), &rig);
         let cushion = world.add_dynamic_box(
@@ -3243,6 +3363,109 @@ mod tests {
         let hy = world.bodies[hammer].pos[1];
         assert!(cy > -0.18, "Buoyant cushion should float near surface, got y={cy}");
         assert!(hy < -0.25, "Dense iron hammer should sink toward pool floor, got y={hy}");
+    }
+
+    #[test]
+    fn authored_lounge_colliders_catch_a_dropped_shield_without_energy_spikes() {
+        let (_, rig) = load_core_skel_and_rig();
+        let mut world = XpbdWorld::new([14.0, 6.0, 14.0], None, &rig);
+        world.add_authored_collider(
+            "lounge",
+            [0.0, 0.455, 0.0],
+            quat_identity(),
+            XpbdShape::Box {
+                half_extents: [1.28, 0.235, 0.51],
+            },
+            XpbdColliderMode::Static,
+            1.0,
+            0.1,
+            0.72,
+            0.05,
+        );
+        world.add_authored_collider(
+            "lounge",
+            [0.0, 0.84, -0.38],
+            quat_identity(),
+            XpbdShape::Box {
+                half_extents: [1.24, 0.24, 0.14],
+            },
+            XpbdColliderMode::Static,
+            1.0,
+            0.1,
+            0.72,
+            0.05,
+        );
+        let shield = world.add_authored_collider(
+            "shield",
+            [0.0, 1.8, 0.0],
+            quat_identity(),
+            XpbdShape::Box {
+                half_extents: [0.27, 0.27, 0.06],
+            },
+            XpbdColliderMode::Dynamic,
+            2.0,
+            0.004,
+            0.72,
+            0.06,
+        );
+
+        for _ in 0..180 {
+            world.step(1.0 / 60.0, [0.0; 3]);
+        }
+        let resting_pos = world.bodies[shield].pos;
+        assert!(resting_pos[1] > 0.88, "shield fell through lounge: {resting_pos:?}");
+        assert!(world.bodies[shield].pos.iter().all(|value| value.is_finite()));
+        assert!(len3(world.bodies[shield].vel) < 0.5, "shield retained excessive speed");
+        for _ in 0..30 {
+            world.step(1.0 / 60.0, [0.0; 3]);
+        }
+        let settled_delta = len3(sub3(world.bodies[shield].pos, resting_pos));
+        assert!(settled_delta < 0.08, "shield did not settle: moved {settled_delta:.3}m");
+    }
+
+    #[test]
+    fn spatial_hash_collision_candidates_are_sorted_and_unique() {
+        let (_, rig) = load_core_skel_and_rig();
+        let mut world = XpbdWorld::new([14.0, 6.0, 14.0], None, &rig);
+        for x in [0.0, 0.35, 3.0] {
+            world.add_dynamic_box(
+                "candidate",
+                [x, 1.0, 0.0],
+                quat_identity(),
+                [0.3; 3],
+                1.0,
+                0.01,
+            );
+        }
+        let first = body_collision_pairs(&world.bodies);
+        assert_eq!(first, body_collision_pairs(&world.bodies));
+        assert!(first.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(first.contains(&(0, 1)));
+        assert!(!first.contains(&(0, 2)));
+    }
+
+    #[test]
+    fn softbody_sphere_contact_resolves_against_oriented_box_geometry() {
+        let (_, rig) = load_core_skel_and_rig();
+        let mut world = XpbdWorld::new([14.0, 6.0, 14.0], None, &rig);
+        world.add_authored_collider(
+            "oriented_collider",
+            [0.0, 0.0, 0.0],
+            quat_from_axis_angle([0.0, 1.0, 0.0], 0.62),
+            XpbdShape::Box {
+                half_extents: [0.4, 0.1, 0.1],
+            },
+            XpbdColliderMode::Static,
+            1.0,
+            0.1,
+            0.6,
+            0.05,
+        );
+        let mut node = [0.0, 0.0, 0.0];
+        let contact = push_soft_sphere_out_of_shape(&mut node, 0.05, &world.bodies[0]);
+        assert!(contact.is_some());
+        assert!(push_soft_sphere_out_of_shape(&mut node, 0.05, &world.bodies[0]).is_none());
+        assert!(node[1] > 0.14);
     }
 
     #[test]
@@ -3551,6 +3774,7 @@ mod tests {
             size: [6.0, 1.1, 6.0],
             temp_k: 301.15,
             clarity: 0.92,
+            initial_fill: 1.0,
         };
         let mut world = XpbdWorld::new([14.0, 6.0, 14.0], Some(pool), &rig);
         let floor_c = world.add_dynamic_cushion_with_mat(

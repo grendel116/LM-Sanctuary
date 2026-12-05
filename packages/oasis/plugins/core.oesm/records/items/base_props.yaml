@@ -79,3 +79,88 @@
         surface_coat_mg: { Ex: 30000 }
         pigment_rgb: [0.36, 0.35, 0.38]
         finish_roughness: 0.78
+- record_type: "Object"
+  local_id: 0x00010F
+  editor_id: "core:object_side_table"
+  keywords: ["core:kw_furniture"]
+  data:
+    display_name: "Small Walnut Side Table"
+    mesh_archetype: "side_table"
+    mesh_path: "meshes/furniture/side_table.glb"
+    dimensions_m: [0.70, 0.56, 0.56]
+    collision_flags: 1
+    colliders:
+      - offset_m: [0.0, 0.28, 0.0]
+        shape:
+          kind: box
+          half_extents_m: [0.35, 0.28, 0.28]
+    parts:
+      walnut:
+        material_mg: { Bio: 4500000, HC: 250000 }
+        pigment_rgb: [0.24, 0.12, 0.065]
+        finish_roughness: 0.54
+- record_type: "Object"
+  local_id: 0x00010C
+  editor_id: "core:object_menorah_candles"
+  keywords: ["core:kw_furniture"]
+  data:
+    display_name: "Menorah Candles"
+    mesh_archetype: "menorah_candles"
+    mesh_path: "meshes/furniture/menorah_candles.glb"
+    dimensions_m: [0.50, 0.14, 0.05]
+    parts:
+      wax:
+        material_mg: { Bio: 85000, HC: 15000 }
+        pigment_rgb: [0.91, 0.84, 0.67]
+        finish_roughness: 0.76
+- record_type: "Item"
+  local_id: 0x00010E
+  editor_id: "core:item_candle_menorah"
+  keywords: ["core:kw_furniture", "core:kw_luminous"]
+  data:
+    display_name: "Candle Menorah"
+    item_class: "Clutter"
+    mesh_archetype: "candle_menorah"
+    mesh_path: "meshes/furniture/candle_menorah.glb"
+    dimensions_m: [0.55, 0.51, 0.30]
+    activators:
+      - id: "light_middle_candle"
+        activator: "core:activator_light_candle"
+        offset: [0.0, 0.68, 0.0]
+        target_light_ref_id: "menorah_candle_middle_light"
+        target_emitter_ref_id: "menorah_candle_middle_emitter"
+      - id: "light_left_inner_candle"
+        activator: "core:activator_light_candle"
+        offset: [-0.08, 0.60, 0.0]
+        target_light_ref_id: "menorah_candle_left_inner_light"
+        target_emitter_ref_id: "menorah_candle_left_inner_emitter"
+      - id: "light_right_inner_candle"
+        activator: "core:activator_light_candle"
+        offset: [0.08, 0.60, 0.0]
+        target_light_ref_id: "menorah_candle_right_inner_light"
+        target_emitter_ref_id: "menorah_candle_right_inner_emitter"
+      - id: "light_left_middle_candle"
+        activator: "core:activator_light_candle"
+        offset: [-0.16, 0.60, 0.0]
+        target_light_ref_id: "menorah_candle_left_mid_light"
+        target_emitter_ref_id: "menorah_candle_left_mid_emitter"
+      - id: "light_right_middle_candle"
+        activator: "core:activator_light_candle"
+        offset: [0.16, 0.60, 0.0]
+        target_light_ref_id: "menorah_candle_right_mid_light"
+        target_emitter_ref_id: "menorah_candle_right_mid_emitter"
+      - id: "light_far_left_candle"
+        activator: "core:activator_light_candle"
+        offset: [-0.24, 0.60, 0.0]
+        target_light_ref_id: "menorah_candle_far_left_light"
+        target_emitter_ref_id: "menorah_candle_far_left_emitter"
+      - id: "light_far_right_candle"
+        activator: "core:activator_light_candle"
+        offset: [0.24, 0.60, 0.0]
+        target_light_ref_id: "menorah_candle_far_right_light"
+        target_emitter_ref_id: "menorah_candle_far_right_emitter"
+    parts:
+      gilded_frame:
+        material_mg: { Au: 85000, Cu: 15000 }
+        pigment_rgb: [0.88, 0.66, 0.24]
+        finish_roughness: 0.22

@@ -197,7 +197,7 @@ fn active_list_len(sess: &GameSession) -> usize {
             SocialTab::Party => sess.world.party.len(),
             SocialTab::Characters => 1,
         },
-        MenuScreen::QuickFavorites => collect_gear_entries(sess).len(),
+        MenuScreen::QuickFavorites => 0,
         _ => 0,
     }
 }
@@ -333,9 +333,6 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
         KeyCode::KeyF | KeyCode::Enter | KeyCode::NumpadEnter => {
             match sess.tween_ui.screen {
                 MenuScreen::Bag if sess.tween_ui.bag_tab == BagTab::Gear => {
-                    select_gear_with_f_key(sess, sess.tween_ui.selected_idx);
-                }
-                MenuScreen::QuickFavorites => {
                     select_gear_with_f_key(sess, sess.tween_ui.selected_idx);
                 }
                 MenuScreen::Synthesis => {
@@ -1126,51 +1123,10 @@ pub fn append_sandbox_hud(
             push_text(verts, &badge, sx - bw * 0.5 + 9.0, sy - 8.0, 0.98, fg, sw, sh);
         }
 
-        // Bottom-left resource bars only; static quick-slot cards removed ([Q] overlay lists bindings)
+        // Bottom-left MP/SP/HP bars; static quick-slot cards removed ([Q] overlay lists bindings)
         let qb_x = 20.0;
         let qb_y = sh - 52.0; // original bar anchor kept so the bars do not move
-
-        // Stacked Magic (MP), Stamina (SP), and Health (HP) bars (bottom-left)
-        let bar_w = 186.0;
-        draw_resource_bar(
-            verts,
-            qb_x,
-            qb_y - 68.0,
-            bar_w,
-            sess.world.player_mp,
-            sess.world.player_max_mp,
-            [0.05, 0.07, 0.14, 0.88],
-            [0.28, 0.56, 0.98, 0.94],
-            "MP",
-            sw,
-            sh,
-        );
-        draw_resource_bar(
-            verts,
-            qb_x,
-            qb_y - 46.0,
-            bar_w,
-            sess.world.player_sp,
-            sess.world.player_max_sp,
-            [0.05, 0.10, 0.07, 0.88],
-            [0.24, 0.80, 0.46, 0.94],
-            "SP",
-            sw,
-            sh,
-        );
-        draw_resource_bar(
-            verts,
-            qb_x,
-            qb_y - 24.0,
-            bar_w,
-            sess.world.player_hp,
-            sess.world.player_max_hp,
-            [0.09, 0.05, 0.08, 0.88],
-            [0.88, 0.28, 0.38, 0.94],
-            "HP",
-            sw,
-            sh,
-        );
+        append_resource_bars(verts, sess, qb_x, qb_y, sw, sh);
 
         // Top-left active Siphon tooltip
         if let Some(beam) = &sess.siphon_beam {
@@ -1196,6 +1152,18 @@ pub fn append_sandbox_hud(
         return;
     }
 
+    // [Q] quick list floats above the always-drawn resource bars; no backdrop
+    if sess.tween_ui.screen == MenuScreen::QuickFavorites {
+        append_resource_bars(verts, sess, 20.0, sh - 52.0, sw, sh);
+        render_quick_overlay(verts, sess, sw, sh);
+        if let Some((msg, _)) = &sess.status_flash {
+            let pw = (msg.len() as f32 * 7.0 * 1.02 + 24.0).min(sw - 40.0);
+            draw_card(verts, 24.0, 62.0, pw, 26.0, [0.08, 0.14, 0.24, 0.95], sw, sh);
+            push_text(verts, msg, 36.0, 69.0, 1.02, [0.98, 0.92, 0.64, 0.98], sw, sh);
+        }
+        return;
+    }
+
     // Pokemon Violet airy translucent slate-indigo backdrop so live 3D Sanctuary stays visible
     let backdrop_col = if sess.tween_ui.screen == MenuScreen::TweenHub {
         [0.04, 0.06, 0.14, 0.44]
@@ -1211,7 +1179,7 @@ pub fn append_sandbox_hud(
         MenuScreen::Synthesis => render_synthesis_screen(verts, sess, sw, sh),
         MenuScreen::Social => render_social_screen(verts, sess, sw, sh),
         MenuScreen::WorldMap => render_world_screen(verts, sess, sw, sh),
-        MenuScreen::QuickFavorites => render_quick_overlay(verts, sess, sw, sh),
+        MenuScreen::QuickFavorites => {} // handled above, no backdrop
     }
 
     // Top-left feedback toast when menu is open
@@ -2743,30 +2711,69 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
     render_violet_footer(verts, "[B/P/O/M] Switch Menu   [Esc] Back", sw, sh);
 }
 
-fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
-    let entries = collect_gear_entries(sess);
-    let max_rows = entries.len().min(8);
-    let row_h = 26.0;
-    let pw = 260.0;
-    let ph = 46.0 + 4.0 * 26.0 + (max_rows as f32) * row_h + 14.0;
-    let px = 20.0;
-    // Float just above the MP/SP/HP bars (bars top = sh - 120); 8px gap
-    let py = sh - 128.0 - ph;
-    draw_flat(verts, px, py, pw, ph, [0.03, 0.04, 0.08, 0.72], sw, sh);
-    push_text(
+fn append_resource_bars(
+    verts: &mut Vec<HudVertex>,
+    sess: &GameSession,
+    qb_x: f32,
+    qb_y: f32,
+    sw: f32,
+    sh: f32,
+) {
+    // Stacked Magic (MP), Stamina (SP), and Health (HP) bars (bottom-left)
+    let bar_w = 186.0;
+    draw_resource_bar(
         verts,
-        "QUICK MENU [Q]",
-        px + 14.0,
-        py + 14.0,
-        0.96,
-        [0.98, 0.94, 0.84, 0.95],
+        qb_x,
+        qb_y - 68.0,
+        bar_w,
+        sess.world.player_mp,
+        sess.world.player_max_mp,
+        [0.05, 0.07, 0.14, 0.88],
+        [0.28, 0.56, 0.98, 0.94],
+        "MP",
         sw,
         sh,
     );
+    draw_resource_bar(
+        verts,
+        qb_x,
+        qb_y - 46.0,
+        bar_w,
+        sess.world.player_sp,
+        sess.world.player_max_sp,
+        [0.05, 0.10, 0.07, 0.88],
+        [0.24, 0.80, 0.46, 0.94],
+        "SP",
+        sw,
+        sh,
+    );
+    draw_resource_bar(
+        verts,
+        qb_x,
+        qb_y - 24.0,
+        bar_w,
+        sess.world.player_hp,
+        sess.world.player_max_hp,
+        [0.09, 0.05, 0.08, 0.88],
+        [0.88, 0.28, 0.38, 0.94],
+        "HP",
+        sw,
+        sh,
+    );
+}
 
+fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
+    // Minimal four-line slot reminder; floats above the always-visible resource bars
+    let row_h = 24.0;
+    let pw = 190.0;
+    let ph = 4.0 * row_h + 6.0;
+    let px = 20.0;
+    // 8px above the MP bar (bar top = sh - 120)
+    let py = sh - 128.0 - ph;
+    draw_flat(verts, px, py, pw, ph, [0.02, 0.03, 0.06, 0.55], sw, sh);
     let mut regions = Vec::new();
     for i in 0..4 {
-        let ry = py + 36.0 + (i as f32) * 26.0;
+        let ry = py + 3.0 + (i as f32) * row_h;
         let active = sess.tween_ui.active_quick_slot == Some(i);
         let lbl = match &sess.tween_ui.quick_slots[i] {
             Some(QuickBinding::SpellForcePulse { hand }) => {
@@ -2779,83 +2786,35 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
                     EquipHand::Right => "RH",
                     EquipHand::TwoHand => "2H",
                 };
-                let short: String = label.chars().take(7).collect();
+                let short: String = label.chars().take(9).collect();
                 format!("{short} ({h})")
             }
-            Some(QuickBinding::PartyMonster { label, .. }) => label.chars().take(12).collect(),
+            Some(QuickBinding::PartyMonster { label, .. }) => label.chars().take(13).collect(),
             None => "Empty".to_string(),
         };
         draw_btn(
             verts,
             &mut regions,
-            px + 8.0,
+            px + 6.0,
             ry,
-            pw - 16.0,
-            22.0,
+            pw - 12.0,
+            row_h - 2.0,
             &format!("[{}] {}", i + 1, lbl),
             if active {
-                [0.96, 0.94, 0.84, 0.98]
+                [0.18, 0.15, 0.06, 0.85]
             } else {
-                [0.10, 0.16, 0.28, 0.92]
+                [0.0, 0.0, 0.0, 0.0]
             },
             if active {
-                [0.08, 0.11, 0.20, 1.0]
+                [0.98, 0.90, 0.62, 0.98]
             } else {
-                [0.94, 0.96, 1.0, 0.98]
+                [0.60, 0.66, 0.76, 0.85]
             },
             UiClickAction::ActivateQuickSlot(i),
             sw,
             sh,
         );
     }
-
-    if sess.tween_ui.selected_idx >= entries.len() && !entries.is_empty() {
-        sess.tween_ui.selected_idx = entries.len() - 1;
-    }
-    let mut ry = py + 36.0 + 4.0 * 26.0 + 8.0;
-    for (idx, ge) in entries.iter().take(max_rows).enumerate() {
-        let sel = idx == sess.tween_ui.selected_idx;
-        let row_lbl = match ge.slot_tag {
-            Some(tag) => format!("[{tag}]  {}", ge.label),
-            None => ge.label.clone(),
-        };
-        draw_btn(
-            verts,
-            &mut regions,
-            px + 8.0,
-            ry,
-            pw - 16.0,
-            22.0,
-            &row_lbl,
-            if sel {
-                [0.96, 0.94, 0.84, 0.98]
-            } else if ge.equipped {
-                [0.14, 0.24, 0.40, 0.94]
-            } else {
-                [0.09, 0.14, 0.25, 0.90]
-            },
-            if sel {
-                [0.08, 0.11, 0.20, 1.0]
-            } else {
-                [0.94, 0.96, 1.0, 0.98]
-            },
-            UiClickAction::BagGearRow(idx),
-            sw,
-            sh,
-        );
-        ry += row_h;
-    }
-
-    push_text(
-        verts,
-        "[LMB] RH  [RMB] LH  [1-4] Slot",
-        px + 14.0,
-        py + ph - 20.0,
-        0.86,
-        [0.76, 0.84, 0.96, 0.85],
-        sw,
-        sh,
-    );
     sess.tween_ui.click_regions.extend(regions);
 }
 
@@ -3037,21 +2996,14 @@ mod tests {
             Some(QuickBinding::SpellForcePulse { hand: EquipHand::Left })
         ));
 
-        // Left-click QuickMenu Sword row (idx 1) -> equips Sword to Right Hand (RH) while keeping LH Pulse!
-        let q_row1 = sess
+        // [Q] is slot-lines only now: no gear rows may be offered
+        assert!(sess
             .tween_ui
             .click_regions
             .iter()
-            .find(|r| matches!(r.action, UiClickAction::BagGearRow(1)))
-            .cloned()
-            .expect("QuickMenu BagGearRow(1)");
-        handle_menu_click(&mut sess, [q_row1.x + 16.0, q_row1.y + 10.0]);
-        assert!(matches!(&sess.hands.right, Some(HandItem::Weapon(w)) if w.ref_id == "short_sword_display"));
-        assert!(matches!(sess.hands.left, Some(HandItem::SpellForcePulse)));
-
-        // Right-click QuickMenu Sword row (idx 1) -> assigns Sword to Left Hand (LH)
-        handle_menu_right_click(&mut sess, [q_row1.x + 16.0, q_row1.y + 10.0]);
-        assert!(matches!(&sess.hands.left, Some(HandItem::Weapon(w)) if w.ref_id == "short_sword_display"));
+            .all(|r| !matches!(r.action, UiClickAction::BagGearRow(_))));
+        // Resource bars stay visible behind the [Q] list
+        assert!(!verts.is_empty());
 
         let _ = std::fs::remove_file(&tmp_opak);
     }

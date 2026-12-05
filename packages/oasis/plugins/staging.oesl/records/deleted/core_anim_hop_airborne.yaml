@@ -1,0 +1,4 @@
+record_type: Animation
+override: core:anim_hop_airborne
+deleted: true
+data: {}

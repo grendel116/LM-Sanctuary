@@ -1,11 +1,10 @@
 pub mod actor_sculpt;
-pub mod anim_style;
 pub mod elements;
 pub mod form_id;
 pub mod glb_mesh;
-pub mod hkx;
 pub mod mesh_gen;
 pub mod opak;
+pub mod particles;
 pub mod pools;
 pub mod reactions;
 pub mod records;

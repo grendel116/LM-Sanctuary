@@ -21,6 +21,10 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: pool_rim_01
     base: core:object_pool_basin_rim
     position:
@@ -40,12 +44,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: pillar_nw
     base: core:object_basalt_pillar
     position:
-    - -5.2
+    - -5.25
     - 2.5
-    - -5.2
+    - -5.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -59,12 +67,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: pillar_ne
     base: core:object_basalt_pillar
     position:
-    - 5.2
+    - 5.25
     - 2.5
-    - -5.2
+    - -5.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -78,12 +90,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: pillar_sw
     base: core:object_basalt_pillar
     position:
-    - -5.2
+    - -5.25
     - 2.5
-    - 5.2
+    - 5.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -97,12 +113,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: pillar_se
     base: core:object_basalt_pillar
     position:
-    - 5.2
+    - 5.25
     - 2.5
-    - 5.2
+    - 5.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -116,12 +136,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: cushion_north
     base: core:item_plush_cushion
     position:
-    - -0.78
+    - -0.75
     - 0.62
-    - -4.55
+    - -4.5
     rotation_deg:
     - 0.0
     - 18.0
@@ -135,12 +159,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: lounge_north
     base: core:object_lounge
     position:
     - 0.0
     - 0.38
-    - -4.65
+    - -4.75
     rotation_deg:
     - 0.0
     - 0.0
@@ -154,12 +182,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: silk_wrap_01
     base: core:item_silk_sanctuary_wrap
     position:
-    - 0.78
+    - 0.75
     - 0.52
-    - -4.55
+    - -4.5
     rotation_deg:
     - 0.0
     - -14.0
@@ -173,6 +205,33 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
+  - ref_id: menorah_north
+    base: core:prefab_candle_menorah
+    position:
+    - -1.75
+    - 0.0
+    - -4.75
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    initial_temp_k: null
+    posture: null
+    body_preset: null
+    body_weight: null
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: door_interior_castle
     base: core:object_stone_door
     position:
@@ -192,12 +251,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: cushion_west
     base: core:item_plush_cushion
     position:
-    - -3.65
+    - -3.75
     - 0.12
-    - 0.4
+    - 0.5
     rotation_deg:
     - 0.0
     - 82.0
@@ -211,12 +274,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: cushion_east
     base: core:item_plush_cushion
     position:
-    - 3.65
+    - 3.75
     - 0.12
-    - -0.3
+    - -0.25
     rotation_deg:
     - 0.0
     - -75.0
@@ -230,12 +297,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: brazier_nw
-    base: core:object_ember_brazier
+    base: core:prefab_ember_brazier
     position:
-    - -4.2
-    - 0.52
-    - -4.2
+    - -4.25
+    - 0.0
+    - -4.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -249,12 +320,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: brazier_ne
-    base: core:object_ember_brazier
+    base: core:prefab_ember_brazier
     position:
-    - 4.2
-    - 0.52
-    - -4.2
+    - 4.25
+    - 0.0
+    - -4.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -268,12 +343,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: brazier_sw
-    base: core:object_ember_brazier
+    base: core:prefab_ember_brazier
     position:
-    - -4.2
-    - 0.52
-    - 4.2
+    - -4.25
+    - 0.0
+    - 4.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -287,12 +366,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: brazier_se
-    base: core:object_ember_brazier
+    base: core:prefab_ember_brazier
     position:
-    - 4.2
-    - 0.52
-    - 4.2
+    - 4.25
+    - 0.0
+    - 4.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -306,21 +389,37 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: display_mount_north
     base: core:object_display_mount
     position:
     - 0.0
     - 1.8
-    - -7.95
+    - -8.0
     rotation_deg:
     - 0.0
     - 0.0
     - 0.0
     scale: 1.0
+    initial_temp_k: null
+    posture: null
+    body_preset: null
+    body_weight: null
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: display_mount_west
     base: core:object_display_mount
     position:
-    - -7.95
+    - -8.0
     - 1.8
     - 0.0
     rotation_deg:
@@ -328,10 +427,22 @@ data:
     - 90.0
     - 0.0
     scale: 1.0
+    initial_temp_k: null
+    posture: null
+    body_preset: null
+    body_weight: null
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: display_mount_east
     base: core:object_display_mount
     position:
-    - 7.95
+    - 8.0
     - 1.8
     - 0.0
     rotation_deg:
@@ -339,12 +450,24 @@ data:
     - -90.0
     - 0.0
     scale: 1.0
+    initial_temp_k: null
+    posture: null
+    body_preset: null
+    body_weight: null
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: warhammer_display
     base: core:item_runed_warhammer
     position:
     - 0.0
     - 1.8
-    - -7.95
+    - -8.0
     rotation_deg:
     - 0.0
     - 0.0
@@ -358,10 +481,14 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: short_sword_display
     base: sanctuary:item_short_sword
     position:
-    - -7.95
+    - -8.0
     - 1.8
     - 0.0
     rotation_deg:
@@ -377,10 +504,14 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: recurve_bow_display
     base: sanctuary:item_recurve_bow
     position:
-    - 7.95
+    - 8.0
     - 1.8
     - 0.0
     rotation_deg:
@@ -396,6 +527,10 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: pool_glow_01
     base: core:light_pool_glow
     position:
@@ -415,12 +550,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: sebile_01
     base: sanctuary:actor_sebile
     position:
     - 0.0
     - 0.0
-    - -3.16
+    - -3.25
     rotation_deg:
     - 0.0
     - 0.0
@@ -434,12 +573,16 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: visitor_01
     base: sanctuary:actor_visitor
     position:
     - 0.0
     - 0.0
-    - 4.2
+    - 4.25
     rotation_deg:
     - 0.0
     - 180.0
@@ -453,10 +596,14 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null
   - ref_id: aegis_shield_display
     base: sanctuary:item_aegis_shield
     position:
-    - 0.95
+    - 1.0
     - 0.28
     - -5.25
     rotation_deg:
@@ -472,3 +619,7 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    light_enabled: null
+    particle_enabled: null
+    prefab_root: null
+    prefab_activators: null

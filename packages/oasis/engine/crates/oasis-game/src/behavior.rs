@@ -358,14 +358,13 @@ fn find_nearest_dancer(
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// Nearest actual heat source: a lit light whose record carries `heat_temp_k`
-/// above 420 K (ember brazier 950 K, wall sconce 680 K). An unlit brazier emits
-/// no SimLight, and glow-only lights (pool, lantern, aperture) carry no heat, so
-/// both are excluded — warmth follows the fire, not the object name.
+/// Nearest actual heat source: an enabled light whose record carries `heat_temp_k`
+/// above 420 K (ember brazier 950 K, wall sconce 680 K). Unlit braziers emit no
+/// SimLight, disabled lights and glow-only lights carry no heat.
 pub(crate) fn find_nearest_heat_light(lights: &[SimLight], from_pos: [f32; 3], max_dist: f32) -> Option<[f32; 3]> {
     lights
         .iter()
-        .filter(|l| l.heat_temp_k.is_some_and(|t| t > 420.0))
+        .filter(|l| l.enabled && l.heat_temp_k.is_some_and(|t| t > 420.0))
         .filter_map(|l| {
             let d = dist_xz(from_pos, l.position);
             if d <= max_dist {
@@ -648,15 +647,53 @@ impl BehaviorSystem {
         };
 
         let player = world.entities.iter().find(|e| e.ref_id == "visitor_01");
+        // Rich perception: nearby interactables (display names!) so the SLM can
+        // name real objects ("the dark pool", "the ember brazier") and propose
+        // concrete things to do instead of echoing the visitor's question back.
+        let nearby: Vec<serde_json::Value> = world
+            .entities
+            .iter()
+            .filter(|e| e.ref_id != actor_ref_id && e.ref_id != "visitor_01")
+            .map(|e| (dist_xz(actor.position, e.position), e))
+            .filter(|(d, _)| *d <= 12.0)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .take(8)
+            .map(|(d, e)| {
+                serde_json::json!({
+                    "name": e.display_name,
+                    "kind": e.kind,
+                    "dist_m": (d * 10.0).round() / 10.0,
+                })
+            })
+            .collect();
+        let action_menu: Vec<serde_json::Value> = allowed
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "id": a,
+                    "label": world
+                        .behavior_actions
+                        .get(a)
+                        .map(|def| def.display_name.as_str())
+                        .unwrap_or(a),
+                })
+            })
+            .collect();
         let perception = serde_json::json!({
+            "place": world.cell.display_name,
             "actor_posture": actor.posture,
             "actor_temp_k": (actor.material.temperature_k * 10.0).round() / 10.0,
             "actor_wetness": (actor.material.wetness_ratio * 100.0).round() / 100.0,
             "visitor_posture": player.map(|p| p.posture.as_str()).unwrap_or("standing"),
             "visitor_dist_m": player.map(|p| (dist_xz(actor.position, p.position) * 10.0).round() / 10.0).unwrap_or(0.0),
+            "nearby": nearby,
+            "actions": action_menu,
         });
         let payload = serde_json::json!({
             "actor_id": actor_ref_id,
+            "actor_name": actor.display_name,
+            "user_name": "Visitor",
             "card_id": card_id,
             "inline_persona": inline_persona,
             "package_id": pkg_id,
@@ -1623,6 +1660,7 @@ mod tests {
             outer_cos: -2.0,
             inverse_square: true,
             casts_shadows: false,
+            enabled: true,
             flicker: None,
             heat_temp_k: heat,
         };
@@ -1637,6 +1675,12 @@ mod tests {
             Some([-1.0, 1.3, 0.0])
         );
         assert_eq!(find_nearest_heat_light(&lights, [0.0, 0.0, 0.0], 0.5), None);
+        let mut extinguished = lights.clone();
+        extinguished[1].enabled = false;
+        assert_eq!(
+            find_nearest_heat_light(&extinguished, [0.0, 0.0, 0.0], 14.0),
+            Some([3.0, 1.3, 0.0])
+        );
     }
 
     use oasis_core::skeleton::quat_identity;
@@ -1718,6 +1762,7 @@ mod tests {
             target_exotic_boost: 0.0,
             composition_mg: BTreeMap::new(),
             actor_parts: BTreeMap::new(),
+            walk_surface: None,
             material: test_mat(),
         }
     }
@@ -1737,6 +1782,8 @@ mod tests {
             weapon_class: None,
             grip_euler_deg: [0.0, 0.0, 0.0],
             sound_effects: BTreeMap::new(),
+            target_light_ref_id: None,
+            target_emitter_ref_id: None,
             prompt: "Inspect sealed portal".to_string(),
         }];
 

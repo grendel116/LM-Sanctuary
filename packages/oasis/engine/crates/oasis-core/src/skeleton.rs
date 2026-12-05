@@ -1409,11 +1409,30 @@ pub fn apply_look_at_ik(
     target_actor: [f32; 3],
     weight: f32,
 ) {
+    apply_look_at_ik_inner(skel, pose, target_actor, weight, false);
+}
+
+pub fn apply_look_at_ik_with_spine(
+    skel: &CompiledSkeleton,
+    pose: &mut SkeletonPose,
+    target_actor: [f32; 3],
+    weight: f32,
+) {
+    apply_look_at_ik_inner(skel, pose, target_actor, weight, true);
+}
+
+fn apply_look_at_ik_inner(
+    skel: &CompiledSkeleton,
+    pose: &mut SkeletonPose,
+    target_actor: [f32; 3],
+    weight: f32,
+    include_spine: bool,
+) {
     let w = weight.clamp(0.0, 1.0);
     if w <= 0.001 {
         return;
     }
-    let (Some(neck_i), Some(head_i)) = (skel.bone_index("Neck"), skel.bone_index("Head")) else {
+    let (Some(_), Some(head_i)) = (skel.bone_index("Neck"), skel.bone_index("Head")) else {
         return;
     };
     let (world_mats, _, _) = skel.pose_to_world_and_palette(pose);
@@ -1425,16 +1444,7 @@ pub fn apply_look_at_ik(
     let yaw = dx.atan2(dz).clamp(-0.95, 0.95) * w;
     let pitch = (-dy).atan2(horiz).clamp(-0.55, 0.55) * w;
 
-    let q_neck = quat_mul(
-        quat_from_axis_angle([0.0, 1.0, 0.0], yaw * 0.35),
-        quat_from_axis_angle([1.0, 0.0, 0.0], pitch * 0.35),
-    );
-    let q_head = quat_mul(
-        quat_from_axis_angle([0.0, 1.0, 0.0], yaw * 0.65),
-        quat_from_axis_angle([1.0, 0.0, 0.0], pitch * 0.65),
-    );
-    pose.local_rot[neck_i] = quat_normalize(quat_mul(pose.local_rot[neck_i], q_neck));
-    pose.local_rot[head_i] = quat_normalize(quat_mul(pose.local_rot[head_i], q_head));
+    apply_tdm_headtrack(skel, pose, yaw, pitch, include_spine);
 }
 
 /// True Directional Movement (TDM) procedural banking/leaning distributed across Pelvis -> Chest.
@@ -2181,6 +2191,22 @@ mod tests {
             retarget_aliases: aliases,
         };
         CompiledSkeleton::from_def(&skel_def).unwrap()
+    }
+
+    #[test]
+    fn seated_look_turns_upper_body_without_moving_hips_or_legs() {
+        let skel = test_skeleton();
+        let mut pose = SkeletonPose::from_rest(&skel);
+        let before = pose.local_rot.clone();
+        apply_look_at_ik_with_spine(&skel, &mut pose, [2.0, 1.55, 1.0], 1.0);
+        for bone in ["Chest", "Neck", "Head"] {
+            let i = skel.bone_index(bone).unwrap();
+            assert_ne!(pose.local_rot[i], before[i], "{bone} should turn");
+        }
+        for bone in ["Pelvis", "Thigh.L", "Calf.L", "Foot.L", "Thigh.R", "Calf.R", "Foot.R"] {
+            let i = skel.bone_index(bone).unwrap();
+            assert_eq!(pose.local_rot[i], before[i], "{bone} must stay seated");
+        }
     }
 
     #[test]

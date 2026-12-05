@@ -191,13 +191,35 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   const gridStepSel = doc.createElement('select');
   gridStepSel.className = 'oasis-toolbar-select';
   gridStepSel.setAttribute('aria-label', 'Grid Snap Step');
-  for (const step of [0.1, 0.25, 0.5, 1.0]) {
+  for (const step of [2.0, 1.0, 0.5, 0.25]) {
     const o = doc.createElement('option');
     o.value = String(step);
     o.textContent = `${step}m`;
     gridStepSel.appendChild(o);
   }
   gridStepSel.addEventListener('change', () => oasisStore.set({ gridStep: Number(gridStepSel.value) || 0.25 }));
+
+  const planeSel = doc.createElement('select');
+  planeSel.className = 'oasis-toolbar-select';
+  planeSel.setAttribute('aria-label', 'Active Plane');
+  for (let plane = 0; plane <= 3; plane += 1) {
+    const o = doc.createElement('option');
+    o.value = String(plane);
+    o.textContent = `Plane ${plane}`;
+    planeSel.appendChild(o);
+  }
+  planeSel.addEventListener('change', () => oasisStore.set({ activePlane: Number(planeSel.value) || 0 }));
+
+  const hideAboveLabel = doc.createElement('label');
+  hideAboveLabel.className = 'oasis-check-field';
+  hideAboveLabel.title = 'Hide references above the active plane';
+  const hideAboveChk = doc.createElement('input');
+  hideAboveChk.type = 'checkbox';
+  hideAboveChk.setAttribute('aria-label', 'Hide Above Plane');
+  hideAboveChk.addEventListener('change', () => oasisStore.set({ hideAbovePlane: hideAboveChk.checked }));
+  const hideAboveText = doc.createElement('span');
+  hideAboveText.textContent = 'Hide Above';
+  hideAboveLabel.append(hideAboveChk, hideAboveText);
 
   const snapAngleBtn = makeToolBtn({
     label: 'Snap Angle',
@@ -232,7 +254,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     dataset: { ckAction: 'toggle-light-radii' },
     onClick: () => oasisStore.set((p) => ({ showLightRadii: p.showLightRadii === false })),
   });
-  snapGrp.append(snapGridBtn, gridStepSel, snapAngleBtn, angleStepSel, lightRadiiBtn, dropFloorBtn);
+  snapGrp.append(snapGridBtn, gridStepSel, planeSel, hideAboveLabel, snapAngleBtn, angleStepSel, lightRadiiBtn, dropFloorBtn);
 
   // Camera & Ref Actions Group (Icon-Only)
   const refGrp = makeGroup();
@@ -639,9 +661,14 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       btn.classList.toggle('is-active', st.gizmoMode === mode);
     }
     snapGridBtn.classList.toggle('is-active', Boolean(st.snapGrid));
+    snapGridBtn.setAttribute('aria-pressed', String(Boolean(st.snapGrid)));
     snapAngleBtn.classList.toggle('is-active', Boolean(st.snapAngle));
+    snapAngleBtn.setAttribute('aria-pressed', String(Boolean(st.snapAngle)));
     lightRadiiBtn.classList.toggle('is-active', st.showLightRadii !== false);
+    lightRadiiBtn.setAttribute('aria-pressed', String(st.showLightRadii !== false));
     gridStepSel.value = String(st.gridStep);
+    planeSel.value = String(st.activePlane ?? 0);
+    hideAboveChk.checked = Boolean(st.hideAbovePlane);
     angleStepSel.value = String(st.angleStep);
     poolsBtn.classList.toggle('is-active', st.activeModal === 'pools');
     pluginsBtn.classList.toggle('is-active', st.activeModal === 'plugins');

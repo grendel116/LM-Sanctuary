@@ -9,22 +9,23 @@ use oasis_core::glb_mesh::GlbMesh;
 use oasis_core::opak::OpakArchive;
 use oasis_core::reactions::{ReactionEvent, ReactionPlayer, ReactionsDef};
 use oasis_core::records::{
-    ActivatorKind, ControlScheme, DialogueCameraConfig, EquipSlot, MindController, ResolvedRecord,
-    ResolvedRecordData, SelectionConfig, WeaponClass,
+    ActivatorKind, ColliderMode, ColliderShapeDef, ControlScheme, DialogueCameraConfig, EquipSlot,
+    MindController, ResolvedRecord, ResolvedRecordData, SelectionConfig, WeaponClass,
 };
 use oasis_core::skeleton::{
-    apply_directional_lean, apply_foot_ik_detailed, apply_foot_ik_locked, apply_look_at_ik,
+    apply_directional_lean, apply_foot_ik_detailed, apply_foot_ik_locked, apply_look_at_ik, apply_look_at_ik_with_spine,
     apply_tdm_headtrack, mat4_from_trs, mat4_identity, mat4_mul, quat_from_euler_xyz_deg,
-    quat_rotate_vec3, AnimEvalContext, AnimGraphPlayer, AnimationClip, CompiledSkeleton, Mat4,
-    MeleeAttackKind, ReplacerRulesFile, SkeletonDef, MAX_BONES,
+    quat_mul, quat_normalize, quat_rotate_vec3, AnimEvalContext, AnimGraphPlayer, AnimationClip,
+    CompiledSkeleton, Mat4, MeleeAttackKind, ReplacerRulesFile, SkeletonDef, MAX_BONES,
 };
 use oasis_core::texture_gen::decode_png_rgba8;
 use oasis_core::vfs::OasisVfs;
 use oasis_core::xpbd::{
     measure_morphed_actor_regions, ActorSoftbodyCtx, GrabTether, MeasuredActorRegions,
-    PhysicsRigDef, SoftbodyPresetsDef, StaticObstacle, XpbdElementalMat, XpbdWorld,
+    PhysicsRigDef, SoftbodyPresetsDef, StaticObstacle, XpbdColliderMode, XpbdElementalMat,
+    XpbdShape, XpbdWorld,
 };
-use oasis_sim::{ActorIntent, SimWorld, FIXED_DT};
+use oasis_sim::{ActorIntent, PlacedCollider, SimWorld, FIXED_DT};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::net::TcpStream;
@@ -32,7 +33,46 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+const GRAB_MIN_REACH_M: f32 = 0.8;
+const GRAB_MAX_REACH_M: f32 = 2.4;
+
 const HEAVY_WEAPON_MASS_KG: f32 = 3.5;
+
+fn resolve_placed_collider(collider: &PlacedCollider) -> ([f32; 3], [f32; 4], XpbdShape) {
+    let def = collider.definition;
+    let local_offset = [
+        def.offset_m[0] * collider.scale,
+        def.offset_m[1] * collider.scale,
+        def.offset_m[2] * collider.scale,
+    ];
+    let rotated_offset = quat_rotate_vec3(collider.rotation_quat, local_offset);
+    let position = [
+        collider.position[0] + rotated_offset[0],
+        collider.position[1] + rotated_offset[1],
+        collider.position[2] + rotated_offset[2],
+    ];
+    let rotation = quat_normalize(quat_mul(
+        collider.rotation_quat,
+        quat_from_euler_xyz_deg(def.rotation_deg),
+    ));
+    let shape = match def.shape {
+        ColliderShapeDef::Sphere { radius_m } => XpbdShape::Capsule {
+            half_height: 0.0,
+            radius: radius_m * collider.scale,
+        },
+        ColliderShapeDef::Capsule {
+            half_height_m,
+            radius_m,
+        } => XpbdShape::Capsule {
+            half_height: half_height_m * collider.scale,
+            radius: radius_m * collider.scale,
+        },
+        ColliderShapeDef::Box { half_extents_m } => XpbdShape::Box {
+            half_extents: half_extents_m.map(|extent| extent * collider.scale),
+        },
+    };
+    (position, rotation, shape)
+}
 
 pub struct SkinTextureImage {
     pub width: u32,
@@ -516,9 +556,12 @@ pub struct GameSession {
     pub player_grounded: bool,
     pub player_moving: bool,
     pub player_sprinting: bool,
+    /// Phase 2: manual override forcing every plane visible (roof debug).
+    pub roofs_hidden: bool,
     pub hands: PlayerHands,
     pub player_wearing_wrap: bool,
     pub picked_up_items: BTreeSet<String>,
+    pub hidden_objects: BTreeSet<String>,
     pub tdm: TdmState,
     pub selection: SelectionState,
     pub behavior: BehaviorSystem,
@@ -539,6 +582,9 @@ pub struct GameSession {
     pub activate_consumed_grab: bool,
     pub grab_latched: bool,
     pub grab_dist: f32,
+    pub player_was_in_pool: bool,
+    pub wade_prev_pos: [f32; 3],
+    pub wade_timer_s: f32,
     pub active_seat_y: BTreeMap<String, f32>,
     pub active_seat_yaw_deg: BTreeMap<String, f32>,
     pub status_flash: Option<(String, f32)>,
@@ -828,17 +874,6 @@ fn post_activate_program_async(sanctuary_url: String, body_json: String) {
     });
 }
 
-fn ground_height_at(pool: Option<&oasis_core::records::WaterPoolSpec>, x: f32, z: f32) -> f32 {
-    if let Some(wp) = pool {
-        if (x - wp.center[0]).abs() <= wp.size[0] * 0.5
-            && (z - wp.center[2]).abs() <= wp.size[2] * 0.5
-        {
-            return -0.55;
-        }
-    }
-    0.0
-}
-
 impl GameSession {
     pub fn new(
         opak_path: &Path,
@@ -969,6 +1004,66 @@ impl GameSession {
                 if !is_player && ent.posture.starts_with("sitting") {
                     active_seat_y.insert(ent.ref_id.clone(), 0.19);
                 }
+            } else if world.colliders.iter().any(|collider| collider.ref_id == ent.ref_id) {
+                for collider in world
+                    .colliders
+                    .iter()
+                    .filter(|collider| collider.ref_id == ent.ref_id)
+                {
+                    let def = collider.definition;
+                    let (position, rotation, shape) = resolve_placed_collider(collider);
+                    let mode = match def.mode {
+                        ColliderMode::Static => XpbdColliderMode::Static,
+                        ColliderMode::Dynamic => XpbdColliderMode::Dynamic,
+                        ColliderMode::Kinematic => XpbdColliderMode::Kinematic,
+                    };
+                    xpbd.add_authored_collider(
+                        &ent.ref_id,
+                        position,
+                        rotation,
+                        shape,
+                        mode,
+                        ent.mass_kg,
+                        ent.volume_m3,
+                        def.friction,
+                        def.restitution,
+                    );
+                    if mode == XpbdColliderMode::Static {
+                        match shape {
+                            XpbdShape::Box { half_extents } => {
+                                let axes = [
+                                    quat_rotate_vec3(rotation, [1.0, 0.0, 0.0]),
+                                    quat_rotate_vec3(rotation, [0.0, 1.0, 0.0]),
+                                    quat_rotate_vec3(rotation, [0.0, 0.0, 1.0]),
+                                ];
+                                let half = std::array::from_fn(|axis| {
+                                    axes[0][axis].abs() * half_extents[0]
+                                        + axes[1][axis].abs() * half_extents[1]
+                                        + axes[2][axis].abs() * half_extents[2]
+                                });
+                                xpbd.static_obstacles.push(StaticObstacle::Box {
+                                    center: position,
+                                    half,
+                                });
+                            }
+                            XpbdShape::Capsule {
+                                half_height,
+                                radius,
+                            } => xpbd.static_obstacles.push(StaticObstacle::Cylinder {
+                                center: position,
+                                radius,
+                                half_height: half_height + radius,
+                            }),
+                            XpbdShape::RoundCushion { radius, half_thickness } => {
+                                xpbd.static_obstacles.push(StaticObstacle::Cylinder {
+                                    center: position,
+                                    radius,
+                                    half_height: half_thickness,
+                                });
+                            }
+                        }
+                    }
+                }
             } else if ent.base_editor_id == "core:object_basalt_pillar" {
                 xpbd.static_obstacles.push(StaticObstacle::Cylinder {
                     center: ent.position,
@@ -981,35 +1076,6 @@ impl GameSession {
                     radius: 0.36 * ent.scale,
                     half_height: 0.52 * ent.scale,
                 });
-            } else if ent.base_editor_id == "core:object_lounge" {
-                let p = ent.position;
-                let s = ent.scale;
-                let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
-                let rot_off = |lx: f32, ly: f32, lz: f32| -> [f32; 3] {
-                    [p[0] + (lx * cy + lz * sy) * s, p[1] + ly * s, p[2] + (-lx * sy + lz * cy) * s]
-                };
-                let rot_half = |hx: f32, hy: f32, hz: f32| -> [f32; 3] {
-                    [
-                        (hx * cy.abs() + hz * sy.abs()) * s,
-                        hy * s,
-                        (hx * sy.abs() + hz * cy.abs()) * s,
-                    ]
-                };
-                // Seat deck + backrest + left/right rolled bolster armrests
-                xpbd.static_obstacles.push(StaticObstacle::Box {
-                    center: rot_off(0.0, -0.145, 0.0),
-                    half: rot_half(1.28, 0.235, 0.51),
-                });
-                xpbd.static_obstacles.push(StaticObstacle::Box {
-                    center: rot_off(0.0, 0.24, -0.38),
-                    half: rot_half(1.24, 0.24, 0.14),
-                });
-                for sx in [-1.17f32, 1.17] {
-                    xpbd.static_obstacles.push(StaticObstacle::Box {
-                        center: rot_off(sx, 0.12, 0.06),
-                        half: rot_half(0.11, 0.11, 0.36),
-                    });
-                }
             } else if ent.base_editor_id == "core:object_stone_door" {
                 let p = ent.position;
                 let s = ent.scale;
@@ -1107,7 +1173,6 @@ impl GameSession {
             .iter()
             .map(|entity| (entity.ref_id.clone(), entity.state_open))
             .collect();
-
         Ok(Self {
             world,
             assets,
@@ -1118,9 +1183,11 @@ impl GameSession {
             player_grounded: true,
             player_moving: false,
             player_sprinting: false,
+            roofs_hidden: false,
             hands: PlayerHands::default(),
             player_wearing_wrap: false,
             picked_up_items: BTreeSet::new(),
+            hidden_objects: BTreeSet::new(),
             tdm: TdmState::default(),
             selection: SelectionState::default(),
             behavior: BehaviorSystem::default(),
@@ -1140,7 +1207,10 @@ impl GameSession {
             activate_hold_s: 0.0,
             activate_consumed_grab: false,
             grab_latched: false,
-            grab_dist: 2.2,
+            grab_dist: 1.6,
+            player_was_in_pool: false,
+            wade_prev_pos: [0.0; 3],
+            wade_timer_s: 0.0,
             active_seat_y,
             active_seat_yaw_deg: BTreeMap::new(),
             status_flash: None,
@@ -1308,6 +1378,33 @@ impl GameSession {
             .unwrap_or([0.0, 0.0, 4.2])
     }
 
+    fn toggle_candle_emitter(
+        &mut self,
+        light_ref_id: &str,
+        emitter_ref_id: &str,
+    ) -> Result<bool, String> {
+        let matches = self
+            .world
+            .lights
+            .iter()
+            .enumerate()
+            .filter_map(|(index, light)| (light.source_ref_id == light_ref_id).then_some(index))
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err(format!(
+                "Expected one light from '{light_ref_id}', found {}",
+                matches.len()
+            ));
+        }
+
+        let enabled = !self.world.lights[matches[0]].enabled;
+        self.world
+            .particles
+            .set_emitter_enabled(emitter_ref_id, enabled)?;
+        self.world.lights[matches[0]].enabled = enabled;
+        Ok(enabled)
+    }
+
     fn update_object_audio(&mut self) {
         let listener_pos = self.current_player_pos();
         let mut transitions = Vec::new();
@@ -1468,7 +1565,8 @@ impl GameSession {
                 self.camera.toggle_pov();
             }
             if self.xpbd.grab_tether.is_some() && self.input.scroll_delta.abs() > 0.01 {
-                self.grab_dist = (self.grab_dist + self.input.scroll_delta * 0.25).clamp(1.0, 4.5);
+                self.grab_dist = (self.grab_dist + self.input.scroll_delta * 0.25)
+                    .clamp(GRAB_MIN_REACH_M, GRAB_MAX_REACH_M);
             } else if self
                 .input
                 .is_key_name_held(&self.assets.selection_cfg.cycle_modifier_key)
@@ -1532,9 +1630,6 @@ impl GameSession {
         self.tdm.player_walking = walking;
         self.player_sprinting =
             self.player_moving && self.input.is_held(GameAction::Sprint) && !self.input.sneaking;
-        if self.player_sprinting && !self.world.try_spend_stamina(12.0 * dt) {
-            self.player_sprinting = false;
-        }
 
         if !ui_locked
             && !siphoning
@@ -1543,7 +1638,7 @@ impl GameSession {
             && self.player_grounded
             && self.world.try_spend_stamina(10.0)
         {
-            self.player_vel_y = 4.6;
+            self.player_vel_y = 5.4;
             self.player_grounded = false;
             if let Some(ap) = self.anim_players.get_mut("visitor_01") {
                 ap.trigger_action("hop_launch", true);
@@ -1572,8 +1667,42 @@ impl GameSession {
                 .iter()
                 .find(|e| e.ref_id == "visitor_01")
                 .map(|e| e.position)
-                .unwrap_or([0.0, 0.0, 4.2])
+                .unwrap_or([0.0, 0.9, 4.2])
         };
+        // Phase 2: pool wading flag from the pre-move snapshot, so the TDM
+        // block's mutable entity borrow never crosses the surface sampler.
+        let player_in_pool = crate::roof_visibility::sample_surface_height(
+            player_pos[0],
+            player_pos[2],
+            crate::roof_visibility::plane_of_y_floor(player_pos[1]),
+            pool_spec.as_ref(),
+            &self.world.entities,
+        ) < -0.1;
+        let wade_dt = dt.max(1e-3);
+        let (mx, mz) = (player_pos[0] - self.wade_prev_pos[0], player_pos[2] - self.wade_prev_pos[2]);
+        let step_len = (mx * mx + mz * mz).sqrt();
+        let wade_speed = step_len / wade_dt;
+        self.wade_prev_pos = player_pos;
+        self.wade_timer_s -= dt;
+        let entered = player_in_pool && !self.player_was_in_pool;
+        let wading = player_in_pool && !entered && wade_speed > 0.4 && self.wade_timer_s <= 0.0;
+        if wading {
+            self.wade_timer_s = 0.12;
+        }
+        if entered || wading {
+            let w = &mut self.world;
+            if let Some(b) = w.basins.iter_mut().find(|b| b.drives_legacy_pool) {
+                if let Some(def) = w.substances.get(&b.substance) {
+                    if entered {
+                        oasis_sim::fluids::splash(b, &mut w.fluid_particles, def, player_pos, 3.0);
+                    } else {
+                        let dir = [mx / step_len, mz / step_len];
+                        oasis_sim::fluids::wade_splash(b, &mut w.fluid_particles, def, player_pos, dir, wade_speed.min(3.0));
+                    }
+                }
+            }
+        }
+        self.player_was_in_pool = player_in_pool;
         let cam_head_pos = if player_ragdolled {
             [player_pos[0], player_pos[1] + 0.35, player_pos[2]]
         } else {
@@ -1581,6 +1710,8 @@ impl GameSession {
         };
         let (cam_eye, sight_dir) = self.camera.sight_ray(cam_head_pos, bounds[0] * 0.5);
         let cam_fwd = self.camera_forward();
+        // Telekinetic reach is measured from the player's chest, not the (3rd person) camera.
+        let grab_origin = [player_pos[0], player_pos[1] + 1.2, player_pos[2]];
 
         if !ui_locked && self.input.take_pressed(GameAction::ReadyWeapon) {
             if self.hands.has_anything_drawn() {
@@ -1701,9 +1832,9 @@ impl GameSession {
             self.selection.hold_progress = 0.0;
             if let Some(tether) = &mut self.xpbd.grab_tether {
                 tether.target_world = [
-                    cam_eye[0] + sight_dir[0] * self.grab_dist,
-                    (cam_eye[1] + sight_dir[1] * self.grab_dist).max(0.10),
-                    cam_eye[2] + sight_dir[2] * self.grab_dist,
+                    grab_origin[0] + sight_dir[0] * self.grab_dist,
+                    (grab_origin[1] + sight_dir[1] * self.grab_dist).max(0.10),
+                    grab_origin[2] + sight_dir[2] * self.grab_dist,
                 ];
                 self.active_prompt =
                     Some("[F] Drop Object | [Wheel] Distance".to_string());
@@ -1741,18 +1872,18 @@ impl GameSession {
                             b.pos[1] + anc_w_off[1],
                             b.pos[2] + anc_w_off[2],
                         ];
-                        self.grab_dist = ((anc_w[0] - cam_eye[0]).powi(2)
-                            + (anc_w[1] - cam_eye[1]).powi(2)
-                            + (anc_w[2] - cam_eye[2]).powi(2))
+                        self.grab_dist = ((anc_w[0] - grab_origin[0]).powi(2)
+                            + (anc_w[1] - grab_origin[1]).powi(2)
+                            + (anc_w[2] - grab_origin[2]).powi(2))
                         .sqrt()
-                        .clamp(0.85, 4.2);
+                        .clamp(GRAB_MIN_REACH_M, GRAB_MAX_REACH_M);
                         self.xpbd.grab_tether = Some(GrabTether {
                             body_idx,
                             local_anchor: pickup_anc,
                             target_world: [
-                                cam_eye[0] + sight_dir[0] * self.grab_dist,
-                                (cam_eye[1] + sight_dir[1] * self.grab_dist).max(0.10),
-                                cam_eye[2] + sight_dir[2] * self.grab_dist,
+                                grab_origin[0] + sight_dir[0] * self.grab_dist,
+                                (grab_origin[1] + sight_dir[1] * self.grab_dist).max(0.10),
+                                grab_origin[2] + sight_dir[2] * self.grab_dist,
                             ],
                             compliance: 0.00005,
                             damping: 14.0,
@@ -1787,18 +1918,18 @@ impl GameSession {
                                 b.pos[1] + anc_w_off[1],
                                 b.pos[2] + anc_w_off[2],
                             ];
-                            self.grab_dist = ((anc_w[0] - cam_eye[0]).powi(2)
-                                + (anc_w[1] - cam_eye[1]).powi(2)
-                                + (anc_w[2] - cam_eye[2]).powi(2))
+                            self.grab_dist = ((anc_w[0] - grab_origin[0]).powi(2)
+                                + (anc_w[1] - grab_origin[1]).powi(2)
+                                + (anc_w[2] - grab_origin[2]).powi(2))
                             .sqrt()
-                            .clamp(0.85, 4.2);
+                            .clamp(GRAB_MIN_REACH_M, GRAB_MAX_REACH_M);
                             self.xpbd.grab_tether = Some(GrabTether {
                                 body_idx,
                                 local_anchor: local_anc,
                                 target_world: [
-                                    cam_eye[0] + sight_dir[0] * self.grab_dist,
-                                    (cam_eye[1] + sight_dir[1] * self.grab_dist).max(0.10),
-                                    cam_eye[2] + sight_dir[2] * self.grab_dist,
+                                    grab_origin[0] + sight_dir[0] * self.grab_dist,
+                                    (grab_origin[1] + sight_dir[1] * self.grab_dist).max(0.10),
+                                    grab_origin[2] + sight_dir[2] * self.grab_dist,
                                 ],
                                 compliance: 0.00005,
                                 damping: 14.0,
@@ -1955,6 +2086,24 @@ impl GameSession {
                             self.status_flash =
                                 Some(("Picked up Silk Sanctuary Wrap".to_string(), 1.4));
                         }
+                        SelectionAction::ToggleCandle {
+                            light_ref_id,
+                            emitter_ref_id,
+                        } => match self.toggle_candle_emitter(&light_ref_id, &emitter_ref_id) {
+                            Ok(true) => {
+                                self.status_flash =
+                                    Some(("Menorah candle lit".to_string(), 1.4));
+                            }
+                            Ok(false) => {
+                                self.status_flash =
+                                    Some(("Menorah candle extinguished".to_string(), 1.4));
+                            }
+                            Err(error) => {
+                                eprintln!("[oasis-candle] {error}");
+                                self.status_flash =
+                                    Some((format!("Candle toggle failed: {error}"), 2.0));
+                            }
+                        },
                         SelectionAction::InspectGate => {
                             self.status_flash = Some((
                                 "Sealed Gate to the Interior Castle - gather Elements and prepare your Party.".to_string(),
@@ -2151,6 +2300,9 @@ impl GameSession {
             && self.input.rmb_held
             && self.swing_timer_s <= 0.0
             && self.hands.can_block_on_rmb();
+        if blocking_now || (self.player_sprinting && !self.world.try_spend_stamina(12.0 * dt)) {
+            self.player_sprinting = false;
+        }
         let blk_target = if blocking_now { 1.0 } else { 0.0 };
         self.block_weight += (blk_target - self.block_weight) * (14.0 * dt).min(1.0);
         self.world.player_block_mitigation = if blocking_now {
@@ -2625,7 +2777,13 @@ impl GameSession {
             arr.pos[0] += seg[0];
             arr.pos[1] += seg[1];
             arr.pos[2] += seg[2];
-            let floor_h = ground_height_at(pool_spec.as_ref(), arr.pos[0], arr.pos[2]);
+            let floor_h = crate::roof_visibility::sample_surface_height(
+                arr.pos[0],
+                arr.pos[2],
+                crate::roof_visibility::plane_of_y_floor(arr.pos[1]),
+                pool_spec.as_ref(),
+                &self.world.entities,
+            );
             if arr.pos[1] <= floor_h + 0.03
                 || arr.pos[0].abs() >= bounds[0] * 0.5 - 0.08
                 || arr.pos[2].abs() >= bounds[2] * 0.5 - 0.08
@@ -2641,7 +2799,12 @@ impl GameSession {
         }
         self.flying_arrows.retain(|a| a.age_s < 12.0);
 
-        // Apply True Directional Movement (TDM) 360° locomotion, banking & collisions to visitor_01
+        // Apply True Directional Movement (TDM) 360Â° locomotion, banking & collisions to visitor_01
+        let actor_start_positions: BTreeMap<String, [f32; 3]> = self.world.entities.iter()
+            .filter(|ent| ent.kind == "Actor")
+            .map(|ent| (ent.ref_id.clone(), ent.position))
+            .collect();
+        let mut chamber_floor_y: f32 = 0.0;
         if !player_ragdolled {
         if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
             player.move_target = None;
@@ -2654,7 +2817,7 @@ impl GameSession {
             let mut move_x = sy * fwd + right[0] * strafe;
             let mut move_z = cy * fwd + right[1] * strafe;
             let mlen = (move_x * move_x + move_z * move_z).sqrt();
-            let in_pool = ground_height_at(pool_spec.as_ref(), player.position[0], player.position[2]) < -0.1;
+            let in_pool = player_in_pool;
 
             let bow_aiming = self
                 .hands
@@ -2815,7 +2978,7 @@ impl GameSession {
                 self.active_seat_yaw_deg.remove("visitor_01");
                 move_x /= mlen;
                 move_z /= mlen;
-                let mut speed = if self.player_sprinting {
+                let mut speed: f32 = if self.player_sprinting {
                     speed_norm = 1.0;
                     5.4
                 } else if self.input.sneaking || walking {
@@ -2829,7 +2992,7 @@ impl GameSession {
                     speed *= 0.68;
                 }
                 if blocking_now {
-                    speed *= 0.62;
+                    speed = (speed * 0.62).min(1.6);
                 } else if bow_aiming {
                     speed *= 0.68;
                 }
@@ -2875,7 +3038,7 @@ impl GameSession {
                 0.0
             };
             let target_pitch = if self.player_grounded && self.player_moving {
-                if self.player_sprinting { 0.08 } else if !walking { 0.04 } else { 0.0 }
+                if self.player_sprinting { 0.08 } else if !walking && !blocking_now { 0.04 } else { 0.0 }
             } else {
                 0.0
             };
@@ -2889,32 +3052,60 @@ impl GameSession {
             }
 
             let is_sitting = self.active_seat_y.contains_key("visitor_01");
-            let ([cx, cz], floor_y) = if is_sitting {
+            let ([cx, cz], cfy) = if is_sitting {
                 ([player.position[0], player.position[2]], 0.0)
             } else {
                 self.xpbd
                     .clamp_chamber_walkable([player.position[0], player.position[2]], player.position[1], 0.34)
             };
+            chamber_floor_y = cfy;
             player.position[0] = cx;
             player.position[2] = cz;
+        }
+        }
 
-            let grav = if floor_y < -0.1 && player.position[1] < -0.15 {
+        // Phase 2: BuildingPiece walk surfaces (stairs/ramps/bridges/floor
+        // tiles) raise the support height above the chamber floor. The
+        // chamber keeps XZ clamping; the highest standable surface wins.
+        // The sampler reads all entities immutably, so it runs on a position
+        // snapshot; only the final Y write takes a mutable borrow.
+        if !player_ragdolled {
+            let ppos = self
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "visitor_01")
+                .map(|e| e.position)
+                .unwrap_or_default();
+            let base_plane = crate::roof_visibility::plane_of_y_floor(ppos[1]);
+            let surface_y = crate::roof_visibility::sample_surface_height(
+                ppos[0],
+                ppos[2],
+                base_plane,
+                pool_spec.as_ref(),
+                &self.world.entities,
+            );
+            let floor_y = surface_y.max(chamber_floor_y);
+
+            let grav = if floor_y < -0.1 && ppos[1] < -0.15 {
                 -2.2
             } else {
                 -13.5
             };
             self.player_vel_y += grav * dt;
-            if floor_y < -0.1 && player.position[1] < -0.15 {
+            if floor_y < -0.1 && ppos[1] < -0.15 {
                 self.player_vel_y *= (1.0 - 4.5 * dt).max(0.2);
             }
-            player.position[1] += self.player_vel_y * dt;
-            if player.position[1] <= floor_y {
+            let mut new_y = ppos[1] + self.player_vel_y * dt;
+            if new_y <= floor_y {
                 self.last_impact_vy = (-self.player_vel_y).max(0.0);
-                player.position[1] = floor_y;
+                new_y = floor_y;
                 self.player_vel_y = 0.0;
                 self.player_grounded = true;
             }
-        }
+            if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                player.position[1] = new_y;
+            }
         }
 
         // Natural walking/sprinting foot-kick on floor props
@@ -2976,7 +3167,15 @@ impl GameSession {
             .entities
             .iter()
             .find(|e| e.ref_id == "visitor_01")
-            .is_some_and(|e| ground_height_at(pool_spec.as_ref(), e.position[0], e.position[2]) < -0.1);
+            .is_some_and(|e| {
+                crate::roof_visibility::sample_surface_height(
+                    e.position[0],
+                    e.position[2],
+                    crate::roof_visibility::plane_of_y_floor(e.position[1]),
+                    pool_spec.as_ref(),
+                    &self.world.entities,
+                ) < -0.1
+            });
         if !self.prev_player_wet && now_wet {
             if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
                 if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::WaterEntry, 1.0, [0.0, 0.2, 1.0]) {
@@ -3040,8 +3239,6 @@ impl GameSession {
         }
         self.tdm.was_moving = self.player_moving;
         self.tdm.was_grounded = self.player_grounded;
-        self.tdm.was_sprinting_or_running =
-            self.player_moving && (self.player_sprinting || (!walking && !self.input.sneaking));
 
         // Sprinting body-bump against other actors
         if self.player_sprinting && self.bump_cooldown_s <= 0.0 {
@@ -3177,6 +3374,13 @@ impl GameSession {
             .iter()
             .find(|e| e.ref_id == "sebile_01")
             .map(|e| e.position);
+        let horizontal_speed = |ref_id: &str, position: [f32; 3]| {
+            actor_start_positions.get(ref_id).map_or(0.0, |start| {
+                (position[0] - start[0]).hypot(position[2] - start[2]) / dt
+            })
+        };
+        self.tdm.was_sprinting_or_running = !self.input.sneaking
+            && horizontal_speed("visitor_01", player_now) >= 2.7;
 
         let primary_weap = self.hands.primary_drawn_weapon().cloned();
         let right_hold_clip = if self.hands.sheathed {
@@ -3199,18 +3403,14 @@ impl GameSession {
             .enumerate()
         {
             let is_player = ent.ref_id == "visitor_01";
-            let moving = if is_player {
-                self.player_moving
-            } else {
-                ent.move_target.is_some()
-            };
-            let sprinting = if is_player { self.player_sprinting } else { false };
+            let speed = horizontal_speed(&ent.ref_id, ent.position);
+            let moving = speed > 0.05;
             let sneaking = if is_player { self.input.sneaking } else { false };
-            let walking_now = if is_player {
-                self.tdm.player_walking
-            } else {
-                ent.posture == "walking"
-            };
+            let ap = self.anim_players.entry(ent.ref_id.clone()).or_default();
+            let was_jogging = ap.active_clip.starts_with("jog_");
+            let walking_now = speed < if was_jogging { 2.55 } else { 2.85 };
+            let sprinting = is_player && self.player_sprinting
+                && speed >= if ap.active_clip == "dash_fwd" { 4.5 } else { 4.7 };
             let airborne_now = if is_player { !self.player_grounded && ent.posture != "swimming" } else { false };
             let weapon_type = if is_player {
                 primary_weap
@@ -3244,7 +3444,6 @@ impl GameSession {
                 .unwrap_or("idle_breathe")
                 .to_string();
 
-            let ap = self.anim_players.entry(ent.ref_id.clone()).or_default();
             let npc_dance_foot_lock = !is_player
                 && !moving
                 && ent.posture == "grooving"
@@ -3538,7 +3737,11 @@ impl GameSession {
                             player_now[1] + 1.56 - ent.position[1],
                             dx * sy + dz * cy,
                         ];
-                        apply_look_at_ik(&self.assets.skeleton, &mut pose, local_t, 0.85);
+                        if ent.posture.starts_with("sitting") {
+                            apply_look_at_ik_with_spine(&self.assets.skeleton, &mut pose, local_t, 0.85);
+                        } else {
+                            apply_look_at_ik(&self.assets.skeleton, &mut pose, local_t, 0.85);
+                        }
                     }
                 } else if !self.camera.is_first_person_view() && self.tdm.block_yaw_residual_rad.abs() > 0.01 {
                     apply_tdm_headtrack(
@@ -3652,13 +3855,19 @@ impl GameSession {
                         if is_front { "rise_front" } else { "rise_back" },
                     );
                 }
+                let fy = crate::roof_visibility::sample_surface_height(
+                    ground_pos[0],
+                    ground_pos[2],
+                    crate::roof_visibility::plane_of_y_floor(ground_pos[1]),
+                    pool_spec.as_ref(),
+                    &self.world.entities,
+                );
                 if let Some(ent) = self
                     .world
                     .entities
                     .iter_mut()
                     .find(|e| e.ref_id == actor.ref_id)
                 {
-                    let fy = ground_height_at(pool_spec.as_ref(), ground_pos[0], ground_pos[2]);
                     ent.position = [ground_pos[0], fy, ground_pos[2]];
                     ent.rotation_deg[1] = yaw;
                 }
@@ -4171,6 +4380,40 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     #[test]
+    fn placed_collider_applies_parent_rotation_and_uniform_scale() {
+        let collider = PlacedCollider {
+            ref_id: "rotated_box".to_string(),
+            position: [2.0, 0.0, 3.0],
+            rotation_quat: quat_from_euler_xyz_deg([0.0, 90.0, 0.0]),
+            scale: 2.0,
+            definition: oasis_core::records::ColliderDef {
+                offset_m: [1.0, 0.0, 0.0],
+                rotation_deg: [0.0, 0.0, 0.0],
+                mode: ColliderMode::Static,
+                friction: 0.6,
+                restitution: 0.05,
+                shape: ColliderShapeDef::Box {
+                    half_extents_m: [0.25, 0.5, 0.75],
+                },
+            },
+        };
+
+        let (position, rotation, shape) = resolve_placed_collider(&collider);
+        assert!((position[0] - 2.0).abs() < 1e-5);
+        assert!((position[1] - 0.0).abs() < 1e-5);
+        assert!((position[2] - 1.0).abs() < 1e-5);
+        let local_x = quat_rotate_vec3(rotation, [1.0, 0.0, 0.0]);
+        assert!(local_x[0].abs() < 1e-5);
+        assert!(local_x[2] + 1.0 < 1e-5);
+        match shape {
+            XpbdShape::Box { half_extents } => {
+                assert_eq!(half_extents, [0.5, 1.0, 1.5]);
+            }
+            _ => panic!("expected box shape"),
+        }
+    }
+
+    #[test]
     fn display_mount_holds_weapons_until_taken_and_accepts_a_rehang() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -4641,6 +4884,43 @@ mod tests {
     }
 
     #[test]
+    fn dialogue_keeps_seated_actor_facing_after_exit() {
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!(
+            "oasis_seated_dialogue_{}.opak", std::process::id()
+        ));
+        let report = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(report.ok, "{:?}", report.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        ).unwrap();
+        let (position, yaw) = sess.world.entities.iter()
+            .find(|e| e.ref_id == "sebile_01")
+            .map(|e| (e.position, e.rotation_deg[1])).unwrap();
+        let player = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01").unwrap();
+        player.position = [position[0] + 2.0, 0.0, position[2]];
+        sess.world.apply_intent("sebile_01", ActorIntent::LookAt {
+            target_id: "visitor_01".into(),
+        }).unwrap();
+        sess.behavior.dialogue.partner_ref_id = Some("sebile_01".into());
+        sess.step_frame(FIXED_DT);
+        let actor = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap();
+        assert_eq!(actor.rotation_deg[1], yaw);
+        assert!(actor.posture.starts_with("sitting"));
+        sess.close_dialogue_all();
+        sess.step_frame(FIXED_DT);
+        let actor = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap();
+        assert_eq!(actor.rotation_deg[1], yaw);
+        assert_eq!(actor.position, position);
+        assert!(actor.posture.starts_with("sitting"));
+        drop(sess);
+        std::fs::remove_file(tmp_opak).unwrap();
+    }
+
+    #[test]
     fn skyrim_grab_toggle_activators_alcoves_and_seated_alignment() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -4943,11 +5223,11 @@ mod tests {
         let torso_pitch = chest_up[2].atan2(chest_up[1]).abs();
         assert!(
             torso_pitch < 10.0f32.to_radians(),
-            "damped halt_settle should keep torso pitch natural, got {:.1}°",
+            "damped halt_settle should keep torso pitch natural, got {:.1}Â°",
             torso_pitch.to_degrees()
         );
 
-        // 2. TDM 360° smooth turning + directional lean when pressing KeyD
+        // 2. TDM 360Â° smooth turning + directional lean when pressing KeyD
         sess.camera.yaw = std::f32::consts::PI; // facing -Z (180 deg)
         if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
             p.rotation_deg[1] = 180.0;
@@ -5047,6 +5327,12 @@ mod tests {
         assert!(run_head_y > 0.70, "two-handed hold maintained while running, got y={run_head_y}");
 
         // Hold walk -> universal stroll_fwd
+        let player = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01").unwrap();
+        player.position = [0.0, 0.0, 4.2];
+        player.rotation_deg[1] = 0.0;
+        sess.camera.yaw = 0.0;
+        sess.tdm.smooth_yaw_rad = 0.0;
+        sess.tdm.last_written_yaw_deg = 0.0;
         sess.input.on_key(KeyCode::AltLeft, true);
         sess.step_frame(FIXED_DT);
         assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_fwd");
@@ -5463,6 +5749,207 @@ mod tests {
     }
 
     #[test]
+    fn menorah_table_and_lounge_block_the_player() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join("oasis_game_furniture_collision_test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        let boxes_near = |x: f32, z: f32| {
+            sess.xpbd
+                .static_obstacles
+                .iter()
+                .filter(|o| matches!(o, StaticObstacle::Box { center, .. } if (center[0] - x).abs() < 0.2 && (center[2] - z).abs() < 0.6))
+                .count()
+        };
+        assert!(boxes_near(-1.75, -4.75) >= 1, "menorah side table has no collider");
+        assert!(boxes_near(0.0, -4.75) >= 2, "lounge seat and back colliders missing");
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn f_activates_menorah_candles_through_selection() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join("oasis_game_menorah_candle_test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        let menorah = sess
+            .world
+            .entities
+            .iter()
+            .find(|entity| entity.ref_id == "menorah_north::menorah")
+            .expect("placed menorah");
+        assert_eq!(menorah.activators.len(), 7);
+        assert!(menorah
+            .activators
+            .iter()
+            .all(|activator| activator.kind == ActivatorKind::LightCandle));
+        assert_eq!(
+            sess.world
+                .lights
+                .iter()
+                .filter(|light| light.source_ref_id.starts_with("menorah_north::candle_") && light.enabled)
+                .count(),
+            0,
+            "all menorah candles start off"
+        );
+        let (middle_light, middle_emitter) = menorah
+            .activators
+            .iter()
+            .find(|activator| activator.id == "light_middle_candle")
+            .map(|activator| {
+                (
+                    activator
+                        .target_light_ref_id
+                        .clone()
+                        .expect("middle candle light ref"),
+                    activator
+                        .target_emitter_ref_id
+                        .clone()
+                        .expect("middle candle emitter ref"),
+                )
+            })
+            .expect("middle candle activator");
+        let candle_emitter_refs = [
+            "menorah_north::candle_middle_emitter",
+            "menorah_north::candle_left_inner_emitter",
+            "menorah_north::candle_right_inner_emitter",
+            "menorah_north::candle_left_mid_emitter",
+            "menorah_north::candle_right_mid_emitter",
+            "menorah_north::candle_far_left_emitter",
+            "menorah_north::candle_far_right_emitter",
+        ];
+        assert!(candle_emitter_refs.iter().all(|ref_id| {
+            !sess.world.particles.emitter_enabled(ref_id).unwrap()
+        }));
+
+        for root in ["brazier_nw", "brazier_ne", "brazier_sw", "brazier_se"] {
+            for flame in ["flame_center", "flame_left", "flame_right", "flame_front", "flame_back"] {
+                sess.world.particles.set_emitter_enabled(&format!("{root}::{flame}"), false).unwrap();
+            }
+        }
+
+        if let Some(player) = sess
+            .world
+            .entities
+            .iter_mut()
+            .find(|entity| entity.ref_id == "visitor_01")
+        {
+            player.position = [-1.7, 0.0, -2.8];
+        }
+        sess.camera.first_person = true;
+        sess.camera.yaw = std::f32::consts::PI;
+        sess.camera.pitch = -0.185;
+        sess.step_frame(FIXED_DT);
+        let focused = sess
+            .selection
+            .focused
+            .as_ref()
+            .expect("middle candle should be selectable");
+        assert_eq!(focused.key, "menorah_north::menorah::light_middle_candle");
+        assert!(matches!(
+            &focused.action,
+            SelectionAction::ToggleCandle { .. }
+        ));
+
+        sess.input.on_key(KeyCode::KeyF, true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyF, false);
+        sess.step_frame(FIXED_DT);
+        assert!(sess
+            .world
+            .lights
+            .iter()
+            .find(|light| light.source_ref_id == middle_light)
+            .expect("middle candle light")
+            .enabled);
+        assert!(sess
+            .world
+            .particles
+            .emitter_enabled(&middle_emitter)
+            .expect("middle candle emitter"));
+        assert!(!sess
+            .toggle_candle_emitter(&middle_light, &middle_emitter)
+            .expect("toggle middle candle off"));
+        assert!(
+            sess.world.particles.len() == 0,
+            "the final candle toggle should leave the emitter off"
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn npc_locomotion_follows_actual_speed() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!("oasis_game_npc_speed_{}.opak", std::process::id()));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        ).expect("GameSession::new");
+        let npc = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "sebile_01").unwrap();
+        npc.controller = None;
+        npc.position = [4.0, 0.0, -4.0];
+        npc.pending_seat = None;
+        npc.move_target = Some([4.0, 0.0, 4.0]);
+        npc.move_gait = oasis_sim::MoveGait::Run;
+        npc.move_speed_mps = 0.0;
+        npc.route_waypoints.clear();
+        npc.posture = "standing".to_string();
+
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["sebile_01"].active_clip, "stroll_fwd");
+        for _ in 0..24 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert_eq!(sess.anim_players["sebile_01"].active_clip, "jog_fwd");
+        let npc = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "sebile_01").unwrap();
+        npc.move_speed_mps = 1.0;
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["sebile_01"].active_clip, "stroll_fwd");
+        let npc = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "sebile_01").unwrap();
+        npc.move_target = None;
+        npc.posture = "standing".to_string();
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["sebile_01"].active_clip, "idle_breathe");
+        let _ = std::fs::remove_file(tmp_opak);
+    }
+
+    #[test]
     fn skyui_hands_shield_block_magic_and_directional_attacks_work() {
         let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -5484,7 +5971,6 @@ mod tests {
             "http://127.0.0.1:5000".to_string(),
         )
         .expect("GameSession::new");
-
         // 1. [F] once on spell -> RH; [F] twice -> LH+RH also; [F] thrice -> unequipped
         let (h1, eq1) = sess.hands.press_f_on_spell();
         assert_eq!((h1, eq1), (EquipHand::Right, true));
@@ -5561,9 +6047,65 @@ mod tests {
         let block_len = (block_n[0] * block_n[0] + block_n[1] * block_n[1] + block_n[2] * block_n[2]).sqrt();
         assert!(
             (block_n[1] / block_len).abs() < 0.35,
-            "Shield block normal must stay upright across chest, got {:?}",
+            "Shield block normal must stay upright, got {:?}",
             block_n
         );
+        let player_x = sess
+            .world
+            .entities
+            .iter()
+            .find(|ent| ent.ref_id == "visitor_01")
+            .expect("player entity")
+            .position[0];
+        assert!(
+            (block_draw.world_mat[12] - player_x).abs() < 0.35,
+            "Shield block should cover the torso, not swing out to the side: {:?}",
+            block_draw.world_mat
+        );
+
+        let player = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "visitor_01").unwrap();
+        let original_position = player.position;
+        player.position = [0.0, 0.0, 4.2];
+        player.rotation_deg[1] = 0.0;
+        sess.camera.yaw = 0.0;
+        sess.tdm.smooth_yaw_rad = 0.0;
+        sess.tdm.last_written_yaw_deg = 0.0;
+        sess.input.on_mouse_right(false);
+        sess.input.on_key(KeyCode::KeyW, true);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
+        sess.input.on_mouse_right(true);
+        sess.input.on_key(KeyCode::ShiftLeft, true);
+        let stamina = sess.world.player_sp;
+        let before = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
+        sess.step_frame(FIXED_DT);
+        let after = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
+        let speed = (after[0] - before[0]).hypot(after[2] - before[2]) / FIXED_DT;
+        assert!(speed > 0.05 && speed <= 1.61, "blocking should move at walking speed, got {speed}");
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_fwd");
+        assert_eq!(sess.anim_players["visitor_01"].prev_clip.as_deref(), Some("jog_fwd"));
+        assert!(!sess.player_sprinting);
+        assert!(sess.world.player_sp >= stamina, "blocking must not spend sprint stamina");
+        sess.input.on_key(KeyCode::KeyW, false);
+        sess.input.on_key(KeyCode::KeyA, true);
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_left");
+        sess.input.on_key(KeyCode::KeyA, false);
+        sess.input.on_key(KeyCode::KeyW, true);
+        let after = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
+        sess.input.on_mouse_right(false);
+        sess.step_frame(FIXED_DT);
+        let sprint_pos = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
+        let sprint_speed = (sprint_pos[0] - after[0]).hypot(sprint_pos[2] - after[2]) / FIXED_DT;
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "dash_fwd",
+            "speed={sprint_speed}, sprinting={}, stamina={}", sess.player_sprinting, sess.world.player_sp);
+        sess.input.on_key(KeyCode::ShiftLeft, false);
+        sess.world.entities.iter_mut().find(|ent| ent.ref_id == "visitor_01").unwrap().position = [4.0, 0.0, 6.66];
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe", "walking into a wall should not jog in place");
+        sess.input.on_key(KeyCode::KeyW, false);
+        sess.world.entities.iter_mut().find(|ent| ent.ref_id == "visitor_01").unwrap().position = original_position;
+
         sess.input.on_mouse_right(false);
         for _ in 0..12 {
             sess.step_frame(FIXED_DT);

@@ -53,6 +53,13 @@
     mesh_archetype: "aegis_shield_01"
     mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb"
     dimensions_m: [0.54, 0.54, 0.12]
+    colliders:
+      - mode: dynamic
+        friction: 0.72
+        restitution: 0.06
+        shape:
+          kind: box
+          half_extents_m: [0.27, 0.27, 0.06]
     activators:
       - id: "grip_strap"
         activator: "core:activator_equip_aegis_shield"

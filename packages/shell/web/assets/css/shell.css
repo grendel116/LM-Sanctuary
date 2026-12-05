@@ -7189,6 +7189,14 @@ progress.threads-import-progress::-moz-progress-bar {
   font-size: 10.5px;
 }
 
+.oasis-anim-keyframe-picker {
+  inline-size: 132px;
+}
+
+.oasis-anim-keyframe-picker select {
+  max-inline-size: 100%;
+}
+
 .oasis-forge-file-slot {
   display: flex;
   flex-direction: column;

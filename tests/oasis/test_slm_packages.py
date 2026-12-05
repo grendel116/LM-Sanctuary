@@ -28,7 +28,9 @@ class OasisSlmPackagesTests(unittest.TestCase):
         self.assertIn("Visitor", card["first_mes"])
 
     def test_offline_fallback_uses_card_greeting_on_talk_open_and_silent_periodic(self) -> None:
-        with mock.patch.object(slm_sidecar, "_resolve_active_chat_endpoint", return_value=(None, {})):
+        with (
+            mock.patch.object(slm_sidecar, "_resolve_slm_chat_endpoint", return_value=(None, {})),
+        ):
             open_res = slm_sidecar.decide_package_action(
                 {
                     "actor_id": "sebile_01",
@@ -76,20 +78,22 @@ class OasisSlmPackagesTests(unittest.TestCase):
                 }
             ]
         }
-        with mock.patch.object(slm_sidecar, "check_slm_health", return_value=True):
-            with mock.patch.object(slm_sidecar._HTTP, "post", return_value=fake_resp) as post_mock:
-                res = slm_sidecar.decide_package_action(
-                    {
-                        "actor_id": "sebile_01",
-                        "card_id": "sebile",
-                        "package_id": "sanctuary:pkg_sebile_dialogue",
-                        "goal_directive": "Respond warmly.",
-                        "allowed_actions": ["stay", "sit_lounge", "warm_at_brazier"],
-                        "perception": {"actor_temp_k": 309.6, "visitor_dist_m": 1.8},
-                        "player_message": "Want to sit on the couch?",
-                        "trigger": "player_chat",
-                    }
-                )
+        with (
+            mock.patch.object(slm_sidecar, "check_slm_health", return_value=True),
+            mock.patch.object(slm_sidecar._HTTP, "post", return_value=fake_resp) as post_mock,
+        ):
+            res = slm_sidecar.decide_package_action(
+                {
+                    "actor_id": "sebile_01",
+                    "card_id": "sebile",
+                    "package_id": "sanctuary:pkg_sebile_dialogue",
+                    "goal_directive": "Respond warmly.",
+                    "allowed_actions": ["stay", "sit_lounge", "warm_at_brazier"],
+                    "perception": {"actor_temp_k": 309.6, "visitor_dist_m": 1.8},
+                    "player_message": "Want to sit on the couch?",
+                    "trigger": "player_chat",
+                }
+            )
         self.assertEqual(res["source"], "slm")
         self.assertEqual(res["action"], "sit_lounge")
         self.assertEqual(res["speech"], "Come sit with me on the lounge.")
@@ -97,7 +101,26 @@ class OasisSlmPackagesTests(unittest.TestCase):
         self.assertEqual(res["theme"]["primary_accent"], "#A855F7")
         sent_payload = post_mock.call_args.kwargs["json"]
         self.assertEqual(sent_payload["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertGreater(sent_payload["temperature"], 0.65)
+        self.assertGreaterEqual(sent_payload["top_p"], 0.9)
+        self.assertGreater(sent_payload["presence_penalty"], 0.0)
         self.assertEqual(len(slm_sidecar._ACTOR_TURNS["sebile_01"]), 2)
+
+    def test_game_activation_does_not_switch_sanctuary_active_program(self) -> None:
+        app = Flask(__name__)
+        app.register_blueprint(oasis_bp)
+        client = app.test_client()
+        with mock.patch(
+            "sanctuary.runners.program.set_active_program",
+            return_value=None,
+        ) as set_mock:
+            res = client.post(
+                "/api/oasis/game/activate_program",
+                json={"program_id": "sebile", "actor_id": "sebile_01"},
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["ok"])
+        set_mock.assert_not_called()
 
     def test_flask_slm_status_and_decide_routes(self) -> None:
         app = Flask(__name__)

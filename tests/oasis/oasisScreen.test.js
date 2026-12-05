@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { installMockDom } from '#mocks/mockDom.js';
 import { mountOasisScreen } from '#oasis/app/oasis.js';
 import { renderCellView } from '#oasis/panels/cellView.js';
+import { renderObjectPreviewDrawer } from '#oasis/panels/objectPreviewDrawer.js';
 import { pickPlacedRef, pickRenderedDraw } from '#oasis/renderer/gizmoMath.js';
 import {
   clearAssetCaches,
@@ -260,7 +261,11 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.ok(host.textContent.includes('Object Window'));
     assert.ok(host.textContent.includes('3D Preview — Render Window'));
     assert.ok(host.textContent.includes('Cell View'));
-
+    assert.ok(host.querySelector('select[aria-label="Grid Snap Step"]'));
+    assert.ok(host.querySelector('select[aria-label="Active Plane"]'));
+    assert.ok(host.querySelector('input[aria-label="Hide Above Plane"]'));
+    assert.ok(host.textContent.includes('ParticleEmitter'));
+    assert.ok(host.textContent.includes('MonsterRecipe'));
     oasisStore.set({
       status: 'ready',
       catalog: {
@@ -297,6 +302,35 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
             record_type: 'Item',
             override_chain: ['core'],
             data: { item_class: 'Furniture', mesh_path: 'meshes/furniture/plush_cushion.obj' },
+          },
+          {
+            form_id: '0x00000102',
+            editor_id: 'core:particle_pool_water',
+            record_type: 'ParticleEmitter',
+            override_chain: ['core'],
+            data: {
+              emission_rate_hz: 120,
+              lifetime_s: 2.0,
+              initial_velocity_mps: [0, 0, 0],
+              acceleration_mps2: [0, 0, 0],
+              size_start_m: 0.08,
+              size_end_m: 0.08,
+              color_start_rgba: [0.1, 0.4, 0.9, 0.8],
+              color_end_rgba: [0.2, 0.6, 1.0, 0.0],
+              max_particles: 256,
+            },
+          },
+          {
+            form_id: '0x00000103',
+            editor_id: 'core:building_piece_window',
+            record_type: 'BuildingPiece',
+            override_chain: ['core'],
+            data: {
+              building_role: 'Wall',
+              collision_flags: 2,
+              tile_span: [1, 1],
+              mesh_archetype: 'window',
+            },
           },
           {
             form_id: '0x01000300',
@@ -482,6 +516,77 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
   }
 });
 
+test('prefab previews render and pick members as independently transformed anchors', () => {
+  const records = [
+    { editor_id: 'core:mesh', record_type: 'Object', data: { mesh_path: 'mesh.glb' } },
+    { editor_id: 'core:light', record_type: 'Light', data: { color_rgb: [255, 255, 255] } },
+    { editor_id: 'core:flame', record_type: 'ParticleEmitter', data: {} },
+    {
+      editor_id: 'core:prefab', record_type: 'Prefab', data: { members: [
+        { ref_id: 'mesh', base: 'core:mesh', offset_m: [1, 1, 0], rotation_deg: [90, 0, 0], scale: 0.5 },
+        { ref_id: 'off', base: 'core:light', offset_m: [0, 1, 0], light_enabled: false },
+        { ref_id: 'on', base: 'core:light', offset_m: [0, 2, 0] },
+        { ref_id: 'hidden', base: 'core:missing', disabled: true },
+        { ref_id: 'flame', base: 'core:flame' },
+      ] },
+    },
+    {
+      editor_id: 'core:cell', record_type: 'Cell', data: { placed_refs: [
+        { ref_id: 'first', base: 'core:prefab', position: [10, 0, 5], rotation_deg: [0, 90, 0], scale: 2 },
+        { ref_id: 'second', base: 'core:prefab', position: [-3, 0, 0], rotation_deg: [0, 0, 0], scale: 1 },
+        { ref_id: 'disabled', base: 'core:prefab', disabled: true },
+      ] },
+    },
+  ];
+  const state = {
+    catalog: { records }, previewMode: 'cell', activeCellId: 'core:cell',
+    selectedRefId: 'first', hideAbovePlane: true, activePlane: 0,
+  };
+  const result = collectPreviewDraws(state);
+  const first = result.draws.find((draw) => draw.refId === 'first' && draw.meshPath);
+  const second = result.draws.find((draw) => draw.refId === 'second' && draw.meshPath);
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, `${a} != ${b}`);
+  assert.equal(result.draws.filter((draw) => draw.meshPath).length, 2);
+  assert.equal(result.lights.length, 2);
+  assert.equal(first.editorId, 'core:prefab');
+  assert.equal(result.selectedRef.ref_id, 'first');
+  first.pos.forEach((v, i) => near(v, [10, 2, 3][i]));
+  second.pos.forEach((v, i) => near(v, [-2, 1, 0][i]));
+  assert.deepEqual(first.scale, [1, 1, 1]);
+  assert.deepEqual(first.rotDeg, [90, 90, 0]);
+
+  const moved = collectPreviewDraws({
+    ...state,
+    liveRefTransform: { ref_id: 'first', position: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 3 },
+  });
+  const movedMesh = moved.draws.find((draw) => draw.refId === 'first' && draw.meshPath);
+  movedMesh.pos.forEach((v, i) => near(v, [3, 3, 0][i]));
+  assert.deepEqual(movedMesh.scale, [1.5, 1.5, 1.5]);
+  assert.equal(moved.draws.find((draw) => draw.refId === 'second' && draw.meshPath).pos[0], -2);
+
+  const model = first.customModelMat;
+  const normal = [model[8], model[9], model[10]];
+  const origin = first.pos.map((v, i) => v + normal[i] * 2);
+  const mesh = {
+    bounds: { min: [-0.5, -0.5, 0], max: [0.5, 0.5, 0] },
+    positions: new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0]),
+    indices: new Uint16Array([0, 1, 2]),
+  };
+  const hit = pickRenderedDraw(origin, normal.map((v) => -v), [{ ...first, _meshKey: 'mesh' }], new Map([['mesh', mesh]]));
+  assert.equal(hit?.refId, 'first');
+  assert.equal(hit?.editorId, 'core:prefab');
+
+  const isolated = collectPreviewDraws({ ...state, previewMode: 'object', selectedObjectId: 'core:prefab' });
+  const isolatedMesh = isolated.draws.find((draw) => draw.meshPath === 'mesh.glb');
+  assert.deepEqual(isolatedMesh.pos, [1, 1, 0]);
+  assert.equal(isolated.lights.length, 1);
+  const brokenPrefab = { ...records[3], data: { members: [{ ref_id: 'broken', base: 'core:missing' }] } };
+  assert.throws(
+    () => collectPreviewDraws({ ...state, catalog: { records: [...records.slice(0, 3), brokenPrefab, records[4]] } }),
+    /Prefab core:prefab: member broken references missing form core:missing/
+  );
+});
+
 test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitters', () => {
   const state = {
     previewMode: 'cell',
@@ -602,6 +707,69 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
   });
   const liveBodyDraw = liveResult.draws.find((d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb');
   assert.deepEqual(liveBodyDraw.morphWeights, { Waist: 0.91 });
+});
+
+test('shield animation previews resolve referenced equip metadata and attach to the left forearm', () => {
+  const skeleton = {
+    bones: [
+      { name: 'Root', parent: null, rest_pos: [0, 0, 0] },
+      { name: 'Forearm.L', parent: 'Root', rest_pos: [1, 2, 3] },
+      { name: 'Hand.L', parent: 'Forearm.L', rest_pos: [10, 0, 0] },
+      { name: 'WeaponHand.R', parent: 'Root', rest_pos: [-10, 0, 0] },
+    ],
+  };
+  const shield = {
+    editor_id: 'sanctuary:item_aegis_shield',
+    record_type: 'Item',
+    data: {
+      mesh_path: 'meshes/weapons/sanctuary_aegis_shield.glb',
+      activators: [
+        {
+          id: 'grip_strap',
+          activator: 'core:activator_equip_aegis_shield',
+          offset: [0, 0, -0.042],
+        },
+      ],
+    },
+  };
+  const records = [
+    { editor_id: 'core:actor_visitor_template', record_type: 'Actor', data: { body_meshes: {} } },
+    shield,
+    {
+      editor_id: 'core:activator_equip_aegis_shield',
+      record_type: 'Activator',
+      data: {
+        activator_kind: 'pickup',
+        equip_slot: 'left_hand',
+        weapon_class: 'shield',
+        grip_euler_deg: [0, 90, 0],
+      },
+    },
+    ...['shield_carry', 'shield_block'].map((clipName) => ({
+      editor_id: `core:anim_${clipName}`,
+      record_type: 'Animation',
+      data: {
+        clip_name: clipName,
+        duration_s: 2.4,
+        preview_weapon: shield.editor_id,
+        tracks: {},
+      },
+    })),
+  ];
+
+  for (const clipName of ['shield_carry', 'shield_block']) {
+    const editorId = `core:anim_${clipName}`;
+    const result = collectPreviewDraws({
+      catalog: { records, skeleton },
+      previewMode: 'object',
+      selectedObjectId: editorId,
+      animEditor: { editorId, tracks: {}, timeS: 0 },
+    });
+    const shieldDraw = result.draws.find((draw) => draw.meshPath === shield.data.mesh_path);
+    assert.ok(shieldDraw?.customModelMat, `${clipName} should draw the preview shield`);
+    assert.ok(Math.abs(shieldDraw.customModelMat[12] - 1.1) < 0.15);
+    assert.ok(Math.abs(shieldDraw.customModelMat[13] - 1.87) < 0.01);
+  }
 });
 
 test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, and lights and select by Editor ID in Cell View', async () => {
@@ -1215,6 +1383,54 @@ test('File > Reload Oasis recompiles, refreshes the catalog, and advances the as
     globalThis.fetch = prevFetch;
     handle.destroy();
   }
+});
+
+test('Animation Studio keeps dense keyframes in a compact picker', () => {
+  const dom = installMockDom();
+  const host = dom.document.createElement('div');
+  const editorId = 'core:anim_dense_clip';
+  const keys = Array.from({ length: 600 }, (_, index) => ({
+    time_s: index * 0.033,
+    rot_deg: [index % 90, 0, 0],
+  }));
+  const targetRecord = {
+    editor_id: editorId,
+    record_type: 'Animation',
+    data: { duration_s: 19.8, tracks: { 'UpperArm.R': keys } },
+  };
+  const patches = [];
+  const deletions = [];
+
+  renderObjectPreviewDrawer(host, {
+    state: {
+      previewMode: 'object',
+      objectForgeOpen: true,
+      catalog: { skeleton: { bones: [] } },
+      animEditor: {
+        editorId,
+        tracks: targetRecord.data.tracks,
+        durationS: 19.8,
+        timeS: 0,
+        selectedBone: 'UpperArm.R',
+      },
+      forge3d: {},
+    },
+    targetRecord,
+    onAnimPatch: (patch) => patches.push(patch),
+    onAnimDeleteKey: (bone, index) => deletions.push([bone, index]),
+  });
+
+  const keyframePicker = host.querySelector('select[data-anim-field="keyframe"]');
+  assert.ok(keyframePicker);
+  assert.equal(keyframePicker.querySelectorAll('option').length, 601);
+  assert.equal(host.querySelectorAll('[data-ck-action="anim-jump-key"]').length, 0);
+
+  keyframePicker.value = '300';
+  keyframePicker.dispatchEvent(new Event('change'));
+  assert.deepEqual(patches, [{ playing: false, timeS: keys[300].time_s }]);
+
+  host.querySelector('[data-ck-action="anim-del-key"]').click();
+  assert.deepEqual(deletions, [['UpperArm.R', 0]]);
 });
 
 test('Animation Forms appear in Object Window, drive 3D skinning palette, and support live editing, L/R mirror, and staging save', async () => {

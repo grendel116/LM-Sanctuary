@@ -1,0 +1,526 @@
+record_type: Animation
+override: core:anim_hop_launch
+data:
+  clip_name: hop_launch
+  category: Locomotion
+  duration_s: 0.45
+  looping: false
+  full_body: true
+  tracks:
+    Calf.L:
+    - time_s: 0.0
+      rot_deg:
+      - 111.6
+      - 2.3
+      - -1.8
+    - time_s: 0.113
+      rot_deg:
+      - 146.5
+      - 3.8
+      - -1.3
+    - time_s: 0.225
+      rot_deg:
+      - 168.1
+      - 4.7
+      - -1.1
+    - time_s: 0.45
+      rot_deg:
+      - 165.0
+      - 4.5
+      - -1.3
+    Calf.R:
+    - time_s: 0.0
+      rot_deg:
+      - 100.1
+      - -1.9
+      - 1.9
+    - time_s: 0.113
+      rot_deg:
+      - 16.7
+      - -0.1
+      - 0.3
+    - time_s: 0.225
+      rot_deg:
+      - 141.0
+      - 0.0
+      - 0.0
+    - time_s: 0.45
+      rot_deg:
+      - 146.0
+      - -4.0
+      - 2.0
+    Chest:
+    - time_s: 0.0
+      rot_deg:
+      - -1.0
+      - 0.7
+      - -1.3
+    - time_s: 0.113
+      rot_deg:
+      - -3.5
+      - 1.2
+      - -1.3
+    - time_s: 0.225
+      rot_deg:
+      - -0.3
+      - 0.2
+      - -0.5
+    - time_s: 0.338
+      rot_deg:
+      - 9.3
+      - -2.5
+      - 1.1
+    - time_s: 0.45
+      rot_deg:
+      - 17.2
+      - -4.6
+      - 2.4
+    Clavicle.L:
+    - time_s: 0.0
+      rot_deg:
+      - 19.0
+      - -2.4
+      - -1.4
+    - time_s: 0.113
+      rot_deg:
+      - 4.3
+      - -20.1
+      - 17.4
+    - time_s: 0.225
+      rot_deg:
+      - -3.1
+      - -25.1
+      - 26.0
+    - time_s: 0.338
+      rot_deg:
+      - 0.4
+      - -13.0
+      - 19.8
+    - time_s: 0.45
+      rot_deg:
+      - 4.3
+      - -2.0
+      - 13.5
+    Clavicle.R:
+    - time_s: 0.0
+      rot_deg:
+      - 17.5
+      - 5.8
+      - 14.0
+    - time_s: 0.113
+      rot_deg:
+      - 7.2
+      - -4.2
+      - -3.7
+    - time_s: 0.225
+      rot_deg:
+      - 0.8
+      - -10.4
+      - -14.6
+    - time_s: 0.338
+      rot_deg:
+      - 0.9
+      - -10.3
+      - -14.4
+    - time_s: 0.45
+      rot_deg:
+      - 1.7
+      - -9.5
+      - -13.0
+    Foot.L:
+    - time_s: 0.0
+      rot_deg:
+      - -47.9
+      - 2.1
+      - 28.4
+    - time_s: 0.113
+      rot_deg:
+      - -11.9
+      - -4.9
+      - 15.5
+    - time_s: 0.225
+      rot_deg:
+      - -0.9
+      - -9.8
+      - 10.4
+    - time_s: 0.338
+      rot_deg:
+      - -23.8
+      - -10.7
+      - 16.4
+    - time_s: 0.45
+      rot_deg:
+      - -44.9
+      - -11.0
+      - 22.2
+    Foot.R:
+    - time_s: 0.0
+      rot_deg:
+      - -35.9
+      - 3.9
+      - -20.2
+    - time_s: 0.113
+      rot_deg:
+      - 8.4
+      - 1.2
+      - -2.8
+    - time_s: 0.225
+      rot_deg:
+      - 23.9
+      - 6.2
+      - 3.5
+    - time_s: 0.338
+      rot_deg:
+      - -0.5
+      - 19.9
+      - -5.5
+    - time_s: 0.45
+      rot_deg:
+      - -23.4
+      - 31.1
+      - -14.0
+    Forearm.L:
+    - time_s: 0.0
+      rot_deg:
+      - -68.3
+      - 20.2
+      - 11.6
+    - time_s: 0.113
+      rot_deg:
+      - -59.5
+      - 26.4
+      - 15.0
+    - time_s: 0.225
+      rot_deg:
+      - -61.7
+      - 29.1
+      - 16.3
+    - time_s: 0.338
+      rot_deg:
+      - -77.0
+      - 26.8
+      - 14.6
+    - time_s: 0.45
+      rot_deg:
+      - -90.0
+      - 24.6
+      - 13.0
+    Forearm.R:
+    - time_s: 0.0
+      rot_deg:
+      - -91.6
+      - -11.2
+      - -2.7
+    - time_s: 0.113
+      rot_deg:
+      - -98.5
+      - -6.5
+      - 2.2
+    - time_s: 0.225
+      rot_deg:
+      - -101.2
+      - -4.2
+      - 4.7
+    - time_s: 0.338
+      rot_deg:
+      - -98.1
+      - -5.6
+      - 3.5
+    - time_s: 0.45
+      rot_deg:
+      - -95.2
+      - -7.0
+      - 2.2
+    Hand.L:
+    - time_s: 0.0
+      rot_deg:
+      - -19.2
+      - -20.6
+      - 18.6
+    - time_s: 0.113
+      rot_deg:
+      - -8.4
+      - 5.5
+      - 28.0
+    - time_s: 0.225
+      rot_deg:
+      - 1.3
+      - 11.9
+      - 30.0
+    - time_s: 0.338
+      rot_deg:
+      - 7.5
+      - -7.9
+      - 22.1
+    - time_s: 0.45
+      rot_deg:
+      - 11.7
+      - -25.7
+      - 15.1
+    Hand.R:
+    - time_s: 0.0
+      rot_deg:
+      - 12.6
+      - -8.7
+      - -5.4
+    - time_s: 0.113
+      rot_deg:
+      - -10.2
+      - 2.6
+      - 5.6
+    - time_s: 0.225
+      rot_deg:
+      - -21.2
+      - 9.2
+      - 9.6
+    - time_s: 0.338
+      rot_deg:
+      - -14.9
+      - 8.5
+      - 3.6
+    - time_s: 0.45
+      rot_deg:
+      - -8.2
+      - 7.1
+      - -1.9
+    Head:
+    - time_s: 0.0
+      rot_deg:
+      - -21.9
+      - 9.2
+      - 1.7
+    - time_s: 0.113
+      rot_deg:
+      - 2.3
+      - 4.6
+      - 0.9
+    - time_s: 0.225
+      rot_deg:
+      - 13.8
+      - 0.0
+      - 0.8
+    - time_s: 0.338
+      rot_deg:
+      - 6.5
+      - -3.4
+      - 1.5
+    - time_s: 0.45
+      rot_deg:
+      - -1.0
+      - -5.9
+      - 2.1
+    Neck:
+    - time_s: 0.0
+      rot_deg:
+      - -5.9
+      - -0.6
+      - -5.5
+    - time_s: 0.113
+      rot_deg:
+      - -2.0
+      - -0.7
+      - -1.8
+    - time_s: 0.225
+      rot_deg:
+      - 0.3
+      - -0.7
+      - 0.5
+    - time_s: 0.338
+      rot_deg:
+      - 0.3
+      - -0.7
+      - 0.5
+    - time_s: 0.45
+      rot_deg:
+      - 0.0
+      - -0.7
+      - 0.2
+    Pelvis:
+    - time_s: 0.0
+      rot_deg:
+      - 24.1
+      - -2.1
+      - 4.3
+      pos_offset:
+      - 0.004
+      - -0.331
+      - -0.022
+    - time_s: 0.113
+      rot_deg:
+      - 15.9
+      - -2.1
+      - 5.1
+      pos_offset:
+      - 0.001
+      - -0.114
+      - -0.008
+    - time_s: 0.225
+      rot_deg:
+      - -0.6
+      - 0.9
+      - 3.2
+      pos_offset:
+      - 0.0
+      - 0.019
+      - 0.001
+    - time_s: 0.338
+      rot_deg:
+      - -23.6
+      - 6.9
+      - -1.8
+      pos_offset:
+      - 0.0
+      - 0.017
+      - 0.001
+    - time_s: 0.45
+      rot_deg:
+      - -41.6
+      - 11.7
+      - -5.8
+    Spine0:
+    - time_s: 0.0
+      rot_deg:
+      - 1.8
+      - -5.3
+      - -13.5
+    - time_s: 0.113
+      rot_deg:
+      - -2.8
+      - -1.4
+      - -7.2
+    - time_s: 0.225
+      rot_deg:
+      - 1.0
+      - 0.7
+      - -2.0
+    - time_s: 0.338
+      rot_deg:
+      - 14.3
+      - 0.2
+      - 0.6
+    - time_s: 0.45
+      rot_deg:
+      - 25.4
+      - -0.5
+      - 2.3
+    Spine1:
+    - time_s: 0.0
+      rot_deg:
+      - 13.6
+      - -2.4
+      - 7.9
+    - time_s: 0.113
+      rot_deg:
+      - 10.1
+      - -0.8
+      - 2.4
+    - time_s: 0.225
+      rot_deg:
+      - 10.7
+      - 0.1
+      - -0.1
+    - time_s: 0.338
+      rot_deg:
+      - 16.4
+      - -0.1
+      - 1.6
+    - time_s: 0.45
+      rot_deg:
+      - 21.2
+      - -0.3
+      - 3.4
+    Thigh.L:
+    - time_s: 0.0
+      rot_deg:
+      - -46.3
+      - 8.4
+      - -5.0
+    - time_s: 0.113
+      rot_deg:
+      - -103.0
+      - 11.0
+      - -5.0
+    - time_s: 0.225
+      rot_deg:
+      - -119.0
+      - 13.0
+      - -5.0
+    - time_s: 0.45
+      rot_deg:
+      - -103.0
+      - -18.0
+      - 3.0
+    Thigh.R:
+    - time_s: 0.0
+      rot_deg:
+      - -90.8
+      - -4.3
+      - -1.0
+    - time_s: 0.113
+      rot_deg:
+      - -38.8
+      - -1.3
+      - -3.7
+    - time_s: 0.225
+      rot_deg:
+      - -108.0
+      - -15.0
+      - -5.0
+    - time_s: 0.45
+      rot_deg:
+      - -29.0
+      - -15.0
+      - -5.0
+    UpperArm.L:
+    - time_s: 0.0
+      rot_deg:
+      - -51.7
+      - 27.5
+      - 36.6
+    - time_s: 0.113
+      rot_deg:
+      - -2.0
+      - 19.0
+      - 24.0
+    UpperArm.R:
+    - time_s: 0.0
+      rot_deg:
+      - 5.4
+      - -2.5
+      - -23.0
+    - time_s: 0.113
+      rot_deg:
+      - 30.9
+      - -6.8
+      - -30.6
+    - time_s: 0.225
+      rot_deg:
+      - 51.1
+      - -10.6
+      - -35.9
+    - time_s: 0.338
+      rot_deg:
+      - 59.8
+      - -13.1
+      - -37.1
+    - time_s: 0.45
+      rot_deg:
+      - 65.2
+      - -14.9
+      - -37.6
+    WeaponHand.R:
+    - time_s: 0.0
+      rot_deg:
+      - 17.8
+      - -1.8
+      - 3.3
+    - time_s: 0.18
+      rot_deg:
+      - 17.8
+      - -1.8
+      - 3.3
+    - time_s: 0.45
+      rot_deg:
+      - 17.8
+      - -1.8
+      - 3.3

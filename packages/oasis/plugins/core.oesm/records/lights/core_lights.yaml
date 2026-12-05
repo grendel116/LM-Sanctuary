@@ -7,25 +7,25 @@
     light_kind:
       type: "omni"
     color_rgb: [226, 140, 63]
-    lumen_fade: 22.0
-    radius_m: 9.5
+    lumen_fade: 10.0
+    radius_m: 8.0
     source_radius_m: 0.24
     emit_offset: [0.0, 0.54, 0.0]
     heat_temp_k: 950.0
     flags: ["shadow_caster", "inverse_square"]
     flicker:
-      period_s: 1.8
+      period_s: 3.2
       keys:
         - time_s: 0.0
-          value: 0.94
-        - time_s: 0.5
-          value: 1.08
-        - time_s: 1.0
-          value: 0.88
-        - time_s: 1.45
-          value: 1.05
+          value: 0.96
+        - time_s: 0.9
+          value: 1.04
         - time_s: 1.8
-          value: 0.94
+          value: 0.93
+        - time_s: 2.5
+          value: 1.03
+        - time_s: 3.2
+          value: 0.96
 - record_type: "Light"
   local_id: 0x000502
   editor_id: "core:light_sanctuary_lantern"
@@ -100,4 +100,32 @@
         - time_s: 0.75
           value: 1.06
         - time_s: 1.5
+          value: 0.95
+- record_type: "Light"
+  local_id: 0x000508
+  editor_id: "core:light_candle_flame"
+  keywords: ["core:kw_luminous"]
+  data:
+    display_name: "Menorah Candle Flame"
+    light_kind:
+      type: "omni"
+    color_rgb: [255, 174, 80]
+    lumen_fade: 3.8
+    radius_m: 2.8
+    source_radius_m: 0.025
+    size_bias: 0.015
+    heat_temp_k: 760.0
+    flags: ["inverse_square"]
+    flicker:
+      period_s: 2.1
+      keys:
+        - time_s: 0.0
+          value: 0.95
+        - time_s: 0.42
+          value: 1.04
+        - time_s: 1.05
+          value: 0.91
+        - time_s: 1.62
+          value: 1.08
+        - time_s: 2.1
           value: 0.95

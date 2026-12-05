@@ -143,6 +143,7 @@ fn parse_resolved_data(
     let tag = match record_type {
         RecordType::Keyword => "keyword",
         RecordType::ResourcePoolDef => "resource_pool_def",
+        RecordType::Prefab => "prefab",
         RecordType::Object => "object",
         RecordType::Activator => "activator",
         RecordType::Item => "item",
@@ -155,6 +156,10 @@ fn parse_resolved_data(
         RecordType::BehaviorPackage => "behavior_package",
         RecordType::BehaviorAction => "behavior_action",
         RecordType::Light => "light",
+        RecordType::ParticleEmitter => "particle_emitter",
+        RecordType::Substance => "substance",
+        RecordType::Basin => "basin",
+        RecordType::FluidEmitter => "fluid_emitter",
         RecordType::Soundscape => "soundscape",
         RecordType::SoundEffect => "sound_effect",
         RecordType::BuildingPiece => "building_piece",
@@ -175,6 +180,154 @@ fn parse_resolved_data(
     );
     serde_json::from_value(serde_json::Value::Object(tagged))
         .map_err(|e| format!("Schema error for {:?}: {e}", record_type))
+}
+
+fn check_collider_defs(
+    colliders: &[oasis_core::records::ColliderDef],
+    plugin: &str,
+    editor_id: &str,
+    errors: &mut Vec<LintDiagnostic>,
+) {
+    use oasis_core::records::{ColliderMode, ColliderShapeDef};
+
+    for (index, collider) in colliders.iter().enumerate() {
+        let shape_valid = match collider.shape {
+            ColliderShapeDef::Sphere { radius_m } => radius_m.is_finite() && radius_m > 0.0,
+            ColliderShapeDef::Capsule {
+                half_height_m,
+                radius_m,
+            } => {
+                half_height_m.is_finite()
+                    && half_height_m >= 0.0
+                    && radius_m.is_finite()
+                    && radius_m > 0.0
+            }
+            ColliderShapeDef::Box { half_extents_m } => {
+                half_extents_m.iter().all(|v| v.is_finite() && *v > 0.0)
+            }
+        };
+        let valid = collider.offset_m.iter().all(|v| v.is_finite())
+            && collider.rotation_deg.iter().all(|v| v.is_finite())
+            && collider.friction.is_finite()
+            && (0.0..=2.0).contains(&collider.friction)
+            && collider.restitution.is_finite()
+            && (0.0..=1.0).contains(&collider.restitution)
+            && shape_valid;
+        if !valid {
+            push_err(
+                errors,
+                "E_COLLIDER_INVALID",
+                plugin,
+                Path::new(editor_id),
+                format!("Record '{editor_id}' collider {index} has invalid shape or contact values"),
+            );
+        }
+    }
+    if colliders
+        .iter()
+        .filter(|collider| collider.mode == ColliderMode::Dynamic)
+        .count()
+        > 1
+    {
+        push_err(
+            errors,
+            "E_COLLIDER_DYNAMIC_COUNT",
+            plugin,
+            Path::new(editor_id),
+            format!("Record '{editor_id}' may define at most one dynamic collider"),
+        );
+    }
+}
+
+fn check_particle_emitter(
+    definition: &oasis_core::records::ParticleEmitterDef,
+    plugin: &str,
+    editor_id: &str,
+    errors: &mut Vec<LintDiagnostic>,
+) {
+    use oasis_core::particles::MAX_PARTICLE_CAPACITY;
+
+    let vectors_finite = definition
+        .initial_velocity_mps
+        .iter()
+        .chain(&definition.velocity_spread_mps)
+        .chain(&definition.acceleration_mps2)
+        .all(|v| v.is_finite());
+    let colors_valid = definition
+        .color_start_rgba
+        .iter()
+        .chain(&definition.color_end_rgba)
+        .all(|v| v.is_finite() && (0.0..=1.0).contains(v));
+    if !definition.emission_rate_hz.is_finite()
+        || definition.emission_rate_hz < 0.0
+        || !definition.lifetime_s.is_finite()
+        || definition.lifetime_s <= 0.0
+        || !vectors_finite
+        || !definition.size_start_m.is_finite()
+        || definition.size_start_m < 0.0
+        || !definition.size_end_m.is_finite()
+        || definition.size_end_m < 0.0
+        || !colors_valid
+        || !definition.emissive.is_finite()
+        || definition.emissive < 0.0
+        || !definition.temperature_k.is_finite()
+        || definition.temperature_k < 0.0
+        || definition.max_particles == 0
+        || definition.max_particles > MAX_PARTICLE_CAPACITY
+    {
+        push_err(
+            errors,
+            "E_PARTICLE_EMITTER_INVALID",
+            plugin,
+            Path::new(editor_id),
+            format!("ParticleEmitter '{editor_id}' has invalid values or exceeds the per-emitter capacity of {MAX_PARTICLE_CAPACITY}"),
+        );
+    }
+}
+
+fn check_substance(
+    definition: &oasis_core::records::SubstanceDef,
+    elements: &oasis_core::elements::ElementTable,
+    plugin: &str,
+    editor_id: &str,
+    errors: &mut Vec<LintDiagnostic>,
+) {
+    use oasis_core::records::SubstanceState;
+
+    let finite_pos = |v: f32| v.is_finite() && v >= 0.0;
+    let colors_valid = definition
+        .color_rgba
+        .iter()
+        .all(|v| v.is_finite() && (0.0..=1.0).contains(v));
+    let state_valid = match definition.state {
+        SubstanceState::Fluid => {
+            finite_pos(definition.viscosity_pa_s) && finite_pos(definition.surface_tension_n_m)
+        }
+        SubstanceState::Granular => {
+            definition.friction_angle_deg.is_finite()
+                && (0.0..90.0).contains(&definition.friction_angle_deg)
+                && (0.0..=1.0).contains(&definition.cohesion)
+        }
+    };
+    let elements_known = !definition.material_mg_per_liter.is_empty()
+        && definition
+            .material_mg_per_liter
+            .keys()
+            .all(|sym| elements.index_of(sym).is_some());
+    if !(definition.density_kg_m3.is_finite() && definition.density_kg_m3 > 0.0)
+        || !(definition.particle_radius_m.is_finite() && definition.particle_radius_m > 0.0)
+        || !colors_valid
+        || !state_valid
+        || !elements_known
+    {
+        push_err(
+            errors,
+            "E_SUBSTANCE_INVALID",
+            plugin,
+            Path::new(editor_id),
+            format!("Substance '{editor_id}' has invalid physical values or unknown element symbols in material_mg_per_liter"),
+        );
+    }
 }
 
 /// Reject collision masks with bits outside the known flag set (fail loud).
@@ -827,6 +980,7 @@ pub fn compile_plugins(
                 parts,
                 collision_flags,
                 creation_rule,
+                colliders,
                 ..
             } => {
                 check_activator_refs(
@@ -841,6 +995,7 @@ pub fn compile_plugins(
                     &rec.editor_id,
                     &mut errors,
                 );
+                check_collider_defs(colliders, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 if let Some(mp) = mesh_path {
                     check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
@@ -883,6 +1038,7 @@ pub fn compile_plugins(
                 activators,
                 light,
                 collision_flags,
+                colliders,
                 ..
             } => {
                 check_activator_refs(
@@ -897,6 +1053,7 @@ pub fn compile_plugins(
                     &rec.editor_id,
                     &mut errors,
                 );
+                check_collider_defs(colliders, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 if let Some(light_id) = light {
                     check_typed_ref(
                         light_id,
@@ -1140,6 +1297,77 @@ pub fn compile_plugins(
                 }
             }
             ResolvedRecordData::Light { .. } => {}
+            ResolvedRecordData::Prefab { members, .. } => {
+                for member in members {
+                    if member.ref_id.trim().is_empty() || member.base.trim().is_empty() {
+                        push_err(
+                            &mut errors,
+                            "E_PREFAB_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!("Prefab '{}' has a member with an empty ref_id or base", rec.editor_id),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::ParticleEmitter { definition } => {
+                check_particle_emitter(
+                    definition,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+            }
+            ResolvedRecordData::Substance { definition } => {
+                check_substance(
+                    definition,
+                    &element_table,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+            }
+            ResolvedRecordData::Basin { definition } => {
+                check_typed_ref(
+                    &definition.substance,
+                    RecordType::Substance,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                let size_ok = definition.size.iter().all(|v| v.is_finite() && *v > 0.0);
+                if !size_ok || !(0.0..=1.0).contains(&definition.initial_fill) {
+                    push_err(
+                        &mut errors,
+                        "E_BASIN_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Basin '{}' needs a positive size and initial_fill within 0..1", rec.editor_id),
+                    );
+                }
+            }
+            ResolvedRecordData::FluidEmitter { definition } => {
+                check_typed_ref(
+                    &definition.substance,
+                    RecordType::Substance,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                let vel_ok = definition.initial_velocity_mps.iter().all(|v| v.is_finite());
+                if !(definition.flow_lps.is_finite() && definition.flow_lps > 0.0)
+                    || !(definition.budget_l.is_finite() && definition.budget_l >= 0.0)
+                    || !vel_ok
+                {
+                    push_err(
+                        &mut errors,
+                        "E_FLUID_EMITTER_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("FluidEmitter '{}' needs flow_lps > 0 and a finite budget_l >= 0", rec.editor_id),
+                    );
+                }
+            }
             ResolvedRecordData::Soundscape {
                 ambient_clip_path,
                 music_clip_path,
@@ -1566,6 +1794,110 @@ mod tests {
             "record_type: Item\nlocal_id: 0x000100\neditor_id: core:item_blade\nkeywords: []\ndata:\n  item_class: Weapon\n  mesh_archetype: blade_01\n  dimensions_m: [0.1, 0.9, 0.04]\n  parts:\n    edge:\n      material_mg: { Fe: 1200000 }\n    grip:\n      material_mg: { Cu: 200000 }\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn validates_authored_collider_shapes_and_dynamic_count() {
+        use oasis_core::records::{ColliderDef, ColliderMode, ColliderShapeDef};
+
+        let collider = |shape| ColliderDef {
+            offset_m: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            mode: ColliderMode::Dynamic,
+            friction: 0.6,
+            restitution: 0.05,
+            shape,
+        };
+        let mut errors = Vec::new();
+        check_collider_defs(
+            &[
+                collider(ColliderShapeDef::Box {
+                    half_extents_m: [0.2, 0.3, 0.4],
+                }),
+                collider(ColliderShapeDef::Sphere { radius_m: -0.1 }),
+            ],
+            "core",
+            "core:item_test",
+            &mut errors,
+        );
+
+        assert!(errors.iter().any(|error| error.code == "E_COLLIDER_INVALID"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "E_COLLIDER_DYNAMIC_COUNT"));
+    }
+
+    #[test]
+    fn validates_particle_emitter_capacity() {
+        let definition = oasis_core::records::ParticleEmitterDef {
+            emission_rate_hz: 1.0,
+            lifetime_s: 1.0,
+            initial_velocity_mps: [0.0; 3],
+            velocity_spread_mps: [0.0; 3],
+            acceleration_mps2: [0.0; 3],
+            size_start_m: 0.1,
+            size_end_m: 0.05,
+            color_start_rgba: [1.0; 4],
+            color_end_rgba: [1.0; 4],
+            emissive: 0.0,
+            temperature_k: 0.0,
+            collision_policy: oasis_core::records::ParticleCollisionPolicy::None,
+            max_particles: oasis_core::particles::MAX_PARTICLE_CAPACITY + 1,
+        };
+        let mut errors = Vec::new();
+        check_particle_emitter(&definition, "core", "core:particle_test", &mut errors);
+
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, "E_PARTICLE_EMITTER_INVALID");
+    }
+
+    #[test]
+    fn validates_substance_physics_and_element_symbols() {
+        use oasis_core::records::{SubstanceDef, SubstanceState};
+        let raw = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/core.oesm/elements.yaml"),
+        )
+        .unwrap();
+        let table = ElementTable::from_file_spec(serde_yaml::from_str::<ElementsFile>(&raw).unwrap()).unwrap();
+        let water = SubstanceDef {
+            state: SubstanceState::Fluid,
+            density_kg_m3: 1000.0,
+            color_rgba: [0.2, 0.6, 0.9, 0.7],
+            particle_radius_m: 0.04,
+            material_mg_per_liter: [("H2O".to_string(), 1_000_000u64)].into(),
+            viscosity_pa_s: 0.001,
+            surface_tension_n_m: 0.072,
+            friction_angle_deg: 0.0,
+            cohesion: 0.0,
+        };
+        let mut errors = Vec::new();
+        check_substance(&water, &table, "core", "core:substance_water", &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let mut bad_element = water.clone();
+        bad_element.material_mg_per_liter = [("Unobtainium".to_string(), 1u64)].into();
+        let mut negative_viscosity = water.clone();
+        negative_viscosity.viscosity_pa_s = -1.0;
+        let mut flat_sand = water.clone();
+        flat_sand.state = SubstanceState::Granular;
+        flat_sand.friction_angle_deg = 95.0;
+        for bad in [bad_element, negative_viscosity, flat_sand] {
+            let mut errors = Vec::new();
+            check_substance(&bad, &table, "core", "core:substance_bad", &mut errors);
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].code, "E_SUBSTANCE_INVALID");
+        }
+    }
+
+    #[test]
+    fn real_load_order_compiles_with_basins_and_emitters() {
+        let order = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/loadorder.yaml");
+        let out = std::env::temp_dir().join("oasis_basin_check.opak");
+        let report = build_opak(&order, &out);
+        assert!(report.ok, "{:?}", report.validation);
+        assert_eq!(report.record_counts.get("Basin"), Some(&2));
+        assert_eq!(report.record_counts.get("FluidEmitter"),         Some(&2));
+        let _ = fs::remove_file(out);
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod game_state;
 mod hud_font;
 mod input;
 mod renderer;
+mod roof_visibility;
 mod selection;
 mod tween_ui;
 
@@ -177,6 +178,11 @@ impl ApplicationHandler for OasisApp {
                                 win.set_fullscreen(Some(Fullscreen::Borderless(None)));
                             }
                         }
+                        return;
+                    }
+                    // Phase 2: F10 toggles hiding planes above the player (debug).
+                    if down && kc == KeyCode::F10 {
+                        self.session.lock().unwrap().roofs_hidden.toggle();
                         return;
                     }
                     let mut sess_guard = self.session.lock().unwrap();

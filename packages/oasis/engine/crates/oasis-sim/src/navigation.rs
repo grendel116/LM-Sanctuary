@@ -646,6 +646,7 @@ mod tests {
                 size: [6.0, 1.1, 6.0],
                 temp_k: 301.15,
                 clarity: 0.92,
+                initial_fill: 1.0,
             }),
             soundscape: None,
             location_grade: None,
@@ -713,6 +714,7 @@ mod tests {
             target_exotic_boost: 0.0,
             composition_mg: BTreeMap::new(),
             actor_parts: BTreeMap::new(),
+            walk_surface: None,
             material: crate::MaterialGpuState::default(),
         }
     }

@@ -186,13 +186,35 @@ fn sample_shadow_pcf9(atlas_uv: vec2<f32>, cmp_z: f32, spread: f32, tile_min: ve
   return vis / 9.0;
 }
 
+fn point_shadow_projection(L: vec3<f32>) -> vec4<f32> {
+  let a = abs(L);
+  var face = 0u;
+  var face_pos = vec2<f32>(L.z, L.y);
+  var depth = a.x;
+  if (a.x >= a.y && a.x >= a.z) {
+    if (L.x < 0.0) {
+      face = 1u;
+      face_pos.x = -L.z;
+    }
+  } else if (a.y >= a.z) {
+    depth = a.y;
+    face = select(3u, 2u, L.y >= 0.0);
+    face_pos = vec2<f32>(L.x, select(-L.z, L.z, L.y >= 0.0));
+  } else {
+    depth = a.z;
+    face = select(5u, 4u, L.z >= 0.0);
+    face_pos = vec2<f32>(select(L.x, -L.x, L.z >= 0.0), L.y);
+  }
+  return vec4<f32>(face_pos, depth, f32(face));
+}
+
 fn sample_shadow_atlas(world_pos: vec3<f32>, world_norm: vec3<f32>, light: GpuLight) -> f32 {
   if (light.flags_outer.z < 0.0) {
     return 1.0;
   }
   let base_tile = u32(light.flags_outer.z);
   let rot = hash31(floor(world_pos * 120.0)) * 6.28318;
-  let spread = (1.5 + light.flags_outer.w * 4.5) / 2048.0;
+  let spread = (1.5 + light.flags_outer.w * 4.5) / 4096.0;
 
   if (light.flags_outer.x > 0.5) {
     let biased_pos = world_pos + world_norm * 0.030;
@@ -205,32 +227,29 @@ fn sample_shadow_atlas(world_pos: vec3<f32>, world_norm: vec3<f32>, light: GpuLi
     if (uv_tile.x <= 0.01 || uv_tile.x >= 0.99 || uv_tile.y <= 0.01 || uv_tile.y >= 0.99 || ndc.z <= 0.0 || ndc.z >= 1.0) {
       return 1.0;
     }
-    let tx = f32(base_tile % 4u) * 0.25;
-    let ty = f32(base_tile / 4u) * 0.25;
-    let atlas_uv = vec2<f32>(tx + uv_tile.x * 0.25, ty + uv_tile.y * 0.25);
-    let pad = 2.0 / 2048.0;
-    return sample_shadow_pcf9(atlas_uv, ndc.z, spread, vec2<f32>(tx + pad, ty + pad), vec2<f32>(tx + 0.25 - pad, ty + 0.25 - pad), rot);
+    let tx = f32(base_tile % 8u) * 0.125;
+    let ty = f32(base_tile / 8u) * 0.125;
+    let atlas_uv = vec2<f32>(tx + uv_tile.x * 0.125, ty + uv_tile.y * 0.125);
+    let pad = 2.0 / 4096.0;
+    return sample_shadow_pcf9(atlas_uv, ndc.z, spread, vec2<f32>(tx + pad, ty + pad), vec2<f32>(tx + 0.125 - pad, ty + 0.125 - pad), rot);
   }
 
-  // Dual-paraboloid omni shadow lookup (tile = +Z hemisphere, tile + 1 = -Z hemisphere)
-  var L = (world_pos + world_norm * 0.042) - light.pos_radius.xyz;
-  let is_neg = L.z < 0.0;
-  if (is_neg) {
-    L.z = -L.z;
+  let L = (world_pos + world_norm * 0.042) - light.pos_radius.xyz;
+  let projected = point_shadow_projection(L);
+  let depth = projected.z;
+  if (depth <= 0.1) {
+    return 1.0;
   }
-  let tile = base_tile + select(0u, 1u, is_neg);
-  let dist = length(L);
-  let dir = L / max(dist, 0.0001);
-  let denom = dir.z + 1.0;
-  let px = dir.x / max(denom, 0.08);
-  let py = dir.y / max(denom, 0.08);
-  let uv_tile = vec2<f32>(px * 0.5 + 0.5, 0.5 - py * 0.5);
-  let cmp_z = clamp(dist / max(light.pos_radius.w, 0.1), 0.0, 1.0) - 0.006;
-  let tx = f32(tile % 4u) * 0.25;
-  let ty = f32(tile / 4u) * 0.25;
-  let atlas_uv = vec2<f32>(tx + clamp(uv_tile.x, 0.01, 0.99) * 0.25, ty + clamp(uv_tile.y, 0.01, 0.99) * 0.25);
-  let pad = 2.0 / 2048.0;
-  return sample_shadow_pcf9(atlas_uv, cmp_z, spread, vec2<f32>(tx + pad, ty + pad), vec2<f32>(tx + 0.25 - pad, ty + 0.25 - pad), rot);
+  let tile = base_tile + u32(projected.w);
+  let uv_tile = vec2<f32>(projected.x / depth * 0.5 + 0.5, 0.5 - projected.y / depth * 0.5);
+  let far = max(light.pos_radius.w, 2.0);
+  let cmp_z = far / (far - 0.1) * (1.0 - 0.1 / max(depth - 0.03, 0.1));
+  let tx = f32(tile % 8u) * 0.125;
+  let ty = f32(tile / 8u) * 0.125;
+  let atlas_uv = vec2<f32>(tx + uv_tile.x * 0.125, ty + uv_tile.y * 0.125);
+  let pad = 2.0 / 4096.0;
+  let soft_spread = (1.5 + min(10.0, light.flags_outer.w * 256.0 / length(L))) / 4096.0;
+  return sample_shadow_pcf9(atlas_uv, cmp_z, soft_spread, vec2<f32>(tx + pad, ty + pad), vec2<f32>(tx + 0.125 - pad, ty + 0.125 - pad), rot);
 }
 
 fn capsule_shadow_factor(world_pos: vec3<f32>, l_dir: vec3<f32>, light_dist: f32, owner_palette: f32) -> f32 {

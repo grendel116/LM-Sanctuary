@@ -1,0 +1,38 @@
+- record_type: "ParticleEmitter"
+  local_id: 0x00010D
+  editor_id: "core:particle_candle_flame"
+  keywords: ["core:kw_luminous"]
+  data:
+    definition:
+      emission_rate_hz: 32.0
+      lifetime_s: 0.36
+      initial_velocity_mps: [0.0, 0.42, 0.0]
+      velocity_spread_mps: [0.08, 0.18, 0.08]
+      acceleration_mps2: [0.0, 0.10, 0.0]
+      size_start_m: 0.035
+      size_end_m: 0.008
+      color_start_rgba: [1.0, 0.56, 0.18, 0.95]
+      color_end_rgba: [1.0, 0.18, 0.015, 0.0]
+      emissive: 3.2
+      temperature_k: 760.0
+      collision_policy: none
+      max_particles: 24
+- record_type: "ParticleEmitter"
+  local_id: 0x00011C
+  editor_id: "core:particle_brazier_flame"
+  keywords: ["core:kw_luminous", "core:kw_heat_source"]
+  data:
+    definition:
+      emission_rate_hz: 9.0
+      lifetime_s: 1.4
+      initial_velocity_mps: [0.0, 0.14, 0.0]
+      velocity_spread_mps: [0.05, 0.08, 0.05]
+      acceleration_mps2: [0.0, 0.03, 0.0]
+      size_start_m: 0.03
+      size_end_m: 0.006
+      color_start_rgba: [1.0, 0.34, 0.06, 0.55]
+      color_end_rgba: [0.6, 0.06, 0.005, 0.0]
+      emissive: 0.7
+      temperature_k: 850.0
+      collision_policy: none
+      max_particles: 16

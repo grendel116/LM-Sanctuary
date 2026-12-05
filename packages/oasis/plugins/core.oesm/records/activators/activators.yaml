@@ -101,3 +101,10 @@
   data:
     activator_kind: "display_mount"
     prompt: "Hang Equipped Weapon"
+- record_type: "Activator"
+  local_id: 0x000B0C
+  editor_id: "core:activator_light_candle"
+  keywords: []
+  data:
+    activator_kind: "light_candle"
+    prompt: "Toggle Menorah Candle"

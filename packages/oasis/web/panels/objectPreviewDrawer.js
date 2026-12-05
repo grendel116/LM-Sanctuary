@@ -248,7 +248,7 @@ function renderAnimationStudioDrawer(
   transportRow.append(playBtn, scrubWrap, speedLbl, durLbl, loopLbl, weapLbl);
   drawer.appendChild(transportRow);
 
-  // Row 2: Bone Selector, Live Euler XYZ Pose Sliders, Keyframe Pills, Mirror L<->R, Save & .GLB Import
+  // Row 2: Bone Selector, Live Euler XYZ Pose Sliders, Keyframe Picker, Mirror L<->R, Save & .GLB Import
   const poseRow = doc.createElement('div');
   poseRow.className = 'oasis-forge-row';
 
@@ -307,21 +307,38 @@ function renderAnimationStudioDrawer(
     poseRow.appendChild(wrap);
   }
 
-  // Keyframe jump/delete pills for selected bone
+  // A native picker keeps dense clips compact and supports keyboard navigation.
   const keysWrap = doc.createElement('div');
   keysWrap.className = 'oasis-forge-tabs';
+  const nearIdx = boneKeys.findIndex((k) => Math.abs(Number(k.time_s || 0) - curT) <= 0.02);
+  const keyframeLbl = doc.createElement('label');
+  keyframeLbl.className = 'oasis-forge-num-field oasis-anim-keyframe-picker';
+  const keyframeSpan = doc.createElement('span');
+  keyframeSpan.textContent = `Keyframe (${boneKeys.length})`;
+  const keyframeSel = doc.createElement('select');
+  keyframeSel.className = 'oasis-shader-input oasis-mono';
+  keyframeSel.dataset.animField = 'keyframe';
+  const placeholder = doc.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = boneKeys.length ? 'Select keyframe…' : 'No keyframes';
+  placeholder.selected = nearIdx < 0;
+  keyframeSel.appendChild(placeholder);
+
   boneKeys.forEach((kf, kIdx) => {
     const kt = Number(kf.time_s || 0);
-    const activeKey = Math.abs(kt - curT) <= 0.015;
-    const kb = doc.createElement('button');
-    kb.type = 'button';
-    kb.className = `oasis-btn-xs ${activeKey ? 'oasis-btn-accent' : ''}`;
-    kb.dataset.ckAction = 'anim-jump-key';
-    kb.textContent = `${kt.toFixed(2)}s`;
-    kb.title = 'Click to jump to keyframe';
-    kb.addEventListener('click', () => onAnimPatch?.({ playing: false, timeS: kt }));
-    keysWrap.appendChild(kb);
+    const option = doc.createElement('option');
+    option.value = String(kIdx);
+    option.textContent = `#${kIdx + 1} · ${kt.toFixed(3)}s`;
+    option.selected = kIdx === nearIdx;
+    keyframeSel.appendChild(option);
   });
+  keyframeSel.disabled = boneKeys.length === 0;
+  keyframeSel.addEventListener('change', () => {
+    const kf = keyframeSel.value === '' ? null : boneKeys[Number(keyframeSel.value)];
+    if (kf) onAnimPatch?.({ playing: false, timeS: Number(kf.time_s) || 0 });
+  });
+  keyframeLbl.append(keyframeSpan, keyframeSel);
+  keysWrap.appendChild(keyframeLbl);
 
   const addKeyBtn = doc.createElement('button');
   addKeyBtn.type = 'button';
@@ -332,7 +349,6 @@ function renderAnimationStudioDrawer(
   addKeyBtn.addEventListener('click', () => emitPoseEdit());
   keysWrap.appendChild(addKeyBtn);
 
-  const nearIdx = boneKeys.findIndex((k) => Math.abs(Number(k.time_s || 0) - curT) <= 0.02);
   if (nearIdx >= 0 && boneKeys.length > 0) {
     const delKeyBtn = doc.createElement('button');
     delKeyBtn.type = 'button';

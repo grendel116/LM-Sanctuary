@@ -4,14 +4,7 @@ disabled: false
 keywords:
 - core:kw_heat_source
 data:
-  activators:
-  - activator: core:activator_warm_hands
-    facing_yaw_deg: 0.0
-    id: warm_hands
-    offset:
-    - 0.0
-    - 0.4
-    - 0.0
+  activators: []
   collision_flags: 0
   dimensions_m:
   - 0.65

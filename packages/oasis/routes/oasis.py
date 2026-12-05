@@ -1730,9 +1730,10 @@ def oasis_game_stop():
 @oasis_bp.route("/game/activate_program", methods=["POST"])
 def oasis_game_activate_program():
     body = request.get_json(silent=True) or {}
+    program_id = str(body.get("program_id") or "sebile").strip()
     evt = {
         "timestamp": time.time(),
-        "program_id": body.get("program_id", "sebile"),
+        "program_id": program_id,
         "actor_id": body.get("actor_id", "sebile_01"),
         "player_pos": body.get("player_pos"),
         "sebile_posture": body.get("sebile_posture"),

@@ -1,3 +1,4 @@
+pub mod fluids;
 pub mod monsters;
 pub mod navigation;
 
@@ -11,15 +12,67 @@ pub use navigation::{
 use oasis_core::elements::ElementTable;
 use oasis_core::form_id::FormId;
 use oasis_core::opak::OpakArchive;
+use oasis_core::particles::{
+    emitter_seed, ParticleEmitterInstance, ParticleSimulation,
+};
 use oasis_core::pools::{PoolAuditReport, PoolBucket, ResourcePools};
 use oasis_core::records::{
-    resolve_activator_attachments, BehaviorStep, CompiledPluginInfo, FlickerCurve, LightFlag,
-    LightKind, MindController, PackageProcedure, PartComposition, ResolvedRecordData,
-    SlmBrainConfig, WaterPoolSpec,
+    resolve_activator_attachments, BehaviorStep, ColliderDef, CompiledPluginInfo, FlickerCurve,
+    ActivatorAttachment, LightFlag, LightKind, MindController, PackageProcedure,
+    PartComposition, PlacedRef, PrefabActivatorAttachment, ResolvedRecord,
+    ResolvedRecordData, SlmBrainConfig, WaterPoolSpec,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
+
+fn remap_prefab_activators(
+    mut activators: Vec<oasis_core::records::ObjectActivator>,
+    prefab_root: Option<&str>,
+    prefab_activators: Option<&[PrefabActivatorAttachment]>,
+    records: &[ResolvedRecord],
+    rotation_deg: [f32; 3],
+    scale: f32,
+) -> Result<Vec<oasis_core::records::ObjectActivator>, String> {
+    if let Some(root) = prefab_root {
+        let old_prefix = "menorah_candle_";
+        let new_prefix = format!("{root}::candle_");
+        for activator in &mut activators {
+            if let Some(target) = activator.target_light_ref_id.as_mut() {
+                *target = target.replace(old_prefix, &new_prefix);
+            }
+            if let Some(target) = activator.target_emitter_ref_id.as_mut() {
+                *target = target.replace(old_prefix, &new_prefix);
+            }
+        }
+    }
+    if let Some(extra) = prefab_activators {
+        let attachments = extra
+            .iter()
+            .map(|entry| ActivatorAttachment {
+                id: entry.id.clone(),
+                activator: entry.activator.clone(),
+                offset: entry.offset,
+                facing_yaw_deg: 0.0,
+                target_light_ref_id: None,
+                target_emitter_ref_id: None,
+            })
+            .collect::<Vec<_>>();
+        let mut resolved = oasis_core::records::resolve_activator_attachments(&attachments, records)?;
+        let rotation = oasis_core::skeleton::quat_from_euler_xyz_deg(rotation_deg);
+        for activator in &mut resolved {
+            let local = [
+                activator.offset[0] * scale,
+                activator.offset[1] * scale,
+                activator.offset[2] * scale,
+            ];
+            activator.offset = oasis_core::skeleton::quat_rotate_vec3(rotation, local);
+            activator.facing_yaw_deg += rotation_deg[1];
+        }
+        activators.extend(resolved);
+    }
+    Ok(activators)
+}
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -193,7 +246,88 @@ pub struct SimEntity {
     pub composition_mg: BTreeMap<String, u64>,
     #[serde(default)]
     pub actor_parts: BTreeMap<String, PartComposition>,
+    /// Multi-plane walk surface (BuildingPiece stairs/ramps/bridges/floors/roof
+    /// decks). Consumed by `oasis_game::roof_visibility::sample_surface_height`.
+    #[serde(default)]
+    pub walk_surface: Option<oasis_core::records::WalkSurfaceDef>,
     pub material: MaterialGpuState,
+}
+
+/// Read-only probe of one BuildingPiece walk surface, snapshotted per tick
+/// (Phase 2) so actor Y settling never borrows the entity list.
+#[derive(Debug, Clone)]
+pub struct WalkSurfaceProbe {
+    pub position: [f32; 3],
+    pub dimensions_m: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    pub scale: f32,
+    pub ws: oasis_core::records::WalkSurfaceDef,
+}
+
+/// Surface height at (x, z) for an actor standing at y_now, or y_now itself
+/// when no walk surface applies. Stairs lerp along their run; the highest
+/// standable surface within ~1 story of the actor wins.
+pub fn walk_surface_height_for_actor(
+    x: f32,
+    z: f32,
+    y_now: f32,
+    surfaces: &[WalkSurfaceProbe],
+) -> f32 {
+    const STORY: f32 = 3.0;
+    let mut best = y_now;
+    for p in surfaces {
+        let mut hx = p.dimensions_m[0] * 0.5 * p.scale;
+        let mut hz = p.dimensions_m[2] * 0.5 * p.scale;
+        let yaw = p.rotation_deg[1].rem_euclid(360.0);
+        if ((yaw - 90.0).rem_euclid(180.0)).abs() < 1e-3 {
+            std::mem::swap(&mut hx, &mut hz);
+        }
+        if x < p.position[0] - hx || x > p.position[0] + hx || z < p.position[2] - hz || z > p.position[2] + hz {
+            continue;
+        }
+        let base_y = p.position[1] + p.ws.start_y_m;
+        let top_y = p.position[1] + p.ws.end_y_m;
+        // Only surfaces within a story of the actor are standable; this
+        // skips roof decks far above and basements far below.
+        let near = (base_y - y_now).abs() <= STORY || (top_y - y_now).abs() <= STORY;
+        if !near {
+            continue;
+        }
+        let h = if p.ws.start_y_m == p.ws.end_y_m {
+            base_y
+        } else {
+            let (run_h, run_is_x) = if p.dimensions_m[0] >= p.dimensions_m[2] {
+                (p.dimensions_m[0] * p.scale, true)
+            } else {
+                (p.dimensions_m[2] * p.scale, false)
+            };
+            if run_h <= 1e-4 {
+                base_y
+            } else {
+                let quarter = ((p.rotation_deg[1].rem_euclid(360.0) - 90.0).rem_euclid(180.0)).abs() < 1e-3;
+                let axis_x = run_is_x ^ quarter;
+                let progress = if axis_x {
+                    ((x - p.position[0]) / run_h + 0.5).clamp(0.0, 1.0)
+                } else {
+                    ((z - p.position[2]) / run_h + 0.5).clamp(0.0, 1.0)
+                };
+                base_y + (p.ws.end_y_m - p.ws.start_y_m) * progress
+            }
+        };
+        if h > best {
+            best = h;
+        }
+    }
+    best
+}
+
+#[derive(Debug, Clone)]
+pub struct PlacedCollider {
+    pub ref_id: String,
+    pub position: [f32; 3],
+    pub rotation_quat: [f32; 4],
+    pub scale: f32,
+    pub definition: ColliderDef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,8 +409,14 @@ pub struct SimLight {
     pub outer_cos: f32,
     pub inverse_square: bool,
     pub casts_shadows: bool,
+    #[serde(default = "default_light_enabled")]
+    pub enabled: bool,
     pub flicker: Option<FlickerCurve>,
     pub heat_temp_k: Option<f32>,
+}
+
+fn default_light_enabled() -> bool {
+    true
 }
 
 impl SimLight {
@@ -314,6 +454,12 @@ pub struct SimWorld {
     pub cell: CellEnvironmentSnapshot,
     pub entities: Vec<SimEntity>,
     pub lights: Vec<SimLight>,
+    pub colliders: Vec<PlacedCollider>,
+    pub particles: ParticleSimulation,
+    pub basins: Vec<fluids::Basin>,
+    pub fluid_emitters: Vec<fluids::FluidEmitterState>,
+    pub fluid_particles: fluids::ParticlePool,
+    pub substances: BTreeMap<String, oasis_core::records::SubstanceDef>,
     pub behavior_packages: BTreeMap<String, BehaviorPackageDef>,
     pub behavior_actions: BTreeMap<String, BehaviorActionDef>,
     pub shader_features: Vec<ShaderFeatureState>,
@@ -591,6 +737,10 @@ impl SimWorld {
 
         let mut entities = Vec::new();
         let mut lights = Vec::new();
+        let mut colliders = Vec::new();
+        let mut particle_emitters = Vec::new();
+        let mut basins: Vec<fluids::Basin> = Vec::new();
+        let mut fluid_emitters: Vec<fluids::FluidEmitterState> = Vec::new();
 
         let make_sim_light = |id: String,
                               source_ref_id: String,
@@ -636,6 +786,7 @@ impl SimWorld {
                         outer_cos,
                         inverse_square: flags.contains(&LightFlag::InverseSquare) || flags.is_empty(),
                         casts_shadows: flags.contains(&LightFlag::ShadowCaster),
+                        enabled: true,
                         flicker: flicker.clone(),
                         heat_temp_k: heat_ov.or(*heat_temp_k),
                     })
@@ -644,7 +795,63 @@ impl SimWorld {
             }
         };
 
-        for (idx, pr) in placed_refs.iter().enumerate() {
+        let mut expanded_placed_refs = Vec::with_capacity(placed_refs.len());
+        for pr in &placed_refs {
+            if pr.disabled {
+                continue;
+            }
+            let base_rec = archive.lookup(&pr.base);
+            if let Some(base_rec) = base_rec {
+                if let ResolvedRecordData::Prefab { members, .. } = &base_rec.data {
+                    let anchor_rotation = oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg);
+                    for member in members {
+                        let scaled_offset = [
+                            member.offset_m[0] * pr.scale,
+                            member.offset_m[1] * pr.scale,
+                            member.offset_m[2] * pr.scale,
+                        ];
+                        let rotated_offset =
+                            oasis_core::skeleton::quat_rotate_vec3(anchor_rotation, scaled_offset);
+                        let member_rotation_deg = [
+                            pr.rotation_deg[0] + member.rotation_deg[0],
+                            pr.rotation_deg[1] + member.rotation_deg[1],
+                            pr.rotation_deg[2] + member.rotation_deg[2],
+                        ];
+                        expanded_placed_refs.push(PlacedRef {
+                            ref_id: format!("{}::{}", pr.ref_id, member.ref_id),
+                            base: member.base.clone(),
+                            position: [
+                                pr.position[0] + rotated_offset[0],
+                                pr.position[1] + rotated_offset[1],
+                                pr.position[2] + rotated_offset[2],
+                            ],
+                            rotation_deg: member_rotation_deg,
+                            scale: pr.scale * member.scale,
+                            initial_temp_k: None,
+                            posture: None,
+                            body_preset: None,
+                            body_weight: None,
+                            disabled: member.disabled,
+                            plane: pr.plane,
+                            is_roof: pr.is_roof,
+                            state_open: false,
+                            light_enabled: member.light_enabled,
+                            particle_enabled: member.particle_enabled,
+                            prefab_root: Some(pr.ref_id.clone()),
+                            prefab_activators: if member.activators.is_empty() {
+                                None
+                            } else {
+                                Some(member.activators.clone())
+                            },
+                        });
+                    }
+                    continue;
+                }
+            }
+            expanded_placed_refs.push(pr.clone());
+        }
+
+        for (idx, pr) in expanded_placed_refs.iter().enumerate() {
             if pr.disabled {
                 continue;
             }
@@ -653,6 +860,50 @@ impl SimWorld {
                 .ok_or_else(|| format!("Placed ref '{}' references missing base '{}'", pr.ref_id, pr.base))?;
             if base_rec.deleted {
                 return Err(format!("Placed ref '{}' references deleted base '{}'", pr.ref_id, pr.base));
+            }
+
+            match &base_rec.data {
+                ResolvedRecordData::Basin { definition } => {
+                    basins.push(fluids::Basin::from_def(pr.ref_id.clone(), pr.position, definition));
+                    continue;
+                }
+                ResolvedRecordData::FluidEmitter { definition } => {
+                    fluid_emitters.push(fluids::FluidEmitterState::from_def(
+                        pr.ref_id.clone(),
+                        pr.position,
+                        definition,
+                        pr.particle_enabled.unwrap_or(true),
+                    ));
+                    continue;
+                }
+                ResolvedRecordData::ParticleEmitter { definition } => {
+                    particle_emitters.push(ParticleEmitterInstance {
+                        ref_id: pr.ref_id.clone(),
+                        definition: definition.clone(),
+                        position: pr.position,
+                        rotation: oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg),
+                        enabled: pr.particle_enabled.unwrap_or(true),
+                        seed: emitter_seed(seed, &pr.ref_id),
+                    });
+                    continue;
+                }
+                ResolvedRecordData::Object {
+                    colliders: definitions,
+                    ..
+                }
+                | ResolvedRecordData::Item {
+                    colliders: definitions,
+                    ..
+                } => {
+                    colliders.extend(definitions.iter().copied().map(|definition| PlacedCollider {
+                        ref_id: pr.ref_id.clone(),
+                        position: pr.position,
+                        rotation_quat: oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg),
+                        scale: pr.scale,
+                        definition,
+                    }));
+                }
+                _ => {}
             }
 
             if let ResolvedRecordData::Light {
@@ -669,7 +920,7 @@ impl SimWorld {
                     pr.position[1] + emit_offset[1] * pr.scale,
                     pr.position[2] + oz * pr.scale,
                 ];
-                lights.push(make_sim_light(
+                let mut sim_light = make_sim_light(
                     pr.ref_id.clone(),
                     pr.ref_id.clone(),
                     emit_pos,
@@ -679,7 +930,9 @@ impl SimWorld {
                     None,
                     None,
                     pr.initial_temp_k.or(*heat_temp_k),
-                )?);
+                )?;
+                sim_light.enabled = pr.light_enabled.unwrap_or(true);
+                lights.push(sim_light);
                 continue;
             }
 
@@ -693,6 +946,7 @@ impl SimWorld {
                     activators,
                     light,
                     collision_flags,
+                    colliders: _,
                 } => {
                     let light_record = light
                         .as_deref()
@@ -784,8 +1038,14 @@ impl SimWorld {
                             }
                         }
                     }
-                    let activators =
-                        resolve_activator_attachments(activators, &archive.payload.records)?;
+                    let activators = remap_prefab_activators(
+                        resolve_activator_attachments(activators, &archive.payload.records)?,
+                        pr.prefab_root.as_deref(),
+                        pr.prefab_activators.as_deref(),
+                        &archive.payload.records,
+                        pr.rotation_deg,
+                        pr.scale,
+                    )?;
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -841,6 +1101,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
+                        walk_surface: None,
                         material: mat,
                     }
                 }
@@ -934,9 +1195,16 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
-                        activators: resolve_activator_attachments(
-                            activators,
+                        activators: remap_prefab_activators(
+                            resolve_activator_attachments(
+                                activators,
+                                &archive.payload.records,
+                            )?,
+                            pr.prefab_root.as_deref(),
+                            pr.prefab_activators.as_deref(),
                             &archive.payload.records,
+                            pr.rotation_deg,
+                            pr.scale,
                         )?,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
                             *collision_flags,
@@ -964,6 +1232,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
+                        walk_surface: None,
                         material: mat,
                     }
                 }
@@ -991,7 +1260,7 @@ impl SimWorld {
                     if let Some(t) = pr.initial_temp_k {
                         mat.temperature_k = t;
                     }
-                    let _ = (walk_surface, tile_span);
+                    let _ = tile_span;
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -1020,9 +1289,16 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
-                        activators: resolve_activator_attachments(
-                            activators,
+                        activators: remap_prefab_activators(
+                            resolve_activator_attachments(
+                                activators,
+                                &archive.payload.records,
+                            )?,
+                            pr.prefab_root.as_deref(),
+                            pr.prefab_activators.as_deref(),
                             &archive.payload.records,
+                            pr.rotation_deg,
+                            pr.scale,
                         )?,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
                             *collision_flags,
@@ -1050,6 +1326,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
+                        walk_surface: None,
                         material: mat,
                     }
                 }
@@ -1136,6 +1413,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: body_parts.clone(),
+                        walk_surface: None,
                         material: mat,
                     }
                 }
@@ -1164,9 +1442,13 @@ impl SimWorld {
         let mut behavior_packages = BTreeMap::new();
         let mut behavior_actions = BTreeMap::new();
         let mut monster_recipes = BTreeMap::new();
+        let mut substances = BTreeMap::new();
         for rec in &archive.payload.records {
             if rec.deleted || rec.disabled {
                 continue;
+            }
+            if let ResolvedRecordData::Substance { definition } = &rec.data {
+                substances.insert(rec.editor_id.clone(), definition.clone());
             }
             if let ResolvedRecordData::BehaviorPackage {
                 display_name,
@@ -1241,7 +1523,78 @@ impl SimWorld {
             .map(|e| (e.ref_id.clone(), e.composition_mg.values().copied().sum()))
             .collect();
 
-        Ok(Self {
+        for entity in &entities {
+            for activator in &entity.activators {
+                if activator.kind != oasis_core::records::ActivatorKind::LightCandle {
+                    continue;
+                }
+                let light_ref_id = activator.target_light_ref_id.as_deref().ok_or_else(|| {
+                    format!(
+                        "Light-candle activator '{}' on '{}' has no target light",
+                        activator.id, entity.ref_id
+                    )
+                })?;
+                let emitter_ref_id = activator.target_emitter_ref_id.as_deref().ok_or_else(|| {
+                    format!(
+                        "Light-candle activator '{}' on '{}' has no target particle emitter",
+                        activator.id, entity.ref_id
+                    )
+                })?;
+                let light_count = lights
+                    .iter()
+                    .filter(|light| light.source_ref_id == light_ref_id)
+                    .count();
+                if light_count != 1 {
+                    return Err(format!(
+                        "Light-candle activator '{}' on '{}' targets light ref '{}' with {light_count} sources",
+                        activator.id, entity.ref_id, light_ref_id
+                    ));
+                }
+                let emitter_count = particle_emitters
+                    .iter()
+                    .filter(|emitter| emitter.ref_id == emitter_ref_id)
+                    .count();
+                if emitter_count != 1 {
+                    return Err(format!(
+                        "Light-candle activator '{}' on '{}' targets particle emitter ref '{}' with {emitter_count} instances",
+                        activator.id, entity.ref_id, emitter_ref_id
+                    ));
+                }
+                let emitter = particle_emitters
+                    .iter()
+                    .find(|emitter| emitter.ref_id == emitter_ref_id)
+                    .expect("one matching emitter was counted");
+                let light = lights
+                    .iter()
+                    .find(|light| light.source_ref_id == light_ref_id)
+                    .expect("one matching light was counted");
+                if emitter.enabled != light.enabled {
+                    return Err(format!(
+                        "Light-candle activator '{}' on '{}' starts with mismatched emitter/light enabled states",
+                        activator.id, entity.ref_id
+                    ));
+                }
+            }
+        }
+        let particles = ParticleSimulation::new(particle_emitters)?;
+
+        // The authored `water_pool` becomes a full basin; its box height then
+        // follows the basin's fill level (see `sync_legacy_pool`).
+        if let Some(wp) = &cell.water_pool {
+            let mut pool = fluids::Basin::from_def(
+                "water_pool".to_string(),
+                wp.center,
+                &oasis_core::records::BasinDef {
+                    size: wp.size,
+                    substance: "core:substance_water".to_string(),
+                    initial_fill: wp.initial_fill,
+                },
+            );
+            pool.drives_legacy_pool = true;
+            basins.push(pool);
+        }
+
+        let mut world = Self {
             tick: 0,
             playing: true,
             seed,
@@ -1253,6 +1606,12 @@ impl SimWorld {
             cell,
             entities,
             lights,
+            colliders,
+            particles,
+            basins,
+            fluid_emitters,
+            fluid_particles: fluids::ParticlePool::default(),
+            substances,
             behavior_packages,
             behavior_actions,
             shader_features,
@@ -1275,7 +1634,9 @@ impl SimWorld {
             player_max_mp: 100.0,
             player_mp_regen_delay_s: 0.0,
             player_block_mitigation: 0.0,
-        })
+        };
+        world.sync_legacy_pool();
+        Ok(world)
     }
 
     fn push_event(&mut self, kind: &str, actor_or_ref: &str, detail: impl Into<String>) {
@@ -1292,11 +1653,13 @@ impl SimWorld {
 
     pub fn step_one_tick(&mut self) {
         self.tick += 1;
+        self.particles.step(FIXED_DT);
 
         // Collect radiative heat emitters from Light records with heat_temp_k > 420 K
         let heat_sources: Vec<([f32; 3], f32)> = self
             .lights
             .iter()
+            .filter(|light| light.enabled)
             .filter_map(|l| l.heat_temp_k.filter(|&t| t > 420.0).map(|t| (l.position, t)))
             .collect();
 
@@ -1327,6 +1690,21 @@ impl SimWorld {
         let mut pending_pyrolysis: Vec<(usize, u64, String)> = Vec::new();
         let mut pending_replans: Vec<(usize, [f32; 3], MoveGait)> = Vec::new();
 
+        // Phase 2: snapshot walk surfaces (BuildingPiece floors/stairs/ramps/
+        // bridges) once per tick so actor arrival can settle Y without
+        // borrowing the entity list mutably.
+        let walk_surfaces: Vec<WalkSurfaceProbe> = self
+            .entities
+            .iter()
+            .filter_map(|e| e.walk_surface.as_ref().map(|ws| WalkSurfaceProbe {
+                position: e.position,
+                dimensions_m: e.dimensions_m,
+                rotation_deg: e.rotation_deg,
+                scale: e.scale,
+                ws: ws.clone(),
+            }))
+            .collect();
+
         for idx in 0..self.entities.len() {
             let ent = &mut self.entities[idx];
 
@@ -1353,6 +1731,16 @@ impl SimWorld {
                 if dist_final < 0.08 || (ent.route_waypoints.len() <= 1 && dist_steer < 0.08) {
                     ent.position[0] = final_target[0];
                     ent.position[2] = final_target[2];
+                    // Phase 2: settle onto walk surfaces (stairs/bridges/floor
+                    // tiles) at the arrival point so multi-plane goals stand.
+                    if ent.kind == "Actor" {
+                        let (ax, az, ay) = (
+                            ent.position[0],
+                            ent.position[2],
+                            ent.position[1],
+                        );
+                        ent.position[1] = walk_surface_height_for_actor(ax, az, ay, &walk_surfaces);
+                    }
                     ent.move_target = None;
                     ent.route_waypoints.clear();
                     ent.move_speed_mps = 0.0;
@@ -1520,6 +1908,75 @@ impl SimWorld {
         }
 
         self.step_monsters_tick(visitor_pos);
+        self.separate_bodies();
+        fluids::step_fluids(
+            &mut self.basins,
+            &mut self.fluid_emitters,
+            &mut self.fluid_particles,
+            &self.substances,
+            FIXED_DT,
+        );
+        self.sync_legacy_pool();
+    }
+
+    /// Keeps `cell.water_pool` (read by wading, monsters, navigation and the
+    /// renderer) in step with the migrated pool basin's fill level.
+    fn sync_legacy_pool(&mut self) {
+        let Some(basin) = self.basins.iter().find(|b| b.drives_legacy_pool) else {
+            return;
+        };
+        let (floor, level) = (basin.floor_y(), basin.level_m().min(basin.size[1]));
+        if let Some(wp) = self.cell.water_pool.as_mut() {
+            if (wp.size[1] - level).abs() > 1e-5 {
+                wp.size[1] = level;
+                wp.center[1] = floor + level * 0.5;
+            }
+        }
+    }
+
+    /// Soft circle-vs-circle collision between standing actors, the player and
+    /// monsters. Overlap is split evenly and capped per tick so spawn overlaps
+    /// resolve smoothly instead of teleporting.
+    fn separate_bodies(&mut self) {
+        const MAX_PUSH_PER_TICK: f32 = 0.04;
+        let bodies: Vec<(usize, f32)> = self
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                (e.kind == "Actor" || e.kind == "Monster")
+                    && !e.posture.starts_with("sitting")
+                    && !e.posture.starts_with("lying")
+                    && !e.posture.starts_with("sleeping")
+            })
+            .map(|(i, e)| {
+                let r = (e.dimensions_m[0].max(e.dimensions_m[2]) * 0.5 * e.scale).clamp(0.2, 1.2);
+                (i, r)
+            })
+            .collect();
+        for a in 0..bodies.len() {
+            for b in (a + 1)..bodies.len() {
+                let (ia, ra) = bodies[a];
+                let (ib, rb) = bodies[b];
+                let (pa, pb) = (self.entities[ia].position, self.entities[ib].position);
+                let (ha, hb) = (self.entities[ia].dimensions_m[1], self.entities[ib].dimensions_m[1]);
+                if pa[1] >= pb[1] + hb || pb[1] >= pa[1] + ha {
+                    continue;
+                }
+                let (dx, dz) = (pb[0] - pa[0], pb[2] - pa[2]);
+                let d = (dx * dx + dz * dz).sqrt();
+                let min_d = ra + rb;
+                if d >= min_d {
+                    continue;
+                }
+                let (nx, nz) = if d > 1e-4 { (dx / d, dz / d) } else { (1.0, 0.0) };
+                let push = ((min_d - d) * 0.5).min(MAX_PUSH_PER_TICK);
+                self.entities[ia].position[0] -= nx * push;
+                self.entities[ia].position[2] -= nz * push;
+                self.entities[ib].position[0] += nx * push;
+                self.entities[ib].position[2] += nz * push;
+            }
+        }
     }
 
     pub fn step_ticks(&mut self, ticks: u64) {
@@ -1641,7 +2098,7 @@ impl SimWorld {
                     summary = format!("approach:{target_id}");
                 }
                 ActorIntent::LookAt { target_id } => {
-                    if let Some(tp) = target_pos_for_actor {
+                    if let Some(tp) = target_pos_for_actor.filter(|_| !ent.posture.starts_with("sitting")) {
                         let dx = tp[0] - ent.position[0];
                         let dz = tp[2] - ent.position[2];
                         ent.rotation_deg[1] = dx.atan2(dz).to_degrees();
@@ -1816,6 +2273,104 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn sanctuary_pool_starts_full_and_an_added_spout_stays_idle() {
+        let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("oasis_fixture_fill_{nanos}.opak"));
+        let build = build_opak(&plugins.join("loadorder.yaml"), &path);
+        assert!(build.ok, "{:?}", build.validation.errors);
+        let archive = OpakArchive::open_mmap(&path).unwrap();
+        let mut world = SimWorld::from_archive(&archive, "sanctuary:cell_sanctuary_pool", 42).unwrap();
+        let full_h = world.cell.water_pool.as_ref().unwrap().size[1];
+        assert!(full_h > 1.0, "pool starts full, got {full_h}");
+        world.fluid_emitters.push(fluids::FluidEmitterState {
+            ref_id: "spout".into(),
+            position: [0.0, 2.2, 0.0],
+            substance: "core:substance_water".into(),
+            flow_lps: 300.0,
+            tank_l: 1000.0,
+            pending_l: 0.0,
+            initial_velocity_mps: [0.0; 3],
+            enabled: true,
+        });
+        for _ in 0..5 * 60 {
+            world.step_one_tick();
+        }
+        assert!(world.fluid_particles.particles.is_empty(), "no stream into a full pool");
+        assert_eq!(world.fluid_emitters[0].tank_l, 1000.0);
+        assert_eq!(world.cell.water_pool.as_ref().unwrap().size[1], full_h);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sanctuary_flames_start_at_wicks_and_brazier_bowls() {
+        let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("oasis_fixture_flames_{nanos}.opak"));
+        let build = build_opak(&plugins.join("loadorder.yaml"), &path);
+        assert!(build.ok, "{:?}", build.validation.errors);
+        let archive = OpakArchive::open_mmap(&path).unwrap();
+        let mut world = SimWorld::from_archive(&archive, "sanctuary:cell_sanctuary_pool", 42).unwrap();
+        let brazier_flames = [
+            ("flame_center", [0.0, 0.475, 0.0]),
+            ("flame_left", [-0.12, 0.455, 0.0]),
+            ("flame_right", [0.12, 0.455, 0.0]),
+            ("flame_front", [0.0, 0.455, 0.12]),
+            ("flame_back", [0.0, 0.455, -0.12]),
+        ];
+        for _ in 0..2 { world.particles.step(0.1); }
+        let particles = world.particles.render_instances();
+        for root in ["brazier_nw", "brazier_ne", "brazier_sw", "brazier_se"] {
+            let brazier = world.entities.iter().find(|e| e.ref_id == format!("{root}::brazier")).unwrap();
+            let light = world.lights.iter().find(|l| l.source_ref_id == format!("{root}::light")).unwrap();
+            assert!((light.position[1] - brazier.position[1] - 0.535).abs() < 0.001);
+            for (flame, offset) in brazier_flames {
+                let id = format!("{root}::{flame}");
+                assert!(world.particles.emitter_enabled(&id).unwrap());
+                assert!(particles.iter().any(|p| (0..3).all(|axis|
+                    (p.position[axis] - brazier.position[axis] -                     offset[axis]).abs() < 0.001
+                )), "{id} must start above its bowl");
+                world.particles.set_emitter_enabled(&id, false).unwrap();
+            }
+        }
+        for _ in 0..15 { world.particles.step(0.1); }
+        let candles = [
+            ("middle", [0.0, 0.64, 0.0]),
+            ("left_inner", [-0.08, 0.56, 0.0]),
+            ("right_inner", [0.08, 0.56, 0.0]),
+            ("left_mid", [-0.16, 0.56, 0.0]),
+            ("right_mid", [0.16, 0.56, 0.0]),
+            ("far_left", [-0.24, 0.56, 0.0]),
+            ("far_right", [0.24, 0.56, 0.0]),
+        ];
+        let menorah = world.entities.iter().find(|e| e.ref_id == "menorah_north::menorah").unwrap().position;
+        for (name, _) in candles {
+            let id = format!("menorah_north::candle_{name}_emitter");
+            assert!(!world.particles.emitter_enabled(&id).unwrap());
+            world.particles.set_emitter_enabled(&id, true).unwrap();
+        }
+        world.particles.step(0.03125);
+        let particles = world.particles.render_instances();
+        assert_eq!(particles.len(), candles.len());
+        for (name, offset) in candles {
+            assert!(particles.iter().any(|p| (0..3).all(|axis|
+                (p.position[axis] - menorah[axis] - offset[axis]).abs() < 0.001
+            )), "{name} flame must start at its wick");
+            let id = format!("menorah_north::candle_{name}_light");
+            let light = world.lights.iter().find(|l| l.source_ref_id == id).unwrap();
+            assert!(!light.enabled);
+            for axis in 0..3 {
+                let expected = menorah[axis] + offset[axis] + if axis == 1 { 0.04 } else { 0.0 };
+                assert!((light.position[axis] - expected).abs() < 0.001);
+            }
+        }
+        drop(archive);
+        fs::remove_file(path).unwrap();
+    }
+
     fn test_world() -> (SimWorld, PathBuf) {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("oasis_sim_test_{nanos}"));
@@ -1852,6 +2407,89 @@ mod tests {
         let archive = OpakArchive::open_mmap(&opak_path).unwrap();
         let world = SimWorld::from_archive(&archive, "core:cell_pool", 42).unwrap();
         (world, root)
+    }
+
+    #[test]
+    fn legacy_pool_is_a_basin_whose_box_follows_fill_level_and_refills_from_emitter() {
+        let (mut world, root) = test_world();
+        let pool = world.basins.iter().find(|b| b.drives_legacy_pool).expect("pool migrated to basin");
+        assert!((pool.capacity_l() - 6.0 * 1.2 * 6.0 * 1000.0).abs() < 1.0);
+        assert_eq!(pool.volume_l, pool.capacity_l());
+        let full_h = world.cell.water_pool.as_ref().unwrap().size[1];
+
+        let half = world.basins.iter().find(|b| b.drives_legacy_pool).unwrap().capacity_l() * 0.5;
+        world.basins.iter_mut().find(|b| b.drives_legacy_pool).unwrap().volume_l = half;
+        world.fluid_emitters.push(fluids::FluidEmitterState {
+            ref_id: "spout".into(),
+            position: [0.0, 1.0, 0.0],
+            substance: "core:substance_water".into(),
+            flow_lps: 5000.0,
+            tank_l: 40000.0,
+            pending_l: 0.0,
+            initial_velocity_mps: [0.0; 3],
+            enabled: true,
+        });
+        let total_before = fluids::total_liters(&world.basins, &world.fluid_emitters, &world.fluid_particles);
+        world.step_ticks(1);
+        let wp = world.cell.water_pool.as_ref().unwrap();
+        assert!(wp.size[1] < full_h * 0.55 && wp.size[1] > full_h * 0.49, "half-full box, got {}", wp.size[1]);
+        assert!((wp.center[1] - (-1.2 + wp.size[1] * 0.5)).abs() < 1e-3, "bottom stays fixed");
+
+        world.step_ticks(600);
+        let wp = world.cell.water_pool.as_ref().unwrap();
+        assert!((wp.size[1] - full_h).abs() < 1e-3, "refilled to the rim");
+        assert!((fluids::total_liters(&world.basins, &world.fluid_emitters, &world.fluid_particles) - total_before).abs() < 1.0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn standing_bodies_separate_but_seated_ones_stay() {
+        let (mut world, root) = test_world();
+        let mut other = world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().clone();
+        other.ref_id = "npc_b".into();
+        other.posture = "standing".into();
+        other.position[0] += 0.1;
+        world.entities.push(other);
+        world.entities.iter_mut().find(|e| e.ref_id == "sebile_01").unwrap().posture = "standing".into();
+        world.step_ticks(60);
+        let dist = |w: &SimWorld| {
+            let a = w.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().position;
+            let b = w.entities.iter().find(|e| e.ref_id == "npc_b").unwrap().position;
+            ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        };
+        assert!(dist(&world) >= 0.5, "standing actors must not overlap, got {}", dist(&world));
+
+        world.entities.iter_mut().find(|e| e.ref_id == "npc_b").unwrap().posture = "sitting_lounge".into();
+        let before = world.entities.iter().find(|e| e.ref_id == "npc_b").unwrap().position;
+        world.entities.iter_mut().find(|e| e.ref_id == "sebile_01").unwrap().position = before;
+        world.step_ticks(10);
+        assert_eq!(world.entities.iter().find(|e| e.ref_id == "npc_b").unwrap().position, before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn look_at_preserves_seated_facing_but_turns_standing_actors() {
+        let (mut world, root) = test_world();
+        let mut target = world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().clone();
+        target.ref_id = "visitor_01".into();
+        target.position[0] += 3.0;
+        world.entities.push(target);
+        let actor = world.entities.iter_mut().find(|e| e.ref_id == "sebile_01").unwrap();
+        actor.rotation_deg[1] = 37.0;
+        let original_position = actor.position;
+        for posture in ["sitting_poolside", "sitting_lounge"] {
+            world.entities.iter_mut().find(|e| e.ref_id == "sebile_01").unwrap().posture = posture.into();
+            world.apply_intent("sebile_01", ActorIntent::LookAt { target_id: "visitor_01".into() }).unwrap();
+            let actor = world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap();
+            assert_eq!(actor.rotation_deg[1], 37.0);
+            assert_eq!(actor.position, original_position);
+            assert_eq!(actor.posture, posture);
+            assert_eq!(actor.look_target_id.as_deref(), Some("visitor_01"));
+        }
+        world.entities.iter_mut().find(|e| e.ref_id == "sebile_01").unwrap().posture = "standing".into();
+        world.apply_intent("sebile_01", ActorIntent::LookAt { target_id: "visitor_01".into() }).unwrap();
+        assert!((world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().rotation_deg[1] - 90.0).abs() < 0.001);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1907,6 +2545,11 @@ mod tests {
         )
         .unwrap();
         fs::write(
+            core.join("cells/other.yaml"),
+            "record_type: Cell\nlocal_id: 0x000201\neditor_id: core:cell_other\nkeywords: []\ndata:\n  display_name: Other\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 5.0, 10.0]\n  placed_refs:\n    - ref_id: other_brazier\n      base: core:light_brazier\n      position: [0.0, 0.0, 0.0]\n",
+        )
+        .unwrap();
+        fs::write(
             root.join("loadorder.yaml"),
             "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n",
         )
@@ -1917,10 +2560,26 @@ mod tests {
         let archive = OpakArchive::open_mmap(&opak_path).unwrap();
         let mut world = SimWorld::from_archive(&archive, "core:cell_room", 42).unwrap();
         assert_eq!(world.lights.len(), 1);
+        assert_eq!(world.lights[0].source_ref_id, "brazier_01");
+        assert!(world.lights[0].casts_shadows);
         assert!((world.lights[0].position[1] - 0.6).abs() < 1e-4);
+
+        let mut dark_world = SimWorld::from_archive(&archive, "core:cell_room", 42).unwrap();
+        dark_world.lights[0].enabled = false;
+        dark_world.step_ticks(5000);
+        let dark_floor = dark_world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "floor_01")
+            .unwrap();
+        assert!(
+            (dark_floor.material.temperature_k - dark_world.cell.ambient_temp_k).abs() < 0.1,
+            "disabled lights should not heat nearby objects"
+        );
 
         world.step_ticks(5000);
         let floor = world.entities.iter().find(|e| e.ref_id == "floor_01").unwrap();
+        assert!(floor.material.temperature_k > world.cell.ambient_temp_k);
         assert!(floor.material.temperature_k < 400.0, "floor overheated to {}", floor.material.temperature_k);
         assert!(world.pools.audit().all_conserved);
         let _ = fs::remove_dir_all(root);

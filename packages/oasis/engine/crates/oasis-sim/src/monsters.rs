@@ -211,6 +211,7 @@ fn spawn_monster_entity(
         target_exotic_boost: 0.0,
         composition_mg: comp_mg,
         actor_parts: BTreeMap::new(),
+        walk_surface: None,
         material: mat,
     };
     world.entities.push(ent);

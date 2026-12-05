@@ -3,21 +3,24 @@ use crate::hud_font::{
     build_font_atlas_rgba8, build_hud_vertices, HudVertex, ATLAS_H, ATLAS_W, MAX_HUD_VERTS,
 };
 use oasis_core::glb_mesh::GlbVertex;
+use oasis_core::particles::MAX_PARTICLE_CAPACITY;
 use oasis_core::skeleton::{mat4_mul, MAX_BONES};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
-const SHADOW_ATLAS_SIZE: u32 = 2048;
+const SHADOW_ATLAS_SIZE: u32 = 4096;
 const SHADOW_TILE_SIZE: u32 = 512;
-const MAX_SHADOW_TILES: usize = 16;
+const SHADOW_ATLAS_COLUMNS: u32 = SHADOW_ATLAS_SIZE / SHADOW_TILE_SIZE;
+const MAX_SHADOW_TILES: usize = (SHADOW_ATLAS_COLUMNS * SHADOW_ATLAS_COLUMNS) as usize;
 const MAX_LIGHTS: usize = 256;
 const MAX_CAPSULES: usize = 64;
+const PARTICLE_INSTANCE_FLOATS: usize = 9;
 const INSTANCE_FLOATS: usize = 40; // 160 bytes
 const LIGHT_FLOATS: usize = 32; // 128 bytes
 const CAPSULE_FLOATS: usize = 8; // 32 bytes
-const SHADOW_UNIFORM_BYTES: u64 = 96;
+const SHADOW_UNIFORM_BYTES: u64 = 64;
 
 fn to_bytes<T: Sized>(slice: &[T]) -> &[u8] {
     unsafe {
@@ -91,6 +94,22 @@ fn mat4_look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
         -(fz[0] * eye[0] + fz[1] * eye[1] + fz[2] * eye[2]),
         1.0,
     ]
+}
+
+fn point_shadow_matrices(position: [f32; 3], radius: f32) -> [[f32; 16]; 6] {
+    let faces = [
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+        ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+    ];
+    let projection = mat4_std_perspective(std::f32::consts::FRAC_PI_2, 1.0, 0.1, radius.max(2.0));
+    faces.map(|(direction, up)| {
+        let target = std::array::from_fn(|i| position[i] + direction[i]);
+        mat4_mul(&projection, &mat4_look_at(position, target, up))
+    })
 }
 
 fn mat4_model_quat(pos: [f32; 3], q: [f32; 4], scale: [f32; 3]) -> [f32; 16] {
@@ -200,6 +219,7 @@ pub struct GameRenderer {
     transparent_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
+    particle_pipeline: wgpu::RenderPipeline,
     hud_pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
@@ -208,12 +228,16 @@ pub struct GameRenderer {
     capsule_buf: wgpu::Buffer,
     shadow_uniform_buf: wgpu::Buffer,
     post_uniform_buf: wgpu::Buffer,
+    particle_frame_buf: wgpu::Buffer,
+    particle_instance_buf: wgpu::Buffer,
+    particle_quad_buf: wgpu::Buffer,
     hud_uniform_buf: wgpu::Buffer,
     hud_vbuf: wgpu::Buffer,
     scene_bg: wgpu::BindGroup,
     shadow_bg: wgpu::BindGroup,
     post_bgl: wgpu::BindGroupLayout,
     post_bg: wgpu::BindGroup,
+    particle_bg: wgpu::BindGroup,
     hud_bg: wgpu::BindGroup,
     hdr_sampler: wgpu::Sampler,
     default_skin_bg: wgpu::BindGroup,
@@ -798,6 +822,171 @@ impl GameRenderer {
             cache: None,
         });
 
+        let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("oasis_particle_billboards"),
+            source: wgpu::ShaderSource::Wgsl(
+                r#"
+struct ParticleFrame {
+    view_proj: mat4x4<f32>,
+    camera_right: vec4<f32>,
+    camera_up: vec4<f32>,
+};
+
+struct VertexOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) emissive: f32,
+    @location(2) corner: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: ParticleFrame;
+
+@vertex
+fn vs_main(
+    @location(0) corner: vec2<f32>,
+    @location(1) center_size: vec4<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) emissive: f32,
+) -> VertexOut {
+    let world_pos = center_size.xyz
+        + frame.camera_right.xyz * corner.x * center_size.w
+        + frame.camera_up.xyz * corner.y * center_size.w;
+    var out: VertexOut;
+    out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    out.color = color;
+    out.emissive = emissive;
+    out.corner = corner;
+    return out;
+}
+
+@fragment
+fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
+    let radial_alpha = 1.0 - smoothstep(0.05, 1.0, dot(input.corner, input.corner));
+    return vec4<f32>(
+        input.color.rgb * (1.0 + input.emissive),
+        input.color.a * radial_alpha
+    );
+}
+"#
+                .into(),
+            ),
+        });
+        let particle_frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particle_frame_uniform"),
+            size: 96,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let particle_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particle_instances"),
+            size: (MAX_PARTICLE_CAPACITY * PARTICLE_INSTANCE_FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let particle_quad_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("particle_billboard_quad"),
+            contents: to_bytes(&[
+                [-1.0f32, -1.0],
+                [1.0, -1.0],
+                [1.0, 1.0],
+                [-1.0, -1.0],
+                [1.0, 1.0],
+                [-1.0, 1.0],
+            ]),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let particle_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("oasis_particle_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(96),
+                },
+                count: None,
+            }],
+        });
+        let particle_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("oasis_particle_bg"),
+            layout: &particle_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: particle_frame_buf.as_entire_binding(),
+            }],
+        });
+        let particle_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("oasis_particle_pl"),
+            bind_group_layouts: &[&particle_bgl],
+            push_constant_ranges: &[],
+        });
+        let particle_quad_layout = wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 0,
+            }],
+        };
+        let particle_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: (PARTICLE_INSTANCE_FLOATS * 4) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 0,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 16,
+                    shader_location: 2,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 32,
+                    shader_location: 3,
+                },
+            ],
+        };
+        let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("oasis_particle_billboard_pipeline"),
+            layout: Some(&particle_pl),
+            vertex: wgpu::VertexState {
+                module: &particle_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[particle_quad_layout, particle_instance_layout],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &particle_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         // Shadow Atlas pipeline
         let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("oasis_shadow_bgl"),
@@ -1222,6 +1411,7 @@ impl GameRenderer {
             transparent_pipeline,
             shadow_pipeline,
             post_pipeline,
+            particle_pipeline,
             hud_pipeline,
             uniform_buf,
             instance_buf,
@@ -1230,12 +1420,16 @@ impl GameRenderer {
             capsule_buf,
             shadow_uniform_buf,
             post_uniform_buf,
+            particle_frame_buf,
+            particle_instance_buf,
+            particle_quad_buf,
             hud_uniform_buf,
             hud_vbuf,
             scene_bg,
             shadow_bg,
             post_bgl,
             post_bg,
+            particle_bg,
             hud_bg,
             hdr_sampler,
             default_skin_bg,
@@ -1295,23 +1489,116 @@ impl GameRenderer {
         );
         let view_m = mat4_look_at(eye, target, [0.0, 1.0, 0.0]);
         let vp = mat4_mul(&proj, &view_m);
+        // Phase 2: automatic roof culling. Upper planes hide when the player
+        // stands under a roof or the orbit camera looks through a roof slab.
+        let player_pos = session
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .map(|e| e.position)
+            .unwrap_or([0.0, 1.57, -3.70]);
+        let player_plane = crate::roof_visibility::plane_of_y_floor(player_pos[1]);
+        let player_under_roof = crate::roof_visibility::is_under_roof(
+            player_pos[0],
+            player_pos[2],
+            &session.world.entities,
+        );
+        let camera_los_hits_roof = crate::roof_visibility::camera_segment_hits_roof(
+            eye,
+            player_pos,
+            &session.world.entities,
+        );
+        let cam_dir = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+        let cam_pitch_deg = -cam_dir[1].clamp(-0.99, 0.99).asin().to_degrees();
+        let top_visible_plane = crate::roof_visibility::compute_top_visible_plane(
+            player_plane,
+            cam_pitch_deg,
+            session.roofs_hidden,
+            player_under_roof,
+            camera_los_hits_roof,
+        );
+        let camera_right = [view_m[0], view_m[4], view_m[8], 0.0];
+        let camera_up = [view_m[1], view_m[5], view_m[9], 0.0];
+        let mut particle_frame = [0.0f32; 24];
+        particle_frame[..16].copy_from_slice(&vp);
+        particle_frame[16..20].copy_from_slice(&camera_right);
+        particle_frame[20..24].copy_from_slice(&camera_up);
+        self.queue
+            .write_buffer(&self.particle_frame_buf, 0, to_bytes(&particle_frame));
+        let particle_instances = session.world.particles.render_instances();
+        let particle_instance_data = particle_instances
+            .iter()
+            .map(|particle| {
+                [
+                    particle.position[0],
+                    particle.position[1],
+                    particle.position[2],
+                    particle.size_m,
+                    particle.color_rgba[0],
+                    particle.color_rgba[1],
+                    particle.color_rgba[2],
+                    particle.color_rgba[3],
+                    particle.emissive,
+                ]
+            })
+            .collect::<Vec<_>>();
+        let mut particle_instance_data = particle_instance_data;
+        for p in &session.world.fluid_particles.particles {
+            if particle_instance_data.len() >= MAX_PARTICLE_CAPACITY {
+                break;
+            }
+            let Some(def) = session.world.substances.get(&p.substance) else {
+                continue;
+            };
+            let c = def.color_rgba;
+            let fade = (1.0 - p.rest_s / oasis_sim::fluids::DRAIN_FADE_S).clamp(0.0, 1.0);
+            let size = def.particle_radius_m * 2.0;
+            particle_instance_data.push([
+                p.pos[0],
+                p.pos[1] + size * 0.5,
+                p.pos[2],
+                size,
+                c[0],
+                c[1],
+                c[2],
+                c[3] * fade,
+                0.0,
+            ]);
+        }
+        if !particle_instance_data.is_empty() {
+            self.queue.write_buffer(
+                &self.particle_instance_buf,
+                0,
+                to_bytes(&particle_instance_data),
+            );
+        }
 
         // Build real placed + LightPlacer lights (zero fake lights)
         struct ShadowCasterTile {
             tile: usize,
             lvp: [f32; 16],
-            light_pos: [f32; 3],
-            radius_m: f32,
-            mode: f32,
             source_ref_id: Option<String>,
         }
         let mut light_floats: Vec<f32> = Vec::new();
         let mut shadow_casters: Vec<ShadowCasterTile> = Vec::new();
-        let light_count = session.world.lights.len().min(MAX_LIGHTS);
-        for l in session.world.lights.iter().take(MAX_LIGHTS) {
+        let light_count = session
+            .world
+            .lights
+            .iter()
+            .filter(|light| light.enabled)
+            .take(MAX_LIGHTS)
+            .count();
+        for l in session
+            .world
+            .lights
+            .iter()
+            .filter(|light| light.enabled)
+            .take(MAX_LIGHTS)
+        {
             let dir = l.direction;
             let is_spot = l.outer_cos > -0.999;
-            let tiles_needed = if is_spot { 1 } else { 2 };
+            let tiles_needed = if is_spot { 1 } else { 6 };
             let is_shadow = l.casts_shadows && shadow_casters.len() + tiles_needed <= MAX_SHADOW_TILES;
             let (first_tile_f, lvp) = if is_shadow {
                 let first_tile = shadow_casters.len();
@@ -1338,36 +1625,18 @@ impl GameRenderer {
                     shadow_casters.push(ShadowCasterTile {
                         tile: first_tile,
                         lvp,
-                        light_pos: l.position,
-                        radius_m: l.radius_m,
-                        mode: 0.0,
                         source_ref_id: src_ref,
                     });
                     (first_tile as f32, lvp)
                 } else {
-                    let ident = [
-                        1.0, 0.0, 0.0, 0.0,
-                        0.0, 1.0, 0.0, 0.0,
-                        0.0, 0.0, 1.0, 0.0,
-                        0.0, 0.0, 0.0, 1.0,
-                    ];
-                    shadow_casters.push(ShadowCasterTile {
-                        tile: first_tile,
-                        lvp: ident,
-                        light_pos: l.position,
-                        radius_m: l.radius_m,
-                        mode: 1.0,
-                        source_ref_id: src_ref.clone(),
-                    });
-                    shadow_casters.push(ShadowCasterTile {
-                        tile: first_tile + 1,
-                        lvp: ident,
-                        light_pos: l.position,
-                        radius_m: l.radius_m,
-                        mode: 2.0,
-                        source_ref_id: src_ref,
-                    });
-                    (first_tile as f32, ident)
+                    for (face, lvp) in point_shadow_matrices(l.position, l.radius_m).into_iter().enumerate() {
+                        shadow_casters.push(ShadowCasterTile {
+                            tile: first_tile + face,
+                            lvp,
+                            source_ref_id: src_ref.clone(),
+                        });
+                    }
+                    (first_tile as f32, [0.0; 16])
                 }
             } else {
                 (-1.0, [0.0; 16])
@@ -1425,6 +1694,10 @@ impl GameRenderer {
         }
 
         for ent in &session.world.entities {
+            // Phase 2: cull pieces on planes above the top visible plane.
+            if ent.plane > top_visible_plane {
+                continue;
+            }
             if ent.kind == "Actor" {
                 let is_player = ent.ref_id == "visitor_01";
                 let palette = session
@@ -1470,6 +1743,18 @@ impl GameRenderer {
                     ent.program_id.as_deref() == Some("sebile") || ent.ref_id == "sebile_01";
                 let model =
                     mat4_model(ent.position, ent.rotation_deg[1], [ent.scale, ent.scale, ent.scale]);
+                let wing_amp = (ent.target_exotic_boost / 2.6).clamp(0.0, 1.0);
+                let wing_beat = 0.5 + 0.5 * (session.time_s * std::f32::consts::TAU * 1.4).sin();
+                let wing_pulse = wing_amp * wing_beat;
+                let wing_model = mat4_model(
+                    ent.position,
+                    ent.rotation_deg[1],
+                    [
+                        ent.scale * (1.0 + 0.22 * wing_pulse),
+                        ent.scale * (1.0 + 0.08 * wing_pulse),
+                        ent.scale,
+                    ],
+                );
 
                 for (part_name, vpath) in &ent.body_meshes {
                     let key = format!("{}::{}", ent.ref_id, vpath);
@@ -1534,7 +1819,7 @@ impl GameRenderer {
                                 0.20,
                                 part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.14),
                                 0.3,
-                                ent.material.exotic_flux,
+                                (ent.material.exotic_flux + wing_pulse * 3.0).min(5.0),
                                 0.95,
                                 1.0,
                                 0.0,
@@ -1554,7 +1839,7 @@ impl GameRenderer {
                         };
 
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                    inst_floats.extend_from_slice(&model);
+                    inst_floats.extend_from_slice(if part_name == "wings" { &wing_model } else { &model });
                     inst_floats.extend_from_slice(&[albedo[0], albedo[1], albedo[2], metallic]);
                     inst_floats.extend_from_slice(&[rough, subsurf, ent.material.temperature_k, flux]);
                     inst_floats.extend_from_slice(&[
@@ -1662,6 +1947,7 @@ impl GameRenderer {
                 continue;
             }
             if session.picked_up_items.contains(&ent.ref_id)
+                || session.hidden_objects.contains(&ent.ref_id)
                 || (ent.ref_id == "silk_wrap_01" && session.player_wearing_wrap)
             {
                 continue;
@@ -1957,19 +2243,10 @@ impl GameRenderer {
         // 1. Shadow Atlas pass
         for (i, caster) in shadow_casters.iter().enumerate() {
             let dyn_offset = (caster.tile * 256) as u32;
-            let mut su_floats = [0.0f32; 24];
-            su_floats[0..16].copy_from_slice(&caster.lvp);
-            su_floats[16..20].copy_from_slice(&[
-                caster.light_pos[0],
-                caster.light_pos[1],
-                caster.light_pos[2],
-                caster.radius_m,
-            ]);
-            su_floats[20..24].copy_from_slice(&[caster.mode, 0.0, 0.0, 0.0]);
             self.queue
-                .write_buffer(&self.shadow_uniform_buf, dyn_offset as u64, to_bytes(&su_floats));
-            let tx = ((caster.tile % 4) as u32 * SHADOW_TILE_SIZE) as f32;
-            let ty = ((caster.tile / 4) as u32 * SHADOW_TILE_SIZE) as f32;
+                .write_buffer(&self.shadow_uniform_buf, dyn_offset as u64, to_bytes(&caster.lvp));
+            let tx = ((caster.tile as u32 % SHADOW_ATLAS_COLUMNS) * SHADOW_TILE_SIZE) as f32;
+            let ty = ((caster.tile as u32 / SHADOW_ATLAS_COLUMNS) * SHADOW_TILE_SIZE) as f32;
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("oasis_shadow_tile"),
                 color_attachments: &[],
@@ -2072,6 +2349,14 @@ impl GameRenderer {
                     }
                 }
             }
+            if !particle_instance_data.is_empty() {
+                pass.set_bind_group(0, &self.particle_bg, &[]);
+                pass.set_pipeline(&self.particle_pipeline);
+                pass.set_vertex_buffer(0, self.particle_quad_buf.slice(..));
+                pass.set_vertex_buffer(1, self.particle_instance_buf.slice(..));
+                pass.draw(0..6, 0..particle_instance_data.len() as u32);
+            }
+            pass.set_bind_group(0, &self.scene_bg, &[]);
         }
 
         // 3. Post Tonemap + Bloom pass
@@ -2147,5 +2432,119 @@ impl GameRenderer {
         self.queue.submit(std::iter::once(encoder.finish()));
         output.present();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn point_shadow_shader_matches_rendered_cube_faces() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("WebGPU adapter required for shadow shader test");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("shadow test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::Performance,
+        }, None)).unwrap();
+        let shader_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins")
+            .join("core.oesm").join("shaders");
+        let scene = std::fs::read_to_string(shader_dir.join("elemental_pbr.wgsl")).unwrap();
+        let shadow = std::fs::read_to_string(shader_dir.join("shadow_depth.wgsl")).unwrap();
+        for source in [&scene, &shadow] {
+            let _shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("shadow validation"),
+                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+            });
+        }
+        let start = scene.find("fn point_shadow_projection(").unwrap();
+        let end = scene.find("fn sample_shadow_atlas(").unwrap();
+        let source = format!(r#"
+{}
+@group(0) @binding(0) var<storage, read> inputs: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> outputs: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    outputs[id.x] = point_shadow_projection(inputs[id.x].xyz);
+}}
+"#, &scene[start..end]);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("point shadow projection test"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("point shadow projection test"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let directions: [[f32; 4]; 12] = [
+            [2.0, 0.3, 0.7, 0.0], [-2.0, 0.3, 0.7, 0.0],
+            [0.3, 2.0, 0.7, 0.0], [0.3, -2.0, 0.7, 0.0],
+            [0.3, 0.7, 2.0, 0.0], [0.3, 0.7, -2.0, 0.0],
+            [2.0, 1.99, -0.5, 0.0], [1.99, 2.0, -0.5, 0.0],
+            [-2.0, 0.5, -1.99, 0.0], [-1.99, 0.5, -2.0, 0.0],
+            [0.5, -2.0, 1.99, 0.0], [0.5, -1.99, 2.0, 0.0],
+        ];
+        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("shadow test inputs"),
+            contents: to_bytes(&directions),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let size = std::mem::size_of_val(&directions) as u64;
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow test output"), size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow test readback"), size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow test"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(directions.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::Maintain::Wait);
+        rx.recv().unwrap().unwrap();
+        let mapped = readback.slice(..).get_mapped_range();
+        let position = [1.3, 1.06, -2.0];
+        let far = 9.5;
+        let matrices = point_shadow_matrices(position, far);
+        for (i, (direction, bytes)) in directions.iter().zip(mapped.chunks_exact(16)).enumerate() {
+            let result: [f32; 4] = std::array::from_fn(|j| f32::from_ne_bytes(bytes[j * 4..j * 4 + 4].try_into().unwrap()));
+            let face = result[3] as usize;
+            assert!(face < 6, "invalid face for direction {i}");
+            let point = [position[0] + direction[0], position[1] + direction[1], position[2] + direction[2], 1.0];
+            let matrix = matrices[face];
+            let clip: [f32; 4] = std::array::from_fn(|row| (0..4).map(|col| matrix[col * 4 + row] * point[col]).sum());
+            assert!((clip[0] / clip[3] - result[0] / result[2]).abs() < 1e-5, "x mismatch {i}");
+            assert!((clip[1] / clip[3] - result[1] / result[2]).abs() < 1e-5, "y mismatch {i}");
+            let depth = far / (far - 0.1) * (1.0 - 0.1 / result[2]);
+            assert!((clip[2] / clip[3] - depth).abs() < 1e-5, "depth mismatch {i}");
+        }
     }
 }

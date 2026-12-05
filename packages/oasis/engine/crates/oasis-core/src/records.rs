@@ -12,6 +12,139 @@ pub enum PluginKind {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ColliderShapeDef {
+    Sphere { radius_m: f32 },
+    Capsule { half_height_m: f32, radius_m: f32 },
+    Box { half_extents_m: [f32; 3] },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColliderMode {
+    Static,
+    Dynamic,
+    Kinematic,
+}
+
+fn default_collider_mode() -> ColliderMode {
+    ColliderMode::Static
+}
+
+fn default_collider_friction() -> f32 {
+    0.6
+}
+
+fn default_collider_restitution() -> f32 {
+    0.05
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColliderDef {
+    #[serde(default)]
+    pub offset_m: [f32; 3],
+    #[serde(default)]
+    pub rotation_deg: [f32; 3],
+    #[serde(default = "default_collider_mode")]
+    pub mode: ColliderMode,
+    #[serde(default = "default_collider_friction")]
+    pub friction: f32,
+    #[serde(default = "default_collider_restitution")]
+    pub restitution: f32,
+    pub shape: ColliderShapeDef,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleCollisionPolicy {
+    None,
+}
+
+impl Default for ParticleCollisionPolicy {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubstanceState {
+    Fluid,
+    Granular,
+}
+
+/// Matter that rests as a per-container volume and becomes simulated
+/// particles when disturbed. `material_mg_per_liter` draws from the same
+/// element pools as every other Form.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SubstanceDef {
+    pub state: SubstanceState,
+    pub density_kg_m3: f32,
+    pub color_rgba: [f32; 4],
+    pub particle_radius_m: f32,
+    pub material_mg_per_liter: BTreeMap<String, u64>,
+    /// Fluid: dynamic viscosity in Pa*s (water ~0.001, honey ~10).
+    #[serde(default)]
+    pub viscosity_pa_s: f32,
+    /// Fluid: surface tension in N/m (water ~0.072).
+    #[serde(default)]
+    pub surface_tension_n_m: f32,
+    /// Granular: angle of repose in degrees.
+    #[serde(default)]
+    pub friction_angle_deg: f32,
+    /// Granular: 0 = dry sand, 1 = tightly packed clay.
+    #[serde(default)]
+    pub cohesion: f32,
+}
+
+/// An open container volume (bucket, trough, pool, or a whole room). Placed
+/// at the volume's center; `size` is the full interior in meters.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BasinDef {
+    pub size: [f32; 3],
+    pub substance: String,
+    /// 0.0 = empty, 1.0 = full.
+    #[serde(default)]
+    pub initial_fill: f32,
+}
+
+/// Drains a fixed budget of a Substance into whichever Basin lies below it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FluidEmitterDef {
+    pub substance: String,
+    pub flow_lps: f32,
+    pub budget_l: f32,
+    #[serde(default)]
+    pub initial_velocity_mps: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleEmitterDef {
+    pub emission_rate_hz: f32,
+    pub lifetime_s: f32,
+    pub initial_velocity_mps: [f32; 3],
+    #[serde(default)]
+    pub velocity_spread_mps: [f32; 3],
+    pub acceleration_mps2: [f32; 3],
+    pub size_start_m: f32,
+    pub size_end_m: f32,
+    pub color_start_rgba: [f32; 4],
+    pub color_end_rgba: [f32; 4],
+    #[serde(default)]
+    pub emissive: f32,
+    #[serde(default)]
+    pub temperature_k: f32,
+    #[serde(default)]
+    pub collision_policy: ParticleCollisionPolicy,
+    pub max_particles: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoadOrderEntry {
@@ -55,6 +188,7 @@ pub struct AnimKeyframeRecord {
 pub enum RecordType {
     Keyword,
     ResourcePoolDef,
+    Prefab,
     Object,
     Activator,
     Item,
@@ -67,6 +201,10 @@ pub enum RecordType {
     BehaviorPackage,
     BehaviorAction,
     Light,
+    ParticleEmitter,
+    Substance,
+    Basin,
+    FluidEmitter,
     Soundscape,
     SoundEffect,
     BuildingPiece,
@@ -137,6 +275,7 @@ pub enum ActivatorKind {
     Pickup,
     Interact,
     DisplayMount,
+    LightCandle,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,6 +313,10 @@ pub struct ObjectActivator {
     pub grip_euler_deg: [f32; 3],
     #[serde(default)]
     pub sound_effects: BTreeMap<String, String>,
+    #[serde(default)]
+    pub target_light_ref_id: Option<String>,
+    #[serde(default)]
+    pub target_emitter_ref_id: Option<String>,
     pub prompt: String,
 }
 
@@ -186,6 +329,10 @@ pub struct ActivatorAttachment {
     pub offset: [f32; 3],
     #[serde(default)]
     pub facing_yaw_deg: f32,
+    #[serde(default)]
+    pub target_light_ref_id: Option<String>,
+    #[serde(default)]
+    pub target_emitter_ref_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -328,6 +475,13 @@ pub struct WaterPoolSpec {
     pub size: [f32; 3],
     pub temp_k: f32,
     pub clarity: f32,
+    /// 0.0 = empty, 1.0 = full; fluid emitters fill it from there.
+    #[serde(default = "full_pool")]
+    pub initial_fill: f32,
+}
+
+fn full_pool() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -437,6 +591,14 @@ pub struct PlacedRef {
     pub is_roof: bool,
     #[serde(default)]
     pub state_open: bool,
+    #[serde(default)]
+    pub light_enabled: Option<bool>,
+    #[serde(default)]
+    pub particle_enabled: Option<bool>,
+    #[serde(default)]
+    pub prefab_root: Option<String>,
+    #[serde(default)]
+    pub prefab_activators: Option<Vec<PrefabActivatorAttachment>>,
 }
 
 fn default_scale() -> f32 {
@@ -546,6 +708,35 @@ fn default_crossfade_s() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PrefabMember {
+    pub ref_id: String,
+    pub base: String,
+    #[serde(default)]
+    pub offset_m: [f32; 3],
+    #[serde(default)]
+    pub rotation_deg: [f32; 3],
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub light_enabled: Option<bool>,
+    #[serde(default)]
+    pub particle_enabled: Option<bool>,
+    #[serde(default)]
+    pub activators: Vec<PrefabActivatorAttachment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PrefabActivatorAttachment {
+    pub id: String,
+    pub activator: String,
+    #[serde(default)]
+    pub offset: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResolvedRecordData {
     Keyword {
@@ -556,6 +747,11 @@ pub enum ResolvedRecordData {
     ResourcePoolDef {
         bucket: PoolBucket,
         label: String,
+    },
+    Prefab {
+        display_name: String,
+        #[serde(default)]
+        members: Vec<PrefabMember>,
     },
     Object {
         #[serde(default)]
@@ -572,6 +768,8 @@ pub enum ResolvedRecordData {
         light: Option<String>,
         #[serde(default)]
         collision_flags: u32,
+        #[serde(default)]
+        colliders: Vec<ColliderDef>,
     },
     Activator {
         activator_kind: ActivatorKind,
@@ -603,6 +801,8 @@ pub enum ResolvedRecordData {
         collision_flags: u32,
         #[serde(default)]
         creation_rule: Option<CreationRule>,
+        #[serde(default)]
+        colliders: Vec<ColliderDef>,
     },
     BuildingPiece {
         #[serde(default)]
@@ -742,6 +942,18 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         heat_temp_k: Option<f32>,
     },
+    ParticleEmitter {
+        definition: ParticleEmitterDef,
+    },
+    Substance {
+        definition: SubstanceDef,
+    },
+    Basin {
+        definition: BasinDef,
+    },
+    FluidEmitter {
+        definition: FluidEmitterDef,
+    },
     Soundscape {
         #[serde(default)]
         ambient_clip_path: Option<String>,
@@ -862,6 +1074,15 @@ pub fn resolve_activator_attachments(
                     attachment.activator, attachment.id
                 ));
             };
+            if *activator_kind == ActivatorKind::LightCandle
+                && (attachment.target_light_ref_id.is_none()
+                    || attachment.target_emitter_ref_id.is_none())
+            {
+                return Err(format!(
+                    "Light-candle activator '{}' must reference both a light and a particle emitter",
+                    attachment.id
+                ));
+            }
             Ok(ObjectActivator {
                 id: attachment.id.clone(),
                 kind: *activator_kind,
@@ -872,6 +1093,8 @@ pub fn resolve_activator_attachments(
                 weapon_class: *weapon_class,
                 grip_euler_deg: *grip_euler_deg,
                 sound_effects: sound_effects.clone(),
+                target_light_ref_id: attachment.target_light_ref_id.clone(),
+                target_emitter_ref_id: attachment.target_emitter_ref_id.clone(),
                 prompt: prompt.clone(),
             })
         })
@@ -1151,6 +1374,8 @@ mod tests {
                 activator: "core:activator_sit_lounge".to_string(),
                 offset: [-0.8, 0.11, 0.16],
                 facing_yaw_deg: 0.0,
+                target_light_ref_id: None,
+                target_emitter_ref_id: None,
             }],
             &[activator],
         )

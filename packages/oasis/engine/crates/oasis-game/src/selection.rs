@@ -22,6 +22,10 @@ pub enum SelectionAction {
     WarmHands,
     InspectGate,
     PickupWearable(String),
+    ToggleCandle {
+        light_ref_id: String,
+        emitter_ref_id: String,
+    },
     LiftOnly,
 }
 
@@ -569,6 +573,11 @@ pub fn evaluate_selection_entities(
             }
 
             let is_armor_wrap = ent.base_editor_id == "core:item_silk_sanctuary_wrap";
+            if act.kind == ActivatorKind::LightCandle
+                && (act.target_light_ref_id.is_none() || act.target_emitter_ref_id.is_none())
+            {
+                continue;
+            }
             let is_weapon = ent.kind == "Weapon"
                 && act.kind == ActivatorKind::Pickup
                 && act.equip_slot.is_some()
@@ -740,7 +749,9 @@ pub fn evaluate_selection_entities(
                                 "[F] Wear Silk Sanctuary Wrap".to_string(),
                                 SelectionAction::PickupWearable(ent.ref_id.clone()),
                             )
-                        } else if ent.kind == "Architecture" {
+                        } else if ent.kind == "Architecture"
+                            || ent.base_editor_id == "core:object_stone_door"
+                        {
                             let clean_title = act
                                 .prompt
                                 .strip_prefix("Inspect ")
@@ -780,6 +791,28 @@ pub fn evaluate_selection_entities(
                                 SelectionAction::WarmHands,
                             )
                         }
+                    }
+                    ActivatorKind::LightCandle => {
+                        let (Some(light_ref_id), Some(emitter_ref_id)) = (
+                            act.target_light_ref_id.clone(),
+                            act.target_emitter_ref_id.clone(),
+                        ) else {
+                            continue;
+                        };
+                        (
+                            0.50,
+                            0.14,
+                            true,
+                            "Toggle".to_string(),
+                            "F".to_string(),
+                            "Menorah Candle".to_string(),
+                            None,
+                            "[F] Toggle Menorah Candle".to_string(),
+                            SelectionAction::ToggleCandle {
+                                light_ref_id,
+                                emitter_ref_id,
+                            },
+                        )
                     }
                 };
 
@@ -1068,6 +1101,7 @@ mod tests {
             target_exotic_boost: 0.0,
             composition_mg: BTreeMap::new(),
             actor_parts: BTreeMap::new(),
+            walk_surface: None,
             material: default_mat_state(),
         }
     }
@@ -1092,6 +1126,8 @@ mod tests {
                     weapon_class: None,
                     grip_euler_deg: [0.0, 0.0, 0.0],
                     sound_effects: BTreeMap::new(),
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
                     prompt: "Sit on Pool Ledge".to_string(),
                 }],
             ),
@@ -1113,6 +1149,8 @@ mod tests {
                         weapon_class: None,
                         grip_euler_deg: [0.0, 0.0, 0.0],
                         sound_effects: BTreeMap::new(),
+                        target_light_ref_id: None,
+                        target_emitter_ref_id: None,
                         prompt: "Sit on Velvet Lounge".to_string(),
                     },
                     ObjectActivator {
@@ -1125,6 +1163,8 @@ mod tests {
                         weapon_class: None,
                         grip_euler_deg: [0.0, 0.0, 0.0],
                         sound_effects: BTreeMap::new(),
+                        target_light_ref_id: None,
+                        target_emitter_ref_id: None,
                         prompt: "Sit on Velvet Lounge".to_string(),
                     },
                 ],
@@ -1146,6 +1186,8 @@ mod tests {
                     weapon_class: None,
                     grip_euler_deg: [0.0, 0.0, 0.0],
                     sound_effects: BTreeMap::new(),
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
                     prompt: "Wear Silk Sanctuary Wrap".to_string(),
                 }],
             ),
@@ -1166,6 +1208,8 @@ mod tests {
                     weapon_class: None,
                     grip_euler_deg: [0.0, 0.0, 0.0],
                     sound_effects: BTreeMap::new(),
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
                     prompt: "Plush Cushion".to_string(),
                 }],
             ),
@@ -1217,6 +1261,8 @@ mod tests {
                 weapon_class: None,
                 grip_euler_deg: [0.0, 0.0, 0.0],
                 sound_effects: BTreeMap::new(),
+                target_light_ref_id: None,
+                target_emitter_ref_id: None,
                 prompt: "Hang Equipped Weapon".to_string(),
             }],
         );
@@ -1237,6 +1283,8 @@ mod tests {
                 weapon_class: Some(WeaponClass::Short),
                 grip_euler_deg: [0.0, 0.0, 0.0],
                 sound_effects: BTreeMap::new(),
+                target_light_ref_id: None,
+                target_emitter_ref_id: None,
                 prompt: "Short Sword".to_string(),
             }],
         );
@@ -1546,6 +1594,8 @@ mod tests {
                 weapon_class: None,
                 grip_euler_deg: [0.0, 0.0, 0.0],
                 sound_effects: BTreeMap::new(),
+                target_light_ref_id: None,
+                target_emitter_ref_id: None,
                 prompt: "Hidden Cushion".to_string(),
             }],
         ));
