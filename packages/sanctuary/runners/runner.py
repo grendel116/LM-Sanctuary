@@ -1162,6 +1162,40 @@ class BaseProgramRunner:
                 formatted_skills = format_skill_records(adapter.matched_skill_records)
                 if formatted_skills:
                     prefix_blocks.append(formatted_skills)
+            if (
+                has_vision_attachment
+                and shift.tool_band == "coding"
+                and cloud_cfg.get("api_key")
+                and not vault_locked
+            ):
+                try:
+                    vision_summary = await loop.run_in_executor(
+                        None,
+                        lambda: v1_client.chat_completion_step(
+                            [
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": (
+                                                "Summarize all visible UI elements, exact text/labels, layout alignment, "
+                                                "and anomalies in this attached screenshot in <= 120 words for a software engineer."
+                                            ),
+                                        },
+                                        {"type": "image_url", "image_url": {"url": img_data_url}},
+                                    ],
+                                }
+                            ],
+                            tier="vision",
+                            max_tokens=320,
+                        ),
+                    )
+                    vis_txt = str((vision_summary or {}).get("content") or "").strip()
+                    if vis_txt:
+                        prefix_blocks.append(f"[Attached image visual inspection]\n{vis_txt}")
+                except Exception as vis_err:
+                    print(f"[Transmission] Coding vision summary skipped: {vis_err}", flush=True)
             if prefetched_results:
                 pre_txt = "\n\n".join(
                     f"[Prefetched {t_name} ({t_args.get('url', '')})]\n{t_out[:3000]}"

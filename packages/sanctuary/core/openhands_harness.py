@@ -62,15 +62,19 @@ from openhands.tools.terminal.metadata import CmdOutputMetadata
 
 try:
     from openhands.sdk.event import AgentErrorEvent
-
-    _RESULT_EVENT_TYPES: tuple[type[Any], ...] = (
-        ObservationEvent,
-        UserRejectObservation,
-        AgentErrorEvent,
-    )
 except ImportError:
     AgentErrorEvent = None  # type: ignore[assignment,misc]
-    _RESULT_EVENT_TYPES = (ObservationEvent, UserRejectObservation)
+
+try:
+    from openhands.sdk.event.conversation_error import ConversationErrorEvent
+except ImportError:
+    ConversationErrorEvent = None  # type: ignore[assignment,misc]
+
+_RESULT_EVENT_TYPES: tuple[type[Any], ...] = tuple(
+    ev_cls
+    for ev_cls in (ObservationEvent, UserRejectObservation, AgentErrorEvent)
+    if ev_cls is not None
+)
 
 from sanctuary.core import honey, program_config, v1_client
 from shell.paths import OASIS_DIR, SANCTUARY_DATA_DIR
@@ -359,7 +363,7 @@ def _build_bash_tool_description(working_dir: str) -> str:
         f"Execute a headless {_SHELL_LABEL} command in the workspace.\n"
         "- Pipes (`|`), `&&`, and `cd` (persisted across calls) work normally; pass `reset=true` to reset cwd.\n"
         "- Prefer `file_editor`, `grep`, and `glob` for reading, searching, and editing files.\n"
-        f"- Python venv: `{py_path}`; JS tests: `node --test __tests__/<file>.test.js`."
+        f"- Python venv: `{py_path}`; JS tests: `node --test tests/<pkg>/<file>.test.js`."
     )
 
 
@@ -529,6 +533,33 @@ def _matches_glob_pattern(rel_posix: str, raw_pattern: str) -> bool:
     return any(fnmatch.fnmatchcase(rel_posix, v) for v in _glob_match_variants(raw_pattern))
 
 
+def _nearest_existing_parent(target: Path, stop_at: Path) -> Path | None:
+    cur = target.parent
+    while True:
+        if cur.is_dir():
+            return cur
+        if cur == stop_at or cur.parent == cur:
+            return None
+        cur = cur.parent
+
+
+def _missing_search_path_hint(missing: Path, working_dir: Path) -> str:
+    nearest = _nearest_existing_parent(missing, working_dir) or working_dir
+    try:
+        entries = sorted(
+            (p.name + "/" if p.is_dir() else p.name)
+            for p in nearest.iterdir()
+            if not p.name.startswith(".") and p.name not in _SKIP_SEARCH_DIRS
+        )[:20]
+    except OSError:
+        entries = []
+    listing = ", ".join(entries) if entries else "(empty)"
+    return (
+        f"Search path '{missing}' does not exist. "
+        f"Existing entries under '{nearest}': {listing}"
+    )
+
+
 class SanctuaryGrepExecutor(ToolExecutor[GrepAction, GrepObservation]):
     """Fast git-backed content search that honors .gitignore and skips binary/model weights."""
 
@@ -537,7 +568,11 @@ class SanctuaryGrepExecutor(ToolExecutor[GrepAction, GrepObservation]):
 
     def __call__(self, action: GrepAction, conversation: Any = None) -> GrepObservation:
         try:
-            raw_target = Path(action.path).resolve() if action.path else self.working_dir
+            if action.path:
+                cand = Path(action.path)
+                raw_target = cand.resolve() if cand.is_absolute() else (self.working_dir / cand).resolve()
+            else:
+                raw_target = self.working_dir
             if raw_target.is_file():
                 cwd_dir = raw_target.parent
                 path_spec = raw_target.name
@@ -548,7 +583,7 @@ class SanctuaryGrepExecutor(ToolExecutor[GrepAction, GrepObservation]):
                 single_file_mode = False
             else:
                 return GrepObservation.from_text(
-                    text=f"Search path '{action.path or raw_target}' does not exist",
+                    text=_missing_search_path_hint(raw_target, self.working_dir),
                     matches=[],
                     pattern=action.pattern,
                     search_path=str(raw_target),
@@ -719,7 +754,8 @@ class SanctuaryGlobExecutor(ToolExecutor[GlobAction, GlobObservation]):
         try:
             original_pattern = str(action.pattern or "")
             if action.path:
-                search_path = Path(action.path).resolve()
+                cand = Path(action.path)
+                search_path = cand.resolve() if cand.is_absolute() else (self.working_dir / cand).resolve()
                 pattern = original_pattern
             else:
                 extracted_path, pattern = GlobExecutor._extract_search_path_from_pattern(original_pattern)
@@ -727,7 +763,7 @@ class SanctuaryGlobExecutor(ToolExecutor[GlobAction, GlobObservation]):
 
             if not search_path.is_dir():
                 return GlobObservation.from_text(
-                    text=f"Search path '{search_path}' is not a valid directory",
+                    text=_missing_search_path_hint(search_path, self.working_dir),
                     files=[],
                     pattern=original_pattern,
                     search_path=str(search_path),
@@ -2698,6 +2734,8 @@ def run_coding_turn(
     pending_args: dict[str, dict[str, Any]] = {}
     recorded_pairs: list[dict[str, Any]] = []
     last_error = ""
+    conversation_error_detail = ""
+    has_mutated_files = False
 
     metis_baton_checked_err = False
     metis_baton_checked_ro = False
@@ -2727,7 +2765,12 @@ def run_coding_turn(
         return False
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
+        nonlocal last_error, conversation_error_detail, has_mutated_files, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
+        if ConversationErrorEvent is not None and isinstance(event, ConversationErrorEvent):
+            detail = str(getattr(event, "detail", "") or getattr(event, "code", "") or "").strip()
+            if detail:
+                conversation_error_detail = detail
+            return
         if isinstance(event, ActionEvent) and event.action is not None:
             call_id = str(event.tool_call_id or event.id)
             if call_id in seen_calls:
@@ -2819,6 +2862,11 @@ def run_coding_turn(
                 else:
                     consecutive_errors = 0
                     if (
+                        (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
+                        or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile"))
+                    ):
+                        has_mutated_files = True
+                    if (
                         baton_enabled
                         and current_llm_role == "deep"
                         and not kicked_down
@@ -2909,6 +2957,7 @@ def run_coding_turn(
         conversation.send_message(clean_task)
         step_count = 0
         readonly_streak = 0
+        final_wrapup_attempted = False
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
             step_count += 1
             if step_count > max_steps:
@@ -2925,6 +2974,26 @@ def run_coding_turn(
                 final_text = assistant_media_output
                 exec_status = ConversationExecutionStatus.FINISHED
                 break
+
+            if exec_status == ConversationExecutionStatus.ERROR:
+                is_max_iters = "maximum iterations" in conversation_error_detail.lower()
+                if (
+                    is_max_iters
+                    and not final_wrapup_attempted
+                    and eff_band == "coding"
+                    and (has_mutated_files or is_plan_turn)
+                ):
+                    final_wrapup_attempted = True
+                    conversation_error_detail = ""
+                    if current_llm_role == "fast" and deep_llm.model != fast_llm.model:
+                        conversation.switch_llm(deep_llm)
+                        current_llm_role = "deep"
+                    conversation.max_iteration_per_run = 3
+                    conversation.send_message(
+                        "Step budget reached. Do NOT call any exploration or shell tools — call `finish` immediately "
+                        "with a concise summary of the changes applied (or your plan if in plan mode)."
+                    )
+                    continue
 
             if exec_status == ConversationExecutionStatus.STUCK:
                 if baton_enabled and current_llm_role == "fast" and not kicked_down:
@@ -3019,7 +3088,7 @@ def run_coding_turn(
         raise InterruptedError("Coding session cancelled by user request.")
 
     if exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK):
-        err_detail = final_text or last_error or "Agent stopped before finishing."
+        err_detail = final_text or conversation_error_detail or last_error or "Agent stopped before finishing."
         if not cfg.get("is_local") and cfg.get("api_key") and _is_quota_error_text(err_detail):
             v1_client.mark_quota_exhausted(cfg["api_key"])
         return (
@@ -3030,7 +3099,7 @@ def run_coding_turn(
         if assistant_media_output:
             return assistant_media_output, recorded_pairs
         return (
-            f"Error: [OpenHands {exec_status.value}] {last_error or 'No final response produced before iteration limit.'}",
+            f"Error: [OpenHands {exec_status.value}] {conversation_error_detail or last_error or 'No final response produced before iteration limit.'}",
             recorded_pairs,
         )
     return final_text, recorded_pairs

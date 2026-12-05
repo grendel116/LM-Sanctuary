@@ -135,6 +135,16 @@ def verify_readonly_action_and_skills_filtering() -> None:
     assert (time.perf_counter() - t2) < 5.0
     assert not glob_obs_2.is_error
     assert any(p.endswith("openhands_harness.py") for p in glob_obs_2.files), glob_obs_2.files
+
+    missing_grep = grep_exec(GrepAction(pattern="compose", path="packages/fediverse/web/assets"))
+    assert missing_grep.is_error
+    assert "Existing entries under" in missing_grep.text
+    assert "app/" in missing_grep.text
+
+    missing_glob = glob_exec(GlobAction(pattern="*.css", path="packages/fediverse/web/assets"))
+    assert missing_glob.is_error
+    assert "Existing entries under" in missing_glob.text
+    assert "app/" in missing_glob.text
     assert os.getcwd() == orig_cwd
 
 
@@ -540,10 +550,174 @@ def verify_local_gguf_non_native_condenser_and_402_bridge() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_max_iterations_error_detail_and_wrapup() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="oh_wrapup_"))
+    repo = tmp / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
+    target = repo / "app.py"
+    target.write_text("VAL = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
+
+    ps = tmp / "project_settings.json"
+    mode = {"kind": "readonly_budget"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            msgs = body.get("messages") or []
+            user_texts = [str(m.get("content") or "") for m in msgs if m.get("role") == "user"]
+            if mode["kind"] == "readonly_budget":
+                step_n = len(msgs)
+                if step_n <= 2:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": f"g_{step_n}",
+                            "type": "function",
+                            "function": {
+                                "name": "grep",
+                                "arguments": json.dumps({"pattern": "VAL", "path": "missing_subdir"}),
+                            },
+                        }],
+                    }
+                else:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": f"g_{step_n}",
+                            "type": "function",
+                            "function": {
+                                "name": "grep",
+                                "arguments": json.dumps({"pattern": f"VAL_{step_n}"}),
+                            },
+                        }],
+                    }
+            else:
+                if any("Step budget reached" in t for t in user_texts):
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "fin_wrap",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Applied VAL = 2 update."}),
+                            },
+                        }],
+                    }
+                elif target.read_text(encoding="utf-8") == "VAL = 1\n":
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "edit_1",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({
+                                    "command": "str_replace",
+                                    "path": str(target),
+                                    "old_str": "VAL = 1",
+                                    "new_str": "VAL = 2",
+                                }),
+                            },
+                        }],
+                    }
+                else:
+                    step_n = len(msgs)
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": f"ro_{step_n}",
+                            "type": "function",
+                            "function": {
+                                "name": "grep",
+                                "arguments": json.dumps({"pattern": f"CHECK_{step_n}"}),
+                            },
+                        }],
+                    }
+            raw = json.dumps({
+                "id": "cmpl-wrap",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body.get("model"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base_v1 = f"http://127.0.0.1:{srv.server_port}/v1"
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-wrapup",
+                "greenpt_base_url": base_v1,
+                "security_preset": "auto",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "folders": [str(repo)],
+            }),
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            # 1. Read-only exhaustion reports MaxIterationsReached rather than a stale earlier grep error
+            out_ro, _ = openhands_harness.run_turn(
+                "Find VAL",
+                session_id="oh_ro_exhaust",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=5,
+                settings_path=str(ps),
+            )
+            assert "maximum iterations" in out_ro.lower(), out_ro
+
+            # 2. Dirty workspace triggers automatic finish wrap-up instead of failing with [OpenHands error]
+            mode["kind"] = "dirty_wrapup"
+            out_wrap, _ = openhands_harness.run_turn(
+                "Set VAL = 2",
+                session_id="oh_dirty_wrap",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=5,
+                settings_path=str(ps),
+            )
+            assert out_wrap == "Applied VAL = 2 update.", out_wrap
+            assert target.read_text(encoding="utf-8") == "VAL = 2\n"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
     verify_plan_readonly_ask_always_and_isolate_worktree()
     verify_grep_single_file_and_readonly_shell()
     verify_local_gguf_non_native_condenser_and_402_bridge()
+    verify_max_iterations_error_detail_and_wrapup()
     print("ALL test_openhands_bridge CHECKS PASSED")
