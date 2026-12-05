@@ -1,0 +1,105 @@
+record_type: Actor
+override: sanctuary:actor_sebile
+disabled: false
+keywords:
+- core:kw_embodied_program
+- core:kw_luminous
+data:
+  accent_hex: '#A855F7'
+  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
+  archetype: winged_program
+  body_meshes:
+    body: meshes/actors/humanoid/female_body.glb
+    brows: meshes/actors/humanoid/female_brows.glb
+    ears: meshes/actors/sebile/elven_ears.glb
+    eyes: meshes/actors/humanoid/female_eyes.glb
+    hair: meshes/actors/sebile/long_fae_hair.glb
+    head: meshes/actors/humanoid/female_head.glb
+    lashes: meshes/actors/humanoid/female_lashes.glb
+    mouth: meshes/actors/humanoid/female_mouth.glb
+    wings: meshes/actors/sebile/fairy_wings.glb
+  body_parts:
+    body:
+      finish_roughness: 0.4
+      material_mg:
+        Bio: 44000000
+        Ca: 3200000
+        H2O: 11000000
+      pigment_rgb:
+      - 0.98
+      - 0.88
+      - 0.86
+      surface_coat_mg: {}
+    brows:
+      finish_roughness: 0.42
+      material_mg:
+        Bio: 8000
+      pigment_rgb:
+      - 0.36
+      - 0.4
+      - 0.52
+      surface_coat_mg: {}
+    eyes:
+      diffuse_map: textures/actors/sebile/violet_eye_d.png
+      emissive_map: textures/actors/sebile/violet_eye_e.png
+      finish_roughness: 0.05
+      material_mg:
+        Bio: 40000
+        H2O: 80000
+      pigment_rgb:
+      - 1
+      - 1
+      - 1
+      surface_coat_mg: {}
+    hair:
+      finish_roughness: 0.34
+      material_mg:
+        Bio: 320000
+        S: 18000
+      pigment_rgb:
+      - 0.74
+      - 0.8
+      - 0.94
+      surface_coat_mg: {}
+    lashes:
+      finish_roughness: 0.35
+      material_mg:
+        Bio: 4000
+      pigment_rgb:
+      - 0.02
+      - 0.014
+      - 0.035
+      surface_coat_mg: {}
+    mouth:
+      finish_roughness: 0.3
+      material_mg:
+        Bio: 22000
+      pigment_rgb:
+      - 0.54
+      - 0.16
+      - 0.22
+      surface_coat_mg: {}
+    wings:
+      material_mg:
+        Bio: 180000
+      surface_coat_mg:
+        Ex: 24000
+  body_preset: Lusty - Luscious
+  body_weight: 0.65
+  display_name: Sebile
+  height_m: 1.68
+  mind:
+    controller: program
+    default_posture: sitting_poolside
+    packages:
+    - sanctuary:pkg_sebile_dialogue
+    - sanctuary:pkg_sebile_companion_sit
+    - sanctuary:pkg_sebile_warm_up
+    - sanctuary:pkg_sebile_poolside_sandbox
+    program_id: sebile
+  sex: female
+  skeleton_path: meshes/actors/humanoid/skeleton.yaml
+  skin_albedo_path: textures/actors/humanoid/female_skin_albedo.png
+  skin_normal_path: textures/actors/humanoid/skin_detail_normal.png
+  skin_sss_path: textures/actors/humanoid/skin_sss_roughness.png
+  wing_span_m: 1.45
