@@ -7,6 +7,7 @@ import {
 import { createFediverseShareButton } from '#fediverse/components/FediverseShareButton.js';
 import {
   createPortraitGrid,
+  isComfyPortraitUrl,
   MAX_IMAGES_PER_ROW,
   openMediaLightbox,
   updatePortraitGridToolbar,
@@ -1767,8 +1768,13 @@ export function buildMessageRow(msg, ctx = {}) {
         renderToolLogsAndMusic(bubble, msg.tool_calls, msg.duration);
       }
     } else if (item.type === 'media') {
-      bubblesContainer.classList.add('has-portrait-grid');
-      bubble.classList.add('has-portrait-grid');
+      const isPortraitMedia = role === 'program' && mediaList.some((m) => isComfyPortraitUrl(m?.url));
+      if (isPortraitMedia) {
+        bubblesContainer.classList.add('has-portrait-grid');
+        bubble.classList.add('has-portrait-grid');
+      } else {
+        bubble.classList.add('attachment-message');
+      }
       const grid = createPortraitGrid(
         mediaList,
         msgId,
@@ -1778,7 +1784,9 @@ export function buildMessageRow(msg, ctx = {}) {
         ctx
       );
       bubble.appendChild(grid);
-      updatePortraitGridToolbar(grid, ctx);
+      if (isPortraitMedia) {
+        updatePortraitGridToolbar(grid, ctx);
+      }
       if (isTextEmpty && idx === bubblesToCreate.length - 1 && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
         renderToolLogsAndMusic(bubble, msg.tool_calls, msg.duration);
       }

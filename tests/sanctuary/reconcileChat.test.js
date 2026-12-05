@@ -708,3 +708,73 @@ test('renderLiveToolLogs renders file-type badges and single-line terminal summa
     dom.restore();
   }
 });
+
+test('non-portrait images render as compact attachment-media-strip while ComfyUI portraits keep portrait-grid', () => {
+  const dom = installMockDom();
+  const prevNodeUrl = connectionStore.get().nodeUrl;
+  connectionStore.set({ nodeUrl: 'http://127.0.0.1:5000' });
+  try {
+    const chat = dom.document.createElement('div');
+    const sentinel = dom.document.createElement('div');
+    sentinel.id = 'bottom-sentinel';
+    chat.appendChild(sentinel);
+
+    reconcileChat(
+      chat,
+      [
+        {
+          id: 'usr_att_1',
+          role: 'user',
+          text: 'Check this screenshot',
+          media: [{ url: '/images/uploads/screen_1.png', type: 'image' }],
+        },
+        {
+          id: 'prgm_att_1',
+          role: 'program',
+          sender_id: 'sebile',
+          text: 'Generated diagram:',
+          media: [{ url: '/images/uploads/diagram_1.png', type: 'image', prompt: 'architecture diagram' }],
+        },
+        {
+          id: 'prgm_port_1',
+          role: 'program',
+          sender_id: 'sebile',
+          text: '',
+          media: [
+            { url: '/images/portraits/port_a.png', type: 'image', prompt: 'silver hair' },
+            { url: '/images/portraits/port_b.png', type: 'image', prompt: 'silver hair' },
+          ],
+        },
+      ],
+      { programId: 'sebile', sessionId: 'default' }
+    );
+
+    const rows = chat.querySelectorAll('.message-row');
+    assert.equal(rows.length, 3);
+
+    const userMediaContainer = rows[0].querySelector('.message-bubbles-container');
+    assert.equal(userMediaContainer.classList.contains('has-portrait-grid'), false);
+    assert.ok(rows[0].querySelector('.attachment-media-strip'));
+    assert.equal(rows[0].querySelector('.portrait-grid'), null);
+
+    const progUploadContainer = rows[1].querySelector('.message-bubbles-container');
+    assert.equal(progUploadContainer.classList.contains('has-portrait-grid'), false);
+    const progStrip = rows[1].querySelector('.attachment-media-strip');
+    assert.ok(progStrip);
+    assert.equal(rows[1].querySelector('.portrait-grid'), null);
+    assert.equal(progStrip.querySelector('.portrait-regen-btn'), null);
+    assert.equal(progStrip.querySelector('.portrait-animate-btn'), null);
+    assert.ok(progStrip.querySelector('.portrait-share-btn'));
+    assert.ok(progStrip.querySelector('.portrait-delete-btn'));
+
+    const progPortraitContainer = rows[2].querySelector('.message-bubbles-container');
+    assert.equal(progPortraitContainer.classList.contains('has-portrait-grid'), true);
+    const portGrid = rows[2].querySelector('.portrait-grid');
+    assert.ok(portGrid);
+    assert.ok(portGrid.querySelector('.portrait-regen-btn'));
+    assert.ok(portGrid.querySelector('.portrait-animate-btn'));
+  } finally {
+    connectionStore.set({ nodeUrl: prevNodeUrl });
+    dom.restore();
+  }
+});

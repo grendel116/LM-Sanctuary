@@ -35,6 +35,11 @@ function isProfileMediaUrl(url) {
   return /\/profile\.(png|svg|jpe?g|webp)(\?|$)/i.test(String(url || ''));
 }
 
+export function isComfyPortraitUrl(url) {
+  const clean = String(url || '').split(/[?#]/)[0];
+  return clean.includes('/images/portraits/');
+}
+
 function isVideoMediaUrl(url) {
   return /\.(mp4|webm)(\?|$)/i.test(String(url || ''));
 }
@@ -204,10 +209,14 @@ export function createPortraitCardElement(imgUrl, prompt, msgId, role = 'program
   container.dataset.msgId = msgId || '';
   if (speakerId) container.dataset.speakerId = speakerId;
 
+  const isPortrait = role === 'program' && isComfyPortraitUrl(imgUrl);
+
   const img = doc.createElement('img');
   img.className = 'chat-generated-image';
   img.src = resolveSanctuaryMediaUrl(imgUrl);
-  img.alt = prompt ? `Generated portrait: ${prompt}` : 'Sanctuary image';
+  img.alt = prompt
+    ? (isPortrait ? `Generated portrait: ${prompt}` : prompt)
+    : 'Sanctuary image';
   img.loading = 'lazy';
   img.addEventListener('click', () => {
     openMediaLightbox(imgUrl, { ...ctx, msgId, speakerId, prompt });
@@ -228,7 +237,7 @@ export function createPortraitCardElement(imgUrl, prompt, msgId, role = 'program
     })
   );
 
-  if (role === 'program') {
+  if (isPortrait) {
     actions.appendChild(
       makeMiniBtn('Regenerate image', REGEN_SVG, 'portrait-regen-btn', async () => {
         showOverlayOnCard(container, '', 'Regenerate image');
@@ -297,13 +306,14 @@ export function createPortraitCardElement(imgUrl, prompt, msgId, role = 'program
 
 export function createPortraitGrid(mediaList = [], msgId, role, speakerId, sharedPrompt = '', ctx = {}) {
   const doc = globalThis.document;
+  const sliced = (Array.isArray(mediaList) ? mediaList : [mediaList]).slice(0, MAX_IMAGES_PER_ROW);
+  const isPortraitRow = role === 'program' && sliced.some((m) => isComfyPortraitUrl(m?.url));
+
   const grid = doc.createElement('div');
-  grid.className = 'portrait-grid';
+  grid.className = isPortraitRow ? 'portrait-grid' : 'attachment-media-strip';
   grid.dataset.msgId = msgId || '';
   if (sharedPrompt) grid.dataset.prompt = sharedPrompt;
 
-  const sliced = (Array.isArray(mediaList) ? mediaList : [mediaList]).slice(0, MAX_IMAGES_PER_ROW);
-  const isPortraitRow = role === 'program' && sliced.some((m) => String(m?.url || '').includes('/images/portraits/'));
   if (isPortraitRow && sliced.length > 0 && sliced.length < MAX_IMAGES_PER_ROW) {
     grid.dataset.deletedCount = String(MAX_IMAGES_PER_ROW - sliced.length);
   }
@@ -755,7 +765,7 @@ export function openMediaLightbox(imageUrl, ctx = {}) {
         const container = chatImg.closest?.('.message-image-container');
         const imgMedia = stripNodeBase(container?.dataset?.mediaUrl || chatImg.getAttribute?.('src') || '');
         if (imgMedia !== targetRel) continue;
-        const scope = container?.closest?.('.portrait-grid') || container?.closest?.('.message');
+        const scope = container?.closest?.('.portrait-grid, .attachment-media-strip') || container?.closest?.('.message');
         if (!scope) continue;
         const siblings = scope.querySelectorAll?.(
           '.message-image-container:not(.is-deleted-slot) img, .message-image-container .image-loading-overlay, .message-video-container video'

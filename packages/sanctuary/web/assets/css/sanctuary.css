@@ -1888,6 +1888,64 @@ details.antigravity-log-entry[open] > summary .ag-item-chevron {
     border-radius: 6px;
 }
 
+.attachment-media-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin: 2px 0;
+}
+
+.message-row.user-row .attachment-media-strip {
+    justify-content: flex-end;
+}
+
+.attachment-media-strip .message-image-container,
+.attachment-media-strip .message-video-container {
+    margin: 0;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(18, 18, 24, 0.55);
+    max-inline-size: min(200px, 100%);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+.attachment-media-strip .message-image-container img,
+.attachment-media-strip .message-video-container video {
+    inline-size: auto;
+    block-size: auto;
+    max-inline-size: min(200px, 56vw);
+    max-block-size: 150px;
+    object-fit: contain;
+    cursor: zoom-in;
+}
+
+.attachment-media-strip .image-actions-overlay {
+    right: 6px;
+    bottom: 6px;
+    gap: 4px;
+}
+
+.attachment-media-strip .image-action-btn {
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 6px;
+}
+
+.message-text img:not(.chat-generated-image) {
+    display: block;
+    inline-size: auto;
+    block-size: auto;
+    max-inline-size: min(220px, 100%);
+    max-block-size: 160px;
+    object-fit: contain;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    margin: 6px 0 2px;
+}
+
 @media (max-width: 768px) {
     .portrait-grid {
         gap: 6px;
