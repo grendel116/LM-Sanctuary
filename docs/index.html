@@ -193,27 +193,35 @@
       color: var(--muted);
     }
 
-    .run {
+    .coop {
       margin-top: 48px;
+      padding: 24px;
+      border: 1px solid var(--hairline);
+      border-radius: 6px;
+      background: var(--surface);
     }
 
-    .run h2 {
-      margin: 0 0 12px;
+    .coop h2 {
+      margin: 0 0 10px;
       font-size: 1rem;
       font-weight: 600;
     }
 
-    pre {
+    .coop p {
       margin: 0;
-      padding: 18px 20px;
-      border: 1px solid var(--hairline);
-      border-radius: 6px;
-      background: var(--surface);
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+
+    .coop a {
       color: var(--text);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.88rem;
-      line-height: 1.6;
-      overflow-x: auto;
+      text-decoration: underline;
+      text-decoration-color: var(--accent-border);
+      text-underline-offset: 3px;
+    }
+
+    .coop a:hover {
+      text-decoration-color: var(--accent);
     }
 
     code {
@@ -306,11 +314,9 @@
       </div>
     </section>
 
-    <section class="run" id="run">
-      <h2>Run Locally</h2>
-      <pre><code>git clone https://github.com/grendel116/LM-Sanctuary.git
-cd LM-Sanctuary
-./run_local.bat   # Windows (or ./run_local.sh on Linux/macOS)</code></pre>
+    <section class="coop" id="inference-coop">
+      <h2>Green, Co-op AI (Optional)</h2>
+      <p><a href="https://inference.coop" rel="noopener noreferrer">Inference Cooperative</a> is a member-governed, open-source AI co-op. Dues are a sliding scale from $5/month, every member gets the same $15 monthly credit for chat and the OpenAI-compatible API, and each membership carries a vote in how the co-op is run. Choose models by your values: encrypted-enclave privacy, 100% renewable energy, or publicly developed open weights. LM-Sanctuary works with it out of the box at <code>https://gateway.inference.coop/v1</code>.</p>
     </section>
   </main>
 
