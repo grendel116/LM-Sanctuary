@@ -395,6 +395,10 @@ def _has_prior_coding_turn(history: list) -> bool:
                 sp = msg.get("shared_post")
                 if isinstance(sp, dict) and sp.get("network") == "oasis":
                     return True
+                from sanctuary.core.transmission import has_explicit_local_path
+
+                if has_explicit_local_path(str(msg.get("text") or "")):
+                    return True
             continue
         if role != "program":
             continue

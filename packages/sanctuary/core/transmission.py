@@ -23,6 +23,7 @@ TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
         "Edit this file in the repository, fix the bug in the codebase, and run the unit tests.",
         "Inspect the project directory, search for where this component is implemented, and refactor it.",
         "Add a new feature to the frontend or backend code and verify it builds.",
+        "Add documentation, a link, or a new section to README.md or update a local project file.",
         "Edit this Oasis Form, plugin YAML, animation track, WGSL shader, or Rust engine crate and compile world.opak.",
     ),
     "webpage_followup": (
@@ -52,6 +53,62 @@ TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
         "What do you think of this? Haha that is pretty funny.",
     ),
 }
+
+
+_LOCAL_FILE_EXTENSIONS = frozenset({
+    "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "rs", "wgsl", "glsl",
+    "md", "markdown", "txt", "rst", "json", "jsonc", "yaml", "yml", "toml",
+    "ini", "cfg", "conf", "env", "html", "htm", "css", "scss", "xml", "svg",
+    "sql", "sh", "bash", "zsh", "ps1", "bat", "cmd", "c", "cc", "cpp", "h",
+    "hpp", "go", "java", "kt", "rb", "php", "lua", "oesl", "oesm", "oesp",
+    "lock", "csv",
+})
+_PATH_TRIM_CHARS = "\"'`()[]{}<>,;?!"
+
+
+def has_explicit_local_path(utterance: str) -> bool:
+    """Return True when the utterance names an explicit local file or directory path (zero regex)."""
+    text = str(utterance or "").strip()
+    if not text:
+        return False
+    for raw_tok in text.split():
+        tok = raw_tok.strip(_PATH_TRIM_CHARS)
+        if not tok:
+            continue
+        low = tok.lower()
+        if "://" in low:
+            if low.startswith("file://") and len(tok) > 7:
+                return True
+            continue
+        if low.startswith("www."):
+            continue
+        # Windows drive path: C:\... or C:/...
+        if len(tok) >= 3 and tok[0].isalpha() and tok[1] == ":" and tok[2] in ("\\", "/"):
+            return True
+        # Relative dot-slash path: ./foo, ../bar, .\foo
+        if tok.startswith(("./", "../", ".\\", "..\\")) and len(tok) > 2:
+            return True
+        # Slash-separated path or bare filename with a known code/doc/config extension
+        if "\\" in tok or "/" in tok:
+            norm = tok.replace("\\", "/")
+            if norm.startswith("/") and norm.count("/") < 2:
+                # Ignore single-segment slash commands like /plan or /help
+                continue
+            parts = [p for p in norm.split("/") if p]
+            if not parts:
+                continue
+            # Skip bare domain/path strings like example.com/docs/readme.md
+            first = parts[0]
+            if "." in first and not first.startswith("."):
+                continue
+            base = parts[-1]
+        else:
+            base = tok
+        if "." in base:
+            stem, _, ext = base.rpartition(".")
+            if stem and ext.lower() in _LOCAL_FILE_EXTENSIONS and any(ch.isalnum() for ch in stem):
+                return True
+    return False
 
 
 def score_utterance_pedals(utterance: str) -> dict[str, float]:
@@ -151,17 +208,29 @@ class TransmissionController:
             self.kickdown = True
             return
 
+        has_local_path = has_explicit_local_path(self.utterance)
         if (
             self.is_plan_turn
             or self.is_proceed_turn
             or self.has_active_plan
             or self.has_oasis_attachment
+            or has_local_path
             or "```" in self.utterance
             or "Traceback (most recent call last)" in self.utterance
         ):
             self.throttle_tier = "deep"
-            self.throttle_reason = "oasis_form_work" if self.has_oasis_attachment else "complex_topic"
-            if self.is_plan_turn or self.is_proceed_turn or self.has_active_plan or self.has_oasis_attachment:
+            self.throttle_reason = (
+                "oasis_form_work"
+                if self.has_oasis_attachment
+                else ("explicit_file_path" if has_local_path else "complex_topic")
+            )
+            if (
+                self.is_plan_turn
+                or self.is_proceed_turn
+                or self.has_active_plan
+                or self.has_oasis_attachment
+                or has_local_path
+            ):
                 self.coding_engaged = True
             return
 

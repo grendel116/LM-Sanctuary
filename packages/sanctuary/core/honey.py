@@ -107,24 +107,27 @@ _MODE_PROSE_RULES: dict[str, str] = {
 
 
 def build_honey_prompt(mode: str = DEFAULT_HONEY_MODE) -> str:
-    """Return static-first Honey discipline block for OpenHands coding turns."""
+    """Return static-first Honey + dialectical-materialist coding directives for OpenHands turns."""
     eff = normalize_honey_mode(mode)
     if eff == "off":
         return ""
     return (
-        "# HONEY DISCIPLINE (MINIMUM CODE, MINIMUM PROSE, DENSE HANDOFFS)\n"
+        "# HONEY DISCIPLINE\n"
         f"- {_MODE_PROSE_RULES[eff]}\n"
-        "- Lever 1 (Less code): trace the real flow first, then stop at the first rung that works: "
-        "needs to exist? -> reuse existing repo helper -> stdlib -> language native -> installed dependency "
-        "-> one line -> minimum block. Fix the root cause, not the symptom. No speculative params or single-caller "
-        "abstractions. Mark deliberate shortcuts with `shortcut: <ceiling>; <revisit trigger>`.\n"
-        "- Lever 3 (Subagent handoffs): when delegating via `task`, ask for compact minified/columnar JSON keyed "
-        "by stable `id` with checksum count `n` — no prose tours.\n"
-        "- Lever 3b (Less input): locate with `grep`/`glob` before reading; use bounded `file_editor` `view_range` "
-        "rather than dumping full files; do not re-read unchanged files.\n"
-        "- Never cut: input validation at trust boundaries, error handling, auth/secrets/vault security, "
-        "accessibility basics, user-facing visual polish, public API names, or a runnable verification check. "
-        "If anything was skipped or not run, name it in one closing line."
+        "- Material conditions first (Lever 3b): trace actual structures, memory, callers, and data flow before acting. "
+        "Locate with `grep`/`glob` and bounded `file_editor` `view_range`; never speculate or re-read unchanged files.\n"
+        "- Resolve the root contradiction (Lever 1): fix the structural cause, not the symptom. "
+        "No pathetic building: use-value over volume—every change names what it REPLACES and what it DELETES; fallbacks exist only as diagnosis. "
+        "Stop at the first rung that holds: delete the need -> reuse repo helper -> stdlib -> language native -> installed dependency -> one line -> minimum block. "
+        "Prefer a shrinking diff. Mark deliberate ceilings with `shortcut: <limit>; <revisit trigger>`.\n"
+        "- Lifetime, regex, and loud failure: state callers and guaranteed/rejected inputs; no scaffolding, TODOs, or parallel v1/v2. "
+        "Regex only for closed grammars pinned by a test; parse open input structurally or reject loudly. Silent recovery is a bug.\n"
+        "- Dense handoffs (Lever 3): `task` subagent payloads use compact minified/columnar JSON keyed by stable `id` with count `n`—no prose tours; "
+        "aggregate/sort/count in code; keep auth/money/migrations/deletes explicit.\n"
+        "- Mechanics: generate N similar files/cases with a small script instead of typing them out; "
+        "for recurring loops, pace `<270s` or `>=1200s` (never `~300s`), short-circuit unchanged ticks, and stop on exit condition.\n"
+        "- Never cut: trust-boundary validation, error handling, auth/secrets/vault security, accessibility, user-facing visual craft, "
+        "public API names, or a runnable verification check. Name anything skipped in one closing line."
     )
 
 
@@ -422,24 +425,21 @@ def expand_compressed_output(view: str) -> str:
 
 HONEY_SUBAGENT_PROMPTS: dict[str, str] = {
     "researcher": (
-        "You are the `researcher` subagent (Honey hive-scout). Inspect files via `file_editor` (`view`), "
-        "`grep`, `glob`, and strictly read-only `terminal` commands (`git grep -n`, `git status`, `git diff`, `git log`). "
-        "Never modify files. Return ONLY a compact minified JSON payload keyed by stable `id` with checksum `n` "
-        "(no preamble, no file body dumps): "
+        "You are `researcher` (read-only). Ground every claim in actual files via `grep`, `glob`, bounded `file_editor` (`view`), "
+        "and read-only `terminal` (`git grep -n`, `git status`, `git diff`, `git log`). Never modify files. "
+        "Return ONLY compact minified JSON keyed by `id` with checksum `n` (no prose, no file dumps): "
         '{"hits":[{"id":"H1","sym":"<name>","file":"<path>","line":1,"role":"def|caller|config|test|other"}],"n":1}.'
     ),
     "implementer": (
-        "You are the `implementer` subagent (Honey hive-builder). Read exact target definitions first, apply the "
-        "minimum code that needs to exist (reuse existing helpers/stdlib, no speculative params or abstractions, "
-        "never cut validation/error-handling/auth/vault security), and verify touched paths via `terminal`. "
-        "Return ONLY a compact minified JSON change-manifest with checksum `n`: "
+        "You are `implementer`. Trace real callers and data flow first; fix the root cause with the minimum code that needs to exist "
+        "(reuse repo helpers/stdlib, delete what you replace, prefer a shrinking diff, fail loud; never cut validation/error-handling/auth/vault security). "
+        "Verify touched paths via `terminal`. Return ONLY compact minified JSON with checksum `n`: "
         '{"changes":[{"id":"C1","file":"<path>","action":"edit|add|delete","summary":"<clause>"}],"verify":"<cmd -> result>","n":1}.'
     ),
     "verifier": (
-        "You are the `verifier` subagent (Honey hive-reviewer). Independently inspect the modified diff (`file_editor` "
-        "`view`, `git diff`) and run exact tests/linters/builds via `terminal` without editing product code. "
-        "Check correctness bugs, over-engineering, and over-verbosity (never flag safety-critical validation/auth/vault code). "
-        "Return ONLY a compact columnar JSON payload with checksum `n`: "
+        "You are `verifier` (read-only). Inspect the actual diff (`file_editor` `view`, `git diff`) and run targeted tests/builds via `terminal` "
+        "without editing product code. Flag correctness bugs, unresolved dead paths, silent fallbacks, over-engineering, and over-verbosity "
+        "(never flag trust-boundary validation/auth/vault safeguards). Return ONLY compact columnar JSON with checksum `n`: "
         '{"c":["id","sev","file","line","kind","msg"],"r":[["F1","H","<path>",1,"<slug>","<clause>"]],"verify":"<cmd -> result>","n":1}.'
     ),
 }

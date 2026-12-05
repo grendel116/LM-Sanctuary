@@ -33,8 +33,8 @@ if str(SANCTUARY_DIR) not in sys.path:
 
 from sanctuary.adapters.history_adapters import OsHistoryAdapter
 from sanctuary.core import openhands_harness, v1_client
-from sanctuary.core.transmission import TransmissionController
-from sanctuary.runners.runner import BaseProgramRunner, _has_prior_turn_tool_error
+from sanctuary.core.transmission import TransmissionController, has_explicit_local_path
+from sanctuary.runners.runner import BaseProgramRunner, _has_prior_coding_turn, _has_prior_turn_tool_error
 from sanctuary.tools import tools as tools_mod
 from sanctuary.utils import utils as utils_mod
 
@@ -203,6 +203,55 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
         extracted = utils_mod._extract_tool_calls(malformed)
         self.assertEqual(len(extracted), 1)
         self.assertEqual(extracted[0].group(1), "edit_file")
+
+    def test_explicit_local_path_engages_coding_and_followup(self) -> None:
+        u_readme = r'Can you add a link and brief explanation of https://inference.coop/ to the readme "C:\LLM\LM-Sanctuary\README.md"?'
+        self.assertTrue(has_explicit_local_path(u_readme))
+        self.assertTrue(has_explicit_local_path("Update README.md with the new link"))
+        self.assertTrue(has_explicit_local_path("Check packages/sanctuary/core/transmission.py"))
+        self.assertTrue(has_explicit_local_path("Run ./scripts/build.sh"))
+        self.assertFalse(has_explicit_local_path("Check https://inference.coop/README.md"))
+        self.assertFalse(has_explicit_local_path("Visit www.example.com/app.py or inference.coop"))
+        self.assertFalse(has_explicit_local_path("See example.com/docs/guide.md"))
+        self.assertFalse(has_explicit_local_path("/help"))
+        self.assertFalse(has_explicit_local_path("I'm going to the store/park tonight"))
+
+        with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.13, "casual": 0.12}):
+            ctrl = TransmissionController(
+                utterance=u_readme,
+                matched_skills=("web_browsing",),
+                has_active_research=True,
+            )
+            dec = ctrl.shift(
+                estimated_tokens=1000,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(dec.tool_band, "coding")
+            self.assertEqual(dec.gear, "deep")
+            self.assertEqual(ctrl.throttle_reason, "explicit_file_path")
+
+        hist = [
+            {"id": "usr_1", "role": "user", "text": u_readme},
+            {
+                "id": "prgm_1",
+                "role": "program",
+                "text": "Ready to help with the README edit.",
+                "tool_calls": [{"id": "c1", "type": "call", "name": "read_webpage", "args": {"url": "https://inference.coop/"}}],
+            },
+            {"id": "usr_2", "role": "user", "text": "Go ahead."},
+        ]
+        self.assertTrue(_has_prior_coding_turn(hist))
+        with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.10, "casual": 0.20}):
+            ctrl_f = TransmissionController(utterance="Go ahead.", prior_coding_turn=True)
+            dec_f = ctrl_f.shift(
+                estimated_tokens=1000,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(dec_f.tool_band, "coding")
 
 
 class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):

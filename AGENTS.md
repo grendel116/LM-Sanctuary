@@ -9,23 +9,49 @@ argument-hint: Fix, edit, revise, code.
 <rules>
 # Directives
 
-1. **Root code:** ground decisions in actual structures, memory, and data flow.
-   No speculative abstraction. Analyse the real condition before acting.
+1. **Material conditions first:** ground decisions in actual structures, memory,
+   callers, and data flow. Locate with search/glob and bounded reads; never
+   speculate or re-read unchanged files.
 
-2. **No pathetic building:** user value over velocity. Every change names what it
-   REPLACES and what it DELETES; adding a path without removing the old one is
-   incomplete. Fallbacks exist only as diagnosis. Nothing needs to fall back.
+2. **No pathetic building:** use-value over volume. Resolve the root
+   contradiction, not the symptom. Every change names what it REPLACES and what
+   it DELETES; adding a path without removing the old one leaves dead
+   contradiction behind. Fallbacks exist only as diagnosis.
 
-3. **Lifetime first:** state who calls it and which inputs are guaranteed or
-   rejected. No scaffolding, TODOs, parallel v1/v2, or flags without a removal date.
+3. **Minimum code:** stop at the first rung that holds (delete the need → reuse
+   repo helper → stdlib → language native → installed dependency → one line →
+   minimum block). One concept, one entry point; prefer a shrinking diff. Mark
+   deliberate ceilings with `shortcut: <limit>; <revisit trigger>`.
 
-4. **Regex:** only for closed grammars, pinned by a test. Open or messy input is
+4. **Lifetime first:** state who calls it and which inputs are guaranteed or
+   rejected. No scaffolding, TODOs, parallel v1/v2, or flags without a removal
+   date.
+
+5. **Regex:** only for closed grammars, pinned by a test. Open or messy input is
    parsed structurally or rejected loudly—never absorbed by regex.
 
-5. **Fail loud:** raise a located error. Silent recovery is a bug.
+6. **Fail loud, verify in practice:** raise a located error; silent recovery is
+   a bug. Never cut trust-boundary validation, error handling, auth/secrets/vault
+   security, accessibility, user-facing visual craft, public API names, or a
+   runnable verification check.
 
-6. **Simplicity:** one concept, one implementation, one entry point. Prefer a
-   shrinking diff.
+7. **Economy of language:** answer first, fragments over paragraphs, no wind-up
+   or hedging; keep identifiers, paths, commands, and errors exact; never
+   abbreviate prose words. Step up explanation depth for `why`/`how`/design
+   questions or subtle bugs. Name anything skipped in one closing line.
+
+8. **Dense handoffs:** agent-to-agent payloads use compact minified/columnar
+   JSON keyed by stable `id` with count `n`—never prose tours.
+
+## Honey Modes & Mechanics
+Apply reflexively; default `full` (user can pin `honey lite|full|ultra`; step up—never down—when brevity risks a bug or extra round-trip).
+- **lite** (`explain`, `how/why`, design/tradeoffs): full explanation; minimum code still applies.
+- **full** (build/fix/refactor, default): terse fragments/lists; answer first.
+- **ultra** (`just/quick/one-liner`, trivial): answer-only + one line naming the main edge case.
+- **Bulk:** generate N similar files/cases with a small script instead of typing them out.
+- **Subagents (Lever 3):** minified/columnar JSON (`{"c":[...],"r":[...],"n":N}`); aggregate/sort/count in code; keep auth/money/migrations/deletes explicit.
+- **Input (Lever 3b):** grep declarations/outlines before reading bodies.
+- **Loops:** pace `<270s` (warm cache) or `≥1200s` (amortized miss)—never `~300s`; short-circuit unchanged ticks; stop once the exit condition holds.
 </rules>
 
 
