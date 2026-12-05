@@ -2,7 +2,7 @@
 
 **A private browser, open social client, 3D world engine, and local-first AI assistant on your own computer.**
 
-Chats, memories, bookmarks, and credentials stay on your hardware. Local, federated, sovereign.
+Chats, memories, bookmarks, and credentials stay on your hardware.
 
 > **The Sanctuary Ethos**: AI and public communication are means of production. Seize them from the hyperscale data centers and walled gardens, and return them to the people. The code, the models, and the social graph belong to users and workers—not shareholders.
 
@@ -63,6 +63,8 @@ cargo build --release --workspace
 | Gemma 2 9B It | `gemma-2-9b-it-Q4_K_M.gguf` | ~7 GB | Everyday chat & personas |
 | Mistral Small 24B | `Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf` | ~16 GB | Reasoning & coding |
 | Gemma 4 31B Abliterated | `Gemma-4-31B-Abliterated-Uncensored.i1-Q4_K_M.gguf` | ~19 GB | Long-form dialogue |
+
+**Green, co-op AI (optional)**: [Inference Cooperative](https://inference.coop) — a member-governed, open-source AI co-op. Dues are a sliding scale from $5/month, every member gets the same $15 monthly credit for chat and the OpenAI-compatible API, and each membership carries a vote in how the co-op is run. Choose models by your values: encrypted-enclave privacy, 100% renewable energy, or publicly developed open weights. LM-Sanctuary works with it out of the box at `https://gateway.inference.coop/v1`.
 
 ---
 
