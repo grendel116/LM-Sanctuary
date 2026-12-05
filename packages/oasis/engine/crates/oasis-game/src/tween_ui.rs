@@ -1126,52 +1126,11 @@ pub fn append_sandbox_hud(
             push_text(verts, &badge, sx - bw * 0.5 + 9.0, sy - 8.0, 0.98, fg, sw, sh);
         }
 
-        // Bottom-left compact Quick-Bar [1..4]
+        // Bottom-left resource bars only; static quick-slot cards removed ([Q] overlay lists bindings)
         let qb_x = 20.0;
-        let qb_y = sh - 52.0;
-        for i in 0..4 {
-            let bx = qb_x + (i as f32) * 116.0;
-            let active = sess.tween_ui.active_quick_slot == Some(i);
-            let bg = if active {
-                [0.18, 0.14, 0.32, 0.92]
-            } else {
-                [0.06, 0.08, 0.15, 0.84]
-            };
-            draw_card(verts, bx, qb_y, 110.0, 32.0, bg, sw, sh);
-            let lbl = match &sess.tween_ui.quick_slots[i] {
-                Some(QuickBinding::SpellForcePulse { hand }) => {
-                    let h = if *hand == EquipHand::Left { "LH" } else { "RH" };
-                    format!("Pulse({h})")
-                }
-                Some(QuickBinding::Weapon { label, hand, .. }) => {
-                    let h = match hand {
-                        EquipHand::Left => "LH",
-                        EquipHand::Right => "RH",
-                        EquipHand::TwoHand => "2H",
-                    };
-                    let short: String = label.chars().take(6).collect();
-                    format!("{short}({h})")
-                }
-                Some(QuickBinding::PartyMonster { label, .. }) => label.chars().take(10).collect(),
-                None => "---".to_string(),
-            };
-            push_text(
-                verts,
-                &format!("[{}] {}", i + 1, lbl),
-                bx + 8.0,
-                qb_y + 10.0,
-                0.96,
-                if active {
-                    [0.98, 0.94, 0.82, 0.98]
-                } else {
-                    [0.74, 0.78, 0.90, 0.88]
-                },
-                sw,
-                sh,
-            );
-        }
+        let qb_y = sh - 52.0; // original bar anchor kept so the bars do not move
 
-        // Stacked Magic (MP), Stamina (SP), and Health (HP) bars above Quick-Bar
+        // Stacked Magic (MP), Stamina (SP), and Health (HP) bars (bottom-left)
         let bar_w = 186.0;
         draw_resource_bar(
             verts,
@@ -2791,7 +2750,8 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
     let pw = 260.0;
     let ph = 46.0 + 4.0 * 26.0 + (max_rows as f32) * row_h + 14.0;
     let px = 20.0;
-    let py = sh - ph - 20.0;
+    // Float just above the MP/SP/HP bars (bars top = sh - 120); 8px gap
+    let py = sh - 128.0 - ph;
     draw_flat(verts, px, py, pw, ph, [0.03, 0.04, 0.08, 0.72], sw, sh);
     push_text(
         verts,
