@@ -293,13 +293,13 @@ data:
   - ref_id: recurve_bow_display
     base: sanctuary:item_recurve_bow
     position:
-    - -7.75
-    - 0.25
-    - 0.0
+    - -7.4
+    - 0.62
+    - 1.6
     rotation_deg:
-    - 120.0
+    - 8.0
     - 55.0
-    - 75.0
+    - -10.0
     scale: 1.0
     initial_temp_k: null
     posture: null
@@ -381,4 +381,8 @@ data:
     - 90.0
     - 0.0
     scale: 1.0
+    initial_temp_k: null
+    posture: null
+    body_preset: null
+    body_weight: null
     disabled: false

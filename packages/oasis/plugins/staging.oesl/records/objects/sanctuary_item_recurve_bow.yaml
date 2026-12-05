@@ -1,0 +1,4 @@
+record_type: Item
+override: sanctuary:item_recurve_bow
+data:
+  mesh_path: meshes/edited/item_recurve_bow.glb
