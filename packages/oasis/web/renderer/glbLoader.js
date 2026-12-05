@@ -188,9 +188,8 @@ export function parseGlb(arrayBuffer) {
   };
 }
 
-export function evaluateMorphedGlb(parsed, presetName = null, bodyWeight = 0.5, morphWeights = null) {
+export function evaluateMorphedGlb(parsed, morphWeights = null) {
   const n = parsed.vertexCount;
-  const w = Math.max(0, Math.min(1, Number(bodyWeight ?? 0.5)));
 
   const pos = new Float32Array(parsed.positions);
   if (morphWeights && parsed.morphTargets?.length) {
@@ -198,18 +197,6 @@ export function evaluateMorphedGlb(parsed, presetName = null, bodyWeight = 0.5, 
       const targetWeight = Math.max(0, Math.min(1, Number(morphWeights[target.name] ?? 0)));
       if (targetWeight === 0) continue;
       for (let i = 0; i < pos.length; i++) pos[i] += target.posDeltas[i] * targetWeight;
-    }
-  } else if (presetName && parsed.morphTargets?.length) {
-    const lowName = `${presetName}_low`;
-    const highName = `${presetName}_high`;
-    const lowTarget = parsed.morphTargets.find((t) => t.name === lowName);
-    const highTarget = parsed.morphTargets.find((t) => t.name === highName);
-    if (lowTarget) {
-      const k = 1 - w;
-      for (let i = 0; i < pos.length; i++) pos[i] += lowTarget.posDeltas[i] * k;
-    }
-    if (highTarget) {
-      for (let i = 0; i < pos.length; i++) pos[i] += highTarget.posDeltas[i] * w;
     }
   }
 

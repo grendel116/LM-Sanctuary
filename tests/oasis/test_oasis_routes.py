@@ -22,7 +22,7 @@ from oasis.routes.oasis import (
     LOADORDER_PATH,
     PLUGINS_DIR,
     POOLS_STATE_PATH,
-    _body_presets_for_records,
+    _body_morphs_for_records,
     _run_cli_json,
     oasis_bp,
     resolve_engine_binary,
@@ -32,20 +32,11 @@ from sanctuary.core.openhands_harness import OasisEngineAction, _OasisEngineExec
 
 
 class OasisBuilderRoutesTests(unittest.TestCase):
-    def test_body_presets_use_form_names_when_morph_target_names_differ(self):
-        presets = _body_presets_for_records(
-            [
-                {
-                    "record_type": "BodyPreset",
-                    "data": {
-                        "display_name": "Custom Shape",
-                        "body_mesh_path": "meshes/actors/custom_body.glb",
-                        "morph_targets": ["WaistWidth", "HipDepth"],
-                    },
-                }
-            ]
+    def test_body_morphs_read_shape_keys_from_actor_glb(self):
+        morphs = _body_morphs_for_records(
+            [{"record_type": "Actor", "data": {"body_meshes": {"body": "meshes/actors/humanoid/male_body.glb"}}}]
         )
-        self.assertEqual(presets, {"meshes/actors/custom_body.glb": ["Custom Shape"]})
+        self.assertIn("Muscular", morphs["meshes/actors/humanoid/male_body.glb"])
 
     @classmethod
     def setUpClass(cls):
@@ -109,10 +100,10 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(visitor_rec["data"]["body_meshes"]["hair"], "meshes/actors/visitor/asym_fringe_hair.glb")
         self.assertEqual(visitor_rec["data"]["body_meshes"]["facial_hair"], "meshes/actors/visitor/chevron_goatee.glb")
         self.assertEqual(visitor_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/visitor/amber_eye_d.png")
-        fem_presets = cdata["body_presets"]["meshes/actors/humanoid/female_body.glb"]
-        self.assertIn("Regular - Athletic", fem_presets)
-        self.assertIn("Lusty - Luscious", fem_presets)
-        self.assertNotIn("Mara - Dibella", fem_presets)
+        fem_morphs = cdata["body_morphs"]["meshes/actors/humanoid/female_body.glb"]
+        for name in ("Petite", "Regular", "Athletic", "Chubby", "Lusty", "Luscious"):
+            self.assertIn(name, fem_morphs)
+        self.assertNotIn("Regular - Athletic_high", fem_morphs)
 
         # VFS serves binary .glb mesh and procedural .png skin map, and rejects traversal
         glb_res = self.client.get("/api/oasis/vfs/meshes/furniture/plush_cushion.glb")
@@ -148,22 +139,21 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertAlmostEqual(cushion["position"][0], -1.5)
         self.assertAlmostEqual(cushion["scale"], 1.1)
 
-        # Save actor physique preset + weight to staging.oesl
+        # Save actor body_morphs to staging.oesl
         actor_res = self.client.post(
             "/api/oasis/ck/cell_ref",
             json={
                 "cell_id": "sanctuary:cell_sanctuary_pool",
                 "ref_id": "sebile_01",
-                "body_preset": "Lusty - Luscious",
-                "body_weight": 0.42,
+                "body_morphs": {"Luscious": 0.42, "Regular": 2.0},
             },
         )
         self.assertEqual(actor_res.status_code, 200)
         actor_data = actor_res.get_json()
         acell = next(r for r in actor_data["records"] if r["editor_id"] == "sanctuary:cell_sanctuary_pool")
         sebile = next(r for r in acell["data"]["placed_refs"] if r["ref_id"] == "sebile_01")
-        self.assertEqual(sebile["body_preset"], "Lusty - Luscious")
-        self.assertAlmostEqual(sebile["body_weight"], 0.42)
+        self.assertAlmostEqual(sebile["body_morphs"]["Luscious"], 0.42)
+        self.assertEqual(sebile["body_morphs"]["Regular"], 1.0)
 
         # Base Object CRUD in staging.oesl (create, copy, delete, fail-loud rollback)
         create_item = self.client.post(

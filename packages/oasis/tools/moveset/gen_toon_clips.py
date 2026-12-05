@@ -364,7 +364,7 @@ def bend_knees(tracks, deg, static=False):
     return out
 
 def snap_tracks(name, dur):
-    """Whole-body extreme-pose snapshots taken from the local gait clip (see extract_gait_poses.py)."""
+    """Whole-body extreme-pose snapshots stored in gait_snapshots.json."""
     s = SNAPSHOTS[name]
     bones = {b for p in s["poses"] for b in p}
     tracks = {}

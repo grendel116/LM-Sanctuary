@@ -28,7 +28,7 @@ test('GLB morph weight maps compose named targets independently', () => {
       { name: 'TorsoLength', posDeltas: new Float32Array([0, 0.4, 0]) },
     ],
   };
-  const result = evaluateMorphedGlb(parsed, null, 0.5, { ShoulderWidth: 0.5, TorsoLength: 1 });
+  const result = evaluateMorphedGlb(parsed, { ShoulderWidth: 0.5, TorsoLength: 1 });
   assert.ok(Math.abs(result.positions[0] - 0.1) < 1e-6);
   assert.ok(Math.abs(result.positions[1] - 0.4) < 1e-6);
   assert.equal(result.positions[2], 0);
@@ -95,33 +95,15 @@ test('Reload asset revisions fetch fresh textures and release cached GPU texture
   }
 });
 
-test('Cell View previews and saves reusable BodyPreset morph weights', () => {
+test('Cell View sliders preview and save flat body_morphs', () => {
   const dom = installMockDom();
   const host = dom.document.createElement('div');
   const actor = {
     editor_id: 'core:actor_test',
     record_type: 'Actor',
     data: {
-      body_preset: 'Test Shape',
-      body_meshes: {
-        body: 'meshes/test_body.glb',
-        arm_l: 'meshes/test_arm.glb',
-      },
-    },
-  };
-  const preset = {
-    editor_id: 'core:body_preset_test_shape',
-    record_type: 'BodyPreset',
-    keywords: [],
-    disabled: false,
-    data: {
-      display_name: 'Test Shape',
-      body_mesh_path: 'meshes/test_body.glb',
-      morph_targets: ['Test Shape_low', 'Test Shape_high'],
-      morph_weights: {
-        body: { 'Test Shape_low': 0.3, 'Test Shape_high': 0.7 },
-        arm_l: { ArmWidth: 0.2 },
-      },
+      body_morphs: { Regular: 0.3, Athletic: 0.7 },
+      body_meshes: { body: 'meshes/test_body.glb' },
     },
   };
   const cell = {
@@ -132,39 +114,26 @@ test('Cell View previews and saves reusable BodyPreset morph weights', () => {
     },
   };
   let preview;
-  let savedPreset;
+  let saved;
   renderCellView(host, {
-    records: [actor, preset, cell],
-    bodyPresets: { 'meshes/test_body.glb': ['Test Shape'] },
+    records: [actor, cell],
+    bodyMorphs: { 'meshes/test_body.glb': ['Regular', 'Athletic', 'Chubby'] },
     activeCellId: cell.editor_id,
     selectedRefId: 'actor_01',
     onPreviewMorphs: (patch) => { preview = patch; },
-    onSaveBodyPreset: (payload) => { savedPreset = payload; },
+    onSaveRef: (payload) => { saved = payload; },
   });
 
-  const lowWeight = host.querySelector('[aria-label="Morph body:Test Shape_low"]');
-  assert.ok(lowWeight);
   assert.ok(host.querySelector('[data-ck-action="import-actor-mesh"]'));
-  lowWeight.value = '0.25';
-  lowWeight.dispatchEvent(new Event('input', { bubbles: true }));
+  const chubby = host.querySelector('[aria-label="Morph Chubby"]');
+  assert.ok(chubby);
+  chubby.value = '0.5';
+  chubby.dispatchEvent(new Event('input', { bubbles: true }));
   assert.equal(preview.ref_id, 'actor_01');
-  assert.equal(preview.body_morph_weights.body['Test Shape_low'], 0.25);
-  assert.equal(preview.body_morph_weights.body['Test Shape_high'], 0.7);
+  assert.deepEqual(preview.body_morphs, { Regular: 0.3, Athletic: 0.7, Chubby: 0.5 });
 
-  const slotSelect = host.querySelector('[aria-label="Actor Morph Slot"]');
-  slotSelect.value = 'arm_l';
-  slotSelect.dispatchEvent(new Event('change', { bubbles: true }));
-  const armWeight = host.querySelector('[aria-label="Morph arm_l:ArmWidth"]');
-  assert.ok(armWeight);
-  armWeight.value = '0.8';
-  armWeight.dispatchEvent(new Event('input', { bubbles: true }));
-  assert.equal(preview.body_morph_weights.arm_l.ArmWidth, 0.8);
-
-  const saveButton = Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Save BodyPreset');
-  saveButton.click();
-  assert.equal(savedPreset.editor_id, preset.editor_id);
-  assert.equal(savedPreset.data.morph_weights.body['Test Shape_low'], 0.25);
-  assert.equal(savedPreset.data.morph_weights.arm_l.ArmWidth, 0.8);
+  Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Save to staging.oesl').click();
+  assert.deepEqual(saved.body_morphs, { Regular: 0.3, Athletic: 0.7, Chubby: 0.5 });
 });
 
 test('Actor mesh slot imports upload multipart data without overriding the browser boundary', async () => {
@@ -219,7 +188,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
             editor_id: 'sanctuary:actor_sebile',
             record_type: 'Actor',
             override_chain: ['sanctuary'],
-            data: { display_name: 'Sebile', sex: 'female', body_preset: 'Regular - Athletic', body_weight: 0.65, body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' } },
+            data: { display_name: 'Sebile', sex: 'female',             body_morphs: { Regular: 0.35, Athletic: 0.65 }, body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' } },
           },
           {
             form_id: '0x01000300',
@@ -265,7 +234,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.ok(host.querySelector('select[aria-label="Active Plane"]'));
     assert.ok(host.querySelector('input[aria-label="Hide Above Plane"]'));
     assert.ok(host.textContent.includes('ParticleEmitter'));
-    assert.ok(host.textContent.includes('MonsterRecipe'));
+    assert.ok(host.textContent.includes('Monster'));
     oasisStore.set({
       status: 'ready',
       catalog: {
@@ -294,7 +263,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
             editor_id: 'sanctuary:actor_sebile',
             record_type: 'Actor',
             override_chain: ['sanctuary'],
-            data: { display_name: 'Sebile', sex: 'female', body_preset: 'Regular - Athletic', body_weight: 0.65, body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' } },
+            data: { display_name: 'Sebile', sex: 'female',             body_morphs: { Regular: 0.35, Athletic: 0.65 }, body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' } },
           },
           {
             form_id: '0x00000101',
@@ -630,8 +599,7 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
           record_type: 'Actor',
           data: {
             sex: 'female',
-            body_preset: 'Regular - Athletic',
-            body_weight: 0.65,
+            body_morphs: { Regular: 0.35, Athletic: 0.65 },
             body_meshes: {
               body: 'meshes/actors/humanoid/female_body.glb',
               hair: 'meshes/actors/sebile/long_fae_hair.glb',
@@ -647,22 +615,13 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
           },
         },
         {
-          editor_id: 'core:body_preset_lusty_luscious',
-          record_type: 'BodyPreset',
-          data: {
-            display_name: 'Lusty - Luscious',
-            body_mesh_path: 'meshes/actors/humanoid/female_body.glb',
-            morph_weights: { body: { Waist: 0.62, HipWidth: 0.28 } },
-          },
-        },
-        {
           editor_id: 'sanctuary:cell_sanctuary_pool',
           record_type: 'Cell',
           data: {
             placed_refs: [
               { ref_id: 'brazier_nw', base: 'core:object_ember_brazier', position: [-4, 0.5, -4], rotation_deg: [0, 0, 0], scale: 1 },
               { ref_id: 'pool_glow_01', base: 'core:light_pool_glow', position: [0, 0.22, 0], rotation_deg: [0, 0, 0], scale: 1 },
-              { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -3], rotation_deg: [0, 0, 0], scale: 1, body_preset: 'Lusty - Luscious', body_weight: 0.4 },
+              { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -3], rotation_deg: [0, 0, 0], scale: 1, body_morphs: { Luscious: 0.4 } },
             ],
           },
         },
@@ -683,9 +642,7 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
   assert.ok(poolLight);
   const actorDraw = res.draws.find((d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb');
   assert.ok(actorDraw);
-  assert.equal(actorDraw.bodyPreset, 'Lusty - Luscious');
-  assert.equal(actorDraw.bodyWeight, 0.4);
-  assert.deepEqual(actorDraw.morphWeights, { Waist: 0.62, HipWidth: 0.28 });
+  assert.deepEqual(actorDraw.morphWeights, { Regular: 0.35, Athletic: 0.65, Luscious: 0.4 });
   assert.equal(actorDraw.skinPaths.albedo, 'textures/actors/humanoid/female_skin_albedo.png');
   assert.ok(Math.abs(actorDraw.elemRatios[0] - 1.0) < 1e-5);
   assert.ok(Math.abs(actorDraw.elemRatios[3] - 0.0) < 1e-5);
@@ -702,11 +659,11 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
     ...state,
     liveRefTransform: {
       ref_id: 'sebile_01',
-      body_morph_weights: { body: { Waist: 0.91 } },
+      body_morphs: { Waist: 0.91 },
     },
   });
   const liveBodyDraw = liveResult.draws.find((d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb');
-  assert.deepEqual(liveBodyDraw.morphWeights, { Waist: 0.91 });
+  assert.deepEqual(liveBodyDraw.morphWeights, { Regular: 0.35, Athletic: 0.65, Waist: 0.91 });
 });
 
 test('shield animation previews resolve referenced equip metadata and attach to the left forearm', () => {

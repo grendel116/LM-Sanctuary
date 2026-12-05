@@ -1934,7 +1934,7 @@ impl SkeletonPose {
                 continue;
             }
             if let Some(&ua) = skel.name_to_idx.get(&format!("UpperArm.{side}")) {
-                let pitch = -0.34 - 0.36 * pulse;
+                let pitch = -0.34 - 0.62 * pulse;
                 let yaw = -0.14 * sign;
                 let roll = 0.12 * sign;
                 let q = quat_mul(
@@ -1947,7 +1947,7 @@ impl SkeletonPose {
                 self.local_rot[ua] = quat_normalize(quat_mul(self.local_rot[ua], q));
             }
             if let Some(&fa) = skel.name_to_idx.get(&format!("Forearm.{side}")) {
-                let bend = -0.78 + 0.42 * pulse;
+                let bend = -0.78 + 0.62 * pulse;
                 let q = quat_from_axis_angle([1.0, 0.0, 0.0], bend);
                 self.local_rot[fa] = quat_normalize(quat_mul(self.local_rot[fa], q));
             }

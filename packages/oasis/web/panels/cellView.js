@@ -2,7 +2,7 @@ export function renderCellView(
   hostEl,
   {
     records = [],
-    bodyPresets = {},
+    bodyMorphs = {},
     activeCellId = 'sanctuary:cell_sanctuary_pool',
     selectedRefId = null,
     liveRefTransform = null,
@@ -18,7 +18,6 @@ export function renderCellView(
     onCenterRef,
     onSaveRef,
     onPreviewMorphs,
-    onSaveBodyPreset,
     onImportActorMesh,
     onSetCellWorldSpace,
     onSetCellFilter,
@@ -130,7 +129,7 @@ export function renderCellView(
           position: liveRefTransform.position ? [...liveRefTransform.position] : r.position,
           rotation_deg: liveRefTransform.rotation_deg ? [...liveRefTransform.rotation_deg] : r.rotation_deg,
           scale: liveRefTransform.scale ?? r.scale,
-          body_morph_weights: liveRefTransform.body_morph_weights ?? r.body_morph_weights,
+          body_morphs: liveRefTransform.body_morphs ?? r.body_morphs,
         }
       : r
   );
@@ -203,51 +202,27 @@ export function renderCellView(
     grid.appendChild(disLbl);
 
     const selBase = byId.get(selectedRef.base);
-    let presetSel = null;
-    let weightInp = null;
-    let activeBodyPreset = null;
-    let activeMorphSlot = 'body';
-    let draftMorphWeights = null;
     let morphInputs = [];
+    let slotSel = null;
+    const currentMorphs = () => Object.fromEntries(
+      morphInputs.map(({ name, input }) => [name, Number(input.value)])
+    );
     if (selBase?.record_type === 'Actor') {
       const bodyMesh = selBase.data?.body_meshes?.body;
       const slots = Object.keys(selBase.data?.body_meshes || {});
-      const presets = bodyPresets[bodyMesh] || [];
-      const presetRecords = records.filter(
-        (record) =>
-          record.record_type === 'BodyPreset' && record.data?.body_mesh_path === bodyMesh
-      );
-      const pLbl = doc.createElement('label');
-      pLbl.className = 'oasis-ref-field';
-      const pSpan = doc.createElement('span');
-      pSpan.textContent = 'Physique';
-      presetSel = doc.createElement('select');
-      presetSel.className = 'oasis-shader-input';
-      presetSel.setAttribute('aria-label', 'Actor Body Preset');
-      for (const p of presets) {
-        const opt = doc.createElement('option');
-        opt.value = p;
-        opt.textContent = p;
-        presetSel.appendChild(opt);
+      const names = bodyMorphs[bodyMesh] || [];
+      const initial = { ...(selBase.data?.body_morphs || {}), ...(selectedRef.body_morphs || {}) };
+      if (liveRefTransform?.ref_id === selectedRef.ref_id && liveRefTransform.body_morphs) {
+        Object.assign(initial, liveRefTransform.body_morphs);
       }
-      presetSel.disabled = presets.length === 0;
-      presetSel.title = presets.length === 0 ? `No presets in ${bodyMesh || '(no body mesh)'}` : bodyMesh;
-      presetSel.value = selectedRef.body_preset ?? selBase.data?.body_preset ?? presets[0] ?? '';
-      pLbl.append(pSpan, presetSel);
-      grid.appendChild(pLbl);
-
-      weightInp = makeNum('Weight', selectedRef.body_weight ?? selBase.data?.body_weight ?? 0.5, '0.05');
-      weightInp.min = '0';
-      weightInp.max = '1';
-      weightInp.setAttribute('aria-label', 'Actor Body Weight');
 
       const slotLbl = doc.createElement('label');
       slotLbl.className = 'oasis-ref-field';
       const slotSpan = doc.createElement('span');
-      slotSpan.textContent = 'Morph Slot';
-      const slotSel = doc.createElement('select');
+      slotSpan.textContent = 'Import Slot';
+      slotSel = doc.createElement('select');
       slotSel.className = 'oasis-shader-input';
-      slotSel.setAttribute('aria-label', 'Actor Morph Slot');
+      slotSel.setAttribute('aria-label', 'Actor Import Slot');
       for (const slot of slots) {
         const opt = doc.createElement('option');
         opt.value = slot;
@@ -261,113 +236,41 @@ export function renderCellView(
       const morphPanel = doc.createElement('div');
       morphPanel.className = 'oasis-ref-morphs';
       const morphTitle = doc.createElement('strong');
-
-      const presetRecord = () =>
-        presetRecords.find((record) => record.data?.display_name === presetSel.value) || null;
-      const currentWeights = () => Object.fromEntries(
-        morphInputs.map(({ target, input }) => [target, Number(input.value)])
-      );
+      morphTitle.textContent = 'Bodyslide';
+      morphPanel.appendChild(morphTitle);
+      if (names.length === 0) {
+        const empty = doc.createElement('span');
+        empty.className = 'oasis-muted';
+        empty.textContent = `No shape keys in ${bodyMesh || '(no body mesh)'}.`;
+        morphPanel.appendChild(empty);
+      }
       const previewMorphs = () => {
-        draftMorphWeights[activeMorphSlot] = currentWeights();
-        onPreviewMorphs?.({
-          ref_id: selectedRef.ref_id,
-          body_morph_weights: { ...draftMorphWeights },
-        });
+        onPreviewMorphs?.({ ref_id: selectedRef.ref_id, body_morphs: currentMorphs() });
       };
-      const targetsForSlot = (slot) => [
-        ...new Set(
-          presetRecords.flatMap((record) => [
-            ...(slot === 'body' ? record.data?.morph_targets || [] : []),
-            ...Object.keys(record.data?.morph_weights?.[slot] || {}),
-          ])
-        ),
-      ];
-      const refreshMorphs = () => {
-        activeBodyPreset = presetRecord();
-        activeMorphSlot = slotSel.value;
-        if (!draftMorphWeights) {
-          draftMorphWeights = { ...(activeBodyPreset?.data?.morph_weights || {}) };
-          if (!draftMorphWeights.body) {
-            const name = activeBodyPreset?.data?.display_name || presetSel.value;
-            const weight = Math.max(0, Math.min(1, Number(weightInp.value) || 0));
-            draftMorphWeights.body = {
-              [`${name}_low`]: 1 - weight,
-              [`${name}_high`]: weight,
-            };
-          }
-        }
-        const weights = draftMorphWeights[activeMorphSlot] || {};
-        morphInputs = [];
-        morphPanel.replaceChildren();
-        morphTitle.textContent = `Bodyslide · ${activeMorphSlot || 'No slot'}`;
-        morphPanel.appendChild(morphTitle);
-        const targets = targetsForSlot(activeMorphSlot);
-        if (targets.length === 0) {
-          const empty = doc.createElement('span');
-          empty.className = 'oasis-muted';
-          empty.textContent = 'No morph targets are defined for this slot.';
-          morphPanel.appendChild(empty);
-        }
-        for (const target of targets) {
-          const lbl = doc.createElement('label');
-          lbl.className = 'oasis-ref-field';
-          const span = doc.createElement('span');
-          span.textContent = target;
-          const input = doc.createElement('input');
-          input.type = 'range';
-          input.min = '0';
-          input.max = '1';
-          input.step = '0.01';
-          input.className = 'oasis-shader-input';
-          input.setAttribute('aria-label', `Morph ${activeMorphSlot}:${target}`);
-          const value = doc.createElement('output');
-          input.addEventListener('input', () => {
-            value.value = Number(input.value).toFixed(2);
-            previewMorphs();
-          });
-          lbl.append(span, input, value);
-          morphPanel.appendChild(lbl);
-          morphInputs.push({ target, input, value });
-        }
-        for (const { target, input, value } of morphInputs) {
-          input.value = String(Math.max(0, Math.min(1, Number(weights[target] ?? 0))));
+      for (const name of names) {
+        const lbl = doc.createElement('label');
+        lbl.className = 'oasis-ref-field';
+        const span = doc.createElement('span');
+        span.textContent = name;
+        const input = doc.createElement('input');
+        input.type = 'range';
+        input.min = '0';
+        input.max = '1';
+        input.step = '0.01';
+        input.className = 'oasis-shader-input';
+        input.setAttribute('aria-label', `Morph ${name}`);
+        input.value = String(Math.max(0, Math.min(1, Number(initial[name] ?? 0))));
+        const value = doc.createElement('output');
+        value.value = Number(input.value).toFixed(2);
+        input.addEventListener('input', () => {
           value.value = Number(input.value).toFixed(2);
-        }
-      };
-      presetSel.addEventListener('change', () => {
-        draftMorphWeights = null;
-        refreshMorphs();
-        previewMorphs();
-      });
-      slotSel.addEventListener('change', () => {
-        refreshMorphs();
-        previewMorphs();
-      });
-      refreshMorphs();
-      grid.appendChild(morphPanel);
-
-      const savePresetBtn = doc.createElement('button');
-      savePresetBtn.type = 'button';
-      savePresetBtn.className = 'oasis-btn-xs';
-      savePresetBtn.textContent = 'Save BodyPreset';
-      savePresetBtn.disabled = presetRecords.length === 0;
-      savePresetBtn.title = 'Save these morph weights to the selected reusable BodyPreset Form';
-      savePresetBtn.addEventListener('click', () => {
-        if (!activeBodyPreset) return;
-        onSaveBodyPreset?.({
-          editor_id: activeBodyPreset.editor_id,
-          data: {
-            ...activeBodyPreset.data,
-            morph_weights: {
-              ...draftMorphWeights,
-              [activeMorphSlot]: currentWeights(),
-            },
-          },
-          keywords: activeBodyPreset.keywords,
-          disabled: activeBodyPreset.disabled,
+          previewMorphs();
         });
-      });
-      grid.appendChild(savePresetBtn);
+        lbl.append(span, input, value);
+        morphPanel.appendChild(lbl);
+        morphInputs.push({ name, input });
+      }
+      grid.appendChild(morphPanel);
 
       const meshFileInput = doc.createElement('input');
       meshFileInput.type = 'file';
@@ -406,8 +309,7 @@ export function renderCellView(
         scale: Number(scale.value) || 1.0,
         disabled: disChk.checked,
       };
-      if (presetSel) payload.body_preset = presetSel.value;
-      if (weightInp) payload.body_weight = Math.max(0, Math.min(1, Number(weightInp.value) || 0));
+      if (morphInputs.length) payload.body_morphs = currentMorphs();
       onSaveRef?.(payload);
     });
 

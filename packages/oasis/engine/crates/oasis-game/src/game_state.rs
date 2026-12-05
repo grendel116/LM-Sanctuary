@@ -84,7 +84,7 @@ pub struct LoadedAssets {
     pub meshes: BTreeMap<String, GlbMesh>,
     pub textures: BTreeMap<String, SkinTextureImage>,
     pub skeleton: CompiledSkeleton,
-    pub body_presets: Vec<BodyPresetMorphs>,
+    pub spells: BTreeMap<String, SpellDef>,
     pub physics_rig: PhysicsRigDef,
     pub softbody_presets: SoftbodyPresetsDef,
     pub reactions: ReactionsDef,
@@ -100,11 +100,18 @@ pub struct LoadedAssets {
 }
 
 #[derive(Debug, Clone)]
-pub struct BodyPresetMorphs {
-    pub display_name: String,
-    pub body_mesh_path: String,
-    pub morph_weights: BTreeMap<String, BTreeMap<String, f32>>,
+pub struct SpellDef {
+    pub magicka_cost: f32,
+    pub cooldown_s: f32,
+    pub range_m: f32,
+    pub cone_cos: f32,
+    pub impulse: f32,
+    pub lift: f32,
+    pub monster_damage: f32,
+    pub burst_scale: f32,
 }
+
+pub const FORCE_PULSE_SPELL_ID: &str = "core:spell_force_pulse";
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -618,23 +625,6 @@ pub struct GameSession {
 }
 
 impl LoadedAssets {
-    pub fn body_preset_for(&self, display_name: &str, body_mesh_path: &str) -> Option<&BodyPresetMorphs> {
-        self.body_presets
-            .iter()
-            .find(|preset| preset.display_name == display_name && preset.body_mesh_path == body_mesh_path)
-    }
-
-    pub fn morph_weights_for(
-        &self,
-        preset_name: Option<&str>,
-        body_mesh_path: Option<&str>,
-        slot: &str,
-    ) -> Option<&BTreeMap<String, f32>> {
-        self.body_preset_for(preset_name?, body_mesh_path?)?
-            .morph_weights
-            .get(slot)
-    }
-
     pub fn load_from_vfs(vfs: &OasisVfs, records: &[ResolvedRecord]) -> Result<Self, String> {
         let skel_raw = vfs.read_to_string("meshes/actors/humanoid/skeleton.yaml")?;
         let skel_def: SkeletonDef =
@@ -648,14 +638,14 @@ impl LoadedAssets {
 
         let mut softbody_presets: Option<SoftbodyPresetsDef> = None;
         let mut body_physics_count = 0usize;
-        let mut body_presets = Vec::new();
+        let mut spells = BTreeMap::new();
         for rec in records.iter().filter(|r| !r.deleted) {
             match &rec.data {
                 ResolvedRecordData::BodyPhysics {
                     schema_version,
                     clothed_multipliers,
                     regions,
-                    preset_scores,
+                    morph_scores,
                     anatomy_chain,
                     wings,
                     cloth,
@@ -665,24 +655,42 @@ impl LoadedAssets {
                         schema_version: *schema_version,
                         clothed_multipliers: clothed_multipliers.clone(),
                         regions: regions.clone(),
-                        preset_scores: preset_scores.clone(),
+                        morph_scores: morph_scores.clone(),
                         anatomy_chain: anatomy_chain.clone(),
                         wings: wings.clone(),
                         cloth: cloth.clone(),
                     });
                 }
-                ResolvedRecordData::BodyPreset {
-                    display_name,
-                    body_mesh_path,
-                    morph_weights,
+                ResolvedRecordData::Spell {
+                    magicka_cost,
+                    cooldown_s,
+                    range_m,
+                    cone_cos,
+                    impulse,
+                    lift,
+                    monster_damage,
+                    burst_scale,
                     ..
-                } if !morph_weights.is_empty() => body_presets.push(BodyPresetMorphs {
-                    display_name: display_name.clone().unwrap_or_else(|| rec.editor_id.clone()),
-                    body_mesh_path: body_mesh_path.clone(),
-                    morph_weights: morph_weights.clone(),
-                }),
+                } => {
+                    spells.insert(
+                        rec.editor_id.clone(),
+                        SpellDef {
+                            magicka_cost: *magicka_cost,
+                            cooldown_s: *cooldown_s,
+                            range_m: *range_m,
+                            cone_cos: *cone_cos,
+                            impulse: *impulse,
+                            lift: *lift,
+                            monster_damage: *monster_damage,
+                            burst_scale: *burst_scale,
+                        },
+                    );
+                }
                 _ => {}
             }
+        }
+        if !spells.contains_key(FORCE_PULSE_SPELL_ID) {
+            return Err(format!("Spell form '{FORCE_PULSE_SPELL_ID}' missing from compiled world pack"));
         }
         if body_physics_count > 1 {
             return Err(format!(
@@ -769,7 +777,7 @@ impl LoadedAssets {
             meshes,
             textures,
             skeleton,
-            body_presets,
+            spells,
             physics_rig,
             softbody_presets,
             reactions,
@@ -903,54 +911,27 @@ impl GameSession {
         let mut assets = LoadedAssets::load_from_vfs(&vfs, &archive.payload.records)?;
         assets.apply_animation_records(&vfs, &archive.payload.records)?;
 
-        for ent in world.entities.iter().filter(|e| e.kind == "Actor") {
-            let Some(preset) = ent.body_preset.as_deref() else { continue };
+        for ent in world.entities.iter().filter(|e| e.kind == "Actor" && !e.body_morphs.is_empty()) {
             let body_path = ent
                 .body_meshes
                 .get("body")
-                .ok_or_else(|| format!("Actor '{}' has body_preset '{preset}' but no 'body' mesh", ent.ref_id))?;
-            let body_preset = assets.body_preset_for(preset, body_path);
-            if let Some(body_preset) = body_preset {
-                for (slot, weights) in &body_preset.morph_weights {
-                    let mesh_path = ent.body_meshes.get(slot).ok_or_else(|| {
-                        format!("Actor '{}' preset '{preset}' defines missing mesh slot '{slot}'", ent.ref_id)
-                    })?;
-                    let mesh = assets.meshes.get(mesh_path).ok_or_else(|| {
-                        format!("Actor '{}' mesh '{mesh_path}' for slot '{slot}' not in VFS", ent.ref_id)
-                    })?;
-                    for (target_name, weight) in weights {
-                        if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
-                            return Err(format!(
-                                "BodyPreset '{preset}' has invalid weight {weight} for '{slot}:{target_name}'"
-                            ));
-                        }
-                        if !mesh.morph_targets.iter().any(|target| target.name == *target_name) {
-                            return Err(format!(
-                                "BodyPreset '{preset}' target '{target_name}' not found in '{mesh_path}'"
-                            ));
-                        }
-                    }
-                }
-                if body_preset.morph_weights.contains_key("body") {
-                    continue;
-                }
-            }
+                .ok_or_else(|| format!("Actor '{}' has body_morphs but no 'body' mesh", ent.ref_id))?;
             let mesh = assets
                 .meshes
                 .get(body_path)
                 .ok_or_else(|| format!("Actor '{}' body mesh '{body_path}' not in VFS", ent.ref_id))?;
-            let low = format!("{preset}_low");
-            if !mesh.morph_targets.iter().any(|t| t.name == low) {
-                let available: Vec<&str> = mesh
-                    .morph_targets
-                    .iter()
-                    .filter_map(|t| t.name.strip_suffix("_low"))
-                    .collect();
-                return Err(format!(
-                    "Actor '{}' body_preset '{preset}' not found in '{body_path}' (available: {})",
-                    ent.ref_id,
-                    available.join(", ")
-                ));
+            for (name, weight) in &ent.body_morphs {
+                if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                    return Err(format!("Actor '{}' body_morphs '{name}' weight {weight} outside 0..=1", ent.ref_id));
+                }
+                if !mesh.morph_targets.iter().any(|t| t.name == *name) {
+                    let available: Vec<&str> = mesh.morph_targets.iter().map(|t| t.name.as_str()).collect();
+                    return Err(format!(
+                        "Actor '{}' body_morphs '{name}' not found in '{body_path}' (available: {})",
+                        ent.ref_id,
+                        available.join(", ")
+                    ));
+                }
             }
         }
 
@@ -979,19 +960,7 @@ impl GameSession {
                 );
                 if let Some(body_path) = ent.body_meshes.get("body") {
                     if let Some(mesh) = assets.meshes.get(body_path) {
-                        let morphed = assets
-                            .morph_weights_for(
-                                ent.body_preset.as_deref(),
-                                Some(body_path),
-                                "body",
-                            )
-                            .map(|weights| mesh.evaluate_morph_weights(weights))
-                            .unwrap_or_else(|| {
-                                mesh.evaluate_morphed_vertices(
-                                    ent.body_preset.as_deref(),
-                                    ent.body_weight,
-                                )
-                            });
+                        let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
                         let is_female = ent.sex.as_deref() == Some("female");
                         actor_measured_regions.insert(
                             ent.ref_id.clone(),
@@ -1677,7 +1646,8 @@ impl GameSession {
             crate::roof_visibility::plane_of_y_floor(player_pos[1]),
             pool_spec.as_ref(),
             &self.world.entities,
-        ) < -0.1;
+        ) < -0.1
+            && player_pos[1] < -0.15;
         let wade_dt = dt.max(1e-3);
         let (mx, mz) = (player_pos[0] - self.wade_prev_pos[0], player_pos[2] - self.wade_prev_pos[2]);
         let step_len = (mx * mx + mz * mz).sqrt();
@@ -2568,10 +2538,11 @@ impl GameSession {
             }
 
             if let Some(hand) = fire_spell_hand {
-                if !self.world.try_spend_magic(14.0) {
+                let spell = self.assets.spells[FORCE_PULSE_SPELL_ID].clone();
+                if !self.world.try_spend_magic(spell.magicka_cost) {
                     self.status_flash = Some(("Not enough Magic".to_string(), 1.1));
                 } else {
-                    self.spell_cooldown_s = 0.55;
+                    self.spell_cooldown_s = spell.cooldown_s;
                     if hand == EquipHand::Left {
                         self.left_cast_pulse_s = 1.0;
                     } else {
@@ -2580,15 +2551,21 @@ impl GameSession {
                     self.xpbd.apply_cone_shockwave(
                         [player_pos[0], player_pos[1] + 0.85, player_pos[2]],
                         combat_dir,
-                        2.6,
-                        0.35,
-                        9.0,
-                        0.03,
+                        spell.range_m,
+                        spell.cone_cos,
+                        spell.impulse,
+                        spell.lift,
                         Some("visitor_01"),
                     );
-                    let hits = self.world.damage_monsters_in_cone(player_pos, combat_dir, 2.6, 0.35, 3.0);
+                    let hits = self.world.damage_monsters_in_cone(
+                        player_pos,
+                        combat_dir,
+                        spell.range_m,
+                        spell.cone_cos,
+                        spell.monster_damage,
+                    );
                     for h in hits {
-                        self.spawn_pop_burst(h.pos, true, 0.35);
+                        self.spawn_pop_burst(h.pos, true, spell.burst_scale * 1.2);
                         if h.became_dazed {
                             self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", h.display_name), 2.0));
                         }
@@ -2605,7 +2582,7 @@ impl GameSession {
                             origin[2] + combat_dir[2] * 0.45,
                         ],
                         true,
-                        0.30,
+                        spell.burst_scale,
                     );
                 }
             }
@@ -3875,7 +3852,8 @@ impl GameSession {
         }
 
         for b in &self.xpbd.bodies {
-            if b.owner_actor.is_none() && b.active {
+            // Static colliders can be offset from the entity origin; writing their centre back shifts the mesh.
+            if b.owner_actor.is_none() && b.active && (b.inv_mass > 0.0 || b.kinematic) {
                 if let Some(rid) = &b.ref_id {
                     if let Some(ent) = self.world.entities.iter_mut().find(|e| e.ref_id == *rid) {
                         ent.position = b.pos;
@@ -3890,10 +3868,10 @@ impl GameSession {
             self.xpbd
                 .write_actor_palette_from_ragdoll(ai, &self.assets.skeleton, &mut wm, &mut pal);
             let actor_ent = self.world.entities.iter().find(|e| e.ref_id == ref_id);
+            let no_morphs = BTreeMap::new();
             let ctx = ActorSoftbodyCtx {
                 sex: actor_ent.and_then(|e| e.sex.as_deref()),
-                body_preset: actor_ent.and_then(|e| e.body_preset.as_deref()),
-                body_weight: actor_ent.map(|e| e.body_weight).unwrap_or(0.5),
+                body_morphs: actor_ent.map(|e| &e.body_morphs).unwrap_or(&no_morphs),
                 measured_regions: self.actor_measured_regions.get(&ref_id).copied(),
                 temperature_k: actor_ent.map(|e| e.material.temperature_k).unwrap_or(309.65),
                 wetness_ratio: wetness,
@@ -4558,6 +4536,22 @@ mod tests {
 
         assert!(smoothed[1] > current[1]);
         assert!(smoothed[1] < current[1] + 0.02);
+    }
+
+    #[test]
+    fn static_offset_collider_does_not_shift_entity_mesh() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!("oasis_offset_{}.opak", std::process::id()));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok);
+        let mut sess = GameSession::new(&tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool", "http://127.0.0.1:5000".to_string()).expect("session");
+        for _ in 0..60 {
+            sess.step_frame(FIXED_DT);
+        }
+        let y = |id: &str| sess.world.entities.iter().find(|e| e.ref_id == id).expect(id).position[1];
+        assert!(y("menorah_north::side_table").abs() < 1e-4, "table mesh origin must stay on the floor");
+        assert!((y("menorah_north::menorah") - 0.56).abs() < 1e-4, "menorah must rest on the table top");
     }
 
     #[test]

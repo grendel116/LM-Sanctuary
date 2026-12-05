@@ -41,7 +41,7 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
 ## 3. Core Form `data` Schemas
 - **`Item`**: `display_name`, `mesh_path` (`meshes/.../*.glb`), `parts` (`[{id, material_mg: {Fe: 850000}, conductivity}]`), `bounds_half_extents` (`[hx, hy, hz]`), `activators` (`[{id, label, kind: "pickup"|"sit"|"wade"|"cast_spell"|..., offset, radius, equip_slot: "either_hand"|"left_hand"|"right_hand"|"two_handed", grip_offset, grip_euler_deg}]`), `combat` (`{weapon_class, damage, reach_m, stamina_cost, magicka_cost, swing_duration_s}`).
 - **`Animation`**: `display_name`, `clip_name`, `duration_s`, `looping`, `clip_path` (optional `.glb`), `tracks` (`[{bone: "UpperArm.R", keys: [{t: 0.0, rot_deg: [rx, ry, rz], pos: [x, y, z]}]}]`). Common rig bone names (`skeleton.yaml`): `Pelvis`, `Spine0`, `Spine1`, `Chest`, `Neck`, `Head`, `Clavicle.L/R`, `UpperArm.L/R`, `Forearm.L/R`, `Hand.L/R`, `WeaponHand.R`, `Thigh.L/R`, `Calf.L/R`, `Foot.L/R`, `WingRoot.L/R`, `WingMid.L/R`, `WingTip.L/R`.
-- **`Actor`**: `display_name`, `program_id`, `skeleton_preset`, `height_m`, `default_body_preset`, `default_body_weight`, `body_meshes`, `Packages`, `stats` (`health_max`, `stamina_max`, `magicka_max`), `starting_Loadout`.
+- **`Actor`**: `display_name`, `program_id`, `skeleton_preset`, `height_m`, `body_morphs` (`{Petite: 0.2, Athletic: 0.6}`, one additive shape key per name; per-ref override via `placed_refs[].body_morphs`), `body_meshes`, `Packages`, `stats` (`health_max`, `stamina_max`, `magicka_max`), `starting_Loadout`.
 - **`Light`**: `kind` (`point`|`spot`|`directional`), `color_rgb`, `intensity_lumens`, `radius_m`, `flicker`.
 
 ## 4. Build & Verification Commands (`terminal` has `cargo` & `forge-pack` on `PATH`)

@@ -271,30 +271,6 @@ impl GlbMesh {
         }
     }
 
-    pub fn evaluate_morphed_vertices(&self, preset: Option<&str>, weight: f32) -> Vec<GlbVertex> {
-        let Some(p_name) = preset.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.vertices.clone();
-        };
-        let w = weight.clamp(0.0, 1.0);
-        let low_name = format!("{p_name}_low");
-        let high_name = format!("{p_name}_high");
-        let low = self.morph_targets.iter().find(|t| t.name == low_name);
-        let high = self.morph_targets.iter().find(|t| t.name == high_name);
-
-        if low.is_none() && high.is_none() {
-            return self.vertices.clone();
-        }
-
-        let mut weights = BTreeMap::new();
-        if let Some(low) = low {
-            weights.insert(low.name.clone(), if high.is_some() { 1.0 - w } else { 1.0 });
-        }
-        if let Some(high) = high {
-            weights.insert(high.name.clone(), w);
-        }
-        self.evaluate_morph_weights(&weights)
-    }
-
     pub fn evaluate_morph_weights(&self, weights: &BTreeMap<String, f32>) -> Vec<GlbVertex> {
         let mut out = self.vertices.clone();
         for target in &self.morph_targets {
@@ -721,7 +697,7 @@ mod tests {
             ],
             indices: vec![0, 1, 2],
             morph_targets: vec![MorphTarget {
-                name: "Athletic_high".to_string(),
+                name: "Athletic".to_string(),
                 pos_deltas: vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.1, 0.0]],
             }],
         };
@@ -732,8 +708,8 @@ mod tests {
         assert_eq!(parsed.indices, vec![0, 1, 2]);
         assert_eq!(parsed.vertices[0].joints, [1, 2, 0, 0]);
         assert_eq!(parsed.morph_targets.len(), 1);
-        assert_eq!(parsed.morph_targets[0].name, "Athletic_high");
-        let morphed = parsed.evaluate_morphed_vertices(Some("Athletic"), 1.0);
+        assert_eq!(parsed.morph_targets[0].name, "Athletic");
+        let morphed = parsed.evaluate_morph_weights(&BTreeMap::from([("Athletic".to_string(), 1.0)]));
         assert!((morphed[1].pos[0] - 1.2).abs() < 1e-5);
     }
 

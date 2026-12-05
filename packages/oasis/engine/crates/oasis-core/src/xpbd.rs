@@ -329,25 +329,25 @@ pub struct SoftbodyPresetsDef {
     pub schema_version: u32,
     pub clothed_multipliers: ClothedMultipliers,
     pub regions: BTreeMap<String, RegionPresetPair>,
-    pub preset_scores: BTreeMap<String, ([f32; 4], [f32; 4])>,
+    pub morph_scores: BTreeMap<String, [f32; 4]>,
     pub anatomy_chain: AnatomyChainSpec,
     pub wings: WingChainSpec,
     pub cloth: ClothLatticeSpec,
 }
 
 impl SoftbodyPresetsDef {
-    pub fn region_scores(&self, preset: Option<&str>, weight: f32) -> [f32; 4] {
-        let w = weight.clamp(0.0, 1.0);
-        if let Some(p) = preset.and_then(|name| self.preset_scores.get(name)) {
-            [
-                p.0[0] + (p.1[0] - p.0[0]) * w,
-                p.0[1] + (p.1[1] - p.0[1]) * w,
-                p.0[2] + (p.1[2] - p.0[2]) * w,
-                p.0[3] + (p.1[3] - p.0[3]) * w,
-            ]
-        } else {
-            [0.35 + 0.35 * w; 4]
+    /// Neutral body plus each morph's offset from neutral, scaled by its weight (matches the additive mesh morphs).
+    pub fn region_scores(&self, morphs: &BTreeMap<String, f32>) -> [f32; 4] {
+        const NEUTRAL: [f32; 4] = [0.25, 0.25, 0.20, 0.25];
+        let mut out = NEUTRAL;
+        for (name, weight) in morphs {
+            let Some(scores) = self.morph_scores.get(name) else { continue };
+            let w = weight.clamp(0.0, 1.0);
+            for i in 0..4 {
+                out[i] += (scores[i] - NEUTRAL[i]) * w;
+            }
         }
+        out.map(|s| s.clamp(0.0, 1.0))
     }
 
     pub fn interpolate_region(&self, key: &str, score: f32, clothed: bool) -> RegionSpringSpec {
@@ -402,8 +402,7 @@ impl SoftbodyPresetsDef {
 #[derive(Debug, Clone)]
 pub struct ActorSoftbodyCtx<'a> {
     pub sex: Option<&'a str>,
-    pub body_preset: Option<&'a str>,
-    pub body_weight: f32,
+    pub body_morphs: &'a BTreeMap<String, f32>,
     pub measured_regions: Option<MeasuredActorRegions>,
     pub temperature_k: f32,
     pub wetness_ratio: f32,
@@ -2571,7 +2570,7 @@ impl XpbdWorld {
         let col_hand_r = bone_world("Hand.R", [0.0, -0.03, 0.0]).unwrap_or(col_chest);
 
         let is_female = ctx.sex == Some("female");
-        let mut scores = presets.region_scores(ctx.body_preset, ctx.body_weight);
+        let mut scores = presets.region_scores(ctx.body_morphs);
         // Blend preset scores with measured morphed geometry & depth-to-width proportion rules (Shape Physics 1.1.1a)
         if let Some(m) = ctx.measured_regions {
             let chest_prop_boost = ((m.chest_depth_to_width - 0.78) * 0.45).clamp(-0.08, 0.16);
@@ -3504,10 +3503,10 @@ mod tests {
         let mut world = XpbdWorld::new([14.0, 6.0, 14.0], None, &rig);
         let ai = world.add_actor_rig("sebile_01", [0.0, 0.0, 0.0], 0.0, 1.0, false, 58.0, &skel, &rig);
         let (mut wm, mut pal) = skel.evaluate_world_and_palette(None, 0.0);
+        let sebile_morphs = BTreeMap::from([("Regular".to_string(), 0.35), ("Athletic".to_string(), 0.65)]);
         let ctx = ActorSoftbodyCtx {
             sex: Some("female"),
-            body_preset: Some("Regular - Athletic"),
-            body_weight: 0.65,
+            body_morphs: &sebile_morphs,
             measured_regions: None,
             temperature_k: 309.65,
             wetness_ratio: 0.0,
@@ -3818,14 +3817,14 @@ mod tests {
         let bl = skel.bone_index("Breast.L").unwrap();
         let gl = skel.bone_index("Glute.L").unwrap();
 
-        let run_preset = |preset: &str, weight: f32, clothed: bool, temp_k: f32, seat_y: Option<f32>| {
+        let run_preset = |morphs: &[(&str, f32)], clothed: bool, temp_k: f32, seat_y: Option<f32>| {
+            let morphs: BTreeMap<String, f32> = morphs.iter().map(|(n, w)| (n.to_string(), *w)).collect();
             let mut world = XpbdWorld::new([14.0, 6.0, 14.0], None, &rig);
             let ai = world.add_actor_rig("sebile_01", [0.0, 0.0, 0.0], 0.0, 1.0, false, 58.0, &skel, &rig);
             let (mut wm, mut pal) = skel.evaluate_world_and_palette(None, 0.0);
             let mut ctx = ActorSoftbodyCtx {
                 sex: Some("female"),
-                body_preset: Some(preset),
-                body_weight: weight,
+                body_morphs: &morphs,
                 measured_regions: None,
                 temperature_k: temp_k,
                 wetness_ratio: 0.0,
@@ -3848,14 +3847,14 @@ mod tests {
             (max_drop, wm[gl][5]) // wm[gl][5] = Y-axis column magnitude (squish factor)
         };
 
-        let (drop_petite, _) = run_preset("Petite - Regular", 0.0, false, 309.65, None);
-        let (drop_lusty, _) = run_preset("Lusty - Luscious", 1.0, false, 309.65, None);
-        let (drop_clothed, _) = run_preset("Lusty - Luscious", 1.0, true, 309.65, None);
-        let (_, glute_sy_seated) = run_preset("Regular - Athletic", 0.65, false, 309.65, Some(0.92));
+        let (drop_petite, _) = run_preset(&[("Petite", 1.0)], false, 309.65, None);
+        let (drop_lusty, _) = run_preset(&[("Luscious", 1.0)], false, 309.65, None);
+        let (drop_clothed, _) = run_preset(&[("Luscious", 1.0)], true, 309.65, None);
+        let (_, glute_sy_seated) = run_preset(&[("Regular", 0.35), ("Athletic", 0.65)], false, 309.65, Some(0.92));
 
         assert!(
             drop_lusty > drop_petite * 1.15,
-            "Lusty - Luscious should displace further than Petite - Regular ({drop_lusty} vs {drop_petite})"
+            "Luscious should displace further than Petite ({drop_lusty} vs {drop_petite})"
         );
         assert!(
             drop_clothed < drop_lusty,
@@ -3888,10 +3887,11 @@ mod tests {
 
         let (mut wm_v, mut pal_v) = skel.evaluate_world_and_palette(None, 0.0);
         let (mut wm_s, mut pal_s) = skel.evaluate_world_and_palette(None, 0.0);
+        let morphs_v = BTreeMap::from([("Regular".to_string(), 0.4), ("Muscular".to_string(), 0.6)]);
+        let morphs_s = BTreeMap::from([("Regular".to_string(), 0.35), ("Athletic".to_string(), 0.65)]);
         let ctx_v = ActorSoftbodyCtx {
             sex: Some("male"),
-            body_preset: Some("Regular - Muscular"),
-            body_weight: 0.60,
+            body_morphs: &morphs_v,
             measured_regions: None,
             temperature_k: 304.0,
             wetness_ratio: 0.0,
@@ -3901,8 +3901,7 @@ mod tests {
         };
         let ctx_s = ActorSoftbodyCtx {
             sex: Some("female"),
-            body_preset: Some("Regular - Athletic"),
-            body_weight: 0.65,
+            body_morphs: &morphs_s,
             measured_regions: None,
             temperature_k: 309.65,
             wetness_ratio: 0.0,
@@ -3955,8 +3954,8 @@ mod tests {
 
         // Runtime morphed geometry measurement (Shape Physics 1.1.1a style)
         let fem_mesh = crate::actor_sculpt::gen_stylized_humanoid_body_glb(true, None);
-        let petite_v = fem_mesh.evaluate_morphed_vertices(Some("Petite - Regular"), 0.0);
-        let lusty_v = fem_mesh.evaluate_morphed_vertices(Some("Lusty - Luscious"), 1.0);
+        let petite_v = fem_mesh.evaluate_morph_weights(&BTreeMap::from([("Petite".to_string(), 1.0)]));
+        let lusty_v = fem_mesh.evaluate_morph_weights(&BTreeMap::from([("Luscious".to_string(), 1.0)]));
         let m_petite = measure_morphed_actor_regions(&petite_v, true);
         let m_lusty = measure_morphed_actor_regions(&lusty_v, true);
         assert!(

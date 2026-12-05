@@ -6,8 +6,7 @@ data:
   display_name: "Visitor"
   archetype: "humanoid_visitor"
   sex: "male"
-  body_preset: "Regular - Muscular"
-  body_weight: 0.60
+  body_morphs: {Regular: 0.4, Muscular: 0.6}
   height_m: 1.76
   skeleton_path: "meshes/actors/humanoid/skeleton.yaml"
   anim_rules_path: "meshes/actors/humanoid/animations/replacer_rules.yaml"

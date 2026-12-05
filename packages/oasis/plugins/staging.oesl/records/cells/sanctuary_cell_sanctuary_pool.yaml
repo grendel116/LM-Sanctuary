@@ -15,8 +15,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -38,8 +36,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -61,8 +57,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -84,8 +78,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -107,8 +99,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -130,8 +120,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -153,8 +141,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -176,8 +162,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -199,8 +183,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -222,8 +204,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -245,8 +225,6 @@ data:
     scale: 0.9
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -268,8 +246,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -291,8 +267,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -314,8 +288,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -337,8 +309,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -360,8 +330,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -383,8 +351,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -406,8 +372,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -429,8 +393,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -452,8 +414,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -475,8 +435,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -498,8 +456,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -521,8 +477,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -544,8 +498,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false
@@ -567,8 +519,13 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: sitting_poolside
-    body_preset: Regular - Athletic
-    body_weight: 0.65
+    body_morphs:
+      Athletic: 0.0
+      Chubby: 0.0
+      Luscious: 1.0
+      Lusty: 0.0
+      Petite: 0.7
+      Regular: 0.0
     disabled: false
     plane: 0
     is_roof: false
@@ -590,8 +547,13 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: standing
-    body_preset: Regular - Muscular
-    body_weight: 0.6
+    body_morphs:
+      Heroic: 0.3
+      Large: 0.0
+      Muscular: 0.0
+      Regular: 0.0
+      Small: 1.0
+      Toned: 0.0
     disabled: false
     plane: 0
     is_roof: false
@@ -613,8 +575,6 @@ data:
     scale: 1.0
     initial_temp_k: null
     posture: null
-    body_preset: null
-    body_weight: null
     disabled: false
     plane: 0
     is_roof: false

@@ -149,10 +149,9 @@ fn parse_resolved_data(
         RecordType::Item => "item",
         RecordType::Actor => "actor",
         RecordType::Skeleton => "skeleton",
-        RecordType::BodyPreset => "body_preset",
         RecordType::BodyPhysics => "body_physics",
         RecordType::Animation => "animation",
-        RecordType::MonsterRecipe => "monster_recipe",
+        RecordType::Monster => "monster",
         RecordType::BehaviorPackage => "behavior_package",
         RecordType::BehaviorAction => "behavior_action",
         RecordType::Light => "light",
@@ -167,6 +166,7 @@ fn parse_resolved_data(
         RecordType::WeatherProfile => "weather_profile",
         RecordType::LocationGrade => "location_grade",
         RecordType::WindProfile => "wind_profile",
+        RecordType::Spell => "spell",
         RecordType::ShaderFeatureOverride => "shader_feature_override",
     };
 
@@ -1190,9 +1190,21 @@ pub fn compile_plugins(
                 skin_sss_path,
                 skeleton_path,
                 body_meshes,
+                body_morphs,
                 anim_rules_path,
                 ..
             } => {
+                for (name, w) in body_morphs {
+                    if !w.is_finite() || !(0.0..=1.0).contains(w) {
+                        push_err(
+                            &mut errors,
+                            "E_PBR_BOUNDS",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!("Actor '{}' body_morphs '{name}' weight {w} outside 0..=1", rec.editor_id),
+                        );
+                    }
+                }
                 for pkg_id in &mind.packages {
                     check_ref(pkg_id, &rec.winning_plugin, &rec.editor_id, &mut errors);
                     if let Some(pkg_rec) = resolved_records.iter().find(|r| r.editor_id == *pkg_id) {
@@ -1269,7 +1281,7 @@ pub fn compile_plugins(
                     check_vfs_asset(cp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
             }
-            ResolvedRecordData::MonsterRecipe {
+            ResolvedRecordData::Monster {
                 mesh_path,
                 parts,
                 ..
@@ -1281,7 +1293,7 @@ pub fn compile_plugins(
                         "E_RECIPE_EMPTY",
                         &rec.winning_plugin,
                         Path::new(&rec.editor_id),
-                        format!("MonsterRecipe '{}' must define at least one part composition", rec.editor_id),
+                        format!("Monster '{}' must define at least one part composition", rec.editor_id),
                     );
                 }
                 for (pname, part) in parts {
@@ -1496,6 +1508,35 @@ pub fn compile_plugins(
                             format!("LocationGrade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
                         );
                     }
+                }
+            }
+            ResolvedRecordData::Spell {
+                magicka_cost,
+                cooldown_s,
+                range_m,
+                cone_cos,
+                impulse,
+                lift,
+                monster_damage,
+                burst_scale,
+                ..
+            } => {
+                let ok = *magicka_cost >= 0.0
+                    && *cooldown_s >= 0.0
+                    && *range_m > 0.0
+                    && (-1.0..=1.0).contains(cone_cos)
+                    && *impulse >= 0.0
+                    && *lift >= 0.0
+                    && *monster_damage >= 0.0
+                    && *burst_scale >= 0.0;
+                if !ok {
+                    push_err(
+                        &mut errors,
+                        "E_PBR_BOUNDS",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Spell '{}' has a negative value, range_m <= 0, or cone_cos outside -1..=1", rec.editor_id),
+                    );
                 }
             }
             _ => {}

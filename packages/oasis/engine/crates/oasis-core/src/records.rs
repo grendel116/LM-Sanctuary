@@ -194,10 +194,9 @@ pub enum RecordType {
     Item,
     Actor,
     Skeleton,
-    BodyPreset,
     BodyPhysics,
     Animation,
-    MonsterRecipe,
+    Monster,
     BehaviorPackage,
     BehaviorAction,
     Light,
@@ -212,6 +211,7 @@ pub enum RecordType {
     WeatherProfile,
     LocationGrade,
     WindProfile,
+    Spell,
     ShaderFeatureOverride,
 }
 
@@ -579,10 +579,8 @@ pub struct PlacedRef {
     pub initial_temp_k: Option<f32>,
     #[serde(default)]
     pub posture: Option<String>,
-    #[serde(default)]
-    pub body_preset: Option<String>,
-    #[serde(default)]
-    pub body_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub body_morphs: BTreeMap<String, f32>,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
@@ -833,9 +831,7 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         sex: Option<String>,
         #[serde(default)]
-        body_preset: Option<String>,
-        #[serde(default)]
-        body_weight: Option<f32>,
+        body_morphs: BTreeMap<String, f32>,
         #[serde(default)]
         skin_albedo_path: Option<String>,
         #[serde(default)]
@@ -858,20 +854,11 @@ pub enum ResolvedRecordData {
         display_name: Option<String>,
         skeleton_path: String,
     },
-    BodyPreset {
-        #[serde(default)]
-        display_name: Option<String>,
-        body_mesh_path: String,
-        #[serde(default)]
-        morph_targets: Vec<String>,
-        #[serde(default)]
-        morph_weights: BTreeMap<String, BTreeMap<String, f32>>,
-    },
     BodyPhysics {
         schema_version: u32,
         clothed_multipliers: ClothedMultipliers,
         regions: BTreeMap<String, RegionPresetPair>,
-        preset_scores: BTreeMap<String, ([f32; 4], [f32; 4])>,
+        morph_scores: BTreeMap<String, [f32; 4]>,
         anatomy_chain: AnatomyChainSpec,
         wings: WingChainSpec,
         cloth: ClothLatticeSpec,
@@ -892,7 +879,7 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         tracks: BTreeMap<String, Vec<AnimKeyframeRecord>>,
     },
-    MonsterRecipe {
+    Monster {
         display_name: String,
         species_kind: String,
         mesh_path: String,
@@ -1018,6 +1005,18 @@ pub enum ResolvedRecordData {
         trunk_gust_influence: f32,
         transient_wind_influence: f32,
         leaf_transient_flutter_max: f32,
+    },
+    Spell {
+        #[serde(default)]
+        display_name: Option<String>,
+        magicka_cost: f32,
+        cooldown_s: f32,
+        range_m: f32,
+        cone_cos: f32,
+        impulse: f32,
+        lift: f32,
+        monster_damage: f32,
+        burst_scale: f32,
     },
     ShaderFeatureOverride {
         feature: String,
@@ -1296,35 +1295,19 @@ mod tests {
     }
 
     #[test]
-    fn body_preset_morph_weights_roundtrip() {
-        let preset: ResolvedRecordData = serde_json::from_value(serde_json::json!({
-            "kind": "body_preset",
+    fn actor_body_morphs_roundtrip() {
+        let actor: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "actor",
             "display_name": "Seam Check",
-            "body_mesh_path": "meshes/actors/humanoid/female_body.glb",
-            "morph_targets": ["ShoulderWidth", "TorsoLength"],
-            "morph_weights": {
-                "body": {"ShoulderWidth": 0.6, "TorsoLength": 0.35},
-                "arm_l": {"ShoulderWidth": 0.6}
-            }
+            "archetype": "humanoid",
+            "height_m": 1.7,
+            "mind": {"controller": "reflex", "default_posture": "standing"},
+            "body_parts": {},
+            "body_morphs": {"Regular": 0.35, "Athletic": 0.65}
         }))
         .unwrap();
-        let roundtrip = serde_json::to_value(preset).unwrap();
-        assert!(
-            (roundtrip["morph_weights"]["body"]["ShoulderWidth"]
-                .as_f64()
-                .unwrap()
-                - 0.6)
-                .abs()
-                < 1e-5
-        );
-        assert!(
-            (roundtrip["morph_weights"]["arm_l"]["ShoulderWidth"]
-                .as_f64()
-                .unwrap()
-                - 0.6)
-                .abs()
-                < 1e-5
-        );
+        let roundtrip = serde_json::to_value(actor).unwrap();
+        assert!((roundtrip["body_morphs"]["Athletic"].as_f64().unwrap() - 0.65).abs() < 1e-5);
     }
 
     #[test]

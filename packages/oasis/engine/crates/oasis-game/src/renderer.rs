@@ -1338,22 +1338,10 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         // Pre-bake morphed actor body meshes for each placed actor's physique preset & weight
         for ent in &session.world.entities {
             if ent.kind == "Actor" {
-                for (slot, vpath) in &ent.body_meshes {
+                for vpath in ent.body_meshes.values() {
                     if let Some(mesh) = session.assets.meshes.get(vpath) {
                         let key = format!("{}::{}", ent.ref_id, vpath);
-                        let preset_weights = session.assets.morph_weights_for(
-                            ent.body_preset.as_deref(),
-                            ent.body_meshes.get("body").map(String::as_str),
-                            slot,
-                        );
-                        let morphed = preset_weights
-                            .map(|weights| mesh.evaluate_morph_weights(weights))
-                            .unwrap_or_else(|| {
-                                mesh.evaluate_morphed_vertices(
-                                    ent.body_preset.as_deref(),
-                                    ent.body_weight,
-                                )
-                            });
+                        let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
                         let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label: Some(&key),
                             contents: to_bytes(&morphed),

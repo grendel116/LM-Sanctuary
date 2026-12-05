@@ -469,7 +469,6 @@ const CREATE_CATEGORIES = [
   'BuildingPiece',
   'Actor',
   'Skeleton',
-  'BodyPreset',
   'BodyPhysics',
   'Animation',
   'BehaviorPackage',
@@ -843,7 +842,6 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       cat === 'LocationGrade' ||
       cat === 'ShaderFeatureOverride' ||
       cat === 'Skeleton' ||
-      cat === 'BodyPreset' ||
       cat === 'BodyPhysics' ||
       cat === 'BehaviorPackage' ||
       cat === 'BehaviorAction'
@@ -872,22 +870,16 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
                   display_name: 'Custom Skeleton',
                   skeleton_path: 'meshes/actors/humanoid/skeleton.yaml',
                 }
-              : cat === 'BodyPreset'
+              : cat === 'BodyPhysics'
                 ? {
-                    display_name: 'Custom Body Preset',
-                    body_mesh_path: 'meshes/actors/humanoid/female_body.glb',
-                    morph_targets: [],
+                    schema_version: 1,
+                    clothed_multipliers: { amplitude_scale: 0.56, stiffness_scale: 1.52, damping_scale: 1.24 },
+                    regions: {},
+                    morph_scores: {},
+                    anatomy_chain: { spring_stiffness: 60.0, damping: 6.0, gravity_y: -9.81, buoyancy_acc: 9.81 },
+                    wings: { spring_stiffness: 40.0, damping: 4.5, gravity_y: -2.0, flutter_hz: 5.2, flutter_amp_m: 0.04 },
+                    cloth: { spring_stiffness: 55.0, damping: 5.0, wet_damping: 9.0, gravity_y: -9.81, wet_gravity_y: -11.0, wind_gain: 0.25 },
                   }
-                : cat === 'BodyPhysics'
-                  ? {
-                      schema_version: 1,
-                      clothed_multipliers: { amplitude_scale: 0.56, stiffness_scale: 1.52, damping_scale: 1.24 },
-                      regions: {},
-                      preset_scores: {},
-                      anatomy_chain: { spring_stiffness: 60.0, damping: 6.0, gravity_y: -9.81, buoyancy_acc: 9.81 },
-                      wings: { spring_stiffness: 40.0, damping: 4.5, gravity_y: -2.0, flutter_hz: 5.2, flutter_amp_m: 0.04 },
-                      cloth: { spring_stiffness: 55.0, damping: 5.0, wet_damping: 9.0, gravity_y: -9.81, wet_gravity_y: -11.0, wind_gain: 0.25 },
-                    }
                   : {
                       feature: 'custom_feature',
                       enabled: true,

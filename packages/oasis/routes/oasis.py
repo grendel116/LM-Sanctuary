@@ -249,27 +249,40 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         return {"running": True, "pid": _GAME_PROC.pid, "ipc_url": GAME_IPC_URL, "slm": slm_boot}
 
 
-def _body_presets_for_records(records: list[dict[str, Any]]) -> dict[str, list[str]]:
-    """Body presets come from BodyPreset Forms; the runtime GLB scrape is gone."""
+def _glb_morph_names(vpath: str) -> list[str]:
+    path = _resolve_vfs_file(vpath)
+    if path is None or not path.is_file():
+        return []
+    raw = path.read_bytes()
+    if raw[:4] != b"glTF":
+        raise ValueError(f"{vpath} is not a GLB")
+    chunk_len = struct.unpack_from("<I", raw, 12)[0]
+    gltf = json.loads(raw[20:20 + chunk_len])
+    names: list[str] = []
+    for mesh in gltf.get("meshes", []):
+        for n in (mesh.get("extras") or {}).get("targetNames", []):
+            if n not in names:
+                names.append(n)
+    return names
+
+
+def _body_morphs_for_records(records: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Slider names per body mesh: the shape keys baked into the actor's GLB."""
     out: dict[str, list[str]] = {}
     for rec in records:
-        if rec.get("record_type") != "BodyPreset":
+        if rec.get("record_type") != "Actor":
             continue
-        data = rec.get("data", {})
-        mesh = data.get("body_mesh_path")
-        if not mesh:
-            continue
-        display_name = str(data.get("display_name") or "").strip()
-        names = [display_name] if display_name else [
-            str(m).removesuffix("_low").removesuffix("_high")
-            for m in (data.get("morph_targets") or [])
-        ]
-        names = [name for name in names if name and not name.startswith("mesh")]
-        entry = out.setdefault(mesh, [])
-        for name in names:
-            if name not in entry:
-                entry.append(name)
+        meshes = (rec.get("data") or {}).get("body_meshes")
+        mesh = meshes.get("body") if isinstance(meshes, dict) else None
+        if mesh and mesh not in out:
+            out[mesh] = _glb_morph_names(mesh)
     return out
+
+
+def _clean_body_morphs(raw: Any) -> dict[str, float]:
+    if not isinstance(raw, dict):
+        raise ValueError("body_morphs must be an object of name -> weight")
+    return {str(k): max(0.0, min(1.0, float(v))) for k, v in raw.items() if v is not None}
 
 
 def _repo_relpath(path: Path) -> str:
@@ -414,7 +427,7 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         "elements": payload.get("elements", {}).get("elements", []),
         "records": records,
         "light_placer_rules": payload.get("light_placer_rules", []),
-        "body_presets": _body_presets_for_records(records),
+        "body_morphs": _body_morphs_for_records(records),
         "skeleton": load_skeleton_def(_resolve_vfs_file),
         "vfs_assets": payload.get("vfs_assets", []),
         "pools": {
@@ -692,14 +705,12 @@ def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
                 ref["rotation_deg"] = [float(x) for x in body["rotation_deg"]]
             if "scale" in body:
                 ref["scale"] = float(body["scale"])
-            if "body_preset" in body:
-                preset = str(body["body_preset"] or "").strip()
-                if preset:
-                    ref["body_preset"] = preset
+            if "body_morphs" in body:
+                morphs = _clean_body_morphs(body["body_morphs"])
+                if morphs:
+                    ref["body_morphs"] = morphs
                 else:
-                    ref.pop("body_preset", None)
-            if "body_weight" in body and body["body_weight"] is not None:
-                ref["body_weight"] = max(0.0, min(1.0, float(body["body_weight"])))
+                    ref.pop("body_morphs", None)
             if "disabled" in body:
                 ref["disabled"] = bool(body["disabled"])
             updated = True
@@ -717,10 +728,8 @@ def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
             "scale": float(body.get("scale", 1.0)),
             "disabled": bool(body.get("disabled", False)),
         }
-        if body.get("body_preset"):
-            new_ref["body_preset"] = str(body["body_preset"]).strip()
-        if body.get("body_weight") is not None:
-            new_ref["body_weight"] = max(0.0, min(1.0, float(body["body_weight"])))
+        if body.get("body_morphs"):
+            new_ref["body_morphs"] = _clean_body_morphs(body["body_morphs"])
         existing_refs.append(new_ref)
 
     override_doc = {
@@ -807,7 +816,6 @@ _ALLOWED_CREATE_TYPES = {
     "Activator",
     "Actor",
     "Skeleton",
-    "BodyPreset",
     "BodyPhysics",
     "Animation",
     "BehaviorPackage",
@@ -817,6 +825,7 @@ _ALLOWED_CREATE_TYPES = {
     "WeatherProfile",
     "LocationGrade",
     "WindProfile",
+    "Spell",
     "ShaderFeatureOverride",
     "Keyword",
 }

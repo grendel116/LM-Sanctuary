@@ -4,7 +4,7 @@ const TREE_GROUPS = [
   {
     id: 'Actors',
     label: 'Actors',
-    children: ['Actor', 'MonsterRecipe', 'Skeleton', 'BodyPreset', 'BodyPhysics', 'Animation', 'BehaviorPackage', 'BehaviorAction'],
+    children: ['Actor', 'Monster', 'Skeleton', 'BodyPhysics', 'Animation', 'BehaviorPackage', 'BehaviorAction'],
   },
   {
     id: 'Items',
@@ -24,7 +24,7 @@ const TREE_GROUPS = [
   {
     id: 'SpecialEffect',
     label: 'SpecialEffect',
-    children: ['ParticleEmitter', 'Substance', 'Basin', 'FluidEmitter', 'ShaderFeatureOverride'],
+    children: ['ParticleEmitter', 'Spell', 'Substance', 'Basin', 'FluidEmitter', 'ShaderFeatureOverride'],
   },
 ];
 

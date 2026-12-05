@@ -813,32 +813,30 @@ fn build_physique_morph_delta(
         .collect()
 }
 
-fn male_physique_morph_specs(
-) -> &'static [(&'static str, PhysiqueMorphParams, PhysiqueMorphParams)] {
+fn male_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams)] {
     &[
         (
-            "Zero",
-            PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
-            PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
-        ),
-        (
-            "Small - Regular",
+            "Small",
             PhysiqueMorphParams { hip_w: 0.93, glute_proj: -0.15, waist_w: 0.91, belly_proj: -0.10, chest_w: 0.93, bust_proj: -0.15, bust_sag: 0.0, thigh_rad: 0.91, arm_rad: 0.90 },
-            PhysiqueMorphParams { hip_w: 1.00, glute_proj: 0.20, waist_w: 0.97, belly_proj: 0.08, chest_w: 1.03, bust_proj: 0.25, bust_sag: 0.04, thigh_rad: 1.00, arm_rad: 1.00 },
         ),
         (
-            "Regular - Muscular",
-            PhysiqueMorphParams { hip_w: 0.99, glute_proj: 0.25, waist_w: 0.95, belly_proj: -0.10, chest_w: 1.06, bust_proj: 0.42, bust_sag: 0.05, thigh_rad: 1.05, arm_rad: 1.06 },
+            "Regular",
+            PhysiqueMorphParams { hip_w: 0.995, glute_proj: 0.225, waist_w: 0.96, belly_proj: -0.01, chest_w: 1.045, bust_proj: 0.335, bust_sag: 0.045, thigh_rad: 1.025, arm_rad: 1.03 },
+        ),
+        (
+            "Muscular",
             PhysiqueMorphParams { hip_w: 1.05, glute_proj: 0.62, waist_w: 1.00, belly_proj: 0.0, chest_w: 1.18, bust_proj: 0.92, bust_sag: 0.14, thigh_rad: 1.18, arm_rad: 1.20 },
         ),
         (
-            "Regular - Large",
-            PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.35, waist_w: 1.05, belly_proj: 0.45, chest_w: 1.07, bust_proj: 0.38, bust_sag: 0.15, thigh_rad: 1.07, arm_rad: 1.06 },
+            "Large",
             PhysiqueMorphParams { hip_w: 1.14, glute_proj: 0.82, waist_w: 1.18, belly_proj: 1.15, chest_w: 1.19, bust_proj: 0.85, bust_sag: 0.42, thigh_rad: 1.20, arm_rad: 1.18 },
         ),
         (
-            "Toned - Heroic",
+            "Toned",
             PhysiqueMorphParams { hip_w: 1.02, glute_proj: 0.42, waist_w: 0.95, belly_proj: -0.05, chest_w: 1.10, bust_proj: 0.55, bust_sag: 0.08, thigh_rad: 1.08, arm_rad: 1.08 },
+        ),
+        (
+            "Heroic",
             PhysiqueMorphParams { hip_w: 1.09, glute_proj: 0.88, waist_w: 0.98, belly_proj: 0.08, chest_w: 1.24, bust_proj: 1.15, bust_sag: 0.20, thigh_rad: 1.22, arm_rad: 1.24 },
         ),
     ]
@@ -956,31 +954,30 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
     }
 
     let mut mesh = b.build();
-    let specs: &[(&str, PhysiqueMorphParams, PhysiqueMorphParams)] = if female {
+    let specs: &[(&str, PhysiqueMorphParams)] = if female {
         &[
             (
-                "Zero",
-                PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
-                PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
-            ),
-            (
-                "Petite - Regular",
+                "Petite",
                 PhysiqueMorphParams { hip_w: 0.91, glute_proj: -0.25, waist_w: 0.89, belly_proj: -0.15, chest_w: 0.92, bust_proj: -0.35, bust_sag: 0.0, thigh_rad: 0.90, arm_rad: 0.90 },
-                PhysiqueMorphParams { hip_w: 0.99, glute_proj: 0.22, waist_w: 0.95, belly_proj: 0.08, chest_w: 1.01, bust_proj: 0.25, bust_sag: 0.12, thigh_rad: 0.99, arm_rad: 0.97 },
             ),
             (
-                "Regular - Athletic",
-                PhysiqueMorphParams { hip_w: 0.97, glute_proj: 0.18, waist_w: 0.93, belly_proj: -0.12, chest_w: 1.01, bust_proj: 0.10, bust_sag: 0.05, thigh_rad: 1.00, arm_rad: 0.99 },
+                "Regular",
+                PhysiqueMorphParams { hip_w: 0.98, glute_proj: 0.20, waist_w: 0.94, belly_proj: -0.02, chest_w: 1.01, bust_proj: 0.175, bust_sag: 0.085, thigh_rad: 0.995, arm_rad: 0.98 },
+            ),
+            (
+                "Athletic",
                 PhysiqueMorphParams { hip_w: 1.06, glute_proj: 0.58, waist_w: 0.98, belly_proj: 0.04, chest_w: 1.08, bust_proj: 0.52, bust_sag: 0.28, thigh_rad: 1.10, arm_rad: 1.07 },
             ),
             (
-                "Regular - Chubby",
-                PhysiqueMorphParams { hip_w: 1.05, glute_proj: 0.45, waist_w: 1.06, belly_proj: 0.48, chest_w: 1.05, bust_proj: 0.45, bust_sag: 0.30, thigh_rad: 1.08, arm_rad: 1.06 },
+                "Chubby",
                 PhysiqueMorphParams { hip_w: 1.18, glute_proj: 1.05, waist_w: 1.18, belly_proj: 1.10, chest_w: 1.15, bust_proj: 1.05, bust_sag: 0.78, thigh_rad: 1.22, arm_rad: 1.18 },
             ),
             (
-                "Lusty - Luscious",
+                "Lusty",
                 PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.55, waist_w: 0.93, belly_proj: 0.05, chest_w: 1.04, bust_proj: 0.62, bust_sag: 0.32, thigh_rad: 1.05, arm_rad: 0.98 },
+            ),
+            (
+                "Luscious",
                 PhysiqueMorphParams { hip_w: 1.17, glute_proj: 1.25, waist_w: 0.95, belly_proj: 0.22, chest_w: 1.14, bust_proj: 1.35, bust_sag: 0.92, thigh_rad: 1.18, arm_rad: 1.05 },
             ),
         ]
@@ -988,14 +985,10 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
         male_physique_morph_specs()
     };
 
-    for &(name, lo, hi) in specs {
+    for &(name, params) in specs {
         mesh.morph_targets.push(MorphTarget {
-            name: format!("{name}_low"),
-            pos_deltas: build_physique_morph_delta(&mesh.vertices, female, lo),
-        });
-        mesh.morph_targets.push(MorphTarget {
-            name: format!("{name}_high"),
-            pos_deltas: build_physique_morph_delta(&mesh.vertices, female, hi),
+            name: name.to_string(),
+            pos_deltas: build_physique_morph_delta(&mesh.vertices, female, params),
         });
     }
     mesh
@@ -1020,21 +1013,13 @@ pub fn gen_stylized_humanoid_genitals_glb(skel: Option<&CompiledSkeleton>) -> Gl
         10,
     );
     let mut mesh = b.build();
-    for &(name, lo, hi) in male_physique_morph_specs() {
+    for &(name, p) in male_physique_morph_specs() {
         mesh.morph_targets.push(MorphTarget {
-            name: format!("{name}_low"),
+            name: name.to_string(),
             pos_deltas: mesh
                 .vertices
                 .iter()
-                .map(|v| [v.pos[0] * (lo.hip_w - 1.0), 0.0, v.pos[2] * (lo.hip_w - 1.0) * 0.65])
-                .collect(),
-        });
-        mesh.morph_targets.push(MorphTarget {
-            name: format!("{name}_high"),
-            pos_deltas: mesh
-                .vertices
-                .iter()
-                .map(|v| [v.pos[0] * (hi.hip_w - 1.0), 0.0, v.pos[2] * (hi.hip_w - 1.0) * 0.65])
+                .map(|v| [v.pos[0] * (p.hip_w - 1.0), 0.0, v.pos[2] * (p.hip_w - 1.0) * 0.65])
                 .collect(),
         });
     }
@@ -1726,7 +1711,7 @@ mod tests {
                 .map(|target| &target.name)
                 .collect::<Vec<_>>()
         );
-        let morphed = genitals.evaluate_morphed_vertices(Some("Regular - Muscular"), 0.6);
+        let morphed = genitals.evaluate_morph_weights(&std::collections::BTreeMap::from([("Muscular".to_string(), 0.6)]));
         assert!(morphed
             .iter()
             .zip(&genitals.vertices)

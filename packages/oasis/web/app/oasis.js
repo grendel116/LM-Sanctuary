@@ -631,6 +631,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     toggleBypass: () => oasisStore.set((p) => ({ abBypass: !p.abBypass })),
   };
 
+  let lastCellViewKey = null;
   function syncUi() {
     const st = oasisStore.get();
     const records = st.catalog?.records || [];
@@ -777,10 +778,20 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       });
     }
 
-    if (showCell) {
+    // Morph-slider drags only change liveRefTransform.body_morphs; rebuilding the
+    // panel mid-drag would destroy the slider being dragged.
+    const { body_morphs: _live, ...liveRest } = st.liveRefTransform || {};
+    const cellViewKey = [
+      records, showCell, st.catalog?.body_morphs, st.activeCellId, st.selectedRefId, st.cellWorldSpace,
+      st.cellFilter, st.refFilter, st.refVisibleOnly, st.refSelectedOnly, st.refActiveOnly,
+      JSON.stringify(liveRest),
+    ];
+    const cellViewStale = !lastCellViewKey || cellViewKey.some((v, i) => v !== lastCellViewKey[i]);
+    lastCellViewKey = cellViewKey;
+    if (showCell && cellViewStale) {
       renderCellView(cellViewHost, {
         records,
-        bodyPresets: st.catalog?.body_presets || {},
+        bodyMorphs: st.catalog?.body_morphs || {},
         activeCellId: st.activeCellId,
         selectedRefId: st.selectedRefId,
         liveRefTransform: st.liveRefTransform,
@@ -802,7 +813,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
               ...patch,
             },
           })),
-        onSaveBodyPreset: (payload) => void saveBaseFormOverride(payload),
         onImportActorMesh: (payload) => void importActorMeshSlot(payload),
         onSetCellWorldSpace: (ws) => oasisStore.set({ cellWorldSpace: ws }),
         onSetCellFilter: (val) => oasisStore.set({ cellFilter: val }),

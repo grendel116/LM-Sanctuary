@@ -1,4 +1,4 @@
-- record_type: "MonsterRecipe"
+- record_type: "Monster"
   local_id: 0x000601
   editor_id: "core:monster_pool_slime"
   keywords: ["core:kw_luminous"]
@@ -18,7 +18,7 @@
         surface_coat_mg: { Ex: 12000 }
         pigment_rgb: [0.22, 0.74, 0.97]
         finish_roughness: 0.14
-- record_type: "MonsterRecipe"
+- record_type: "Monster"
   local_id: 0x000602
   editor_id: "core:monster_ember_wisp"
   keywords: ["core:kw_luminous"]
@@ -38,7 +38,7 @@
         surface_coat_mg: { Ex: 18000 }
         pigment_rgb: [0.98, 0.55, 0.22]
         finish_roughness: 0.20
-- record_type: "MonsterRecipe"
+- record_type: "Monster"
   local_id: 0x000603
   editor_id: "core:monster_basalt_construct"
   keywords: ["core:kw_architecture"]
