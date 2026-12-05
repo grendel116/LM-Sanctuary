@@ -1865,6 +1865,36 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
     return False
 
 
+_TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0, 25.0)
+_TRANSIENT_LLM_TOKENS = (
+    "badgatewayerror",
+    "serviceunavailableerror",
+    "apitimeouterror",
+    "internalservererror",
+    "ratelimiterror",
+    "timeout",
+    "502",
+    "503",
+    "504",
+    "529",
+    "408",
+    "429",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "timed out",
+)
+
+
+def _is_transient_llm_error(err: Any) -> bool:
+    """Return True for transient upstream HTTP/timeout errors worth retrying cleanly."""
+    if err is None:
+        return False
+    cls_name = type(err).__name__.lower() if not isinstance(err, str) else ""
+    text = f"{cls_name} {err}".lower()
+    return any(tok in text for tok in _TRANSIENT_LLM_TOKENS)
+
+
 def resolve_v1_config(
     model: str | None = None,
     subagent: str = "",
@@ -2066,7 +2096,7 @@ def build_openhands_llms(
         temperature=temperature,
         reasoning_effort=deep_re,
         capability_overrides=deep_caps,
-        num_retries=2,
+        num_retries=3,
         retry_min_wait=2,
         retry_max_wait=8,
         retry_multiplier=2.0,
@@ -2094,7 +2124,7 @@ def build_openhands_llms(
             temperature=temperature,
             reasoning_effort=fast_re,
             capability_overrides=fast_caps,
-            num_retries=2,
+            num_retries=3,
             retry_min_wait=2,
             retry_max_wait=8,
             retry_multiplier=2.0,
@@ -2119,7 +2149,7 @@ def build_openhands_llms(
             temperature=temperature,
             reasoning_effort=None,
             capability_overrides={"supports_responses_api": False, "supports_reasoning_effort": False},
-            num_retries=2,
+            num_retries=3,
             retry_min_wait=2,
             retry_max_wait=8,
             retry_multiplier=2.0,
@@ -2695,6 +2725,7 @@ def run_coding_turn(
         else:
             suffix_parts.append(
                 "Verify touched code via `terminal` (`" + workspace_python(cwd) + "` / `node --test`), "
+                "Exercise every new UI handler/endpoint in a test (bundling alone does not catch missing ES imports or runtime ReferenceErrors). "
                 "Always use forward slashes in terminal paths (e.g. .venv/Scripts/python.exe, never backslashes). "
                 "rebuild packaged artifacts before `finish` when touched "
                 "(`node scripts/buildWeb.js` for `packages/*/web/`; "
@@ -2786,6 +2817,7 @@ def run_coding_turn(
     readonly_nudges = 0
     readonly_nudge_pending = False
     agent_action_turns = 0
+    seen_llm_turns: set[str] = set()
     soft_budget_nudged = False
     soft_budget_nudge_pending = False
     verify_ext_used = False
@@ -2836,7 +2868,10 @@ def run_coding_turn(
             t_name = str(event.tool_name or "tool")
             args = _summarize_action_args(event.tool_name, event.action)
             pending_args[call_id] = args
-            agent_action_turns += 1
+            turn_key = str(getattr(event, "llm_response_id", "") or call_id)
+            if turn_key not in seen_llm_turns:
+                seen_llm_turns.add(turn_key)
+                agent_action_turns += 1
             if (
                 eff_band == "coding"
                 and not is_plan_turn
@@ -3076,6 +3111,7 @@ def run_coding_turn(
         conversation.send_message(clean_task)
         step_count = 0
         readonly_streak = 0
+        transient_retries = 0
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
             step_count += 1
             if step_count > max_steps:
@@ -3083,11 +3119,47 @@ def run_coding_turn(
                 last_error = f"Agent reached maximum step limit ({max_steps}) without calling finish."
                 break
 
-            conversation.run()
+            try:
+                conversation.run()
+            except Exception as run_exc:
+                if (
+                    _is_transient_llm_error(run_exc)
+                    and transient_retries < len(_TRANSIENT_RETRY_DELAYS)
+                    and not cancel_event.is_set()
+                    and not (session_id and session_id in cancelled_sessions)
+                ):
+                    delay = float(_TRANSIENT_RETRY_DELAYS[transient_retries])
+                    transient_retries += 1
+                    print(
+                        f"[OpenHands] Transient LLM error (retry {transient_retries}/{len(_TRANSIENT_RETRY_DELAYS)} in {delay:.0f}s): {type(run_exc).__name__}",
+                        flush=True,
+                    )
+                    slept = 0.0
+                    while slept < delay:
+                        if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
+                            raise InterruptedError("Coding session cancelled by user request.") from run_exc
+                        chunk = min(0.25, delay - slept)
+                        time.sleep(chunk)
+                        slept += chunk
+                    if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
+                        conversation.state.execution_status = ConversationExecutionStatus.IDLE
+                        conversation_error_detail = ""
+                    if (
+                        transient_retries >= 2
+                        and current_llm_role == "deep"
+                        and fast_llm.model != deep_llm.model
+                    ):
+                        conversation.switch_llm(fast_llm)
+                        current_llm_role = "fast"
+                    continue
+                raise
+
             if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
                 raise InterruptedError("Coding session cancelled by user request.")
 
             exec_status = conversation.state.execution_status
+            if exec_status != ConversationExecutionStatus.ERROR:
+                transient_retries = 0
             if assistant_media_output and exec_status == ConversationExecutionStatus.PAUSED:
                 final_text = assistant_media_output
                 exec_status = ConversationExecutionStatus.FINISHED

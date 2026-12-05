@@ -150,6 +150,7 @@ fn parse_resolved_data(
         RecordType::Animation => "animation",
         RecordType::MonsterRecipe => "monster_recipe",
         RecordType::BehaviorPackage => "behavior_package",
+        RecordType::BehaviorAction => "behavior_action",
         RecordType::Light => "light",
         RecordType::Cell => "cell",
         RecordType::WeatherProfile => "weather_profile",
@@ -1246,7 +1247,7 @@ mod tests {
         let core_dir = root.join("core.oesm");
         fs::write(
             core_dir.join("packages.yaml"),
-            "- record_type: BehaviorPackage\n  local_id: 0x000300\n  editor_id: core:pkg_sandbox\n  keywords: []\n  data:\n    display_name: Sandbox\n    conditions: []\n    procedure:\n      type: sandbox\n      radius_m: 4.0\n      dwell_s: 15.0\n",
+            "- record_type: BehaviorPackage\n  local_id: 0x000300\n  editor_id: core:pkg_sandbox\n  keywords: []\n  data:\n    display_name: Sandbox\n    steps:\n      - conditions: []\n        procedure:\n          type: sandbox\n          radius_m: 4.0\n          dwell_s: 15.0\n",
         )
         .unwrap();
         fs::write(

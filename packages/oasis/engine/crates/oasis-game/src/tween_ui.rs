@@ -148,6 +148,7 @@ fn friendly_activity(posture: &str) -> &'static str {
         "sitting_poolside" => "Sitting by the pool",
         "wading" => "Wading in the pool",
         "warming_hands" => "Warming by the brazier",
+        "grooving" => "Grooving",
         "walking" | "running" => "Walking nearby",
         "dialogue" => "Speaking with you",
         _ => "Relaxing in The Sanctuary",

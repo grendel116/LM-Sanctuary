@@ -537,6 +537,73 @@ def _clean_override_data_for_yaml(
     return new_data
 
 
+def _rename_scalar(value: Any, old_id: str, new_id: str) -> Any:
+    if value == old_id:
+        return new_id
+    if isinstance(value, list):
+        return [_rename_scalar(item, old_id, new_id) for item in value]
+    if isinstance(value, dict):
+        return {
+            (new_id if key == old_id else key): _rename_scalar(item, old_id, new_id)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _iter_record_yaml_paths() -> list[Path]:
+    paths: list[Path] = []
+    for plugin_dir in sorted(PLUGINS_DIR.iterdir()):
+        if not plugin_dir.is_dir() or not plugin_dir.name.endswith((".oesm", ".oesp", ".oesl")):
+            continue
+        records_root = plugin_dir / "records"
+        scan_root = records_root if records_root.is_dir() else plugin_dir
+        for ypath in list(scan_root.rglob("*.yaml")) + list(scan_root.rglob("*.yml")):
+            if ypath.name in ("plugin.yaml", "elements.yaml"):
+                continue
+            paths.append(ypath)
+    return paths
+
+
+def _rename_editor_id_everywhere(old_id: str, new_id: str) -> int:
+    """Rewrite every exact-match EditorID reference across all plugin record YAMLs.
+
+    Exact scalar/key equality only — no substring or regex substitution. The defining
+    record keeps its plugin slot and local_id, so its computed FormID cannot move.
+    """
+    rewritten = 0
+    for ypath in _iter_record_yaml_paths():
+        docs: Any = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+        doc_list = docs if isinstance(docs, list) else [docs]
+        touched = False
+        for doc in doc_list:
+            if not isinstance(doc, dict):
+                continue
+            if doc.get("editor_id") == old_id:
+                doc["editor_id"] = new_id
+                touched = True
+            fields = ("override",)
+            for field in fields:
+                if doc.get(field) == old_id:
+                    doc[field] = new_id
+                    touched = True
+            if doc.get("data") is not None:
+                renamed_data = _rename_scalar(doc["data"], old_id, new_id)
+                if renamed_data != doc["data"]:
+                    doc["data"] = renamed_data
+                    touched = True
+            if doc.get("keywords") is not None:
+                renamed_kw = _rename_scalar(doc["keywords"], old_id, new_id)
+                if renamed_kw != doc["keywords"]:
+                    doc["keywords"] = renamed_kw
+                    touched = True
+        if touched:
+            ypath.write_text(yaml.safe_dump(docs, sort_keys=False), encoding="utf-8")
+            rewritten += 1
+    if rewritten == 0:
+        raise ValueError(f"No record YAML references EditorID '{old_id}'; nothing renamed")
+    return rewritten
+
+
 def _safe_file_stem(editor_id: str) -> str:
     return "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in editor_id)
 
@@ -738,6 +805,7 @@ _ALLOWED_CREATE_TYPES = {
     "BodyPhysics",
     "Animation",
     "BehaviorPackage",
+    "BehaviorAction",
     "Light",
     "WeatherProfile",
     "LocationGrade",
@@ -946,6 +1014,37 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
 
         updated_id = _run_staging_tx(_do_update)
         return {"updated_editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)}
+
+    if action == "rename":
+        old_id = str(body.get("editor_id") or "").strip()
+        new_id = _normalize_new_editor_id(body.get("new_editor_id") or "")
+        target = by_id.get(old_id)
+        if not target or target.get("deleted"):
+            raise ValueError(f"Record '{old_id}' not found")
+        if new_id == old_id:
+            raise ValueError("New Editor ID is identical to the current one")
+        if new_id in by_id:
+            raise ValueError(f"Editor ID '{new_id}' already exists; choose a unique Editor ID")
+        if target.get("record_type") in ("ResourcePoolDef", "Cell"):
+            raise ValueError(f"Cannot rename '{target.get('record_type')}' record from Object Window")
+        if target.get("defining_plugin") == "staging":
+            defining_file = PLUGINS_DIR / "staging.oesl" / "records" / "objects" / f"{_safe_file_stem(old_id)}.yaml"
+            if not defining_file.is_file():
+                raise ValueError(
+                    f"Staged record '{old_id}' must keep its defining file name aligned; "
+                    "re-save the form from the inspector before renaming"
+                )
+
+        def _do_rename() -> str:
+            _rename_editor_id_everywhere(old_id, new_id)
+            if target.get("defining_plugin") == "staging":
+                new_defining = defining_file.with_name(f"{_safe_file_stem(new_id)}.yaml")
+                if defining_file.is_file() and new_defining != defining_file:
+                    defining_file.rename(new_defining)
+            return new_id
+
+        renamed_id = _run_staging_tx(_do_rename)
+        return {"renamed_editor_id": renamed_id, **build_ck_catalog(cell_id=cell_id)}
 
     if action == "revert":
         editor_id = str(body.get("editor_id") or "").strip()

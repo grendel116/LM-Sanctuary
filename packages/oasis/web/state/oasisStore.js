@@ -665,6 +665,41 @@ export function openDeleteObjectModal(editorId) {
   });
 }
 
+export async function renameBaseObject(editorId, newEditorId) {
+  if (!editorId || !newEditorId) return null;
+  const st = oasisStore.get();
+  oasisStore.set({
+    formEditor: { ...st.formEditor, busy: true, error: null },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/object', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'rename',
+        cell_id: st.activeCellId,
+        editor_id: editorId,
+        new_editor_id: newEditorId,
+      }),
+    });
+    const nextId = res.renamed_editor_id || newEditorId;
+    oasisStore.set({
+      catalog: res,
+      inspectedFormId: st.inspectedFormId === editorId ? nextId : st.inspectedFormId,
+      selectedObjectId: st.selectedObjectId === editorId ? nextId : st.selectedObjectId,
+      error: null,
+      formEditor: { ...oasisStore.get().formEditor, busy: false, error: null },
+    });
+    notifyCkFeedback('ok', `Renamed ${editorId} → ${nextId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      formEditor: { ...oasisStore.get().formEditor, busy: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Rename failed: ${err.message}`);
+    throw err;
+  }
+}
+
 export async function createBaseObject(payload) {
   const st = oasisStore.get();
   try {

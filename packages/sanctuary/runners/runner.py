@@ -1321,6 +1321,7 @@ class BaseProgramRunner:
             budget_token = tools.current_turn_image_budget.set(turn_image_budget)
             plan_token = tools.current_plan_mode.set(is_plan_turn)
             approved_token = tools.current_approved_plan.set(approved_plan_md)
+            used_local_oh = shift.gear == "local"
             try:
                 final_response_text, oh_tool_calls = await loop.run_in_executor(
                     None,
@@ -1358,6 +1359,7 @@ class BaseProgramRunner:
                         f"downshifting baton to local.",
                         flush=True,
                     )
+                    used_local_oh = True
                     final_response_text, oh_tool_calls = await loop.run_in_executor(
                         None,
                         contextvars.copy_context().run,
@@ -1403,7 +1405,7 @@ class BaseProgramRunner:
 
             if (
                 shift.tool_band == "coding"
-                and shift.gear != "local"
+                and not used_local_oh
                 and not is_plan_turn
                 and final_response_text
                 and not final_response_text.startswith("Error:")

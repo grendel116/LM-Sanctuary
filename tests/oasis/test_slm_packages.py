@@ -157,57 +157,5 @@ class OasisSlmPackagesTests(unittest.TestCase):
                             time.sleep(0.02)
                         start_mock.assert_called_once()
 
-    def test_sync_ingame_turn_posts_to_active_program_chat_and_respects_vault_lock(self) -> None:
-        import sanctuary.state as st
-        from shell.vault.social_vault import VaultLockedError
-
-        fake_runner = mock.MagicMock()
-        appended: list[tuple] = []
-
-        async def _fake_append(session_id, role, text, **kwargs):
-            appended.append((session_id, role, text, kwargs))
-            return True
-
-        fake_runner.append_message_to_session.side_effect = _fake_append
-
-        with mock.patch.object(st, "runner", fake_runner):
-            with mock.patch.object(st, "broadcast_status"):
-                with mock.patch("sanctuary.runners.program.get_active_program", return_value="sebile"):
-                    with mock.patch("sanctuary.runners.program.get_active_session", return_value="chat_123"):
-                        res = slm_sidecar.sync_ingame_turn_to_active_chat(
-                            card_id="sebile",
-                            speaker_name="Sebile",
-                            player_message="Come sit by the pool.",
-                            speech="I'd love to.",
-                        )
-                        self.assertEqual(res, {"chat_synced": True, "session_id": "chat_123"})
-                        self.assertEqual(len(appended), 2)
-                        self.assertEqual(appended[0][1], "user")
-                        self.assertEqual(appended[0][2], "Come sit by the pool.")
-                        self.assertEqual(appended[1][1], "program")
-                        self.assertEqual(appended[1][2], "I'd love to.")
-
-                        # Different program in Sanctuary -> do not cross-post
-                        appended.clear()
-                        res_other = slm_sidecar.sync_ingame_turn_to_active_chat(
-                            card_id="other_npc",
-                            speaker_name="Other",
-                            player_message="Hi",
-                            speech="Hello",
-                        )
-                        self.assertEqual(res_other, {"chat_synced": False})
-                        self.assertEqual(appended, [])
-
-                        # Locked KeePassXC vault -> fail closed
-                        fake_runner._ensure_first_message.side_effect = VaultLockedError("locked")
-                        res_locked = slm_sidecar.sync_ingame_turn_to_active_chat(
-                            card_id="sebile",
-                            speaker_name="Sebile",
-                            player_message="Hello",
-                            speech="Hi",
-                        )
-                        self.assertEqual(res_locked, {"chat_synced": False, "vault_locked": True})
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -23,12 +23,14 @@ class SlmSidecarDialogueTests(unittest.TestCase):
             package_id="sanctuary:pkg_sebile_dialogue",
             goal_directive="Speak warmly with Visitor.",
             allowed_actions=["stay", "sit_lounge"],
+            action_priorities={"stay": 1, "sit_lounge": 5},
             perception={"posture": "sitting_poolside"},
             player_message=None,
             history=[],
             trigger="talk_open",
         )
         self.assertIn("Greet them warmly", msgs[-1]["content"])
+        self.assertIn('Preference order when multiple actions fit: ["sit_lounge", "stay"]', msgs[0]["content"])
 
         act, spk = slm_sidecar._parse_slm_json_response(
             '<think>pondering</think>\n```json\n{"action": "sit_lounge", "speech": "*smiles* The water is warm tonight."}\n```',
@@ -66,7 +68,6 @@ class SlmSidecarDialogueTests(unittest.TestCase):
                 return_value=("http://127.0.0.1:1234", {"Content-Type": "application/json"}),
             ),
             patch.object(slm_sidecar._HTTP, "post", return_value=fake_resp),
-            patch.object(slm_sidecar, "sync_ingame_turn_to_active_chat", return_value={"synced": False}),
         ):
             res = slm_sidecar.decide_package_action(
                 {

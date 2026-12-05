@@ -62,7 +62,7 @@ function renderFormInspector(
   doc,
   bodyEl,
   state,
-  { onIsolateMesh, onPlaceInCell, onSaveForm, onRevertForm, onSendToProgram, onClose }
+  { onIsolateMesh, onPlaceInCell, onSaveForm, onRevertForm, onSendToProgram, onRenameObject, onClose }
 ) {
   const records = state.catalog?.records || [];
   const rec = records.find((r) => r.editor_id === state.inspectedFormId) || null;
@@ -100,7 +100,76 @@ function renderFormInspector(
     th.textContent = k;
     const td = doc.createElement('td');
     td.className = k === 'Editor ID' || k === 'Form ID' || k === 'Source YAML' ? 'oasis-mono' : '';
-    td.textContent = v;
+    if (k === 'Editor ID' && rec.record_type !== 'ResourcePoolDef' && rec.record_type !== 'Cell') {
+      const renderDisplay = () => {
+        td.replaceChildren();
+        const wrapRow = doc.createElement('span');
+        wrapRow.style.display = 'inline-flex';
+        wrapRow.style.alignItems = 'center';
+        wrapRow.style.gap = '8px';
+        const valSpan = doc.createElement('span');
+        valSpan.textContent = v;
+        const editBtn = doc.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'oasis-btn';
+        editBtn.dataset.formAction = 'edit-editor-id';
+        editBtn.disabled = Boolean(fe.busy);
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', () => {
+          td.replaceChildren();
+          const editRow = doc.createElement('span');
+          editRow.style.display = 'inline-flex';
+          editRow.style.alignItems = 'center';
+          editRow.style.gap = '6px';
+          const inp = doc.createElement('input');
+          inp.type = 'text';
+          inp.className = 'oasis-shader-input oasis-mono';
+          inp.dataset.formField = 'editor-id-edit';
+          inp.value = rec.editor_id;
+          inp.disabled = Boolean(fe.busy);
+          const saveBtn = doc.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.className = 'oasis-btn oasis-btn-accent';
+          saveBtn.dataset.formAction = 'save-editor-id';
+          saveBtn.disabled = Boolean(fe.busy);
+          saveBtn.textContent = 'Save';
+          const cancelBtn = doc.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'oasis-btn';
+          cancelBtn.dataset.formAction = 'cancel-editor-id';
+          cancelBtn.disabled = Boolean(fe.busy);
+          cancelBtn.textContent = 'Cancel';
+          const submit = () => {
+            const next = inp.value.trim();
+            if (!next || next === rec.editor_id) {
+              renderDisplay();
+              return;
+            }
+            void onRenameObject?.(rec.editor_id, next);
+          };
+          saveBtn.addEventListener('click', submit);
+          cancelBtn.addEventListener('click', renderDisplay);
+          inp.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              submit();
+            } else if (ev.key === 'Escape') {
+              ev.preventDefault();
+              renderDisplay();
+            }
+          });
+          editRow.append(inp, saveBtn, cancelBtn);
+          td.appendChild(editRow);
+          inp.focus();
+          inp.select?.();
+        });
+        wrapRow.append(valSpan, editBtn);
+        td.appendChild(wrapRow);
+      };
+      renderDisplay();
+    } else {
+      td.textContent = v;
+    }
     tr.append(th, td);
     tbody.appendChild(tr);
   }
@@ -399,6 +468,7 @@ const CREATE_CATEGORIES = [
   'BodyPhysics',
   'Animation',
   'BehaviorPackage',
+  'BehaviorAction',
   'WeatherProfile',
   'LocationGrade',
   'ShaderFeatureOverride',
@@ -548,6 +618,57 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       return;
     }
 
+    if (cat === 'BehaviorAction') {
+      const defaults = {
+        display_name: 'Custom behavior',
+        curious: false,
+        special: false,
+        procedure: {
+          type: 'set_posture',
+          posture: 'standing',
+        },
+      };
+      const ta = doc.createElement('textarea');
+      ta.className = 'oasis-code-block';
+      ta.style.minBlockSize = '140px';
+      ta.style.inlineSize = '100%';
+      ta.value = JSON.stringify(defaults, null, 2);
+      fieldsHost.appendChild(ta);
+      activeCollector = () => ({
+        record_type: 'BehaviorAction',
+        data: JSON.parse(ta.value || '{}'),
+      });
+      return;
+    }
+
+    if (cat === 'BehaviorPackage') {
+      const defaults = {
+        display_name: 'Custom behavior package',
+        steps: [
+          {
+            conditions: [],
+            procedure: {
+              type: 'sandbox',
+              radius_m: 6.0,
+              dwell_s: 16.0,
+              preferred_refs: [],
+            },
+          },
+        ],
+      };
+      const ta = doc.createElement('textarea');
+      ta.className = 'oasis-code-block';
+      ta.style.minBlockSize = '140px';
+      ta.style.inlineSize = '100%';
+      ta.value = JSON.stringify(defaults, null, 2);
+      fieldsHost.appendChild(ta);
+      activeCollector = () => ({
+        record_type: 'BehaviorPackage',
+        data: JSON.parse(ta.value || '{}'),
+      });
+      return;
+    }
+
     if (cat === 'Animation') {
       const clipInp = doc.createElement('input');
       clipInp.type = 'text';
@@ -661,7 +782,9 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       cat === 'ShaderFeatureOverride' ||
       cat === 'Skeleton' ||
       cat === 'BodyPreset' ||
-      cat === 'BodyPhysics'
+      cat === 'BodyPhysics' ||
+      cat === 'BehaviorPackage' ||
+      cat === 'BehaviorAction'
     ) {
       const defaults =
         cat === 'WeatherProfile'
@@ -1058,6 +1181,7 @@ export function syncCkModalDialog(
     onSendToProgram,
     onCreateObject,
     onConfirmDeleteObject,
+    onRenameObject,
     onRefreshSlm,
     onStartSlm,
     onStopSlm,
@@ -1109,6 +1233,7 @@ export function syncCkModalDialog(
       onSaveForm,
       onRevertForm,
       onSendToProgram,
+      onRenameObject,
       onClose,
     });
   } else if (active === 'character_rig') {

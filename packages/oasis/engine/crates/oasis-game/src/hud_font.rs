@@ -510,6 +510,47 @@ pub fn build_hud_vertices(
 
     // 3. Sanctuary-styled 3D Speech Bubbles & In-World Dialogue Composer
     if let Some(beh) = behavior {
+        for (actor_id, marker) in &beh.thought_markers {
+            let Some(ent) = entities.iter().find(|e| e.ref_id == *actor_id) else {
+                continue;
+            };
+            let head_h = if ent.posture.starts_with("sitting") { 1.46 } else { 1.86 };
+            let anchor = [ent.position[0], ent.position[1] + head_h + 0.28, ent.position[2]];
+            let Some((sx, sy, _)) = project_world(anchor, vp, sw, sh) else {
+                continue;
+            };
+            let fade = (marker.ttl_s / 1.6).clamp(0.0, 1.0);
+            let cues = [
+                (marker.curious, "?", [0.70, 0.82, 1.0, 0.98 * fade]),
+                (marker.special, "!", [1.0, 0.78, 0.34, 0.98 * fade]),
+            ];
+            let cue_count = cues.iter().filter(|(active, _, _)| *active).count() as f32;
+            let mut cue_index = 0.0;
+            for (active, glyph, color) in cues {
+                if !active {
+                    continue;
+                }
+                let x = sx - cue_count * 19.0 + 2.0 + cue_index * 38.0;
+                let y = sy - 18.0;
+                push_quad(
+                    &mut verts,
+                    x,
+                    y,
+                    34.0,
+                    36.0,
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                    [0.07, 0.06, 0.10, 0.76 * fade],
+                    1.0,
+                    34.0 / 36.0,
+                    sw,
+                    sh,
+                );
+                push_text(&mut verts, glyph, x + 10.0, y + 5.0, 2.0, color, sw, sh);
+                cue_index += 1.0;
+            }
+        }
+
         for (actor_id, bubble) in &beh.bubbles {
             if beh.dialogue.partner_ref_id.as_deref() == Some(actor_id.as_str()) {
                 continue;

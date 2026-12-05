@@ -439,52 +439,6 @@ def ensure_slm_sidecar_started_async(
     return {**slm_status_dict(), "auto_action": action}
 
 
-def sync_ingame_turn_to_active_chat(
-    *,
-    card_id: str | None,
-    speaker_name: str,
-    player_message: str | None,
-    speech: str,
-) -> dict[str, Any]:
-    """Appends an in-game dialogue turn to the active Sanctuary program chat if it matches card_id."""
-    if not card_id or not player_message:
-        return {"chat_synced": False}
-    try:
-        import sanctuary.state as st
-        from sanctuary.runners.program import get_active_program, get_active_session
-        from shell.vault.social_vault import VaultLockedError
-    except Exception:
-        return {"chat_synced": False}
-
-    if getattr(st, "runner", None) is None:
-        return {"chat_synced": False}
-
-    active_prog = str(get_active_program() or "").strip().lower()
-    if card_id.strip().lower() != active_prog:
-        return {"chat_synced": False}
-
-    session_id = str(get_active_session() or "default").strip() or "default"
-    try:
-        st.runner._ensure_first_message(session_id)
-        st.run_async(st.runner.append_message_to_session(session_id, "user", player_message))
-        if speech:
-            st.run_async(
-                st.runner.append_message_to_session(
-                    session_id,
-                    "program",
-                    speech,
-                    sender_id=active_prog,
-                    sender_name=speaker_name,
-                )
-            )
-        st.broadcast_status()
-        return {"chat_synced": True, "session_id": session_id}
-    except VaultLockedError:
-        return {"chat_synced": False, "vault_locked": True}
-    except Exception:
-        return {"chat_synced": False}
-
-
 def clear_actor_turns(actor_id: str | None = None) -> None:
     with _TURNS_LOCK:
         if actor_id:
@@ -523,6 +477,7 @@ def build_slm_messages(
     package_id: str,
     goal_directive: str,
     allowed_actions: list[str],
+    action_priorities: dict[str, int] | None = None,
     perception: dict[str, Any],
     player_message: str | None,
     history: list[dict[str, str]],
@@ -542,9 +497,19 @@ def build_slm_messages(
     elif inline_persona:
         sys_parts.append(f"Persona: {inline_persona}")
 
+    priority_order = sorted(
+        (action for action in allowed_actions if action in (action_priorities or {})),
+        key=lambda action: (-int(action_priorities[action]), allowed_actions.index(action)),
+    )
+    priority_note = (
+        f"Preference order when multiple actions fit: {json.dumps(priority_order)}. "
+        "Treat this as a preference, not a requirement; follow the visitor's request and current situation."
+        if priority_order
+        else ""
+    )
     sys_parts.append(
         f"Active BehaviorPackage ({package_id}): {goal_directive}\n"
-        f"Pick one action strictly from {json.dumps(allowed_actions)}.\n"
+        f"Pick one action strictly from {json.dumps(allowed_actions)}. {priority_note}\n"
         "Respond with JSON only: {\"action\": string, \"speech\": \"1-2 short natural spoken sentences only, no asterisks or stage directions\"}. /no_think"
     )
     messages: list[dict[str, str]] = [{"role": "system", "content": "\n".join(sys_parts)}]
@@ -593,6 +558,12 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
     goal_directive = str(payload.get("goal_directive") or "Respond naturally.").strip()
     raw_allowed = payload.get("allowed_actions") or ["stay"]
     allowed_actions = [str(a).strip() for a in raw_allowed if str(a).strip()] or ["stay"]
+    raw_priorities = payload.get("action_priorities")
+    action_priorities = (
+        {str(action): int(priority) for action, priority in raw_priorities.items()}
+        if isinstance(raw_priorities, dict)
+        else {}
+    )
     perception = payload.get("perception") if isinstance(payload.get("perception"), dict) else {}
     player_message = str(payload.get("player_message") or "").strip() or None
     trigger = str(payload.get("trigger") or "periodic").strip()
@@ -645,23 +616,17 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
             lower = player_message.lower()
             chosen = default_action
             intent_keywords = (
-                (("couch", "lounge", "sofa"), "sit_lounge"),
-                (("pool", "edge", "ledge"), "sit_poolside"),
-                (("water", "wade", "dip", "swim"), "wade_in_pool"),
-                (("warm", "fire", "brazier", "cold"), "warm_at_brazier"),
-                (("roam", "walk", "stroll", "around"), "roam_sanctuary"),
-                (("come", "here", "closer"), "come_to_player"),
+                (("couch", "lounge", "chair", "sofa"), "core:act_sit_chair"),
+                (("pool", "edge", "ledge"), "core:act_sit_ledge"),
+                (("water", "wade", "dip", "swim"), "core:act_wade"),
+                (("warm", "fire", "brazier", "cold"), "core:act_warm"),
+                (("roam", "walk", "stroll", "around"), "core:act_roam"),
+                (("come", "here", "closer"), "core:act_come"),
             )
             for words, cand in intent_keywords:
                 if cand in allowed_actions and any(w in lower for w in words):
                     chosen = cand
                     break
-            sync_meta = sync_ingame_turn_to_active_chat(
-                card_id=card_id,
-                speaker_name=speaker_name,
-                player_message=player_message,
-                speech="",
-            )
             return {
                 "ok": True,
                 "source": "offline_notice",
@@ -670,7 +635,6 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
                 "action": chosen,
                 "speech": "",
                 "offline_notice": notice,
-                **sync_meta,
             }
         return {
             "ok": True,
@@ -692,6 +656,7 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
         package_id=package_id,
         goal_directive=goal_directive,
         allowed_actions=allowed_actions,
+        action_priorities=action_priorities,
         perception=perception,
         player_message=player_message,
         history=history,
@@ -726,15 +691,6 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
             if speech:
                 buf.append({"role": "assistant", "content": speech})
 
-    sync_meta: dict[str, Any] = {}
-    if trigger == "player_chat" and player_message:
-        sync_meta = sync_ingame_turn_to_active_chat(
-            card_id=card_id,
-            speaker_name=speaker_name,
-            player_message=player_message,
-            speech=speech,
-        )
-
     return {
         "ok": True,
         "source": "slm",
@@ -742,5 +698,4 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
         "theme": theme,
         "action": chosen_action,
         "speech": speech,
-        **sync_meta,
     }

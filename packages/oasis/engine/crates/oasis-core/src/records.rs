@@ -63,6 +63,7 @@ pub enum RecordType {
     Animation,
     MonsterRecipe,
     BehaviorPackage,
+    BehaviorAction,
     Light,
     Cell,
     WeatherProfile,
@@ -201,6 +202,14 @@ fn default_decision_interval_s() -> f32 {
     18.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_sandbox_interact_radius_m() -> f32 {
+    6.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PackageCondition {
@@ -208,6 +217,15 @@ pub enum PackageCondition {
     PlayerDistanceMaxM { meters: f32 },
     PlayerDistanceMinM { meters: f32 },
     PlayerPosturePrefix { prefix: String },
+    /// True when ANY nearby entity (player included) holds a posture prefix —
+    /// the dance-contagion condition. `value: false` inverts it so a
+    /// long-running step can yield to a higher dance step.
+    NearbyActorPosturePrefix {
+        prefix: String,
+        meters: f32,
+        #[serde(default = "default_true")]
+        value: bool,
+    },
     ActorTempBelowK { temp_k: f32 },
     ActorTempAboveK { temp_k: f32 },
     ActorWetnessAbove { ratio: f32 },
@@ -217,8 +235,14 @@ pub enum PackageCondition {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PackageProcedure {
+    Idle,
     DialogueConverse,
     CompanionSitNearPlayer { max_dist_m: f32 },
+    SitNearest {
+        max_dist_m: f32,
+        #[serde(default)]
+        posture: String,
+    },
     SitAtActivator {
         target_ref: String,
         #[serde(default)]
@@ -227,12 +251,36 @@ pub enum PackageProcedure {
     },
     WarmAtBrazier { max_dist_m: f32 },
     WadeInPool,
+    Dance { duration_s: f32 },
+    JoinDance { radius_m: f32 },
+    ApproachPlayer { run: bool },
+    PulseField { intensity: f32 },
     Sandbox {
         radius_m: f32,
         dwell_s: f32,
         #[serde(default)]
         preferred_refs: Vec<String>,
+        #[serde(default = "default_sandbox_interact_radius_m")]
+        interact_radius_m: f32,
     },
+    /// Force the actor's posture directly (e.g. `grooving`) so NPC dance
+    /// contagion uses the same mechanism the player's Key G path uses.
+    SetPosture { posture: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BehaviorStep {
+    /// All conditions must hold for this step to run.
+    #[serde(default)]
+    pub conditions: Vec<PackageCondition>,
+    pub procedure: PackageProcedure,
+    #[serde(default)]
+    pub curious: bool,
+    #[serde(default)]
+    pub special: bool,
+    /// Per-step SLM brain; falls back to the package-level brain when absent.
+    #[serde(default)]
+    pub slm_brain: Option<SlmBrainConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -246,6 +294,8 @@ pub struct SlmBrainConfig {
     pub goal_directive: String,
     #[serde(default)]
     pub allowed_actions: Vec<String>,
+    #[serde(default)]
+    pub action_priorities: BTreeMap<String, i32>,
     #[serde(default = "default_decision_interval_s")]
     pub decision_interval_s: f32,
     #[serde(default)]
@@ -482,11 +532,21 @@ pub enum ResolvedRecordData {
     },
     BehaviorPackage {
         display_name: String,
-        #[serde(default)]
-        conditions: Vec<PackageCondition>,
-        procedure: PackageProcedure,
+        /// Fallback brain applied to every step that has none of its own.
         #[serde(default)]
         slm_brain: Option<SlmBrainConfig>,
+        /// Ordered priority stack; first step whose conditions hold runs.
+        /// Required (no default) so pre-`steps` flat packages fail loudly
+        /// at compile instead of silently doing nothing.
+        steps: Vec<BehaviorStep>,
+    },
+    BehaviorAction {
+        display_name: String,
+        procedure: PackageProcedure,
+        #[serde(default)]
+        curious: bool,
+        #[serde(default)]
+        special: bool,
     },
     Light {
         display_name: String,
@@ -601,6 +661,52 @@ pub struct SelectionPriorityConfig {
     pub direct_ray_bonus: f32,
     pub sticky_previous_bonus: f32,
     pub actor_bonus: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResolvedRecordData;
+
+    #[test]
+    fn behavior_action_cues_are_independent_and_default_off() {
+        for (curious, special) in [
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+        ] {
+            let data = serde_json::json!({
+                "kind": "behavior_action",
+                "display_name": "Test action",
+                "procedure": { "type": "idle" },
+                "curious": curious,
+                "special": special,
+            });
+            let parsed: ResolvedRecordData = serde_json::from_value(data).unwrap();
+            assert!(matches!(
+                parsed,
+                ResolvedRecordData::BehaviorAction {
+                    curious: parsed_curious,
+                    special: parsed_special,
+                    ..
+                } if parsed_curious == curious && parsed_special == special
+            ));
+        }
+
+        let legacy = serde_json::json!({
+            "kind": "behavior_action",
+            "display_name": "Legacy action",
+            "procedure": { "type": "idle" },
+        });
+        assert!(matches!(
+            serde_json::from_value::<ResolvedRecordData>(legacy).unwrap(),
+            ResolvedRecordData::BehaviorAction {
+                curious: false,
+                special: false,
+                ..
+            }
+        ));
+    }
 }
 
 impl Default for SelectionPriorityConfig {

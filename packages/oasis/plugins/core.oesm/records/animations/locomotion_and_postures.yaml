@@ -365,3 +365,101 @@
       Hand.L:
         - { time_s: 0.00, rot_deg: [0.0, 0.0, 0.0] }
         - { time_s: 1.60, rot_deg: [0.0, 0.0, 0.0] }
+
+- record_type: "Animation"
+  local_id: 0x00071C
+  editor_id: "core:anim_groove_dance"
+  keywords: []
+  data:
+    clip_name: "groove_dance"
+    category: "Emote"
+    duration_s: 1.6
+    looping: true
+    full_body: true
+    tracks:
+      Pelvis:
+        - { time_s: 0.00, rot_deg: [0.0, 8.0, 5.0], pos_offset: [0.04, 0.0, 0.0] }
+        - { time_s: 0.40, rot_deg: [4.0, 0.0, 0.0], pos_offset: [0.0, -0.04, 0.0] }
+        - { time_s: 0.80, rot_deg: [0.0, -8.0, -5.0], pos_offset: [-0.04, 0.0, 0.0] }
+        - { time_s: 1.20, rot_deg: [4.0, 0.0, 0.0], pos_offset: [0.0, -0.04, 0.0] }
+        - { time_s: 1.60, rot_deg: [0.0, 8.0, 5.0], pos_offset: [0.04, 0.0, 0.0] }
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-2.0, -5.0, -4.0] }
+        - { time_s: 0.40, rot_deg: [3.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [-2.0, 5.0, 4.0] }
+        - { time_s: 1.20, rot_deg: [3.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [-2.0, -5.0, -4.0] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [0.0, -6.0, -3.0] }
+        - { time_s: 0.40, rot_deg: [4.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [0.0, 6.0, 3.0] }
+        - { time_s: 1.20, rot_deg: [4.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [0.0, -6.0, -3.0] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.0, -8.0, -4.0] }
+        - { time_s: 0.40, rot_deg: [-3.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [2.0, 8.0, 4.0] }
+        - { time_s: 1.20, rot_deg: [-3.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [2.0, -8.0, -4.0] }
+      Head:
+        - { time_s: 0.00, rot_deg: [-4.0, 6.0, 4.0] }
+        - { time_s: 0.40, rot_deg: [8.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [-4.0, -6.0, -4.0] }
+        - { time_s: 1.20, rot_deg: [8.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [-4.0, 6.0, 4.0] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-28.0, 18.0, 20.0] }
+        - { time_s: 0.40, rot_deg: [-16.0, 12.0, 12.0] }
+        - { time_s: 0.80, rot_deg: [-36.0, 22.0, 28.0] }
+        - { time_s: 1.20, rot_deg: [-16.0, 12.0, 12.0] }
+        - { time_s: 1.60, rot_deg: [-28.0, 18.0, 20.0] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-68.0, 0.0, 10.0] }
+        - { time_s: 0.40, rot_deg: [-52.0, 0.0, 6.0] }
+        - { time_s: 0.80, rot_deg: [-82.0, 0.0, 14.0] }
+        - { time_s: 1.20, rot_deg: [-52.0, 0.0, 6.0] }
+        - { time_s: 1.60, rot_deg: [-68.0, 0.0, 10.0] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [6.0, 0.0, -8.0] }
+        - { time_s: 0.80, rot_deg: [-8.0, 0.0, 10.0] }
+        - { time_s: 1.60, rot_deg: [6.0, 0.0, -8.0] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-36.0, -22.0, -28.0] }
+        - { time_s: 0.40, rot_deg: [-16.0, -12.0, -12.0] }
+        - { time_s: 0.80, rot_deg: [-28.0, -18.0, -20.0] }
+        - { time_s: 1.20, rot_deg: [-16.0, -12.0, -12.0] }
+        - { time_s: 1.60, rot_deg: [-36.0, -22.0, -28.0] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-82.0, 0.0, -14.0] }
+        - { time_s: 0.40, rot_deg: [-52.0, 0.0, -6.0] }
+        - { time_s: 0.80, rot_deg: [-68.0, 0.0, -10.0] }
+        - { time_s: 1.20, rot_deg: [-52.0, 0.0, -6.0] }
+        - { time_s: 1.60, rot_deg: [-82.0, 0.0, -14.0] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [-8.0, 0.0, -10.0] }
+        - { time_s: 0.80, rot_deg: [6.0, 0.0, 8.0] }
+        - { time_s: 1.60, rot_deg: [-8.0, 0.0, -10.0] }
+      Thigh.L:
+        - { time_s: 0.00, rot_deg: [-6.0, 0.0, 4.0] }
+        - { time_s: 0.40, rot_deg: [-14.0, 0.0, 2.0] }
+        - { time_s: 0.80, rot_deg: [-4.0, 0.0, -3.0] }
+        - { time_s: 1.20, rot_deg: [-14.0, 0.0, 2.0] }
+        - { time_s: 1.60, rot_deg: [-6.0, 0.0, 4.0] }
+      Calf.L:
+        - { time_s: 0.00, rot_deg: [12.0, 0.0, 0.0] }
+        - { time_s: 0.40, rot_deg: [26.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [8.0, 0.0, 0.0] }
+        - { time_s: 1.20, rot_deg: [26.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [12.0, 0.0, 0.0] }
+      Thigh.R:
+        - { time_s: 0.00, rot_deg: [-4.0, 0.0, 3.0] }
+        - { time_s: 0.40, rot_deg: [-14.0, 0.0, -2.0] }
+        - { time_s: 0.80, rot_deg: [-6.0, 0.0, -4.0] }
+        - { time_s: 1.20, rot_deg: [-14.0, 0.0, -2.0] }
+        - { time_s: 1.60, rot_deg: [-4.0, 0.0, 3.0] }
+      Calf.R:
+        - { time_s: 0.00, rot_deg: [8.0, 0.0, 0.0] }
+        - { time_s: 0.40, rot_deg: [26.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [12.0, 0.0, 0.0] }
+        - { time_s: 1.20, rot_deg: [26.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [8.0, 0.0, 0.0] }

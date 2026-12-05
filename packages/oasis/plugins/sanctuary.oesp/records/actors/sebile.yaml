@@ -31,10 +31,7 @@ data:
     program_id: "sebile"
     default_posture: "sitting_poolside"
     packages:
-      - "sanctuary:pkg_sebile_dialogue"
-      - "sanctuary:pkg_sebile_companion_sit"
-      - "sanctuary:pkg_sebile_warm_up"
-      - "sanctuary:pkg_sebile_poolside_sandbox"
+      - "sanctuary:pkg_sebile_package"
   body_parts:
     body:
       material_mg: { Bio: 44000000, H2O: 11000000, Ca: 3200000 }

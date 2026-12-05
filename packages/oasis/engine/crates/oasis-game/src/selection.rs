@@ -16,7 +16,7 @@ pub enum SelectionAction {
         posture: String,
     },
     WarmHands,
-    InspectGate(String),
+    InspectGate,
     PickupWearable(String),
     LiftOnly,
 }
@@ -36,6 +36,7 @@ pub struct FocusedTarget {
     pub action: SelectionAction,
     pub lift_body_idx: Option<usize>,
     pub lift_local_anchor: [f32; 3],
+    #[allow(dead_code)]
     pub heavy_unliftable_mass_kg: Option<f32>,
 }
 
@@ -683,7 +684,7 @@ pub fn evaluate_selection_entities(
                                 clean_title,
                                 Some("Sealed Portal · Next Exploration Zone".to_string()),
                                 format!("[F] {}", act.prompt),
-                                SelectionAction::InspectGate(ent.ref_id.clone()),
+                                SelectionAction::InspectGate,
                             )
                         } else {
                             let clean_title = act

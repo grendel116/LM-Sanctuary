@@ -11,7 +11,7 @@ use oasis_core::form_id::FormId;
 use oasis_core::opak::OpakArchive;
 use oasis_core::pools::{PoolAuditReport, PoolBucket, ResourcePools};
 use oasis_core::records::{
-    CompiledPluginInfo, FlickerCurve, LightFlag, LightKind, MindController, PackageCondition,
+    BehaviorStep, CompiledPluginInfo, FlickerCurve, LightFlag, LightKind, MindController,
     PackageProcedure, PartComposition, ResolvedRecordData, SlmBrainConfig, WaterPoolSpec,
 };
 use rand_chacha::ChaCha8Rng;
@@ -96,9 +96,17 @@ pub struct PendingSeatTarget {
 pub struct BehaviorPackageDef {
     pub editor_id: String,
     pub display_name: String,
-    pub conditions: Vec<PackageCondition>,
-    pub procedure: PackageProcedure,
     pub slm_brain: Option<SlmBrainConfig>,
+    pub steps: Vec<BehaviorStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BehaviorActionDef {
+    pub editor_id: String,
+    pub display_name: String,
+    pub procedure: PackageProcedure,
+    pub curious: bool,
+    pub special: bool,
 }
 
 fn default_quat() -> [f32; 4] {
@@ -297,6 +305,7 @@ pub struct SimWorld {
     pub entities: Vec<SimEntity>,
     pub lights: Vec<SimLight>,
     pub behavior_packages: BTreeMap<String, BehaviorPackageDef>,
+    pub behavior_actions: BTreeMap<String, BehaviorActionDef>,
     pub shader_features: Vec<ShaderFeatureState>,
     pub events: Vec<SimEvent>,
     pub player_trail: VecDeque<[f32; 3]>,
@@ -952,6 +961,7 @@ impl SimWorld {
         };
 
         let mut behavior_packages = BTreeMap::new();
+        let mut behavior_actions = BTreeMap::new();
         let mut monster_recipes = BTreeMap::new();
         for rec in &archive.payload.records {
             if rec.deleted || rec.disabled {
@@ -959,9 +969,8 @@ impl SimWorld {
             }
             if let ResolvedRecordData::BehaviorPackage {
                 display_name,
-                conditions,
-                procedure,
                 slm_brain,
+                steps,
             } = &rec.data
             {
                 behavior_packages.insert(
@@ -969,9 +978,25 @@ impl SimWorld {
                     BehaviorPackageDef {
                         editor_id: rec.editor_id.clone(),
                         display_name: display_name.clone(),
-                        conditions: conditions.clone(),
-                        procedure: procedure.clone(),
                         slm_brain: slm_brain.clone(),
+                        steps: steps.clone(),
+                    },
+                );
+            } else if let ResolvedRecordData::BehaviorAction {
+                display_name,
+                procedure,
+                curious,
+                special,
+            } = &rec.data
+            {
+                behavior_actions.insert(
+                    rec.editor_id.clone(),
+                    BehaviorActionDef {
+                        editor_id: rec.editor_id.clone(),
+                        display_name: display_name.clone(),
+                        procedure: procedure.clone(),
+                        curious: *curious,
+                        special: *special,
                     },
                 );
             } else if let ResolvedRecordData::MonsterRecipe {
@@ -1028,6 +1053,7 @@ impl SimWorld {
             entities,
             lights,
             behavior_packages,
+            behavior_actions,
             shader_features,
             events: Vec::new(),
             player_trail: VecDeque::with_capacity(32),

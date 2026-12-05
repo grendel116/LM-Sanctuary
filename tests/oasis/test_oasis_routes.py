@@ -249,6 +249,32 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         rev_sword = next(r for r in rev_form.get_json()["records"] if r["editor_id"] == "sanctuary:item_short_sword")
         self.assertEqual(rev_sword["winning_plugin"], "sanctuary")
 
+        # Rename keeps FormID fixed and rewrites all references (staged record)
+        rename_res = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "rename", "editor_id": "staging:item_test_urn", "new_editor_id": "staging:item_urn_renamed"},
+        )
+        self.assertEqual(rename_res.status_code, 200, msg=rename_res.get_data(as_text=True))
+        rename_data = rename_res.get_json()
+        old_rec = next((r for r in rename_data["records"] if r["editor_id"] == "staging:item_test_urn"), None)
+        self.assertIsNone(old_rec)
+        new_rec = next(r for r in rename_data["records"] if r["editor_id"] == "staging:item_urn_renamed")
+        self.assertEqual(new_rec["record_type"], "Item")
+
+        # Fail-loud: rename to an existing EditorID
+        bad_rename = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "rename", "editor_id": "staging:item_urn_renamed", "new_editor_id": "core:item_plush_cushion"},
+        )
+        self.assertEqual(bad_rename.status_code, 400)
+
+        # Refuse renaming Cell / ResourcePoolDef
+        bad_cell_rename = self.client.post(
+            "/api/oasis/ck/object",
+            json={"action": "rename", "editor_id": "sanctuary:cell_sanctuary_pool", "new_editor_id": "staging:cell_new"},
+        )
+        self.assertEqual(bad_cell_rename.status_code, 400)
+
         # Delete staged object & delete master object (removing placed_refs cleanly)
         del_staged = self.client.post(
             "/api/oasis/ck/object",

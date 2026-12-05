@@ -1,4 +1,6 @@
-use oasis_core::records::{ActivatorKind, MindController, PackageCondition, PackageProcedure};
+use oasis_core::records::{
+    ActivatorKind, BehaviorStep, MindController, PackageCondition, PackageProcedure,
+};
 use oasis_core::skeleton::quat_rotate_vec3;
 use oasis_sim::{pick_roam_point, ActorIntent, BehaviorPackageDef, SimEntity, SimWorld};
 use std::collections::BTreeMap;
@@ -10,12 +12,17 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct ActiveSpeechBubble {
-    pub actor_ref_id: String,
     pub speaker_name: String,
     pub speech: String,
     pub accent_rgb: [f32; 3],
     pub ttl_s: f32,
-    pub max_ttl_s: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveThoughtMarker {
+    pub curious: bool,
+    pub special: bool,
+    pub ttl_s: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -118,10 +125,12 @@ impl DialogueUiState {
 #[derive(Debug, Clone, Default)]
 pub struct ActorPackageRuntime {
     pub active_package_id: Option<String>,
+    pub active_step_idx: usize,
     pub package_elapsed_s: f32,
     pub slm_timer_s: f32,
     pub sandbox_timer_s: f32,
     pub sandbox_cursor: usize,
+    pub dance_remaining_s: f32,
     pub in_flight: bool,
     pub beckon_remaining_s: f32,
     pub beckon_retarget_s: f32,
@@ -142,6 +151,7 @@ pub struct SlmDecisionResult {
 pub struct BehaviorSystem {
     pub actors: BTreeMap<String, ActorPackageRuntime>,
     pub bubbles: BTreeMap<String, ActiveSpeechBubble>,
+    pub thought_markers: BTreeMap<String, ActiveThoughtMarker>,
     pub dialogue: DialogueUiState,
     pub next_req_seq: u64,
     pub pending_results: Arc<Mutex<Vec<SlmDecisionResult>>>,
@@ -152,6 +162,7 @@ impl Default for BehaviorSystem {
         Self {
             actors: BTreeMap::new(),
             bubbles: BTreeMap::new(),
+            thought_markers: BTreeMap::new(),
             dialogue: DialogueUiState::default(),
             next_req_seq: 0,
             pending_results: Arc::new(Mutex::new(Vec::new())),
@@ -181,6 +192,7 @@ pub fn eval_condition(
     cond: &PackageCondition,
     actor: &SimEntity,
     player: &SimEntity,
+    entities: &[SimEntity],
     in_dialogue: bool,
     player_weapon_drawn: bool,
 ) -> bool {
@@ -190,6 +202,15 @@ pub fn eval_condition(
         PackageCondition::PlayerDistanceMaxM { meters } => dist <= *meters,
         PackageCondition::PlayerDistanceMinM { meters } => dist >= *meters,
         PackageCondition::PlayerPosturePrefix { prefix } => player.posture.starts_with(prefix),
+        // Dance contagion: any nearby entity (player included) holds the posture.
+        PackageCondition::NearbyActorPosturePrefix { prefix, meters, value } => {
+            let nearby = entities.iter().any(|e| {
+                e.ref_id != actor.ref_id
+                    && dist_xz(e.position, actor.position) <= *meters
+                    && e.posture.starts_with(prefix)
+            });
+            nearby == *value
+        }
         PackageCondition::ActorTempBelowK { temp_k } => actor.material.temperature_k < *temp_k,
         PackageCondition::ActorTempAboveK { temp_k } => actor.material.temperature_k > *temp_k,
         PackageCondition::ActorWetnessAbove { ratio } => actor.material.wetness_ratio > *ratio,
@@ -197,23 +218,41 @@ pub fn eval_condition(
     }
 }
 
-pub fn select_active_package<'a>(
+/// A package plus the first step inside it whose conditions all hold.
+#[derive(Debug, Clone)]
+pub struct ActiveStep<'a> {
+    pub pkg: &'a BehaviorPackageDef,
+    pub step_idx: usize,
+    pub step: &'a BehaviorStep,
+}
+
+/// Owned mirror of [`ActiveStep`] so the `world` borrow ends before the
+/// loop mutates entities.
+#[derive(Debug, Clone)]
+struct ActiveStepOwned {
+    pkg: BehaviorPackageDef,
+    step_idx: usize,
+    step: BehaviorStep,
+}
+
+pub fn select_active_step<'a>(
     actor: &SimEntity,
     player: &SimEntity,
+    entities: &[SimEntity],
     packages_by_id: &'a BTreeMap<String, BehaviorPackageDef>,
     in_dialogue: bool,
     player_weapon_drawn: bool,
-) -> Option<&'a BehaviorPackageDef> {
+) -> Option<ActiveStep<'a>> {
     for pkg_id in &actor.packages {
         let Some(pkg) = packages_by_id.get(pkg_id) else {
             continue;
         };
-        if pkg
-            .conditions
-            .iter()
-            .all(|c| eval_condition(c, actor, player, in_dialogue, player_weapon_drawn))
-        {
-            return Some(pkg);
+        for (step_idx, step) in pkg.steps.iter().enumerate() {
+            if step.conditions.iter().all(|c| {
+                eval_condition(c, actor, player, entities, in_dialogue, player_weapon_drawn)
+            }) {
+                return Some(ActiveStep { pkg, step_idx, step });
+            }
         }
     }
     None
@@ -271,6 +310,52 @@ fn find_unoccupied_seat(
         }
     }
     best.map(|(_, pos, yaw, posture)| (pos, yaw, posture))
+}
+
+fn find_nearest_interactable(
+    entities: &[SimEntity],
+    actor_ref_id: &str,
+    from_pos: [f32; 3],
+    max_dist: f32,
+) -> Option<(String, [f32; 3])> {
+    let mut best: Option<(f32, String, [f32; 3])> = None;
+    for ent in entities {
+        if ent.ref_id == actor_ref_id || ent.ref_id == "visitor_01" {
+            continue;
+        }
+        for act in &ent.activators {
+            if !matches!(act.kind, ActivatorKind::Interact | ActivatorKind::Sit | ActivatorKind::Pickup) {
+                continue;
+            }
+            let off = quat_rotate_vec3(ent.rotation_quat, act.offset);
+            let pos = [
+                ent.position[0] + off[0] * ent.scale,
+                ent.position[1] + off[1] * ent.scale,
+                ent.position[2] + off[2] * ent.scale,
+            ];
+            let d = dist_xz(from_pos, pos);
+            if d <= max_dist && best.as_ref().is_none_or(|b| d < b.0) {
+                best = Some((d, ent.ref_id.clone(), pos));
+            }
+        }
+    }
+    best.map(|(_, host_ref, pos)| (host_ref, pos))
+}
+
+fn find_nearest_dancer(
+    entities: &[SimEntity],
+    actor_ref_id: &str,
+    from_pos: [f32; 3],
+    max_dist: f32,
+) -> Option<(String, f32)> {
+    entities
+        .iter()
+        .filter(|ent| ent.ref_id != actor_ref_id && ent.posture.starts_with("grooving"))
+        .filter_map(|ent| {
+            let distance = dist_xz(from_pos, ent.position);
+            (distance <= max_dist).then(|| (ent.ref_id.clone(), distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 fn find_nearest_brazier(entities: &[SimEntity], from_pos: [f32; 3], max_dist: f32) -> Option<[f32; 3]> {
@@ -496,18 +581,18 @@ impl BehaviorSystem {
         let is_dialogue_turn = self.dialogue.partner_ref_id.as_deref() == Some(actor_ref_id)
             && matches!(trigger, "talk_open" | "player_chat");
         let player = world.entities.iter().find(|e| e.ref_id == "visitor_01");
-        let pkg = if is_dialogue_turn {
-            player
-                .and_then(|pl| {
-                    select_active_package(actor, pl, &world.behavior_packages, true, false)
-                })
-                .or_else(|| {
-                    actor
-                        .active_package_id
-                        .as_ref()
-                        .and_then(|id| world.behavior_packages.get(id))
-                })
-        } else {
+        // Winning package + step brain (step-level over package-level), kept
+        // in sync with the runtime-tracked active step so SLM goals follow the
+        // behavior that is actually executing.
+        let active = select_active_step(
+            actor,
+            player.unwrap_or(actor),
+            &world.entities,
+            &world.behavior_packages,
+            is_dialogue_turn,
+            false,
+        );
+        let fallback_pkg = || {
             actor
                 .active_package_id
                 .as_ref()
@@ -519,25 +604,40 @@ impl BehaviorSystem {
                         .and_then(|id| world.behavior_packages.get(id))
                 })
         };
-        let (pkg_id, goal, allowed, card_id, inline_persona) = match pkg {
-            Some(p) => match &p.slm_brain {
-                Some(b) if b.enabled => (
-                    p.editor_id.clone(),
-                    b.goal_directive.clone(),
-                    if b.allowed_actions.is_empty() {
-                        vec!["stay".to_string()]
-                    } else {
-                        b.allowed_actions.clone()
-                    },
-                    b.card_id.clone().or_else(|| actor.program_id.clone()),
-                    b.inline_persona.clone(),
-                ),
-                _ => return,
+        let (pkg, brain) = match active {
+            Some(a) => {
+                let brain = a
+                    .step
+                    .slm_brain
+                    .clone()
+                    .filter(|b| b.enabled)
+                    .or_else(|| a.pkg.slm_brain.clone().filter(|b| b.enabled));
+                (Some(a.pkg), brain)
+            }
+            None => match fallback_pkg() {
+                Some(p) => (Some(p), p.slm_brain.clone().filter(|b| b.enabled)),
+                None => (None, None),
             },
-            None => (
+        };
+        let (pkg_id, goal, allowed, action_priorities, card_id, inline_persona) = match (&pkg, &brain) {
+            (Some(p), Some(b)) => (
+                p.editor_id.clone(),
+                b.goal_directive.clone(),
+                if b.allowed_actions.is_empty() {
+                    vec!["stay".to_string()]
+                } else {
+                    b.allowed_actions.clone()
+                },
+                b.action_priorities.clone(),
+                b.card_id.clone().or_else(|| actor.program_id.clone()),
+                b.inline_persona.clone(),
+            ),
+            (Some(_), None) => return,
+            (None, _) => (
                 "dialogue".to_string(),
                 "Respond warmly and in character.".to_string(),
                 vec!["stay".to_string(), "pulse_wings".to_string()],
+                Default::default(),
                 actor.program_id.clone(),
                 None,
             ),
@@ -558,6 +658,7 @@ impl BehaviorSystem {
             "package_id": pkg_id,
             "goal_directive": goal,
             "allowed_actions": allowed,
+            "action_priorities": action_priorities,
             "perception": perception,
             "player_message": player_message,
             "trigger": trigger,
@@ -622,6 +723,10 @@ impl BehaviorSystem {
             b.ttl_s -= dt;
             b.ttl_s > 0.0
         });
+        self.thought_markers.retain(|_, marker| {
+            marker.ttl_s -= dt;
+            marker.ttl_s > 0.0
+        });
         if let Some((_, rem)) = &mut self.dialogue.user_last_bubble {
             *rem -= dt;
             if *rem <= 0.0 {
@@ -669,16 +774,29 @@ impl BehaviorSystem {
                 self.bubbles.insert(
                     res.actor_ref_id.clone(),
                     ActiveSpeechBubble {
-                        actor_ref_id: res.actor_ref_id.clone(),
                         speaker_name: res.speaker.clone(),
                         speech: res.speech.clone(),
                         accent_rgb: res.accent_rgb,
                         ttl_s: ttl,
-                        max_ttl_s: ttl,
                     },
                 );
             }
-            apply_slm_action(world, &res.actor_ref_id, &res.action);
+            let (dance_duration_s, cues) =
+                apply_slm_action(world, &res.actor_ref_id, &res.action);
+            self.actors
+                .entry(res.actor_ref_id.clone())
+                .or_default()
+                .dance_remaining_s = dance_duration_s.unwrap_or(0.0);
+            if let Some(cues) = cues {
+                self.thought_markers.insert(
+                    res.actor_ref_id.clone(),
+                    ActiveThoughtMarker {
+                        curious: cues.curious,
+                        special: cues.special,
+                        ttl_s: 1.6,
+                    },
+                );
+            }
         }
 
         // 3. Evaluate BehaviorPackage stacks for all NPCs with MindController::Program / LocalSlm
@@ -743,22 +861,45 @@ impl BehaviorSystem {
                 }
                 continue;
             }
-            let Some(pkg) = select_active_package(
+            let Some(active) = select_active_step(
                 &actor,
                 &player,
+                &world.entities,
                 &world.behavior_packages,
                 in_dialogue,
                 player_weapon_drawn,
             )
-            .cloned() else {
+            .map(|a| ActiveStepOwned {
+                pkg: a.pkg.clone(),
+                step_idx: a.step_idx,
+                step: a.step.clone(),
+            })
+            else {
+                // No eligible step anywhere: leave any contagion posture
+                // (e.g. grooving) and drop the active package.
+                let was_grooving = actor.posture.starts_with("grooving");
+                if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor_id) {
+                    if was_grooving {
+                        ent.posture = "standing".to_string();
+                    }
+                    ent.active_package_id = None;
+                }
+                if let Some(rt) = self.actors.get_mut(&actor_id) {
+                    rt.active_package_id = None;
+                    rt.active_step_idx = 0;
+                }
                 continue;
             };
 
-            let (changed, should_trigger_slm, sandbox_step) = {
+            let (changed, should_trigger_slm, sandbox_step, dance_remaining_s) = {
                 let rt = self.actors.entry(actor_id.clone()).or_default();
-                let changed = rt.active_package_id.as_deref() != Some(pkg.editor_id.as_str());
+                rt.dance_remaining_s = (rt.dance_remaining_s - dt).max(0.0);
+                let dance_remaining_s = rt.dance_remaining_s;
+                let changed = rt.active_package_id.as_deref() != Some(active.pkg.editor_id.as_str())
+                    || rt.active_step_idx != active.step_idx;
                 if changed {
-                    rt.active_package_id = Some(pkg.editor_id.clone());
+                    rt.active_package_id = Some(active.pkg.editor_id.clone());
+                    rt.active_step_idx = active.step_idx;
                     rt.package_elapsed_s = 0.0;
                     rt.slm_timer_s = 0.0;
                     rt.sandbox_timer_s = 0.0;
@@ -767,7 +908,13 @@ impl BehaviorSystem {
                     rt.slm_timer_s += dt;
                     rt.sandbox_timer_s += dt;
                 }
-                let brain_trigger = if let Some(b) = &pkg.slm_brain {
+                let brain = active
+                    .step
+                    .slm_brain
+                    .as_ref()
+                    .filter(|b| b.enabled)
+                    .or_else(|| active.pkg.slm_brain.as_ref().filter(|b| b.enabled));
+                let brain_trigger = if let Some(b) = brain {
                     if b.enabled && !rt.in_flight {
                         if changed && b.speak_on_enter {
                             Some("package_enter")
@@ -788,28 +935,69 @@ impl BehaviorSystem {
                     None
                 };
                 let mut sb_idx = None;
-                if let PackageProcedure::Sandbox { dwell_s, .. } = &pkg.procedure {
+                if let PackageProcedure::Sandbox { dwell_s, .. } = &active.step.procedure {
                     if !changed && rt.sandbox_timer_s >= *dwell_s {
                         rt.sandbox_timer_s = 0.0;
                         sb_idx = Some(rt.sandbox_cursor);
                         rt.sandbox_cursor = rt.sandbox_cursor.wrapping_add(1);
                     }
                 }
-                (changed, brain_trigger, sb_idx)
+                (changed, brain_trigger, sb_idx, dance_remaining_s)
             };
 
             if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor_id) {
-                ent.active_package_id = Some(pkg.editor_id.clone());
+                // Leaving a dance-contagion step resets the posture it forced.
+                if ent.posture.starts_with("grooving")
+                    && !matches!(
+                        active.step.procedure,
+                        PackageProcedure::SetPosture { .. }
+                            | PackageProcedure::Dance { .. }
+                            | PackageProcedure::JoinDance { .. }
+                    )
+                    && dance_remaining_s <= 0.0
+                {
+                    ent.posture = "standing".to_string();
+                }
+                ent.active_package_id = Some(active.pkg.editor_id.clone());
             }
 
-            execute_package_procedure(
+            if changed {
+                let join_dance =
+                    matches!(&active.step.procedure, PackageProcedure::JoinDance { .. });
+                let cues = BehaviorCueFlags {
+                    curious: active.step.curious,
+                    special: active.step.special && !join_dance,
+                };
+                if cues.curious || cues.special {
+                    self.thought_markers.insert(
+                        actor_id.clone(),
+                        ActiveThoughtMarker {
+                            curious: cues.curious,
+                            special: cues.special,
+                            ttl_s: 1.6,
+                        },
+                    );
+                }
+            }
+
+            if let Some(cues) = execute_package_procedure(
                 world,
                 &actor,
                 &player,
-                &pkg.procedure,
+                &active.step.procedure,
                 changed,
                 sandbox_step,
-            );
+                active.step.special,
+            ) {
+                self.thought_markers.insert(
+                    actor_id.clone(),
+                    ActiveThoughtMarker {
+                        curious: cues.curious,
+                        special: cues.special,
+                        ttl_s: 1.6,
+                    },
+                );
+            }
 
             if let Some(trigger_kind) = should_trigger_slm {
                 self.trigger_slm_for_actor(world, &actor_id, sanctuary_url, None, trigger_kind);
@@ -825,8 +1013,12 @@ fn execute_package_procedure(
     proc: &PackageProcedure,
     changed: bool,
     sandbox_step: Option<usize>,
-) {
+    special_on_commit: bool,
+) -> Option<BehaviorCueFlags> {
     match proc {
+        PackageProcedure::Idle => {
+            let _ = world.apply_intent(&actor.ref_id, ActorIntent::Idle);
+        }
         PackageProcedure::DialogueConverse => {
             if actor.move_target.is_some() {
                 let _ = world.apply_intent(&actor.ref_id, ActorIntent::Idle);
@@ -858,6 +1050,32 @@ fn execute_package_procedure(
                             },
                         );
                     }
+                }
+            }
+        }
+        PackageProcedure::SitNearest { max_dist_m, posture } => {
+            if actor.move_target.is_none() {
+                if let Some((seat_pos, yaw, resolved_posture)) = find_unoccupied_seat(
+                    &world.entities,
+                    &actor.ref_id,
+                    actor.position,
+                    *max_dist_m,
+                    None,
+                    None,
+                ) {
+                    let resolved_posture = if posture.is_empty() {
+                        resolved_posture
+                    } else {
+                        posture.clone()
+                    };
+                    let _ = world.apply_intent(
+                        &actor.ref_id,
+                        ActorIntent::SitAt {
+                            seat_pos,
+                            facing_yaw_deg: yaw,
+                            posture: resolved_posture,
+                        },
+                    );
                 }
             }
         }
@@ -900,35 +1118,107 @@ fn execute_package_procedure(
                 let _ = world.apply_intent(&actor.ref_id, ActorIntent::WadeInPool);
             }
         }
+        PackageProcedure::Dance { duration_s: _ } => {
+            if changed {
+                if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor.ref_id) {
+                    ent.posture = "grooving".to_string();
+                }
+            }
+        }
+        PackageProcedure::JoinDance { radius_m } => {
+            if let Some((target_id, distance)) = find_nearest_dancer(
+                &world.entities,
+                &actor.ref_id,
+                actor.position,
+                *radius_m,
+            ) {
+                if distance > 1.55 {
+                    if actor.move_target.is_none()
+                        || actor.look_target_id.as_deref() != Some(target_id.as_str())
+                    {
+                        let _ = world.apply_intent(
+                            &actor.ref_id,
+                            ActorIntent::ApproachActor {
+                                target_id,
+                                run: false,
+                            },
+                        );
+                    }
+                } else if actor.move_target.is_none() {
+                    let _ = world.apply_intent(
+                        &actor.ref_id,
+                        ActorIntent::LookAt {
+                            target_id: target_id.clone(),
+                        },
+                    );
+                    if !actor.posture.starts_with("grooving") {
+                        if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor.ref_id) {
+                            ent.posture = "grooving".to_string();
+                        }
+                        if special_on_commit {
+                            return Some(BehaviorCueFlags {
+                                curious: false,
+                                special: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        PackageProcedure::ApproachPlayer { run } => {
+            let _ = world.apply_intent(
+                &actor.ref_id,
+                ActorIntent::ApproachActor {
+                    target_id: "visitor_01".to_string(),
+                    run: *run,
+                },
+            );
+        }
+        PackageProcedure::PulseField { intensity } => {
+            let _ = world.apply_intent(
+                &actor.ref_id,
+                ActorIntent::PulseField {
+                    intensity: *intensity,
+                },
+            );
+        }
         PackageProcedure::Sandbox {
             radius_m,
             preferred_refs,
+            interact_radius_m,
             ..
         } => {
             if let Some(cursor) = sandbox_step {
                 if actor.move_target.is_none() {
-                    if cursor % 2 == 0 {
+                    match cursor % 3 {
+                        0 => {
                         if let Some((target, _yaw)) = pick_roam_point(
                             &world.cell,
                             &world.entities,
                             &actor.ref_id,
                             actor.position,
                             *radius_m,
-                            cursor / 2,
+                            cursor / 3,
                         ) {
                             let _ = world.apply_intent(
                                 &actor.ref_id,
                                 ActorIntent::MoveTo { target, run: false },
                             );
                         }
-                    } else if !preferred_refs.is_empty() {
-                        let host = &preferred_refs[(cursor / 2) % preferred_refs.len()];
+                        }
+                        1 => {
+                        // Empty preferred_refs: pick the closest unoccupied
+                        // seat anywhere (first found wins), so generic
+                        // packages work in any cell without hardcoded refs.
+                        let host_ref = preferred_refs
+                            .get((cursor / 3) % preferred_refs.len().max(1))
+                            .map(|s| s.as_str());
                         if let Some((seat_pos, yaw, posture)) = find_unoccupied_seat(
                             &world.entities,
                             &actor.ref_id,
                             actor.position,
                             18.0,
-                            Some(host.as_str()),
+                            host_ref,
                             None,
                         ) {
                             if dist_xz(actor.position, seat_pos) > 0.35 {
@@ -942,16 +1232,61 @@ fn execute_package_procedure(
                                 );
                             }
                         }
+                        }
+                        _ => {
+                            if let Some((host_ref, target)) = find_nearest_interactable(
+                                &world.entities,
+                                &actor.ref_id,
+                                actor.position,
+                                *interact_radius_m,
+                            ) {
+                                let _ = world.apply_intent(
+                                    &actor.ref_id,
+                                    ActorIntent::ApproachActor {
+                                        target_id: host_ref.clone(),
+                                        run: false,
+                                    },
+                                );
+                                if dist_xz(actor.position, target) <= 0.8 {
+                                    let _ = world.apply_intent(
+                                        &actor.ref_id,
+                                        ActorIntent::LookAt {
+                                            target_id: host_ref.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+        // Dance contagion: force the actor into the posture (e.g. `grooving`);
+        // the step's conditions keep it alive while someone nearby dances.
+        PackageProcedure::SetPosture { posture } => {
+            if changed {
+                if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor.ref_id) {
+                    ent.posture = posture.clone();
+                }
+            }
+        }
     }
+        None
 }
 
-pub fn apply_slm_action(world: &mut SimWorld, actor_ref_id: &str, action: &str) {
+#[derive(Debug, Clone, Copy)]
+pub struct BehaviorCueFlags {
+    pub curious: bool,
+    pub special: bool,
+}
+
+pub fn apply_slm_action(
+    world: &mut SimWorld,
+    actor_ref_id: &str,
+    action: &str,
+) -> (Option<f32>, Option<BehaviorCueFlags>) {
     let Some(actor) = world.entities.iter().find(|e| e.ref_id == actor_ref_id).cloned() else {
-        return;
+        return (None, None);
     };
     let player_pos = world
         .entities
@@ -959,6 +1294,210 @@ pub fn apply_slm_action(world: &mut SimWorld, actor_ref_id: &str, action: &str) 
         .find(|e| e.ref_id == "visitor_01")
         .map(|p| p.position)
         .unwrap_or(actor.position);
+
+    if let Some(behavior_action) = world.behavior_actions.get(action).cloned() {
+        let cues = if behavior_action.curious || behavior_action.special {
+            Some(BehaviorCueFlags {
+                curious: behavior_action.curious,
+                special: behavior_action.special,
+            })
+        } else {
+            None
+        };
+        match behavior_action.procedure {
+            PackageProcedure::Idle => {
+                let _ = world.apply_intent(actor_ref_id, ActorIntent::Idle);
+            }
+            PackageProcedure::ApproachPlayer { run } => {
+                let _ = world.apply_intent(
+                    actor_ref_id,
+                    ActorIntent::ApproachActor {
+                        target_id: "visitor_01".to_string(),
+                        run,
+                    },
+                );
+            }
+            PackageProcedure::PulseField { intensity } => {
+                let _ = world.apply_intent(
+                    actor_ref_id,
+                    ActorIntent::PulseField { intensity },
+                );
+            }
+            PackageProcedure::SitNearest { max_dist_m, posture } => {
+                if let Some((seat_pos, yaw, resolved_posture)) = find_unoccupied_seat(
+                    &world.entities,
+                    actor_ref_id,
+                    actor.position,
+                    max_dist_m,
+                    None,
+                    None,
+                ) {
+                    let _ = world.apply_intent(
+                        actor_ref_id,
+                        ActorIntent::SitAt {
+                            seat_pos,
+                            facing_yaw_deg: yaw,
+                            posture: if posture.is_empty() {
+                                resolved_posture
+                            } else {
+                                posture
+                            },
+                        },
+                    );
+                }
+            }
+            PackageProcedure::WarmAtBrazier { max_dist_m } => {
+                if let Some(bpos) = find_nearest_brazier(&world.entities, actor.position, max_dist_m) {
+                    let _ = world.apply_intent(actor_ref_id, ActorIntent::WarmAt { target: bpos });
+                }
+            }
+            PackageProcedure::WadeInPool => {
+                let _ = world.apply_intent(actor_ref_id, ActorIntent::WadeInPool);
+            }
+            PackageProcedure::Dance { duration_s } => {
+                if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor_ref_id) {
+                    ent.posture = "grooving".to_string();
+                    return (Some(duration_s.max(0.0)), cues);
+                }
+            }
+            PackageProcedure::JoinDance { radius_m } => {
+                if let Some((target_id, _)) =
+                    find_nearest_dancer(&world.entities, actor_ref_id, actor.position, radius_m)
+                {
+                    let _ = world.apply_intent(
+                        actor_ref_id,
+                        ActorIntent::ApproachActor {
+                            target_id,
+                            run: false,
+                        },
+                    );
+                }
+            }
+            PackageProcedure::Sandbox {
+                radius_m,
+                preferred_refs,
+                interact_radius_m,
+                ..
+            } => {
+                let cursor = (world.tick / 60) as usize;
+                match cursor % 3 {
+                    0 => {
+                        if let Some((target, _yaw)) = pick_roam_point(
+                            &world.cell,
+                            &world.entities,
+                            actor_ref_id,
+                            actor.position,
+                            radius_m,
+                            cursor / 3,
+                        ) {
+                            let _ = world.apply_intent(
+                                actor_ref_id,
+                                ActorIntent::MoveTo { target, run: false },
+                            );
+                        }
+                    }
+                    1 => {
+                        let host_ref = preferred_refs
+                            .get((cursor / 3) % preferred_refs.len().max(1))
+                            .map(|s| s.as_str());
+                        if let Some((seat_pos, yaw, posture)) = find_unoccupied_seat(
+                            &world.entities,
+                            actor_ref_id,
+                            actor.position,
+                            radius_m,
+                            host_ref,
+                            None,
+                        ) {
+                            let _ = world.apply_intent(
+                                actor_ref_id,
+                                ActorIntent::SitAt {
+                                    seat_pos,
+                                    facing_yaw_deg: yaw,
+                                    posture,
+                                },
+                            );
+                        }
+                    }
+                    _ => {
+                        if let Some((host_ref, _target)) = find_nearest_interactable(
+                            &world.entities,
+                            actor_ref_id,
+                            actor.position,
+                            interact_radius_m,
+                        ) {
+                            let _ = world.apply_intent(
+                                actor_ref_id,
+                                ActorIntent::ApproachActor {
+                                    target_id: host_ref,
+                                    run: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            PackageProcedure::SitAtActivator {
+                target_ref,
+                activator_id,
+                posture,
+            } => {
+                if let Some((seat_pos, yaw, resolved_posture)) = find_unoccupied_seat(
+                    &world.entities,
+                    actor_ref_id,
+                    actor.position,
+                    18.0,
+                    Some(target_ref.as_str()),
+                    activator_id.as_deref(),
+                ) {
+                    let _ = world.apply_intent(
+                        actor_ref_id,
+                        ActorIntent::SitAt {
+                            seat_pos,
+                            facing_yaw_deg: yaw,
+                            posture: if posture.is_empty() {
+                                resolved_posture
+                            } else {
+                                posture
+                            },
+                        },
+                    );
+                }
+            }
+            PackageProcedure::CompanionSitNearPlayer { max_dist_m } => {
+                if let Some((seat_pos, yaw, posture)) = find_unoccupied_seat(
+                    &world.entities,
+                    actor_ref_id,
+                    player_pos,
+                    max_dist_m,
+                    None,
+                    None,
+                ) {
+                    let _ = world.apply_intent(
+                        actor_ref_id,
+                        ActorIntent::SitAt {
+                            seat_pos,
+                            facing_yaw_deg: yaw,
+                            posture,
+                        },
+                    );
+                }
+            }
+            PackageProcedure::SetPosture { posture } => {
+                if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor_ref_id) {
+                    ent.posture = posture;
+                }
+            }
+            PackageProcedure::DialogueConverse => {
+                let _ = world.apply_intent(
+                    actor_ref_id,
+                    ActorIntent::LookAt {
+                        target_id: "visitor_01".to_string(),
+                    },
+                );
+            }
+        }
+        return (None, cues);
+    }
 
     match action {
         "sit_lounge" => {
@@ -1055,12 +1594,14 @@ pub fn apply_slm_action(world: &mut SimWorld, actor_ref_id: &str, action: &str) 
         }
         _ => {}
     }
+    (None, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use oasis_core::form_id::FormId;
+    use oasis_core::records::ObjectActivator;
     use oasis_core::skeleton::quat_identity;
     use oasis_sim::MaterialGpuState;
 
@@ -1142,87 +1683,207 @@ mod tests {
     }
 
     #[test]
-    fn behavior_package_priority_stack_selects_dialogue_companion_warm_and_sandbox() {
-        let pkg_list = vec![
-            "sanctuary:pkg_sebile_dialogue".to_string(),
-            "sanctuary:pkg_sebile_companion_sit".to_string(),
-            "sanctuary:pkg_sebile_warm_up".to_string(),
-            "sanctuary:pkg_sebile_poolside_sandbox".to_string(),
-        ];
-        let pkgs: BTreeMap<String, BehaviorPackageDef> = vec![
+    fn friendly_sandbox_finds_nearby_interactables() {
+        let actor = test_actor("friendly_01", [0.0, 0.0, 0.0], "standing", vec![]);
+        let mut portal = test_actor("portal_01", [4.0, 0.0, 0.0], "standing", vec![]);
+        portal.kind = "Architecture".to_string();
+        portal.activators = vec![ObjectActivator {
+            id: "portal_gate".to_string(),
+            kind: ActivatorKind::Interact,
+            offset: [0.0, 0.0, 0.0],
+            facing_yaw_deg: 0.0,
+            posture: None,
+            equip_slot: None,
+            weapon_class: None,
+            grip_euler_deg: [0.0, 0.0, 0.0],
+            prompt: "Inspect sealed portal".to_string(),
+        }];
+
+        let found = find_nearest_interactable(
+            &[actor, portal],
+            "friendly_01",
+            [0.0, 0.0, 0.0],
+            18.0,
+        );
+
+        assert_eq!(found, Some(("portal_01".to_string(), [4.0, 0.0, 0.0])));
+    }
+
+    #[test]
+    fn join_dance_targets_the_nearest_other_dancer() {
+        let actor = test_actor("friendly_01", [0.0, 0.0, 0.0], "standing", vec![]);
+        let near = test_actor("near_01", [2.0, 0.0, 0.0], "grooving", vec![]);
+        let far = test_actor("far_01", [4.0, 0.0, 0.0], "grooving", vec![]);
+
+        assert_eq!(
+            find_nearest_dancer(&[actor, near, far], "friendly_01", [0.0, 0.0, 0.0], 5.0),
+            Some(("near_01".to_string(), 2.0))
+        );
+    }
+
+    #[test]
+    fn behavior_step_stack_selects_dialogue_companion_warm_dance_and_sandbox() {
+        let brain = || None;
+        let mk_pkg = |editor: &str, steps: Vec<BehaviorStep>| {
             (
-                "sanctuary:pkg_sebile_dialogue".to_string(),
+                editor.to_string(),
                 BehaviorPackageDef {
-                    editor_id: "sanctuary:pkg_sebile_dialogue".to_string(),
-                    display_name: "Converse".to_string(),
-                    conditions: vec![PackageCondition::InDialogue { value: true }],
-                    procedure: PackageProcedure::DialogueConverse,
-                    slm_brain: None,
+                    editor_id: editor.to_string(),
+                    display_name: editor.to_string(),
+                    slm_brain: brain(),
+                    steps,
                 },
-            ),
-            (
-                "sanctuary:pkg_sebile_companion_sit".to_string(),
-                BehaviorPackageDef {
-                    editor_id: "sanctuary:pkg_sebile_companion_sit".to_string(),
-                    display_name: "Companion Sit".to_string(),
-                    conditions: vec![
+            )
+        };
+        let step = |conds: Vec<PackageCondition>, proc: PackageProcedure| BehaviorStep {
+            conditions: conds,
+            procedure: proc,
+            curious: false,
+            special: false,
+            slm_brain: None,
+        };
+        let pkg_list = vec!["sanctuary:pkg_sebile_package".to_string()];
+        let pkgs: BTreeMap<String, BehaviorPackageDef> = vec![mk_pkg(
+            "sanctuary:pkg_sebile_package",
+            vec![
+                step(
+                    vec![PackageCondition::InDialogue { value: true }],
+                    PackageProcedure::DialogueConverse,
+                ),
+                step(
+                    vec![PackageCondition::PlayerPosturePrefix {
+                        prefix: "grooving".to_string(),
+                    }],
+                    PackageProcedure::JoinDance { radius_m: 5.0 },
+                ),
+                step(
+                    vec![
                         PackageCondition::PlayerPosturePrefix {
                             prefix: "sitting".to_string(),
                         },
                         PackageCondition::PlayerDistanceMaxM { meters: 6.5 },
                     ],
-                    procedure: PackageProcedure::CompanionSitNearPlayer { max_dist_m: 6.5 },
-                    slm_brain: None,
-                },
-            ),
+                    PackageProcedure::CompanionSitNearPlayer { max_dist_m: 6.5 },
+                ),
+                step(
+                    vec![PackageCondition::ActorTempBelowK { temp_k: 306.8 }],
+                    PackageProcedure::WarmAtBrazier { max_dist_m: 8.0 },
+                ),
+                step(vec![], PackageProcedure::Sandbox {
+                    radius_m: 6.0,
+                    dwell_s: 22.0,
+                    preferred_refs: vec!["pool_rim_01".to_string()],
+                    interact_radius_m: 6.0,
+                }),
+            ],
+        )]
+        .into_iter()
+        .collect();
+
+        let mut sebile = test_actor("sebile_01", [0.0, 0.0, -3.16], "sitting_poolside", pkg_list);
+        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -4.5], "standing", vec![]);
+        let ents = vec![sebile.clone(), visitor.clone()];
+
+        // 1. Default warm + standing visitor -> Sandbox (last, empty conditions)
+        let p1 = select_active_step(&sebile, &visitor, &ents, &pkgs, false, false).unwrap();
+        assert_eq!(p1.pkg.editor_id, "sanctuary:pkg_sebile_package");
+        assert!(matches!(p1.step.procedure, PackageProcedure::Sandbox { .. }));
+
+        // 2. Chilled Sebile -> Warm Up beats Sandbox
+        sebile.material.temperature_k = 305.0;
+        let ents2 = vec![sebile.clone(), visitor.clone()];
+        let p2 = select_active_step(&sebile, &visitor, &ents2, &pkgs, false, false).unwrap();
+        assert!(matches!(p2.step.procedure, PackageProcedure::WarmAtBrazier { .. }));
+
+        // 3. Visitor sits nearby -> Companion Sit beats Warm Up
+        visitor.posture = "sitting_lounge".to_string();
+        let ents3 = vec![sebile.clone(), visitor.clone()];
+        let p3 = select_active_step(&sebile, &visitor, &ents3, &pkgs, false, false).unwrap();
+        assert!(matches!(
+            p3.step.procedure,
+            PackageProcedure::CompanionSitNearPlayer { .. }
+        ));
+
+        // 4. Player grooves -> dance contagion beats Companion Sit
+        visitor.posture = "grooving".to_string();
+        let ents4 = vec![sebile.clone(), visitor.clone()];
+        let p4 = select_active_step(&sebile, &visitor, &ents4, &pkgs, false, false).unwrap();
+        assert!(matches!(
+            p4.step.procedure,
+            PackageProcedure::JoinDance { .. }
+        ));
+
+        // 5. Dialogue active -> Dialogue Converse beats everything
+        let p5 = select_active_step(&sebile, &visitor, &ents4, &pkgs, true, false).unwrap();
+        assert!(matches!(p5.step.procedure, PackageProcedure::DialogueConverse));
+    }
+
+    #[test]
+    fn friendly_sandbox_dances_when_anyone_nearby_grooves_and_yields_when_they_stop() {
+        let step = |conds: Vec<PackageCondition>, proc: PackageProcedure| BehaviorStep {
+            conditions: conds,
+            procedure: proc,
+            curious: false,
+            special: false,
+            slm_brain: None,
+        };
+        let pkgs: BTreeMap<String, BehaviorPackageDef> = vec![
             (
-                "sanctuary:pkg_sebile_warm_up".to_string(),
+                "core:pkg_friendly_sandbox".to_string(),
                 BehaviorPackageDef {
-                    editor_id: "sanctuary:pkg_sebile_warm_up".to_string(),
-                    display_name: "Warm Up".to_string(),
-                    conditions: vec![PackageCondition::ActorTempBelowK { temp_k: 306.8 }],
-                    procedure: PackageProcedure::WarmAtBrazier { max_dist_m: 8.0 },
+                    editor_id: "core:pkg_friendly_sandbox".to_string(),
+                    display_name: "Friendly Sandbox".to_string(),
                     slm_brain: None,
-                },
-            ),
-            (
-                "sanctuary:pkg_sebile_poolside_sandbox".to_string(),
-                BehaviorPackageDef {
-                    editor_id: "sanctuary:pkg_sebile_poolside_sandbox".to_string(),
-                    display_name: "Sandbox".to_string(),
-                    conditions: vec![],
-                    procedure: PackageProcedure::Sandbox {
-                        radius_m: 6.0,
-                        dwell_s: 22.0,
-                        preferred_refs: vec!["pool_rim_01".to_string()],
-                    },
-                    slm_brain: None,
+                    steps: vec![
+                        step(
+                            vec![PackageCondition::NearbyActorPosturePrefix {
+                                prefix: "grooving".to_string(),
+                                meters: 5.0,
+                                value: true,
+                            }],
+                            PackageProcedure::JoinDance { radius_m: 5.0 },
+                        ),
+                        step(vec![], PackageProcedure::Sandbox {
+                            radius_m: 5.0,
+                            dwell_s: 18.0,
+                            preferred_refs: vec![],
+                            interact_radius_m: 6.0,
+                        }),
+                    ],
                 },
             ),
         ]
         .into_iter()
         .collect();
 
-        let mut sebile = test_actor("sebile_01", [0.0, 0.0, -3.16], "sitting_poolside", pkg_list);
-        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -4.5], "standing", vec![]);
+        let sebile = test_actor("sebile_01", [0.0, 0.0, -3.16], "standing", vec!["core:pkg_friendly_sandbox".to_string()]);
+        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -4.0], "standing", vec![]);
+        let mut other = test_actor("other_01", [2.0, 0.0, -3.0], "standing", vec![]);
 
-        // 1. Default warm + standing visitor -> Sandbox
-        let p1 = select_active_package(&sebile, &visitor, &pkgs, false, false).unwrap();
-        assert_eq!(p1.editor_id, "sanctuary:pkg_sebile_poolside_sandbox");
+        // Player grooves nearby -> contagion step wins
+        visitor.posture = "grooving".to_string();
+        let ents = vec![sebile.clone(), visitor.clone(), other.clone()];
+        let sel = select_active_step(&sebile, &visitor, &ents, &pkgs, false, false).unwrap();
+        assert!(matches!(
+            sel.step.procedure,
+            PackageProcedure::JoinDance { .. }
+        ));
 
-        // 2. Chilled Sebile -> Warm Up
-        sebile.material.temperature_k = 305.0;
-        let p2 = select_active_package(&sebile, &visitor, &pkgs, false, false).unwrap();
-        assert_eq!(p2.editor_id, "sanctuary:pkg_sebile_warm_up");
+        // A NON-player NPC grooving also triggers it (any-entity condition)
+        visitor.posture = "standing".to_string();
+        other.posture = "grooving".to_string();
+        let ents2 = vec![sebile.clone(), visitor.clone(), other.clone()];
+        let sel2 = select_active_step(&sebile, &visitor, &ents2, &pkgs, false, false).unwrap();
+        assert!(matches!(
+            sel2.step.procedure,
+            PackageProcedure::JoinDance { .. }
+        ));
 
-        // 3. Visitor sits nearby -> Companion Sit outprioritizes Warm Up
-        visitor.posture = "sitting_lounge".to_string();
-        let p3 = select_active_package(&sebile, &visitor, &pkgs, false, false).unwrap();
-        assert_eq!(p3.editor_id, "sanctuary:pkg_sebile_companion_sit");
-
-        // 4. Dialogue active -> Dialogue Converse outprioritizes everything
-        let p4 = select_active_package(&sebile, &visitor, &pkgs, true, false).unwrap();
-        assert_eq!(p4.editor_id, "sanctuary:pkg_sebile_dialogue");
+        // Nobody grooving -> falls through to sandbox step
+        other.posture = "standing".to_string();
+        let ents3 = vec![sebile.clone(), visitor.clone(), other.clone()];
+        let sel3 = select_active_step(&sebile, &visitor, &ents3, &pkgs, false, false).unwrap();
+        assert!(matches!(sel3.step.procedure, PackageProcedure::Sandbox { .. }));
     }
 
     #[test]

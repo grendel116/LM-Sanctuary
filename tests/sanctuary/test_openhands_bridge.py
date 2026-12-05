@@ -1160,6 +1160,96 @@ def verify_verify_extension_and_wrapup_without_build_gate_loop():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_transient_502_recovery_and_llm_turn_budget():
+    assert openhands_harness._is_transient_llm_error("BadGatewayError status_code=502") is True
+    assert openhands_harness._is_transient_llm_error("APIError status_code=401") is False
+
+    tmp = Path(tempfile.mkdtemp(prefix="oh_502_"))
+    repo = tmp / "repo"
+    repo.mkdir()
+    ps = tmp / "project_settings.json"
+    state = {"posts": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args, **kwargs):
+            return
+
+        def do_POST(self):
+            raw_len = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+            state["posts"] += 1
+            if state["posts"] <= 4:
+                err = json.dumps({"error": {"message": "Bad gateway", "type": "server_error"}}).encode("utf-8")
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+                return
+            msg = {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_502_fin",
+                        "type": "function",
+                        "function": {
+                            "name": "finish",
+                            "arguments": json.dumps({"message": "Recovered after 502."}),
+                        },
+                    }
+                ],
+            }
+            raw = json.dumps({
+                "id": "chatcmpl-502",
+                "object": "chat.completion",
+                "model": body.get("model"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-502",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                "security_preset": "auto",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "folders": [str(repo)],
+            }),
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_TRANSIENT_RETRY_DELAYS", (0.0, 0.0, 0.0)),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            out, _ = openhands_harness.run_turn(
+                "Check repo",
+                session_id="oh_502_recover",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=10,
+                settings_path=str(ps),
+            )
+            assert state["posts"] >= 5, state["posts"]
+            assert out == "Recovered after 502.", out
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -1172,4 +1262,5 @@ if __name__ == "__main__":
     verify_post_mutation_build_gate()
     verify_oasis_form_skill_and_mesh_metrics()
     verify_verify_extension_and_wrapup_without_build_gate_loop()
+    verify_transient_502_recovery_and_llm_turn_budget()
     print("ALL test_openhands_bridge CHECKS PASSED")

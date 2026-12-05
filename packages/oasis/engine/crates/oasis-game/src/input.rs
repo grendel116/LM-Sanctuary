@@ -28,6 +28,7 @@ pub enum GameAction {
     WalkHold,
     ToggleAlwaysRun,
     AutoMove,
+    Groove,
     Pause,
 }
 
@@ -59,6 +60,7 @@ fn parse_keycode(name: &str) -> Option<KeyCode> {
         "KeyA" => Some(KeyCode::KeyA),
         "KeyD" => Some(KeyCode::KeyD),
         "KeyF" => Some(KeyCode::KeyF),
+        "KeyG" => Some(KeyCode::KeyG),
         "KeyZ" => Some(KeyCode::KeyZ),
         "KeyC" => Some(KeyCode::KeyC),
         "KeyV" => Some(KeyCode::KeyV),
@@ -114,6 +116,7 @@ impl InputState {
             ("walk_hold", KeyCode::AltLeft, GameAction::WalkHold),
             ("toggle_always_run", KeyCode::ControlLeft, GameAction::ToggleAlwaysRun),
             ("auto_move", KeyCode::CapsLock, GameAction::AutoMove),
+            ("groove", KeyCode::KeyG, GameAction::Groove),
             ("pause", KeyCode::Escape, GameAction::Pause),
         ];
 
@@ -238,5 +241,6 @@ mod tests {
         assert_eq!(inp.key_to_action.get(&KeyCode::CapsLock), Some(&GameAction::AutoMove));
         assert_eq!(inp.key_to_action.get(&KeyCode::KeyV), Some(&GameAction::TogglePov));
         assert_eq!(inp.key_to_action.get(&KeyCode::KeyZ), Some(&GameAction::ReadyWeapon));
+        assert_eq!(inp.key_to_action.get(&KeyCode::KeyG), Some(&GameAction::Groove));
     }
 }

@@ -1,80 +1,111 @@
 - record_type: "BehaviorPackage"
   local_id: 0x000500
-  editor_id: "sanctuary:pkg_sebile_dialogue"
+  editor_id: "sanctuary:pkg_sebile_package"
   keywords: []
   data:
-    display_name: "Converse with Visitor"
-    conditions:
-      - type: "in_dialogue"
-        value: true
-    procedure:
-      type: "dialogue_converse"
+    display_name: "Sebile Sanctuary Package"
+    # Package-level fallback brain: used by any step without its own brain
+    # (the poolside sandbox below); other steps override it.
     slm_brain:
       enabled: true
       card_id: "sebile"
-      goal_directive: "Respond warmly and in character to Visitor's words. You may stay where you are or choose a natural Sanctuary action if Visitor asks you to sit, warm up, wade, roam, or come closer."
-      allowed_actions: ["stay", "sit_poolside", "sit_lounge", "sit_near_player", "warm_at_brazier", "wade_in_pool", "roam_sanctuary", "come_to_player", "pulse_wings"]
-      decision_interval_s: 0.0
-      speak_on_enter: false
-
-- record_type: "BehaviorPackage"
-  local_id: 0x000501
-  editor_id: "sanctuary:pkg_sebile_companion_sit"
-  keywords: []
-  data:
-    display_name: "Sit Beside Visitor"
-    conditions:
-      - type: "player_posture_prefix"
-        prefix: "sitting"
-      - type: "player_distance_max_m"
-        meters: 6.5
-    procedure:
-      type: "companion_sit_near_player"
-      max_dist_m: 6.5
-    slm_brain:
-      enabled: true
-      card_id: "sebile"
-      goal_directive: "Visitor just sat down nearby. Sit beside them on an open cushion or ledge and share a brief, warm Sanctuary remark."
-      allowed_actions: ["sit_near_player", "stay", "pulse_wings"]
-      decision_interval_s: 24.0
-      speak_on_enter: true
-
-- record_type: "BehaviorPackage"
-  local_id: 0x000502
-  editor_id: "sanctuary:pkg_sebile_warm_up"
-  keywords: []
-  data:
-    display_name: "Warm Hands at Brazier"
-    conditions:
-      - type: "actor_temp_below_k"
-        temp_k: 306.8
-    procedure:
-      type: "warm_at_brazier"
-      max_dist_m: 8.0
-    slm_brain:
-      enabled: true
-      card_id: "sebile"
-      goal_directive: "You feel chilled from the cool air or water. Move near an ember brazier to warm up and mention it briefly if Visitor is close."
-      allowed_actions: ["warm_at_brazier", "stay"]
-      decision_interval_s: 20.0
-      speak_on_enter: true
-
-- record_type: "BehaviorPackage"
-  local_id: 0x000503
-  editor_id: "sanctuary:pkg_sebile_poolside_sandbox"
-  keywords: []
-  data:
-    display_name: "Poolside Sanctuary Sandbox"
-    conditions: []
-    procedure:
-      type: "sandbox"
-      radius_m: 6.0
-      dwell_s: 16.0
-      preferred_refs: ["pool_rim_01", "lounge_north"]
-    slm_brain:
-      enabled: true
-      card_id: "sebile"
-      goal_directive: "Relax peacefully in the Sanctuary around the pool rim, velvet lounge, and warm water. Speak only occasionally if Visitor is nearby."
-      allowed_actions: ["stay", "sit_poolside", "sit_lounge", "wade_in_pool", "roam_sanctuary", "pulse_wings"]
+      goal_directive: "Sebile enjoys joining others in a dance when someone nearby is dancing. Otherwise prefer peaceful Sanctuary activities: sitting, warming, wading, or pulsing your wings. Speak only occasionally if Visitor is nearby."
+      allowed_actions: ["core:act_stay", "core:act_sit_ledge", "core:act_sit_chair", "core:act_wade", "core:act_warm", "sanctuary:act_pulse_wings"]
+      action_priorities:
+        core:act_sit_ledge: 10
+        core:act_sit_chair: 10
+        core:act_warm: 9
+        core:act_wade: 8
+        sanctuary:act_pulse_wings: 6
+        core:act_stay: 2
       decision_interval_s: 25.0
       speak_on_enter: false
+    # Ordered priority stack: first step whose conditions all hold runs.
+    steps:
+      - conditions:
+          - type: "in_dialogue"
+            value: true
+        procedure:
+          type: "dialogue_converse"
+        slm_brain:
+          enabled: true
+          card_id: "sebile"
+          goal_directive: "Sebile enjoys joining Visitor in a dance when invited or when Visitor is dancing. Respond warmly in character and respect direct requests."
+          allowed_actions: ["core:act_stay", "core:act_sit_ledge", "core:act_sit_chair", "core:act_sit_near", "core:act_warm", "core:act_wade", "core:act_come", "core:act_dance", "sanctuary:act_pulse_wings"]
+          action_priorities:
+            core:act_sit_near: 10
+            core:act_come: 9
+            core:act_sit_ledge: 8
+            core:act_sit_chair: 8
+            core:act_warm: 7
+            core:act_wade: 6
+            core:act_dance: 9
+            sanctuary:act_pulse_wings: 5
+            core:act_stay: 2
+          decision_interval_s: 0.0
+          speak_on_enter: false
+
+      - conditions:
+          - type: "nearby_actor_posture_prefix"
+            prefix: "grooving"
+            meters: 5.0
+        procedure:
+          type: "join_dance"
+          radius_m: 5.0
+        curious: true
+        special: true
+
+      - conditions:
+          - type: "player_posture_prefix"
+            prefix: "sitting"
+          - type: "player_distance_max_m"
+            meters: 6.5
+        procedure:
+          type: "companion_sit_near_player"
+          max_dist_m: 6.5
+        slm_brain:
+          enabled: true
+          card_id: "sebile"
+          goal_directive: "Visitor just sat down nearby. Sit beside them on an open cushion or ledge and share a brief, warm Sanctuary remark."
+          allowed_actions: ["core:act_sit_near", "core:act_stay", "sanctuary:act_pulse_wings"]
+          action_priorities:
+            core:act_sit_near: 10
+            sanctuary:act_pulse_wings: 4
+            core:act_stay: 2
+          decision_interval_s: 24.0
+          speak_on_enter: true
+
+      - conditions:
+          - type: "actor_temp_below_k"
+            temp_k: 306.8
+        procedure:
+          type: "warm_at_brazier"
+          max_dist_m: 8.0
+        slm_brain:
+          enabled: true
+          card_id: "sebile"
+          goal_directive: "You feel chilled from the cool air or water. Move near an ember brazier to warm up and mention it briefly if Visitor is close."
+          allowed_actions: ["core:act_warm", "core:act_stay"]
+          action_priorities:
+            core:act_warm: 10
+            core:act_stay: 1
+          decision_interval_s: 20.0
+          speak_on_enter: true
+
+      # No step brain -> inherits the package-level fallback above.
+      - conditions: []
+        procedure:
+          type: "sandbox"
+          radius_m: 6.0
+          dwell_s: 16.0
+          preferred_refs: ["pool_rim_01", "lounge_north"]
+
+- record_type: "BehaviorAction"
+  local_id: 0x000509
+  editor_id: "sanctuary:act_pulse_wings"
+  keywords: []
+  data:
+    display_name: "Pulse wings"
+    procedure:
+      type: "pulse_field"
+      intensity: 2.6

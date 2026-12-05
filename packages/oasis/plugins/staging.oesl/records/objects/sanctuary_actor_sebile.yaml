@@ -92,10 +92,8 @@ data:
     controller: program
     default_posture: sitting_poolside
     packages:
-    - sanctuary:pkg_sebile_dialogue
-    - sanctuary:pkg_sebile_companion_sit
-    - sanctuary:pkg_sebile_warm_up
-    - sanctuary:pkg_sebile_poolside_sandbox
+    - sanctuary:pkg_sebile_package
+    - core:pkg_friendly_sandbox
     program_id: sebile
   sex: female
   skeleton_path: meshes/actors/humanoid/skeleton.yaml

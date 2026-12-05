@@ -984,6 +984,7 @@ pub struct AnimGraphPlayer {
     pub recovery_pose: Option<(SkeletonPose, f32, f32)>,
     pub hit_stop_s: f32,
     pub pelvis_ik_y: f32,
+    pub foot_lock_world_xz: [Option<[f32; 2]>; 2],
 }
 
 impl Default for AnimGraphPlayer {
@@ -1008,6 +1009,7 @@ impl Default for AnimGraphPlayer {
             recovery_pose: None,
             hit_stop_s: 0.0,
             pelvis_ik_y: 0.0,
+            foot_lock_world_xz: [None, None],
         }
     }
 }
@@ -1236,11 +1238,13 @@ impl AnimGraphPlayer {
 /// Analytical Two-Bone Foot-Planting & Surface-Normal Ankle IK in actor space.
 /// Adapts pelvis height smoothly, preserves forward knee pole-vector hinge bending,
 /// and aligns ankles to step/coping surface normals.
-pub fn apply_foot_ik_detailed(
+pub fn apply_foot_ik_locked(
     skel: &CompiledSkeleton,
     pose: &mut SkeletonPose,
     foot_ground_actor_y: [f32; 2],
     foot_normals_actor: [[f32; 3]; 2],
+    foot_target_actor_xz: [Option<[f32; 2]>; 2],
+    foot_lift_y: [f32; 2],
     pelvis_ik_y: &mut f32,
     dt: f32,
 ) {
@@ -1261,11 +1265,11 @@ pub fn apply_foot_ik_detailed(
 
     let (world_mats, world_rots, _) = skel.pose_to_world_and_palette(pose);
     let legs = [
-        ("Thigh.L", "Calf.L", "Foot.L", foot_ground_actor_y[0], foot_normals_actor[0]),
-        ("Thigh.R", "Calf.R", "Foot.R", foot_ground_actor_y[1], foot_normals_actor[1]),
+        ("Thigh.L", "Calf.L", "Foot.L", foot_ground_actor_y[0], foot_normals_actor[0], foot_target_actor_xz[0], foot_lift_y[0]),
+        ("Thigh.R", "Calf.R", "Foot.R", foot_ground_actor_y[1], foot_normals_actor[1], foot_target_actor_xz[1], foot_lift_y[1]),
     ];
 
-    for (th_name, cf_name, ft_name, ground_y, surf_n) in legs {
+    for (th_name, cf_name, ft_name, ground_y, surf_n, lock_xz, lift_y) in legs {
         let (Some(th_i), Some(cf_i), Some(ft_i)) = (
             skel.bone_index(th_name),
             skel.bone_index(cf_name),
@@ -1278,12 +1282,24 @@ pub fn apply_foot_ik_detailed(
         let p_foot = [world_mats[ft_i][12], world_mats[ft_i][13], world_mats[ft_i][14]];
 
         let ankle_clearance = 0.075f32;
-        let desired_y = (ground_y + ankle_clearance).max(p_foot[1]).min(p_hip[1] - 0.16);
-        let contact_w = (1.0 - ((p_foot[1] - (ground_y + ankle_clearance)).max(0.0) / 0.10)).clamp(0.0, 1.0);
+        let [desired_x, desired_z] = lock_xz.unwrap_or([p_foot[0], p_foot[2]]);
+        let desired_y = if lock_xz.is_some() && lift_y <= 0.001 {
+            (ground_y + ankle_clearance).min(p_hip[1] - 0.14)
+        } else {
+            (ground_y + ankle_clearance + lift_y)
+                .max(p_foot[1] + lift_y * 0.5)
+                .min(p_hip[1] - 0.14)
+        };
+        let contact_w = if lock_xz.is_some() && lift_y <= 0.001 {
+            1.0
+        } else {
+            (1.0 - ((p_foot[1] - (ground_y + ankle_clearance)).max(0.0) / 0.10)).clamp(0.0, 1.0)
+        };
 
         let mut new_cf_world = world_rots[cf_i];
-        if (desired_y - p_foot[1]).abs() >= 0.003 {
-            let target = [p_foot[0], desired_y, p_foot[2]];
+        let xz_err = (desired_x - p_foot[0]).hypot(desired_z - p_foot[2]);
+        if xz_err >= 0.002 || (desired_y - p_foot[1]).abs() >= 0.003 {
+            let target = [desired_x, desired_y, desired_z];
             let v_hk = [p_knee[0] - p_hip[0], p_knee[1] - p_hip[1], p_knee[2] - p_hip[2]];
             let v_kf = [p_foot[0] - p_knee[0], p_foot[1] - p_knee[1], p_foot[2] - p_knee[2]];
             let l1 = (v_hk[0] * v_hk[0] + v_hk[1] * v_hk[1] + v_hk[2] * v_hk[2]).sqrt().max(0.1);
@@ -1348,6 +1364,26 @@ pub fn apply_foot_ik_detailed(
             pose.local_rot[ft_i] = quat_normalize(quat_mul(quat_conj(new_cf_world), blended_ft_world));
         }
     }
+}
+
+pub fn apply_foot_ik_detailed(
+    skel: &CompiledSkeleton,
+    pose: &mut SkeletonPose,
+    foot_ground_actor_y: [f32; 2],
+    foot_normals_actor: [[f32; 3]; 2],
+    pelvis_ik_y: &mut f32,
+    dt: f32,
+) {
+    apply_foot_ik_locked(
+        skel,
+        pose,
+        foot_ground_actor_y,
+        foot_normals_actor,
+        [None, None],
+        [0.0, 0.0],
+        pelvis_ik_y,
+        dt,
+    );
 }
 
 pub fn apply_foot_ik(
@@ -2347,5 +2383,45 @@ mod tests {
             + base_ua_l[3] * slash_ua_l[3])
             .abs();
         assert!(dot_lh > 0.9999, "1H Right-Hand overlay clip must leave off-hand UpperArm.L completely untouched!");
+    }
+
+    #[test]
+    fn foot_ik_locked_pins_foot_xz_under_pelvis_sway() {
+        let yaml_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../plugins/core.oesm/meshes/actors/humanoid/skeleton.yaml");
+        let raw = std::fs::read_to_string(yaml_path).unwrap();
+        let def: SkeletonDef = serde_yaml::from_str(&raw).unwrap();
+        let skel = CompiledSkeleton::from_def(&def).unwrap();
+
+        let bind_pose = SkeletonPose::from_rest(&skel);
+        let (bind_wm, _, _) = skel.pose_to_world_and_palette(&bind_pose);
+        let fl_i = skel.bone_index("Foot.L").unwrap();
+        let fr_i = skel.bone_index("Foot.R").unwrap();
+        let pin_l = [bind_wm[fl_i][12], bind_wm[fl_i][14]];
+        let pin_r = [bind_wm[fr_i][12], bind_wm[fr_i][14]];
+
+        let mut pose = bind_pose;
+        let pelv_i = skel.bone_index("Pelvis").unwrap();
+        pose.local_pos[pelv_i][0] += 0.05;
+        pose.local_pos[pelv_i][1] -= 0.04;
+        pose.local_rot[pelv_i] = quat_from_euler_xyz_deg([0.0, 8.0, 5.0]);
+
+        let mut pelv_y = 0.0;
+        apply_foot_ik_locked(
+            &skel,
+            &mut pose,
+            [0.0, 0.0],
+            [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            [Some(pin_l), Some(pin_r)],
+            [0.0, 0.0],
+            &mut pelv_y,
+            1.0,
+        );
+
+        let (locked_wm, _, _) = skel.pose_to_world_and_palette(&pose);
+        let err_l = (locked_wm[fl_i][12] - pin_l[0]).hypot(locked_wm[fl_i][14] - pin_l[1]);
+        let err_r = (locked_wm[fr_i][12] - pin_r[0]).hypot(locked_wm[fr_i][14] - pin_r[1]);
+        assert!(err_l < 0.015, "Foot.L slid by {err_l:.4}m");
+        assert!(err_r < 0.015, "Foot.R slid by {err_r:.4}m");
     }
 }

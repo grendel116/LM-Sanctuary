@@ -1,0 +1,95 @@
+- record_type: "BehaviorAction"
+  local_id: 0x000750
+  editor_id: "core:act_stay"
+  keywords: []
+  data:
+    display_name: "Stay"
+    procedure:
+      type: "idle"
+
+- record_type: "BehaviorAction"
+  local_id: 0x000751
+  editor_id: "core:act_sit_ledge"
+  keywords: []
+  data:
+    display_name: "Sit on ledge"
+    procedure:
+      type: "sit_nearest"
+      max_dist_m: 18.0
+      posture: "sitting_poolside"
+
+- record_type: "BehaviorAction"
+  local_id: 0x000752
+  editor_id: "core:act_sit_chair"
+  keywords: []
+  data:
+    display_name: "Sit in chair"
+    procedure:
+      type: "sit_nearest"
+      max_dist_m: 18.0
+      posture: "sitting"
+
+- record_type: "BehaviorAction"
+  local_id: 0x000753
+  editor_id: "core:act_sit_near"
+  keywords: []
+  data:
+    display_name: "Sit near player"
+    procedure:
+      type: "companion_sit_near_player"
+      max_dist_m: 6.5
+
+- record_type: "BehaviorAction"
+  local_id: 0x000754
+  editor_id: "core:act_warm"
+  keywords: []
+  data:
+    display_name: "Warm at a brazier"
+    procedure:
+      type: "warm_at_brazier"
+      max_dist_m: 8.0
+
+- record_type: "BehaviorAction"
+  local_id: 0x000755
+  editor_id: "core:act_wade"
+  keywords: []
+  data:
+    display_name: "Wade in a pool"
+    procedure:
+      type: "wade_in_pool"
+    special: true
+
+- record_type: "BehaviorAction"
+  local_id: 0x000756
+  editor_id: "core:act_roam"
+  keywords: []
+  data:
+    display_name: "Roam"
+    procedure:
+      type: "sandbox"
+      radius_m: 6.5
+      dwell_s: 16.0
+      preferred_refs: ["pool_rim_01", "lounge_north"]
+      interact_radius_m: 6.5
+
+- record_type: "BehaviorAction"
+  local_id: 0x000757
+  editor_id: "core:act_come"
+  keywords: []
+  data:
+    display_name: "Come to player"
+    procedure:
+      type: "approach_player"
+      run: true
+
+- record_type: "BehaviorAction"
+  local_id: 0x000758
+  editor_id: "core:act_dance"
+  keywords: []
+  data:
+    display_name: "Dance"
+    procedure:
+      type: "dance"
+      duration_s: 18.0
+    curious: true
+    special: true

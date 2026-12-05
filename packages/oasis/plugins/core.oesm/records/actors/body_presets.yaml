@@ -1,70 +1,90 @@
 - record_type: BodyPreset
-  local_id: 0x000901
-  editor_id: "core:body_preset_zero"
+  local_id: 2305
+  editor_id: core:body_preset_zero
   data:
     display_name: Zero
     body_mesh_path: meshes/actors/humanoid/female_body.glb
-    morph_targets: ["Zero_low", "Zero_high"]
+    morph_targets:
+    - Zero_low
+    - Zero_high
 - record_type: BodyPreset
-  local_id: 0x000902
-  editor_id: "core:body_preset_petite_regular"
+  local_id: 2306
+  editor_id: core:body_preset_petite_regular
   data:
     display_name: Petite - Regular
     body_mesh_path: meshes/actors/humanoid/female_body.glb
-    morph_targets: ["Petite - Regular_low", "Petite - Regular_high"]
+    morph_targets:
+    - Petite - Regular_low
+    - Petite - Regular_high
 - record_type: BodyPreset
-  local_id: 0x000903
-  editor_id: "core:body_preset_regular_athletic"
+  local_id: 2307
+  editor_id: core:body_preset_regular_athletic
   data:
     display_name: Regular - Athletic
     body_mesh_path: meshes/actors/humanoid/female_body.glb
-    morph_targets: ["Regular - Athletic_low", "Regular - Athletic_high"]
+    morph_targets:
+    - Regular - Athletic_low
+    - Regular - Athletic_high
 - record_type: BodyPreset
-  local_id: 0x000904
-  editor_id: "core:body_preset_regular_chubby"
+  local_id: 2308
+  editor_id: core:body_preset_regular_chubby
   data:
     display_name: Regular - Chubby
     body_mesh_path: meshes/actors/humanoid/female_body.glb
-    morph_targets: ["Regular - Chubby_low", "Regular - Chubby_high"]
+    morph_targets:
+    - Regular - Chubby_low
+    - Regular - Chubby_high
 - record_type: BodyPreset
-  local_id: 0x000905
-  editor_id: "core:body_preset_lusty_luscious"
+  local_id: 2309
+  editor_id: core:body_preset_lusty_luscious
   data:
     display_name: Lusty - Luscious
     body_mesh_path: meshes/actors/humanoid/female_body.glb
-    morph_targets: ["Lusty - Luscious_low", "Lusty - Luscious_high"]
+    morph_targets:
+    - Lusty - Luscious_low
+    - Lusty - Luscious_high
 - record_type: BodyPreset
-  local_id: 0x000906
-  editor_id: "core:body_preset_zero_male"
+  local_id: 2310
+  editor_id: core:body_preset_zero_male
   data:
     display_name: Zero
     body_mesh_path: meshes/actors/humanoid/male_body.glb
-    morph_targets: ["Zero_low", "Zero_high"]
+    morph_targets:
+    - Zero_low
+    - Zero_high
 - record_type: BodyPreset
-  local_id: 0x000907
-  editor_id: "core:body_preset_small_regular"
+  local_id: 2311
+  editor_id: core:body_preset_small_regular
   data:
     display_name: Small - Regular
     body_mesh_path: meshes/actors/humanoid/male_body.glb
-    morph_targets: ["Small - Regular_low", "Small - Regular_high"]
+    morph_targets:
+    - Small - Regular_low
+    - Small - Regular_high
 - record_type: BodyPreset
-  local_id: 0x000908
-  editor_id: "core:body_preset_regular_muscular"
+  local_id: 2312
+  editor_id: core:body_preset_regular_muscular
   data:
     display_name: Regular - Muscular
     body_mesh_path: meshes/actors/humanoid/male_body.glb
-    morph_targets: ["Regular - Muscular_low", "Regular - Muscular_high"]
+    morph_targets:
+    - Regular - Muscular_low
+    - Regular - Muscular_high
 - record_type: BodyPreset
-  local_id: 0x000909
-  editor_id: "core:body_preset_regular_large"
+  local_id: 2313
+  editor_id: core:body_preset_regular_large
   data:
     display_name: Regular - Large
     body_mesh_path: meshes/actors/humanoid/male_body.glb
-    morph_targets: ["Regular - Large_low", "Regular - Large_high"]
+    morph_targets:
+    - Regular - Large_low
+    - Regular - Large_high
 - record_type: BodyPreset
-  local_id: 0x00090A
-  editor_id: "core:body_preset_toned_heroic_male"
+  local_id: 2314
+  editor_id: core:body_preset_toned_heroic
   data:
     display_name: Toned - Heroic
     body_mesh_path: meshes/actors/humanoid/male_body.glb
-    morph_targets: ["Toned - Heroic_low", "Toned - Heroic_high"]
+    morph_targets:
+    - Toned - Heroic_low
+    - Toned - Heroic_high

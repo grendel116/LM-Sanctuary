@@ -10,10 +10,10 @@ use oasis_core::records::{
     ResolvedRecordData, SelectionConfig, WeaponClass,
 };
 use oasis_core::skeleton::{
-    apply_directional_lean, apply_foot_ik_detailed, apply_look_at_ik, apply_tdm_headtrack,
-    mat4_from_trs, mat4_identity, mat4_mul, quat_from_euler_xyz_deg, quat_rotate_vec3,
-    AnimEvalContext, AnimGraphPlayer, AnimationClip, CompiledSkeleton, Mat4, MeleeAttackKind,
-    ReplacerRulesFile, SkeletonDef, MAX_BONES,
+    apply_directional_lean, apply_foot_ik_detailed, apply_foot_ik_locked, apply_look_at_ik,
+    apply_tdm_headtrack, mat4_from_trs, mat4_identity, mat4_mul, quat_from_euler_xyz_deg,
+    quat_rotate_vec3, AnimEvalContext, AnimGraphPlayer, AnimationClip, CompiledSkeleton, Mat4,
+    MeleeAttackKind, ReplacerRulesFile, SkeletonDef, MAX_BONES,
 };
 use oasis_core::texture_gen::decode_png_rgba8;
 use oasis_core::vfs::OasisVfs;
@@ -387,6 +387,12 @@ pub struct TdmState {
     pub bow_aim_pitch_rad: f32,
     pub bow_aim_weight: f32,
     pub bow_aim_yaw_residual_rad: f32,
+    pub block_yaw_residual_rad: f32,
+    pub foot_lock_world_xz: [Option<[f32; 2]>; 2],
+    pub foot_step_from_xz: [[f32; 2]; 2],
+    pub foot_step_t: [f32; 2],
+    pub tip_active: bool,
+    pub tip_target_yaw: f32,
 }
 
 impl Default for TdmState {
@@ -409,6 +415,12 @@ impl Default for TdmState {
             bow_aim_pitch_rad: 0.0,
             bow_aim_weight: 0.0,
             bow_aim_yaw_residual_rad: 0.0,
+            block_yaw_residual_rad: 0.0,
+            foot_lock_world_xz: [None, None],
+            foot_step_from_xz: [[0.0; 2]; 2],
+            foot_step_t: [1.0, 1.0],
+            tip_active: false,
+            tip_target_yaw: 0.0,
         }
     }
 }
@@ -420,6 +432,30 @@ fn shortest_angle_diff_rad(from: f32, to: f32) -> f32 {
         d -= std::f32::consts::TAU;
     }
     d
+}
+
+fn smooth_camera_head_local(current: [f32; 3], target: [f32; 3], dt: f32) -> [f32; 3] {
+    let alpha = (1.0 - (-10.0 * dt).exp()).clamp(0.0, 1.0);
+    [
+        current[0] + (target[0] - current[0]) * alpha,
+        current[1] + (target[1] - current[1]) * alpha,
+        current[2] + (target[2] - current[2]) * alpha,
+    ]
+}
+
+fn lock_world_foot_targets(
+    locks: &mut [Option<[f32; 2]>; 2],
+    ideal_world_xz: [[f32; 2]; 2],
+) -> [[f32; 2]; 2] {
+    for i in 0..2 {
+        if locks[i].is_none() {
+            locks[i] = Some(ideal_world_xz[i]);
+        }
+    }
+    [
+        locks[0].unwrap_or(ideal_world_xz[0]),
+        locks[1].unwrap_or(ideal_world_xz[1]),
+    ]
 }
 
 #[derive(Debug, Clone)]
@@ -1655,7 +1691,7 @@ impl GameSession {
                             self.status_flash =
                                 Some(("Picked up Silk Sanctuary Wrap".to_string(), 1.4));
                         }
-                        SelectionAction::InspectGate(_) => {
+                        SelectionAction::InspectGate => {
                             self.status_flash = Some((
                                 "Sealed Gate to the Interior Castle - gather Elements and prepare your Party.".to_string(),
                                 2.8,
@@ -2395,22 +2431,52 @@ impl GameSession {
                 }
             }
 
+            if mlen > 0.001 || !self.player_grounded || self.camera.first_person {
+                self.tdm.tip_active = false;
+                self.tdm.foot_lock_world_xz = [None, None];
+                self.tdm.foot_step_t = [1.0, 1.0];
+            }
+
             let (desired_yaw, rot_speed) = if let Some(seat_yaw_deg) = seated_yaw_opt {
                 (seat_yaw_deg.to_radians(), 1000.0)
             } else if self.camera.first_person {
                 (self.camera.yaw, 1000.0)
-            } else if bow_aiming {
-                let raw_diff = shortest_angle_diff_rad(prev_yaw, arrow_yaw);
-                let max_twist = 0.60f32; // ~34 deg torso twist comfort window before hips step to follow
+            } else if bow_aiming || blocking_now {
+                let aim_yaw = if bow_aiming { arrow_yaw } else { combat_yaw };
                 if mlen > 0.001 {
-                    (arrow_yaw, -1.0)
-                } else if raw_diff.abs() > max_twist {
-                    let target_hip_yaw = arrow_yaw - 0.48 * raw_diff.signum();
-                    (target_hip_yaw, -1.0)
+                    (aim_yaw, if bow_aiming { -1.0 } else { base_turn * 3.5 })
                 } else {
-                    (prev_yaw, 0.0)
+                    const TIP_LIMIT_RAD: f32 = 0.92;
+                    let raw_diff = shortest_angle_diff_rad(prev_yaw, aim_yaw);
+                    if !self.tdm.tip_active && raw_diff.abs() > TIP_LIMIT_RAD {
+                        self.tdm.tip_active = true;
+                        self.tdm.tip_target_yaw = aim_yaw;
+                        let lead = if raw_diff > 0.0 { 0 } else { 1 };
+                        let trail = 1 - lead;
+                        for fi in 0..2 {
+                            if let Some(locked) = self.tdm.foot_lock_world_xz[fi] {
+                                self.tdm.foot_step_from_xz[fi] = locked;
+                            }
+                        }
+                        self.tdm.foot_step_t[lead] = 0.0;
+                        self.tdm.foot_step_t[trail] = -0.35;
+                    }
+                    if self.tdm.tip_active {
+                        if shortest_angle_diff_rad(self.tdm.tip_target_yaw, aim_yaw).abs() > 0.35 {
+                            self.tdm.tip_target_yaw = aim_yaw;
+                        }
+                        if shortest_angle_diff_rad(self.tdm.smooth_yaw_rad, self.tdm.tip_target_yaw).abs() < 0.05
+                            && self.tdm.foot_step_t[0] >= 1.0
+                            && self.tdm.foot_step_t[1] >= 1.0
+                        {
+                            self.tdm.tip_active = false;
+                        }
+                        (self.tdm.tip_target_yaw, 4.6)
+                    } else {
+                        (prev_yaw, 0.0)
+                    }
                 }
-            } else if blocking_now || self.left_cast_pulse_s > 0.15 || self.right_cast_pulse_s > 0.15 {
+            } else if self.left_cast_pulse_s > 0.15 || self.right_cast_pulse_s > 0.15 {
                 (combat_yaw, base_turn * 3.5)
             } else if self.swing_timer_s > 0.0 {
                 let prog = 1.0 - (self.swing_timer_s / self.tdm.swing_total_s.max(0.2));
@@ -2463,6 +2529,11 @@ impl GameSession {
             } else {
                 0.0
             };
+            self.tdm.block_yaw_residual_rad = if blocking_now && !bow_aiming {
+                shortest_angle_diff_rad(self.tdm.smooth_yaw_rad, combat_yaw).clamp(-1.05, 1.05)
+            } else {
+                0.0
+            };
             player.rotation_deg[1] = self.tdm.smooth_yaw_rad.to_degrees();
             self.tdm.last_written_yaw_deg = player.rotation_deg[1];
 
@@ -2505,6 +2576,14 @@ impl GameSession {
             } else if in_pool && !self.player_grounded {
                 player.posture = "swimming".to_string();
             } else if player.posture == "swimming" && !in_pool {
+                player.posture = "standing".to_string();
+            } else if self.input.is_held(GameAction::Groove)
+                && self.player_grounded
+                && self.swing_timer_s <= 0.0
+                && !self.active_seat_y.contains_key("visitor_01")
+            {
+                player.posture = "grooving".to_string();
+            } else if player.posture == "grooving" {
                 player.posture = "standing".to_string();
             } else if player.posture == "warming_hands" {
                 if !self.player_grounded || self.swing_timer_s > 0.0 {
@@ -2885,6 +2964,13 @@ impl GameSession {
                 .to_string();
 
             let ap = self.anim_players.entry(ent.ref_id.clone()).or_default();
+            let npc_dance_foot_lock = !is_player
+                && !moving
+                && ent.posture == "grooving"
+                && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled());
+            if !npc_dance_foot_lock {
+                ap.foot_lock_world_xz = [None, None];
+            }
             if is_player {
                 ap.set_hold_clip(right_hold_clip);
             }
@@ -3020,8 +3106,8 @@ impl GameSession {
                 }
             }
 
-            // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment & pelvis height adaptation
-            if matches!(ent.posture.as_str(), "standing" | "sneaking" | "wading")
+            // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment, world-XZ foot lock & TIP shuffle
+            if matches!(ent.posture.as_str(), "standing" | "sneaking" | "wading" | "grooving")
                 && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled())
             {
                 let (pre_wm, _, _) = self.assets.skeleton.pose_to_world_and_palette(&pose);
@@ -3043,21 +3129,120 @@ impl GameSession {
                 let lz = ent.position[2] + (-fl[0] * sy + fl[1] * cy) * s;
                 let rx = ent.position[0] + (fr[0] * cy + fr[1] * sy) * s;
                 let rz = ent.position[2] + (-fr[0] * sy + fr[1] * cy) * s;
-                let (hl, wnl) = self.xpbd.support_height_and_normal(lx, lz, ent.position[1] + 0.12);
-                let (hr, wnr) = self.xpbd.support_height_and_normal(rx, rz, ent.position[1] + 0.12);
+                let ideal_world_xz = [[lx, lz], [rx, rz]];
+                let npc_locked_world_xz = if npc_dance_foot_lock {
+                    Some(lock_world_foot_targets(
+                        &mut ap.foot_lock_world_xz,
+                        ideal_world_xz,
+                    ))
+                } else {
+                    None
+                };
+                let ground_world_xz = npc_locked_world_xz.unwrap_or(ideal_world_xz);
+                let (hl, wnl) = self.xpbd.support_height_and_normal(
+                    ground_world_xz[0][0],
+                    ground_world_xz[0][1],
+                    ent.position[1] + 0.12,
+                );
+                let (hr, wnr) = self.xpbd.support_height_and_normal(
+                    ground_world_xz[1][0],
+                    ground_world_xz[1][1],
+                    ent.position[1] + 0.12,
+                );
                 let lnl = [wnl[0] * cy - wnl[2] * sy, wnl[1], wnl[0] * sy + wnl[2] * cy];
                 let lnr = [wnr[0] * cy - wnr[2] * sy, wnr[1], wnr[0] * sy + wnr[2] * cy];
-                apply_foot_ik_detailed(
-                    &self.assets.skeleton,
-                    &mut pose,
-                    [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
-                    [lnl, lnr],
-                    &mut ap.pelvis_ik_y,
-                    dt,
-                );
+
+                if is_player
+                    && !self.player_moving
+                    && self.player_grounded
+                    && !self.active_seat_y.contains_key("visitor_01")
+                    && matches!(ent.posture.as_str(), "standing" | "sneaking" | "grooving")
+                {
+                    let ideal_world = [[lx, lz], [rx, rz]];
+                    let mut lock_actor_xz = [None, None];
+                    let mut lift_y = [0.0f32, 0.0f32];
+                    for fi in 0..2 {
+                        let iw = ideal_world[fi];
+                        if self.tdm.foot_lock_world_xz[fi].is_none() {
+                            self.tdm.foot_lock_world_xz[fi] = Some(iw);
+                        } else if self.tdm.foot_step_t[fi] >= 1.0 {
+                            let locked = self.tdm.foot_lock_world_xz[fi].unwrap();
+                            if (locked[0] - iw[0]).hypot(locked[1] - iw[1]) > 0.24 {
+                                self.tdm.foot_step_from_xz[fi] = locked;
+                                self.tdm.foot_step_t[fi] = 0.0;
+                            }
+                        }
+                        let target_w = if self.tdm.foot_step_t[fi] < 1.0 {
+                            self.tdm.foot_step_t[fi] =
+                                (self.tdm.foot_step_t[fi] + dt / 0.24).min(1.0);
+                            let t = self.tdm.foot_step_t[fi];
+                            if t <= 0.0 {
+                                self.tdm.foot_lock_world_xz[fi].unwrap_or(iw)
+                            } else {
+                                let u = t * t * (3.0 - 2.0 * t);
+                                let from = self.tdm.foot_step_from_xz[fi];
+                                lift_y[fi] = (std::f32::consts::PI * t).sin() * 0.085;
+                                let pos = [
+                                    from[0] + (iw[0] - from[0]) * u,
+                                    from[1] + (iw[1] - from[1]) * u,
+                                ];
+                                if t >= 1.0 {
+                                    self.tdm.foot_lock_world_xz[fi] = Some(iw);
+                                }
+                                pos
+                            }
+                        } else {
+                            self.tdm.foot_lock_world_xz[fi].unwrap_or(iw)
+                        };
+                        let dx = target_w[0] - ent.position[0];
+                        let dz = target_w[1] - ent.position[2];
+                        lock_actor_xz[fi] = Some([
+                            (dx * cy - dz * sy) / s,
+                            (dx * sy + dz * cy) / s,
+                        ]);
+                    }
+                    apply_foot_ik_locked(
+                        &self.assets.skeleton,
+                        &mut pose,
+                        [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
+                        [lnl, lnr],
+                        lock_actor_xz,
+                        lift_y,
+                        &mut ap.pelvis_ik_y,
+                        dt,
+                    );
+                } else if let Some(locked_world_xz) = npc_locked_world_xz {
+                    let lock_actor_xz = locked_world_xz.map(|[world_x, world_z]| {
+                        let dx = world_x - ent.position[0];
+                        let dz = world_z - ent.position[2];
+                        [
+                            (dx * cy - dz * sy) / s,
+                            (dx * sy + dz * cy) / s,
+                        ]
+                    });
+                    apply_foot_ik_locked(
+                        &self.assets.skeleton,
+                        &mut pose,
+                        [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
+                        [lnl, lnr],
+                        [Some(lock_actor_xz[0]), Some(lock_actor_xz[1])],
+                        [0.0; 2],
+                        &mut ap.pelvis_ik_y,
+                        dt,
+                    );
+                } else {
+                    apply_foot_ik_detailed(
+                        &self.assets.skeleton,
+                        &mut pose,
+                        [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
+                        [lnl, lnr],
+                        &mut ap.pelvis_ik_y,
+                        dt,
+                    );
+                }
             }
 
-            // Head/Neck Look-At IK (Sebile glances at Visitor when near; Visitor turns head slightly with camera)
+            // Head/Neck Look-At IK (Sebile glances at Visitor when near; Visitor turns head slightly with camera or twists torso when blocking)
             if !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled()) {
                 if !is_player {
                     let dx = player_now[0] - ent.position[0];
@@ -3071,6 +3256,14 @@ impl GameSession {
                         ];
                         apply_look_at_ik(&self.assets.skeleton, &mut pose, local_t, 0.85);
                     }
+                } else if !self.camera.is_first_person_view() && self.tdm.block_yaw_residual_rad.abs() > 0.01 {
+                    apply_tdm_headtrack(
+                        &self.assets.skeleton,
+                        &mut pose,
+                        self.tdm.block_yaw_residual_rad,
+                        0.0,
+                        true,
+                    );
                 } else if !self.camera.is_first_person_view() && self.tdm.bow_aim_weight < 0.10 {
                     let (mut target_yaw, mut target_pitch) = (0.0f32, 0.0f32);
                     if let Some(seb_p) = sebile_now {
@@ -3186,13 +3379,11 @@ impl GameSession {
                     if !self.actor_head_world.contains_key("visitor_01") {
                         self.first_person_head_local = local_head;
                     } else {
-                        let a = (1.0 - (-22.0 * dt).exp()).clamp(0.0, 1.0);
-                        self.first_person_head_local[0] +=
-                            (local_head[0] - self.first_person_head_local[0]) * a;
-                        self.first_person_head_local[1] +=
-                            (local_head[1] - self.first_person_head_local[1]) * a;
-                        self.first_person_head_local[2] +=
-                            (local_head[2] - self.first_person_head_local[2]) * a;
+                        self.first_person_head_local = smooth_camera_head_local(
+                            self.first_person_head_local,
+                            local_head,
+                            dt,
+                        );
                     }
                 }
                 let actor_m = mat4_from_trs(
@@ -3647,6 +3838,29 @@ pub fn spawn_ipc_server(shared: Arc<Mutex<GameSession>>, port: u16) {
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn camera_head_smoothing_damps_animation_motion() {
+        let current = [0.0, 1.5, 0.0];
+        let target = [0.0, 1.6, 0.0];
+        let smoothed = smooth_camera_head_local(current, target, 1.0 / 60.0);
+
+        assert!(smoothed[1] > current[1]);
+        assert!(smoothed[1] < current[1] + 0.02);
+    }
+
+    #[test]
+    fn npc_dance_foot_targets_stay_planted_across_animation_motion() {
+        let mut locks = [None, None];
+        let planted = [[0.12, -0.08], [-0.11, 0.06]];
+        assert_eq!(lock_world_foot_targets(&mut locks, planted), planted);
+
+        let animated = [[0.2, -0.03], [-0.17, 0.12]];
+        assert_eq!(lock_world_foot_targets(&mut locks, animated), planted);
+
+        locks = [None, None];
+        assert_eq!(lock_world_foot_targets(&mut locks, animated), animated);
+    }
 
     #[test]
     fn strafe_right_and_left_match_camera_screen_axes() {

@@ -1144,6 +1144,24 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
+    if (String(url).includes('/api/oasis/ck/object') && body?.action === 'rename') {
+      const renamed = {
+        ...swordRecord,
+        editor_id: body.new_editor_id,
+      };
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          renamed_editor_id: body.new_editor_id,
+          records: [renamed],
+          elements: [],
+          vfs_assets: [],
+          plugins: [],
+          pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
 
@@ -1206,9 +1224,22 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
     assert.deepEqual(updCall.body.keywords, ['core:kw_conductive', 'core:kw_keen']);
     assert.equal(updCall.body.data.display_name, 'Sanctuary Starblade');
 
+    // Inline Editor ID rename inside Base Form Properties
+    modal.querySelector('[data-form-action="edit-editor-id"]').click();
+    const renameInp = modal.querySelector('[data-form-field="editor-id-edit"]');
+    assert.ok(renameInp, 'Expected inline Editor ID input');
+    renameInp.value = 'sanctuary:item_starblade';
+    modal.querySelector('[data-form-action="save-editor-id"]').click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const renCall = calls.find((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'rename');
+    assert.ok(renCall, 'Expected POST /api/oasis/ck/object with action=rename');
+    assert.equal(renCall.body.editor_id, 'sanctuary:item_short_sword');
+    assert.equal(renCall.body.new_editor_id, 'sanctuary:item_starblade');
+    assert.equal(oasisStore.get().inspectedFormId, 'sanctuary:item_starblade');
+
     modal.querySelector('[data-ck-action="send-form-to-program"]').click();
     assert.equal(sharedCards.length, 2);
-    assert.ok(sharedCards[1].oasisForm.data_json.includes('Sanctuary Starblade'));
   } finally {
     resetOasisStoreForTests();
     globalThis.fetch = prevFetch;

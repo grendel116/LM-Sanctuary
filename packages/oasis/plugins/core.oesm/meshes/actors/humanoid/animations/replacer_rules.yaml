@@ -22,6 +22,11 @@ rules:
     condition:
       posture: "sitting_poolside"
 
+  - priority: 96
+    clip: "groove_dance"
+    condition:
+      posture: "grooving"
+
   - priority: 95
     clip: "warm_hands"
     condition:

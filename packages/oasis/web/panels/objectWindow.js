@@ -4,7 +4,7 @@ const TREE_GROUPS = [
   {
     id: 'Actors',
     label: 'Actors',
-    children: ['Actor', 'Skeleton', 'BodyPreset', 'BodyPhysics', 'Animation', 'BehaviorPackage'],
+    children: ['Actor', 'Skeleton', 'BodyPreset', 'BodyPhysics', 'Animation', 'BehaviorPackage', 'BehaviorAction'],
   },
   {
     id: 'Items',
