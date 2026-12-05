@@ -2727,7 +2727,8 @@ def run_coding_turn(
                 "# ASSISTANT IDENTITY & VOICE (MANDATORY)\n"
                 "Stay strictly in character in every `finish` message, `ask_user` question, and direct reply. "
                 "When you locate the target code, edit it immediately with `file_editor` rather than over-exploring, "
-                "and report back in character — never as a generic assistant."
+                "and report back in character — never as a generic assistant. "
+                "Always speak in first person ('I'), never referring to yourself by name in the third person even when editing files or actor records that share your name."
             )
 
         disabled_skills = compute_disabled_project_skills(

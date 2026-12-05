@@ -404,6 +404,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
                 mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
                 mock.patch("sanctuary.core.banned_words.replace_banned_words_async", new=mock.AsyncMock(side_effect=lambda text, **kw: text)),
+                mock.patch.object(runner, "_voice_handoff_coding_summary", new=mock.AsyncMock(side_effect=lambda **kw: kw["technical_summary"])),
             ):
                 adapter = StubAdapter(runner, "e2e")
                 final_text, all_tcs, _ = asyncio.run(
@@ -927,6 +928,68 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         ).shift(estimated_tokens=500, local_budget=8192, has_vision_attachment=False, cloud_available=True)
         self.assertEqual(s2.tool_band, "coding")
         self.assertEqual(s2.gear, "deep")
+
+    def test_coding_summary_local_voice_handoff_and_fallback(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        captured: list[dict] = []
+
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "I renamed the male preset to Toned - Heroic and rebuilt world.opak cleanly."
+                            }
+                        }
+                    ]
+                }
+
+        async def _fake_post(url, payload, headers, timeout=45.0, session_id=None):
+            captured.append(payload)
+            return _Resp()
+
+        runner._post_llm_request = _fake_post
+        out = asyncio.run(
+            runner._voice_handoff_coding_summary(
+                session_id="s_voice_handoff",
+                sys_instructions="You are Sebile. Speak in first person.",
+                memory_block="Memory: pool sanctuary.",
+                user_request="Rename the male preset.",
+                technical_summary="Sebile updated body_presets.yaml and compiled world.opak.",
+                target_model="local-sebile",
+                url="http://127.0.0.1:1234/v1/chat/completions",
+                headers={},
+                temperature=0.3,
+                logit_bias={},
+            )
+        )
+        self.assertIn("I renamed the male preset", out)
+        self.assertEqual(len(captured), 1)
+        self.assertIn("You are Sebile.", captured[0]["messages"][0]["content"])
+        self.assertIn("Sebile updated body_presets.yaml", captured[0]["messages"][1]["content"])
+
+        async def _fail_post(*args, **kwargs):
+            raise ConnectionError("local llm offline")
+
+        runner._post_llm_request = _fail_post
+        fallback = asyncio.run(
+            runner._voice_handoff_coding_summary(
+                session_id="s_voice_handoff",
+                sys_instructions="You are Sebile.",
+                memory_block="",
+                user_request="Rename the male preset.",
+                technical_summary="Original cloud summary.",
+                target_model="local-sebile",
+                url="http://127.0.0.1:1234/v1/chat/completions",
+                headers={},
+                temperature=0.3,
+                logit_bias={},
+            )
+        )
+        self.assertEqual(fallback, "Original cloud summary.")
 
 
 if __name__ == "__main__":

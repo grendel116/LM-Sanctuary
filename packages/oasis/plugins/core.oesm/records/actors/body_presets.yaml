@@ -63,8 +63,8 @@
     morph_targets: ["Regular - Large_low", "Regular - Large_high"]
 - record_type: BodyPreset
   local_id: 0x00090A
-  editor_id: "core:body_preset_lusty_luscious_male"
+  editor_id: "core:body_preset_toned_heroic_male"
   data:
-    display_name: Lusty - Luscious
+    display_name: Toned - Heroic
     body_mesh_path: meshes/actors/humanoid/male_body.glb
-    morph_targets: ["Lusty - Luscious_low", "Lusty - Luscious_high"]
+    morph_targets: ["Toned - Heroic_low", "Toned - Heroic_high"]

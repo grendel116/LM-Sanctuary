@@ -887,6 +887,75 @@ class BaseProgramRunner:
         cleaned = THINK_TAG_RE.sub("", text)
         return CHANNEL_TAG_RE.sub("", cleaned).strip()
 
+    async def _voice_handoff_coding_summary(
+        self,
+        *,
+        session_id: str,
+        sys_instructions: str,
+        memory_block: str,
+        user_request: str,
+        technical_summary: str,
+        target_model: str | None,
+        url: str,
+        headers: dict,
+        temperature: float,
+        logit_bias: dict,
+    ) -> str:
+        """Rewrite a cloud coding summary in the character's first-person voice via the local LLM."""
+        from sanctuary.variables.settings import DISABLED_THINKING, is_thinking_enabled
+
+        sys_parts = [p for p in ((sys_instructions or "").strip(), (memory_block or "").strip()) if p]
+        sys_prompt = "\n\n".join(sys_parts) or "Respond in first person ('I') in character."
+        handoff_prompt = (
+            "Rewrite the coding summary below in your authentic first-person character voice (`I`).\n"
+            "Rules:\n"
+            "- Preserve every concrete technical fact, file path, symbol name, command, test result, and caveat accurately. Never invent work or drop errors/caveats.\n"
+            "- Always speak in first person (`I`, `my`), never referring to yourself in the third person—even if an edited file or actor record shares your name (`my actor record` / `my body preset`).\n"
+            "- Keep it concise and natural.\n\n"
+            f"User request:\n{(user_request or '').strip()[:600]}\n\n"
+            f"Technical summary to voice:\n{technical_summary}"
+        )
+        local_payload: dict[str, Any] = {
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": handoff_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": min(1536, max(512, len(technical_summary) // 2 + 256)),
+            "stream": False,
+        }
+        if not is_thinking_enabled() and isinstance(DISABLED_THINKING, dict):
+            local_payload.update(DISABLED_THINKING)
+        if target_model:
+            local_payload["model"] = target_model
+        if logit_bias:
+            local_payload["logit_bias"] = logit_bias
+
+        try:
+            response = await self._post_llm_request(
+                url, local_payload, headers, timeout=45.0, session_id=session_id
+            )
+            if response.status_code == 200:
+                raw_text = response.json()["choices"][0]["message"]["content"]
+                cleaned = self._sanitize_thinking_tags(raw_text or "")
+                if len(cleaned) >= 20:
+                    print("[Transmission] Local voice handoff applied.", flush=True)
+                    return cleaned
+                print("[Transmission] Local voice handoff skipped (empty/short output).", flush=True)
+            else:
+                print(
+                    f"[Transmission] Local voice handoff skipped (HTTP {response.status_code}).",
+                    flush=True,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(
+                f"[Transmission] Local voice handoff skipped ({type(exc).__name__}: {exc}).",
+                flush=True,
+            )
+        return technical_summary
+
     async def _execute_local_llm_loop(
         self,
         session_id: str,
@@ -1331,6 +1400,27 @@ class BaseProgramRunner:
                 elif final_response_text and not final_response_text.startswith("Error:"):
                     group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
+
+            if (
+                shift.tool_band == "coding"
+                and shift.gear != "local"
+                and not is_plan_turn
+                and final_response_text
+                and not final_response_text.startswith("Error:")
+                and "```sanctuary-plan" not in final_response_text
+            ):
+                final_response_text = await self._voice_handoff_coding_summary(
+                    session_id=session_id,
+                    sys_instructions=sys_instructions,
+                    memory_block=memory_block,
+                    user_request=new_message_text,
+                    technical_summary=final_response_text,
+                    target_model=target_model,
+                    url=url,
+                    headers=headers,
+                    temperature=temperature,
+                    logit_bias=logit_bias,
+                )
 
             if shift.tool_band != "coding" and final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
