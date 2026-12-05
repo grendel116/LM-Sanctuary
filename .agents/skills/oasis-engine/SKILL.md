@@ -8,9 +8,12 @@ description: Author, override, validate, and compile Oasis Forms, YAML plugins, 
 Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis Form: ...]`), plugins (`packages/oasis/plugins/`), Oasis Builder routes/UI (`packages/oasis/{routes,web}/`), or Rust engine crates (`packages/oasis/engine/`).
 
 ## 1. Fast Path: Working on Forms with `oasis_engine`
-- **Inspect & Discover**:
-  - `oasis_engine(command="inspect", form_or_editor_id="sanctuary:item_short_sword")` returns the resolved record, `defining_file`, `winning_file`, `staging_file`, and `resolved_vfs_files`.
+- **Start with `inspect`**:
+  - When a `[Shared Oasis Form: ...]` card is attached or an `editor_id` is named, call `oasis_engine(command="inspect", form_or_editor_id="...")` FIRST (before grepping or reading Rust/Python source files).
+  - `oasis_engine(command="inspect", form_or_editor_id="sanctuary:item_short_sword")` returns the resolved record, `defining_file`, `winning_file`, `staging_file`, `resolved_vfs_files`, and `mesh_metrics` (GLB bounding box, `dimensions_m`, node/mesh/primitive counts, and `missing_byte_offset_views`).
   - `oasis_engine(command="list_forms", record_type="Animation", query="attack")` lists matching Forms compactly.
+- **Imported `.glb` repair vs. revert**:
+  - When `winning_file` points to a user-imported `.glb` override (e.g. `staging.oesl/meshes/forged/*.glb`) and the user asks to fix its proportions, scale, or orientation, normalize/repair the imported `.glb` in place (merge multi-mesh primitives, apply scale/rotation, ensure every `bufferView` has `byteOffset`) rather than deleting/reverting the user's import back to the procedural fallback unless the user explicitly asks to revert.
 - **Edit or Create Non-Destructively (`staging.oesl`)**:
   - `oasis_engine(command="save_form", form_or_editor_id="<ns:id>", data={...}, keywords=[...], disabled=False)` writes a clean override into `packages/oasis/plugins/staging.oesl/records/{objects,cells}/`, validates & compiles `data/oasis/world.opak` atomically (rolling back on schema or conservation errors), and refreshes the Oasis Builder UI automatically when your turn finishes.
   - Pass `create=True, record_type="Item"|"Actor"|"Animation"|"Light"|"BehaviorPackage"|"Keyword"|"ShaderFeatureOverride"` to mint a new Form (`staging:<id>`).

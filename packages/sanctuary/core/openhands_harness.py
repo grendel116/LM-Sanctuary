@@ -2695,7 +2695,16 @@ def run_coding_turn(
         else:
             suffix_parts.append(
                 "Verify touched code via `terminal` (`" + workspace_python(cwd) + "` / `node --test`), "
+                "Always use forward slashes in terminal paths (e.g. .venv/Scripts/python.exe, never backslashes). "
+                "rebuild packaged artifacts before `finish` when touched "
+                "(`node scripts/buildWeb.js` for `packages/*/web/`; "
+                "`.venv/Scripts/python.exe packages/browser/gecko/bootstrap_gecko.py --rebrand-dist dist/browser/lm-sanctuary` "
+                "+ clear `data/browser/gecko_profile/startupCache` for `packages/browser/gecko/`), "
                 "and call `finish` with your concise user-facing response in character."
+            )
+        if "[shared oasis form:" in (task_query or clean_task or "").lower():
+            suffix_parts.append(
+                "Shared Oasis Form attached: call `oasis_engine(command='inspect', form_or_editor_id=...)` FIRST before grepping source files."
             )
         honey_prompt = honey.build_honey_prompt(honey_mode)
         if honey_prompt:
@@ -2763,6 +2772,10 @@ def run_coding_turn(
     last_error = ""
     conversation_error_detail = ""
     has_mutated_files = False
+    needs_web_build = False
+    needs_gecko_repack = False
+    needs_oasis_rust_build = False
+    build_gate_nudged = False
     readonly_obs_streak = 0
     readonly_nudges = 0
     readonly_nudge_pending = False
@@ -2795,7 +2808,7 @@ def run_coding_turn(
         return False
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
+        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
             return
@@ -2921,6 +2934,22 @@ def run_coding_turn(
                         or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile"))
                     ):
                         has_mutated_files = True
+                    if t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"):
+                        norm_p = str(args.get("path") or "").replace("\\", "/").lower()
+                        if "packages/" in norm_p and "/web/" in norm_p:
+                            needs_web_build = True
+                        if "packages/browser/gecko/" in norm_p:
+                            needs_gecko_repack = True
+                        if "packages/oasis/engine/" in norm_p:
+                            needs_oasis_rust_build = True
+                    elif t_name == "terminal":
+                        cmd_low = str(args.get("command") or "").lower()
+                        if "buildweb.js" in cmd_low or "npm run build" in cmd_low or "npm.cmd run build" in cmd_low:
+                            needs_web_build = False
+                        if "bootstrap_gecko.py" in cmd_low and "--rebrand-dist" in cmd_low:
+                            needs_gecko_repack = False
+                        if "cargo build" in cmd_low:
+                            needs_oasis_rust_build = False
                     if (
                         baton_enabled
                         and current_llm_role == "deep"
@@ -3135,6 +3164,30 @@ def run_coding_turn(
                         u_idx if isinstance(u_idx, int) else None,
                         u_txt,
                     )
+                )
+                continue
+
+            if (
+                eff_band == "coding"
+                and not is_plan_turn
+                and not build_gate_nudged
+                and (needs_web_build or needs_gecko_repack or needs_oasis_rust_build)
+            ):
+                build_gate_nudged = True
+                missing_cmds: list[str] = []
+                if needs_web_build:
+                    missing_cmds.append("`node scripts/buildWeb.js` (updates `dist/web/`)")
+                if needs_gecko_repack:
+                    missing_cmds.append(
+                        "`" + workspace_python(cwd) + " packages/browser/gecko/bootstrap_gecko.py --rebrand-dist dist/browser/lm-sanctuary` "
+                        "and clear `data/browser/gecko_profile/startupCache`"
+                    )
+                if needs_oasis_rust_build:
+                    missing_cmds.append("`cd packages/oasis/engine && cargo build --release --workspace`")
+                conversation.send_message(
+                    "Build gate: you edited runtime source files without rebuilding their packaged output. Run: "
+                    + "; ".join(missing_cmds)
+                    + ", then call `finish`."
                 )
                 continue
 

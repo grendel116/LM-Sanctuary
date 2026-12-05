@@ -336,6 +336,38 @@ def staging_override_relpath(editor_id: str, record_type: str = "Item") -> str:
     return _repo_relpath(PLUGINS_DIR / "staging.oesl" / "records" / sub / f"{stem}.yaml")
 
 
+def _inspect_glb_metrics(path: Path) -> dict[str, Any] | None:
+    """Return lightweight bounding box and node/mesh/bufferView metrics for a .glb file."""
+    if path.suffix.lower() != ".glb" or not path.is_file():
+        return None
+    try:
+        b = path.read_bytes()
+        if len(b) < 20 or b[:4] != b"glTF":
+            return None
+        jlen = struct.unpack("<I", b[12:16])[0]
+        j = json.loads(b[20 : 20 + jlen])
+        meshes_list = j.get("meshes") or []
+        out: dict[str, Any] = {
+            "path": _repo_relpath(path),
+            "bytes": len(b),
+            "nodes": len(j.get("nodes") or []),
+            "meshes": len(meshes_list),
+            "primitives": sum(len(m.get("primitives") or []) for m in meshes_list),
+            "missing_byte_offset_views": sum(1 for bv in (j.get("bufferViews") or []) if "byteOffset" not in bv),
+        }
+        for acc in j.get("accessors") or []:
+            if acc.get("type") == "VEC3" and "min" in acc and "max" in acc:
+                mn, mx = acc["min"], acc["max"]
+                if len(mn) == 3 and len(mx) == 3:
+                    out["min"] = [round(float(x), 4) for x in mn]
+                    out["max"] = [round(float(x), 4) for x in mx]
+                    out["dimensions_m"] = [round(float(b_) - float(a_), 4) for a_, b_ in zip(mn, mx)]
+                    break
+        return out
+    except (OSError, ValueError, struct.error):
+        return None
+
+
 def inspect_form_detailed(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -> dict[str, Any]:
     rec = inspect_form(form_or_editor_id, opak_path=opak_path)
     eid = str(rec.get("editor_id") or "")
@@ -351,6 +383,9 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -
         dp = _resolve_vfs_file(data["mesh_path"])
         if dp:
             resolved_vfs[data["mesh_path"]] = _repo_relpath(dp)
+            mm = _inspect_glb_metrics(dp)
+            if mm is not None:
+                rec["mesh_metrics"] = mm
     if isinstance(data.get("clip_path"), str) and data["clip_path"]:
         dp = _resolve_vfs_file(data["clip_path"])
         if dp:

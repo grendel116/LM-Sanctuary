@@ -874,6 +874,156 @@ def verify_never_confirm_readonly_exploration_nudge():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_post_mutation_build_gate():
+    tmp = Path(tempfile.mkdtemp(prefix="sanctuary_build_gate_"))
+    repo = tmp / "repo"
+    web_dir = repo / "packages" / "browser" / "web"
+    web_dir.mkdir(parents=True)
+    target = web_dir / "browser.js"
+    target.write_text("const X = 1;\n", encoding="utf-8")
+    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
+    ps = tmp / "project_settings.json"
+    state = {"step": 0, "saw_gate": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            msgs = body.get("messages") or []
+            state["step"] += 1
+            if state["step"] == 1:
+                msg = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "ed_web",
+                        "type": "function",
+                        "function": {
+                            "name": "file_editor",
+                            "arguments": json.dumps({
+                                "command": "str_replace",
+                                "path": str(target),
+                                "old_str": "const X = 1;",
+                                "new_str": "const X = 2;",
+                            }),
+                        },
+                    }],
+                }
+            elif any(m.get("role") == "user" and "Build gate:" in str(m.get("content") or "") for m in msgs):
+                state["saw_gate"] = True
+                if not any(m.get("role") == "tool" and "BUILT_STUB" in str(m.get("content") or "") for m in msgs):
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "run_build",
+                            "type": "function",
+                            "function": {
+                                "name": "terminal",
+                                "arguments": json.dumps({"command": "echo BUILT_STUB && : node scripts/buildWeb.js"}),
+                            },
+                        }],
+                    }
+                else:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "fin_gate",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Updated web UI and rebuilt dist/web."}),
+                            },
+                        }],
+                    }
+            else:
+                msg = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "fin_early",
+                        "type": "function",
+                        "function": {
+                            "name": "finish",
+                            "arguments": json.dumps({"message": "Finished without building."}),
+                        },
+                    }],
+                }
+            raw = json.dumps({
+                "id": f"cmpl-gate-{state['step']}",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body.get("model"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-gate",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                "security_preset": "auto",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "folders": [str(repo)],
+            }),
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            out, _ = openhands_harness.run_turn(
+                "Update browser.js",
+                session_id="oh_build_gate",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=25,
+                settings_path=str(ps),
+            )
+            assert state["saw_gate"] is True
+            assert out == "Updated web UI and rebuilt dist/web.", out
+            assert target.read_text(encoding="utf-8") == "const X = 2;\n"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def verify_oasis_form_skill_and_mesh_metrics():
+    disabled_oasis = openhands_harness.compute_disabled_project_skills(
+        str(REPO_ROOT), "[Shared Oasis Form: sanctuary:item_recurve_bow] fix bow proportions"
+    )
+    assert "oasis-engine" not in disabled_oasis, disabled_oasis
+
+    from oasis.routes.oasis import _inspect_glb_metrics
+
+    bow_path = REPO_ROOT / "packages/oasis/plugins/sanctuary.oesp/meshes/weapons/sanctuary_recurve_bow.glb"
+    mm = _inspect_glb_metrics(bow_path)
+    assert mm is not None
+    assert mm["meshes"] == 1
+    assert mm["missing_byte_offset_views"] == 0
+    assert len(mm["dimensions_m"]) == 3
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -883,4 +1033,6 @@ if __name__ == "__main__":
     verify_max_iterations_error_detail_and_wrapup()
     verify_non_blocking_cancel_and_oasis_skill_discovery()
     verify_never_confirm_readonly_exploration_nudge()
+    verify_post_mutation_build_gate()
+    verify_oasis_form_skill_and_mesh_metrics()
     print("ALL test_openhands_bridge CHECKS PASSED")

@@ -2,7 +2,7 @@
 name: browser-extensions
 title: Browser Extensions & Sanctuary Gecko Host
 description: Build and debug Manifest V3 WebExtensions (Chrome & Firefox) and Sanctuary's embedded Gecko desktop host components safely.
-triggers: [extension, webextension, manifest.json, content script, service worker, background script, side panel, gecko, tabbrowser, SanctuaryWindowHost, omni.ja]
+triggers: [browser, extension, webextension, manifest.json, content script, service worker, background script, side panel, gecko, tabbrowser, SanctuaryWindowHost, omni.ja]
 ---
 # Browser Extensions & Gecko Host Best Practices
 
@@ -17,4 +17,4 @@ Apply these rules whenever creating or modifying Manifest V3 browser extensions 
 
 ## 2. Sanctuary Gecko Desktop Host (`packages/browser/gecko/`)
 - **Layout Overrides**: In `SanctuaryWindowHost.sys.mjs`, never apply `inset: auto !important` on `#tabbrowser-tabpanels > .sanctuary-active-tab-panel` (it expands to `left: auto !important; top: auto !important` and clobbers inline positioning). Override only `right: auto !important; bottom: auto !important; max-width: none !important; max-height: none !important`.
-- **Repackaging**: After editing `packages/browser/gecko/chrome/**`, update `omni.ja` via `mozpack.mozjar`, clear `data/browser/gecko_profile/startupCache`, and verify with `tests/browser/browserDesktopHost.test.js`.
+- **Repackaging**: After editing `packages/browser/gecko/chrome/**`, update `dist/browser/lm-sanctuary/omni.ja` via `.venv/Scripts/python.exe packages/browser/gecko/bootstrap_gecko.py --rebrand-dist dist/browser/lm-sanctuary`, clear `data/browser/gecko_profile/startupCache`, and verify with `node --test tests/browser/browserDesktopHost.test.js`. If `packages/browser/web/**` or `packages/shell/web/**` was also edited, run `node scripts/buildWeb.js` (`dist/web/`).

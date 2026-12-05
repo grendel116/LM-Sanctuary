@@ -15,6 +15,7 @@ import {
 } from '#browser/core/urlPrivacy.js';
 import { sanitizeFediverseHtmlToString } from '#fediverse/queries/fediverse.js';
 import { fetchProjectSettings, fetchSanctuaryBrowserSuggest, ingestDatabankText } from '#sanctuary/queries/sanctuary.js';
+import { applyDownloadEvent, formatDownloadBytes, isFinishedDownloadState } from '#browser/core/downloadNotices.js';
 import {
   autofillBrowserHostTab,
   captureBrowserTabPreview,
@@ -509,7 +510,101 @@ export function mountBrowserScreen(
   const panesGrid = doc.createElement('div');
   panesGrid.className = 'browser-panes-grid';
 
+  // Download status pill (docked on the right side of stageHeader so native Gecko viewport overlays never cover it)
+  const downloadNoticesEl = doc.createElement('div');
+  downloadNoticesEl.className = 'browser-download-notices';
+  downloadNoticesEl.setAttribute('role', 'status');
+  downloadNoticesEl.setAttribute('aria-live', 'polite');
+  downloadNoticesEl.hidden = true;
+  stageHeader.append(downloadNoticesEl);
+
   root.append(stageHeader, controlsRow, shieldPopover, liveStatusEl, panesGrid);
+
+  /** @type {Map<string, {key,filename,url,pct,state,currentBytes,totalBytes}>} */
+  const downloadNoticeState = new Map();
+  const downloadNoticeTimers = new Map();
+  const DOWNLOAD_DONE_DELAY_MS = 6000;
+
+  function renderDownloadNotices() {
+    if (destroyed || !downloadNoticesEl) return;
+    if (downloadNoticeState.size === 0) {
+      downloadNoticesEl.hidden = true;
+      downloadNoticesEl.className = 'browser-download-notices';
+      downloadNoticesEl.removeAttribute('title');
+      downloadNoticesEl.replaceChildren();
+      return;
+    }
+
+    let current = null;
+    for (const entry of downloadNoticeState.values()) {
+      if (!isFinishedDownloadState(entry.state)) current = entry;
+    }
+    if (!current) {
+      for (const entry of downloadNoticeState.values()) current = entry;
+    }
+
+    downloadNoticesEl.hidden = false;
+    downloadNoticesEl.className = `browser-download-notices is-${current.state}`;
+
+    const sizeText = [formatDownloadBytes(current.currentBytes), formatDownloadBytes(current.totalBytes)]
+      .filter(Boolean).join(' of ');
+    let statusLabel = 'Downloading';
+    let pctText = current.pct !== null ? `${current.pct}%` : '…';
+    if (current.state === 'done') {
+      statusLabel = 'Download complete';
+      pctText = 'Done';
+    } else if (current.state === 'failed') {
+      statusLabel = 'Download failed';
+      pctText = 'Failed';
+    } else if (current.state === 'canceled') {
+      statusLabel = 'Download canceled';
+      pctText = 'Canceled';
+    }
+    const detailBits = [statusLabel];
+    if (current.state === 'progress' && current.pct !== null) detailBits.push(`${current.pct}%`);
+    if (sizeText) detailBits.push(`(${sizeText})`);
+    downloadNoticesEl.title = `${current.filename} · ${detailBits.join(' ')}`;
+
+    const meta = doc.createElement('div');
+    meta.className = 'browser-download-meta';
+
+    const nameEl = doc.createElement('span');
+    nameEl.className = 'browser-download-name';
+    nameEl.textContent = current.filename;
+    meta.appendChild(nameEl);
+
+    const extraCount = downloadNoticeState.size - 1;
+    if (extraCount > 0) {
+      const extraEl = doc.createElement('span');
+      extraEl.className = 'browser-download-extra';
+      extraEl.textContent = `+${extraCount}`;
+      meta.appendChild(extraEl);
+    }
+
+    const pctEl = doc.createElement('span');
+    pctEl.className = 'browser-download-pct';
+    pctEl.textContent = pctText;
+    meta.appendChild(pctEl);
+
+    const progressEl = doc.createElement('progress');
+    progressEl.className = 'browser-download-progress';
+    progressEl.max = 100;
+    if (current.state === 'done') progressEl.value = 100;
+    else if (current.pct !== null) progressEl.value = current.pct;
+
+    downloadNoticesEl.replaceChildren(meta, progressEl);
+  }
+
+  function scheduleDownloadNoticeExpiry(key) {
+    const existing = downloadNoticeTimers.get(key);
+    if (existing) clearTimeout(existing);
+    downloadNoticeTimers.set(key, setTimeout(() => {
+      downloadNoticeTimers.delete(key);
+      downloadNoticeState.delete(key);
+      renderDownloadNotices();
+    }, DOWNLOAD_DONE_DELAY_MS));
+  }
+
   containerEl.appendChild(root);
 
   function pushNativeViewportLayout(state = browserStore.get()) {
@@ -2094,6 +2189,20 @@ export function mountBrowserScreen(
       applyViewportPreview(evt.tabId, evt.dataUrl);
       return;
     }
+    if (evt.type === 'download-started' || evt.type === 'download-updated') {
+      const prev = downloadNoticeState.get(String(evt.key || ''));
+      const wasFinished = prev ? isFinishedDownloadState(prev.state) : false;
+      applyDownloadEvent(evt, downloadNoticeState);
+      const entry = downloadNoticeState.get(String(evt.key || ''));
+      if (entry && isFinishedDownloadState(entry.state) && !wasFinished) {
+        scheduleDownloadNoticeExpiry(entry.key);
+      } else if (entry && !isFinishedDownloadState(entry.state)) {
+        const t = downloadNoticeTimers.get(entry.key);
+        if (t) { clearTimeout(t); downloadNoticeTimers.delete(entry.key); }
+      }
+      renderDownloadNotices();
+      return;
+    }
     if (evt.type === 'open-tab' && (evt.url || evt.nativeReady)) {
       const rawUrl = String(evt.url || '').trim();
       const clean = rawUrl ? stripTrackingParams(rawUrl) : NEWTAB_URL;
@@ -2207,6 +2316,8 @@ export function mountBrowserScreen(
         ctrl.abort();
       }
       tabAbortMap.clear();
+      for (const t of downloadNoticeTimers.values()) clearTimeout(t);
+      downloadNoticeTimers.clear();
     },
   };
 }

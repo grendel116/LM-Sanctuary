@@ -8416,6 +8416,95 @@ progress.threads-import-progress::-moz-progress-bar {
   min-block-size: 0;
 }
 
+.browser-download-notices {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  flex: 0 1 230px;
+  min-inline-size: 140px;
+  max-inline-size: 240px;
+  margin-inline-start: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--shell-hairline);
+  border-radius: 10px;
+  background: var(--bg-elevated, #1b1b1f);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  color: var(--text-primary, #e6e6ea);
+}
+
+.browser-download-notices[hidden] {
+  display: none;
+}
+
+.browser-download-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.browser-download-name {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-download-extra,
+.browser-download-pct {
+  flex: 0 0 auto;
+  color: var(--text-muted, #a1a1aa);
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-download-notices.is-done .browser-download-pct {
+  color: #7bc98a;
+}
+
+.browser-download-notices.is-failed .browser-download-pct {
+  color: #e5735f;
+}
+
+.browser-download-progress {
+  inline-size: 100%;
+  block-size: 3px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.browser-download-progress::-webkit-progress-bar {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+
+.browser-download-progress::-webkit-progress-value {
+  background: var(--accent, #8b5cf6);
+  border-radius: 999px;
+  transition: width 150ms ease;
+}
+
+.browser-download-progress::-moz-progress-bar {
+  background: var(--accent, #8b5cf6);
+  border-radius: 999px;
+}
+
+.browser-download-notices.is-done .browser-download-progress::-webkit-progress-value,
+.browser-download-notices.is-done .browser-download-progress::-moz-progress-bar {
+  background: #7bc98a;
+}
+
+.browser-download-notices.is-failed .browser-download-progress::-webkit-progress-value,
+.browser-download-notices.is-failed .browser-download-progress::-moz-progress-bar {
+  background: #e5735f;
+}
+
 .browser-panes-grid.is-split {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }

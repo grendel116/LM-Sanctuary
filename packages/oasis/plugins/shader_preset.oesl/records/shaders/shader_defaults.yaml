@@ -72,14 +72,3 @@
     settings:
       lens_bloom: 0.48
       vignette: 0.22
-- record_type: "ShaderFeatureOverride"
-  local_id: 0x000108
-  editor_id: "shader_preset:fx_effects11"
-  keywords: []
-  data:
-    feature: "Effects11"
-    enabled: true
-    settings:
-      tonemap: "renodx_aces"
-      exposure: 1.05
-      contrast: 1.12

@@ -1332,7 +1332,7 @@ class BaseProgramRunner:
                     group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
-            if final_response_text and not final_response_text.startswith("Error:"):
+            if shift.tool_band != "coding" and final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
                         try:

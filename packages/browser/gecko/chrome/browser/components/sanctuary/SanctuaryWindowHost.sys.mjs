@@ -2,6 +2,7 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  Downloads: "resource://gre/modules/Downloads.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 });
 
@@ -346,6 +347,85 @@ function emitEvent(state, payload) {
     state.parentActor?.sendAsyncMessage("SanctuaryHost:Event", payload);
   } catch {
     // Actor may be destroyed during navigation or shutdown
+  }
+}
+
+function formatDownloadPct(aDownload) {
+  if (!aDownload?.hasProgress || Number(aDownload.totalBytes || 0) <= 0) {
+    return null;
+  }
+  return Math.min(100, Math.round((Number(aDownload.currentBytes || 0) / Number(aDownload.totalBytes)) * 100));
+}
+
+function resolveDownloadState(aDownload) {
+  if (aDownload?.succeeded) return "done";
+  if (aDownload?.error) return "failed";
+  if (aDownload?.canceled) return "canceled";
+  return "progress";
+}
+
+function emitDownloadEvent(state, type, aDownload) {
+  if (!state || !aDownload) return;
+  const targetPath = String(aDownload.target?.path || aDownload.targetPath || "");
+  const sourceUrl = String(aDownload.source?.url || "");
+  const key = (targetPath || sourceUrl).trim();
+  if (!key) return;
+  const filename = (targetPath || sourceUrl.split("?")[0]).split(/[\\/]/).pop() || "download";
+  emitEvent(state, {
+    type,
+    key,
+    filename,
+    url: sourceUrl,
+    pct: formatDownloadPct(aDownload),
+    currentBytes: Number(aDownload.currentBytes || 0),
+    totalBytes: aDownload.hasProgress ? Number(aDownload.totalBytes || 0) : null,
+    state: type === "download-started" ? "progress" : resolveDownloadState(aDownload),
+  });
+}
+
+function detachDownloadObserver(state) {
+  const list = state?.downloadList;
+  const view = state?.downloadView;
+  if (list && view) {
+    try {
+      list.removeView?.(view);
+    } catch {}
+  }
+  if (state) {
+    state.downloadList = null;
+    state.downloadView = null;
+  }
+}
+
+/**
+ * Forward Gecko Downloads.sys.mjs 1-arg view callbacks into the shell UI as
+ * download-started and download-updated events.
+ */
+function attachDownloadObserver(win, state) {
+  if (!win || !state || state.downloadView || !lazy.Downloads?.getList) return;
+  const isPrivate = Boolean(lazy.PrivateBrowsingUtils?.isWindowPrivate?.(win));
+  const listKind = isPrivate ? lazy.Downloads.PRIVATE : lazy.Downloads.PUBLIC;
+  const view = {
+    onDownloadAdded(aDownload) {
+      emitDownloadEvent(state, "download-started", aDownload);
+    },
+    onDownloadChanged(aDownload) {
+      emitDownloadEvent(state, "download-updated", aDownload);
+    },
+    onDownloadRemoved() {},
+  };
+  try {
+    Promise.resolve(lazy.Downloads.getList(listKind))
+      .then(list => {
+        if (!list || state.unloaded) return;
+        detachDownloadObserver(state);
+        state.downloadList = list;
+        state.downloadView = view;
+        list.addView?.(view);
+      })
+      .catch(() => {});
+  } catch {
+    // Downloads module unavailable in minimal test harness
   }
 }
 
@@ -1440,6 +1520,7 @@ export const SanctuaryWindowHost = {
       }
     };
 
+    attachDownloadObserver(win, state);
     win.gBrowser?.addTabsProgressListener?.(tabsProgressListener);
     win.gBrowser?.addEventListener?.("pagetitlechanged", onPageTitleChanged);
     win.gBrowser?.tabContainer?.addEventListener?.("TabOpen", onTabOpen);
@@ -1453,6 +1534,8 @@ export const SanctuaryWindowHost = {
     win.addEventListener(
       "unload",
       () => {
+        state.unloaded = true;
+        detachDownloadObserver(state);
         win.removeEventListener("keydown", onKeyDown, true);
         win.document.removeEventListener("command", onCommand, true);
         win.document.removeEventListener("popupshowing", onPopupShowing);
