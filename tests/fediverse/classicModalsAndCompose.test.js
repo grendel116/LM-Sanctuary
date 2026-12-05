@@ -7,7 +7,7 @@ import { BlueskyAdapter } from '#fediverse/adapters/bluesky/index.js';
 import { createAppShell } from '#shell/app/_layout.js';
 import { mountActivityScreen } from '#fediverse/app/activity.js';
 import { mountBrowserScreen } from '#browser/app/browser.js';
-import { mountComposeModal, publishOrganicPost } from '#fediverse/app/composeModal.js';
+import { mountComposeModal, publishOrganicPost, summarizeAccountIdentity } from '#fediverse/app/composeModal.js';
 import {
   CROSSPOST_IMAGE_MAX_BYTES,
   shouldShrinkImageBlob,
@@ -130,6 +130,13 @@ test('composeModal removes per-post toggle clutter and publishes organically acr
       },
       { accessJwt: 'jwt_a', refreshJwt: 'jwt_r' }
     );
+
+    const bskyFirstSummary = summarizeAccountIdentity([
+      { id: 'bluesky:did:plc:123', platform: 'bluesky', handle: 'davy.bsky.social' },
+      { id: 'fediverse:davyrhodes_@mastodon.social', platform: 'fediverse', handle: 'davyrhodes_', acct: 'davyrhodes_@mastodon.social' },
+    ]);
+    assert.equal(bskyFirstSummary.handle, '@davyrhodes_');
+    assert.equal(ctrl.dialog.querySelector('.compose-author-handle')?.textContent, '@alice');
 
     const topRes = await publishOrganicPost({ text: 'Broadcast to connected networks' });
     assert.equal(topRes.results.length, 2);

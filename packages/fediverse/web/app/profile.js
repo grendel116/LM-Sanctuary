@@ -39,7 +39,7 @@ import { applyPostInterestFeedback, mutatePostAcrossStreams, removePostAcrossStr
 import { applyKnownMetrics, dropLinkedSiblings, hydrateMetricsLedger, recordItemMetrics } from '#fediverse/state/metricsLedger.js';
 import { connectionStore } from '#sanctuary/state/connection.js';
 import { findLocalLinkedPostGroup, kvGet, kvSet } from '#shell/storage/nativeStore.js';
-import { summarizeAccountIdentity, syncAutoHeight } from '#fediverse/app/composeModal.js';
+import { formatComposerAuthorHandle, summarizeAccountIdentity, syncAutoHeight } from '#fediverse/app/composeModal.js';
 
 const PROFILE_TABS_CACHE_KV_KEY = 'profile_tabs_cache_v1';
 
@@ -800,20 +800,18 @@ export function openEditPostDialog(post, { onSaved } = {}) {
   modal.card.classList.add('compose-sheet-card');
 
   const authState = authStore.get();
-  const fallbackIdentity = summarizeAccountIdentity(authState.accounts || []);
+  const fallbackIdentity = summarizeAccountIdentity(authState.accounts || [], authState.activeFediverseId);
   const mastoMeta = post?._meta?.mastodon || {};
   const isBskyPost = post?.protocol === 'bluesky' || String(post?.id || '').startsWith('bluesky:');
   const matchingAccount = (authState.accounts || []).find((a) =>
     isBskyPost ? a.platform === 'bluesky' : (a.platform === 'fediverse' || a.platform === 'mastodon')
   ) || null;
-  const handle = String(
-    post?.author?.acct
-    || post?.author?.handle
-    || matchingAccount?.acct
-    || matchingAccount?.handle
-    || fallbackIdentity.handle
-    || 'You'
-  ).replace(/^@/, '');
+  const rawPostHandle = String(post?.author?.acct || post?.author?.handle || '').trim().replace(/^@/, '');
+  const handle = matchingAccount
+    ? formatComposerAuthorHandle(matchingAccount)
+    : (rawPostHandle
+      ? (isBskyPost ? rawPostHandle : `@${rawPostHandle.split('@')[0] || rawPostHandle}`)
+      : fallbackIdentity.handle);
   const avatarUrl = post?.author?.avatar || matchingAccount?.avatar || fallbackIdentity.avatarUrl;
 
   const spoiler = String(mastoMeta.spoilerText || post?.spoilerText || '');

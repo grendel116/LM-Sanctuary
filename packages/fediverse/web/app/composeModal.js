@@ -112,17 +112,33 @@ function splitOverflowAtLimit(rawText, limit) {
   };
 }
 
-export function summarizeAccountIdentity(accounts = []) {
-  const primary = accounts[0] || null;
-  const handle = primary
-    ? String(primary.acct || primary.handle || primary.displayName || 'You').replace(/^@/, '')
-    : 'You';
+export function formatComposerAuthorHandle(account) {
+  if (!account) return 'You';
+  const isFedi = account.platform === 'fediverse' || account.platform === 'mastodon';
+  const raw = String(account.handle || account.acct || account.displayName || '').trim().replace(/^@/, '');
+  if (!raw) return 'You';
+  if (isFedi) {
+    const prefix = raw.split('@')[0] || raw;
+    return `@${prefix}`;
+  }
+  return raw;
+}
+
+export function summarizeAccountIdentity(accounts = [], activeFediverseId = null) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const primary =
+    (activeFediverseId && list.find((a) => a.id === activeFediverseId))
+    || list.find((a) => a.platform === 'fediverse' || a.platform === 'mastodon')
+    || list.find((a) => a.platform === 'bluesky')
+    || list[0]
+    || null;
+  const handle = formatComposerAuthorHandle(primary);
   const avatarUrl = primary?.avatar || DEFAULT_AVATAR_DATA_URI;
 
   const platforms = [];
-  if (accounts.some((a) => a.platform === 'fediverse')) platforms.push('Fediverse');
-  if (accounts.some((a) => a.platform === 'bluesky')) platforms.push('Bluesky');
-  if (accounts.some((a) => a.platform === 'threads')) platforms.push('Threads');
+  if (list.some((a) => a.platform === 'fediverse' || a.platform === 'mastodon')) platforms.push('Fediverse');
+  if (list.some((a) => a.platform === 'bluesky')) platforms.push('Bluesky');
+  if (list.some((a) => a.platform === 'threads')) platforms.push('Threads');
 
   const destLabel = platforms.length > 0
     ? platforms.join(' · ')
@@ -1236,7 +1252,7 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
 
   function syncUi(s, authState) {
     const accts = authState?.accounts || [];
-    const { handle, avatarUrl, destLabel } = summarizeAccountIdentity(accts);
+    const { handle, avatarUrl, destLabel } = summarizeAccountIdentity(accts, authState?.activeFediverseId);
 
     mainAvatarImg.src = avatarUrl;
     miniAvatarImg.src = avatarUrl;

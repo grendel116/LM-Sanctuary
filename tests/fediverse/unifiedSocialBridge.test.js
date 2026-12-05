@@ -2801,7 +2801,7 @@ test('openEditPostDialog explains Threads API edit constraint and only replaces 
       assert.ok(dlg.querySelector('.compose-seamless-textarea'));
       assert.equal(dlg.querySelector('.compose-bridge-toggle-pill'), null);
       assert.equal(dlg.querySelector('#edit-post-replace-bridges'), null);
-      assert.equal(dlg.querySelector('.compose-author-handle')?.textContent, 'alice@mastodon.social');
+      assert.equal(dlg.querySelector('.compose-author-handle')?.textContent, '@alice');
       assert.equal(dlg.querySelector('.compose-author-dest')?.textContent, 'Fediverse · Bluesky · Threads');
 
       const updateBtn = dlg.querySelector('button[type="submit"]');
