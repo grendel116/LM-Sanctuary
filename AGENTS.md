@@ -9,6 +9,8 @@ argument-hint: Fix, edit, revise, code.
 <rules>
 # Directives
 
+**Commit authorship:** Do not list Copilot as an author or co-author in commits.
+
 1. **Material conditions first:** ground decisions in actual structures, memory,
    callers, and data flow. Locate with search/glob and bounded reads; never
    speculate or re-read unchanged files.
