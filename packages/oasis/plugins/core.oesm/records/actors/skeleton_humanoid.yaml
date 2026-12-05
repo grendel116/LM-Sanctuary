@@ -1,0 +1,6 @@
+record_type: Skeleton
+local_id: 0x000900
+editor_id: core:actor_skeleton_humanoid
+data:
+  display_name: Humanoid Winged Skeleton
+  skeleton_path: meshes/actors/humanoid/skeleton.yaml

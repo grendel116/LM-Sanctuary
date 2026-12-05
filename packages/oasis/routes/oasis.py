@@ -249,38 +249,22 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         return {"running": True, "pid": _GAME_PROC.pid, "ipc_url": GAME_IPC_URL, "slm": slm_boot}
 
 
-def _glb_preset_names(disk_path: Path) -> list[str]:
-    """Body presets stored in a .glb as `<preset>_low` / `<preset>_high` morph target names."""
-    raw = disk_path.read_bytes()
-    if len(raw) < 20 or raw[:4] != b"glTF":
-        raise ValueError(f"{disk_path}: not a binary glTF file")
-    json_len = int.from_bytes(raw[12:16], "little")
-    if raw[16:20] != b"JSON":
-        raise ValueError(f"{disk_path}: first GLB chunk is not JSON")
-    gltf = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
-    names: list[str] = []
-    for mesh in gltf.get("meshes", []):
-        for target in (mesh.get("extras") or {}).get("targetNames", []):
-            for suffix in ("_low", "_high"):
-                if target.endswith(suffix):
-                    base = target[: -len(suffix)]
-                    if base not in names:
-                        names.append(base)
-    return names
-
-
 def _body_presets_for_records(records: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Body presets come from BodyPreset Forms; the runtime GLB scrape is gone."""
     out: dict[str, list[str]] = {}
     for rec in records:
-        if rec.get("record_type") != "Actor":
+        if rec.get("record_type") != "BodyPreset":
             continue
-        body_path = (rec.get("data", {}).get("body_meshes") or {}).get("body")
-        if not body_path or body_path in out:
+        data = rec.get("data", {})
+        mesh = data.get("body_mesh_path")
+        if not mesh:
             continue
-        disk_path = _resolve_vfs_file(body_path)
-        if disk_path is None:
-            raise ValueError(f"Actor '{rec.get('editor_id')}' body mesh '{body_path}' not found in VFS")
-        out[body_path] = _glb_preset_names(disk_path)
+        names = [str(m).removesuffix("_low").removesuffix("_high") for m in (data.get("morph_targets") or [])]
+        names = [n for n in names if n and not n.startswith("mesh")]
+        entry = out.setdefault(mesh, [])
+        for name in names:
+            if name not in entry:
+                entry.append(name)
     return out
 
 
@@ -749,6 +733,9 @@ def oasis_vfs_file(virtual_path: str):
 _ALLOWED_CREATE_TYPES = {
     "Item",
     "Actor",
+    "Skeleton",
+    "BodyPreset",
+    "BodyPhysics",
     "Animation",
     "BehaviorPackage",
     "Light",

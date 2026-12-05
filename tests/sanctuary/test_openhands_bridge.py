@@ -1024,6 +1024,142 @@ def verify_oasis_form_skill_and_mesh_metrics():
     assert len(mm["dimensions_m"]) == 3
 
 
+def verify_verify_extension_and_wrapup_without_build_gate_loop():
+    tmp = Path(tempfile.mkdtemp(prefix="oh_ext_"))
+    repo = tmp / "repo"
+    (repo / "packages/shell/web").mkdir(parents=True)
+    target = repo / "packages/shell/web/app.js"
+    target.write_text("const A = 1;\n", encoding="utf-8")
+    ps = tmp / "project_settings.json"
+    state = {"turn": 0, "saw_ext": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args, **kwargs):
+            return
+
+        def do_POST(self):
+            raw_len = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+            joined = json.dumps(body.get("messages") or [])
+            if "One-time 12-step extension granted" in joined:
+                state["saw_ext"] = True
+            state["turn"] += 1
+            if state["turn"] == 1:
+                msg = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_edit_web",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({
+                                    "command": "str_replace",
+                                    "path": str(target),
+                                    "old_str": "const A = 1;",
+                                    "new_str": "const A = 2;",
+                                }),
+                            },
+                        }
+                    ],
+                }
+            elif not state["saw_ext"]:
+                # Burn remaining max_iterations=5 with read-only views so verify_ext triggers
+                msg = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call_v_{state['turn']}",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({"command": "view", "path": str(target)}),
+                            },
+                        }
+                    ],
+                }
+            else:
+                # Inside extension: call finish directly without rebuilding -> triggers build_gate once, then finish
+                # Actually let's run buildWeb.js or finish directly: if finish is called inside extension, build_gate still runs;
+                # if we hit max_iterations again inside extension, final_wrapup_attempted fires and build_gate MUST NOT hijack it!
+                msg = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call_fin_{state['turn']}",
+                            "type": "function",
+                            "function": {
+                                "name": "terminal",
+                                "arguments": json.dumps({"command": "node scripts/buildWeb.js"}),
+                            },
+                        }
+                    ],
+                } if state["turn"] == 6 else {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_fin_done",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Updated web and rebuilt in extension."}),
+                            },
+                        }
+                    ],
+                }
+            raw = json.dumps({
+                "id": "chatcmpl-ext",
+                "object": "chat.completion",
+                "model": body.get("model"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-ext",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                "security_preset": "auto",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "folders": [str(repo)],
+            }),
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            out, _ = openhands_harness.run_turn(
+                "Update web app",
+                session_id="oh_verify_ext",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=5,
+                settings_path=str(ps),
+            )
+            assert state["saw_ext"] is True
+            assert out == "Updated web and rebuilt in extension.", out
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -1035,4 +1171,5 @@ if __name__ == "__main__":
     verify_never_confirm_readonly_exploration_nudge()
     verify_post_mutation_build_gate()
     verify_oasis_form_skill_and_mesh_metrics()
+    verify_verify_extension_and_wrapup_without_build_gate_loop()
     print("ALL test_openhands_bridge CHECKS PASSED")

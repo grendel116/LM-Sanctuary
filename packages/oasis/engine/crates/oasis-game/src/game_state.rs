@@ -6,7 +6,8 @@ use oasis_core::glb_mesh::GlbMesh;
 use oasis_core::opak::OpakArchive;
 use oasis_core::reactions::{ReactionEvent, ReactionPlayer, ReactionsDef};
 use oasis_core::records::{
-    ActivatorKind, ControlScheme, DialogueCameraConfig, EquipSlot, SelectionConfig, WeaponClass,
+    ActivatorKind, ControlScheme, DialogueCameraConfig, EquipSlot, ResolvedRecord,
+    ResolvedRecordData, SelectionConfig, WeaponClass,
 };
 use oasis_core::skeleton::{
     apply_directional_lean, apply_foot_ik_detailed, apply_look_at_ik, apply_tdm_headtrack,
@@ -509,7 +510,7 @@ pub struct GameSession {
 }
 
 impl LoadedAssets {
-    pub fn load_from_vfs(vfs: &OasisVfs) -> Result<Self, String> {
+    pub fn load_from_vfs(vfs: &OasisVfs, records: &[ResolvedRecord]) -> Result<Self, String> {
         let skel_raw = vfs.read_to_string("meshes/actors/humanoid/skeleton.yaml")?;
         let skel_def: SkeletonDef =
             serde_yaml::from_str(&skel_raw).map_err(|e| format!("Invalid skeleton.yaml: {e}"))?;
@@ -520,10 +521,38 @@ impl LoadedAssets {
         let physics_rig: PhysicsRigDef = serde_yaml::from_str(&rig_raw)
             .map_err(|e| format!("Invalid physics_rig.yaml: {e}"))?;
 
-        let soft_raw =
-            vfs.read_to_string("meshes/actors/humanoid/physics/softbody_presets.yaml")?;
-        let softbody_presets: SoftbodyPresetsDef = serde_yaml::from_str(&soft_raw)
-            .map_err(|e| format!("Invalid softbody_presets.yaml: {e}"))?;
+        let mut softbody_presets: Option<SoftbodyPresetsDef> = None;
+        let mut body_physics_count = 0usize;
+        for rec in records.iter().filter(|r| !r.deleted) {
+            if let ResolvedRecordData::BodyPhysics {
+                schema_version,
+                clothed_multipliers,
+                regions,
+                preset_scores,
+                anatomy_chain,
+                wings,
+                cloth,
+            } = &rec.data
+            {
+                body_physics_count += 1;
+                softbody_presets = Some(SoftbodyPresetsDef {
+                    schema_version: *schema_version,
+                    clothed_multipliers: clothed_multipliers.clone(),
+                    regions: regions.clone(),
+                    preset_scores: preset_scores.clone(),
+                    anatomy_chain: anatomy_chain.clone(),
+                    wings: wings.clone(),
+                    cloth: cloth.clone(),
+                });
+            }
+        }
+        if body_physics_count > 1 {
+            return Err(format!(
+                "Multiple BodyPhysics forms found ({body_physics_count}); exactly one must exist"
+            ));
+        }
+        let softbody_presets = softbody_presets
+            .ok_or_else(|| "No BodyPhysics form found in compiled world pack".to_string())?;
 
         let react_raw =
             vfs.read_to_string("meshes/actors/humanoid/physics/reactions.yaml")?;
@@ -727,7 +756,7 @@ impl GameSession {
         let archive = OpakArchive::open_mmap(opak_path)?;
         let world = SimWorld::from_archive(&archive, cell_id, 42)?;
         let vfs = OasisVfs::from_loadorder(loadorder_path)?;
-        let mut assets = LoadedAssets::load_from_vfs(&vfs)?;
+        let mut assets = LoadedAssets::load_from_vfs(&vfs, &archive.payload.records)?;
         assets.apply_animation_records(&vfs, &archive.payload.records)?;
 
         for ent in world.entities.iter().filter(|e| e.kind == "Actor") {

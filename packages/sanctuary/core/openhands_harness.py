@@ -1440,7 +1440,7 @@ class OasisEngineAction(Action):
     )
     record_type: str | None = Field(
         default=None,
-        description="Record type filter for list_forms, or type for save_form create=True (Item, Actor, Animation, Light, BehaviorPackage, Keyword, ShaderFeatureOverride)",
+        description="Record type filter for list_forms, or type for save_form create=True (Item, Actor, Skeleton, BodyPreset, BodyPhysics, Animation, Light, BehaviorPackage, Keyword, ShaderFeatureOverride)",
     )
     query: str | None = Field(default=None, description="Case-insensitive substring filter for command='list_forms'")
     data: dict[str, Any] | str | None = Field(
@@ -2702,6 +2702,11 @@ def run_coding_turn(
                 "+ clear `data/browser/gecko_profile/startupCache` for `packages/browser/gecko/`), "
                 "and call `finish` with your concise user-facing response in character."
             )
+        if not is_plan_turn and not cfg.get("is_local"):
+            suffix_parts.append(
+                "Batch independent read-only calls in parallel; for multi-layer tasks (3+ subsystems), "
+                "delegate self-contained layers to TaskToolSet workers."
+            )
         if "[shared oasis form:" in (task_query or clean_task or "").lower():
             suffix_parts.append(
                 "Shared Oasis Form attached: call `oasis_engine(command='inspect', form_or_editor_id=...)` FIRST before grepping source files."
@@ -2779,6 +2784,11 @@ def run_coding_turn(
     readonly_obs_streak = 0
     readonly_nudges = 0
     readonly_nudge_pending = False
+    agent_action_turns = 0
+    soft_budget_nudged = False
+    soft_budget_nudge_pending = False
+    verify_ext_used = False
+    final_wrapup_attempted = False
 
     metis_baton_checked_err = False
     metis_baton_checked_ro = False
@@ -2808,7 +2818,7 @@ def run_coding_turn(
         return False
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
+        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro, agent_action_turns, soft_budget_nudged, soft_budget_nudge_pending
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
             return
@@ -2825,6 +2835,22 @@ def run_coding_turn(
             t_name = str(event.tool_name or "tool")
             args = _summarize_action_args(event.tool_name, event.action)
             pending_args[call_id] = args
+            agent_action_turns += 1
+            if (
+                eff_band == "coding"
+                and not is_plan_turn
+                and max_steps >= 20
+                and not soft_budget_nudged
+                and not final_wrapup_attempted
+                and agent_action_turns >= int(max_steps * 0.78)
+                and conversation is not None
+            ):
+                soft_budget_nudged = True
+                soft_budget_nudge_pending = True
+                try:
+                    conversation.pause()
+                except Exception:
+                    pass
 
             if is_readonly_action(event):
                 readonly_action_streak += 1
@@ -2955,6 +2981,7 @@ def run_coding_turn(
                         and current_llm_role == "deep"
                         and not kicked_down
                         and not has_active_plan
+                        and not (needs_web_build or needs_gecko_repack or needs_oasis_rust_build)
                         and conversation is not None
                         and (
                             (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
@@ -3048,7 +3075,6 @@ def run_coding_turn(
         conversation.send_message(clean_task)
         step_count = 0
         readonly_streak = 0
-        final_wrapup_attempted = False
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
             step_count += 1
             if step_count > max_steps:
@@ -3078,8 +3104,33 @@ def run_coding_turn(
                 )
                 continue
 
+            if soft_budget_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                soft_budget_nudge_pending = False
+                conversation.send_message(
+                    "Budget checkpoint (~20% steps remaining): stop expanding scope — finish current edits, "
+                    "run required builds/tests, and call `finish` (or summarize remaining items cleanly)."
+                )
+                continue
+
             if exec_status == ConversationExecutionStatus.ERROR:
                 is_max_iters = "maximum iterations" in conversation_error_detail.lower()
+                if (
+                    is_max_iters
+                    and eff_band == "coding"
+                    and not is_plan_turn
+                    and has_mutated_files
+                    and (needs_web_build or needs_gecko_repack or needs_oasis_rust_build)
+                    and not verify_ext_used
+                    and not final_wrapup_attempted
+                ):
+                    verify_ext_used = True
+                    conversation_error_detail = ""
+                    conversation.max_iteration_per_run = 12
+                    conversation.send_message(
+                        "Step budget reached with unbuilt edits. One-time 12-step extension granted: "
+                        "run the required build/test commands now and call `finish`."
+                    )
+                    continue
                 if (
                     is_max_iters
                     and not final_wrapup_attempted
@@ -3171,6 +3222,7 @@ def run_coding_turn(
                 eff_band == "coding"
                 and not is_plan_turn
                 and not build_gate_nudged
+                and not final_wrapup_attempted
                 and (needs_web_build or needs_gecko_repack or needs_oasis_rust_build)
             ):
                 build_gate_nudged = True
@@ -3215,6 +3267,8 @@ def run_coding_turn(
         raise InterruptedError("Coding session cancelled by user request.")
 
     if exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK):
+        if final_wrapup_attempted and final_text:
+            return final_text, recorded_pairs
         err_detail = final_text or conversation_error_detail or last_error or "Agent stopped before finishing."
         if not cfg.get("is_local") and cfg.get("api_key") and _is_quota_error_text(err_detail):
             v1_client.mark_quota_exhausted(cfg["api_key"])

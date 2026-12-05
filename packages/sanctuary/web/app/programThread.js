@@ -382,7 +382,7 @@ export function mountProgramThread(containerEl, {
     }
     textarea.placeholder = attachedSharedPost
       ? (attachedSharedPost.network === 'oasis'
-          ? `Describe edits or ask about ${attachedSharedPost.authorName}…`
+          ? 'Describe edits...'
           : 'Add a message or press Enter to send...')
       : `Ask ${activeDisplayName}`;
   }

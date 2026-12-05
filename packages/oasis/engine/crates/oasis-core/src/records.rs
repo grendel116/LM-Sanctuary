@@ -1,5 +1,6 @@
 use crate::form_id::FormId;
 use crate::pools::PoolBucket;
+use crate::xpbd::{AnatomyChainSpec, ClothLatticeSpec, ClothedMultipliers, RegionPresetPair, WingChainSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -56,6 +57,9 @@ pub enum RecordType {
     ResourcePoolDef,
     Item,
     Actor,
+    Skeleton,
+    BodyPreset,
+    BodyPhysics,
     Animation,
     MonsterRecipe,
     BehaviorPackage,
@@ -426,6 +430,27 @@ pub enum ResolvedRecordData {
         wing_span_m: Option<f32>,
         #[serde(default)]
         accent_hex: Option<String>,
+    },
+    Skeleton {
+        #[serde(default)]
+        display_name: Option<String>,
+        skeleton_path: String,
+    },
+    BodyPreset {
+        #[serde(default)]
+        display_name: Option<String>,
+        body_mesh_path: String,
+        #[serde(default)]
+        morph_targets: Vec<String>,
+    },
+    BodyPhysics {
+        schema_version: u32,
+        clothed_multipliers: ClothedMultipliers,
+        regions: BTreeMap<String, RegionPresetPair>,
+        preset_scores: BTreeMap<String, ([f32; 4], [f32; 4])>,
+        anatomy_chain: AnatomyChainSpec,
+        wings: WingChainSpec,
+        cloth: ClothLatticeSpec,
     },
     Animation {
         clip_name: String,

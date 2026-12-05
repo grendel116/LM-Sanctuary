@@ -1,0 +1,4 @@
+record_type: BodyPreset
+override: core:body_preset_zero_male
+deleted: true
+data: {}

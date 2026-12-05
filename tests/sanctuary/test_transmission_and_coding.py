@@ -909,5 +909,25 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_prior_tool_error_keeps_coding_engaged_for_oasis_and_prior_coding(self) -> None:
+        from sanctuary.core.transmission import TransmissionController
+
+        s1 = TransmissionController(
+            utterance="Rename this preset",
+            prior_tool_error=True,
+            has_oasis_attachment=True,
+        ).shift(estimated_tokens=500, local_budget=8192, has_vision_attachment=False, cloud_available=True)
+        self.assertEqual(s1.tool_band, "coding")
+        self.assertEqual(s1.gear, "deep")
+
+        s2 = TransmissionController(
+            utterance="Try again",
+            prior_tool_error=True,
+            prior_coding_turn=True,
+        ).shift(estimated_tokens=500, local_budget=8192, has_vision_attachment=False, cloud_available=True)
+        self.assertEqual(s2.tool_band, "coding")
+        self.assertEqual(s2.gear, "deep")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

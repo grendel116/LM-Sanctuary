@@ -206,6 +206,16 @@ class TransmissionController:
             self.throttle_tier = "deep"
             self.throttle_reason = "prior_tool_error_followup"
             self.kickdown = True
+            if (
+                self.prior_coding_turn
+                or self.is_plan_turn
+                or self.is_proceed_turn
+                or self.has_active_plan
+                or self.has_oasis_attachment
+                or has_explicit_local_path(self.utterance)
+                or (self.utterance and score_utterance_pedals(self.utterance).get("coding_intent", 0.0) >= 0.48)
+            ):
+                self.coding_engaged = True
             return
 
         has_local_path = has_explicit_local_path(self.utterance)

@@ -198,7 +198,7 @@ pub enum RagdollMode {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ClothedMultipliers {
     pub amplitude_scale: f32,
@@ -206,7 +206,7 @@ pub struct ClothedMultipliers {
     pub damping_scale: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RegionSpringSpec {
     pub stiffness_lin: [f32; 3],
@@ -279,14 +279,14 @@ pub fn measure_morphed_actor_regions(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RegionPresetPair {
     pub small: RegionSpringSpec,
     pub large: RegionSpringSpec,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AnatomyChainSpec {
     pub spring_stiffness: f32,
@@ -295,7 +295,7 @@ pub struct AnatomyChainSpec {
     pub buoyancy_acc: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WingChainSpec {
     pub spring_stiffness: f32,
@@ -305,7 +305,7 @@ pub struct WingChainSpec {
     pub flutter_amp_m: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ClothLatticeSpec {
     pub spring_stiffness: f32,
@@ -316,7 +316,7 @@ pub struct ClothLatticeSpec {
     pub wind_gain: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SoftbodyPresetsDef {
     pub schema_version: u32,
@@ -3201,10 +3201,11 @@ mod tests {
     }
 
     fn load_core_softbody_presets() -> SoftbodyPresetsDef {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../plugins/core.oesm/meshes/actors/humanoid/physics");
-        serde_yaml::from_str(&fs::read_to_string(base.join("softbody_presets.yaml")).unwrap())
-            .unwrap()
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../plugins/core.oesm/records/actors/body_physics_humanoid.yaml");
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        serde_yaml::from_value(doc["data"].clone()).unwrap()
     }
 
     #[test]

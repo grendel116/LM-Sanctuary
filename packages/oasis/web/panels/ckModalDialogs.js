@@ -394,6 +394,9 @@ const CREATE_CATEGORIES = [
   'Armor',
   'Light',
   'Actor',
+  'Skeleton',
+  'BodyPreset',
+  'BodyPhysics',
   'Animation',
   'BehaviorPackage',
   'WeatherProfile',
@@ -652,7 +655,14 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       return;
     }
 
-    if (cat === 'WeatherProfile' || cat === 'LocationGrade' || cat === 'ShaderFeatureOverride') {
+    if (
+      cat === 'WeatherProfile' ||
+      cat === 'LocationGrade' ||
+      cat === 'ShaderFeatureOverride' ||
+      cat === 'Skeleton' ||
+      cat === 'BodyPreset' ||
+      cat === 'BodyPhysics'
+    ) {
       const defaults =
         cat === 'WeatherProfile'
           ? {
@@ -672,11 +682,32 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
                 accent_rgb: [0.66, 0.33, 0.97],
                 contrast: 1.06,
               }
-            : {
-                feature: 'custom_feature',
-                enabled: true,
-                settings: {},
-              };
+            : cat === 'Skeleton'
+              ? {
+                  display_name: 'Custom Skeleton',
+                  skeleton_path: 'meshes/actors/humanoid/skeleton.yaml',
+                }
+              : cat === 'BodyPreset'
+                ? {
+                    display_name: 'Custom Body Preset',
+                    body_mesh_path: 'meshes/actors/humanoid/female_body.glb',
+                    morph_targets: [],
+                  }
+                : cat === 'BodyPhysics'
+                  ? {
+                      schema_version: 1,
+                      clothed_multipliers: { amplitude_scale: 0.56, stiffness_scale: 1.52, damping_scale: 1.24 },
+                      regions: {},
+                      preset_scores: {},
+                      anatomy_chain: { spring_stiffness: 60.0, damping: 6.0, gravity_y: -9.81, buoyancy_acc: 9.81 },
+                      wings: { spring_stiffness: 40.0, damping: 4.5, gravity_y: -2.0, flutter_hz: 5.2, flutter_amp_m: 0.04 },
+                      cloth: { spring_stiffness: 55.0, damping: 5.0, wet_damping: 9.0, gravity_y: -9.81, wet_gravity_y: -11.0, wind_gain: 0.25 },
+                    }
+                  : {
+                      feature: 'custom_feature',
+                      enabled: true,
+                      settings: {},
+                    };
       const ta = doc.createElement('textarea');
       ta.className = 'oasis-code-block';
       ta.style.minBlockSize = '140px';
