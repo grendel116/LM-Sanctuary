@@ -41,6 +41,58 @@ function makeImageFile(name = 'pasted.png', type = 'image/png') {
   return { name, type, size: 256 };
 }
 
+test('composer waits for program selection before sending', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetOutboxForTests();
+  resetSessionStoreForTests();
+  resetConnectionStoreForTests();
+  let releaseSelection;
+  let selected = 'sebile';
+  let chatCount = 0;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/api/programs/select')) {
+      await new Promise((resolve) => { releaseSelection = resolve; });
+      selected = 'yuki';
+      return jsonResponse({ active: selected });
+    }
+    if (u.includes('/history')) return jsonResponse({ active_program: selected, history: [] });
+    if (u.endsWith('/chat')) chatCount += 1;
+    return jsonResponse({});
+  };
+  let ctrl;
+  try {
+    connectionStore.set({
+      mode: 'online',
+      nodeUrl: 'http://127.0.0.1:5000',
+      activeProgram: 'sebile',
+      programs: [{ id: 'sebile' }, { id: 'yuki' }],
+    });
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    ctrl = mountProgramThread(host, { programId: 'sebile' });
+    await new Promise((r) => setTimeout(r, 30));
+    ctrl.switchProgram('yuki');
+    await new Promise((r) => setTimeout(r, 30));
+    const textarea = host.querySelector('#user-input');
+    assert.equal(textarea.disabled, true);
+    textarea.value = 'Hello';
+    host.querySelector('#input-area').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(chatCount, 0);
+    releaseSelection();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(textarea.disabled, false);
+    assert.equal(sessionStore.get().activeProgramId, 'yuki');
+  } finally {
+    ctrl?.destroy();
+    globalThis.fetch = prevFetch;
+    dom.restore();
+  }
+});
+
 test('paste event captures clipboard image, uploads it, and sends media_path to chat handler', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;

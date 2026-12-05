@@ -73,6 +73,57 @@ test('enqueueTurn assigns usr_* client IDs, caches optimistically, and replays F
   assert.equal(Boolean(cachedAfter.history[0].queued), false);
 });
 
+test('overlapping program loads restore the latest selection after a stale selection completes', async () => {
+  resetMemoryStorageForTests();
+  resetConnectionStoreForTests();
+  resetSessionStoreForTests();
+  connectionStore.set({
+    mode: 'online',
+    activeProgram: 'sebile',
+    programs: [{ id: 'sebile' }, { id: 'yuki' }],
+  });
+
+  let releaseSelection;
+  let selected = 'sebile';
+  let selectionStarted;
+  const started = new Promise((resolve) => { selectionStarted = resolve; });
+  const transport = {
+    selectProgram: async (id) => {
+      if (id === 'yuki') {
+        selectionStarted();
+        await new Promise((resolve) => { releaseSelection = resolve; });
+      }
+      selected = id;
+    },
+    fetchHistory: async () => ({ active_program: selected, history: [{ text: selected }] }),
+  };
+  const stale = loadProgramSession('yuki', 'default', { transport });
+  await started;
+  const latest = loadProgramSession('sebile', 'default', { transport });
+  releaseSelection();
+  await Promise.all([stale, latest]);
+
+  assert.equal(selected, 'sebile');
+  assert.equal(connectionStore.get().activeProgram, 'sebile');
+  assert.equal(sessionStore.get().messages[0].text, 'sebile');
+});
+
+test('a history response for another program is not accepted as the requested session', async () => {
+  resetMemoryStorageForTests();
+  resetConnectionStoreForTests();
+  resetSessionStoreForTests();
+  connectionStore.set({ mode: 'online', activeProgram: 'yuki', programs: [{ id: 'yuki' }] });
+  const state = await loadProgramSession('yuki', 'default', {
+    transport: {
+      selectProgram: async () => {},
+      fetchHistory: async () => ({ active_program: 'sebile', history: [{ text: 'wrong history' }] }),
+    },
+  });
+  assert.equal(state.messages.length, 0);
+  assert.equal(state.fromCache, true);
+  assert.match(state.error, /Requested yuki, but the server returned sebile/);
+});
+
 test('flushOutbox halts cleanly preserving FIFO tail on mid-flush Tailscale drop and auto-flushes on sanctuary:online', async () => {
   resetMemoryStorageForTests();
   resetConnectionStoreForTests();

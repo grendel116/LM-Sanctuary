@@ -486,11 +486,16 @@ export function mountProgramThread(containerEl, {
   }
 
   function applyComposerLocks(locked) {
-    textarea.disabled = generating || impersonating || locked;
-    sendBtn.disabled = locked || impersonating;
-    attachBtn.disabled = locked || impersonating;
-    portraitBtn.disabled = locked || impersonating;
-    impersonateBtn.disabled = locked || impersonating;
+    const state = sessionStore.get();
+    const unavailable = connectionStore.get().mode === 'online' && (
+      state.loading || state.fromCache || state.activeProgramId !== currentProgramId ||
+      state.activeSessionId !== currentSessionId
+    );
+    textarea.disabled = generating || impersonating || locked || unavailable;
+    sendBtn.disabled = locked || impersonating || unavailable;
+    attachBtn.disabled = locked || impersonating || unavailable;
+    portraitBtn.disabled = locked || impersonating || unavailable;
+    impersonateBtn.disabled = locked || impersonating || unavailable;
     impersonateBtn.classList.toggle('is-generating', impersonating);
     impersonateBtn.setAttribute('aria-busy', impersonating ? 'true' : 'false');
   }
@@ -1133,7 +1138,7 @@ export function mountProgramThread(containerEl, {
           onAction: () => void flushOutbox().then(() => refreshSession()),
         })
       );
-    } else if (conn.mode === 'online' && state.error && (!Array.isArray(state.messages) || state.messages.length === 0)) {
+    } else if (conn.mode === 'online' && state.error) {
       statusHost.replaceChildren(
         createOfflineNotice({
           variant: 'offline',
@@ -1281,7 +1286,7 @@ export function mountProgramThread(containerEl, {
   }
 
   async function submitTurn() {
-    if (generating || impersonating) return;
+    if (generating || impersonating || textarea.disabled) return;
     const text = textarea.value.trim();
     const stagedFile = attachedFile;
     const stagedPreviewUrl = attachedPreviewUrl;

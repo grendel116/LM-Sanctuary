@@ -33,6 +33,7 @@ function createInitialSessionState() {
 export const sessionStore = createStore(createInitialSessionState());
 
 let latestLoadSeq = 0;
+let onlineLoadQueue = Promise.resolve();
 
 function mergeQueuedOutbox(messages, queuedRecords) {
   const base = Array.isArray(messages) ? [...messages] : [];
@@ -91,6 +92,9 @@ export async function loadProgramSession(programId, sessionId = 'default', optio
   sessionStore.set({
     activeProgramId: targetProgram,
     activeSessionId: targetSession,
+    ...(sessionStore.get().activeProgramId !== targetProgram || sessionStore.get().activeSessionId !== targetSession
+      ? { messages: [], characterName: rosterName || targetProgram, moodState: null, groupMeta: null }
+      : {}),
     loading: true,
     error: null,
   });
@@ -103,16 +107,22 @@ export async function loadProgramSession(programId, sessionId = 'default', optio
   if (conn.mode === 'online') {
     let data;
     try {
-      if (targetProgram && targetProgram !== conn.activeProgram) {
-        await transport.selectProgram(targetProgram);
-        if (seq !== latestLoadSeq) {
-          return sessionStore.get();
+      const onlineLoad = onlineLoadQueue.then(async () => {
+        if (seq !== latestLoadSeq) return null;
+        if (targetProgram !== connectionStore.get().activeProgram) {
+          await transport.selectProgram(targetProgram);
+          connectionStore.set({ activeProgram: targetProgram });
         }
-        connectionStore.set({ activeProgram: targetProgram });
-      }
-      data = await transport.fetchHistory(targetSession);
+        if (seq !== latestLoadSeq) return null;
+        return transport.fetchHistory(targetSession);
+      });
+      onlineLoadQueue = onlineLoad.then(() => {}, () => {});
+      data = await onlineLoad;
       if (seq !== latestLoadSeq) {
         return sessionStore.get();
+      }
+      if (data?.active_program && data.active_program !== targetProgram && !data.group_meta?.is_group) {
+        throw new Error(`Requested ${targetProgram}, but the server returned ${data.active_program}`);
       }
       if (!isKeePassVaultMode()) {
         await cacheProgramHistory(targetProgram, targetSession, data);
@@ -228,5 +238,6 @@ export async function loadProgramSession(programId, sessionId = 'default', optio
 
 export function resetSessionStoreForTests() {
   latestLoadSeq = 0;
+  onlineLoadQueue = Promise.resolve();
   sessionStore.set(createInitialSessionState());
 }

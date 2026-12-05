@@ -2075,7 +2075,7 @@ class BaseProgramRunner:
 
         active_prog = get_active_program()
         active_user = get_active_user()
-        target_prog = speaker_id or active_prog
+        target_prog = speaker_id or self.sessions_program.get(session_id) or self.program_id or active_prog
         story_active = is_story_mode(target_prog)
         card_path = os.path.join(PROGRAMS_DIR, target_prog, f"{target_prog}.json")
         inv_path = os.path.join(PROGRAMS_DIR, target_prog, "inversion.json")
@@ -2086,7 +2086,7 @@ class BaseProgramRunner:
         user_mtime = os.path.getmtime(user_path) if os.path.isfile(user_path) else 0.0
         posts_mtime = os.path.getmtime(posts_path) if os.path.isfile(posts_path) else 0.0
         cache_key = (
-            session_id, active_prog, active_user, speaker_id or "",
+            session_id, target_prog, active_user, speaker_id or "",
             story_active, card_mtime, inv_mtime, user_mtime, posts_mtime,
         )
         cached_prompt = self._sys_prompt_cache.get(cache_key)
@@ -2100,7 +2100,7 @@ class BaseProgramRunner:
                 speaker_id or host_id, host_id, group_meta.get("guest_ids", [])
             )
         else:
-            instructions = get_compiled_instructions()
+            instructions = get_compiled_instructions(target_prog)
 
         if not story_active and "CONCISENESS" not in instructions and "brief, succinct, and natural" not in instructions:
             instructions += (

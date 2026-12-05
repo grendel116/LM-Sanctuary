@@ -204,6 +204,7 @@ export async function flushOutbox(options = {}) {
         if (item.programId && item.programId !== selectedProgramId) {
           await transport.selectProgram(item.programId);
           selectedProgramId = item.programId;
+          connectionStore.set({ activeProgram: item.programId });
         }
         await transport.sendChat({
           session_id: item.sessionId,

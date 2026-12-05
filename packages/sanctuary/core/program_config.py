@@ -81,7 +81,7 @@ def get_program_greeting(program_id: str = None) -> str:
     greeting = card.get("first_mes") or card.get("operation", {}).get("example_message", "")
     return greeting.strip() if greeting.strip() else "Hello, {{user}}."
 
-def compile_instructions_from_card(card: dict, override_scenario: str = None, include_example: bool = True) -> str:
+def compile_instructions_from_card(card: dict, override_scenario: str = None, include_example: bool = True, program_id: str = None) -> str:
     """Compiles a system prompt from a chara_card_v3 data block."""
     name = card.get("name", "Program")
     prompt_parts = [f"# IDENTITY: {name}"]
@@ -117,7 +117,7 @@ def compile_instructions_from_card(card: dict, override_scenario: str = None, in
     if system_prompt:
         prompt_parts.append(f"## RESPONSE INSTRUCTIONS\n{system_prompt}")
 
-    program_id = card.get("extensions", {}).get("sanctuary", {}).get("program_id")
+    program_id = program_id or card.get("extensions", {}).get("sanctuary", {}).get("program_id")
     return replace_placeholders("\n\n".join(prompt_parts), program_id=program_id)
 
 def get_message_formatting(story_mode: bool) -> str:
@@ -125,6 +125,7 @@ def get_message_formatting(story_mode: bool) -> str:
     if story_mode:
         return (
             "\n\n# STORY MODE (MANDATORY)\n"
+            "Follow this format even when character examples or other instructions use a different format.\n"
             "Tell an immersive story with {{user}} in {{char}}'s voice, writing full, unhurried passages rather than brief replies.\n"
             "- Narration in *italics*, present tense: scene detail, atmosphere, body language, and other characters' actions.\n"
             "- Dialogue in plain text without quotation marks; use **bold** only for emphasis.\n"
@@ -132,6 +133,7 @@ def get_message_formatting(story_mode: bool) -> str:
         )
     return (
         "\n\n# MESSAGE FORMAT (MANDATORY)\n"
+        "Follow this format even when character examples or other instructions use a different format.\n"
         "- Narration: Use *italics*, first person, and present tense for actions, expressions, and setting details.\n"
         "- Dialogue: Use plain text without quotation marks. Only use **bold** for emphasis.\n"
         "- Style: Use short words, literal language, and simple sentences with dialectical reasoning.\n"
@@ -153,7 +155,8 @@ def compile_speaker_instructions(speaker_id: str, host_id: str = None, guest_ids
         base_inst = compile_instructions_from_card(
             card,
             override_scenario=host_scenario,
-            include_example=(not is_guest)
+            include_example=(not is_guest),
+            program_id=speaker_id,
         )
     else:
         base_inst = f"# IDENTITY: {speaker_id.title()}\n"
@@ -214,19 +217,19 @@ def compile_speaker_instructions(speaker_id: str, host_id: str = None, guest_ids
     formatting = replace_placeholders(get_message_formatting(story_mode), program_id=speaker_id)
 
     from sanctuary.core.mood_inversion import get_mood_declaration_prompt
-    mood_directive = get_mood_declaration_prompt(speaker_id)
+    mood_directive = replace_placeholders(get_mood_declaration_prompt(speaker_id), program_id=speaker_id)
 
     return base + room_block + formatting + mood_directive
 
-def load_static_instructions() -> str:
+def load_static_instructions(program_id: str = None) -> str:
     """Reads the active program's card and compiles it into a system prompt.
     Also appends all modular skill instructions.
     """
-    active_program = get_active_program()
+    active_program = program_id or get_active_program()
 
     card = _load_card_data(active_program)
     if card:
-        instruction_content = compile_instructions_from_card(card)
+        instruction_content = compile_instructions_from_card(card, program_id=active_program)
     else:
         instruction_content = f"# NAME: {active_program.title()}\n"
             
@@ -268,7 +271,7 @@ def compile_coding_voice_instructions(program_id: str | None = None) -> str:
     if system_prompt:
         parts.append(f"## RESPONSE INSTRUCTIONS\n{system_prompt}")
     parts.append(get_message_formatting(False).strip())
-    mood_prompt = get_mood_declaration_prompt(active_program).strip()
+    mood_prompt = replace_placeholders(get_mood_declaration_prompt(active_program), program_id=active_program).strip()
     if mood_prompt:
         parts.append(mood_prompt)
     parts.append(
@@ -443,21 +446,20 @@ def is_story_mode(program_name: str = None) -> bool:
     card = _load_card_data(program_name)
     return bool(card.get("story_mode", False))
 
-def get_compiled_instructions() -> str:
+def get_compiled_instructions(program_id: str = None) -> str:
     """Merges the static identity profile, toolbelt, user relationship settings, and formatting rules.
 
     Everything returned here stays byte-identical between turns so the server reuses its cached prefix.
     Per-turn state (inversion directive, time, lore, recalled memories) is attached to the latest user turn.
     """
     from sanctuary.runners.program import get_active_program
-    base = replace_placeholders(load_static_instructions() + load_user_instructions())
-
-    active_program = get_active_program()
+    active_program = program_id or get_active_program()
+    base = replace_placeholders(load_static_instructions(active_program) + load_user_instructions(), program_id=active_program)
     story_mode = is_story_mode(active_program)
     base += replace_placeholders(get_message_formatting(story_mode), program_id=active_program)
 
     from sanctuary.core.mood_inversion import get_mood_declaration_prompt
-    base += get_mood_declaration_prompt(active_program)
+    base += replace_placeholders(get_mood_declaration_prompt(active_program), program_id=active_program)
 
     return base
 

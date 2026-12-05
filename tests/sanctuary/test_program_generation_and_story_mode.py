@@ -176,6 +176,30 @@ class ProgramGenerationAndStoryModeTests(unittest.TestCase):
                 normal_prompt = runner._get_system_instructions("s1")
             self.assertIn("Be brief and natural", normal_prompt)
 
+    def test_solo_prompt_uses_session_owner_not_current_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _TestRunner(tmp)
+            runner._sys_prompt_cache = {}
+            runner.sessions_program["default"] = "yuki"
+            cards = {
+                "yuki": {"name": "Yuki", "description": "{{char}}'s identity"},
+                "sebile": {"name": "Sebile", "description": "{{char}}'s identity"},
+            }
+            with (
+                patch("sanctuary.runners.program.get_active_program", return_value="sebile"),
+                patch("sanctuary.core.program_config._load_card_data", side_effect=lambda pid: cards[pid]),
+                patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+                patch("sanctuary.core.program_config.load_user_instructions", return_value=""),
+                patch("sanctuary.core.skill_retriever.get_toolbelt_block", return_value=""),
+                patch("sanctuary.core.mood_inversion.get_mood_declaration_prompt", side_effect=lambda pid: f"MOOD FOR {pid}: {{{{char}}}}"),
+            ):
+                prompt = runner._get_system_instructions("default")
+            self.assertIn("# IDENTITY: Yuki", prompt)
+            self.assertIn("Yuki's identity", prompt)
+            self.assertNotIn("Sebile", prompt)
+            self.assertIn("Dialogue: Use plain text without quotation marks", prompt)
+            self.assertIn("MOOD FOR yuki: Yuki", prompt)
+
     def test_compiled_instructions_replaces_placeholders_in_story_mode(self):
         with (
             patch("sanctuary.core.program_config.is_story_mode", return_value=True),

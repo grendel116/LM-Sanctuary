@@ -822,7 +822,7 @@ class OsHistoryAdapter:
         from sanctuary.runners.program import get_active_program
         from sanctuary.core.program_config import _load_card_data
 
-        sender_id = speaker_id or get_active_program()
+        sender_id = speaker_id or getattr(self.runner_obj, "sessions_program", {}).get(self.session_id) or get_active_program()
         speaker_card = _load_card_data(sender_id)
         sender_name = speaker_card.get("name") if speaker_card else sender_id.title()
 
