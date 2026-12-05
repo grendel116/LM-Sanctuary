@@ -1235,10 +1235,12 @@ class BaseProgramRunner:
 
             oh_max_iters = 50 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
 
-            recent_user_queries = "\n".join(
+            recent_turn_queries = "\n".join(
                 str(m.get("text") or "")[:500]
                 for m in history_now[-6:]
-                if isinstance(m, dict) and m.get("role") == "user" and not _is_hidden_turn_artifact(m)
+                if isinstance(m, dict)
+                and m.get("role") in ("user", "program")
+                and not _is_hidden_turn_artifact(m)
             ).strip()
 
             def _on_oh_progress(tc_pairs: list[dict]) -> None:
@@ -1267,7 +1269,7 @@ class BaseProgramRunner:
                         temperature=temperature,
                         max_iterations=oh_max_iters,
                         on_progress=_on_oh_progress,
-                        task_query=recent_user_queries or utterance,
+                        task_query=recent_turn_queries or utterance,
                     ),
                 )
                 if (
@@ -1303,7 +1305,7 @@ class BaseProgramRunner:
                             temperature=temperature,
                             max_iterations=oh_max_iters,
                             on_progress=_on_oh_progress,
-                            task_query=recent_user_queries or utterance,
+                            task_query=recent_turn_queries or utterance,
                         ),
                     )
             except InterruptedError as cancel_exc:

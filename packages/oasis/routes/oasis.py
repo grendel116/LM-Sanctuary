@@ -198,6 +198,7 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
     global _GAME_PROC
     ensure_world_compiled()
     from oasis.slm_sidecar import ensure_slm_sidecar_started_async
+    from shell.utils import lifecycle
 
     slm_boot = ensure_slm_sidecar_started_async()
     with _GAME_LOCK:
@@ -238,7 +239,7 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
             )
         finally:
             log_f.close()
-        _GAME_PROC = proc
+        _GAME_PROC = lifecycle.track(proc)
         time.sleep(0.35)
         if _GAME_PROC.poll() is not None:
             rc = _GAME_PROC.returncode
@@ -1540,7 +1541,7 @@ def oasis_actor_intent():
     if game_status_dict()["running"]:
         resp = requests.post(f"{GAME_IPC_URL}/actor/intent", json=body, timeout=3.0)
         return jsonify(resp.json()), resp.status_code
-    return jsonify({"ok": False, "error": "Launch Oasis Game window to control live actors."}), 409
+    return jsonify({"ok": False, "error": "Launch Oasis window to control live actors."}), 409
 
 
 @oasis_bp.route("/shaders/override", methods=["POST"])

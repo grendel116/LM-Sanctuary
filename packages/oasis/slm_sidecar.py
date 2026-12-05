@@ -401,37 +401,42 @@ def ensure_slm_sidecar_started_async(
     if check_slm_health():
         return {**slm_status_dict(), "auto_action": "already_online"}
 
+    action = "boot"
     with _START_STATE_LOCK:
         if _SLM_STARTING:
-            return {**slm_status_dict(), "auto_action": "starting"}
-        with _DOWNLOAD_LOCK:
-            if _DOWNLOAD_STATE.get("downloading"):
-                return {**slm_status_dict(), "auto_action": "downloading"}
-        if not Path(SERVER_EXE).is_file():
-            _LAST_START_ERROR = f"llama-server executable not found at {SERVER_EXE}"
-            return {**slm_status_dict(), "auto_action": "missing_binary"}
+            action = "starting"
+        else:
+            with _DOWNLOAD_LOCK:
+                if _DOWNLOAD_STATE.get("downloading"):
+                    action = "downloading"
+            if action == "boot":
+                if not Path(SERVER_EXE).is_file():
+                    _LAST_START_ERROR = f"llama-server executable not found at {SERVER_EXE}"
+                    action = "missing_binary"
+                elif not list_available_slm_models():
+                    action = "downloading_default"
+                else:
+                    _SLM_STARTING = True
+                    _LAST_START_ERROR = None
 
-        models = list_available_slm_models()
-        if not models:
-            start_slm_download(DEFAULT_AUTO_SLM_MODEL_ID, auto_start_when_done=True)
-            return {**slm_status_dict(), "auto_action": "downloading_default"}
+    if action == "downloading_default":
+        start_slm_download(DEFAULT_AUTO_SLM_MODEL_ID, auto_start_when_done=True)
+    elif action == "boot":
+        def _boot() -> None:
+            global _SLM_STARTING, _LAST_START_ERROR
+            try:
+                start_slm_sidecar(model_name=model_name, cpu_only=cpu_only)
+            except Exception as exc:
+                with _START_STATE_LOCK:
+                    _LAST_START_ERROR = str(exc)
+            finally:
+                with _START_STATE_LOCK:
+                    _SLM_STARTING = False
 
-        _SLM_STARTING = True
-        _LAST_START_ERROR = None
+        threading.Thread(target=_boot, daemon=True).start()
+        action = "starting"
 
-    def _boot() -> None:
-        global _SLM_STARTING, _LAST_START_ERROR
-        try:
-            start_slm_sidecar(model_name=model_name, cpu_only=cpu_only)
-        except Exception as exc:
-            with _START_STATE_LOCK:
-                _LAST_START_ERROR = str(exc)
-        finally:
-            with _START_STATE_LOCK:
-                _SLM_STARTING = False
-
-    threading.Thread(target=_boot, daemon=True).start()
-    return {**slm_status_dict(), "auto_action": "starting"}
+    return {**slm_status_dict(), "auto_action": action}
 
 
 def sync_ingame_turn_to_active_chat(

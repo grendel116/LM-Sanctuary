@@ -225,12 +225,12 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     await new Promise((r) => setTimeout(r, 10));
     assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.ref_id === 'cushion_north'));
 
-    // Launch Oasis Game button
-    const launchBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Launch Oasis Game');
+    // Launch Oasis button
+    const launchBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Launch Oasis');
     launchBtn.click();
     await new Promise((r) => setTimeout(r, 10));
     assert.ok(calls.some((c) => c.url.includes('/api/oasis/game/launch')));
-    assert.ok(host.textContent.includes('Stop Oasis Game (PID 4242)'));
+    assert.ok(host.textContent.includes('Stop Oasis (PID 4242)'));
 
     // [L] Light Radii toggle button & KeyL shortcut
     const lightsBtn = host.querySelector('[data-ck-action="toggle-light-radii"]');
@@ -240,6 +240,56 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.equal(oasisStore.get().showLightRadii, false);
     screenRoot.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key: 'l' }));
     assert.equal(oasisStore.get().showLightRadii, true);
+
+    // 7. Capture-phase hotkey priority over global Sanctuary/browser listeners when Oasis is open
+    const globalSeen = [];
+    const onGlobalKeyDown = (ev) => globalSeen.push(ev.key);
+    document.addEventListener('keydown', onGlobalKeyDown);
+    try {
+      const ctrlO = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'o', ctrlKey: true });
+      document.body.dispatchEvent(ctrlO);
+      assert.equal(ctrlO.defaultPrevented, true);
+      assert.equal(oasisStore.get().activeModal, 'plugins');
+      assert.deepEqual(globalSeen, []);
+      document.body.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      assert.equal(oasisStore.get().activeModal, null);
+
+      const ctrlN = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'n', ctrlKey: true });
+      document.body.dispatchEvent(ctrlN);
+      assert.equal(ctrlN.defaultPrevented, true);
+      assert.equal(oasisStore.get().activeModal, 'object_create');
+      assert.deepEqual(globalSeen, []);
+      document.body.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      assert.equal(oasisStore.get().activeModal, null);
+
+      const prevCellCalls = calls.filter((c) => c.url.includes('/api/oasis/ck/cell_ref')).length;
+      const ctrlS = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 's', ctrlKey: true });
+      document.body.dispatchEvent(ctrlS);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(ctrlS.defaultPrevented, true);
+      assert.equal(calls.filter((c) => c.url.includes('/api/oasis/ck/cell_ref')).length, prevCellCalls + 1);
+      assert.deepEqual(globalSeen, []);
+
+      // Outside text input (e.g. Program chat composer) is not intercepted while Oasis is visible
+      const outerInput = document.createElement('textarea');
+      document.body.appendChild(outerInput);
+      const outerCtrlS = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 's', ctrlKey: true });
+      outerInput.dispatchEvent(outerCtrlS);
+      assert.equal(outerCtrlS.defaultPrevented, false);
+      assert.deepEqual(globalSeen, ['s']);
+      outerInput.remove();
+
+      // When Oasis is hidden/inactive, global listeners receive keys normally
+      globalSeen.length = 0;
+      host.hidden = true;
+      const hiddenCtrlO = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'o', ctrlKey: true });
+      document.body.dispatchEvent(hiddenCtrlO);
+      assert.equal(hiddenCtrlO.defaultPrevented, false);
+      assert.deepEqual(globalSeen, ['o']);
+      host.hidden = false;
+    } finally {
+      document.removeEventListener('keydown', onGlobalKeyDown);
+    }
   } finally {
     globalThis.fetch = prevFetch;
     handle.destroy();
@@ -737,8 +787,19 @@ test('Object Forge drawer attaches to isolated 3D Preview for Weapons and unifie
     const drawer = host.querySelector('.oasis-render-pane .oasis-object-forge-drawer');
     assert.ok(drawer);
     assert.equal(drawer.dataset.targetEditorId, 'core:item_runed_warhammer');
-    assert.ok(drawer.querySelector('[data-ck-action="forge-import-glb"]'));
-    assert.ok(drawer.querySelector('[data-forge-map="diffuse"]'));
+    const importBtn = drawer.querySelector('[data-ck-action="forge-import-glb"]');
+    const importInp = drawer.querySelector('input[data-forge-field="import_files"]');
+    assert.ok(importBtn);
+    assert.ok(importInp);
+    assert.equal(importInp.multiple, true);
+    assert.equal(drawer.querySelector('[data-forge-map="diffuse"]'), null);
+    assert.equal(drawer.textContent.includes('Blender/Mixar'), false);
+    let pickerOpened = false;
+    importInp.click = () => {
+      pickerOpened = true;
+    };
+    importBtn.click();
+    assert.equal(pickerOpened, true);
 
     // Isolating a Light+Heat object shows Emitter & Heat controls (emit_offset + heat_temp_k)
     oasisStore.set({ selectedObjectId: 'core:light_ember_brazier', previewMode: 'object', forge3d: { ...oasisStore.get().forge3d, tab: 'emitter' } });

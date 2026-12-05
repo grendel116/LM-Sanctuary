@@ -78,7 +78,7 @@ function buildMenus(state, actions) {
       id: 'gameplay',
       label: 'Gameplay',
       items: [
-        { label: running ? 'Stop Oasis Game' : 'Launch Oasis Game', onSelect: actions.toggleGame },
+        { label: running ? 'Stop Oasis' : 'Launch Oasis', onSelect: actions.toggleGame },
         { label: 'Control Map (controls.yaml)...', onSelect: actions.openControlsMap },
         { label: 'Validate Load Order', onSelect: actions.validateLoadOrder },
       ],
@@ -190,8 +190,8 @@ export function renderMenuBar(hostEl, { state, actions, statusText, onLaunchOrSt
   launchBtn.textContent = launching
     ? 'Launching Oasis…'
     : running
-      ? `Stop Oasis Game${state.gameStatus?.pid ? ` (PID ${state.gameStatus.pid})` : ''}`
-      : 'Launch Oasis Game';
+      ? `Stop Oasis${state.gameStatus?.pid ? ` (PID ${state.gameStatus.pid})` : ''}`
+      : 'Launch Oasis';
   launchBtn.addEventListener('click', () => onLaunchOrStopGame?.());
 
   right.append(sub, launchBtn);

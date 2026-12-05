@@ -431,12 +431,39 @@ export function renderObjectPreviewDrawer(
   hostEl.hidden = false;
   hostEl.replaceChildren();
 
+function classifyImportFiles(files) {
+  let glbFile = null;
+  const mapFiles = {};
+  const extraPngs = [];
+  for (const f of Array.from(files || [])) {
+    const name = String(f?.name || '').toLowerCase();
+    if (name.endsWith('.glb')) {
+      if (!glbFile) glbFile = f;
+    } else if (name.endsWith('_n.png') || name.endsWith('_normal.png')) {
+      mapFiles.normal = f;
+    } else if (
+      name.endsWith('_pbr.png') ||
+      name.endsWith('_roughness.png') ||
+      name.endsWith('_orm.png') ||
+      name.endsWith('_sss.png')
+    ) {
+      mapFiles.pbr = f;
+    } else if (name.endsWith('_e.png') || name.endsWith('_emissive.png')) {
+      mapFiles.emissive = f;
+    } else if (name.endsWith('_d.png') || name.endsWith('_diffuse.png') || name.endsWith('_albedo.png')) {
+      mapFiles.diffuse = f;
+    } else if (name.endsWith('.png')) {
+      extraPngs.push(f);
+    }
+  }
+  if (!mapFiles.diffuse && extraPngs.length > 0) {
+    mapFiles.diffuse = extraPngs[0];
+  }
+  return { glbFile, mapFiles };
+}
+
   const isLight = targetRecord.record_type === 'Light';
   const f3d = state.forge3d || {};
-  const st = f3d.status || {};
-  let tab = f3d.tab || (isLight ? 'emitter' : 'import');
-  if (!isLight && tab === 'emitter') tab = 'import';
-  if (tab === 'ai') tab = isLight ? 'emitter' : 'import';
 
   const drawer = doc.createElement('div');
   drawer.className = 'oasis-object-forge-drawer';
@@ -456,37 +483,42 @@ export function renderObjectPreviewDrawer(
     : (targetRecord.data?.item_class || 'Item');
   summary.textContent = `${targetRecord.editor_id} · ${kindTxt} · ${dimTxt}`;
 
-  const tabs = doc.createElement('div');
-  tabs.className = 'oasis-forge-tabs';
-  const mkTab = (id, label, action) => {
-    const b = doc.createElement('button');
-    b.type = 'button';
-    b.className = `oasis-btn-xs ${tab === id ? 'oasis-btn-accent' : ''}`;
-    b.dataset.ckAction = action;
-    b.textContent = label;
-    b.addEventListener('click', () => onChangeTab?.(id));
-    return b;
-  };
-  if (isLight) {
-    tabs.appendChild(mkTab('emitter', 'Emitter & Heat', 'forge-tab-emitter'));
-  }
-  tabs.append(
-    mkTab('import', 'Import .glb + Maps', 'forge-tab-import')
-  );
+  const actionsWrap = doc.createElement('div');
+  actionsWrap.className = 'oasis-forge-pills';
 
-  const pills = doc.createElement('div');
-  pills.className = 'oasis-forge-pills';
-  const mkPill = (label, ok) => {
-    const p = doc.createElement('span');
-    p.className = `oasis-forge-pill ${ok ? 'is-ready' : 'is-missing'}`;
-    p.textContent = `${label}: ${ok ? 'Ready' : 'Missing'}`;
-    return p;
-  };
-  pills.append(
-    mkPill('Blender/Mixar', Boolean(st.dcc_ready))
-  );
+  const importInp = doc.createElement('input');
+  importInp.type = 'file';
+  importInp.multiple = true;
+  importInp.accept = '.glb,model/gltf-binary,image/png,.png';
+  importInp.dataset.forgeField = 'import_files';
+  importInp.hidden = true;
+  importInp.addEventListener('change', async () => {
+    const { glbFile, mapFiles } = classifyImportFiles(importInp.files);
+    importInp.value = '';
+    if (!glbFile && Object.keys(mapFiles).length === 0) return;
+    const glb_base64 = glbFile ? await readFileAsBase64(glbFile) : null;
+    const maps = {};
+    for (const [slot, file] of Object.entries(mapFiles)) {
+      maps[slot] = await readFileAsBase64(file);
+    }
+    onImportGlb?.({
+      editor_id: targetRecord.editor_id,
+      glb_base64,
+      maps,
+    });
+  });
 
-  header.append(summary, tabs, pills);
+  const impBtn = doc.createElement('button');
+  impBtn.type = 'button';
+  impBtn.className = 'oasis-btn-xs oasis-btn-accent';
+  impBtn.dataset.ckAction = 'forge-import-glb';
+  impBtn.disabled = Boolean(f3d.busy);
+  impBtn.title = 'Select .glb mesh and/or _d, _n, _pbr, _e .png maps to import and apply';
+  impBtn.textContent = f3d.busy ? 'Importing…' : 'Import .glb + Maps';
+  impBtn.addEventListener('click', () => importInp.click());
+
+  actionsWrap.append(importInp, impBtn);
+  header.append(summary, actionsWrap);
   drawer.appendChild(header);
 
   if (f3d.error) {
@@ -501,7 +533,7 @@ export function renderObjectPreviewDrawer(
     drawer.appendChild(infoEl);
   }
 
-  if (tab === 'emitter' && isLight) {
+  if (isLight) {
     const emit = state.liveEmitOffset || targetRecord.data?.emit_offset || [0, 0, 0];
     const row = doc.createElement('div');
     row.className = 'oasis-forge-row';
@@ -561,65 +593,6 @@ export function renderObjectPreviewDrawer(
     });
 
     row.append(ex.lbl, ey.lbl, ez.lbl, heat.lbl, lum.lbl, rad.lbl, saveBtn);
-    drawer.appendChild(row);
-  } else {
-    const row = doc.createElement('div');
-    row.className = 'oasis-forge-row';
-
-    const glbSlot = doc.createElement('label');
-    glbSlot.className = 'oasis-forge-file-slot';
-    const glbSpan = doc.createElement('span');
-    glbSpan.textContent = 'Mesh (.glb)';
-    const glbInp = doc.createElement('input');
-    glbInp.type = 'file';
-    glbInp.accept = '.glb,model/gltf-binary';
-    glbInp.dataset.forgeField = 'glb_file';
-    glbSlot.append(glbSpan, glbInp);
-    row.appendChild(glbSlot);
-
-    const mapInputs = {};
-    for (const [slot, label] of [
-      ['diffuse', 'Diffuse (_d.png)'],
-      ['normal', 'Normal (_n.png)'],
-      ['pbr', 'PBR (_pbr.png)'],
-      ['emissive', 'Emissive (_e.png)'],
-    ]) {
-      const mSlot = doc.createElement('label');
-      mSlot.className = 'oasis-forge-file-slot';
-      const mSpan = doc.createElement('span');
-      mSpan.textContent = label;
-      const mInp = doc.createElement('input');
-      mInp.type = 'file';
-      mInp.accept = 'image/png,.png';
-      mInp.dataset.forgeMap = slot;
-      mSlot.append(mSpan, mInp);
-      mapInputs[slot] = mInp;
-      row.appendChild(mSlot);
-    }
-
-    const impBtn = doc.createElement('button');
-    impBtn.type = 'button';
-    impBtn.className = 'oasis-btn-xs oasis-btn-accent';
-    impBtn.dataset.ckAction = 'forge-import-glb';
-    impBtn.disabled = Boolean(f3d.busy);
-    impBtn.title = 'Apply imported .glb mesh and texture maps to object';
-    impBtn.textContent = f3d.busy ? 'Applying…' : 'Apply';
-    impBtn.addEventListener('click', async () => {
-      const glbFile = glbInp.files?.[0] || null;
-      const glb_base64 = glbFile ? await readFileAsBase64(glbFile) : null;
-      const maps = {};
-      for (const [slot, inp] of Object.entries(mapInputs)) {
-        const f = inp.files?.[0] || null;
-        if (f) maps[slot] = await readFileAsBase64(f);
-      }
-      onImportGlb?.({
-        editor_id: targetRecord.editor_id,
-        glb_base64,
-        maps,
-      });
-    });
-
-    row.appendChild(impBtn);
     drawer.appendChild(row);
   }
 

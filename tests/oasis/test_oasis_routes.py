@@ -516,6 +516,14 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertIn('"item_class": "Weapon"', llm_txt)
         self.assertTrue(llm_txt.endswith("Make it swing faster"))
 
+        # Verify data-driven shield carry & block Animation Forms are cataloged with aegis shield preview
+        shield_carry_rec = next((r for r in cdata["records"] if r["editor_id"] == "core:anim_shield_carry"), None)
+        shield_block_rec = next((r for r in cdata["records"] if r["editor_id"] == "core:anim_shield_block"), None)
+        self.assertIsNotNone(shield_carry_rec)
+        self.assertIsNotNone(shield_block_rec)
+        self.assertEqual(shield_carry_rec["data"].get("preview_weapon"), "sanctuary:item_aegis_shield")
+        self.assertEqual(shield_block_rec["data"].get("preview_weapon"), "sanctuary:item_aegis_shield")
+
         # Verify standalone oasis-game.exe --headless-smoke
         game_exe = resolve_engine_binary("oasis-game")
         smoke = subprocess.run(
@@ -560,6 +568,25 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             self.assertTrue(cat_live.get_json()["game"]["running"])
         finally:
             oasis_mod._GAME_PROC = prev_proc
+
+        # Regression: ensure_slm_sidecar_started_async() must not deadlock on _DOWNLOAD_LOCK during active download
+        import time
+        from unittest import mock as _mock
+        import oasis.slm_sidecar as slm_mod
+
+        with slm_mod._DOWNLOAD_LOCK:
+            prev_dl = dict(slm_mod._DOWNLOAD_STATE)
+            slm_mod._DOWNLOAD_STATE["downloading"] = True
+        try:
+            with _mock.patch.object(slm_mod, "check_slm_health", return_value=False):
+                t0 = time.monotonic()
+                res = slm_mod.ensure_slm_sidecar_started_async()
+                elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(res.get("auto_action"), "downloading")
+        finally:
+            with slm_mod._DOWNLOAD_LOCK:
+                slm_mod._DOWNLOAD_STATE.update(prev_dl)
 
 
 if __name__ == "__main__":

@@ -591,6 +591,33 @@ pub fn build_stylized_eye_png(
     encode_rgba8_png(size, size, &rgba)
 }
 
+/// Write `bytes` to `path` atomically only when missing or changed so parallel readers never observe truncated files.
+pub fn write_if_changed_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Ok(existing) = fs::read(path) {
+        if existing.as_slice() == bytes {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), stamp));
+    fs::write(&tmp, bytes).map_err(|e| format!("Failed writing {}: {e}", tmp.display()))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        if fs::read(path).ok().as_deref() == Some(bytes) {
+            return Ok(());
+        }
+        return Err(format!("Failed renaming {} -> {}: {e}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
+
 /// Generate calibrated default procedural skin and stylized eye textures.
 pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
     let tex_dir = plugins_dir.join("core.oesm/textures/actors/humanoid");
@@ -606,31 +633,28 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
     ];
     for (name, bytes) in files {
         let p = tex_dir.join(name);
-        fs::write(&p, bytes).map_err(|e| format!("Failed writing {}: {e}", p.display()))?;
+        write_if_changed_atomic(&p, &bytes)?;
     }
 
     let sebile_tex = plugins_dir.join("sanctuary.oesp/textures/actors/sebile");
     fs::create_dir_all(&sebile_tex)
         .map_err(|e| format!("Failed creating {}: {e}", sebile_tex.display()))?;
-    fs::write(
-        sebile_tex.join("violet_eye_d.png"),
-        build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], false, 128),
-    )
-    .map_err(|e| format!("Failed writing violet_eye_d.png: {e}"))?;
-    fs::write(
-        sebile_tex.join("violet_eye_e.png"),
-        build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], true, 128),
-    )
-    .map_err(|e| format!("Failed writing violet_eye_e.png: {e}"))?;
+    write_if_changed_atomic(
+        &sebile_tex.join("violet_eye_d.png"),
+        &build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], false, 128),
+    )?;
+    write_if_changed_atomic(
+        &sebile_tex.join("violet_eye_e.png"),
+        &build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], true, 128),
+    )?;
 
     let visitor_tex = plugins_dir.join("sanctuary.oesp/textures/actors/visitor");
     fs::create_dir_all(&visitor_tex)
         .map_err(|e| format!("Failed creating {}: {e}", visitor_tex.display()))?;
-    fs::write(
-        visitor_tex.join("amber_eye_d.png"),
-        build_stylized_eye_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], false, 128),
-    )
-    .map_err(|e| format!("Failed writing amber_eye_d.png: {e}"))?;
+    write_if_changed_atomic(
+        &visitor_tex.join("amber_eye_d.png"),
+        &build_stylized_eye_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], false, 128),
+    )?;
     Ok(())
 }
 

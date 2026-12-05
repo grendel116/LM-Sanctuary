@@ -370,3 +370,15 @@ data:
     body_preset: Regular - Muscular
     body_weight: 0.6
     disabled: false
+  - ref_id: aegis_shield_display
+    base: sanctuary:item_aegis_shield
+    position:
+    - -7.7
+    - 0.2
+    - 1.6
+    rotation_deg:
+    - 82.0
+    - 90.0
+    - 0.0
+    scale: 1.0
+    disabled: false

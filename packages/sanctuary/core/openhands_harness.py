@@ -388,7 +388,13 @@ class GitBashTerminalTool(TerminalTool):
         working_dir = conv_state.workspace.working_dir
         if not os.path.isdir(working_dir):
             raise ValueError(f"working_dir '{working_dir}' is not a valid directory")
-        exec_inst = executor or GitBashTerminalExecutor(working_dir=working_dir)
+        try:
+            from sanctuary.tools import tools as _tools_mod
+
+            sess_id = _tools_mod.current_session_id.get()
+        except Exception:
+            sess_id = None
+        exec_inst = executor or GitBashTerminalExecutor(working_dir=working_dir, session_id=sess_id)
         return [
             cls(
                 action_type=TerminalAction,
@@ -1488,7 +1494,7 @@ class _OasisEngineExecutor(ToolExecutor[OasisEngineAction, OasisEngineObservatio
             elif cmd == "act":
                 if not game_status_dict().get("running"):
                     return OasisEngineObservation.from_text(
-                        "Error: Oasis Game window is not running. Click 'Launch Oasis Game' first.",
+                        "Error: Oasis window is not running. Click 'Launch Oasis' first.",
                         is_error=True,
                     )
                 payload: dict[str, Any] = {
@@ -2493,6 +2499,27 @@ def _unregister_run(session_id: str | None, entry: dict[str, Any]) -> None:
             _ACTIVE_RUNS.pop(key, None)
 
 
+def _signal_conversation_cancel(conv: Any) -> None:
+    """Cancel an OpenHands LocalConversation without blocking on `conv._state._lock`."""
+    if conv is None:
+        return
+    token = getattr(conv, "cancel_token", None)
+    if token is not None:
+        try:
+            token.cancel()
+        except Exception:
+            pass
+    # Only call `conv.pause()` on a daemon thread so HTTP `/api/cancel_chat` never
+    # blocks waiting for an in-flight `agent.step()` LLM request holding `conv._state._lock`.
+    def _bg_pause() -> None:
+        try:
+            conv.pause()
+        except Exception:
+            pass
+
+    threading.Thread(target=_bg_pause, name="sanctuary-oh-pause", daemon=True).start()
+
+
 def cancel_coding_session(session_id: str | None) -> bool:
     key = session_id or "__default__"
     with _ACTIVE_LOCK:
@@ -2503,12 +2530,12 @@ def cancel_coding_session(session_id: str | None) -> bool:
         ev = entry.get("cancel_event")
         if ev is not None:
             ev.set()
-        conv = entry.get("conv")
-        if conv is not None:
+        for term_exec in entry.get("executors") or ():
             try:
-                conv.pause()
+                term_exec.interrupt()
             except Exception:
                 pass
+        _signal_conversation_cancel(entry.get("conv"))
     return True
 
 
@@ -2736,6 +2763,9 @@ def run_coding_turn(
     last_error = ""
     conversation_error_detail = ""
     has_mutated_files = False
+    readonly_obs_streak = 0
+    readonly_nudges = 0
+    readonly_nudge_pending = False
 
     metis_baton_checked_err = False
     metis_baton_checked_ro = False
@@ -2765,7 +2795,10 @@ def run_coding_turn(
         return False
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
+        nonlocal last_error, conversation_error_detail, has_mutated_files, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro
+        if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
+            _signal_conversation_cancel(conversation)
+            return
         if ConversationErrorEvent is not None and isinstance(event, ConversationErrorEvent):
             detail = str(getattr(event, "detail", "") or getattr(event, "code", "") or "").strip()
             if detail:
@@ -2861,6 +2894,28 @@ def run_coding_turn(
                         kicked_down = True
                 else:
                     consecutive_errors = 0
+                    is_mutating = (
+                        (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
+                        or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile"))
+                        or (t_name == "terminal" and not _is_readonly_shell_cmd(str(args.get("command") or "")))
+                    )
+                    if is_mutating:
+                        readonly_obs_streak = 0
+                    elif eff_band == "coding" and not is_plan_turn:
+                        readonly_obs_streak += 1
+                        if (
+                            max_steps >= 20
+                            and readonly_obs_streak >= 14
+                            and readonly_nudges < 2
+                            and conversation is not None
+                        ):
+                            readonly_obs_streak = 0
+                            readonly_nudges += 1
+                            readonly_nudge_pending = True
+                            try:
+                                conversation.pause()
+                            except Exception:
+                                pass
                     if (
                         (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
                         or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile"))
@@ -2873,8 +2928,7 @@ def run_coding_turn(
                         and not has_active_plan
                         and conversation is not None
                         and (
-                            t_name == "task_tracker"
-                            or (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
+                            (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
                             or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile"))
                         )
                     ):
@@ -2952,7 +3006,15 @@ def run_coding_turn(
         use_always_confirm = is_plan_turn or cfg["security_preset"] == "ask_always"
         conversation.set_confirmation_policy(AlwaysConfirm() if use_always_confirm else NeverConfirm())
 
-        run_entry = {"conv": conversation, "cancel_event": cancel_event}
+        term_execs: list[Any] = []
+        try:
+            t_map = getattr(agent, "tools_map", None) or {}
+            t_tool = t_map.get(TerminalTool.name)
+            if t_tool is not None and getattr(t_tool, "executor", None) is not None:
+                term_execs.append(t_tool.executor)
+        except Exception:
+            pass
+        run_entry = {"conv": conversation, "cancel_event": cancel_event, "executors": term_execs}
         _register_run(session_id, run_entry)
         conversation.send_message(clean_task)
         step_count = 0
@@ -2974,6 +3036,18 @@ def run_coding_turn(
                 final_text = assistant_media_output
                 exec_status = ConversationExecutionStatus.FINISHED
                 break
+            if readonly_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                readonly_nudge_pending = False
+                if baton_enabled and current_llm_role == "fast" and not kicked_down:
+                    conversation.switch_llm(deep_llm)
+                    current_llm_role = "deep"
+                    kicked_down = True
+                conversation.send_message(
+                    "Exploration limit reached (14 consecutive read-only tool calls without editing). "
+                    "Stop searching — apply your changes now with `file_editor`, run targeted verification "
+                    "via `terminal`, and call `finish` (or call `finish` directly explaining what blocked you)."
+                )
+                continue
 
             if exec_status == ConversationExecutionStatus.ERROR:
                 is_max_iters = "maximum iterations" in conversation_error_detail.lower()

@@ -577,7 +577,7 @@ export async function launchOasisGame() {
   oasisStore.set((prev) => ({
     gameStatus: { ...prev.gameStatus, launching: true },
   }));
-  notifyCkFeedback('ok', 'Launching Oasis Game…', 15000);
+  notifyCkFeedback('ok', 'Launching Oasis…', 15000);
   try {
     const res = await apiJson('/api/oasis/game/launch', {
       method: 'POST',
@@ -585,7 +585,7 @@ export async function launchOasisGame() {
       body: JSON.stringify({ cell_id: oasisStore.get().activeCellId }),
     });
     oasisStore.set({ gameStatus: { running: Boolean(res.running), pid: res.pid ?? null, launching: false } });
-    notifyCkFeedback('ok', `Oasis Game running${res.pid ? ` (PID ${res.pid})` : ''}`);
+    notifyCkFeedback('ok', `Oasis running${res.pid ? ` (PID ${res.pid})` : ''}`);
     return res;
   } catch (err) {
     oasisStore.set((prev) => ({
@@ -600,7 +600,7 @@ export async function stopOasisGame() {
   try {
     const res = await apiJson('/api/oasis/game/stop', { method: 'POST', body: '{}', timeoutMs: 10000 });
     oasisStore.set({ gameStatus: { running: Boolean(res.running), pid: null, launching: false } });
-    notifyCkFeedback('ok', 'Stopped Oasis Game');
+    notifyCkFeedback('ok', 'Stopped Oasis');
     return res;
   } catch (err) {
     notifyCkFeedback('error', `Stop failed: ${err.message}`);

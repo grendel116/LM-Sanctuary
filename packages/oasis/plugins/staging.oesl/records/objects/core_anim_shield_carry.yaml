@@ -1,0 +1,28 @@
+record_type: Animation
+override: core:anim_shield_carry
+data:
+  clip_name: shield_carry
+  category: Combat Carry
+  duration_s: 2.4
+  looping: true
+  full_body: false
+  tracks:
+    Clavicle.L:
+    - time_s: 1.2
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 4.5
+    Forearm.L:
+    - time_s: 1.2
+      rot_deg:
+      - -9.0
+      - -25.0
+      - -9.0
+    UpperArm.L:
+    - time_s: 1.2
+      rot_deg:
+      - -14.0
+      - -9.0
+      - 12.0
+  preview_weapon: sanctuary:item_aegis_shield

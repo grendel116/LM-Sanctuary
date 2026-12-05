@@ -607,25 +607,27 @@ export function mountProgramThread(containerEl, {
     const turnToWait = activeTurnPromise;
     const wasReattached = Boolean(reattachedMonitor);
     stopBtn.disabled = true;
+    abortController?.abort();
     const runCancel = async () => {
       try {
-        await cancelChat(currentSessionId, { timeoutMs: 8000 }).catch(() => null);
+        await cancelChat(currentSessionId, { timeoutMs: 5000 }).catch(() => null);
       } finally {
-        if (wasReattached) {
-          stopReattachedMonitor();
-          sessionStore.set({ generating: false });
-        }
+        stopReattachedMonitor();
+        setBusy(false);
+        sessionStore.set({ generating: false });
       }
     };
     const cancelPromise = runCancel();
     activeCancelPromise = cancelPromise;
-    abortController?.abort();
     try {
       await cancelPromise;
       if (turnToWait) {
-        await turnToWait.catch(() => null);
+        await Promise.race([
+          turnToWait.catch(() => null),
+          new Promise((r) => setTimeout(r, 400)),
+        ]);
       }
-      if (wasReattached && !destroyed) {
+      if ((wasReattached || !turnToWait) && !destroyed) {
         await refreshSession().catch(() => {});
       }
     } finally {

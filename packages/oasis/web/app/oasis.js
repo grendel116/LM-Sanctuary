@@ -883,30 +883,53 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   syncUi();
 
   const onKeyDown = (e) => {
+    if (hostEl.hidden || hostEl.hasAttribute?.('inert')) return;
+
     const tag = e.target?.tagName;
-    const isTextField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    const isTextField =
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      Boolean(e.target?.isContentEditable);
+    const inOasis = Boolean(e.target && root.contains?.(e.target));
+    if (isTextField && !inOasis) return;
+
+    const consume = () => {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      e.stopImmediatePropagation?.();
+    };
+    const mod = Boolean(e.ctrlKey || e.metaKey);
+    const lower = String(e.key || '').toLowerCase();
 
     if (e.key === '*' && e.location === 3) {
+      consume();
       oasisStore.set((prev) => ({ abBypass: !prev.abBypass }));
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
+    if (mod && lower === 's') {
+      if (isTextField && e.target?.closest?.('dialog.oasis-ck-modal')) return;
+      consume();
       void saveSelectedRefCurrentTransform();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'b') {
-      e.preventDefault();
+    if (mod && e.shiftKey && lower === 'b') {
+      consume();
       void validateAndCompileOasis();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
-      e.preventDefault();
+    if (mod && lower === 'n') {
+      consume();
       menuActions.newObject();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      e.preventDefault();
+    if (mod && lower === 'o') {
+      consume();
+      menuActions.openPlugins();
+      return;
+    }
+    if (mod && lower === 'f') {
+      consume();
       if (oasisStore.get().shaderDockOpen) {
         shaderDockHost.querySelector('.oasis-shader-search')?.focus();
       } else {
@@ -916,37 +939,70 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     }
     if (e.key === 'Escape') {
       const st = oasisStore.get();
-      if (st.contextMenu) closeObjectContextMenu();
-      else if (st.openMenuId) oasisStore.set({ openMenuId: null });
-      else if (st.activeModal) closeModal();
-      else if (st.previewMode === 'object') oasisStore.set({ previewMode: 'cell' });
-      else if (st.shaderDockOpen) oasisStore.set({ shaderDockOpen: false });
+      if (st.contextMenu) {
+        consume();
+        closeObjectContextMenu();
+      } else if (st.openMenuId) {
+        consume();
+        oasisStore.set({ openMenuId: null });
+      } else if (st.activeModal) {
+        consume();
+        closeModal();
+      } else if (st.previewMode === 'object') {
+        consume();
+        oasisStore.set({ previewMode: 'cell' });
+      } else if (st.shaderDockOpen) {
+        consume();
+        oasisStore.set({ shaderDockOpen: false });
+      }
       return;
     }
 
     if (isTextField) return;
 
-    const lower = String(e.key || '').toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && lower === 'd') {
-      e.preventDefault();
+    if (mod && lower === 'd') {
+      consume();
       void duplicateSelectedRef();
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (mod || e.altKey) return;
 
-    if (lower === 'r') oasisStore.set({ gizmoMode: 'select' });
-    else if (lower === 'e') oasisStore.set({ gizmoMode: 'translate' });
-    else if (lower === 'w') oasisStore.set({ gizmoMode: 'rotate' });
-    else if (e.key === '2') oasisStore.set({ gizmoMode: 'scale' });
-    else if (lower === 'q') oasisStore.set((p) => ({ snapGrid: !p.snapGrid }));
-    else if (lower === 'l') oasisStore.set((p) => ({ showLightRadii: p.showLightRadii === false }));
-    else if (lower === 'f') void dropSelectedRefToFloor();
-    else if (lower === 'c') issueCameraCommand('center');
-    else if (lower === 't') issueCameraCommand('top');
-    else if (e.key === '0') issueCameraCommand('reset');
-    else if (e.key === 'Delete') void toggleDisableSelectedRef();
+    if (lower === 'r') {
+      consume();
+      oasisStore.set({ gizmoMode: 'select' });
+    } else if (lower === 'e') {
+      consume();
+      oasisStore.set({ gizmoMode: 'translate' });
+    } else if (lower === 'w') {
+      consume();
+      oasisStore.set({ gizmoMode: 'rotate' });
+    } else if (e.key === '2') {
+      consume();
+      oasisStore.set({ gizmoMode: 'scale' });
+    } else if (lower === 'q') {
+      consume();
+      oasisStore.set((p) => ({ snapGrid: !p.snapGrid }));
+    } else if (lower === 'l') {
+      consume();
+      oasisStore.set((p) => ({ showLightRadii: p.showLightRadii === false }));
+    } else if (lower === 'f') {
+      consume();
+      void dropSelectedRefToFloor();
+    } else if (lower === 'c') {
+      consume();
+      issueCameraCommand('center');
+    } else if (lower === 't') {
+      consume();
+      issueCameraCommand('top');
+    } else if (e.key === '0') {
+      consume();
+      issueCameraCommand('reset');
+    } else if (e.key === 'Delete') {
+      consume();
+      void toggleDisableSelectedRef();
+    }
   };
-  root.addEventListener('keydown', onKeyDown);
+  doc.addEventListener('keydown', onKeyDown, true);
 
   let statusTimer = null;
   let statusPollInFlight = false;
@@ -968,7 +1024,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     refreshCatalog: () => refreshCkCatalog().catch(() => {}),
     destroy() {
       if (statusTimer) clearInterval(statusTimer);
-      root.removeEventListener('keydown', onKeyDown);
+      doc.removeEventListener('keydown', onKeyDown, true);
       doc.removeEventListener('click', onOutsideClick);
       globalThis.removeEventListener?.('pointermove', onSplitMove);
       globalThis.removeEventListener?.('pointerup', onSplitUp);

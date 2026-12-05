@@ -2992,7 +2992,7 @@ mod tests {
             slot: oasis_core::records::EquipSlot::LeftHand,
             class: WeaponClass::Shield,
             grip_offset: [0.0, 0.0, -0.042],
-            grip_euler_deg: [0.0, 28.0, 0.0],
+            grip_euler_deg: [0.0, 90.0, 0.0],
             mass_kg: 2.6,
         });
 

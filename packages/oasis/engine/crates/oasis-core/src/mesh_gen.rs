@@ -1109,10 +1109,7 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
     ];
 
     for (path, bytes) in files {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
-        }
-        fs::write(&path, bytes).map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+        crate::texture_gen::write_if_changed_atomic(&path, &bytes)?;
     }
 
     if let Some(ref skel_comp) = skel {
@@ -1177,8 +1174,7 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
                     looping,
                     tracks,
                 };
-                fs::write(&ap, clip.to_glb_bytes(skel_comp))
-                    .map_err(|e| format!("Failed writing {}: {e}", ap.display()))?;
+                crate::texture_gen::write_if_changed_atomic(&ap, &clip.to_glb_bytes(skel_comp))?;
             }
         }
     }

@@ -713,6 +713,167 @@ def verify_max_iterations_error_detail_and_wrapup() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_non_blocking_cancel_and_oasis_skill_discovery():
+    import time
+    from openhands.sdk.skills import load_project_skills
+
+    # 1. `oasis-engine` uses progressive disclosure (trigger=None) so it remains discoverable on any prompt
+    oasis_skill = next((s for s in load_project_skills(str(REPO_ROOT)) if s.name == "oasis-engine"), None)
+    assert oasis_skill is not None
+    assert oasis_skill.trigger is None, oasis_skill.trigger
+    disabled_followup = openhands_harness.compute_disabled_project_skills(
+        str(REPO_ROOT), "the way it's held is awfully silly!"
+    )
+    assert "oasis-engine" not in disabled_followup, disabled_followup
+
+    # 2. `cancel_coding_session` returns immediately even when `conv.pause()` blocks on `conv._state._lock`
+    state_lock = threading.Lock()
+    state_lock.acquire()
+    token_state = {"cancelled": False, "interrupted": False, "pause_entered": threading.Event()}
+
+    class _FakeToken:
+        def cancel(self):
+            token_state["cancelled"] = True
+
+    class _FakeConv:
+        cancel_token = _FakeToken()
+
+        def pause(self):
+            token_state["pause_entered"].set()
+            with state_lock:
+                pass
+
+    class _FakeTermExec:
+        def interrupt(self):
+            token_state["interrupted"] = True
+
+    cancel_ev = threading.Event()
+    sess_key = "test_nonblocking_stop_sess"
+    with openhands_harness._ACTIVE_LOCK:
+        openhands_harness._ACTIVE_RUNS[sess_key] = [{
+            "conv": _FakeConv(),
+            "cancel_event": cancel_ev,
+            "executors": [_FakeTermExec()],
+        }]
+    try:
+        t0 = time.monotonic()
+        cancelled = openhands_harness.cancel_coding_session(sess_key)
+        elapsed = time.monotonic() - t0
+        assert cancelled is True
+        assert elapsed < 0.25, f"cancel_coding_session blocked for {elapsed:.3f}s"
+        assert cancel_ev.is_set()
+        assert token_state["cancelled"] is True
+        assert token_state["interrupted"] is True
+        assert token_state["pause_entered"].wait(timeout=1.0)
+    finally:
+        state_lock.release()
+        with openhands_harness._ACTIVE_LOCK:
+            openhands_harness._ACTIVE_RUNS.pop(sess_key, None)
+
+
+def verify_never_confirm_readonly_exploration_nudge():
+    tmp = Path(tempfile.mkdtemp(prefix="sanctuary_ro_nudge_"))
+    repo = tmp / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
+    (repo / "app.py").write_text("VAL = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
+    ps = tmp / "project_settings.json"
+    saw_nudge = {"ok": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            msgs = body.get("messages") or []
+            if any(
+                m.get("role") == "user" and "Exploration limit reached" in str(m.get("content") or "")
+                for m in msgs
+            ):
+                saw_nudge["ok"] = True
+                msg = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "fin_nudge",
+                        "type": "function",
+                        "function": {
+                            "name": "finish",
+                            "arguments": json.dumps({"message": "Stopped searching after exploration nudge."}),
+                        },
+                    }],
+                }
+            else:
+                step_n = len(msgs)
+                msg = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": f"ro_{step_n}",
+                        "type": "function",
+                        "function": {
+                            "name": "grep",
+                            "arguments": json.dumps({"pattern": f"NO_MATCH_{step_n}"}),
+                        },
+                    }],
+                }
+            raw = json.dumps({
+                "id": "cmpl-nudge",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body.get("model"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-nudge",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                "security_preset": "auto",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "folders": [str(repo)],
+            }),
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            out, tcs = openhands_harness.run_turn(
+                "Find download notification",
+                session_id="oh_neverconfirm_nudge",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=25,
+                settings_path=str(ps),
+            )
+            assert saw_nudge["ok"] is True
+            assert out == "Stopped searching after exploration nudge.", out
+            assert len(tcs) < 40, f"Expected < 40 tool entries, got {len(tcs)}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -720,4 +881,6 @@ if __name__ == "__main__":
     verify_grep_single_file_and_readonly_shell()
     verify_local_gguf_non_native_condenser_and_402_bridge()
     verify_max_iterations_error_detail_and_wrapup()
+    verify_non_blocking_cancel_and_oasis_skill_discovery()
+    verify_never_confirm_readonly_exploration_nudge()
     print("ALL test_openhands_bridge CHECKS PASSED")

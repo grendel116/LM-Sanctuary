@@ -2,7 +2,6 @@
 name: oasis-engine
 title: Oasis Engine, Oasis Builder & Form Authoring
 description: Author, override, validate, and compile Oasis Forms, YAML plugins, 3D animations, procedural .glb assets, WGSL shaders, and Rust engine crates.
-triggers: [oasis, editor_id, form_id, oesl, oesp, oesm, opak, forge-pack, oasis-core, oasis-sim, oasis-game, oasis_engine, cell_sanctuary_pool, anim_, glb, wgsl, sebile_01, visitor_01]
 ---
 # Oasis Engine & Oasis Builder Guide
 
@@ -25,17 +24,20 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
   - `loadorder.yaml`: Load order (`core.oesm` -> `sanctuary.oesp` -> `shader_preset.oesl` -> `staging.oesl`).
   - `core.oesm/elements.yaml`: Closed periodic-table element budgets (`H2O`, `CaCO3`, `SiO2`, `Fe`, `Cu`, `C`, `Au`, `N2`, `O2`, `Ex`). Every `Item` part's `material_mg` draws from planetary `ResourcePoolDef` pools (`delta_mg == 0` invariant).
 - **Rust Workspace (`packages/oasis/engine/crates/`)**:
-  - `oasis-core`: Record schemas (`model.rs`), load-order merger (`loader.rs`), binary `.opak` codec (`opak.rs`), skeletal animation & procedural meshes (`skeleton.rs`, `mesh_gen.rs`), planetary pool conservation (`sim.rs`), physics/IK (`physics.rs`).
+  - `oasis-core`: Record schemas (`records.rs`), binary `.opak` codec (`opak.rs`), skeletal animation & procedural arm/pose layers (`skeleton.rs`: `apply_hand_ready_pose`, `apply_block_pose`, `apply_archer_draw_pose`), procedural `.glb` asset generators (`mesh_gen.rs`), planetary pool conservation (`pools.rs`), XPBD ragdoll/cloth (`xpbd.rs`).
   - `forge-pack`: CLI compiler/validator/asset generator (`validate`, `build`, `inspect`, `init-assets`).
   - `oasis-sim` & `oasis-mcp`: Headless tick runner and MCP tool binary.
-  - `oasis-game`: Standalone `winit` + `wgpu` 3D game (`camera.rs`, `game_state.rs`, `input.rs`, `renderer.rs`, `selection.rs`, `tween_ui.rs`, `behavior.rs`, `shaders/world.wgsl`).
+  - `oasis-game`: Standalone `winit` + `wgpu` 3D game (`camera.rs`, `game_state.rs` — weapon/equipment bone attachment & `grip_euler_deg`/`grip_offset` transforms around `actor_equipped_draws`, `input.rs`, `renderer.rs`, `selection.rs`, `tween_ui.rs`, `behavior.rs`, `shaders/world.wgsl`).
+- **Animations & Equipped Items Quick Map**:
+  - Data-driven Animation Forms & `.anim.glb` clips: discover with `oasis_engine(command="list_forms", record_type="Animation")`, authored in `packages/oasis/plugins/core.oesm/records/animations/`, baked to `packages/oasis/plugins/core.oesm/meshes/actors/humanoid/animations/*.anim.glb`, and selected via `replacer_rules.yaml`.
+  - Item grip metadata (`activators[].offset`, `equip_slot`, `weapon_class`, `grip_euler_deg`) lives in `packages/oasis/plugins/{core.oesm,sanctuary.oesp}/records/items/*.yaml`; runtime bone attachment & procedural carry/block layers live in `game_state.rs`, `skeleton.rs`, and `packages/oasis/web/renderer/webgpuViewport.js`.
 - **Oasis Builder Backend & Web UI (`packages/oasis/`)**:
   - `routes/oasis.py`, `anim_io.py`, `forge3d.py` (`/api/oasis/ck/*`, `/api/oasis/vfs/*`, `/api/oasis/game/*`).
   - `web/app/oasis.js`, `web/state/oasisStore.js`, `web/panels/{objectWindow,renderViewport,objectPreviewDrawer,ckModalDialogs,cellViewWindow,shadersDock}.js`.
 
 ## 3. Core Form `data` Schemas
 - **`Item`**: `display_name`, `mesh_path` (`meshes/.../*.glb`), `parts` (`[{id, material_mg: {Fe: 850000}, conductivity}]`), `bounds_half_extents` (`[hx, hy, hz]`), `activators` (`[{id, label, kind: "pickup"|"sit"|"wade"|"cast_spell"|..., offset, radius, equip_slot: "either_hand"|"left_hand"|"right_hand"|"two_handed", grip_offset, grip_euler_deg}]`), `combat` (`{weapon_class, damage, reach_m, stamina_cost, magicka_cost, swing_duration_s}`).
-- **`Animation`**: `display_name`, `clip_name`, `duration_s`, `looping`, `clip_path` (optional `.glb`), `tracks` (`[{bone: "UpperArm.R", keys: [{t: 0.0, rot_deg: [rx, ry, rz], pos: [x, y, z]}]}]`). Common 67-bone rig names: `Hips`, `Spine`, `Spine1`, `Chest`, `Neck`, `Head`, `Shoulder.L/R`, `UpperArm.L/R`, `LowerArm.L/R`, `Hand.L/R`, `WeaponMount.L/R`, `UpperLeg.L/R`, `LowerLeg.L/R`, `Foot.L/R`, `WingUpper.L/R`, `WingLower.L/R`.
+- **`Animation`**: `display_name`, `clip_name`, `duration_s`, `looping`, `clip_path` (optional `.glb`), `tracks` (`[{bone: "UpperArm.R", keys: [{t: 0.0, rot_deg: [rx, ry, rz], pos: [x, y, z]}]}]`). Common rig bone names (`skeleton.yaml`): `Pelvis`, `Spine0`, `Spine1`, `Chest`, `Neck`, `Head`, `Clavicle.L/R`, `UpperArm.L/R`, `Forearm.L/R`, `Hand.L/R`, `WeaponHand.R`, `Thigh.L/R`, `Calf.L/R`, `Foot.L/R`, `WingRoot.L/R`, `WingMid.L/R`, `WingTip.L/R`.
 - **`Actor`**: `display_name`, `program_id`, `skeleton_preset`, `height_m`, `default_body_preset`, `default_body_weight`, `body_meshes`, `Packages`, `stats` (`health_max`, `stamina_max`, `magicka_max`), `starting_Loadout`.
 - **`Light`**: `kind` (`point`|`spot`|`directional`), `color_rgb`, `intensity_lumens`, `radius_m`, `flicker`.
 

@@ -553,18 +553,23 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       if (weapRec?.data?.mesh_path && animEval) {
         const clipName = String((ae.editorId === rec.editor_id ? ae.clipName : null) || rec.data?.clip_name || '');
         const pickupAct = (weapRec.data?.activators || []).find((a) => a.kind === 'pickup') || {};
+        const isShield = pickupAct.weapon_class === 'shield';
         const useLeftHand =
           clipName.includes('_lh_') ||
           pickupAct.weapon_class === 'bow' ||
-          pickupAct.weapon_class === 'shield' ||
+          isShield ||
           pickupAct.equip_slot === 'left_hand';
-        const handIdx = animEval.nameToIdx.get(useLeftHand ? 'Hand.L' : 'WeaponHand.R');
+        const handIdx = isShield
+          ? (animEval.nameToIdx.get('Forearm.L') ?? animEval.nameToIdx.get('Hand.L'))
+          : animEval.nameToIdx.get(useLeftHand ? 'Hand.L' : 'WeaponHand.R');
         if (handIdx !== undefined) {
           const gOff = pickupAct.offset || [0, -0.22, 0];
           const gDeg = pickupAct.grip_euler_deg || [90, 0, 0];
-          const rotM = mat4ModelEuler([0, 0, 0], useLeftHand && pickupAct.weapon_class !== 'bow' && pickupAct.weapon_class !== 'shield' ? [gDeg[0], -gDeg[1], -gDeg[2]] : gDeg, [1, 1, 1]);
+          const armM = isShield ? mat4ModelEuler([0.055, -0.13, 0.0], [0, 0, 0], [1, 1, 1]) : null;
+          const rotM = mat4ModelEuler([0, 0, 0], useLeftHand && pickupAct.weapon_class !== 'bow' && !isShield ? [gDeg[0], -gDeg[1], -gDeg[2]] : gDeg, [1, 1, 1]);
           const negOffM = mat4ModelEuler([-gOff[0], -gOff[1], -gOff[2]], [0, 0, 0], [1, 1, 1]);
-          const gripM = mat4Mul(rotM, negOffM);
+          const baseGripM = mat4Mul(rotM, negOffM);
+          const gripM = armM ? mat4Mul(armM, baseGripM) : baseGripM;
           const customModelMat = mat4Mul(animEval.worldMats[handIdx], gripM);
           const whints = computePartMaterialHints(weapRec.data?.parts);
           draws.push({

@@ -107,7 +107,7 @@ impl EquippedWeapon {
             WeaponClass::Short => "short_carry",
             WeaponClass::Long => "long_carry",
             WeaponClass::Bow => "bow_carry",
-            WeaponClass::Shield => "idle_breathe",
+            WeaponClass::Shield => "shield_carry",
         }
     }
 }
@@ -2870,10 +2870,17 @@ impl GameSession {
                 let left_ready = self.hands.left.is_some() && !left_swinging;
                 let right_ready =
                     matches!(self.hands.right, Some(HandItem::SpellForcePulse)) && !right_swinging;
-                if left_ready || right_ready {
+                let has_shield_lh = self.hands.has_shield_drawn();
+                if left_ready && has_shield_lh {
+                    if let Some(clip) = self.assets.clips.get("shield_carry") {
+                        pose.blend_clip_tracks(&self.assets.skeleton, clip, self.time_s, 0.95);
+                    }
+                }
+                let left_non_shield = left_ready && !has_shield_lh;
+                if left_non_shield || right_ready {
                     pose.apply_hand_ready_pose(
                         &self.assets.skeleton,
-                        left_ready,
+                        left_non_shield,
                         right_ready,
                         self.left_cast_pulse_s,
                         self.right_cast_pulse_s,
@@ -2882,12 +2889,22 @@ impl GameSession {
             }
 
             if is_player && self.block_weight > 0.005 {
-                pose.apply_block_pose(
-                    &self.assets.skeleton,
-                    self.block_weight,
-                    self.hands.has_shield_drawn(),
-                    self.hands.two_handed.is_some(),
-                );
+                if self.hands.has_shield_drawn() {
+                    if let Some(clip) = self.assets.clips.get("shield_block") {
+                        pose.blend_clip_tracks(
+                            &self.assets.skeleton,
+                            clip,
+                            self.time_s,
+                            self.block_weight,
+                        );
+                    }
+                } else {
+                    pose.apply_block_pose(
+                        &self.assets.skeleton,
+                        self.block_weight,
+                        self.hands.two_handed.is_some(),
+                    );
+                }
             }
 
             if is_player
@@ -3369,10 +3386,16 @@ impl GameSession {
                             if let Some(item_l) = &self.hands.left {
                                 match item_l {
                                     HandItem::Weapon(lw) => {
-                                        if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
-                                            let grip_m = if lw.is_shield() {
+                                        if lw.is_shield() {
+                                            let attach_i = self
+                                                .assets
+                                                .skeleton
+                                                .bone_index("Forearm.L")
+                                                .or_else(|| self.assets.skeleton.bone_index("Hand.L"));
+                                            if let Some(bi) = attach_i {
+                                                // Strap convex targe mid-forearm on the outer (+X) dorsal side facing outward
                                                 let arm_t = mat4_from_trs(
-                                                    [0.035, 0.06, 0.04],
+                                                    [0.055, -0.13, 0.0],
                                                     [0.0, 0.0, 0.0, 1.0],
                                                     [1.0, 1.0, 1.0],
                                                 );
@@ -3386,29 +3409,34 @@ impl GameSession {
                                                     [0.0, 0.0, 0.0, 1.0],
                                                     [1.0, 1.0, 1.0],
                                                 );
-                                                mat4_mul(&arm_t, &mat4_mul(&rot_m, &neg_grip_t))
-                                            } else {
-                                                let palm_t = mat4_from_trs(
-                                                    [0.0, -0.04, 0.04],
-                                                    [0.0, 0.0, 0.0, 1.0],
-                                                    [1.0, 1.0, 1.0],
-                                                );
-                                                let rot_m = mat4_from_trs(
-                                                    [0.0, 0.0, 0.0],
-                                                    quat_from_euler_xyz_deg([
-                                                        lw.grip_euler_deg[0],
-                                                        -lw.grip_euler_deg[1],
-                                                        -lw.grip_euler_deg[2],
-                                                    ]),
-                                                    [1.0, 1.0, 1.0],
-                                                );
-                                                let neg_grip_t = mat4_from_trs(
-                                                    [-lw.grip_offset[0], -lw.grip_offset[1], -lw.grip_offset[2]],
-                                                    [0.0, 0.0, 0.0, 1.0],
-                                                    [1.0, 1.0, 1.0],
-                                                );
-                                                mat4_mul(&palm_t, &mat4_mul(&rot_m, &neg_grip_t))
-                                            };
+                                                let grip_m = mat4_mul(&arm_t, &mat4_mul(&rot_m, &neg_grip_t));
+                                                self.actor_equipped_draws.push(EquippedDraw {
+                                                    ref_id: lw.ref_id.clone(),
+                                                    mesh_path: lw.mesh_path.clone(),
+                                                    world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[bi], &grip_m)),
+                                                });
+                                            }
+                                        } else if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                                            let palm_t = mat4_from_trs(
+                                                [0.0, -0.04, 0.04],
+                                                [0.0, 0.0, 0.0, 1.0],
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let rot_m = mat4_from_trs(
+                                                [0.0, 0.0, 0.0],
+                                                quat_from_euler_xyz_deg([
+                                                    lw.grip_euler_deg[0],
+                                                    -lw.grip_euler_deg[1],
+                                                    -lw.grip_euler_deg[2],
+                                                ]),
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let neg_grip_t = mat4_from_trs(
+                                                [-lw.grip_offset[0], -lw.grip_offset[1], -lw.grip_offset[2]],
+                                                [0.0, 0.0, 0.0, 1.0],
+                                                [1.0, 1.0, 1.0],
+                                            );
+                                            let grip_m = mat4_mul(&palm_t, &mat4_mul(&rot_m, &neg_grip_t));
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: lw.ref_id.clone(),
                                                 mesh_path: lw.mesh_path.clone(),
@@ -4629,7 +4657,7 @@ mod tests {
             slot: EquipSlot::LeftHand,
             class: WeaponClass::Shield,
             grip_offset: [0.0, 0.0, -0.042],
-            grip_euler_deg: [0.0, 28.0, 0.0],
+            grip_euler_deg: [0.0, 90.0, 0.0],
             mass_kg: 2.6,
         };
         let sword = EquippedWeapon {
@@ -4648,11 +4676,44 @@ mod tests {
         assert!(sess.hands.has_shield_drawn());
         assert!(sess.hands.can_block_on_rmb());
 
-        sess.input.on_mouse_right(true);
-        sess.step_frame(FIXED_DT);
+        // Verify shield carry face normal (+Z column of world_mat) stands upright (|ny| < 0.35, not horizontal dinner-plate)
+        for _ in 0..8 {
+            sess.step_frame(FIXED_DT);
+        }
+        let carry_draw = sess
+            .actor_equipped_draws
+            .iter()
+            .find(|d| d.ref_id == "aegis_shield_display")
+            .expect("equipped shield draw in carry");
+        let carry_n = [carry_draw.world_mat[8], carry_draw.world_mat[9], carry_draw.world_mat[10]];
+        let carry_len = (carry_n[0] * carry_n[0] + carry_n[1] * carry_n[1] + carry_n[2] * carry_n[2]).sqrt();
+        assert!(
+            (carry_n[1] / carry_len).abs() < 0.35,
+            "Shield carry normal must be upright rather than horizontal dinner-plate, got {:?}",
+            carry_n
+        );
+
+        for _ in 0..12 {
+            sess.input.on_mouse_right(true);
+            sess.step_frame(FIXED_DT);
+        }
         assert!(sess.world.player_block_mitigation > 0.70, "Holding RMB with shield should block");
+        let block_draw = sess
+            .actor_equipped_draws
+            .iter()
+            .find(|d| d.ref_id == "aegis_shield_display")
+            .expect("equipped shield draw in block");
+        let block_n = [block_draw.world_mat[8], block_draw.world_mat[9], block_draw.world_mat[10]];
+        let block_len = (block_n[0] * block_n[0] + block_n[1] * block_n[1] + block_n[2] * block_n[2]).sqrt();
+        assert!(
+            (block_n[1] / block_len).abs() < 0.35,
+            "Shield block normal must stay upright across chest, got {:?}",
+            block_n
+        );
         sess.input.on_mouse_right(false);
-        sess.step_frame(FIXED_DT);
+        for _ in 0..12 {
+            sess.step_frame(FIXED_DT);
+        }
 
         // 3. Directional RH attacks on LMB: standing alternates SwipeRight/SwipeLeft, W -> ForwardDiagDown, S -> BackwardUpward, Sprint -> SprintJab
         sess.input.on_mouse_left(true);

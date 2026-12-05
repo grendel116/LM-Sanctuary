@@ -302,3 +302,66 @@
     full_body: false
     preview_weapon: "sanctuary:item_recurve_bow"
     clip_path: "meshes/actors/humanoid/animations/bow_loose.anim.glb"
+
+- record_type: "Animation"
+  local_id: 0x00071A
+  editor_id: "core:anim_shield_carry"
+  keywords: []
+  data:
+    clip_name: "shield_carry"
+    category: "Combat Carry"
+    duration_s: 2.4
+    looping: true
+    full_body: false
+    preview_weapon: "sanctuary:item_aegis_shield"
+    tracks:
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [0.0, 0.0, 3.5] }
+        - { time_s: 1.20, rot_deg: [0.0, 0.0, 4.5] }
+        - { time_s: 2.40, rot_deg: [0.0, 0.0, 3.5] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-20.0, 36.0, 8.0] }
+        - { time_s: 1.20, rot_deg: [-22.0, 36.0, 8.5] }
+        - { time_s: 2.40, rot_deg: [-20.0, 36.0, 8.0] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-68.0, 0.0, 0.0] }
+        - { time_s: 1.20, rot_deg: [-70.0, 0.0, 0.0] }
+        - { time_s: 2.40, rot_deg: [-68.0, 0.0, 0.0] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [0.0, 0.0, 0.0] }
+        - { time_s: 2.40, rot_deg: [0.0, 0.0, 0.0] }
+
+- record_type: "Animation"
+  local_id: 0x00071B
+  editor_id: "core:anim_shield_block"
+  keywords: []
+  data:
+    clip_name: "shield_block"
+    category: "Combat Carry"
+    duration_s: 1.6
+    looping: true
+    full_body: false
+    preview_weapon: "sanctuary:item_aegis_shield"
+    tracks:
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.0, -4.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [2.5, -4.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [2.0, -4.0, 0.0] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [3.0, -6.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [3.5, -6.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [3.0, -6.0, 0.0] }
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [0.0, 12.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [0.0, 12.0, 0.0] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-36.0, 72.0, 6.0] }
+        - { time_s: 0.80, rot_deg: [-37.0, 72.0, 6.0] }
+        - { time_s: 1.60, rot_deg: [-36.0, 72.0, 6.0] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-55.0, 0.0, 0.0] }
+        - { time_s: 0.80, rot_deg: [-56.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [-55.0, 0.0, 0.0] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [0.0, 0.0, 0.0] }
+        - { time_s: 1.60, rot_deg: [0.0, 0.0, 0.0] }

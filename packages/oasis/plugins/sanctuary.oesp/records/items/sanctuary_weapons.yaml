@@ -67,7 +67,7 @@
         offset: [0.0, 0.0, -0.042]
         equip_slot: "left_hand"
         weapon_class: "shield"
-        grip_euler_deg: [0.0, 28.0, 0.0]
+        grip_euler_deg: [0.0, 90.0, 0.0]
         prompt: "Sanctuary Aegis Shield"
     parts:
       body:

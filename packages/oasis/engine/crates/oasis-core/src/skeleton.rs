@@ -1840,6 +1840,36 @@ impl SkeletonPose {
         }
     }
 
+    /// Blend a partial-body `AnimationClip` over the current pose using only its keyed bone tracks.
+    pub fn blend_clip_tracks(
+        &mut self,
+        skel: &CompiledSkeleton,
+        clip: &AnimationClip,
+        time_s: f32,
+        weight: f32,
+    ) {
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-4 {
+            return;
+        }
+        let t = if clip.duration_s > 0.0001 {
+            if clip.looping {
+                time_s.rem_euclid(clip.duration_s)
+            } else {
+                time_s.clamp(0.0, clip.duration_s)
+            }
+        } else {
+            0.0
+        };
+        for bname in clip.tracks.keys() {
+            if let Some(bi) = skel.bone_index(bname) {
+                if let Some((q, _)) = clip.sample_bone_quat(bname, t) {
+                    self.local_rot[bi] = quat_slerp(self.local_rot[bi], q, w);
+                }
+            }
+        }
+    }
+
     /// Raises individual Left (`L`) and/or Right (`R`) 3rd-person arms into a poised spell/offhand
     /// ready posture (and thrusts forward during `pulse` cast) without overriding the opposite arm.
     pub fn apply_hand_ready_pose(
@@ -1906,12 +1936,11 @@ impl SkeletonPose {
         }
     }
 
-    /// Raises Left-Hand Shield, Two-Handed melee haft, or single 1H weapon into a defensive block guard.
+    /// Raises Two-Handed melee haft or single 1H weapon into a defensive block guard.
     pub fn apply_block_pose(
         &mut self,
         skel: &CompiledSkeleton,
         weight: f32,
-        has_shield_lh: bool,
         two_handed: bool,
     ) {
         let w = weight.clamp(0.0, 1.0);
@@ -1926,32 +1955,15 @@ impl SkeletonPose {
 
         for (bname, share) in [("Spine1", 0.35f32), ("Chest", 0.55)] {
             if let Some(&bi) = skel.name_to_idx.get(bname) {
-                let yaw = if has_shield_lh { -0.18 } else { 0.16 };
                 let q = quat_mul(
-                    quat_from_axis_angle([0.0, 1.0, 0.0], yaw * share * w),
+                    quat_from_axis_angle([0.0, 1.0, 0.0], 0.16 * share * w),
                     quat_from_axis_angle([1.0, 0.0, 0.0], 0.08 * share * w),
                 );
                 self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
             }
         }
 
-        if has_shield_lh {
-            // Brace Left forearm & shield squarely across the front chest
-            let q_cl = quat_from_axis_angle([0.0, 1.0, 0.0], -0.22);
-            let q_ua = quat_mul(
-                quat_from_axis_angle([0.0, 1.0, 0.0], -0.52),
-                quat_from_axis_angle([1.0, 0.0, 0.0], -1.24),
-            );
-            let q_fa = quat_mul(
-                quat_from_axis_angle([1.0, 0.0, 0.0], -0.92),
-                quat_from_axis_angle([0.0, 1.0, 0.0], -0.45),
-            );
-            let q_hd = quat_from_axis_angle([0.0, 1.0, 0.0], -0.35);
-            blend_bone(self, "Clavicle.L", q_cl, w);
-            blend_bone(self, "UpperArm.L", q_ua, w);
-            blend_bone(self, "Forearm.L", q_fa, w);
-            blend_bone(self, "Hand.L", q_hd, w);
-        } else if two_handed {
+        if two_handed {
             // Slanted two-handed haft guard across chest (Right lower grip, Left upper brace)
             let q_ua_r = quat_mul(
                 quat_from_axis_angle([0.0, 1.0, 0.0], 0.38),
