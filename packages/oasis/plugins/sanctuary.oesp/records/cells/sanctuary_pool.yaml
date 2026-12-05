@@ -8,6 +8,7 @@ data:
   ambient_temp_k: 294.15
   weather: "core:weather_still_sanctuary"
   location_grade: "sanctuary:grade_sanctuary_serenity"
+  soundscape: "core:soundscape_sanctuary_pool"
   bounds_m: [14.0, 6.0, 14.0]
   water_pool:
     center: [0.0, -0.55, 0.0]
@@ -16,27 +17,27 @@ data:
     clarity: 0.92
   placed_refs:
     - ref_id: "floor_01"
-      base: "core:item_stone_chamber_floor"
+      base: "core:object_stone_chamber_floor"
       position: [0.0, -0.2, 0.0]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "pool_rim_01"
-      base: "core:item_pool_basin_rim"
+      base: "core:object_pool_basin_rim"
       position: [0.0, 0.05, 0.0]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "pillar_nw"
-      base: "core:item_basalt_pillar"
+      base: "core:object_basalt_pillar"
       position: [-5.2, 2.5, -5.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "pillar_ne"
-      base: "core:item_basalt_pillar"
+      base: "core:object_basalt_pillar"
       position: [5.2, 2.5, -5.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "pillar_sw"
-      base: "core:item_basalt_pillar"
+      base: "core:object_basalt_pillar"
       position: [-5.2, 2.5, 5.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "pillar_se"
-      base: "core:item_basalt_pillar"
+      base: "core:object_basalt_pillar"
       position: [5.2, 2.5, 5.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "cushion_north"
@@ -44,7 +45,7 @@ data:
       position: [-0.78, 0.62, -4.55]
       rotation_deg: [0.0, 18.0, 0.0]
     - ref_id: "lounge_north"
-      base: "core:item_poolside_lounge"
+      base: "core:object_lounge"
       position: [0.0, 0.38, -4.65]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "silk_wrap_01"
@@ -52,23 +53,23 @@ data:
       position: [0.78, 0.52, -4.55]
       rotation_deg: [0.0, -14.0, 0.0]
     - ref_id: "sconce_north"
-      base: "core:light_wall_sconce"
+      base: "core:object_wall_sconce"
       position: [0.0, 2.45, -8.02]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "sconce_west"
-      base: "core:light_wall_sconce"
+      base: "core:object_wall_sconce"
       position: [-8.02, 2.45, 0.0]
       rotation_deg: [0.0, 90.0, 0.0]
     - ref_id: "sconce_east"
-      base: "core:light_wall_sconce"
+      base: "core:object_wall_sconce"
       position: [8.02, 2.45, 0.0]
       rotation_deg: [0.0, -90.0, 0.0]
     - ref_id: "sconce_south"
-      base: "core:light_wall_sconce"
+      base: "core:object_wall_sconce"
       position: [0.0, 3.55, 6.58]
       rotation_deg: [0.0, 180.0, 0.0]
     - ref_id: "door_interior_castle"
-      base: "sanctuary:item_interior_castle_door"
+      base: "core:object_stone_door"
       position: [0.0, 0.0, 6.56]
       rotation_deg: [0.0, 180.0, 0.0]
     - ref_id: "cushion_west"
@@ -80,37 +81,49 @@ data:
       position: [3.65, 0.12, -0.3]
       rotation_deg: [0.0, -75.0, 0.0]
     - ref_id: "brazier_nw"
-      base: "core:light_ember_brazier"
+      base: "core:object_ember_brazier"
       position: [-4.2, 0.52, -4.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_ne"
-      base: "core:light_ember_brazier"
+      base: "core:object_ember_brazier"
       position: [4.2, 0.52, -4.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_sw"
-      base: "core:light_ember_brazier"
+      base: "core:object_ember_brazier"
       position: [-4.2, 0.52, 4.2]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_se"
-      base: "core:light_ember_brazier"
+      base: "core:object_ember_brazier"
       position: [4.2, 0.52, 4.2]
       rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "display_mount_north"
+      base: "core:object_display_mount"
+      position: [0.0, 1.8, -7.95]
+      rotation_deg: [0.0, 0.0, 0.0]
+    - ref_id: "display_mount_west"
+      base: "core:object_display_mount"
+      position: [-7.95, 1.8, 0.0]
+      rotation_deg: [0.0, 90.0, 0.0]
+    - ref_id: "display_mount_east"
+      base: "core:object_display_mount"
+      position: [7.95, 1.8, 0.0]
+      rotation_deg: [0.0, -90.0, 0.0]
     - ref_id: "warhammer_display"
       base: "core:item_runed_warhammer"
-      position: [-3.8, 0.68, -2.0]
-      rotation_deg: [22.0, 25.0, -14.0]
+      position: [0.0, 1.8, -7.95]
+      rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "short_sword_display"
       base: "sanctuary:item_short_sword"
-      position: [3.4, 0.12, -1.2]
-      rotation_deg: [88.0, -35.0, 0.0]
+      position: [-7.95, 1.8, 0.0]
+      rotation_deg: [0.0, 90.0, 0.0]
     - ref_id: "aegis_shield_display"
       base: "sanctuary:item_aegis_shield"
-      position: [3.4, 0.14, 0.3]
-      rotation_deg: [82.0, -90.0, 0.0]
+      position: [0.95, 0.28, -5.25]
+      rotation_deg: [25.0, 0.0, 0.0]
     - ref_id: "recurve_bow_display"
       base: "sanctuary:item_recurve_bow"
-      position: [3.4, 0.58, 1.8]
-      rotation_deg: [8.0, 55.0, -10.0]
+      position: [7.95, 1.8, 0.0]
+      rotation_deg: [0.0, -90.0, 0.0]
     - ref_id: "aperture_shaft_01"
       base: "core:light_aperture_shaft_spot"
       position: [0.0, 6.45, 0.0]

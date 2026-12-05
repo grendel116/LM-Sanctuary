@@ -22,6 +22,7 @@ from oasis.routes.oasis import (
     LOADORDER_PATH,
     PLUGINS_DIR,
     POOLS_STATE_PATH,
+    _body_presets_for_records,
     _run_cli_json,
     oasis_bp,
     resolve_engine_binary,
@@ -31,6 +32,21 @@ from sanctuary.core.openhands_harness import OasisEngineAction, _OasisEngineExec
 
 
 class OasisBuilderRoutesTests(unittest.TestCase):
+    def test_body_presets_use_form_names_when_morph_target_names_differ(self):
+        presets = _body_presets_for_records(
+            [
+                {
+                    "record_type": "BodyPreset",
+                    "data": {
+                        "display_name": "Custom Shape",
+                        "body_mesh_path": "meshes/actors/custom_body.glb",
+                        "morph_targets": ["WaistWidth", "HipDepth"],
+                    },
+                }
+            ]
+        )
+        self.assertEqual(presets, {"meshes/actors/custom_body.glb": ["Custom Shape"]})
+
     @classmethod
     def setUpClass(cls):
         cls.app = Flask(__name__)
@@ -69,13 +85,20 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(cdata["pools"]["audit"]["total_delta_mg"], 0)
         self.assertGreaterEqual(len(cdata["vfs_assets"]), 11)
         self.assertIn("light_placer_rules", cdata)
-        brazier_rec = next(r for r in cdata["records"] if r["editor_id"] == "core:light_ember_brazier")
-        self.assertEqual(brazier_rec["record_type"], "Light")
-        self.assertTrue((brazier_rec.get("defining_file") or "").endswith(".yaml"))
-        self.assertIn("staging.oesl/records/objects/", brazier_rec.get("staging_file") or "")
-        self.assertEqual(brazier_rec["data"]["emit_offset"], [0.0, 0.54, 0.0])
-        self.assertEqual(brazier_rec["data"]["heat_temp_k"], 950.0)
-        self.assertEqual(brazier_rec["data"]["mesh_path"], "meshes/furniture/ember_brazier.glb")
+        brazier_obj = next(r for r in cdata["records"] if r["editor_id"] == "core:object_ember_brazier")
+        self.assertEqual(brazier_obj["record_type"], "Object")
+        self.assertTrue((brazier_obj.get("defining_file") or "").endswith(".yaml"))
+        self.assertIn("staging.oesl/records/objects/", brazier_obj.get("staging_file") or "")
+        # Brazier glow intentionally suppressed (night ambience): staging override nulls light.
+        self.assertIsNone(brazier_obj["data"]["light"])
+        self.assertIn("staging", brazier_obj["override_chain"])
+        self.assertEqual(brazier_obj["data"]["mesh_path"], "meshes/furniture/ember_brazier.glb")
+
+        brazier_light = next(r for r in cdata["records"] if r["editor_id"] == "core:light_ember_brazier")
+        self.assertEqual(brazier_light["record_type"], "Light")
+        self.assertEqual(brazier_light["data"]["emit_offset"], [0.0, 0.54, 0.0])
+        self.assertEqual(brazier_light["data"]["heat_temp_k"], 950.0)
+        self.assertNotIn("mesh_path", brazier_light["data"])
 
         sebile_rec = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:actor_sebile")
         self.assertEqual(sebile_rec["data"]["body_meshes"]["hair"], "meshes/actors/sebile/long_fae_hair.glb")
@@ -181,6 +204,46 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         )
         self.assertEqual(create_light.status_code, 200, msg=create_light.get_data(as_text=True))
         self.assertTrue(any(r["editor_id"] == "staging:light_test_orb" for r in create_light.get_json()["records"]))
+
+        create_activator = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "create",
+                "record_type": "Activator",
+                "editor_id": "staging:activator_test_sit",
+                "data": {"activator_kind": "sit", "prompt": "Sit on Test Urn"},
+            },
+        )
+        self.assertEqual(create_activator.status_code, 200, msg=create_activator.get_data(as_text=True))
+        create_object = self.client.post(
+            "/api/oasis/ck/object",
+            json={
+                "action": "create",
+                "record_type": "Object",
+                "editor_id": "staging:object_test_urn",
+                "data": {
+                    "display_name": "Test Urn",
+                    "mesh_archetype": "test_urn",
+                    "mesh_path": "meshes/furniture/plush_cushion.glb",
+                    "dimensions_m": [0.5, 0.7, 0.5],
+                    "collision_flags": 3,
+                    "activators": [
+                        {
+                            "id": "seat",
+                            "activator": "staging:activator_test_sit",
+                            "offset": [0.0, 0.2, 0.0],
+                        }
+                    ],
+                    "parts": {"primary": {"material_mg": {"AlSi": 2000000}}},
+                },
+            },
+        )
+        self.assertEqual(create_object.status_code, 200, msg=create_object.get_data(as_text=True))
+        object_rec = next(
+            r for r in create_object.get_json()["records"] if r["editor_id"] == "staging:object_test_urn"
+        )
+        self.assertEqual(object_rec["record_type"], "Object")
+        self.assertEqual(object_rec["data"]["activators"][0]["activator"], "staging:activator_test_sit")
 
         copy_res = self.client.post(
             "/api/oasis/ck/object",
@@ -288,6 +351,104 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(f3d_status.status_code, 200)
         f3d_json = f3d_status.get_json()
         self.assertIn("dcc_ready", f3d_json)
+
+        from unittest.mock import patch
+
+        from oasis.forge3d import launch_dcc_for_actor_assembly
+
+        with tempfile.TemporaryDirectory() as assembly_dir:
+            blend_path = Path(assembly_dir) / "sebile_assembly.blend"
+            blender_scripts = []
+
+            def create_blend(args, **kwargs):
+                blender_scripts.append(Path(args[-1]).read_text(encoding="utf-8"))
+                blend_path.write_bytes(b"BLENDER")
+                return subprocess.CompletedProcess(args, 0, stdout="Saved assembly", stderr="")
+
+            with patch("oasis.forge3d.detect_dcc_executable", return_value=Path("blender.exe")):
+                with patch("oasis.forge3d.subprocess.run", side_effect=create_blend) as build:
+                    with patch("oasis.forge3d.subprocess.Popen") as popen:
+                        popen.return_value.pid = 123
+                        assembly = launch_dcc_for_actor_assembly(
+                            {"body": Path("body.glb"), "head": Path("head.glb")},
+                            blend_path,
+                            [
+                                {"name": "Root", "parent": None, "rest_pos": [0.0, 0.0, 0.0]},
+                                {"name": "Head", "parent": "Root", "rest_pos": [0.0, 1.0, 0.0]},
+                            ],
+                        )
+            self.assertIn("--background", build.call_args.args[0])
+            self.assertEqual(popen.call_args.args[0], ["blender.exe", str(blend_path)])
+            blender_script = blender_scripts[0]
+            compile(blender_script, "<actor assembly>", "exec")
+            self.assertEqual(assembly["mesh_parts"], ["body", "head"])
+            self.assertEqual(assembly["shared_rig"], "OasisHumanoid")
+            self.assertIn("bpy.ops.import_scene.gltf", blender_script)
+            self.assertIn("obj.vertex_groups.new", blender_script)
+            self.assertIn("Oasis Shared Rig", blender_script)
+            self.assertIn("bpy.ops.wm.save_as_mainfile", blender_script)
+
+        with tempfile.TemporaryDirectory() as assembly_dir:
+            blend_path = Path(assembly_dir) / "failed_assembly.blend"
+            with patch("oasis.forge3d.detect_dcc_executable", return_value=Path("blender.exe")):
+                with patch(
+                    "oasis.forge3d.subprocess.run",
+                    return_value=subprocess.CompletedProcess(
+                        ["blender.exe"], 1, stdout="", stderr="glTF import failed"
+                    ),
+                ):
+                    with patch("oasis.forge3d.subprocess.Popen") as popen:
+                        with self.assertRaisesRegex(RuntimeError, "glTF import failed"):
+                            launch_dcc_for_actor_assembly(
+                                {"body": Path("body.glb")},
+                                blend_path,
+                                [{"name": "Root", "parent": None, "rest_pos": [0.0, 0.0, 0.0]}],
+                            )
+                        popen.assert_not_called()
+
+        with patch("oasis.forge3d.detect_dcc_executable", return_value=Path("blender.exe")):
+            with patch(
+                "oasis.forge3d.launch_dcc_for_actor_assembly",
+                return_value={
+                    "ok": True,
+                    "pid": 123,
+                    "dcc_exe": "blender.exe",
+                    "blend_path": "sebile_assembly.blend",
+                    "mesh_parts": ["body", "head"],
+                },
+            ) as open_assembly:
+                actor_open = self.client.post(
+                    "/api/oasis/ck/forge3d/open_dcc",
+                    json={"editor_id": "sanctuary:actor_sebile"},
+                )
+        self.assertEqual(actor_open.status_code, 200, msg=actor_open.get_data(as_text=True))
+        actor_parts = open_assembly.call_args.args[0]
+        actor_bones = open_assembly.call_args.args[2]
+        self.assertGreaterEqual(len(actor_parts), 2)
+        self.assertIn("body", actor_parts)
+        self.assertIn("head", actor_parts)
+        self.assertTrue(any(bone["name"] == "Head" for bone in actor_bones))
+        self.assertTrue(all(path.is_file() for path in actor_parts.values()))
+
+        from io import BytesIO
+
+        actor_mesh_upload = self.client.post(
+            "/api/oasis/ck/forge3d/import_actor_slot",
+            data={
+                "editor_id": "sanctuary:actor_sebile",
+                "slot": "body",
+                "file": (BytesIO(actor_parts["body"].read_bytes()), "edited_body.glb"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(actor_mesh_upload.status_code, 200, msg=actor_mesh_upload.get_data(as_text=True))
+        uploaded_mesh = actor_mesh_upload.get_json()["mesh_path"]
+        self.assertTrue((PLUGINS_DIR / "staging.oesl" / Path(uploaded_mesh)).is_file())
+        uploaded_actor = next(
+            rec for rec in actor_mesh_upload.get_json()["records"]
+            if rec["editor_id"] == "sanctuary:actor_sebile"
+        )
+        self.assertEqual(uploaded_actor["data"]["body_meshes"]["body"], uploaded_mesh)
 
         import base64
         import io

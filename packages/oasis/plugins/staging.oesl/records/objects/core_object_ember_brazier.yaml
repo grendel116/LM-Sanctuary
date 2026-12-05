@@ -1,0 +1,43 @@
+record_type: Object
+override: core:object_ember_brazier
+disabled: false
+keywords:
+- core:kw_heat_source
+data:
+  activators:
+  - activator: core:activator_warm_hands
+    facing_yaw_deg: 0.0
+    id: warm_hands
+    offset:
+    - 0.0
+    - 0.4
+    - 0.0
+  collision_flags: 0
+  dimensions_m:
+  - 0.65
+  - 1.05
+  - 0.65
+  display_name: Iron Brazier
+  light: null
+  mesh_archetype: brazier_pedestal
+  mesh_path: meshes/furniture/ember_brazier.glb
+  parts:
+    bowl:
+      finish_roughness: 0.42
+      material_mg:
+        Cu: 1500000
+        Fe: 12000000
+      pigment_rgb:
+      - 0.24
+      - 0.21
+      - 0.2
+      surface_coat_mg: {}
+    embers:
+      material_mg:
+        C: 3500000
+        S: 120000
+      pigment_rgb:
+      - 0.92
+      - 0.34
+      - 0.08
+      surface_coat_mg: {}

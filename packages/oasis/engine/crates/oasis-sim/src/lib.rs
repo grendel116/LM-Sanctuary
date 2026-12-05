@@ -5,14 +5,17 @@ pub use monsters::{
     MonsterAllegiance, MonsterHitResult, MonsterRecipeDef, MonsterRuntime, PartyMonster,
     SiphonSource, SiphonTickOutcome, MAX_PARTY_SIZE, MAX_SUMMONED_PARTY,
 };
-pub use navigation::{pick_roam_point, plan_foot_route, MoveGait};
+pub use navigation::{
+    has_line_of_sight, pick_roam_point, plan_foot_route, CollisionMap, MoveGait,
+};
 use oasis_core::elements::ElementTable;
 use oasis_core::form_id::FormId;
 use oasis_core::opak::OpakArchive;
 use oasis_core::pools::{PoolAuditReport, PoolBucket, ResourcePools};
 use oasis_core::records::{
-    BehaviorStep, CompiledPluginInfo, FlickerCurve, LightFlag, LightKind, MindController,
-    PackageProcedure, PartComposition, ResolvedRecordData, SlmBrainConfig, WaterPoolSpec,
+    resolve_activator_attachments, BehaviorStep, CompiledPluginInfo, FlickerCurve, LightFlag,
+    LightKind, MindController, PackageProcedure, PartComposition, ResolvedRecordData,
+    SlmBrainConfig, WaterPoolSpec,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -25,7 +28,7 @@ use std::time::Instant;
 pub const FIXED_DT: f32 = 1.0 / 60.0;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct MaterialGpuState {
     pub base_albedo_rgb: [f32; 3],
     pub metallic: f32,
@@ -155,6 +158,12 @@ pub struct SimEntity {
     pub dimensions_m: [f32; 3],
     #[serde(default)]
     pub activators: Vec<oasis_core::records::ObjectActivator>,
+    #[serde(default)]
+    pub collision_flags: u32,
+    #[serde(default)]
+    pub plane: u8,
+    #[serde(default)]
+    pub state_open: bool,
     pub scale: f32,
     pub posture: String,
     pub controller: Option<MindController>,
@@ -203,6 +212,7 @@ pub struct CellEnvironmentSnapshot {
     pub ambient_temp_k: f32,
     pub bounds_m: [f32; 3],
     pub water_pool: Option<WaterPoolSpec>,
+    pub soundscape: Option<String>,
     pub location_grade: Option<serde_json::Value>,
     pub weather_profile: Option<serde_json::Value>,
 }
@@ -513,7 +523,7 @@ impl SimWorld {
             .lookup(cell_id)
             .ok_or_else(|| format!("Cell '{cell_id}' not found in .opak archive"))?;
 
-        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, placed_refs) =
+        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, placed_refs) =
             match &cell_rec.data {
                 ResolvedRecordData::Cell {
                     display_name,
@@ -523,6 +533,7 @@ impl SimWorld {
                     location_grade,
                     bounds_m,
                     water_pool,
+                    soundscape,
                     placed_refs,
                 } => (
                     display_name.clone(),
@@ -532,6 +543,7 @@ impl SimWorld {
                     location_grade.clone(),
                     *bounds_m,
                     water_pool.clone(),
+                    soundscape.clone(),
                     placed_refs.clone(),
                 ),
                 _ => return Err(format!("Record '{cell_id}' is not a Cell")),
@@ -646,11 +658,6 @@ impl SimWorld {
             if let ResolvedRecordData::Light {
                 emit_offset,
                 heat_temp_k,
-                mesh_archetype,
-                mesh_path,
-                dimensions_m,
-                parts,
-                activators,
                 ..
             } = &base_rec.data
             {
@@ -671,78 +678,172 @@ impl SimWorld {
                     None,
                     None,
                     None,
-                    pr.initial_temp_k,
+                    pr.initial_temp_k.or(*heat_temp_k),
                 )?);
-                if mesh_path.is_none() && parts.is_empty() {
-                    continue;
-                }
-                let init_temp = pr.initial_temp_k.or(*heat_temp_k).unwrap_or(ambient_temp_k);
-                let (comp, mut mat, mass_kg, volume_m3) = synthesize_material_from_parts(parts, &elements, init_temp);
-                for (sym, &mg) in &comp {
-                    if let Some(el_idx) = elements.index_of(sym) {
-                        pools
-                            .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Build, mg, &format!("spawn:{}", pr.ref_id))
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-                if let Some(t) = pr.initial_temp_k.or(*heat_temp_k) {
-                    mat.temperature_k = t;
-                }
-                entities.push(SimEntity {
-                    entity_id: (idx as u32) + 1,
-                    ref_id: pr.ref_id.clone(),
-                    base_editor_id: base_rec.editor_id.clone(),
-                    form_id: base_rec.form_id,
-                    display_name: pr.ref_id.clone(),
-                    kind: "Light".to_string(),
-                    mesh_archetype: mesh_archetype.clone().unwrap_or_else(|| "light_fixture".to_string()),
-                    mesh_path: mesh_path.clone(),
-                    skeleton_path: None,
-                    body_meshes: BTreeMap::new(),
-                    anim_rules_path: None,
-                    sex: None,
-                    body_preset: None,
-                    body_weight: 0.5,
-                    skin_albedo_path: None,
-                    skin_normal_path: None,
-                    skin_sss_path: None,
-                    diffuse_map: parts.values().find_map(|p| p.diffuse_map.clone()),
-                    normal_map: parts.values().find_map(|p| p.normal_map.clone()),
-                    pbr_map: parts.values().find_map(|p| p.pbr_map.clone()),
-                    emissive_map: parts.values().find_map(|p| p.emissive_map.clone()),
-                    position: pr.position,
-                    rotation_deg: pr.rotation_deg,
-                    rotation_quat: oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg),
-                    mass_kg,
-                    volume_m3,
-                    dimensions_m: dimensions_m.unwrap_or([0.35, 0.35, 0.35]),
-                    activators: activators.clone(),
-                    scale: pr.scale,
-                    posture: pr.posture.clone().unwrap_or_else(|| "static".to_string()),
-                    controller: None,
-                    program_id: None,
-                    packages: Vec::new(),
-                    active_package_id: None,
-                    pending_seat: None,
-                    accent_hex: None,
-                    wing_span_m: None,
-                    move_target: None,
-                    move_gait: MoveGait::Walk,
-                    move_speed_mps: 0.0,
-                    route_waypoints: Vec::new(),
-                    stuck_ticks: 0,
-                    last_progress_pos: pr.position,
-                    look_target_id: None,
-                    last_speech: None,
-                    target_exotic_boost: 0.0,
-                    composition_mg: comp,
-                    actor_parts: BTreeMap::new(),
-                    material: mat,
-                });
                 continue;
             }
 
             let entity = match &base_rec.data {
+                ResolvedRecordData::Object {
+                    display_name,
+                    mesh_archetype,
+                    mesh_path,
+                    dimensions_m,
+                    parts,
+                    activators,
+                    light,
+                    collision_flags,
+                } => {
+                    let light_record = light
+                        .as_deref()
+                        .map(|id| {
+                            archive.lookup(id).ok_or_else(|| {
+                                format!(
+                                    "Object '{}' references missing Light '{}'",
+                                    base_rec.editor_id, id
+                                )
+                            })
+                        })
+                        .transpose()?;
+                    let heat_temp_k = light_record.and_then(|record| match &record.data {
+                        ResolvedRecordData::Light { heat_temp_k, .. } => *heat_temp_k,
+                        _ => None,
+                    });
+                    let init_temp = pr.initial_temp_k.or(heat_temp_k).unwrap_or(ambient_temp_k);
+                    let (comp, mut mat, mass_kg, volume_m3) =
+                        synthesize_material_from_parts(parts, &elements, init_temp);
+                    for (sym, &mg) in &comp {
+                        if let Some(el_idx) = elements.index_of(sym) {
+                            pools
+                                .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Build, mg, &format!("spawn:{}", pr.ref_id))
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    if let Some(temp_k) = pr.initial_temp_k.or(heat_temp_k) {
+                        mat.temperature_k = temp_k;
+                    }
+                    if let Some(light_record) = light_record {
+                        let ResolvedRecordData::Light { emit_offset, .. } = &light_record.data else {
+                            return Err(format!(
+                                "Object '{}' reference '{}' is not a Light",
+                                base_rec.editor_id, light_record.editor_id
+                            ));
+                        };
+                        let (sy, cy) = pr.rotation_deg[1].to_radians().sin_cos();
+                        let emit_pos = [
+                            pr.position[0] + (emit_offset[0] * cy + emit_offset[2] * sy) * pr.scale,
+                            pr.position[1] + emit_offset[1] * pr.scale,
+                            pr.position[2] + (-emit_offset[0] * sy + emit_offset[2] * cy) * pr.scale,
+                        ];
+                        lights.push(make_sim_light(
+                            format!("{}#light", pr.ref_id),
+                            pr.ref_id.clone(),
+                            emit_pos,
+                            pr.rotation_deg,
+                            light_record,
+                            None,
+                            None,
+                            None,
+                            pr.initial_temp_k,
+                        )?);
+                    }
+                    for rule in &archive.payload.light_placer_rules {
+                        let matches_rec = rule.records.iter().any(|r| r == &base_rec.editor_id);
+                        let matches_model = mesh_path
+                            .as_ref()
+                            .map(|mp| rule.models.iter().any(|m| mp.ends_with(m) || m == mp))
+                            .unwrap_or(false);
+                        if matches_rec || matches_model {
+                            for (ai, att) in rule.lights.iter().enumerate() {
+                                if let Some(lrec) = archive.lookup(&att.light) {
+                                    let (sy, cy) = pr.rotation_deg[1].to_radians().sin_cos();
+                                    let ox = att.offset[0] * cy + att.offset[2] * sy;
+                                    let oz = -att.offset[0] * sy + att.offset[2] * cy;
+                                    let lpos = [
+                                        pr.position[0] + ox * pr.scale,
+                                        pr.position[1] + att.offset[1] * pr.scale,
+                                        pr.position[2] + oz * pr.scale,
+                                    ];
+                                    let lrot = [
+                                        pr.rotation_deg[0] + att.rotation_deg[0],
+                                        pr.rotation_deg[1] + att.rotation_deg[1],
+                                        pr.rotation_deg[2] + att.rotation_deg[2],
+                                    ];
+                                    lights.push(make_sim_light(
+                                        format!("{}#lp{}", pr.ref_id, ai),
+                                        pr.ref_id.clone(),
+                                        lpos,
+                                        lrot,
+                                        lrec,
+                                        att.color_override,
+                                        att.lumen_scale,
+                                        att.radius_override,
+                                        None,
+                                    )?);
+                                }
+                            }
+                        }
+                    }
+                    let activators =
+                        resolve_activator_attachments(activators, &archive.payload.records)?;
+                    SimEntity {
+                        entity_id: (idx as u32) + 1,
+                        ref_id: pr.ref_id.clone(),
+                        base_editor_id: base_rec.editor_id.clone(),
+                        form_id: base_rec.form_id,
+                        display_name: display_name.clone().unwrap_or_else(|| pr.ref_id.clone()),
+                        kind: "Object".to_string(),
+                        mesh_archetype: mesh_archetype.clone(),
+                        mesh_path: mesh_path.clone(),
+                        skeleton_path: None,
+                        body_meshes: BTreeMap::new(),
+                        anim_rules_path: None,
+                        sex: None,
+                        body_preset: None,
+                        body_weight: 0.5,
+                        skin_albedo_path: None,
+                        skin_normal_path: None,
+                        skin_sss_path: None,
+                        diffuse_map: parts.values().find_map(|p| p.diffuse_map.clone()),
+                        normal_map: parts.values().find_map(|p| p.normal_map.clone()),
+                        pbr_map: parts.values().find_map(|p| p.pbr_map.clone()),
+                        emissive_map: parts.values().find_map(|p| p.emissive_map.clone()),
+                        position: pr.position,
+                        rotation_deg: pr.rotation_deg,
+                        rotation_quat: oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg),
+                        mass_kg,
+                        volume_m3,
+                        dimensions_m: *dimensions_m,
+                        activators,
+                        collision_flags: oasis_core::records::collision::rotate_yaw_deg(
+                            *collision_flags,
+                            pr.rotation_deg[1],
+                        ),
+                        plane: pr.plane,
+                        state_open: pr.state_open,
+                        scale: pr.scale,
+                        posture: pr.posture.clone().unwrap_or_else(|| "static".to_string()),
+                        controller: None,
+                        program_id: None,
+                        packages: Vec::new(),
+                        active_package_id: None,
+                        pending_seat: None,
+                        accent_hex: None,
+                        wing_span_m: None,
+                        move_target: None,
+                        move_gait: MoveGait::Walk,
+                        move_speed_mps: 0.0,
+                        route_waypoints: Vec::new(),
+                        stuck_ticks: 0,
+                        last_progress_pos: pr.position,
+                        look_target_id: None,
+                        last_speech: None,
+                        target_exotic_boost: 0.0,
+                        composition_mg: comp,
+                        actor_parts: BTreeMap::new(),
+                        material: mat,
+                    }
+                }
                 ResolvedRecordData::Item {
                     item_class,
                     display_name,
@@ -751,6 +852,7 @@ impl SimWorld {
                     dimensions_m,
                     parts,
                     activators,
+                    collision_flags,
                     ..
                 } => {
                     let (comp, mut mat, mass_kg, volume_m3) =
@@ -832,7 +934,102 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
-                        activators: activators.clone(),
+                        activators: resolve_activator_attachments(
+                            activators,
+                            &archive.payload.records,
+                        )?,
+                        collision_flags: oasis_core::records::collision::rotate_yaw_deg(
+                            *collision_flags,
+                            pr.rotation_deg[1],
+                        ),
+                        plane: pr.plane,
+                        state_open: pr.state_open,
+                        scale: pr.scale,
+                        posture: pr.posture.clone().unwrap_or_else(|| "static".to_string()),
+                        controller: None,
+                        program_id: None,
+                        packages: Vec::new(),
+                        active_package_id: None,
+                        pending_seat: None,
+                        accent_hex: None,
+                        wing_span_m: None,
+                        move_target: None,
+                        move_gait: MoveGait::Walk,
+                        move_speed_mps: 0.0,
+                        route_waypoints: Vec::new(),
+                        stuck_ticks: 0,
+                        last_progress_pos: pr.position,
+                        look_target_id: None,
+                        last_speech: None,
+                        target_exotic_boost: 0.0,
+                        composition_mg: comp,
+                        actor_parts: BTreeMap::new(),
+                        material: mat,
+                    }
+                }
+                ResolvedRecordData::BuildingPiece {
+                    display_name,
+                    building_role,
+                    collision_flags,
+                    walk_surface,
+                    tile_span,
+                    mesh_archetype,
+                    mesh_path,
+                    dimensions_m,
+                    parts,
+                    activators,
+                } => {
+                    let (comp, mut mat, mass_kg, volume_m3) =
+                        synthesize_material_from_parts(parts, &elements, pr.initial_temp_k.unwrap_or(ambient_temp_k));
+                    for (sym, &mg) in &comp {
+                        if let Some(el_idx) = elements.index_of(sym) {
+                            pools
+                                .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Build, mg, &format!("spawn:{}", pr.ref_id))
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    if let Some(t) = pr.initial_temp_k {
+                        mat.temperature_k = t;
+                    }
+                    let _ = (walk_surface, tile_span);
+                    SimEntity {
+                        entity_id: (idx as u32) + 1,
+                        ref_id: pr.ref_id.clone(),
+                        base_editor_id: base_rec.editor_id.clone(),
+                        form_id: base_rec.form_id,
+                        display_name: display_name.clone().unwrap_or_else(|| pr.ref_id.clone()),
+                        kind: format!("BuildingPiece:{:?}", building_role),
+                        mesh_archetype: mesh_archetype.clone(),
+                        mesh_path: mesh_path.clone(),
+                        skeleton_path: None,
+                        body_meshes: BTreeMap::new(),
+                        anim_rules_path: None,
+                        sex: None,
+                        body_preset: None,
+                        body_weight: 0.5,
+                        skin_albedo_path: None,
+                        skin_normal_path: None,
+                        skin_sss_path: None,
+                        diffuse_map: parts.values().find_map(|p| p.diffuse_map.clone()),
+                        normal_map: parts.values().find_map(|p| p.normal_map.clone()),
+                        pbr_map: parts.values().find_map(|p| p.pbr_map.clone()),
+                        emissive_map: parts.values().find_map(|p| p.emissive_map.clone()),
+                        position: pr.position,
+                        rotation_deg: pr.rotation_deg,
+                        rotation_quat: oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg),
+                        mass_kg,
+                        volume_m3,
+                        dimensions_m: *dimensions_m,
+                        activators: resolve_activator_attachments(
+                            activators,
+                            &archive.payload.records,
+                        )?,
+                        collision_flags: oasis_core::records::collision::rotate_yaw_deg(
+                            *collision_flags,
+                            pr.rotation_deg[1],
+                        ),
+                        plane: pr.plane,
+                        state_open: pr.state_open,
                         scale: pr.scale,
                         posture: pr.posture.clone().unwrap_or_else(|| "static".to_string()),
                         controller: None,
@@ -916,6 +1113,9 @@ impl SimWorld {
                         volume_m3: volume_m3.max(0.055),
                         dimensions_m: [0.55, *height_m, 0.45],
                         activators: Vec::new(),
+                        collision_flags: 0,
+                        plane: pr.plane,
+                        state_open: false,
                         scale: pr.scale,
                         posture: pr.posture.clone().unwrap_or_else(|| mind.default_posture.clone()),
                         controller: Some(mind.controller),
@@ -941,7 +1141,7 @@ impl SimWorld {
                 }
                 _ => {
                     return Err(format!(
-                        "Placed ref '{}' base '{}' is not an Item, Actor, or Light",
+                        "Placed ref '{}' base '{}' is not an Item, BuildingPiece, Actor, or Light",
                         pr.ref_id, pr.base
                     ))
                 }
@@ -956,6 +1156,7 @@ impl SimWorld {
             ambient_temp_k,
             bounds_m,
             water_pool,
+            soundscape,
             location_grade,
             weather_profile,
         };

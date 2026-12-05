@@ -259,8 +259,12 @@ def _body_presets_for_records(records: list[dict[str, Any]]) -> dict[str, list[s
         mesh = data.get("body_mesh_path")
         if not mesh:
             continue
-        names = [str(m).removesuffix("_low").removesuffix("_high") for m in (data.get("morph_targets") or [])]
-        names = [n for n in names if n and not n.startswith("mesh")]
+        display_name = str(data.get("display_name") or "").strip()
+        names = [display_name] if display_name else [
+            str(m).removesuffix("_low").removesuffix("_high")
+            for m in (data.get("morph_targets") or [])
+        ]
+        names = [name for name in names if name and not name.startswith("mesh")]
         entry = out.setdefault(mesh, [])
         for name in names:
             if name not in entry:
@@ -799,6 +803,8 @@ def oasis_vfs_file(virtual_path: str):
 
 _ALLOWED_CREATE_TYPES = {
     "Item",
+    "Object",
+    "Activator",
     "Actor",
     "Skeleton",
     "BodyPreset",
@@ -807,6 +813,7 @@ _ALLOWED_CREATE_TYPES = {
     "BehaviorPackage",
     "BehaviorAction",
     "Light",
+    "BuildingPiece",
     "WeatherProfile",
     "LocationGrade",
     "WindProfile",
@@ -1286,7 +1293,7 @@ def oasis_ck_forge3d_revert():
 def oasis_ck_forge3d_open_dcc():
     try:
         import shutil
-        from oasis.forge3d import detect_dcc_executable, launch_dcc_for_glb
+        from oasis.forge3d import detect_dcc_executable, launch_dcc_for_actor_assembly, launch_dcc_for_glb
 
         dcc_exe = detect_dcc_executable()
         if not dcc_exe:
@@ -1307,6 +1314,35 @@ def oasis_ck_forge3d_open_dcc():
         rec = next((r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")), None)
         if not rec:
             return jsonify({"ok": False, "error": f"Record '{editor_id}' not found"}), 404
+
+        if rec.get("record_type") == "Actor":
+            actor_data = rec.get("data") or {}
+            mesh_paths = actor_data.get("body_meshes")
+            if not isinstance(mesh_paths, dict) or not mesh_paths:
+                return jsonify({"ok": False, "error": f"Actor '{editor_id}' has no body_meshes"}), 400
+            skeleton_vpath = actor_data.get("skeleton_path")
+            skeleton_file = _resolve_vfs_file(skeleton_vpath) if isinstance(skeleton_vpath, str) else None
+            if skeleton_file is None or not skeleton_file.is_file():
+                return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' not found in VFS"}), 404
+            skeleton_data = yaml.safe_load(skeleton_file.read_text(encoding="utf-8")) or {}
+            bones = skeleton_data.get("bones")
+            if not isinstance(bones, list) or not bones:
+                return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' has no bones"}), 400
+            mesh_parts: dict[str, Path] = {}
+            for part, mesh_vpath in mesh_paths.items():
+                if not isinstance(part, str) or not isinstance(mesh_vpath, str) or not mesh_vpath:
+                    return jsonify({"ok": False, "error": f"Actor '{editor_id}' has an invalid body_meshes entry"}), 400
+                src_disk = _resolve_vfs_file(mesh_vpath)
+                if src_disk is None or not src_disk.is_file():
+                    return jsonify({"ok": False, "error": f"Actor mesh '{mesh_vpath}' not found in VFS"}), 404
+                mesh_parts[part] = src_disk
+
+            slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+            dcc_dir = OASIS_DATA_DIR / "dcc_staging"
+            dcc_dir.mkdir(parents=True, exist_ok=True)
+            blend_path = dcc_dir / f"{slug}_assembly.blend"
+            res = launch_dcc_for_actor_assembly(mesh_parts, blend_path, bones)
+            return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
         if rec.get("record_type") == "Animation":
             from oasis.anim_io import export_rigged_animation_glb_bytes
@@ -1351,6 +1387,79 @@ def oasis_ck_forge3d_open_dcc():
 
         res = launch_dcc_for_glb(target_disk)
         return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/import_actor_slot", methods=["POST"])
+def oasis_ck_forge3d_import_actor_slot():
+    try:
+        max_upload_bytes = 64 * 1024 * 1024
+        if request.content_length and request.content_length > max_upload_bytes:
+            return jsonify({"ok": False, "error": "Actor mesh upload exceeds 64 MiB"}), 413
+        editor_id = str(request.form.get("editor_id") or "").strip()
+        slot = str(request.form.get("slot") or "").strip()
+        if not editor_id or not slot:
+            raise ValueError("Missing 'editor_id' or 'slot'")
+        if (
+            not slot.isascii()
+            or not slot[0].isalpha()
+            or not slot.replace("_", "").isalnum()
+        ):
+            raise ValueError("Invalid Actor mesh slot; use ASCII letters, digits, and underscores")
+        upload = request.files.get("file")
+        if upload is None:
+            raise ValueError("Missing GLB file")
+        raw = upload.stream.read(max_upload_bytes + 1)
+        if len(raw) > max_upload_bytes:
+            return jsonify({"ok": False, "error": "Actor mesh upload exceeds 64 MiB"}), 413
+
+        from oasis.forge3d import short_content_hash, validate_glb_bytes
+
+        validate_glb_bytes(raw)
+        payload = _read_opak_payload()
+        rec = next(
+            (
+                record
+                for record in payload.get("records", [])
+                if record.get("editor_id") == editor_id
+                and record.get("record_type") == "Actor"
+                and not record.get("deleted")
+            ),
+            None,
+        )
+        if rec is None:
+            return jsonify({"ok": False, "error": f"Actor '{editor_id}' not found"}), 404
+
+        safe_id = _safe_file_stem(editor_id.split(":", 1)[-1])
+        staged_vpath = f"meshes/actors/edited/{safe_id}/{slot}_{short_content_hash(raw)}.glb"
+        actor_data = dict(rec.get("data") or {})
+        existing_meshes = actor_data.get("body_meshes")
+        if not isinstance(existing_meshes, dict):
+            raise ValueError(f"Actor '{editor_id}' has invalid body_meshes data")
+        body_meshes = dict(existing_meshes)
+        body_meshes[slot] = staged_vpath
+        actor_data["body_meshes"] = body_meshes
+
+        def _do_import() -> None:
+            staging_dir = _ensure_staging_plugin()
+            mesh_file = staging_dir / staged_vpath
+            mesh_file.parent.mkdir(parents=True, exist_ok=True)
+            mesh_file.write_bytes(raw)
+            actor_file = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+            actor_file.parent.mkdir(parents=True, exist_ok=True)
+            actor_doc = {
+                "record_type": "Actor",
+                "override": editor_id,
+                "data": actor_data,
+            }
+            actor_file.write_text(yaml.safe_dump(actor_doc, sort_keys=False), encoding="utf-8")
+
+        _run_staging_tx(_do_import)
+        catalog = build_ck_catalog(cell_id=str(request.form.get("cell_id") or DEFAULT_CELL_ID))
+        return jsonify({**catalog, "ok": True, "slot": slot, "mesh_path": staged_vpath})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:

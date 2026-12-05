@@ -9,12 +9,8 @@
     dimensions_m: [0.18, 0.72, 0.08]
     activators:
       - id: "grip_hilt"
-        kind: "pickup"
+        activator: "core:activator_equip_short_sword"
         offset: [0.0, -0.22, 0.0]
-        equip_slot: "right_hand"
-        weapon_class: "short"
-        grip_euler_deg: [90.0, 0.0, 0.0]
-        prompt: "Sanctuary Short Sword"
     parts:
       blade:
         material_mg: { Fe: 1850000, C: 65000 }
@@ -36,12 +32,8 @@
     dimensions_m: [0.22, 1.15, 0.28]
     activators:
       - id: "grip_riser"
-        kind: "pickup"
+        activator: "core:activator_equip_recurve_bow"
         offset: [0.0, 0.0, 0.0]
-        equip_slot: "left_hand"
-        weapon_class: "bow"
-        grip_euler_deg: [42.0, 0.0, 0.0]
-        prompt: "Sanctuary Recurve Bow"
     parts:
       limbs:
         material_mg: { Bio: 1100000, H2O: 95000 }
@@ -63,12 +55,8 @@
     dimensions_m: [0.54, 0.54, 0.12]
     activators:
       - id: "grip_strap"
-        kind: "pickup"
+        activator: "core:activator_equip_aegis_shield"
         offset: [0.0, 0.0, -0.042]
-        equip_slot: "left_hand"
-        weapon_class: "shield"
-        grip_euler_deg: [0.0, 90.0, 0.0]
-        prompt: "Sanctuary Aegis Shield"
     parts:
       body:
         material_mg: { Bio: 1150000, Cu: 650000 }

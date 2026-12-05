@@ -406,6 +406,7 @@ export function renderObjectPreviewDrawer(
     !state.objectForgeOpen ||
     !targetRecord ||
     (targetRecord.record_type !== 'Item' &&
+      targetRecord.record_type !== 'Object' &&
       targetRecord.record_type !== 'Light' &&
       targetRecord.record_type !== 'Animation')
   ) {
@@ -480,7 +481,9 @@ function classifyImportFiles(files) {
     : 'No Bounds';
   const kindTxt = isLight
     ? `Light${targetRecord.data?.heat_temp_k ? ` · ${Math.round(targetRecord.data.heat_temp_k)} K` : ''}`
-    : (targetRecord.data?.item_class || 'Item');
+    : targetRecord.record_type === 'Object'
+      ? 'Object'
+      : targetRecord.data?.item_class || 'Item';
   summary.textContent = `${targetRecord.editor_id} · ${kindTxt} · ${dimTxt}`;
 
   const actionsWrap = doc.createElement('div');

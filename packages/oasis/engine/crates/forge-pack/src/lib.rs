@@ -3,7 +3,8 @@ use oasis_core::form_id::FormId;
 use oasis_core::opak::{OpakArchive, OpakPayload};
 use oasis_core::records::{
     AuthoringRecord, CompiledPluginInfo, KeywordsAuthoring, LoadOrderFile, LightPlacerFile,
-    LightPlacerRule, PluginKind, PluginManifest, RecordType, ResolvedRecord, ResolvedRecordData,
+    LightPlacerRule, ActivatorAttachment, PluginKind, PluginManifest, RecordType, ResolvedRecord,
+    ResolvedRecordData,
 };
 use oasis_core::vfs::OasisVfs;
 use serde::{Deserialize, Serialize};
@@ -142,6 +143,8 @@ fn parse_resolved_data(
     let tag = match record_type {
         RecordType::Keyword => "keyword",
         RecordType::ResourcePoolDef => "resource_pool_def",
+        RecordType::Object => "object",
+        RecordType::Activator => "activator",
         RecordType::Item => "item",
         RecordType::Actor => "actor",
         RecordType::Skeleton => "skeleton",
@@ -152,6 +155,9 @@ fn parse_resolved_data(
         RecordType::BehaviorPackage => "behavior_package",
         RecordType::BehaviorAction => "behavior_action",
         RecordType::Light => "light",
+        RecordType::Soundscape => "soundscape",
+        RecordType::SoundEffect => "sound_effect",
+        RecordType::BuildingPiece => "building_piece",
         RecordType::Cell => "cell",
         RecordType::WeatherProfile => "weather_profile",
         RecordType::LocationGrade => "location_grade",
@@ -169,6 +175,23 @@ fn parse_resolved_data(
     );
     serde_json::from_value(serde_json::Value::Object(tagged))
         .map_err(|e| format!("Schema error for {:?}: {e}", record_type))
+}
+
+/// Reject collision masks with bits outside the known flag set (fail loud).
+fn check_collision_flags(flags: u32, plugin: &str, editor_id: &str, errors: &mut Vec<LintDiagnostic>) {
+    if flags & !oasis_core::records::collision::ALL != 0 {
+        push_err(
+            errors,
+            "E_SCHEMA_INVALID",
+            plugin,
+            Path::new(editor_id),
+            format!(
+                "Record '{editor_id}' has unknown collision bits 0x{:08x} (known mask 0x{:08x})",
+                flags & !oasis_core::records::collision::ALL,
+                oasis_core::records::collision::ALL
+            ),
+        );
+    }
 }
 
 fn check_part_elements(
@@ -718,6 +741,43 @@ pub fn compile_plugins(
         }
     };
 
+    let check_typed_ref = |target: &str,
+                           expected: RecordType,
+                           referrer_plugin: &str,
+                           referrer_id: &str,
+                           errors: &mut Vec<LintDiagnostic>| {
+        check_ref(target, referrer_plugin, referrer_id, errors);
+        if let Some(found) = active_by_editor.get(target) {
+            if !found.deleted && found.record_type != expected {
+                push_err(
+                    errors,
+                    "E_REF_TYPE_MISMATCH",
+                    referrer_plugin,
+                    Path::new(referrer_id),
+                    format!(
+                        "Record '{referrer_id}' reference '{target}' has type {:?}, expected {:?}",
+                        found.record_type, expected
+                    ),
+                );
+            }
+        }
+    };
+
+    let check_activator_refs = |activators: &[ActivatorAttachment],
+                                plugin: &str,
+                                editor_id: &str,
+                                errors: &mut Vec<LintDiagnostic>| {
+        for attachment in activators {
+            check_typed_ref(
+                &attachment.activator,
+                RecordType::Activator,
+                plugin,
+                editor_id,
+                errors,
+            );
+        }
+    };
+
     let mounted_dirs: Vec<(String, PathBuf)> = loaded_plugins
         .iter()
         .map(|lp| (lp.manifest.id.clone(), lp.dir.clone()))
@@ -765,25 +825,22 @@ pub fn compile_plugins(
                 mesh_path,
                 activators,
                 parts,
+                collision_flags,
                 creation_rule,
                 ..
             } => {
-                for act in activators {
-                    if act.kind == oasis_core::records::ActivatorKind::Pickup
-                        && (act.equip_slot.is_some() != act.weapon_class.is_some())
-                    {
-                        push_err(
-                            &mut errors,
-                            "E_EQUIP_CLASS",
-                            &rec.winning_plugin,
-                            Path::new(&rec.editor_id),
-                            format!(
-                                "Pickup activator '{}' in '{}' must set both equip_slot and weapon_class (or neither)",
-                                act.id, rec.editor_id
-                            ),
-                        );
-                    }
-                }
+                check_activator_refs(
+                    activators,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                check_collision_flags(
+                    *collision_flags,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
                 if let Some(mp) = mesh_path {
                     check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
@@ -816,6 +873,154 @@ pub fn compile_plugins(
                                 Path::new(&rec.editor_id),
                                 format!("Unknown waste byproduct element '{sym}' in '{}'", rec.editor_id),
                             );
+                        }
+                    }
+                }
+            }
+            ResolvedRecordData::Object {
+                mesh_path,
+                parts,
+                activators,
+                light,
+                collision_flags,
+                ..
+            } => {
+                check_activator_refs(
+                    activators,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                check_collision_flags(
+                    *collision_flags,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                if let Some(light_id) = light {
+                    check_typed_ref(
+                        light_id,
+                        RecordType::Light,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                }
+                if let Some(mp) = mesh_path {
+                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for (pname, part) in parts {
+                    check_part_elements(
+                        pname,
+                        &part.material_mg,
+                        &part.surface_coat_mg,
+                        &element_table,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                    for opt_map in [
+                        &part.diffuse_map,
+                        &part.normal_map,
+                        &part.pbr_map,
+                        &part.emissive_map,
+                    ] {
+                        if let Some(mp) = opt_map {
+                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                        }
+                    }
+                }
+            }
+            ResolvedRecordData::Activator {
+                activator_kind,
+                equip_slot,
+                weapon_class,
+                sound_effects,
+                ..
+            } => {
+                for (event, sound_id) in sound_effects {
+                    if event.trim().is_empty() {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!("Activator '{}' has an empty sound event name", rec.editor_id),
+                        );
+                    }
+                    check_typed_ref(
+                        sound_id,
+                        RecordType::SoundEffect,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                }
+                if *activator_kind == oasis_core::records::ActivatorKind::Pickup
+                    && (equip_slot.is_some() != weapon_class.is_some())
+                {
+                    push_err(
+                        &mut errors,
+                        "E_EQUIP_CLASS",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!(
+                            "Pickup Activator '{}' must set both equip_slot and weapon_class (or neither)",
+                            rec.editor_id
+                        ),
+                    );
+                }
+            }
+            ResolvedRecordData::BuildingPiece {
+                mesh_path,
+                parts,
+                activators,
+                collision_flags,
+                walk_surface,
+                ..
+            } => {
+                check_activator_refs(
+                    activators,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                check_collision_flags(
+                    *collision_flags,
+                    &rec.winning_plugin,
+                    &rec.editor_id,
+                    &mut errors,
+                );
+                if let Some(mp) = mesh_path {
+                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                if let Some(ws) = walk_surface {
+                    if ws.end_y_m < ws.start_y_m {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "BuildingPiece '{}' walk_surface end_y_m ({}) is below start_y_m ({})",
+                                rec.editor_id, ws.end_y_m, ws.start_y_m
+                            ),
+                        );
+                    }
+                }
+                for (pname, part) in parts {
+                    check_part_elements(
+                        pname,
+                        &part.material_mg,
+                        &part.surface_coat_mg,
+                        &element_table,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                    for opt_map in [&part.diffuse_map, &part.normal_map, &part.pbr_map, &part.emissive_map] {
+                        if let Some(mp) = opt_map {
+                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                         }
                     }
                 }
@@ -934,34 +1139,84 @@ pub fn compile_plugins(
                     );
                 }
             }
-            ResolvedRecordData::Light {
-                mesh_path,
-                parts,
-                ..
+            ResolvedRecordData::Light { .. } => {}
+            ResolvedRecordData::Soundscape {
+                ambient_clip_path,
+                music_clip_path,
+                volume,
+                crossfade_s,
             } => {
-                if let Some(mp) = mesh_path {
-                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                for clip_path in [ambient_clip_path, music_clip_path].into_iter().flatten() {
+                    check_vfs_asset(clip_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
-                for (pname, part) in parts {
-                    check_part_elements(
-                        pname,
-                        &part.material_mg,
-                        &part.surface_coat_mg,
-                        &element_table,
-                        &rec.winning_plugin,
-                        &rec.editor_id,
+                if !volume.is_finite() || !(0.0..=1.0).contains(volume) {
+                    push_err(
                         &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Soundscape '{}' volume must be between 0 and 1", rec.editor_id),
                     );
-                    for opt_map in [&part.diffuse_map, &part.normal_map, &part.pbr_map, &part.emissive_map] {
-                        if let Some(mp) = opt_map {
-                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
-                        }
-                    }
+                }
+                if !crossfade_s.is_finite() || *crossfade_s < 0.0 {
+                    push_err(
+                        &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("Soundscape '{}' crossfade_s must be >= 0", rec.editor_id),
+                    );
+                }
+            }
+            ResolvedRecordData::SoundEffect {
+                clip_path,
+                pitch_jitter,
+                max_distance_m,
+                volume,
+                category,
+            } => {
+                check_vfs_asset(clip_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                if !pitch_jitter.is_finite() || !(0.0..=1.0).contains(pitch_jitter) {
+                    push_err(
+                        &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("SoundEffect '{}' pitch_jitter must be between 0 and 1", rec.editor_id),
+                    );
+                }
+                if !max_distance_m.is_finite() || *max_distance_m <= 0.0 {
+                    push_err(
+                        &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("SoundEffect '{}' max_distance_m must be > 0", rec.editor_id),
+                    );
+                }
+                if !volume.is_finite() || !(0.0..=1.0).contains(volume) {
+                    push_err(
+                        &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("SoundEffect '{}' volume must be between 0 and 1", rec.editor_id),
+                    );
+                }
+                if category.trim().is_empty() {
+                    push_err(
+                        &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!("SoundEffect '{}' category must not be empty", rec.editor_id),
+                    );
                 }
             }
             ResolvedRecordData::Cell {
                 weather,
                 location_grade,
+                soundscape,
                 placed_refs,
                 ..
             } => {
@@ -970,6 +1225,15 @@ pub fn compile_plugins(
                 }
                 if let Some(lg) = location_grade {
                     check_ref(lg, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                if let Some(soundscape) = soundscape {
+                    check_typed_ref(
+                        soundscape,
+                        RecordType::Soundscape,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
                 }
                 for pr in placed_refs {
                     check_ref(&pr.base, &rec.winning_plugin, &rec.editor_id, &mut errors);
@@ -1134,6 +1398,141 @@ pub fn build_opak(loadorder_path: &Path, output_opak: &Path) -> BuildReport {
     }
 }
 
+pub fn init_audio_assets(plugins_dir: &Path) -> Result<(), String> {
+    let ambience_dir = plugins_dir.join("core.oesm/sound/ambience");
+    let effects_dir = plugins_dir.join("core.oesm/sound/effects");
+    fs::create_dir_all(&ambience_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", ambience_dir.display()))?;
+    fs::create_dir_all(&effects_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", effects_dir.display()))?;
+
+    let ambience_samples = pool_ambience_samples(22_050 * 4);
+    oasis_core::texture_gen::write_if_changed_atomic(
+        &ambience_dir.join("pool_water.wav"),
+        &encode_pcm16_wav(&ambience_samples, 22_050),
+    )?;
+
+    for (name, samples) in [
+        ("barefoot_slap.wav", barefoot_slap_samples(22_050)),
+        ("water_wade.wav", wade_samples(22_050)),
+        ("door_latch_creak.wav", door_creak_samples(22_050)),
+        ("bow_twang.wav", bow_twang_samples(22_050)),
+    ] {
+        oasis_core::texture_gen::write_if_changed_atomic(
+            &effects_dir.join(name),
+            &encode_pcm16_wav(&samples, 22_050),
+        )?;
+    }
+
+    Ok(())
+}
+
+fn encode_pcm16_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        let pcm = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+fn noise_sample(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+fn pool_ambience_samples(count: usize) -> Vec<f32> {
+    let mut rng = 0x71A2_9D43;
+    let mut filtered_noise = 0.0f32;
+    let edge = (22_050.0 * 0.12) as usize;
+    (0..count)
+        .map(|i| {
+            filtered_noise += (noise_sample(&mut rng) - filtered_noise) * 0.035;
+            let t = i as f32 / 22_050.0;
+            let ripple = (t * 2.0 * std::f32::consts::PI * 0.23).sin();
+            let harmonics = (t * 2.0 * std::f32::consts::PI * 73.0).sin() * 0.12
+                + (t * 2.0 * std::f32::consts::PI * 117.0).sin() * 0.07;
+            let edge_gain = ((i.min(count - 1 - i)) as f32 / edge as f32).clamp(0.0, 1.0);
+            (filtered_noise * (0.32 + ripple * 0.05) + harmonics) * edge_gain * 0.34
+        })
+        .collect()
+}
+
+fn barefoot_slap_samples(sample_rate: u32) -> Vec<f32> {
+    let count = (sample_rate as f32 * 0.16) as usize;
+    let mut rng = 0x5EED_1021;
+    let mut low_noise = 0.0f32;
+    (0..count)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            let noise = noise_sample(&mut rng);
+            low_noise += (noise - low_noise) * 0.22;
+            let envelope = (1.0 - t / 0.16).max(0.0).powf(3.2);
+            let slap = (noise - low_noise) * 0.22;
+            let soft_body =
+                (t * 2.0 * std::f32::consts::PI * 145.0).sin() * 0.10 * (-12.0 * t).exp();
+            (slap + soft_body) * envelope * 0.42
+        })
+        .collect()
+}
+
+fn wade_samples(sample_rate: u32) -> Vec<f32> {
+    let count = (sample_rate as f32 * 0.52) as usize;
+    let mut rng = 0xA17E_44D9;
+    let mut filtered_noise = 0.0f32;
+    (0..count)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            let env = (1.0 - t / 0.52).max(0.0).powf(2.2);
+            filtered_noise += (noise_sample(&mut rng) - filtered_noise) * 0.17;
+            let bubble = (t * 2.0 * std::f32::consts::PI * (155.0 + 80.0 * t)).sin() * 0.18;
+            (filtered_noise * 0.8 + bubble) * env * 0.7
+        })
+        .collect()
+}
+
+fn door_creak_samples(sample_rate: u32) -> Vec<f32> {
+    let count = (sample_rate as f32 * 0.92) as usize;
+    let mut rng = 0xD00F_3A11;
+    (0..count)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            let env = (1.0 - t / 0.92).max(0.0).powf(1.7);
+            let freq = 210.0 - 125.0 * t + (t * 2.0 * std::f32::consts::PI * 1.8).sin() * 18.0;
+            let creak = (t * 2.0 * std::f32::consts::PI * freq).sin() * 0.52;
+            (creak + noise_sample(&mut rng) * 0.13) * env * 0.68
+        })
+        .collect()
+}
+
+fn bow_twang_samples(sample_rate: u32) -> Vec<f32> {
+    let count = (sample_rate as f32 * 0.48) as usize;
+    (0..count)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            let env = (-8.5 * t).exp();
+            let fundamental = (t * 2.0 * std::f32::consts::PI * 370.0).sin();
+            let overtone = (t * 2.0 * std::f32::consts::PI * 740.0).sin() * 0.32;
+            (fundamental + overtone) * env * 0.62
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,6 +1566,30 @@ mod tests {
             "record_type: Item\nlocal_id: 0x000100\neditor_id: core:item_blade\nkeywords: []\ndata:\n  item_class: Weapon\n  mesh_archetype: blade_01\n  dimensions_m: [0.1, 0.9, 0.04]\n  parts:\n    edge:\n      material_mg: { Fe: 1200000 }\n    grip:\n      material_mg: { Cu: 200000 }\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn init_audio_assets_writes_clean_pcm_wav_clips() {
+        let root = temp_workspace("audio_assets");
+        init_audio_assets(&root).unwrap();
+        let paths = [
+            root.join("core.oesm/sound/ambience/pool_water.wav"),
+            root.join("core.oesm/sound/effects/barefoot_slap.wav"),
+            root.join("core.oesm/sound/effects/water_wade.wav"),
+            root.join("core.oesm/sound/effects/door_latch_creak.wav"),
+            root.join("core.oesm/sound/effects/bow_twang.wav"),
+        ];
+        for path in paths {
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(&bytes[..4], b"RIFF");
+            assert_eq!(&bytes[8..16], b"WAVEfmt ");
+            assert_eq!(&bytes[36..40], b"data");
+            assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1);
+            assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16);
+        }
+        let slap = barefoot_slap_samples(22_050);
+        assert!(slap.len() <= 22_050 / 6);
+        assert!(slap.iter().map(|sample| sample.abs()).fold(0.0f32, f32::max) <= 0.25);
     }
 
     #[test]

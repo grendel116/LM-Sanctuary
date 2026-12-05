@@ -255,22 +255,173 @@ def apply_forged_assets_to_record(
     obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
-def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
-    dcc_exe = detect_dcc_executable()
-    if not dcc_exe:
-        raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
-        )
-    py_expr = (
-        "import bpy; "
-        "bpy.ops.wm.read_factory_settings(use_empty=True); "
-        f"bpy.ops.import_scene.gltf(filepath=r'{str(abs_glb_path)}')"
-    )
+def _dcc_popen_kwargs() -> dict[str, Any]:
     popen_kwargs: dict[str, Any] = {}
     if os.name == "nt":
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 1
         popen_kwargs["startupinfo"] = si
+    return popen_kwargs
+
+
+def _launch_dcc_expression(py_expr: str) -> tuple[Path, int]:
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    popen_kwargs = _dcc_popen_kwargs()
     proc = subprocess.Popen([str(dcc_exe), "--python-expr", py_expr], stdin=subprocess.DEVNULL, **popen_kwargs)
-    return {"ok": True, "pid": proc.pid, "dcc_exe": str(dcc_exe), "glb_path": str(abs_glb_path)}
+    return dcc_exe, proc.pid
+
+
+def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
+    py_expr = (
+        "import bpy; "
+        "bpy.ops.wm.read_factory_settings(use_empty=True); "
+        f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(abs_glb_path))})"
+    )
+    dcc_exe, pid = _launch_dcc_expression(py_expr)
+    return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe), "glb_path": str(abs_glb_path)}
+
+
+def launch_dcc_for_actor_assembly(
+    mesh_parts: dict[str, Path],
+    blend_path: Path,
+    bones: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not mesh_parts:
+        raise ValueError("Actor has no body_meshes to assemble")
+    if not bones or any(not bone.get("name") for bone in bones):
+        raise ValueError("Actor skeleton has no named bones")
+    parts = [{"name": name, "path": str(path)} for name, path in mesh_parts.items()]
+    py_script = "\n".join(
+        [
+            "import bpy",
+            "import json",
+            "import struct",
+            f"parts = {parts!r}",
+            f"bones = {bones!r}",
+            "bpy.ops.wm.read_factory_settings(use_empty=True)",
+            "arm_data = bpy.data.armatures.new('OasisHumanoid')",
+            "arm_obj = bpy.data.objects.new('OasisHumanoid', arm_data)",
+            "bpy.context.scene.collection.objects.link(arm_obj)",
+            "bpy.context.view_layer.objects.active = arm_obj",
+            "arm_obj.select_set(True)",
+            "bpy.ops.object.mode_set(mode='EDIT')",
+            "def vadd(a, b): return (a[0] + b[0], a[1] + b[1], a[2] + b[2])",
+            "def vconvert(v): return (float(v[0]), -float(v[2]), float(v[1]))",
+            "bone_heads = {}",
+            "edit_bones = {}",
+            "for bone in bones:",
+            "    parent_name = bone.get('parent')",
+            "    local = vconvert(bone.get('rest_pos', [0.0, 0.0, 0.0]))",
+            "    head = vadd(bone_heads[parent_name], local) if parent_name else local",
+            "    bone_heads[bone['name']] = head",
+            "    edit_bone = arm_data.edit_bones.new(bone['name'])",
+            "    edit_bone.head = head",
+            "    child = next((item for item in bones if item.get('parent') == bone['name']), None)",
+            "    edit_bone.tail = vadd(head, vconvert(child['rest_pos'])) if child else vadd(head, (0.0, 0.0, 0.04))",
+            "    if parent_name:",
+            "        edit_bone.parent = edit_bones[parent_name]",
+            "    edit_bones[bone['name']] = edit_bone",
+            "bpy.ops.object.mode_set(mode='OBJECT')",
+            "arm_obj.show_in_front = True",
+            "bone_names = [bone['name'] for bone in bones]",
+            "def read_glb_skin(path):",
+            "    raw = open(path, 'rb').read()",
+            "    offset = 12",
+            "    doc = None",
+            "    binary = b''",
+            "    while offset + 8 <= len(raw):",
+            "        size, kind = struct.unpack_from('<2I', raw, offset)",
+            "        offset += 8",
+            "        chunk = raw[offset:offset + size]",
+            "        offset += size",
+            "        if kind == 0x4E4F534A: doc = json.loads(chunk.decode('utf-8').rstrip(' \\0'))",
+            "        elif kind == 0x004E4942: binary = chunk",
+            "    if not doc or not binary: raise RuntimeError('Invalid GLB while reading skin weights: ' + path)",
+            "    primitive = doc['meshes'][0]['primitives'][0]",
+            "    attrs = primitive.get('attributes', {})",
+            "    if 'JOINTS_0' not in attrs or 'WEIGHTS_0' not in attrs: return None",
+            "    def read_vec4(accessor_index):",
+            "        accessor = doc['accessors'][accessor_index]",
+            "        view = doc['bufferViews'][accessor['bufferView']]",
+            "        component = {5121: 'B', 5123: 'H', 5125: 'I', 5126: 'f'}[accessor['componentType']]",
+            "        item_size = struct.calcsize('<' + component) * 4",
+            "        stride = int(view.get('byteStride', item_size))",
+            "        start = int(view.get('byteOffset', 0)) + int(accessor.get('byteOffset', 0))",
+            "        return [struct.unpack_from('<' + component * 4, binary, start + i * stride) for i in range(accessor['count'])]",
+            "    return read_vec4(attrs['JOINTS_0']), read_vec4(attrs['WEIGHTS_0'])",
+            "for part in parts:",
+            "    old_names = {obj.name for obj in bpy.data.objects}",
+            "    bpy.ops.import_scene.gltf(filepath=part['path'])",
+            "    added = [obj for obj in bpy.data.objects if obj.name not in old_names]",
+            "    if not added:",
+            "        raise RuntimeError('No objects imported for Actor part: ' + part['name'])",
+            "    collection = bpy.data.collections.new(part['name'])",
+            "    bpy.context.scene.collection.children.link(collection)",
+            "    skin = read_glb_skin(part['path'])",
+            "    for obj in added:",
+            "        for old_collection in list(obj.users_collection):",
+            "            old_collection.objects.unlink(obj)",
+            "        collection.objects.link(obj)",
+            "        obj.name = part['name'] + '_' + obj.name",
+            "        if getattr(obj, 'data', None):",
+            "            obj.data.name = part['name'] + '_' + obj.data.name",
+            "        if obj.type == 'MESH' and skin:",
+            "            joints, weights = skin",
+            "            if len(obj.data.vertices) != len(joints) or len(joints) != len(weights):",
+            "                raise RuntimeError('GLB skin vertex count does not match imported mesh: ' + part['name'])",
+            "            groups = [obj.vertex_groups.new(name=name) for name in bone_names]",
+            "            for vertex_index, (joint_row, weight_row) in enumerate(zip(joints, weights)):",
+            "                for joint_index, weight in zip(joint_row, weight_row):",
+            "                    if weight <= 0.0: continue",
+            "                    if joint_index >= len(groups): raise RuntimeError('GLB joint index exceeds Actor skeleton: ' + part['name'])",
+            "                    groups[joint_index].add([vertex_index], float(weight), 'REPLACE')",
+            "            modifier = obj.modifiers.new('Oasis Shared Rig', 'ARMATURE')",
+            "            modifier.object = arm_obj",
+            "            obj.parent = arm_obj",
+            f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
+        ]
+    )
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    blend_path.parent.mkdir(parents=True, exist_ok=True)
+    script_path = blend_path.with_suffix(".py")
+    script_path.write_text(py_script, encoding="utf-8")
+    try:
+        build_proc = subprocess.run(
+            [str(dcc_exe), "--background", "--python-exit-code", "1", "--python", str(script_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Blender timed out while assembling the Actor; script: {script_path}") from exc
+
+    build_output = "\n".join(part for part in (build_proc.stdout, build_proc.stderr) if part).strip()
+    if build_proc.returncode != 0 or not blend_path.is_file() or blend_path.stat().st_size == 0:
+        detail = build_output[-4000:] or "Blender did not produce the assembly file."
+        raise RuntimeError(f"Blender Actor assembly failed: {detail}")
+
+    script_path.unlink(missing_ok=True)
+    proc = subprocess.Popen(
+        [str(dcc_exe), str(blend_path)],
+        stdin=subprocess.DEVNULL,
+        **_dcc_popen_kwargs(),
+    )
+    pid = proc.pid
+    return {
+        "ok": True,
+        "pid": pid,
+        "dcc_exe": str(dcc_exe),
+        "blend_path": str(blend_path),
+        "mesh_parts": [part["name"] for part in parts],
+        "shared_rig": "OasisHumanoid",
+    }

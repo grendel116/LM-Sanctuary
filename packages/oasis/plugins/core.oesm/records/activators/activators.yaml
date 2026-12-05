@@ -1,0 +1,103 @@
+- record_type: "Activator"
+  local_id: 0x000B00
+  editor_id: "core:activator_sit_lounge"
+  keywords: []
+  data:
+    activator_kind: "sit"
+    posture: "sitting_lounge"
+    prompt: "Sit on Velvet Lounge"
+- record_type: "Activator"
+  local_id: 0x000B01
+  editor_id: "core:activator_sit_poolside"
+  keywords: []
+  data:
+    activator_kind: "sit"
+    posture: "sitting_poolside"
+    prompt: "Sit on Pool Ledge"
+- record_type: "Activator"
+  local_id: 0x000B02
+  editor_id: "core:activator_pickup_cushion"
+  keywords: []
+  data:
+    activator_kind: "pickup"
+    prompt: "Plush Cushion"
+- record_type: "Activator"
+  local_id: 0x000B03
+  editor_id: "core:activator_equip_warhammer"
+  keywords: []
+  data:
+    activator_kind: "pickup"
+    equip_slot: "right_hand"
+    weapon_class: "long"
+    grip_euler_deg: [72.0, 0.0, -24.0]
+    prompt: "Runed Warhammer"
+- record_type: "Activator"
+  local_id: 0x000B04
+  editor_id: "core:activator_wear_silk_wrap"
+  keywords: []
+  data:
+    activator_kind: "interact"
+    prompt: "Wear Silk Sanctuary Wrap"
+- record_type: "Activator"
+  local_id: 0x000B05
+  editor_id: "core:activator_pickup_cairn"
+  keywords: []
+  data:
+    activator_kind: "pickup"
+    prompt: "Basalt Mineral Deposit"
+- record_type: "Activator"
+  local_id: 0x000B06
+  editor_id: "core:activator_inspect_door"
+  keywords: []
+  data:
+    activator_kind: "interact"
+    sound_effects:
+      open: "core:sfx_door_open"
+      close: "core:sfx_door_close"
+    prompt: "Inspect Sealed Stone Door"
+- record_type: "Activator"
+  local_id: 0x000B07
+  editor_id: "core:activator_warm_hands"
+  keywords: []
+  data:
+    activator_kind: "interact"
+    prompt: "Warm Hands at Flame"
+- record_type: "Activator"
+  local_id: 0x000B08
+  editor_id: "core:activator_equip_short_sword"
+  keywords: []
+  data:
+    activator_kind: "pickup"
+    equip_slot: "right_hand"
+    weapon_class: "short"
+    grip_euler_deg: [90.0, 0.0, 0.0]
+    prompt: "Sanctuary Short Sword"
+- record_type: "Activator"
+  local_id: 0x000B09
+  editor_id: "core:activator_equip_recurve_bow"
+  keywords: []
+  data:
+    activator_kind: "pickup"
+    equip_slot: "left_hand"
+    weapon_class: "bow"
+    grip_euler_deg: [42.0, 0.0, 0.0]
+    sound_effects:
+      loose: "core:sfx_bow_loose"
+    prompt: "Sanctuary Recurve Bow"
+- record_type: "Activator"
+  local_id: 0x000B0A
+  editor_id: "core:activator_equip_aegis_shield"
+  keywords: []
+  data:
+    activator_kind: "pickup"
+    equip_slot: "left_hand"
+    weapon_class: "shield"
+    grip_euler_deg: [0.0, 90.0, 0.0]
+    prompt: "Sanctuary Aegis Shield"
+- record_type: "Activator"
+  local_id: 0x000B0B
+  editor_id: "core:activator_display_mount"
+  keywords: []
+  data:
+    activator_kind: "display_mount"
+    prompt: "Hang Equipped Weapon"

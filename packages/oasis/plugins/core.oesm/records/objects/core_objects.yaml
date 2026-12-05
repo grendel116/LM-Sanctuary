@@ -1,0 +1,185 @@
+- record_type: "Object"
+  local_id: 0x000101
+  editor_id: "core:object_stone_chamber_floor"
+  keywords: ["core:kw_architecture"]
+  data:
+    display_name: "Stone Chamber Floor"
+    mesh_archetype: "chamber_floor"
+    mesh_path: "meshes/architecture/chamber_floor.glb"
+    dimensions_m: [14.0, 6.2, 14.0]
+    parts:
+      slab:
+        material_mg: { AlSi: 120000000, Si: 40000000, Ca: 20000000 }
+        pigment_rgb: [0.28, 0.27, 0.32]
+      walls_and_vault:
+        material_mg: { AlSi: 180000000, Ca: 45000000 }
+        pigment_rgb: [0.24, 0.25, 0.31]
+- record_type: "Object"
+  local_id: 0x000102
+  editor_id: "core:object_basalt_pillar"
+  keywords: ["core:kw_architecture"]
+  data:
+    display_name: "Basalt Pillar"
+    mesh_archetype: "pillar_octagonal"
+    mesh_path: "meshes/architecture/basalt_pillar.glb"
+    dimensions_m: [0.85, 5.2, 0.85]
+    collision_flags: 3
+    parts:
+      column:
+        material_mg: { AlSi: 45000000, Si: 15000000 }
+- record_type: "Object"
+  local_id: 0x000103
+  editor_id: "core:object_pool_basin_rim"
+  keywords: ["core:kw_architecture"]
+  data:
+    display_name: "Stone Pool Rim"
+    mesh_archetype: "pool_rim"
+    mesh_path: "meshes/architecture/pool_basin_rim.glb"
+    dimensions_m: [6.8, 0.32, 6.8]
+    activators:
+      - id: "seat_north_west"
+        activator: "core:activator_sit_poolside"
+        offset: [-0.78, 0.14, -3.16]
+      - id: "seat_north"
+        activator: "core:activator_sit_poolside"
+        offset: [0.0, 0.14, -3.16]
+      - id: "seat_north_east"
+        activator: "core:activator_sit_poolside"
+        offset: [0.78, 0.14, -3.16]
+      - id: "seat_south_west"
+        activator: "core:activator_sit_poolside"
+        offset: [-0.78, 0.14, 3.16]
+        facing_yaw_deg: 180.0
+      - id: "seat_south"
+        activator: "core:activator_sit_poolside"
+        offset: [0.0, 0.14, 3.16]
+        facing_yaw_deg: 180.0
+      - id: "seat_south_east"
+        activator: "core:activator_sit_poolside"
+        offset: [0.78, 0.14, 3.16]
+        facing_yaw_deg: 180.0
+      - id: "seat_west"
+        activator: "core:activator_sit_poolside"
+        offset: [-3.16, 0.14, 0.0]
+        facing_yaw_deg: 90.0
+      - id: "seat_east"
+        activator: "core:activator_sit_poolside"
+        offset: [3.16, 0.14, 0.0]
+        facing_yaw_deg: -90.0
+    parts:
+      stone_rim:
+        material_mg: { Ca: 35000000, Si: 15000000 }
+        pigment_rgb: [0.32, 0.35, 0.42]
+- record_type: "Object"
+  local_id: 0x000107
+  editor_id: "core:object_lounge"
+  keywords: ["core:kw_furniture"]
+  data:
+    display_name: "Velvet Lounge"
+    mesh_archetype: "lounge"
+    mesh_path: "meshes/furniture/lounge.glb"
+    dimensions_m: [2.56, 0.86, 1.02]
+    collision_flags: 1
+    activators:
+      - id: "seat_left"
+        activator: "core:activator_sit_lounge"
+        offset: [-0.80, 0.11, 0.16]
+      - id: "seat_center"
+        activator: "core:activator_sit_lounge"
+        offset: [0.0, 0.11, 0.16]
+      - id: "seat_right"
+        activator: "core:activator_sit_lounge"
+        offset: [0.80, 0.11, 0.16]
+    parts:
+      upholstery:
+        material_mg: { Bio: 9600000, HC: 2400000 }
+        pigment_rgb: [0.36, 0.16, 0.56]
+        finish_roughness: 0.78
+      frame:
+        material_mg: { Bio: 6500000, AlSi: 3500000 }
+        pigment_rgb: [0.24, 0.19, 0.26]
+        finish_roughness: 0.68
+- record_type: "Object"
+  local_id: 0x00010A
+  editor_id: "core:object_stone_door"
+  keywords: ["core:kw_architecture"]
+  data:
+    display_name: "Sealed Stone Door"
+    mesh_archetype: "stone_door"
+    mesh_path: "meshes/architecture/stone_door.glb"
+    dimensions_m: [2.4, 3.2, 0.32]
+    activators:
+      - id: "inspect_stone_door"
+        activator: "core:activator_inspect_door"
+        offset: [0.0, 1.35, 0.25]
+    parts:
+      gate_frame:
+        material_mg: { AlSi: 180000000, Fe: 45000000 }
+        surface_coat_mg: { Ex: 80000 }
+        pigment_rgb: [0.22, 0.20, 0.28]
+        finish_roughness: 0.45
+- record_type: "Object"
+  local_id: 0x000506
+  editor_id: "core:object_ember_brazier"
+  keywords: ["core:kw_heat_source", "core:kw_luminous"]
+  data:
+    display_name: "Iron Brazier"
+    mesh_archetype: "brazier_pedestal"
+    mesh_path: "meshes/furniture/ember_brazier.glb"
+    dimensions_m: [0.65, 1.05, 0.65]
+    light: "core:light_ember_brazier"
+    activators:
+      - id: "warm_hands"
+        activator: "core:activator_warm_hands"
+        offset: [0.0, 0.40, 0.0]
+    parts:
+      bowl:
+        material_mg: { Fe: 12000000, Cu: 1500000 }
+        pigment_rgb: [0.24, 0.21, 0.20]
+        finish_roughness: 0.42
+      embers:
+        material_mg: { C: 3500000, S: 120000 }
+        pigment_rgb: [0.92, 0.34, 0.08]
+- record_type: "Object"
+  local_id: 0x000507
+  editor_id: "core:object_wall_sconce"
+  keywords: ["core:kw_furniture"]
+  data:
+    display_name: "Wall Sconce"
+    mesh_archetype: "wall_sconce"
+    mesh_path: "meshes/furniture/wall_sconce.glb"
+    dimensions_m: [0.28, 0.48, 0.32]
+    light: "core:light_wall_sconce"
+    activators:
+      - id: "warm_hands"
+        activator: "core:activator_warm_hands"
+        offset: [0.0, 0.3, 0.1]
+    parts:
+      bracket:
+        material_mg: { Fe: 2400000, Cu: 300000 }
+        pigment_rgb: [0.22, 0.19, 0.17]
+        finish_roughness: 0.45
+      embers:
+        material_mg: { C: 450000, S: 20000 }
+        pigment_rgb: [0.94, 0.42, 0.12]
+- record_type: "Object"
+  local_id: 0x00010B
+  editor_id: "core:object_display_mount"
+  keywords: ["core:kw_furniture"]
+  data:
+    display_name: "Weapon Display Mount"
+    mesh_archetype: "display_mount"
+    mesh_path: "meshes/furniture/display_mount.glb"
+    dimensions_m: [0.8, 1.2, 0.35]
+    activators:
+      - id: "display_slot"
+        activator: "core:activator_display_mount"
+    parts:
+      backing:
+        material_mg: { Bio: 3600000 }
+        pigment_rgb: [0.28, 0.20, 0.15]
+        finish_roughness: 0.72
+      brackets:
+        material_mg: { Fe: 900000 }
+        pigment_rgb: [0.46, 0.42, 0.35]
+        finish_roughness: 0.38

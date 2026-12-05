@@ -1160,6 +1160,30 @@ def verify_verify_extension_and_wrapup_without_build_gate_loop():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_bounded_llm_request_configuration():
+    model_info = {
+        "context_tokens": 32768,
+        "max_output_tokens": 2048,
+        "output_uncapped": False,
+        "supports_reasoning_effort": False,
+    }
+    cfg = {
+        "is_local": False,
+        "routing_policy": "auto",
+        "api_key": "test-key",
+        "base_url": "https://example.invalid/v1",
+        "raw_model": "deep-model",
+        "litellm_model": "openai/deep-model",
+        "fast_litellm_model": "openai/fast-model",
+        "vision_litellm_model": "openai/vision-model",
+    }
+    with mock.patch.object(v1_client, "get_v1_model_info", return_value=model_info):
+        active, fast, deep = openhands_harness.build_openhands_llms(cfg, gear="vision")
+    for llm in (active, fast, deep):
+        assert llm.timeout == openhands_harness._OPENHANDS_LLM_TIMEOUT_SECONDS
+        assert llm.num_retries == 0
+
+
 def verify_transient_502_recovery_and_llm_turn_budget():
     assert openhands_harness._is_transient_llm_error("BadGatewayError status_code=502") is True
     assert openhands_harness._is_transient_llm_error("APIError status_code=401") is False
@@ -1178,7 +1202,7 @@ def verify_transient_502_recovery_and_llm_turn_budget():
             raw_len = int(self.headers.get("Content-Length", "0") or "0")
             body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
             state["posts"] += 1
-            if state["posts"] <= 4:
+            if state["posts"] == 1:
                 err = json.dumps({"error": {"message": "Bad gateway", "type": "server_error"}}).encode("utf-8")
                 self.send_response(502)
                 self.send_header("Content-Type", "application/json")
@@ -1229,7 +1253,7 @@ def verify_transient_502_recovery_and_llm_turn_budget():
         with (
             mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
             mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
-            mock.patch.object(openhands_harness, "_TRANSIENT_RETRY_DELAYS", (0.0, 0.0, 0.0)),
+            mock.patch.object(openhands_harness, "_TRANSIENT_RETRY_DELAYS", (0.0,)),
             mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
             mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
         ):
@@ -1242,7 +1266,7 @@ def verify_transient_502_recovery_and_llm_turn_budget():
                 max_iterations=10,
                 settings_path=str(ps),
             )
-            assert state["posts"] >= 5, state["posts"]
+            assert state["posts"] == 2, state["posts"]
             assert out == "Recovered after 502.", out
     finally:
         srv.shutdown()
@@ -1262,5 +1286,6 @@ if __name__ == "__main__":
     verify_post_mutation_build_gate()
     verify_oasis_form_skill_and_mesh_metrics()
     verify_verify_extension_and_wrapup_without_build_gate_loop()
+    verify_bounded_llm_request_configuration()
     verify_transient_502_recovery_and_llm_turn_budget()
     print("ALL test_openhands_bridge CHECKS PASSED")

@@ -257,10 +257,12 @@ export function estimateRecordLocalBounds(baseRecord) {
     }
     return { min: [-0.18, -0.18, -0.18], max: [0.18, 0.18, 0.18], isEnvironmentShell: false };
   }
-  if (baseRecord.record_type === 'Item') {
+  if (baseRecord.record_type === 'Item' || baseRecord.record_type === 'Object') {
     const cls = baseRecord.data?.item_class;
     const mpath = String(baseRecord.data?.mesh_path || '').toLowerCase();
-    const isFloor = cls === 'Architecture' && (mpath.includes('floor') || String(baseRecord.editor_id || '').includes('floor'));
+    const isFloor =
+      (baseRecord.record_type === 'Object' || cls === 'Architecture') &&
+      (mpath.includes('floor') || String(baseRecord.editor_id || '').includes('floor'));
     const dims = baseRecord.data?.dimensions_m;
     if (Array.isArray(dims) && dims.length >= 3) {
       const hx = Math.max(0.05, Number(dims[0]) * 0.5 || 0.5);

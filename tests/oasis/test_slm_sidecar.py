@@ -86,6 +86,24 @@ class SlmSidecarDialogueTests(unittest.TestCase):
         self.assertEqual(res["action"], "stay")
         self.assertEqual(res["speech"], "Welcome back to the Sanctuary.")
 
+    def test_periodic_messages_allow_repeated_remarks(self):
+        msgs = slm_sidecar.build_slm_messages(
+            card={"name": "Sebile", "personality": "Warm and observant"},
+            inline_persona=None,
+            package_id="sanctuary:pkg_sebile_package",
+            goal_directive="Relax by the dark pool.",
+            allowed_actions=["stay", "wade"],
+            action_priorities=None,
+            perception={"actor_posture": "sitting_poolside", "visitor_dist_m": 3.2},
+            player_message=None,
+            history=[{"role": "assistant", "content": "I'm here. It's safe."}],
+            trigger="periodic",
+        )
+        # Retro repeats are welcome: the prompt must not suppress them.
+        self.assertIn("brief remark if natural", msgs[-1]["content"])
+        self.assertNotIn("Never repeat", msgs[-1]["content"])
+        self.assertEqual("I'm here. It's safe.", msgs[1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

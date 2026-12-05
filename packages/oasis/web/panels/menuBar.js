@@ -10,7 +10,11 @@ function buildMenus(state, actions) {
         { label: 'Save Staged Cell Edits (staging.oesl)', shortcut: 'Ctrl+S', onSelect: actions.saveStagedCell },
         { label: 'Validate & Compile Archive (.opak)', shortcut: 'Ctrl+Shift+B', onSelect: actions.compileArchive },
         { type: 'sep' },
-        { label: 'Reload Catalog', onSelect: actions.reloadCatalog },
+        {
+          label: 'Reload Oasis',
+          disabled: Boolean(state.compileProgress?.active),
+          onSelect: actions.reloadOasis,
+        },
       ],
     },
     {
@@ -149,6 +153,7 @@ export function renderMenuBar(hostEl, { state, actions, statusText, onLaunchOrSt
         itemBtn.type = 'button';
         itemBtn.className = 'oasis-menu-item';
         itemBtn.setAttribute('role', 'menuitem');
+        itemBtn.disabled = Boolean(item.disabled);
 
         const chk = doc.createElement('span');
         chk.className = 'oasis-menu-check';

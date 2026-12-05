@@ -17,7 +17,34 @@ import {
   snapValue,
 } from './gizmoMath.js';
 import { ELEMENTAL_PBR_WGSL, POST_TONEMAP_WGSL } from './shaders/elementalPbrWgsl.js';
-import { evaluateMorphedGlb, fetchGlbMesh, loadRgbaTextureFromUrl } from './glbLoader.js';
+import {
+  clearAssetCaches,
+  evaluateMorphedGlb,
+  fetchGlbMesh,
+  loadRgbaTextureFromUrl,
+} from './glbLoader.js';
+
+const SKIN_ACTOR_SLOTS = new Set([
+  'body',
+  'torso',
+  'head',
+  'ears',
+  'arm_l',
+  'arm_r',
+  'leg_l',
+  'leg_r',
+  'hand_l',
+  'hand_r',
+  'foot_l',
+  'foot_r',
+  'genital',
+  'seam_cover',
+]);
+
+function isSkinActorSlot(slot) {
+  const name = String(slot || '').toLowerCase();
+  return SKIN_ACTOR_SLOTS.has(name) || name.startsWith('seam_');
+}
 
 function quatNormalize(q) {
   const n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
@@ -315,6 +342,7 @@ function resolveEffectiveRefs(cell, liveRefTransform) {
           position: liveRefTransform.position ? [...liveRefTransform.position] : ref.position,
           rotation_deg: liveRefTransform.rotation_deg ? [...liveRefTransform.rotation_deg] : ref.rotation_deg,
           scale: liveRefTransform.scale ?? ref.scale,
+          body_morph_weights: liveRefTransform.body_morph_weights ?? ref.body_morph_weights,
         }
       : ref
   );
@@ -374,6 +402,18 @@ function computePartMaterialHints(parts, fallbackSkin = null) {
   return { elemRatios, pigment, finishRoughness, skinPaths: hasAnyMap ? maps : null };
 }
 
+function bodyPresetMorphWeights(records, presetName, bodyMeshPath, slot) {
+  if (!presetName || !bodyMeshPath) return null;
+  const preset = records.find(
+    (record) =>
+      record.record_type === 'BodyPreset' &&
+      record.data?.display_name === presetName &&
+      record.data?.body_mesh_path === bodyMeshPath
+  );
+  const weights = preset?.data?.morph_weights?.[slot];
+  return weights && Object.keys(weights).length ? weights : null;
+}
+
 export function collectPreviewDraws(state, animTimeOverride = null) {
   const { catalog, previewMode, activeCellId, selectedObjectId, selectedRefId, liveRefTransform } = state;
   const defaultGrade = {
@@ -394,7 +434,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
 
   if (previewMode === 'object' && selectedObjectId) {
     const rec = byId.get(selectedObjectId);
-    if (rec?.record_type === 'Item') {
+    if (rec?.record_type === 'Item' || rec?.record_type === 'Object') {
       const hints = computePartMaterialHints(rec.data?.parts);
       draws.push({
         meshPath: rec.data?.mesh_path || null,
@@ -403,7 +443,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         rotDeg: [0, 0, 0],
         scale: [1, 1, 1],
         albedo: hints.pigment || [0.65, 0.63, 0.60],
-        metallic: rec.data?.item_class === 'Weapon' || rec.data?.item_class === 'Armor' ? 0.8 : 0.12,
+        metallic:
+          rec.data?.item_class === 'Weapon' || rec.data?.item_class === 'Armor' ? 0.8 : 0.12,
         roughness: hints.finishRoughness ?? 0.4,
         tempK: 294.15,
         flux: 0.25,
@@ -413,6 +454,28 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         matClass: 0.0,
         elemRatios: hints.elemRatios,
       });
+      if (rec.record_type === 'Object' && rec.data?.light) {
+        const lightRecord = byId.get(rec.data.light);
+        if (lightRecord?.record_type === 'Light') {
+          const emitPos = lightRecord.data?.emit_offset || [0, 0, 0];
+          lights.push(resolveLightRecord(lightRecord, emitPos, [0, 0, 0]));
+          draws.push({
+            meshPath: null,
+            pos: emitPos,
+            rotDeg: [0, 0, 0],
+            scale: [0.14, 0.14, 0.14],
+            albedo: [1.0, 0.88, 0.35],
+            metallic: 0.0,
+            roughness: 0.2,
+            tempK: Math.max(1400, lightRecord.data?.heat_temp_k || 1400),
+            flux: 1.5,
+            thinFilm: 0.0,
+            isWater: 0.0,
+            isWing: 0.0,
+            matClass: 0.0,
+          });
+        }
+      }
     } else if (rec?.record_type === 'Actor') {
       const isSebile = rec.editor_id.includes('sebile');
       const skinPaths = {
@@ -422,6 +485,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       };
       const bodyPartsObj = rec.data?.body_parts && !Array.isArray(rec.data.body_parts) ? rec.data.body_parts : {};
       const hints = computePartMaterialHints(rec.data?.body_parts, skinPaths);
+      const preset = rec.data?.body_preset || null;
+      const bodyMeshPath = rec.data?.body_meshes?.body || null;
       for (const [part, mpath] of Object.entries(rec.data?.body_meshes || {})) {
         const pSpec = bodyPartsObj[part] || null;
         const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
@@ -432,12 +497,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               emissive: pSpec.emissive_map || null,
             }
           : null;
-        const isSkin = part === 'body' || part === 'head' || part === 'ears';
+        const isSkin = isSkinActorSlot(part);
         const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
         draws.push({
           meshPath: mpath,
-          bodyPreset: rec.data?.body_preset || null,
+          bodyPreset: preset,
           bodyWeight: rec.data?.body_weight ?? 0.5,
+          morphWeights: bodyPresetMorphWeights(records, preset, bodyMeshPath, part),
           skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
           pos: [0, 0, 0],
           rotDeg: [0, 0, 0],
@@ -501,6 +567,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             ? actorRec.data.body_parts
             : {};
         const hints = computePartMaterialHints(actorRec.data?.body_parts, skinPaths);
+        const preset = actorRec.data?.body_preset || null;
+        const bodyMeshPath = actorRec.data?.body_meshes?.body || null;
         for (const [part, mpath] of Object.entries(actorRec.data?.body_meshes || {})) {
           const pSpec = bodyPartsObj[part] || null;
           const pMaps =
@@ -512,12 +580,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
                   emissive: pSpec.emissive_map || null,
                 }
               : null;
-          const isSkin = part === 'body' || part === 'head' || part === 'ears';
+          const isSkin = isSkinActorSlot(part);
           const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
           draws.push({
             meshPath: mpath,
-            bodyPreset: actorRec.data?.body_preset || null,
+            bodyPreset: preset,
             bodyWeight: actorRec.data?.body_weight ?? 0.5,
+            morphWeights: bodyPresetMorphWeights(records, preset, bodyMeshPath, part),
             skinPaths: pMaps || (isSkin ? hints.skinPaths || skinPaths : null),
             pos: [0, 0, 0],
             rotDeg: [0, 0, 0],
@@ -823,6 +892,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const hints = computePartMaterialHints(base.data?.body_parts, skinPaths);
       const preset = ref.body_preset ?? base.data?.body_preset ?? null;
       const weight = ref.body_weight ?? base.data?.body_weight ?? 0.5;
+      const bodyMeshPath = base.data?.body_meshes?.body || null;
       for (const [part, mpath] of Object.entries(base.data?.body_meshes || {})) {
         const pSpec = bodyPartsObj[part] || null;
         const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
@@ -833,7 +903,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               emissive: pSpec.emissive_map || null,
             }
           : null;
-        const isSkin = part === 'body' || part === 'head' || part === 'ears';
+        const isSkin = isSkinActorSlot(part);
         const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
         draws.push({
           refId: ref.ref_id,
@@ -841,6 +911,9 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           meshPath: mpath,
           bodyPreset: preset,
           bodyWeight: weight,
+          morphWeights:
+            ref.body_morph_weights?.[part] ||
+            bodyPresetMorphWeights(records, preset, bodyMeshPath, part),
           skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
           pos,
           rotDeg,
@@ -880,7 +953,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
-    } else if (base.record_type === 'Item') {
+    } else if (base.record_type === 'Item' || base.record_type === 'Object') {
+      const isItem = base.record_type === 'Item';
       const hints = computePartMaterialHints(base.data?.parts);
       draws.push({
         refId: ref.ref_id,
@@ -894,10 +968,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           ? [1.0, 0.85, 0.25]
           : hints.pigment
             ? hints.pigment
-            : base.data?.item_class === 'Furniture'
+            : isItem && base.data?.item_class === 'Furniture'
               ? [0.42, 0.24, 0.52]
               : [0.44, 0.41, 0.39],
-        metallic: base.data?.item_class === 'Weapon' || base.data?.item_class === 'Armor' ? 0.85 : 0.05,
+        metallic:
+            isItem && (base.data?.item_class === 'Weapon' || base.data?.item_class === 'Armor')
+              ? 0.85
+              : 0.05,
         roughness: hints.finishRoughness ?? 0.65,
         tempK: ref.initial_temp_k || 294.15,
         flux: isSel ? 0.6 : 0.0,
@@ -909,6 +986,23 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       });
 
       const mpath = base.data?.mesh_path || '';
+      if (!isItem && base.data?.light) {
+        const lightRecord = byId.get(base.data.light);
+        if (lightRecord?.record_type === 'Light') {
+          const off = lightRecord.data?.emit_offset || [0, 0, 0];
+          const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
+          const sy = Math.sin(yaw);
+          const cy = Math.cos(yaw);
+          const ox = off[0] * cy + off[2] * sy;
+          const oz = -off[0] * sy + off[2] * cy;
+          const emitWorldPos = [
+            pos[0] + ox * sc,
+            pos[1] + off[1] * sc,
+            pos[2] + oz * sc,
+          ];
+          lights.push(resolveLightRecord(lightRecord, emitWorldPos, rotDeg));
+        }
+      }
       for (const rule of rules) {
         const recMatch = (rule.records || []).includes(base.editor_id);
         const modMatch = mpath && (rule.models || []).includes(mpath);
@@ -1068,13 +1162,20 @@ export function mountWebGpuViewport(
   let startRay = null;
   let startRefSnapshot = null;
   let latestLivePatch = null;
+  let lastAssetRev = null;
   const gpuMeshes = new Map();
-  const drawMeshKey = (d) =>
-    d.meshPath
-      ? d.bodyPreset
-        ? `${d.meshPath}::${d.bodyPreset}::${Number(d.bodyWeight ?? 0.5).toFixed(2)}`
-        : d.meshPath
-      : null;
+  const drawMeshKey = (d) => {
+    if (!d.meshPath) return null;
+    const weights = d.morphWeights
+      ? Object.entries(d.morphWeights)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, value]) => `${name}:${Number(value).toFixed(3)}`)
+          .join(',')
+      : '';
+    return d.bodyPreset
+      ? `${d.meshPath}::${d.bodyPreset}::${Number(d.bodyWeight ?? 0.5).toFixed(2)}::${weights}`
+      : `${d.meshPath}::${weights}`;
+  };
 
   const getViewportCssSize = () => {
     const rect = canvas.getBoundingClientRect?.() || wrap.getBoundingClientRect?.();
@@ -1451,18 +1552,19 @@ export function mountWebGpuViewport(
       const pendingSkins = new Set();
       const getSkinBindGroup = (skinPaths) => {
         if (!skinPaths || (!skinPaths.albedo && !skinPaths.normal && !skinPaths.sss && !skinPaths.emissive)) return defaultSkinBg;
-        const key = `${skinPaths.albedo || ''}|${skinPaths.normal || ''}|${skinPaths.sss || ''}|${skinPaths.emissive || ''}`;
+        const assetRev = Number(getState().assetRev) || 0;
+        const key = `${assetRev}|${skinPaths.albedo || ''}|${skinPaths.normal || ''}|${skinPaths.sss || ''}|${skinPaths.emissive || ''}`;
         if (skinBgCache.has(key)) return skinBgCache.get(key);
         if (!pendingSkins.has(key)) {
           pendingSkins.add(key);
           void Promise.all([
-            loadRgbaTextureFromUrl(device, skinPaths.albedo),
-            loadRgbaTextureFromUrl(device, skinPaths.normal),
-            loadRgbaTextureFromUrl(device, skinPaths.sss),
-            loadRgbaTextureFromUrl(device, skinPaths.emissive),
+            loadRgbaTextureFromUrl(device, skinPaths.albedo, assetRev),
+            loadRgbaTextureFromUrl(device, skinPaths.normal, assetRev),
+            loadRgbaTextureFromUrl(device, skinPaths.sss, assetRev),
+            loadRgbaTextureFromUrl(device, skinPaths.emissive, assetRev),
           ]).then(([a, n, s, e]) => {
             pendingSkins.delete(key);
-            if (!destroyed) {
+            if (!destroyed && (Number(getState().assetRev) || 0) === assetRev) {
               skinBgCache.set(
                 key,
                 device.createBindGroup({
@@ -1624,6 +1726,23 @@ export function mountWebGpuViewport(
         }
 
         const st = getState();
+        const assetRev = Number(st.assetRev) || 0;
+        if (assetRev !== lastAssetRev) {
+          const fallbackMesh = gpuMeshes.get('__box__');
+          for (const [key, mesh] of gpuMeshes) {
+            if (key !== '__box__') {
+              mesh.vbuf.destroy();
+              mesh.ibuf.destroy();
+            }
+          }
+          gpuMeshes.clear();
+          if (fallbackMesh) gpuMeshes.set('__box__', fallbackMesh);
+          pendingMeshes.clear();
+          skinBgCache.clear();
+          pendingSkins.clear();
+          clearAssetCaches();
+          lastAssetRev = assetRev;
+        }
         let evalAnimT = null;
         if (st.previewMode === 'object' && st.animEditor) {
           const dur = Math.max(0.05, Number(st.animEditor.durationS) || 0.6);
@@ -1683,12 +1802,16 @@ export function mountWebGpuViewport(
         for (const d of draws) {
           const meshKey = drawMeshKey(d);
           d._meshKey = meshKey;
-          if (d.meshPath && !gpuMeshes.has(meshKey) && !pendingMeshes.has(meshKey)) {
-            pendingMeshes.add(meshKey);
-            void fetchGlbMesh(`${d.meshPath}?rev=${st.assetRev || 0}`).then((parsed) => {
-              pendingMeshes.delete(meshKey);
-              if (parsed && !destroyed) {
-                uploadMesh(meshKey, evaluateMorphedGlb(parsed, d.bodyPreset, d.bodyWeight));
+          const pendingKey = `${assetRev}:${meshKey}`;
+          if (d.meshPath && !gpuMeshes.has(meshKey) && !pendingMeshes.has(pendingKey)) {
+            pendingMeshes.add(pendingKey);
+            void fetchGlbMesh(`${d.meshPath}?rev=${assetRev}`).then((parsed) => {
+              pendingMeshes.delete(pendingKey);
+              if (parsed && !destroyed && (Number(getState().assetRev) || 0) === assetRev) {
+                uploadMesh(
+                  meshKey,
+                  evaluateMorphedGlb(parsed, d.bodyPreset, d.bodyWeight, d.morphWeights)
+                );
               }
             });
           }

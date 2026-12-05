@@ -429,7 +429,23 @@ pub fn gen_chamber_floor_glb() -> GlbMesh {
                         room_ref,
                         0.5,
                     );
+                    b.push_inward_quad(
+                        to_world(x0, ya0, d_alc),
+                        to_world(x1, ya1, d_alc),
+                        to_world(x1, y_top, d_alc),
+                        to_world(x0, y_top, d_alc),
+                        room_ref,
+                        0.5,
+                    );
                 }
+                b.push_inward_quad(
+                    to_world(au0, y_top, 0.0),
+                    to_world(au1, y_top, 0.0),
+                    to_world(au1, y_top, d_alc),
+                    to_world(au0, y_top, d_alc),
+                    room_ref,
+                    0.5,
+                );
             } else {
                 // Solid ashlar wall bay
                 b.push_inward_quad(
@@ -440,6 +456,36 @@ pub fn gen_chamber_floor_glb() -> GlbMesh {
                     room_ref,
                     0.5,
                 );
+            }
+
+            if !is_center || !has_alcove {
+                let fill_depth = -0.06;
+                for (side_u0, side_u1) in [(u0, uc - bay_r), (uc + bay_r, u1)] {
+                    b.push_inward_quad(
+                        to_world(side_u0, y0, fill_depth),
+                        to_world(side_u1, y0, fill_depth),
+                        to_world(side_u1, y_top, fill_depth),
+                        to_world(side_u0, y_top, fill_depth),
+                        room_ref,
+                        0.5,
+                    );
+                }
+                for s in 0..arch_segs {
+                    let a0 = (s as f32 / arch_segs as f32) * std::f32::consts::PI;
+                    let a1 = ((s + 1) as f32 / arch_segs as f32) * std::f32::consts::PI;
+                    let x0 = uc - bay_r * a0.cos();
+                    let ya0 = y_spring + bay_r * 0.55 * a0.sin();
+                    let x1 = uc - bay_r * a1.cos();
+                    let ya1 = y_spring + bay_r * 0.55 * a1.sin();
+                    b.push_inward_quad(
+                        to_world(x0, y0, fill_depth),
+                        to_world(x1, y0, fill_depth),
+                        to_world(x1, ya1, fill_depth),
+                        to_world(x0, ya0, fill_depth),
+                        room_ref,
+                        0.5,
+                    );
+                }
             }
         }
     };
@@ -483,6 +529,16 @@ pub fn gen_chamber_floor_glb() -> GlbMesh {
                 0.35,
             );
         }
+    }
+    let cap_center = b.push_v(0.0, 6.4, 0.0, 0.5, 0.5);
+    for ai in 0..a_segs {
+        let a0 = (ai as f32 / a_segs as f32) * TAU;
+        let a1 = ((ai + 1) as f32 / a_segs as f32) * TAU;
+        let (s0, c0) = a0.sin_cos();
+        let (s1, c1) = a1.sin_cos();
+        let v0 = b.push_v(c0 * oculus_r, 6.4, s0 * oculus_r, 0.5 + c0 * 0.5, 0.5 + s0 * 0.5);
+        let v1 = b.push_v(c1 * oculus_r, 6.4, s1 * oculus_r, 0.5 + c1 * 0.5, 0.5 + s1 * 0.5);
+        b.push_tri(cap_center, v0, v1);
     }
     // Stone oculus collar ring
     for ai in 0..a_segs {
@@ -604,7 +660,7 @@ pub fn gen_ember_brazier_glb() -> GlbMesh {
     b.build()
 }
 
-pub fn gen_poolside_lounge_glb() -> GlbMesh {
+pub fn gen_lounge_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
     // Recessed carved plinth + upholstered deck + 3 tailored seat cushions + 3 angled backrest cushions + capped bolsters
     b.add_box([0.0, -0.31, 0.0], [2.46, 0.14, 0.96]);
@@ -660,6 +716,16 @@ pub fn gen_wall_sconce_glb() -> GlbMesh {
         14,
     );
     b.add_ellipsoid([0.0, 0.22, 0.08], [0.085, 0.055, 0.085], 4, 12);
+    b.build()
+}
+
+pub fn gen_display_mount_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_box([0.0, 0.0, -0.26], [0.68, 1.12, 0.08]);
+    b.add_box([-0.25, 0.0, -0.14], [0.06, 0.84, 0.16]);
+    b.add_box([0.25, 0.0, -0.14], [0.06, 0.84, 0.16]);
+    b.add_box([0.0, 0.34, -0.12], [0.72, 0.08, 0.20]);
+    b.add_box([0.0, -0.30, -0.12], [0.72, 0.08, 0.20]);
     b.build()
 }
 
@@ -1043,7 +1109,7 @@ pub fn gen_basalt_cairn_glb() -> GlbMesh {
     b.build()
 }
 
-pub fn gen_interior_castle_door_glb() -> GlbMesh {
+pub fn gen_stone_door_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
     // Ornate arched basalt & iron-bound double gate (2.4m wide, 3.2m tall)
     b.add_box([-1.05, 1.45, 0.0], [0.36, 2.90, 0.40]);
@@ -1060,6 +1126,84 @@ pub fn gen_interior_castle_door_glb() -> GlbMesh {
     b.build()
 }
 
+// ---- Modular building kit (2.0m grid, 3.0m story) ----
+
+pub fn gen_floor_tile_2m_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_box([0.0, 0.1, 0.0], [2.0, 0.2, 2.0]);
+    b.build()
+}
+
+pub fn gen_wall_segment_2m_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_box([0.0, 1.5, 0.0], [2.0, 3.0, 0.28]);
+    b.build()
+}
+
+pub fn gen_wall_window_2m_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    let t = 0.22f32; // thickness
+    // Wall spans x -1..1, y 0..3. Window opening: x -0.6..0.6, y 0.9..2.1.
+    // Below sill, above lintel, left, right.
+    b.add_box([0.0, 0.45, 0.0], [2.0, 0.9, t]);
+    b.add_box([0.0, 2.55, 0.0], [2.0, 0.9, t]);
+    b.add_box([-0.8, 1.5, 0.0], [0.4, 1.2, t]);
+    b.add_box([0.8, 1.5, 0.0], [0.4, 1.2, t]);
+    // Sill and lintel frames.
+    b.add_box([0.0, 0.95, 0.0], [1.4, 0.1, t + 0.08]);
+    b.add_box([0.0, 2.05, 0.0], [1.4, 0.1, t + 0.08]);
+    b.build()
+}
+
+pub fn gen_wall_doorway_2m_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    let t = 0.22f32;
+    // Side columns: opening x -0.55..0.55, height 2.2.
+    b.add_box([-0.775, 1.5, 0.0], [0.45, 3.0, t]);
+    b.add_box([0.775, 1.5, 0.0], [0.45, 3.0, t]);
+    // Stepped-box arch voussoirs above the opening up to y = 3.0.
+    for (i, (half_span, y)) in [(0.62f32, 2.25f32), (0.52, 2.55), (0.40, 2.85)]
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        let width = half_span * 2.0;
+        let _ = i;
+        b.add_box([0.0, y, 0.0], [width, 0.3, t]);
+    }
+    b.build()
+}
+
+pub fn gen_roof_slab_2m_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_box([0.0, 0.12, 0.0], [2.0, 0.24, 2.0]);
+    b.build()
+}
+
+pub fn gen_stair_flight_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    // 12 treads: 0.25m riser/tread, 2m wide, run +3m along +x, rise +3m along +y.
+    // Bottom step starts x 0..0.25 at y 0..0.25.
+    for i in 0..12 {
+        let x = 0.125 + (i as f32) * 0.25;
+        let y = 0.125 + (i as f32) * 0.25;
+        b.add_box([x, y, 0.0], [0.25, 0.25, 2.0]);
+    }
+    // Stringers.
+    b.add_box([1.5, 1.35, -1.0], [3.35, 0.3, 0.08]);
+    b.add_box([1.5, 1.35, 1.0], [3.35, 0.3, 0.08]);
+    b.build()
+}
+
+pub fn gen_bridge_deck_2m_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    b.add_box([0.0, 0.0, 0.0], [2.0, 0.24, 2.0]);
+    // Side beams along x.
+    b.add_box([0.0, -0.2, -0.95], [2.0, 0.2, 0.1]);
+    b.add_box([0.0, -0.2, 0.95], [2.0, 0.2, 0.1]);
+    b.build()
+}
+
 pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String> {
     let core_m = plugins_dir.join("core.oesm/meshes");
     let sanc_m = plugins_dir.join("sanctuary.oesp/meshes");
@@ -1072,12 +1216,20 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
 
     let files = [
         (core_m.join("architecture/chamber_floor.glb"), gen_chamber_floor_glb().to_glb_bytes()),
+        (core_m.join("architecture/floor_tile_2m.glb"), gen_floor_tile_2m_glb().to_glb_bytes()),
+        (core_m.join("architecture/wall_segment_2m.glb"), gen_wall_segment_2m_glb().to_glb_bytes()),
+        (core_m.join("architecture/wall_window_2m.glb"), gen_wall_window_2m_glb().to_glb_bytes()),
+        (core_m.join("architecture/wall_doorway_2m.glb"), gen_wall_doorway_2m_glb().to_glb_bytes()),
+        (core_m.join("architecture/roof_slab_2m.glb"), gen_roof_slab_2m_glb().to_glb_bytes()),
+        (core_m.join("architecture/stair_flight.glb"), gen_stair_flight_glb().to_glb_bytes()),
+        (core_m.join("architecture/bridge_deck_2m.glb"), gen_bridge_deck_2m_glb().to_glb_bytes()),
         (core_m.join("architecture/basalt_pillar.glb"), gen_basalt_pillar_glb().to_glb_bytes()),
         (core_m.join("architecture/pool_basin_rim.glb"), gen_pool_rim_glb().to_glb_bytes()),
         (core_m.join("furniture/plush_cushion.glb"), gen_plush_cushion_glb().to_glb_bytes()),
         (core_m.join("furniture/ember_brazier.glb"), gen_ember_brazier_glb().to_glb_bytes()),
-        (core_m.join("furniture/poolside_lounge.glb"), gen_poolside_lounge_glb().to_glb_bytes()),
+        (core_m.join("furniture/lounge.glb"), gen_lounge_glb().to_glb_bytes()),
         (core_m.join("furniture/wall_sconce.glb"), gen_wall_sconce_glb().to_glb_bytes()),
+        (core_m.join("furniture/display_mount.glb"), gen_display_mount_glb().to_glb_bytes()),
         (core_m.join("weapons/runed_warhammer.glb"), gen_warhammer_glb(skel.as_ref()).to_glb_bytes()),
         (sanc_m.join("weapons/sanctuary_short_sword.glb"), gen_short_sword_glb().to_glb_bytes()),
         (sanc_m.join("weapons/sanctuary_recurve_bow.glb"), gen_recurve_bow_glb().to_glb_bytes()),
@@ -1088,9 +1240,10 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
         (core_m.join("monsters/ember_wisp.glb"), gen_ember_wisp_glb().to_glb_bytes()),
         (core_m.join("monsters/basalt_construct.glb"), gen_basalt_construct_glb().to_glb_bytes()),
         (core_m.join("props/basalt_cairn.glb"), gen_basalt_cairn_glb().to_glb_bytes()),
-        (sanc_m.join("architecture/interior_castle_door.glb"), gen_interior_castle_door_glb().to_glb_bytes()),
+        (core_m.join("architecture/stone_door.glb"), gen_stone_door_glb().to_glb_bytes()),
         (core_m.join("actors/humanoid/female_body.glb"), crate::actor_sculpt::gen_stylized_humanoid_body_glb(true, skel.as_ref()).to_glb_bytes()),
         (core_m.join("actors/humanoid/male_body.glb"), crate::actor_sculpt::gen_stylized_humanoid_body_glb(false, skel.as_ref()).to_glb_bytes()),
+        (core_m.join("actors/humanoid/male_genitals.glb"), crate::actor_sculpt::gen_stylized_humanoid_genitals_glb(skel.as_ref()).to_glb_bytes()),
         (core_m.join("actors/humanoid/female_head.glb"), crate::actor_sculpt::gen_stylized_head_glb(true, skel.as_ref()).to_glb_bytes()),
         (core_m.join("actors/humanoid/male_head.glb"), crate::actor_sculpt::gen_stylized_head_glb(false, skel.as_ref()).to_glb_bytes()),
         (core_m.join("actors/humanoid/female_eyes.glb"), crate::actor_sculpt::gen_stylized_eyes_glb(true, skel.as_ref()).to_glb_bytes()),
@@ -1194,13 +1347,46 @@ mod tests {
         let max_y = chamber.vertices.iter().map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
         assert!(max_y > 6.2, "chamber vault max_y={max_y}");
         assert!(chamber.indices.len() > 600);
+        for expected in [[0.0, 4.6, -8.25], [-8.25, 4.6, 0.0], [8.25, 4.6, 0.0]] {
+            let has_closure_vertex = chamber.vertices.iter().any(|v| {
+                (0..3).all(|axis| (v.pos[axis] - expected[axis]).abs() < 1e-4)
+            });
+            assert!(has_closure_vertex, "alcove ceiling closure missing at {expected:?}");
+        }
+        for expected in [
+            [-4.7, 0.2, -6.94],
+            [4.7, 0.2, -6.94],
+            [-4.7, 0.2, 6.94],
+            [0.0, 0.2, 6.94],
+            [4.7, 0.2, 6.94],
+            [-6.94, 0.2, -4.7],
+            [-6.94, 0.2, 4.7],
+            [6.94, 0.2, -4.7],
+            [6.94, 0.2, 4.7],
+        ] {
+            let has_arch_infill = chamber.vertices.iter().any(|v| {
+                (0..3).all(|axis| (v.pos[axis] - expected[axis]).abs() < 1e-4)
+            });
+            assert!(has_arch_infill, "open arch infill missing at {expected:?}");
+        }
+        let cap_center = chamber
+            .vertices
+            .iter()
+            .position(|v| v.pos == [0.0, 6.4, 0.0])
+            .expect("ceiling oculus cap center");
+        assert_eq!(
+            chamber.indices.iter().filter(|&&i| i as usize == cap_center).count(),
+            24,
+            "ceiling oculus must be covered by the cap fan"
+        );
 
         for mesh in [
             gen_pool_rim_glb(),
             gen_plush_cushion_glb(),
             gen_ember_brazier_glb(),
-            gen_poolside_lounge_glb(),
+            gen_lounge_glb(),
             gen_wall_sconce_glb(),
+            gen_display_mount_glb(),
             gen_warhammer_glb(None),
             gen_short_sword_glb(),
             gen_recurve_bow_glb(),
@@ -1210,7 +1396,7 @@ mod tests {
             gen_ember_wisp_glb(),
             gen_basalt_construct_glb(),
             gen_basalt_cairn_glb(),
-            gen_interior_castle_door_glb(),
+            gen_stone_door_glb(),
         ] {
             let parsed = GlbMesh::from_glb_bytes(&mesh.to_glb_bytes()).unwrap();
             assert!(!parsed.vertices.is_empty());
@@ -1228,8 +1414,8 @@ mod tests {
         let cushion = gen_plush_cushion_glb();
         assert!(cushion.indices.len() > 1200, "cushion should include stitched perimeter seam quads");
 
-        // Couch swept-tube bolster armrests must have outward-facing radial normals
-        let lounge = gen_poolside_lounge_glb();
+        // Lounge swept-tube bolster armrests must have outward-facing radial normals
+        let lounge = gen_lounge_glb();
         let mut outer_arm_verts = 0usize;
         for v in &lounge.vertices {
             if v.pos[0].abs() > 1.24 && (v.pos[1] - 0.12).abs() < 0.03 && v.pos[2].abs() < 0.20 {

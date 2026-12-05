@@ -379,13 +379,17 @@ export async function downloadSlmModel(modelId) {
 
 async function apiJson(url, opts = {}) {
   const { timeoutMs = 25000, ...fetchOpts } = opts;
+  const isFormData = typeof FormData === 'function' && fetchOpts.body instanceof FormData;
   const canAbort = typeof AbortController === 'function' && !fetchOpts.signal && timeoutMs > 0;
   const controller = canAbort ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let res;
   try {
     res = await fetch(url, {
-      headers: { 'content-type': 'application/json', ...(fetchOpts.headers || {}) },
+      headers: {
+        ...(!isFormData ? { 'content-type': 'application/json' } : {}),
+        ...(fetchOpts.headers || {}),
+      },
       ...(controller ? { signal: controller.signal } : {}),
       ...fetchOpts,
     });
@@ -432,13 +436,17 @@ export async function refreshCkCatalog(cellId = oasisStore.get().activeCellId) {
 }
 
 
-export async function validateAndCompileOasis() {
+export async function validateAndCompileOasis({ reloadAssets = false } = {}) {
   if (oasisStore.get().compileProgress?.active) {
     return oasisStore.get().validation;
   }
   clearSaveNoticeTimer();
   oasisStore.set({
-    compileProgress: { active: true, pct: 24, label: 'Validating plugins…' },
+    compileProgress: {
+      active: true,
+      pct: 24,
+      label: reloadAssets ? 'Validating Oasis…' : 'Validating plugins…',
+    },
     saveNotice: null,
   });
   try {
@@ -448,7 +456,10 @@ export async function validateAndCompileOasis() {
         validation,
         compileProgress: { active: false, pct: 0, label: '' },
       });
-      notifyCkFeedback('error', `Validation failed (${validation.errors?.length || 1} issue)`);
+      notifyCkFeedback(
+        'error',
+        `${reloadAssets ? 'Oasis reload blocked' : 'Validation failed'} (${validation.errors?.length || 1} issue)`
+      );
       return validation;
     }
     oasisStore.set({
@@ -457,21 +468,32 @@ export async function validateAndCompileOasis() {
     });
     const compiled = await apiJson('/api/oasis/compile', { method: 'POST', body: '{}' });
     oasisStore.set({
-      compileProgress: { active: true, pct: 90, label: 'Reloading catalog…' },
+      compileProgress: {
+        active: true,
+        pct: 90,
+        label: reloadAssets ? 'Reloading Oasis assets…' : 'Reloading catalog…',
+      },
     });
     await refreshCkCatalog();
-    oasisStore.set({
+    oasisStore.set((prev) => ({
       compileProgress: { active: false, pct: 100, label: '' },
-    });
+      ...(reloadAssets
+        ? { assetRev: (prev.assetRev || 0) + 1, liveRefTransform: null }
+        : {}),
+    }));
     const recCount = oasisStore.get().catalog?.records?.length ?? 0;
+    const recordLabel = recCount === 1 ? 'record' : 'records';
     const msTag = compiled?.compile_ms != null ? ` (${compiled.compile_ms} ms)` : '';
-    notifyCkFeedback('ok', `Compiled world.opak · ${recCount} records${msTag}`);
+    notifyCkFeedback(
+      'ok',
+      `${reloadAssets ? 'Oasis reloaded' : 'Compiled world.opak'} · ${recCount} ${recordLabel}${msTag}`
+    );
     return validation;
   } catch (err) {
     oasisStore.set({
       compileProgress: { active: false, pct: 0, label: '' },
     });
-    notifyCkFeedback('error', `Compile failed: ${err.message}`);
+    notifyCkFeedback('error', `${reloadAssets ? 'Oasis reload' : 'Compile'} failed: ${err.message}`);
     throw err;
   }
 }
@@ -868,6 +890,49 @@ export async function importExternalGlbObject(payload) {
   }
 }
 
+export async function importActorMeshSlot({ editor_id, slot, file }) {
+  const st = oasisStore.get();
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: null },
+  });
+  try {
+    if (!editor_id || !slot || !file) {
+      throw new Error('Choose an Actor mesh slot and a GLB file');
+    }
+    const formData = new FormData();
+    formData.set('editor_id', editor_id);
+    formData.set('slot', slot);
+    formData.set('cell_id', st.activeCellId || '');
+    formData.set('file', file, file.name || `${slot}.glb`);
+    const res = await apiJson('/api/oasis/ck/forge3d/import_actor_slot', {
+      method: 'POST',
+      body: formData,
+    });
+    const catalog = res.records ? res : (res.catalog || oasisStore.get().catalog);
+    oasisStore.set((prev) => ({
+      catalog,
+      selectedObjectId: editor_id,
+      previewMode: 'object',
+      assetRev: (prev.assetRev || 0) + 1,
+      forge3d: {
+        ...prev.forge3d,
+        busy: false,
+        info: `Imported ${slot} mesh to staging.oesl`,
+        error: null,
+      },
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Imported Actor slot · ${editor_id}:${slot}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Actor mesh import failed: ${err.message}`);
+    throw err;
+  }
+}
+
 
 export async function saveLightEmitterOverride(payload) {
   const st = oasisStore.get();
@@ -956,10 +1021,11 @@ export async function openObjectInDcc(editorId) {
       error: null,
       forge3d: {
         ...st.forge3d,
-        info: `Opened ${res.glb_path || editorId} in ${res.dcc_exe || 'DCC'}`,
+        info: `Opened ${res.blend_path || res.glb_path || editorId} in ${res.dcc_exe || 'DCC'}`,
         error: null,
       },
     });
+    notifyCkFeedback('ok', `Opened ${res.mesh_parts ? 'Actor assembly' : 'asset'} in ${res.dcc_exe || 'DCC'}`);
     return res;
   } catch (err) {
     oasisStore.set({
@@ -967,6 +1033,7 @@ export async function openObjectInDcc(editorId) {
       forge3d: { ...oasisStore.get().forge3d, error: err.message },
       error: err.message,
     });
+    notifyCkFeedback('error', `DCC open failed: ${err.message}`, 6000);
     throw err;
   }
 }

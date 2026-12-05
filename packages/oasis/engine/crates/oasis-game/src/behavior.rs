@@ -2,7 +2,7 @@ use oasis_core::records::{
     ActivatorKind, BehaviorStep, MindController, PackageCondition, PackageProcedure,
 };
 use oasis_core::skeleton::quat_rotate_vec3;
-use oasis_sim::{pick_roam_point, ActorIntent, BehaviorPackageDef, SimEntity, SimWorld};
+use oasis_sim::{pick_roam_point, ActorIntent, BehaviorPackageDef, SimEntity, SimLight, SimWorld};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -358,14 +358,18 @@ fn find_nearest_dancer(
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-fn find_nearest_brazier(entities: &[SimEntity], from_pos: [f32; 3], max_dist: f32) -> Option<[f32; 3]> {
-    entities
+/// Nearest actual heat source: a lit light whose record carries `heat_temp_k`
+/// above 420 K (ember brazier 950 K, wall sconce 680 K). An unlit brazier emits
+/// no SimLight, and glow-only lights (pool, lantern, aperture) carry no heat, so
+/// both are excluded — warmth follows the fire, not the object name.
+pub(crate) fn find_nearest_heat_light(lights: &[SimLight], from_pos: [f32; 3], max_dist: f32) -> Option<[f32; 3]> {
+    lights
         .iter()
-        .filter(|e| e.kind == "Light" && e.material.temperature_k > 420.0)
-        .filter_map(|e| {
-            let d = dist_xz(from_pos, e.position);
+        .filter(|l| l.heat_temp_k.is_some_and(|t| t > 420.0))
+        .filter_map(|l| {
+            let d = dist_xz(from_pos, l.position);
             if d <= max_dist {
-                Some((d, e.position))
+                Some((d, l.position))
             } else {
                 None
             }
@@ -1106,7 +1110,7 @@ fn execute_package_procedure(
         }
         PackageProcedure::WarmAtBrazier { max_dist_m } => {
             if changed && actor.move_target.is_none() {
-                if let Some(bpos) = find_nearest_brazier(&world.entities, actor.position, *max_dist_m) {
+                if let Some(bpos) = find_nearest_heat_light(&world.lights, actor.position, *max_dist_m) {
                     if dist_xz(actor.position, bpos) > 1.35 {
                         let _ = world.apply_intent(&actor.ref_id, ActorIntent::WarmAt { target: bpos });
                     }
@@ -1347,7 +1351,7 @@ pub fn apply_slm_action(
                 }
             }
             PackageProcedure::WarmAtBrazier { max_dist_m } => {
-                if let Some(bpos) = find_nearest_brazier(&world.entities, actor.position, max_dist_m) {
+                if let Some(bpos) = find_nearest_heat_light(&world.lights, actor.position, max_dist_m) {
                     let _ = world.apply_intent(actor_ref_id, ActorIntent::WarmAt { target: bpos });
                 }
             }
@@ -1553,7 +1557,7 @@ pub fn apply_slm_action(
             }
         }
         "warm_at_brazier" => {
-            if let Some(bpos) = find_nearest_brazier(&world.entities, actor.position, 14.0) {
+            if let Some(bpos) = find_nearest_heat_light(&world.lights, actor.position, 14.0) {
                 let _ = world.apply_intent(actor_ref_id, ActorIntent::WarmAt { target: bpos });
             }
         }
@@ -1602,6 +1606,39 @@ mod tests {
     use super::*;
     use oasis_core::form_id::FormId;
     use oasis_core::records::ObjectActivator;
+
+    #[test]
+    fn find_nearest_heat_light_skips_unlit_and_glow() {
+        let mk = |id: &str, pos: [f32; 3], heat: Option<f32>| oasis_sim::SimLight {
+            id: id.to_string(),
+            source_ref_id: id.to_string(),
+            position: pos,
+            direction: [0.0, -1.0, 0.0],
+            color_linear: [1.0, 1.0, 1.0],
+            lumen_fade: 1.0,
+            radius_m: 6.0,
+            size_bias: 0.0,
+            source_radius_m: 0.1,
+            inner_cos: -2.0,
+            outer_cos: -2.0,
+            inverse_square: true,
+            casts_shadows: false,
+            flicker: None,
+            heat_temp_k: heat,
+        };
+        // Unlit braziers emit no SimLight at all; glow-only lights carry no heat.
+        let lights = vec![
+            mk("pool_glow_01", [2.0, 0.2, 2.0], None),
+            mk("sconce_west", [-1.0, 1.3, 0.0], Some(680.0)),
+            mk("sconce_east", [3.0, 1.3, 0.0], Some(680.0)),
+        ];
+        assert_eq!(
+            find_nearest_heat_light(&lights, [0.0, 0.0, 0.0], 14.0),
+            Some([-1.0, 1.3, 0.0])
+        );
+        assert_eq!(find_nearest_heat_light(&lights, [0.0, 0.0, 0.0], 0.5), None);
+    }
+
     use oasis_core::skeleton::quat_identity;
     use oasis_sim::MaterialGpuState;
 
@@ -1658,6 +1695,9 @@ mod tests {
             volume_m3: 0.06,
             dimensions_m: [0.5, 1.68, 0.4],
             activators: vec![],
+            collision_flags: 0,
+            plane: 0,
+            state_open: false,
             scale: 1.0,
             posture: posture.to_string(),
             controller: Some(MindController::Program),
@@ -1696,6 +1736,7 @@ mod tests {
             equip_slot: None,
             weapon_class: None,
             grip_euler_deg: [0.0, 0.0, 0.0],
+            sound_effects: BTreeMap::new(),
             prompt: "Inspect sealed portal".to_string(),
         }];
 

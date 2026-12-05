@@ -24,6 +24,7 @@
   - `blake3` (`CC0-1.0 OR Apache-2.0`, Jack O'Connor & Samuel Neves)
   - `serde`, `serde_json`, `serde_yaml` (`MIT OR Apache-2.0`, Erickson & Tolnay)
   - `rand_core`, `rand_chacha` (`MIT OR Apache-2.0`, The Rand Project Developers)
+  - `rodio` (`MIT OR Apache-2.0`, the Rodio contributors)
   - `tiny_http` (`MIT OR Apache-2.0`), `pollster` (`Apache-2.0 OR MIT`)
   - *Compatibility note*: `Apache-2.0` works combine with `AGPL-3.0-or-later` under standard FSF GPLv3 / Apache-2.0 compatibility ([LICENSES/Apache-2.0.txt](./LICENSES/Apache-2.0.txt), [LICENSES/MIT.txt](./LICENSES/MIT.txt)).
 - **Bundled Web Vendor Scripts & Runtime Libraries (`MIT` / `BSD-3-Clause` / `Apache-2.0`)**:

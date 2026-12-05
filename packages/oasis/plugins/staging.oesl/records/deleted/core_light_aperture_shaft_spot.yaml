@@ -1,0 +1,4 @@
+record_type: Light
+override: core:light_aperture_shaft_spot
+deleted: true
+data: {}

@@ -1,12 +1,15 @@
 use crate::behavior::BehaviorSystem;
 use crate::camera::SkyrimCamera;
 use crate::input::{GameAction, InputState};
-use crate::selection::{evaluate_selection, SelectionAction, SelectionState};
+use crate::selection::{
+    display_mount_anchor, display_mount_occupant_ref, evaluate_selection, SelectionAction,
+    SelectionState,
+};
 use oasis_core::glb_mesh::GlbMesh;
 use oasis_core::opak::OpakArchive;
 use oasis_core::reactions::{ReactionEvent, ReactionPlayer, ReactionsDef};
 use oasis_core::records::{
-    ActivatorKind, ControlScheme, DialogueCameraConfig, EquipSlot, ResolvedRecord,
+    ActivatorKind, ControlScheme, DialogueCameraConfig, EquipSlot, MindController, ResolvedRecord,
     ResolvedRecordData, SelectionConfig, WeaponClass,
 };
 use oasis_core::skeleton::{
@@ -41,6 +44,7 @@ pub struct LoadedAssets {
     pub meshes: BTreeMap<String, GlbMesh>,
     pub textures: BTreeMap<String, SkinTextureImage>,
     pub skeleton: CompiledSkeleton,
+    pub body_presets: Vec<BodyPresetMorphs>,
     pub physics_rig: PhysicsRigDef,
     pub softbody_presets: SoftbodyPresetsDef,
     pub reactions: ReactionsDef,
@@ -53,6 +57,13 @@ pub struct LoadedAssets {
     pub controls: Option<ControlScheme>,
     pub selection_cfg: SelectionConfig,
     pub dialogue_cam_cfg: DialogueCameraConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct BodyPresetMorphs {
+    pub display_name: String,
+    pub body_mesh_path: String,
+    pub morph_weights: BTreeMap<String, BTreeMap<String, f32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -458,6 +469,18 @@ fn lock_world_foot_targets(
     ]
 }
 
+fn foot_contact_impacts(
+    previous_contacts: &mut [Option<bool>; 2],
+    current_contacts: [bool; 2],
+) -> [bool; 2] {
+    let mut impacts = [false; 2];
+    for i in 0..2 {
+        impacts[i] = previous_contacts[i] == Some(false) && current_contacts[i];
+        previous_contacts[i] = Some(current_contacts[i]);
+    }
+    impacts
+}
+
 #[derive(Debug, Clone)]
 pub struct PopBurst {
     pub pos: [f32; 3],
@@ -486,6 +509,7 @@ pub struct SiphonBeamVfx {
 pub struct GameSession {
     pub world: SimWorld,
     pub assets: LoadedAssets,
+    pub audio: crate::audio::AudioEngine,
     pub input: InputState,
     pub camera: SkyrimCamera,
     pub player_vel_y: f32,
@@ -543,9 +567,28 @@ pub struct GameSession {
     pub left_cast_pulse_s: f32,
     pub right_cast_pulse_s: f32,
     pub siphon_beam: Option<SiphonBeamVfx>,
+    foot_contact_states: BTreeMap<String, [Option<bool>; 2]>,
+    object_open_audio_states: BTreeMap<String, bool>,
 }
 
 impl LoadedAssets {
+    pub fn body_preset_for(&self, display_name: &str, body_mesh_path: &str) -> Option<&BodyPresetMorphs> {
+        self.body_presets
+            .iter()
+            .find(|preset| preset.display_name == display_name && preset.body_mesh_path == body_mesh_path)
+    }
+
+    pub fn morph_weights_for(
+        &self,
+        preset_name: Option<&str>,
+        body_mesh_path: Option<&str>,
+        slot: &str,
+    ) -> Option<&BTreeMap<String, f32>> {
+        self.body_preset_for(preset_name?, body_mesh_path?)?
+            .morph_weights
+            .get(slot)
+    }
+
     pub fn load_from_vfs(vfs: &OasisVfs, records: &[ResolvedRecord]) -> Result<Self, String> {
         let skel_raw = vfs.read_to_string("meshes/actors/humanoid/skeleton.yaml")?;
         let skel_def: SkeletonDef =
@@ -559,27 +602,40 @@ impl LoadedAssets {
 
         let mut softbody_presets: Option<SoftbodyPresetsDef> = None;
         let mut body_physics_count = 0usize;
+        let mut body_presets = Vec::new();
         for rec in records.iter().filter(|r| !r.deleted) {
-            if let ResolvedRecordData::BodyPhysics {
-                schema_version,
-                clothed_multipliers,
-                regions,
-                preset_scores,
-                anatomy_chain,
-                wings,
-                cloth,
-            } = &rec.data
-            {
-                body_physics_count += 1;
-                softbody_presets = Some(SoftbodyPresetsDef {
-                    schema_version: *schema_version,
-                    clothed_multipliers: clothed_multipliers.clone(),
-                    regions: regions.clone(),
-                    preset_scores: preset_scores.clone(),
-                    anatomy_chain: anatomy_chain.clone(),
-                    wings: wings.clone(),
-                    cloth: cloth.clone(),
-                });
+            match &rec.data {
+                ResolvedRecordData::BodyPhysics {
+                    schema_version,
+                    clothed_multipliers,
+                    regions,
+                    preset_scores,
+                    anatomy_chain,
+                    wings,
+                    cloth,
+                } => {
+                    body_physics_count += 1;
+                    softbody_presets = Some(SoftbodyPresetsDef {
+                        schema_version: *schema_version,
+                        clothed_multipliers: clothed_multipliers.clone(),
+                        regions: regions.clone(),
+                        preset_scores: preset_scores.clone(),
+                        anatomy_chain: anatomy_chain.clone(),
+                        wings: wings.clone(),
+                        cloth: cloth.clone(),
+                    });
+                }
+                ResolvedRecordData::BodyPreset {
+                    display_name,
+                    body_mesh_path,
+                    morph_weights,
+                    ..
+                } if !morph_weights.is_empty() => body_presets.push(BodyPresetMorphs {
+                    display_name: display_name.clone().unwrap_or_else(|| rec.editor_id.clone()),
+                    body_mesh_path: body_mesh_path.clone(),
+                    morph_weights: morph_weights.clone(),
+                }),
+                _ => {}
             }
         }
         if body_physics_count > 1 {
@@ -667,6 +723,7 @@ impl LoadedAssets {
             meshes,
             textures,
             skeleton,
+            body_presets,
             physics_rig,
             softbody_presets,
             reactions,
@@ -789,9 +846,25 @@ impl GameSession {
         cell_id: &str,
         sanctuary_url: String,
     ) -> Result<Self, String> {
+        Self::new_with_audio(opak_path, loadorder_path, cell_id, sanctuary_url, false)
+    }
+
+    pub fn new_with_audio(
+        opak_path: &Path,
+        loadorder_path: &Path,
+        cell_id: &str,
+        sanctuary_url: String,
+        enable_audio: bool,
+    ) -> Result<Self, String> {
         let archive = OpakArchive::open_mmap(opak_path)?;
         let world = SimWorld::from_archive(&archive, cell_id, 42)?;
         let vfs = OasisVfs::from_loadorder(loadorder_path)?;
+        let mut audio = crate::audio::AudioEngine::load(
+            &vfs,
+            &archive.payload.records,
+            enable_audio,
+        )?;
+        audio.transition_to(world.cell.soundscape.as_deref())?;
         let mut assets = LoadedAssets::load_from_vfs(&vfs, &archive.payload.records)?;
         assets.apply_animation_records(&vfs, &archive.payload.records)?;
 
@@ -801,6 +874,32 @@ impl GameSession {
                 .body_meshes
                 .get("body")
                 .ok_or_else(|| format!("Actor '{}' has body_preset '{preset}' but no 'body' mesh", ent.ref_id))?;
+            let body_preset = assets.body_preset_for(preset, body_path);
+            if let Some(body_preset) = body_preset {
+                for (slot, weights) in &body_preset.morph_weights {
+                    let mesh_path = ent.body_meshes.get(slot).ok_or_else(|| {
+                        format!("Actor '{}' preset '{preset}' defines missing mesh slot '{slot}'", ent.ref_id)
+                    })?;
+                    let mesh = assets.meshes.get(mesh_path).ok_or_else(|| {
+                        format!("Actor '{}' mesh '{mesh_path}' for slot '{slot}' not in VFS", ent.ref_id)
+                    })?;
+                    for (target_name, weight) in weights {
+                        if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                            return Err(format!(
+                                "BodyPreset '{preset}' has invalid weight {weight} for '{slot}:{target_name}'"
+                            ));
+                        }
+                        if !mesh.morph_targets.iter().any(|target| target.name == *target_name) {
+                            return Err(format!(
+                                "BodyPreset '{preset}' target '{target_name}' not found in '{mesh_path}'"
+                            ));
+                        }
+                    }
+                }
+                if body_preset.morph_weights.contains_key("body") {
+                    continue;
+                }
+            }
             let mesh = assets
                 .meshes
                 .get(body_path)
@@ -845,8 +944,19 @@ impl GameSession {
                 );
                 if let Some(body_path) = ent.body_meshes.get("body") {
                     if let Some(mesh) = assets.meshes.get(body_path) {
-                        let morphed =
-                            mesh.evaluate_morphed_vertices(ent.body_preset.as_deref(), ent.body_weight);
+                        let morphed = assets
+                            .morph_weights_for(
+                                ent.body_preset.as_deref(),
+                                Some(body_path),
+                                "body",
+                            )
+                            .map(|weights| mesh.evaluate_morph_weights(weights))
+                            .unwrap_or_else(|| {
+                                mesh.evaluate_morphed_vertices(
+                                    ent.body_preset.as_deref(),
+                                    ent.body_weight,
+                                )
+                            });
                         let is_female = ent.sex.as_deref() == Some("female");
                         actor_measured_regions.insert(
                             ent.ref_id.clone(),
@@ -859,19 +969,19 @@ impl GameSession {
                 if !is_player && ent.posture.starts_with("sitting") {
                     active_seat_y.insert(ent.ref_id.clone(), 0.19);
                 }
-            } else if ent.base_editor_id == "core:item_basalt_pillar" {
+            } else if ent.base_editor_id == "core:object_basalt_pillar" {
                 xpbd.static_obstacles.push(StaticObstacle::Cylinder {
                     center: ent.position,
                     radius: 0.48 * ent.scale,
                     half_height: 2.6 * ent.scale,
                 });
-            } else if ent.base_editor_id == "core:light_ember_brazier" {
+            } else if ent.base_editor_id == "core:object_ember_brazier" {
                 xpbd.static_obstacles.push(StaticObstacle::Cylinder {
                     center: ent.position,
                     radius: 0.36 * ent.scale,
                     half_height: 0.52 * ent.scale,
                 });
-            } else if ent.base_editor_id == "core:item_poolside_lounge" {
+            } else if ent.base_editor_id == "core:object_lounge" {
                 let p = ent.position;
                 let s = ent.scale;
                 let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
@@ -900,7 +1010,7 @@ impl GameSession {
                         half: rot_half(0.11, 0.11, 0.36),
                     });
                 }
-            } else if ent.base_editor_id == "sanctuary:item_interior_castle_door" {
+            } else if ent.base_editor_id == "core:object_stone_door" {
                 let p = ent.position;
                 let s = ent.scale;
                 // Recessed sealed gate leaves + flanking stone jambs
@@ -979,11 +1089,29 @@ impl GameSession {
             }
         }
 
+        let mounted_display_items = world
+            .entities
+            .iter()
+            .filter_map(|mount| {
+                let anchor = display_mount_anchor(mount)?;
+                display_mount_occupant_ref(&world.entities, anchor, &BTreeSet::new())
+            })
+            .collect::<BTreeSet<_>>();
+        for ref_id in mounted_display_items {
+            xpbd.set_prop_active(&ref_id, false);
+        }
+
         let input = InputState::from_control_scheme(assets.controls.as_ref());
+        let object_open_audio_states = world
+            .entities
+            .iter()
+            .map(|entity| (entity.ref_id.clone(), entity.state_open))
+            .collect();
 
         Ok(Self {
             world,
             assets,
+            audio,
             input,
             camera: SkyrimCamera::default(),
             player_vel_y: 0.0,
@@ -1041,6 +1169,8 @@ impl GameSession {
             left_cast_pulse_s: 0.0,
             right_cast_pulse_s: 0.0,
             siphon_beam: None,
+            foot_contact_states: BTreeMap::new(),
+            object_open_audio_states,
         })
     }
 
@@ -1074,6 +1204,78 @@ impl GameSession {
         }
     }
 
+    fn hang_weapon_on_display_mount(&mut self, mount_ref_id: &str, weapon: &EquippedWeapon) {
+        if !self.hands.is_weapon_drawn(&weapon.ref_id) {
+            self.status_flash = Some(("Draw the weapon before hanging it".to_string(), 1.4));
+            return;
+        }
+
+        let mount_pose = self
+            .world
+            .entities
+            .iter()
+            .find(|ent| ent.ref_id == mount_ref_id)
+            .and_then(|mount| {
+                display_mount_anchor(mount).map(|anchor| (anchor, mount.rotation_deg))
+            });
+        let Some((anchor, rotation_deg)) = mount_pose else {
+            self.status_flash = Some(("This display mount is unavailable".to_string(), 1.4));
+            return;
+        };
+        if display_mount_occupant_ref(&self.world.entities, anchor, &self.picked_up_items)
+            .is_some_and(|occupant| occupant != weapon.ref_id)
+        {
+            self.status_flash = Some(("This display mount is occupied".to_string(), 1.4));
+            return;
+        }
+
+        let Some(item_idx) = self
+            .world
+            .entities
+            .iter()
+            .position(|ent| ent.ref_id == weapon.ref_id && ent.kind == "Weapon")
+        else {
+            self.status_flash = Some(("This weapon is unavailable".to_string(), 1.4));
+            return;
+        };
+        let display_name = self.world.entities[item_idx].display_name.clone();
+        let rotation_quat = quat_from_euler_xyz_deg(rotation_deg);
+        let item = &mut self.world.entities[item_idx];
+        item.position = anchor;
+        item.rotation_deg = rotation_deg;
+        item.rotation_quat = rotation_quat;
+
+        let pop_hand = if self
+            .hands
+            .two_handed
+            .as_ref()
+            .is_some_and(|held| held.ref_id == weapon.ref_id)
+        {
+            Some(EquipHand::TwoHand)
+        } else if matches!(
+            &self.hands.left,
+            Some(HandItem::Weapon(held)) if held.ref_id == weapon.ref_id
+        ) {
+            Some(EquipHand::Left)
+        } else if matches!(
+            &self.hands.right,
+            Some(HandItem::Weapon(held)) if held.ref_id == weapon.ref_id
+        ) {
+            Some(EquipHand::Right)
+        } else {
+            None
+        };
+        self.hands.remove_weapon_ref(&weapon.ref_id);
+        self.inventory_weapons
+            .retain(|entry| entry.ref_id != weapon.ref_id);
+        self.picked_up_items.remove(&weapon.ref_id);
+        self.xpbd.set_prop_active(&weapon.ref_id, false);
+        if let Some(hand) = pop_hand {
+            self.spawn_hand_pop(hand, false, 1.05);
+        }
+        self.status_flash = Some((format!("Hung {display_name} on the mount"), 1.4));
+    }
+
     pub fn spawn_pop_burst(&mut self, pos: [f32; 3], is_pickup: bool, scale: f32) {
         if self.pop_bursts.len() >= 8 {
             self.pop_bursts.remove(0);
@@ -1104,6 +1306,31 @@ impl GameSession {
             .find(|e| e.ref_id == "visitor_01")
             .map(|e| e.position)
             .unwrap_or([0.0, 0.0, 4.2])
+    }
+
+    fn update_object_audio(&mut self) {
+        let listener_pos = self.current_player_pos();
+        let mut transitions = Vec::new();
+        for entity in &self.world.entities {
+            let previous = self
+                .object_open_audio_states
+                .insert(entity.ref_id.clone(), entity.state_open);
+            if previous.is_some_and(|was_open| was_open != entity.state_open) {
+                transitions.push((
+                    entity.base_editor_id.clone(),
+                    if entity.state_open { "open" } else { "close" },
+                    entity.position,
+                ));
+            }
+        }
+        for (base_editor_id, event, position) in transitions {
+            if let Err(error) = self
+                .audio
+                .play_activator_effect(&base_editor_id, event, position, listener_pos)
+            {
+                eprintln!("[oasis-audio] {error}");
+            }
+        }
     }
 
     pub fn camera_head_pos(&self) -> [f32; 3] {
@@ -1166,6 +1393,30 @@ impl GameSession {
             room_half,
             &self.assets.dialogue_cam_cfg,
         );
+    }
+
+    fn ground_non_player_actors(&mut self, dt: f32) {
+        let max_step = (2.0 * dt).max(0.0);
+        for ent in self.world.entities.iter_mut().filter(|ent| {
+            ent.kind == "Actor"
+                && ent.controller != Some(MindController::Player)
+                && !ent.posture.starts_with("sitting")
+        }) {
+            if self
+                .xpbd
+                .actors
+                .iter()
+                .any(|actor| actor.ref_id == ent.ref_id && actor.is_ragdolled())
+            {
+                continue;
+            }
+            let (_, support_y) = self.xpbd.clamp_chamber_walkable(
+                [ent.position[0], ent.position[2]],
+                ent.position[1],
+                0.34,
+            );
+            ent.position[1] += (support_y - ent.position[1]).clamp(-max_step, max_step);
+        }
     }
 
     pub fn step_frame(&mut self, dt: f32) {
@@ -1638,6 +1889,10 @@ impl GameSession {
                                 self.xpbd.add_actor_impact(pai, [0.0, 0.14, 0.0]);
                             }
                         }
+                        SelectionAction::DisplayMount {
+                            mount_ref_id,
+                            weapon,
+                        } => self.hang_weapon_on_display_mount(&mount_ref_id, &weapon),
                         SelectionAction::Sit {
                             seat_pos,
                             yaw_deg,
@@ -1661,11 +1916,20 @@ impl GameSession {
                         SelectionAction::WarmHands => {
                             self.active_seat_y.remove("visitor_01");
                             self.active_seat_yaw_deg.remove("visitor_01");
-                            let brazier_pos = self.selection.focused.as_ref().map(|f| f.anchor_world);
-                            if let Some(player) =
+                            let warm_anchor = self.selection.focused.as_ref().map(|f| f.anchor_world);
+                            // Truthful warmth: require a lit heat light
+                            // (SimLight heat_temp_k) near the object; an unlit
+                            // brazier pedestal offers no warmth.
+                            if warm_anchor.is_some_and(|a| {
+                                crate::behavior::find_nearest_heat_light(&self.world.lights, a, 2.5)
+                                    .is_none()
+                            }) {
+                                self.status_flash =
+                                    Some(("The embers are dark. No warmth here.".to_string(), 1.6));
+                            } else if let Some(player) =
                                 self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01")
                             {
-                                if let Some(bpos) = brazier_pos {
+                                if let Some(bpos) = warm_anchor {
                                     let dx = bpos[0] - player.position[0];
                                     let dz = bpos[2] - player.position[2];
                                     if dx * dx + dz * dz > 1e-4 {
@@ -2040,6 +2304,14 @@ impl GameSession {
                         self.swing_hit_applied = true;
                         if let Some(ap) = self.anim_players.get_mut("visitor_01") {
                             ap.trigger_action("bow_loose", false);
+                        }
+                        if let Err(error) = self.audio.play_activator_effect(
+                            &eq.base_editor_id,
+                            "loose",
+                            self.last_player_left_hand_world,
+                            player_pos,
+                        ) {
+                            eprintln!("[oasis-audio] {error}");
                         }
                         if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
                             if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, 0.75, [0.0, 0.0, 1.0]) {
@@ -2754,6 +3026,7 @@ impl GameSession {
                 && !ap.is_action_active()
             {
                 ap.trigger_action("halt_settle", true);
+                ap.overlay_weight = 0.25;
                 if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
                     if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, weight_scale, [0.0, 0.0, 1.0]) {
                         if let Some(pai) = player_ai_opt {
@@ -2817,6 +3090,13 @@ impl GameSession {
             dt,
         );
         self.world.step_one_tick();
+        self.ground_non_player_actors(dt);
+        if self.audio.active_soundscape_id() != self.world.cell.soundscape.as_deref() {
+            if let Err(error) = self.audio.transition_to(self.world.cell.soundscape.as_deref()) {
+                eprintln!("[oasis-audio] {error}");
+            }
+        }
+        self.update_object_audio();
         for ent in &self.world.entities {
             if ent.kind == "Actor" && ent.ref_id != "visitor_01" {
                 if ent.posture.starts_with("sitting") {
@@ -2910,6 +3190,7 @@ impl GameSession {
         };
 
         let mut cached_world_mats: Vec<([Mat4; MAX_BONES], [Mat4; MAX_BONES], f32)> = Vec::new();
+        let mut footstep_events = Vec::new();
         for (ai, ent) in self
             .world
             .entities
@@ -3107,7 +3388,10 @@ impl GameSession {
             }
 
             // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment, world-XZ foot lock & TIP shuffle
-            if matches!(ent.posture.as_str(), "standing" | "sneaking" | "wading" | "grooving")
+            if matches!(
+                ent.posture.as_str(),
+                "standing" | "walking" | "sneaking" | "wading" | "grooving"
+            )
                 && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled())
             {
                 let (pre_wm, _, _) = self.assets.skeleton.pose_to_world_and_palette(&pose);
@@ -3297,6 +3581,47 @@ impl GameSession {
 
             let (world_mats, world_rots, palette) =
                 self.assets.skeleton.pose_to_world_and_palette(&pose);
+            let audio_foot_eligible = matches!(
+                ent.posture.as_str(),
+                "standing" | "walking" | "sneaking" | "wading" | "grooving"
+            ) && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled());
+            if audio_foot_eligible {
+                let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
+                let scale = ent.scale.max(0.05);
+                let mut foot_positions = [[0.0; 3]; 2];
+                let mut contacts = [false; 2];
+                for (foot_i, bone_name) in ["Foot.L", "Foot.R"].iter().enumerate() {
+                    let Some(bone_i) = self.assets.skeleton.bone_index(bone_name) else {
+                        continue;
+                    };
+                    let local_x = world_mats[bone_i][12] * scale;
+                    let local_y = world_mats[bone_i][13] * scale;
+                    let local_z = world_mats[bone_i][14] * scale;
+                    let foot_x = ent.position[0] + local_x * cy + local_z * sy;
+                    let foot_y = ent.position[1] + local_y;
+                    let foot_z = ent.position[2] - local_x * sy + local_z * cy;
+                    let ground_y = self
+                        .xpbd
+                        .support_height_and_normal(foot_x, foot_z, ent.position[1] + 0.12)
+                        .0;
+                    foot_positions[foot_i] = [foot_x, ground_y, foot_z];
+                    contacts[foot_i] = (!is_player || self.player_grounded)
+                        && foot_y <= ground_y + 0.13;
+                }
+                let impacts = foot_contact_impacts(
+                    self.foot_contact_states
+                        .entry(ent.ref_id.clone())
+                        .or_insert([None, None]),
+                    contacts,
+                );
+                for foot_i in 0..2 {
+                    if impacts[foot_i] {
+                        footstep_events.push(("footstep", foot_positions[foot_i]));
+                    }
+                }
+            } else {
+                self.foot_contact_states.remove(&ent.ref_id);
+            }
             self.xpbd.sync_actor_animation_targets(
                 ai,
                 ent.position,
@@ -3307,6 +3632,12 @@ impl GameSession {
                 dt,
             );
             cached_world_mats.push((world_mats, palette, ent.material.wetness_ratio));
+        }
+
+        for (category, position) in footstep_events {
+            if let Err(error) = self.audio.play_category(category, position, player_now) {
+                eprintln!("[oasis-audio] {error}");
+            }
         }
 
         // Step XPBD physics world (8 sub-steps)
@@ -3840,6 +4171,143 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     #[test]
+    fn display_mount_holds_weapons_until_taken_and_accepts_a_rehang() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!(
+            "oasis_display_mount_{}_{}.opak",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace(':', "_")
+        ));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        let mount = sess
+            .world
+            .entities
+            .iter()
+            .find(|ent| ent.ref_id == "display_mount_north")
+            .expect("north display mount");
+        let anchor = display_mount_anchor(mount).expect("mount anchor");
+        assert_eq!(
+            display_mount_occupant_ref(&sess.world.entities, anchor, &BTreeSet::new()).as_deref(),
+            Some("warhammer_display")
+        );
+        assert!(
+            !sess
+                .xpbd
+                .bodies
+                .iter()
+                .find(|body| body.ref_id.as_deref() == Some("warhammer_display"))
+                .expect("mounted weapon physics body")
+                .active,
+            "mounted weapon should not fall from its display position"
+        );
+
+        for _ in 0..60 {
+            sess.step_frame(FIXED_DT);
+        }
+        let propped_shield = sess
+            .world
+            .entities
+            .iter()
+            .find(|ent| ent.ref_id == "aegis_shield_display")
+            .expect("shield behind lounge");
+        assert!(
+            propped_shield.position[1] > 0.0 && propped_shield.position[1] < 0.5,
+            "shield should stay propped above the floor, got y={}",
+            propped_shield.position[1]
+        );
+        assert!(
+            propped_shield.position[2] > -5.55 && propped_shield.position[2] < -5.0,
+            "shield should remain behind the lounge, got z={}",
+            propped_shield.position[2]
+        );
+        assert!(
+            quat_rotate_vec3(propped_shield.rotation_quat, [0.0, 1.0, 0.0])[2] > 0.1,
+            "shield should remain tilted toward the lounge"
+        );
+
+        let shield = sess
+            .world
+            .entities
+            .iter()
+            .find(|ent| ent.ref_id == "aegis_shield_display")
+            .expect("shield")
+            .clone();
+        let act = shield
+            .activators
+            .iter()
+            .find(|act| act.kind == ActivatorKind::Pickup)
+            .expect("shield pickup activator");
+        let weapon = EquippedWeapon {
+            ref_id: shield.ref_id.clone(),
+            base_editor_id: shield.base_editor_id.clone(),
+            mesh_path: shield.mesh_path.clone().unwrap_or_default(),
+            slot: act.equip_slot.expect("shield equip slot"),
+            class: act.weapon_class.expect("shield weapon class"),
+            grip_offset: act.offset,
+            grip_euler_deg: act.grip_euler_deg,
+            mass_kg: shield.mass_kg,
+        };
+        sess.picked_up_items.insert("warhammer_display".to_string());
+        sess.picked_up_items.insert(weapon.ref_id.clone());
+        sess.inventory_weapons.push(weapon.clone());
+        sess.hands
+            .equip_to_hand(HandItem::Weapon(weapon.clone()), EquipHand::Left);
+        sess.xpbd.set_prop_active(&weapon.ref_id, false);
+
+        sess.hang_weapon_on_display_mount("display_mount_north", &weapon);
+
+        let mounted = sess
+            .world
+            .entities
+            .iter()
+            .find(|ent| ent.ref_id == weapon.ref_id)
+            .expect("rehung shield");
+        assert_eq!(mounted.position, anchor);
+        assert_eq!(mounted.rotation_deg, [0.0, 0.0, 0.0]);
+        assert!(!sess.picked_up_items.contains(&weapon.ref_id));
+        assert!(
+            !sess
+                .inventory_weapons
+                .iter()
+                .any(|entry| entry.ref_id == weapon.ref_id)
+        );
+        assert!(!sess.hands.has_anything_assigned());
+        assert_eq!(
+            display_mount_occupant_ref(&sess.world.entities, anchor, &sess.picked_up_items)
+                .as_deref(),
+            Some("aegis_shield_display")
+        );
+        assert!(
+            !sess
+                .xpbd
+                .bodies
+                .iter()
+                .find(|body| body.ref_id.as_deref() == Some("aegis_shield_display"))
+                .expect("shield physics body")
+                .active
+        );
+        let _ = std::fs::remove_file(tmp_opak);
+    }
+
+    #[test]
     fn camera_head_smoothing_damps_animation_motion() {
         let current = [0.0, 1.5, 0.0];
         let target = [0.0, 1.6, 0.0];
@@ -3847,6 +4315,104 @@ mod tests {
 
         assert!(smoothed[1] > current[1]);
         assert!(smoothed[1] < current[1] + 0.02);
+    }
+
+    #[test]
+    fn npc_grounding_uses_xpbd_support_and_leaves_ragdolls_untouched() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        let sebile_idx = sess
+            .world
+            .entities
+            .iter()
+            .position(|ent| ent.ref_id == "sebile_01")
+            .expect("Sebile entity");
+        sess.world.entities[sebile_idx].position = [0.0, 0.0, 0.0];
+        sess.world.entities[sebile_idx].posture = "wading".to_string();
+
+        for _ in 0..20 {
+            sess.ground_non_player_actors(FIXED_DT);
+        }
+
+        let sebile = &sess.world.entities[sebile_idx];
+        let (_, pool_support_y) = sess
+            .xpbd
+            .clamp_chamber_walkable(
+                [sebile.position[0], sebile.position[2]],
+                sebile.position[1],
+                0.34,
+            );
+        assert!(pool_support_y < 0.0);
+        assert!(
+            (sebile.position[1] - pool_support_y).abs() < 1e-3,
+            "NPC should settle on XPBD pool support at {pool_support_y}, got {}",
+            sebile.position[1]
+        );
+
+        sess.world.entities[sebile_idx].position = [0.0, pool_support_y, 4.0];
+        for _ in 0..20 {
+            sess.ground_non_player_actors(FIXED_DT);
+        }
+        assert!(
+            sess.world.entities[sebile_idx].position[1].abs() < 1e-3,
+            "NPC should return to XPBD ground support after leaving the pool"
+        );
+
+        let actor_physics_idx = sess
+            .xpbd
+            .actors
+            .iter()
+            .position(|actor| actor.ref_id == "sebile_01")
+            .expect("Sebile physics actor");
+        sess.world.entities[sebile_idx].position = [0.0, 0.0, 0.0];
+        sess.xpbd
+            .trigger_actor_ragdoll(actor_physics_idx, [0.0, 0.0, 0.0], 1.0);
+        sess.ground_non_player_actors(FIXED_DT);
+        assert_eq!(sess.world.entities[sebile_idx].position[1], 0.0);
+
+        drop(sess);
+        let _ = std::fs::remove_file(tmp_opak);
+    }
+
+    #[test]
+    fn foot_audio_triggers_only_when_ik_contact_lands() {
+        let mut previous = [None, None];
+        assert_eq!(
+            foot_contact_impacts(&mut previous, [true, true]),
+            [false, false]
+        );
+        assert_eq!(
+            foot_contact_impacts(&mut previous, [false, true]),
+            [false, false]
+        );
+        assert_eq!(
+            foot_contact_impacts(&mut previous, [true, true]),
+            [true, false]
+        );
+        assert_eq!(
+            foot_contact_impacts(&mut previous, [false, false]),
+            [false, false]
+        );
     }
 
     #[test]
@@ -4194,7 +4760,30 @@ mod tests {
         )
         .expect("GameSession::new");
 
-        // 1. Warhammer tips and ragdolls onto the floor before pickup
+        // 1. Remove the mounted warhammer and drop it so the physics check starts on the floor.
+        let floor_pos = [0.0, 0.25, -7.5];
+        let floor_rot = quat_from_euler_xyz_deg([-90.0, -60.0, -30.0]);
+        if let Some(hammer) = sess
+            .world
+            .entities
+            .iter_mut()
+            .find(|ent| ent.ref_id == "warhammer_display")
+        {
+            hammer.position = floor_pos;
+            hammer.rotation_deg = [-90.0, -60.0, -30.0];
+            hammer.rotation_quat = floor_rot;
+        }
+        sess.picked_up_items.insert("warhammer_display".to_string());
+        sess.xpbd.drop_prop_at(
+            "warhammer_display",
+            floor_pos,
+            floor_rot,
+            [0.0; 3],
+            [0.0; 3],
+        );
+        sess.picked_up_items.remove("warhammer_display");
+
+        // The removed weapon should tip and ragdoll onto the floor before pickup.
         for _ in 0..180 {
             sess.step_frame(FIXED_DT);
         }
@@ -4340,6 +4929,24 @@ mod tests {
             );
         }
 
+        let mut stop_probe = AnimGraphPlayer::default();
+        stop_probe.set_base_clip("idle_breathe");
+        stop_probe.trigger_action("halt_settle", true);
+        stop_probe.overlay_weight = 0.25;
+        for _ in 0..8 {
+            stop_probe.step_and_evaluate(&sess.assets.skeleton, &sess.assets.clips, FIXED_DT);
+        }
+        let stop_pose = stop_probe.step_and_evaluate(&sess.assets.skeleton, &sess.assets.clips, 0.0);
+        let (_, stop_world_rots, _) = sess.assets.skeleton.pose_to_world_and_palette(&stop_pose);
+        let chest = sess.assets.skeleton.bone_index("Chest").unwrap();
+        let chest_up = quat_rotate_vec3(stop_world_rots[chest], [0.0, 1.0, 0.0]);
+        let torso_pitch = chest_up[2].atan2(chest_up[1]).abs();
+        assert!(
+            torso_pitch < 10.0f32.to_radians(),
+            "damped halt_settle should keep torso pitch natural, got {:.1}°",
+            torso_pitch.to_degrees()
+        );
+
         // 2. TDM 360° smooth turning + directional lean when pressing KeyD
         sess.camera.yaw = std::f32::consts::PI; // facing -Z (180 deg)
         if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
@@ -4458,6 +5065,10 @@ mod tests {
         assert_eq!(
             sess.anim_players["visitor_01"].overlay_clip.as_deref(),
             Some("halt_settle")
+        );
+        assert!(
+            sess.anim_players["visitor_01"].overlay_weight <= 0.25,
+            "halt_settle must be blended gently instead of overriding the visitor's pose"
         );
 
         // LMB light swing rotates toward camera.yaw (bFaceCrosshairWhileAttacking) and alternates combo

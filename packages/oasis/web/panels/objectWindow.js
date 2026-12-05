@@ -14,7 +14,7 @@ const TREE_GROUPS = [
   {
     id: 'WorldObjects',
     label: 'WorldObjects',
-    children: ['Architecture', 'Furniture', 'Light', 'Activator'],
+    children: ['Object', 'Architecture', 'Furniture', 'Light', 'Activator', 'BuildingPiece'],
   },
   {
     id: 'WorldData',
@@ -29,6 +29,7 @@ const TREE_GROUPS = [
 ];
 
 function recordCategory(rec) {
+  if (rec.record_type === 'Object') return 'Object';
   if (rec.record_type === 'Item') {
     return rec.data?.item_class || 'Item';
   }
@@ -246,7 +247,11 @@ export function renderObjectWindow(
     tr.className = isSelObj ? 'oasis-object-item is-selected' : 'oasis-object-item';
     if (isSelObj) selectedObjRowEl = tr;
     tr.dataset.editorId = rec.editor_id;
-    const placeable = rec.record_type === 'Item' || rec.record_type === 'Actor' || rec.record_type === 'Light';
+    const placeable =
+      rec.record_type === 'Item' ||
+      rec.record_type === 'Object' ||
+      rec.record_type === 'Actor' ||
+      rec.record_type === 'Light';
     if (placeable) {
       tr.draggable = true;
       tr.title = 'Drag into 3D Preview to place, right-click for New / Copy / Delete, or double-click to inspect';

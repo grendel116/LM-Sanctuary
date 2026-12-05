@@ -1865,7 +1865,8 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
     return False
 
 
-_TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0, 25.0)
+_OPENHANDS_LLM_TIMEOUT_SECONDS = 90
+_TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0,)
 _TRANSIENT_LLM_TOKENS = (
     "badgatewayerror",
     "serviceunavailableerror",
@@ -2068,10 +2069,8 @@ def build_openhands_llms(
             reasoning_effort=None,
             capability_overrides={"supports_reasoning_effort": False, "supports_responses_api": False},
             litellm_extra_body={"cache_prompt": True},
-            num_retries=1,
-            retry_min_wait=1,
-            retry_max_wait=4,
-            retry_multiplier=1.0,
+            timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
+            num_retries=0,
             log_completions_to_file=False,
         )
         return local_llm, local_llm, local_llm
@@ -2096,10 +2095,8 @@ def build_openhands_llms(
         temperature=temperature,
         reasoning_effort=deep_re,
         capability_overrides=deep_caps,
-        num_retries=3,
-        retry_min_wait=2,
-        retry_max_wait=8,
-        retry_multiplier=2.0,
+        timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
+        num_retries=0,
         log_completions_to_file=False,
     )
 
@@ -2124,10 +2121,8 @@ def build_openhands_llms(
             temperature=temperature,
             reasoning_effort=fast_re,
             capability_overrides=fast_caps,
-            num_retries=3,
-            retry_min_wait=2,
-            retry_max_wait=8,
-            retry_multiplier=2.0,
+            timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
+            num_retries=0,
             log_completions_to_file=False,
         )
     else:
@@ -2149,10 +2144,8 @@ def build_openhands_llms(
             temperature=temperature,
             reasoning_effort=None,
             capability_overrides={"supports_responses_api": False, "supports_reasoning_effort": False},
-            num_retries=3,
-            retry_min_wait=2,
-            retry_max_wait=8,
-            retry_multiplier=2.0,
+            timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
+            num_retries=0,
             log_completions_to_file=False,
         )
     elif eff_gear == "fast":
@@ -3145,7 +3138,7 @@ def run_coding_turn(
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
                         conversation_error_detail = ""
                     if (
-                        transient_retries >= 2
+                        transient_retries >= 1
                         and current_llm_role == "deep"
                         and fast_llm.model != deep_llm.model
                     ):

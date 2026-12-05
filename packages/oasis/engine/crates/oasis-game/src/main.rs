@@ -1,3 +1,4 @@
+mod audio;
 mod behavior;
 mod camera;
 mod game_state;
@@ -373,8 +374,14 @@ fn main() {
         return;
     }
 
-    let session = GameSession::new(&opak_path, &loadorder_path, &cell_id, sanctuary_url.clone())
-        .unwrap_or_else(|e| {
+    let session = GameSession::new_with_audio(
+        &opak_path,
+        &loadorder_path,
+        &cell_id,
+        sanctuary_url.clone(),
+        true,
+    )
+    .unwrap_or_else(|e| {
             eprintln!("Failed to start Oasis game: {e}");
             process::exit(1);
         });

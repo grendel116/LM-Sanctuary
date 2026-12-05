@@ -216,9 +216,11 @@ function renderFormInspector(
 
   if (
     rec.record_type === 'Item' ||
+    rec.record_type === 'Object' ||
     rec.record_type === 'Actor' ||
     rec.record_type === 'Animation' ||
-    rec.record_type === 'Light'
+    rec.record_type === 'Light' ||
+    rec.record_type === 'BuildingPiece'
   ) {
     const isoBtn = doc.createElement('button');
     isoBtn.type = 'button';
@@ -461,7 +463,10 @@ const CREATE_CATEGORIES = [
   'Architecture',
   'Weapon',
   'Armor',
+  'Object',
+  'Activator',
   'Light',
+  'BuildingPiece',
   'Actor',
   'Skeleton',
   'BodyPreset',
@@ -615,6 +620,63 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
           },
         };
       };
+      return;
+    }
+
+    if (cat === 'BuildingPiece') {
+      const defaults = {
+        display_name: 'Custom Building Piece',
+        building_role: 'wall',
+        collision_flags: 135,
+        tile_span: [1, 1],
+        mesh_archetype: 'box',
+        dimensions_m: [2.0, 3.0, 0.28],
+        parts: {
+          primary: {
+            material_mg: { AlSi: 120000000, Ca: 40000000 },
+            pigment_rgb: [0.38, 0.36, 0.34],
+          },
+        },
+      };
+      const ta = doc.createElement('textarea');
+      ta.className = 'oasis-code-block';
+      ta.style.minBlockSize = '140px';
+      ta.style.inlineSize = '100%';
+      ta.value = JSON.stringify(defaults, null, 2);
+      fieldsHost.appendChild(ta);
+      activeCollector = () => ({
+        record_type: 'BuildingPiece',
+        data: JSON.parse(ta.value || '{}'),
+      });
+      return;
+    }
+
+    if (cat === 'Object' || cat === 'Activator') {
+      const defaults =
+        cat === 'Object'
+          ? {
+              display_name: 'Custom Object',
+              mesh_archetype: 'box',
+              dimensions_m: [1.0, 1.0, 1.0],
+              collision_flags: 3,
+              parts: {},
+              activators: [],
+            }
+          : {
+              activator_kind: 'sit',
+              posture: 'sitting_lounge',
+              prompt: 'Sit',
+            };
+      const ta = doc.createElement('textarea');
+      ta.className = 'oasis-code-block';
+      ta.style.minBlockSize = '140px';
+      ta.style.inlineSize = '100%';
+      ta.value = JSON.stringify(defaults, null, 2);
+      fieldsHost.appendChild(ta);
+      activeCollector = () => ({
+        record_type: cat,
+        data: JSON.parse(ta.value || '{}'),
+      });
       return;
     }
 

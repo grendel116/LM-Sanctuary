@@ -1,0 +1,9 @@
+- record_type: "Soundscape"
+  local_id: 0x000A00
+  editor_id: "core:soundscape_sanctuary_pool"
+  keywords: []
+  data:
+    ambient_clip_path: "sound/ambience/pool_water.wav"
+    music_clip_path: "sound/music/8bit-song-78bpm-4bars.wav"
+    volume: 0.58
+    crossfade_s: 2.5

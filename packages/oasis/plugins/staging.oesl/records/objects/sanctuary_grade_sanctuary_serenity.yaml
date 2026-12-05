@@ -1,0 +1,26 @@
+record_type: LocationGrade
+override: sanctuary:grade_sanctuary_serenity
+disabled: false
+keywords: []
+data:
+  accent_rgb:
+  - 0.66
+  - 0.33
+  - 0.97
+  ambient_rgb:
+  - 0.004
+  - 0.005
+  - 0.01
+  bloom_intensity: 0.42
+  bloom_threshold: 0.95
+  contrast: 1.06
+  exposure: 1.0
+  fog_density: 0.014
+  interior_bottom_lux:
+  - 0.002
+  - 0.003
+  - 0.006
+  interior_top_lux:
+  - 0.006
+  - 0.007
+  - 0.014

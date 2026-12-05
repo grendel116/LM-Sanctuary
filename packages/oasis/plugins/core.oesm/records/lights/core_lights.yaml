@@ -12,22 +12,6 @@
     source_radius_m: 0.24
     emit_offset: [0.0, 0.54, 0.0]
     heat_temp_k: 950.0
-    mesh_archetype: "brazier_pedestal"
-    mesh_path: "meshes/furniture/ember_brazier.glb"
-    dimensions_m: [0.65, 1.05, 0.65]
-    activators:
-      - id: "warm_hands"
-        kind: "interact"
-        offset: [0.0, 0.40, 0.0]
-        prompt: "Warm Hands at Brazier"
-    parts:
-      bowl:
-        material_mg: { Fe: 12000000, Cu: 1500000 }
-        pigment_rgb: [0.24, 0.21, 0.20]
-        finish_roughness: 0.42
-      embers:
-        material_mg: { C: 3500000, S: 120000 }
-        pigment_rgb: [0.92, 0.34, 0.08]
     flags: ["shadow_caster", "inverse_square"]
     flicker:
       period_s: 1.8
@@ -107,17 +91,6 @@
     source_radius_m: 0.10
     emit_offset: [0.0, 0.32, 0.08]
     heat_temp_k: 680.0
-    mesh_archetype: "wall_sconce"
-    mesh_path: "meshes/furniture/wall_sconce.glb"
-    dimensions_m: [0.28, 0.48, 0.32]
-    parts:
-      bracket:
-        material_mg: { Fe: 2400000, Cu: 300000 }
-        pigment_rgb: [0.22, 0.19, 0.17]
-        finish_roughness: 0.45
-      embers:
-        material_mg: { C: 450000, S: 20000 }
-        pigment_rgb: [0.94, 0.42, 0.12]
     flags: ["inverse_square"]
     flicker:
       period_s: 1.5

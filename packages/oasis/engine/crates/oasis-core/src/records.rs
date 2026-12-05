@@ -55,6 +55,8 @@ pub struct AnimKeyframeRecord {
 pub enum RecordType {
     Keyword,
     ResourcePoolDef,
+    Object,
+    Activator,
     Item,
     Actor,
     Skeleton,
@@ -65,6 +67,9 @@ pub enum RecordType {
     BehaviorPackage,
     BehaviorAction,
     Light,
+    Soundscape,
+    SoundEffect,
+    BuildingPiece,
     Cell,
     WeatherProfile,
     LocationGrade,
@@ -131,6 +136,7 @@ pub enum ActivatorKind {
     Sit,
     Pickup,
     Interact,
+    DisplayMount,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,7 +172,20 @@ pub struct ObjectActivator {
     pub weapon_class: Option<WeaponClass>,
     #[serde(default)]
     pub grip_euler_deg: [f32; 3],
+    #[serde(default)]
+    pub sound_effects: BTreeMap<String, String>,
     pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ActivatorAttachment {
+    pub id: String,
+    pub activator: String,
+    #[serde(default)]
+    pub offset: [f32; 3],
+    #[serde(default)]
+    pub facing_yaw_deg: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -412,10 +431,102 @@ pub struct PlacedRef {
     pub body_weight: Option<f32>,
     #[serde(default)]
     pub disabled: bool,
+    #[serde(default)]
+    pub plane: u8,
+    #[serde(default)]
+    pub is_roof: bool,
+    #[serde(default)]
+    pub state_open: bool,
 }
 
 fn default_scale() -> f32 {
     1.0
+}
+
+fn default_tile_span() -> [u8; 2] {
+    [1, 1]
+}
+
+/// 32-bit collision bitmask for building pieces and solid items.
+pub mod collision {
+    pub const SOLID_OBJECT: u32 = 1 << 0;
+    pub const BLOCKS_PROJECTILE: u32 = 1 << 1;
+    pub const WALL_NORTH: u32 = 1 << 2;
+    pub const WALL_EAST: u32 = 1 << 3;
+    pub const WALL_SOUTH: u32 = 1 << 4;
+    pub const WALL_WEST: u32 = 1 << 5;
+    pub const FLOOR_DECORATION: u32 = 1 << 6;
+    pub const BLOCKS_ACTORS_ONLY: u32 = 1 << 7;
+
+    /// All bits defined above; validation rejects anything outside this mask.
+    pub const ALL: u32 = SOLID_OBJECT
+        | BLOCKS_PROJECTILE
+        | WALL_NORTH
+        | WALL_EAST
+        | WALL_SOUTH
+        | WALL_WEST
+        | FLOOR_DECORATION
+        | BLOCKS_ACTORS_ONLY;
+
+    /// Directional wall bits in rotation order N -> E -> S -> W.
+    const WALL_RING: [u32; 4] = [WALL_NORTH, WALL_EAST, WALL_SOUTH, WALL_WEST];
+
+    /// Quantize a yaw to a 0..=3 quadrant (0=N, 1=E, 2=S, 3=W).
+    /// Odd quadrants swap a shape's X/Z half-extents.
+    pub fn yaw_quadrant(yaw_deg: f32) -> usize {
+        ((yaw_deg.rem_euclid(360.0) / 90.0).round() as i64).rem_euclid(4) as usize
+    }
+
+    /// Rotate directional WALL_* bits by yaw (quantized to 90-degree quadrants).
+    /// Non-directional bits pass through unchanged.
+    pub fn rotate_yaw_deg(flags: u32, yaw_deg: f32) -> u32 {
+        let quadrant = yaw_quadrant(yaw_deg);
+        let mut out = flags & !WALL_RING.iter().copied().fold(0, |a, b| a | b);
+        for (i, bit) in WALL_RING.iter().copied().enumerate() {
+            if flags & bit != 0 {
+                out |= WALL_RING[(i + quadrant) % 4];
+            }
+        }
+        out
+    }
+
+    /// Nav grid blocks when the piece is a solid obstacle or actor-only blocker,
+    /// unless placed with `state_open` (open doorways stop blocking).
+    pub fn blocks_nav(flags: u32, state_open: bool) -> bool {
+        !state_open && (flags & (SOLID_OBJECT | BLOCKS_ACTORS_ONLY)) != 0
+    }
+
+    /// Line of sight blocks when the piece stops projectiles, unless open.
+    pub fn blocks_los(flags: u32, state_open: bool) -> bool {
+        !state_open && (flags & BLOCKS_PROJECTILE) != 0
+    }
+}
+
+/// Building role for a `BuildingPiece`. Snake_case in YAML/JSON.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildingRole {
+    Floor,
+    Wall,
+    WallWindow,
+    WallDoorway,
+    Pillar,
+    Roof,
+    Stair,
+    Ramp,
+    Bridge,
+    Trim,
+}
+
+/// Multi-plane walk surface definition (Phase 1: schema only;
+/// consumed by stair/ramp pathing in a later phase).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WalkSurfaceDef {
+    pub start_y_m: f32,
+    pub end_y_m: f32,
+    /// Signed plane shift when crossing this surface end to end.
+    pub plane_delta: i8,
 }
 
 fn default_size_bias() -> f32 {
@@ -424,6 +535,14 @@ fn default_size_bias() -> f32 {
 
 fn default_source_radius() -> f32 {
     0.12
+}
+
+fn default_sound_volume() -> f32 {
+    1.0
+}
+
+fn default_crossfade_s() -> f32 {
+    2.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -438,6 +557,36 @@ pub enum ResolvedRecordData {
         bucket: PoolBucket,
         label: String,
     },
+    Object {
+        #[serde(default)]
+        display_name: Option<String>,
+        mesh_archetype: String,
+        #[serde(default)]
+        mesh_path: Option<String>,
+        dimensions_m: [f32; 3],
+        #[serde(default)]
+        parts: BTreeMap<String, PartComposition>,
+        #[serde(default)]
+        activators: Vec<ActivatorAttachment>,
+        #[serde(default)]
+        light: Option<String>,
+        #[serde(default)]
+        collision_flags: u32,
+    },
+    Activator {
+        activator_kind: ActivatorKind,
+        prompt: String,
+        #[serde(default)]
+        posture: Option<String>,
+        #[serde(default)]
+        equip_slot: Option<EquipSlot>,
+        #[serde(default)]
+        weapon_class: Option<WeaponClass>,
+        #[serde(default)]
+        grip_euler_deg: [f32; 3],
+        #[serde(default)]
+        sound_effects: BTreeMap<String, String>,
+    },
     Item {
         item_class: String,
         #[serde(default)]
@@ -448,9 +597,32 @@ pub enum ResolvedRecordData {
         dimensions_m: [f32; 3],
         parts: BTreeMap<String, PartComposition>,
         #[serde(default)]
-        activators: Vec<ObjectActivator>,
+        activators: Vec<ActivatorAttachment>,
+        /// Data-driven collision mask (replaces hardcoded nav checks by editor id).
+        #[serde(default)]
+        collision_flags: u32,
         #[serde(default)]
         creation_rule: Option<CreationRule>,
+    },
+    BuildingPiece {
+        #[serde(default)]
+        display_name: Option<String>,
+        building_role: BuildingRole,
+        /// Required: which bits this piece blocks with. Fail loud on omission.
+        collision_flags: u32,
+        #[serde(default)]
+        walk_surface: Option<WalkSurfaceDef>,
+        /// Tiles covered on the 2.0m grid, [width, depth].
+        #[serde(default = "default_tile_span")]
+        tile_span: [u8; 2],
+        mesh_archetype: String,
+        #[serde(default)]
+        mesh_path: Option<String>,
+        dimensions_m: [f32; 3],
+        #[serde(default)]
+        parts: BTreeMap<String, PartComposition>,
+        #[serde(default)]
+        activators: Vec<ActivatorAttachment>,
     },
     Actor {
         display_name: String,
@@ -492,6 +664,8 @@ pub enum ResolvedRecordData {
         body_mesh_path: String,
         #[serde(default)]
         morph_targets: Vec<String>,
+        #[serde(default)]
+        morph_weights: BTreeMap<String, BTreeMap<String, f32>>,
     },
     BodyPhysics {
         schema_version: u32,
@@ -567,16 +741,24 @@ pub enum ResolvedRecordData {
         emit_offset: [f32; 3],
         #[serde(default)]
         heat_temp_k: Option<f32>,
+    },
+    Soundscape {
         #[serde(default)]
-        mesh_archetype: Option<String>,
+        ambient_clip_path: Option<String>,
         #[serde(default)]
-        mesh_path: Option<String>,
+        music_clip_path: Option<String>,
+        #[serde(default = "default_sound_volume")]
+        volume: f32,
+        #[serde(default = "default_crossfade_s")]
+        crossfade_s: f32,
+    },
+    SoundEffect {
+        clip_path: String,
         #[serde(default)]
-        dimensions_m: Option<[f32; 3]>,
-        #[serde(default)]
-        parts: BTreeMap<String, PartComposition>,
-        #[serde(default)]
-        activators: Vec<ObjectActivator>,
+        pitch_jitter: f32,
+        max_distance_m: f32,
+        volume: f32,
+        category: String,
     },
     Cell {
         display_name: String,
@@ -589,6 +771,8 @@ pub enum ResolvedRecordData {
         bounds_m: [f32; 3],
         #[serde(default)]
         water_pool: Option<WaterPoolSpec>,
+        #[serde(default)]
+        soundscape: Option<String>,
         #[serde(default)]
         placed_refs: Vec<PlacedRef>,
     },
@@ -645,6 +829,55 @@ pub struct ResolvedRecord {
     pub data: ResolvedRecordData,
 }
 
+pub fn resolve_activator_attachments(
+    attachments: &[ActivatorAttachment],
+    records: &[ResolvedRecord],
+) -> Result<Vec<ObjectActivator>, String> {
+    attachments
+        .iter()
+        .map(|attachment| {
+            let record = records
+                .iter()
+                .find(|record| {
+                    record.editor_id == attachment.activator && !record.deleted && !record.disabled
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Activator '{}' referenced by '{}' is missing or disabled",
+                        attachment.activator, attachment.id
+                    )
+                })?;
+            let ResolvedRecordData::Activator {
+                activator_kind,
+                prompt,
+                posture,
+                equip_slot,
+                weapon_class,
+                grip_euler_deg,
+                sound_effects,
+            } = &record.data
+            else {
+                return Err(format!(
+                    "Record '{}' referenced by activator attachment '{}' is not an Activator",
+                    attachment.activator, attachment.id
+                ));
+            };
+            Ok(ObjectActivator {
+                id: attachment.id.clone(),
+                kind: *activator_kind,
+                offset: attachment.offset,
+                facing_yaw_deg: attachment.facing_yaw_deg,
+                posture: posture.clone(),
+                equip_slot: *equip_slot,
+                weapon_class: *weapon_class,
+                grip_euler_deg: *grip_euler_deg,
+                sound_effects: sound_effects.clone(),
+                prompt: prompt.clone(),
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlScheme {
@@ -665,7 +898,83 @@ pub struct SelectionPriorityConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::ResolvedRecordData;
+    use super::{
+        ActivatorAttachment, RecordType, ResolvedRecord, ResolvedRecordData,
+        resolve_activator_attachments,
+    };
+    use super::collision::*;
+    use crate::form_id::FormId;
+
+    #[test]
+    fn collision_rotate_yaw_pinned() {
+        // Facing north (no rotation): NORTH stays NORTH.
+        assert_eq!(rotate_yaw_deg(WALL_NORTH, 0.0), WALL_NORTH);
+        // 90 deg yaw: N -> E -> S -> W ring.
+        assert_eq!(rotate_yaw_deg(WALL_NORTH, 90.0), WALL_EAST);
+        assert_eq!(rotate_yaw_deg(WALL_NORTH, 180.0), WALL_SOUTH);
+        assert_eq!(rotate_yaw_deg(WALL_NORTH, 270.0), WALL_WEST);
+        // Negative yaw wraps too.
+        assert_eq!(rotate_yaw_deg(WALL_NORTH, -90.0), WALL_WEST);
+        // Non-directional bits pass through; directional rotate alongside.
+        let combo = SOLID_OBJECT | WALL_NORTH | WALL_WEST;
+        assert_eq!(rotate_yaw_deg(combo, 90.0), SOLID_OBJECT | WALL_EAST | WALL_NORTH);
+    }
+
+    #[test]
+    fn collision_blockers_and_state_open() {
+        assert!(blocks_nav(SOLID_OBJECT, false));
+        assert!(blocks_nav(BLOCKS_ACTORS_ONLY, false));
+        assert!(!blocks_nav(FLOOR_DECORATION, false));
+        assert!(!blocks_nav(SOLID_OBJECT, true)); // open doorway passes
+        assert!(!blocks_los(SOLID_OBJECT, false)); // solid but shoot-through perPhase 1 semantics
+        assert!(blocks_los(BLOCKS_PROJECTILE, false));
+        assert!(!blocks_los(BLOCKS_PROJECTILE, true));
+    }
+
+    #[test]
+    fn building_piece_roundtrip() {
+        let data = serde_json::json!({
+            "kind": "building_piece",
+            "display_name": "Wall Segment",
+            "building_role": "wall",
+            "collision_flags": SOLID_OBJECT | BLOCKS_PROJECTILE | WALL_NORTH,
+            "tile_span": [1, 1],
+            "mesh_archetype": "box",
+            "mesh_path": "meshes/architecture/wall_segment_2m.glb",
+            "dimensions_m": [2.0, 3.0, 0.28],
+            "parts": {}
+        });
+        let parsed: ResolvedRecordData = serde_json::from_value(data.clone()).unwrap();
+        match &parsed {
+            ResolvedRecordData::BuildingPiece {
+                building_role,
+                collision_flags,
+                walk_surface,
+                ..
+            } => {
+                assert_eq!(*building_role, super::BuildingRole::Wall);
+                assert_eq!(*collision_flags, SOLID_OBJECT | BLOCKS_PROJECTILE | WALL_NORTH);
+                assert!(walk_surface.is_none());
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        // Round-trip through JSON keeps the shape (defaults always serialize).
+        let back: serde_json::Value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["kind"], "building_piece");
+        assert_eq!(back["collision_flags"], 7);
+        assert_eq!(back["tile_span"], serde_json::json!([1, 1]));
+        assert_eq!(back["walk_surface"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn walk_surface_deny_unknown() {
+        let bad = serde_json::json!({
+            "start_y_m": 0.0, "end_y_m": 3.0, "plane_delta": 1, "nonsense": 1
+        });
+        assert!(serde_json::from_value::<super::WalkSurfaceDef>(bad).is_err());
+        let good = serde_json::json!({ "start_y_m": 0.0, "end_y_m": 3.0, "plane_delta": 1 });
+        assert!(serde_json::from_value::<super::WalkSurfaceDef>(good).is_ok());
+    }
 
     #[test]
     fn behavior_action_cues_are_independent_and_default_off() {
@@ -706,6 +1015,149 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn soundscape_sound_effect_and_cell_audio_refs_roundtrip() {
+        let soundscape: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "soundscape",
+            "ambient_clip_path": "sound/ambience/pool_water.wav",
+            "music_clip_path": null,
+        }))
+        .unwrap();
+        assert!(matches!(
+            &soundscape,
+            ResolvedRecordData::Soundscape {
+                volume,
+                crossfade_s,
+                ..
+            } if *volume == 1.0 && *crossfade_s == 2.0
+        ));
+        let soundscape_roundtrip: serde_json::Value =
+            serde_json::from_value(serde_json::to_value(soundscape).unwrap()).unwrap();
+        assert_eq!(soundscape_roundtrip["kind"], "soundscape");
+        assert_eq!(
+            soundscape_roundtrip["ambient_clip_path"],
+            "sound/ambience/pool_water.wav"
+        );
+
+        let effect: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "sound_effect",
+            "clip_path": "sound/effects/barefoot_slap.wav",
+            "pitch_jitter": 0.04,
+            "max_distance_m": 18.0,
+            "volume": 0.5,
+            "category": "footstep",
+        }))
+        .unwrap();
+        assert!(matches!(
+            &effect,
+            ResolvedRecordData::SoundEffect { category, .. } if category == "footstep"
+        ));
+
+        let cell: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "cell",
+            "display_name": "Sanctuary Pool",
+            "interior": true,
+            "ambient_temp_k": 294.15,
+            "bounds_m": [14.0, 6.0, 14.0],
+            "soundscape": "core:soundscape_sanctuary_pool",
+            "placed_refs": [],
+        }))
+        .unwrap();
+        assert!(matches!(
+            cell,
+            ResolvedRecordData::Cell { soundscape: Some(id), .. }
+                if id == "core:soundscape_sanctuary_pool"
+        ));
+    }
+
+    #[test]
+    fn body_preset_morph_weights_roundtrip() {
+        let preset: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "body_preset",
+            "display_name": "Seam Check",
+            "body_mesh_path": "meshes/actors/humanoid/female_body.glb",
+            "morph_targets": ["ShoulderWidth", "TorsoLength"],
+            "morph_weights": {
+                "body": {"ShoulderWidth": 0.6, "TorsoLength": 0.35},
+                "arm_l": {"ShoulderWidth": 0.6}
+            }
+        }))
+        .unwrap();
+        let roundtrip = serde_json::to_value(preset).unwrap();
+        assert!(
+            (roundtrip["morph_weights"]["body"]["ShoulderWidth"]
+                .as_f64()
+                .unwrap()
+                - 0.6)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (roundtrip["morph_weights"]["arm_l"]["ShoulderWidth"]
+                .as_f64()
+                .unwrap()
+                - 0.6)
+                .abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn object_and_activator_forms_roundtrip_and_resolve() {
+        let object: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "object",
+            "display_name": "Lounge",
+            "mesh_archetype": "lounge",
+            "mesh_path": "meshes/furniture/lounge.glb",
+            "dimensions_m": [2.56, 0.86, 1.02],
+            "activators": [{
+                "id": "seat_left",
+                "activator": "core:activator_sit_lounge",
+                "offset": [-0.8, 0.11, 0.16]
+            }],
+            "parts": {}
+        }))
+        .unwrap();
+        let object_roundtrip: serde_json::Value =
+            serde_json::from_value(serde_json::to_value(object).unwrap()).unwrap();
+        assert_eq!(
+            object_roundtrip["activators"][0]["activator"],
+            "core:activator_sit_lounge"
+        );
+
+        let activator = ResolvedRecord {
+            form_id: FormId(1),
+            editor_id: "core:activator_sit_lounge".to_string(),
+            record_type: RecordType::Activator,
+            disabled: false,
+            deleted: false,
+            keywords: Vec::new(),
+            defining_plugin: "core".to_string(),
+            winning_plugin: "core".to_string(),
+            override_chain: vec!["core".to_string()],
+            data: serde_json::from_value(serde_json::json!({
+                "kind": "activator",
+                "activator_kind": "sit",
+                "posture": "sitting_lounge",
+                "prompt": "Sit on Lounge"
+            }))
+            .unwrap(),
+        };
+        let resolved = resolve_activator_attachments(
+            &[ActivatorAttachment {
+                id: "seat_left".to_string(),
+                activator: "core:activator_sit_lounge".to_string(),
+                offset: [-0.8, 0.11, 0.16],
+                facing_yaw_deg: 0.0,
+            }],
+            &[activator],
+        )
+        .unwrap();
+        assert_eq!(resolved[0].kind, super::ActivatorKind::Sit);
+        assert_eq!(resolved[0].posture.as_deref(), Some("sitting_lounge"));
+        assert_eq!(resolved[0].prompt, "Sit on Lounge");
     }
 }
 

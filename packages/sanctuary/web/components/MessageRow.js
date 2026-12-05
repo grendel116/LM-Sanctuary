@@ -960,6 +960,7 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
   let action = 'Ran';
   let target = name;
   let suffix = '';
+  let lineChanges = null;
   let isMutation = true;
 
   if (name === 'file_editor') {
@@ -988,7 +989,7 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
       const removed = args.old_str
         ? String(args.old_str).split('\n').length
         : Number(args.old_lines || 0);
-      if (added || removed) suffix = ` +${added} -${removed}`;
+      if (added || removed) lineChanges = { added, removed };
       else if (args.insert_line) suffix = ` @L${args.insert_line}`;
     }
   } else if (name === 'read_file' || name === 'view_file' || name === 'read_webpage') {
@@ -1152,7 +1153,7 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     action = live && (!tool.status || tool.status === 'running') ? 'Writing' : (args.Overwrite ? 'Edited' : 'Created');
     target = formatToolTargetPath(args.path || args.TargetFile || '') || name;
     const contentVal = String(args.content || args.CodeContent || '');
-    if (contentVal) suffix = ` +${contentVal.split('\n').length} -0`;
+    if (contentVal) lineChanges = { added: contentVal.split('\n').length, removed: 0 };
   } else if (name === 'edit_file' || name === 'replace_in_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
     category = 'edit';
     icon = getLogIconSvg('edit');
@@ -1162,7 +1163,7 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     const tgtText = args.target ?? args.TargetContent ?? '';
     const added = replText ? String(replText).split('\n').length : 0;
     const removed = tgtText ? String(tgtText).split('\n').length : 0;
-    if (added || removed) suffix = ` +${added} -${removed}`;
+    if (added || removed) lineChanges = { added, removed };
   } else if (name === 'terminal' || name === 'run_shell_command' || name === 'run_command') {
     category = 'command';
     icon = getLogIconSvg('command');
@@ -1184,7 +1185,10 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     || respTrim.startsWith('[Tool Error]');
   if (isErrorResp) {
     action = 'Failed';
-    if (category === 'edit') suffix = '';
+    if (category === 'edit') {
+      suffix = '';
+      lineChanges = null;
+    }
   } else if (live && tool.status === 'cancelled') {
     action = 'Stopped';
   }
@@ -1209,6 +1213,7 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     action,
     target,
     suffix,
+    lineChanges,
     isMutation,
     isRunning,
     detail: `${argsBlock}Response:\n${responseBody}`,
@@ -1257,10 +1262,24 @@ function createToolEntryDetails(doc, descriptor) {
 
   summary.appendChild(targetEl);
 
-  if (descriptor.suffix) {
+  if (descriptor.suffix || descriptor.lineChanges) {
     const suffixEl = doc.createElement('span');
     suffixEl.className = 'ag-log-suffix';
-    suffixEl.textContent = descriptor.suffix;
+    if (descriptor.lineChanges) {
+      const addedEl = doc.createElement('span');
+      addedEl.className = 'ag-log-added';
+      addedEl.setAttribute('aria-label', `${descriptor.lineChanges.added} lines added`);
+      addedEl.textContent = `+${descriptor.lineChanges.added}`;
+
+      const removedEl = doc.createElement('span');
+      removedEl.className = 'ag-log-removed';
+      removedEl.setAttribute('aria-label', `${descriptor.lineChanges.removed} lines deleted`);
+      removedEl.textContent = `-${descriptor.lineChanges.removed}`;
+      suffixEl.append(addedEl, ' ', removedEl);
+      if (descriptor.suffix) suffixEl.append(' ', descriptor.suffix);
+    } else {
+      suffixEl.textContent = descriptor.suffix;
+    }
     summary.appendChild(suffixEl);
   }
 

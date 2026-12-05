@@ -7566,6 +7566,26 @@ progress.threads-import-progress::-moz-progress-bar {
   font-size: 10.5px;
 }
 
+.oasis-ref-morphs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  flex: 1 1 100%;
+  gap: 6px;
+  max-block-size: 150px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+}
+
+.oasis-ref-morphs > strong {
+  grid-column: 1 / -1;
+}
+
+.oasis-ref-morphs .oasis-ref-field {
+  inline-size: auto;
+}
+
 .oasis-shader-search,
 .oasis-shader-input {
   inline-size: 100%;

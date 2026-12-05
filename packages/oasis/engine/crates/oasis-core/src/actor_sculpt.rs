@@ -813,6 +813,37 @@ fn build_physique_morph_delta(
         .collect()
 }
 
+fn male_physique_morph_specs(
+) -> &'static [(&'static str, PhysiqueMorphParams, PhysiqueMorphParams)] {
+    &[
+        (
+            "Zero",
+            PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
+            PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
+        ),
+        (
+            "Small - Regular",
+            PhysiqueMorphParams { hip_w: 0.93, glute_proj: -0.15, waist_w: 0.91, belly_proj: -0.10, chest_w: 0.93, bust_proj: -0.15, bust_sag: 0.0, thigh_rad: 0.91, arm_rad: 0.90 },
+            PhysiqueMorphParams { hip_w: 1.00, glute_proj: 0.20, waist_w: 0.97, belly_proj: 0.08, chest_w: 1.03, bust_proj: 0.25, bust_sag: 0.04, thigh_rad: 1.00, arm_rad: 1.00 },
+        ),
+        (
+            "Regular - Muscular",
+            PhysiqueMorphParams { hip_w: 0.99, glute_proj: 0.25, waist_w: 0.95, belly_proj: -0.10, chest_w: 1.06, bust_proj: 0.42, bust_sag: 0.05, thigh_rad: 1.05, arm_rad: 1.06 },
+            PhysiqueMorphParams { hip_w: 1.05, glute_proj: 0.62, waist_w: 1.00, belly_proj: 0.0, chest_w: 1.18, bust_proj: 0.92, bust_sag: 0.14, thigh_rad: 1.18, arm_rad: 1.20 },
+        ),
+        (
+            "Regular - Large",
+            PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.35, waist_w: 1.05, belly_proj: 0.45, chest_w: 1.07, bust_proj: 0.38, bust_sag: 0.15, thigh_rad: 1.07, arm_rad: 1.06 },
+            PhysiqueMorphParams { hip_w: 1.14, glute_proj: 0.82, waist_w: 1.18, belly_proj: 1.15, chest_w: 1.19, bust_proj: 0.85, bust_sag: 0.42, thigh_rad: 1.20, arm_rad: 1.18 },
+        ),
+        (
+            "Toned - Heroic",
+            PhysiqueMorphParams { hip_w: 1.02, glute_proj: 0.42, waist_w: 0.95, belly_proj: -0.05, chest_w: 1.10, bust_proj: 0.55, bust_sag: 0.08, thigh_rad: 1.08, arm_rad: 1.08 },
+            PhysiqueMorphParams { hip_w: 1.09, glute_proj: 0.88, waist_w: 0.98, belly_proj: 0.08, chest_w: 1.24, bust_proj: 1.15, bust_sag: 0.20, thigh_rad: 1.22, arm_rad: 1.24 },
+        ),
+    ]
+}
+
 /// Clean-room Pokemon-stylized smooth humanoid body (`female` or naked `male` with sculpted anatomy).
 pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
@@ -848,25 +879,6 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
         female,
         skel,
     );
-
-    if !female {
-        // Clean-room naked male anatomy with Phase B soft-tissue & articulated chain bones
-        let j_scr = jidx(skel, "Scrotum");
-        let j_a1 = jidx(skel, "Anatomy.1");
-        let j_a2 = jidx(skel, "Anatomy.2");
-        let j_a3 = jidx(skel, "Anatomy.3");
-        b.add_skinned_ellipsoid_pair([0.0, 0.818, 0.072], [0.030, 0.028, 0.026], 6, 10, j_pelv, j_scr, 0.82);
-        b.add_skinned_strand(
-            &[
-                ([0.0, 0.855, 0.082], 0.017, 0.017, j_pelv, j_a1, 0.65),
-                ([0.0, 0.835, 0.112], 0.016, 0.016, j_a1, j_a2, 0.45),
-                ([0.0, 0.805, 0.128], 0.016, 0.016, j_a1, j_a2, 0.85),
-                ([0.0, 0.785, 0.132], 0.018, 0.018, j_a2, j_a3, 0.65),
-                ([0.0, 0.768, 0.130], 0.007, 0.007, j_a3, j_a3, 0.0),
-            ],
-            10,
-        );
-    }
 
     // Welded continuous arms with sculpted hands & thumbs
     for (side, sx) in [("L", 1.0f32), ("R", -1.0f32)] {
@@ -973,33 +985,7 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
             ),
         ]
     } else {
-        &[
-            (
-                "Zero",
-                PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
-                PhysiqueMorphParams { hip_w: 1.0, glute_proj: 0.0, waist_w: 1.0, belly_proj: 0.0, chest_w: 1.0, bust_proj: 0.0, bust_sag: 0.0, thigh_rad: 1.0, arm_rad: 1.0 },
-            ),
-            (
-                "Small - Regular",
-                PhysiqueMorphParams { hip_w: 0.93, glute_proj: -0.15, waist_w: 0.91, belly_proj: -0.10, chest_w: 0.93, bust_proj: -0.15, bust_sag: 0.0, thigh_rad: 0.91, arm_rad: 0.90 },
-                PhysiqueMorphParams { hip_w: 1.00, glute_proj: 0.20, waist_w: 0.97, belly_proj: 0.08, chest_w: 1.03, bust_proj: 0.25, bust_sag: 0.04, thigh_rad: 1.00, arm_rad: 1.00 },
-            ),
-            (
-                "Regular - Muscular",
-                PhysiqueMorphParams { hip_w: 0.99, glute_proj: 0.25, waist_w: 0.95, belly_proj: -0.10, chest_w: 1.06, bust_proj: 0.42, bust_sag: 0.05, thigh_rad: 1.05, arm_rad: 1.06 },
-                PhysiqueMorphParams { hip_w: 1.05, glute_proj: 0.62, waist_w: 1.00, belly_proj: 0.0, chest_w: 1.18, bust_proj: 0.92, bust_sag: 0.14, thigh_rad: 1.18, arm_rad: 1.20 },
-            ),
-            (
-                "Regular - Large",
-                PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.35, waist_w: 1.05, belly_proj: 0.45, chest_w: 1.07, bust_proj: 0.38, bust_sag: 0.15, thigh_rad: 1.07, arm_rad: 1.06 },
-                PhysiqueMorphParams { hip_w: 1.14, glute_proj: 0.82, waist_w: 1.18, belly_proj: 1.15, chest_w: 1.19, bust_proj: 0.85, bust_sag: 0.42, thigh_rad: 1.20, arm_rad: 1.18 },
-            ),
-            (
-                "Toned - Heroic",
-                PhysiqueMorphParams { hip_w: 1.02, glute_proj: 0.42, waist_w: 0.95, belly_proj: -0.05, chest_w: 1.10, bust_proj: 0.55, bust_sag: 0.08, thigh_rad: 1.08, arm_rad: 1.08 },
-                PhysiqueMorphParams { hip_w: 1.09, glute_proj: 0.88, waist_w: 0.98, belly_proj: 0.08, chest_w: 1.24, bust_proj: 1.15, bust_sag: 0.20, thigh_rad: 1.22, arm_rad: 1.24 },
-            ),
-        ]
+        male_physique_morph_specs()
     };
 
     for &(name, lo, hi) in specs {
@@ -1010,6 +996,46 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
         mesh.morph_targets.push(MorphTarget {
             name: format!("{name}_high"),
             pos_deltas: build_physique_morph_delta(&mesh.vertices, female, hi),
+        });
+    }
+    mesh
+}
+
+pub fn gen_stylized_humanoid_genitals_glb(skel: Option<&CompiledSkeleton>) -> GlbMesh {
+    let mut b = SculptBuf::new();
+    let j_pelv = jidx(skel, "Pelvis");
+    let j_scr = jidx(skel, "Scrotum");
+    let j_a1 = jidx(skel, "Anatomy.1");
+    let j_a2 = jidx(skel, "Anatomy.2");
+    let j_a3 = jidx(skel, "Anatomy.3");
+    b.add_skinned_ellipsoid_pair([0.0, 0.818, 0.072], [0.030, 0.028, 0.026], 6, 10, j_pelv, j_scr, 0.82);
+    b.add_skinned_strand(
+        &[
+            ([0.0, 0.855, 0.082], 0.017, 0.017, j_pelv, j_a1, 0.65),
+            ([0.0, 0.835, 0.112], 0.016, 0.016, j_a1, j_a2, 0.45),
+            ([0.0, 0.805, 0.128], 0.016, 0.016, j_a1, j_a2, 0.85),
+            ([0.0, 0.785, 0.132], 0.018, 0.018, j_a2, j_a3, 0.65),
+            ([0.0, 0.768, 0.130], 0.007, 0.007, j_a3, j_a3, 0.0),
+        ],
+        10,
+    );
+    let mut mesh = b.build();
+    for &(name, lo, hi) in male_physique_morph_specs() {
+        mesh.morph_targets.push(MorphTarget {
+            name: format!("{name}_low"),
+            pos_deltas: mesh
+                .vertices
+                .iter()
+                .map(|v| [v.pos[0] * (lo.hip_w - 1.0), 0.0, v.pos[2] * (lo.hip_w - 1.0) * 0.65])
+                .collect(),
+        });
+        mesh.morph_targets.push(MorphTarget {
+            name: format!("{name}_high"),
+            pos_deltas: mesh
+                .vertices
+                .iter()
+                .map(|v| [v.pos[0] * (hi.hip_w - 1.0), 0.0, v.pos[2] * (hi.hip_w - 1.0) * 0.65])
+                .collect(),
         });
     }
     mesh
@@ -1567,6 +1593,7 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skeleton::{BoneDef, SkeletonDef};
 
     #[test]
     fn actor_sculpt_meshes_have_outward_normals_and_valid_skinning() {
@@ -1622,5 +1649,88 @@ mod tests {
                 (s - 1.0).abs() < 1e-3
             }));
         }
+    }
+
+    #[test]
+    fn male_genitals_are_a_separate_mesh_skinned_to_the_anatomy_chain() {
+        let skeleton = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            retarget_aliases: Default::default(),
+            bones: vec![
+                BoneDef {
+                    name: "Root".into(),
+                    parent: None,
+                    rest_pos: [0.0, 0.0, 0.0],
+                },
+                BoneDef {
+                    name: "Pelvis".into(),
+                    parent: Some("Root".into()),
+                    rest_pos: [0.0, 0.9, 0.0],
+                },
+                BoneDef {
+                    name: "Scrotum".into(),
+                    parent: Some("Pelvis".into()),
+                    rest_pos: [0.0, -0.08, 0.04],
+                },
+                BoneDef {
+                    name: "Anatomy.1".into(),
+                    parent: Some("Pelvis".into()),
+                    rest_pos: [0.0, -0.04, 0.08],
+                },
+                BoneDef {
+                    name: "Anatomy.2".into(),
+                    parent: Some("Anatomy.1".into()),
+                    rest_pos: [0.0, -0.02, 0.03],
+                },
+                BoneDef {
+                    name: "Anatomy.3".into(),
+                    parent: Some("Anatomy.2".into()),
+                    rest_pos: [0.0, -0.02, 0.02],
+                },
+            ],
+        })
+        .unwrap();
+        let body = GlbMesh::from_glb_bytes(
+            &gen_stylized_humanoid_body_glb(false, Some(&skeleton)).to_glb_bytes(),
+        )
+        .unwrap();
+        let genitals = GlbMesh::from_glb_bytes(
+            &gen_stylized_humanoid_genitals_glb(Some(&skeleton)).to_glb_bytes(),
+        )
+        .unwrap();
+
+        assert!(body.vertices.iter().all(|v| {
+            !(0.76..=0.86).contains(&v.pos[1]) || v.pos[2] <= 0.11
+        }));
+        assert!(genitals.vertices.iter().any(|v| {
+            (0.76..=0.86).contains(&v.pos[1]) && v.pos[2] > 0.11
+        }));
+        for bone_name in ["Scrotum", "Anatomy.1", "Anatomy.2", "Anatomy.3"] {
+            let bone_index = skeleton.bone_index(bone_name).unwrap() as u16;
+            assert!(genitals
+                .vertices
+                .iter()
+                .any(|vertex| vertex.joints.contains(&bone_index)));
+        }
+        assert!(genitals.vertices.iter().all(|vertex| {
+            (vertex.weights.iter().sum::<f32>() - 1.0).abs() < 1e-3
+        }));
+        assert_eq!(
+            body.morph_targets
+                .iter()
+                .map(|target| &target.name)
+                .collect::<Vec<_>>(),
+            genitals
+                .morph_targets
+                .iter()
+                .map(|target| &target.name)
+                .collect::<Vec<_>>()
+        );
+        let morphed = genitals.evaluate_morphed_vertices(Some("Regular - Muscular"), 0.6);
+        assert!(morphed
+            .iter()
+            .zip(&genitals.vertices)
+            .any(|(after, before)| (after.pos[0] - before.pos[0]).abs() > 1e-5
+                || (after.pos[2] - before.pos[2]).abs() > 1e-5));
     }
 }

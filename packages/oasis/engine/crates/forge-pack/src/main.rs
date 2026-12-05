@@ -1,4 +1,4 @@
-use forge_pack::{build_opak, compile_plugins};
+use forge_pack::{build_opak, compile_plugins, init_audio_assets};
 use oasis_core::anim_style::{apply_clip_style, ClipStyle};
 use oasis_core::hkx::{retarget_hkx_to_oasis, HkxAnimation, HkxSkeleton};
 use oasis_core::mesh_gen::ensure_core_and_sanctuary_assets;
@@ -45,6 +45,10 @@ fn main() {
     match args[1].as_str() {
         "init-assets" => {
             ensure_core_and_sanctuary_assets(Path::new(&args[2])).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                process::exit(1);
+            });
+            init_audio_assets(Path::new(&args[2])).unwrap_or_else(|e| {
                 eprintln!("{e}");
                 process::exit(1);
             });

@@ -19,6 +19,7 @@ import {
   getActiveCellRecord,
   getEffectivePlacedRefs,
   importAnimationGlbFile,
+  importActorMeshSlot,
   importExternalGlbObject,
   isolateObjectForForge,
   issueCameraCommand,
@@ -565,7 +566,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     openPlugins: () => void openModal('plugins'),
     saveStagedCell: () => void saveSelectedRefCurrentTransform(),
     compileArchive: () => void validateAndCompileOasis(),
-    reloadCatalog: () => void refreshCkCatalog(),
+    reloadOasis: () => void validateAndCompileOasis({ reloadAssets: true }).catch(() => {}),
     setGizmoMode: (mode) => oasisStore.set({ gizmoMode: mode }),
     toggleSnapGrid: () => oasisStore.set((p) => ({ snapGrid: !p.snapGrid })),
     toggleSnapAngle: () => oasisStore.set((p) => ({ snapAngle: !p.snapAngle })),
@@ -677,6 +678,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     const isIsoForgeable = Boolean(
       isoRec &&
         (isoRec.record_type === 'Item' ||
+          isoRec.record_type === 'Object' ||
           isoRec.record_type === 'Light' ||
           isoRec.record_type === 'Animation')
     );
@@ -685,9 +687,13 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     toggleForgeBtn.hidden = !isIsoForgeable;
     toggleForgeBtn.classList.toggle('is-active', Boolean(st.objectForgeOpen && isIsoForgeable));
     openDccBtn.hidden = !(
-      isIsoForgeable &&
-      (isoRec?.data?.mesh_path || isoRec?.record_type === 'Animation')
+      (isIsoForgeable && (isoRec?.data?.mesh_path || isoRec?.record_type === 'Animation')) ||
+      (isoRec?.record_type === 'Actor' && Object.keys(isoRec.data?.body_meshes || {}).length > 0)
     );
+    openDccBtn.title =
+      isoRec?.record_type === 'Actor'
+        ? 'Open all Actor mesh parts together in Blender / Mixar'
+        : 'Open in Blender / Mixar';
     revertObjBtn.hidden = !(isIsoForgeable && isoRec?.winning_plugin === 'staging' && isoRec?.defining_plugin !== 'staging');
     sendRenderBtn.hidden = !(isoRec || getActiveCellRecord(st));
     returnCellBtn.hidden = st.previewMode !== 'object';
@@ -762,6 +768,15 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         onInspectBase: (edId) => openFormInspector(edId),
         onCenterRef: () => issueCameraCommand('center'),
         onSaveRef: (payload) => void saveCellRefEdit(payload),
+        onPreviewMorphs: (patch) =>
+          oasisStore.set((prev) => ({
+            liveRefTransform: {
+              ...(prev.liveRefTransform?.ref_id === patch.ref_id ? prev.liveRefTransform : {}),
+              ...patch,
+            },
+          })),
+        onSaveBodyPreset: (payload) => void saveBaseFormOverride(payload),
+        onImportActorMesh: (payload) => void importActorMeshSlot(payload),
         onSetCellWorldSpace: (ws) => oasisStore.set({ cellWorldSpace: ws }),
         onSetCellFilter: (val) => oasisStore.set({ cellFilter: val }),
         onSetRefFilter: (val) => oasisStore.set({ refFilter: val }),
@@ -825,7 +840,11 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       const targetRec = cm.editorId ? records.find((r) => r.editor_id === cm.editorId) || null : null;
       const mutable = Boolean(targetRec && targetRec.record_type !== 'Cell' && targetRec.record_type !== 'ResourcePoolDef');
       const placeable = Boolean(
-        targetRec && (targetRec.record_type === 'Item' || targetRec.record_type === 'Actor' || targetRec.record_type === 'Light')
+        targetRec &&
+        (targetRec.record_type === 'Item' ||
+          targetRec.record_type === 'Object' ||
+          targetRec.record_type === 'Actor' ||
+          targetRec.record_type === 'Light')
       );
       const addCtxItem = (label, actionId, disabled, onClick) => {
         const b = doc.createElement('button');
@@ -848,6 +867,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       const forgeable = Boolean(
         targetRec &&
           (targetRec.record_type === 'Item' ||
+            targetRec.record_type === 'Object' ||
             targetRec.record_type === 'Light' ||
             targetRec.record_type === 'Animation')
       );
@@ -858,9 +878,17 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         () => void isolateObjectForForge(targetRec.editor_id)
       );
       addCtxItem(
-        targetRec?.record_type === 'Animation' ? 'Open Rigged .glb in Blender / Mixar' : 'Open Mesh in Blender / Mixar',
+        targetRec?.record_type === 'Animation'
+          ? 'Open Rigged .glb in Blender / Mixar'
+          : targetRec?.record_type === 'Actor'
+            ? 'Open Actor Mesh Assembly in Blender / Mixar'
+            : 'Open Mesh in Blender / Mixar',
         'open-dcc',
-        !(targetRec?.data?.mesh_path || targetRec?.record_type === 'Animation'),
+        !(
+          targetRec?.data?.mesh_path ||
+          targetRec?.record_type === 'Animation' ||
+          (targetRec?.record_type === 'Actor' && Object.keys(targetRec.data?.body_meshes || {}).length > 0)
+        ),
         () => void openObjectInDcc(targetRec.editor_id).catch(() => {})
       );
       if (targetRec) {

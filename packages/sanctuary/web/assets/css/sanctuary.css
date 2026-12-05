@@ -1480,10 +1480,21 @@ details.antigravity-log-entry[open] > summary .ag-item-chevron {
 }
 
 .ag-log-suffix {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     color: #8fa5c5;
     font-size: 0.72rem;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     flex-shrink: 0;
+}
+
+.ag-log-added {
+    color: #3fb950;
+}
+
+.ag-log-removed {
+    color: #f85149;
 }
 
 .mutation-item {

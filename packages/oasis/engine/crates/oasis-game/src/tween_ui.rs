@@ -2716,7 +2716,7 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
             draw_flat(verts, ex - 5.0, ey - 5.0, 10.0, 10.0, [0.76, 0.42, 0.98, 0.98], sw, sh);
         } else if ent.ref_id == "door_interior_castle" {
             draw_flat(verts, ex - 18.0, ey - 4.0, 36.0, 8.0, [0.98, 0.72, 0.24, 0.98], sw, sh);
-        } else if ent.kind == "Light" && ent.ref_id.starts_with("brazier_") {
+        } else if ent.base_editor_id == "core:object_ember_brazier" {
             draw_flat(verts, ex - 4.0, ey - 4.0, 8.0, 8.0, [0.98, 0.48, 0.16, 0.95], sw, sh);
         } else if ent.kind == "Monster" {
             let is_wild = sess
@@ -2786,27 +2786,27 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
 
 fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
     let entries = collect_gear_entries(sess);
-    let max_rows = entries.len().min(6);
-    let pw = 564.0;
-    let ph = 224.0 + (max_rows as f32) * 38.0;
-    let px = (sw - pw) * 0.5;
-    let py = (sh - ph) * 0.5;
-    draw_card(verts, px, py, pw, ph, [0.06, 0.11, 0.22, 0.95], sw, sh);
+    let max_rows = entries.len().min(8);
+    let row_h = 26.0;
+    let pw = 260.0;
+    let ph = 46.0 + 4.0 * 26.0 + (max_rows as f32) * row_h + 14.0;
+    let px = 20.0;
+    let py = sh - ph - 20.0;
+    draw_flat(verts, px, py, pw, ph, [0.03, 0.04, 0.08, 0.72], sw, sh);
     push_text(
         verts,
-        "QUICK MENU [Q]   L-Click: Right Hand   |   R-Click: Left Hand",
-        px + 22.0,
-        py + 18.0,
-        1.02,
-        [0.98, 0.94, 0.84, 1.0],
+        "QUICK MENU [Q]",
+        px + 14.0,
+        py + 14.0,
+        0.96,
+        [0.98, 0.94, 0.84, 0.95],
         sw,
         sh,
     );
 
     let mut regions = Vec::new();
     for i in 0..4 {
-        let bx = px + 20.0 + (i as f32) * 132.0;
-        let by = py + 50.0;
+        let ry = py + 36.0 + (i as f32) * 26.0;
         let active = sess.tween_ui.active_quick_slot == Some(i);
         let lbl = match &sess.tween_ui.quick_slots[i] {
             Some(QuickBinding::SpellForcePulse { hand }) => {
@@ -2820,7 +2820,7 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
                     EquipHand::TwoHand => "2H",
                 };
                 let short: String = label.chars().take(7).collect();
-                format!("{short}({h})")
+                format!("{short} ({h})")
             }
             Some(QuickBinding::PartyMonster { label, .. }) => label.chars().take(12).collect(),
             None => "Empty".to_string(),
@@ -2828,10 +2828,10 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
         draw_btn(
             verts,
             &mut regions,
-            bx,
-            by,
-            122.0,
-            84.0,
+            px + 8.0,
+            ry,
+            pw - 16.0,
+            22.0,
             &format!("[{}] {}", i + 1, lbl),
             if active {
                 [0.96, 0.94, 0.84, 0.98]
@@ -2852,7 +2852,7 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
     if sess.tween_ui.selected_idx >= entries.len() && !entries.is_empty() {
         sess.tween_ui.selected_idx = entries.len() - 1;
     }
-    let mut ry = py + 150.0;
+    let mut ry = py + 36.0 + 4.0 * 26.0 + 8.0;
     for (idx, ge) in entries.iter().take(max_rows).enumerate() {
         let sel = idx == sess.tween_ui.selected_idx;
         let row_lbl = match ge.slot_tag {
@@ -2862,10 +2862,10 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
         draw_btn(
             verts,
             &mut regions,
-            px + 20.0,
+            px + 8.0,
             ry,
-            pw - 40.0,
-            32.0,
+            pw - 16.0,
+            22.0,
             &row_lbl,
             if sel {
                 [0.96, 0.94, 0.84, 0.98]
@@ -2883,30 +2883,16 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
             sw,
             sh,
         );
-        ry += 38.0;
+        ry += row_h;
     }
 
     push_text(
         verts,
-        "[LMB] Right Hand   [RMB] Left Hand   [F] Toggle   [1-4] Slot",
-        px + 22.0,
-        py + ph - 34.0,
-        0.92,
-        [0.76, 0.84, 0.96, 0.92],
-        sw,
-        sh,
-    );
-    draw_btn(
-        verts,
-        &mut regions,
-        px + pw - 110.0,
-        py + ph - 42.0,
-        90.0,
-        28.0,
-        "Close",
-        [0.24, 0.12, 0.20, 0.92],
-        [0.98, 0.86, 0.90, 0.98],
-        UiClickAction::CloseMenu,
+        "[LMB] RH  [RMB] LH  [1-4] Slot",
+        px + 14.0,
+        py + ph - 20.0,
+        0.86,
+        [0.76, 0.84, 0.96, 0.85],
         sw,
         sh,
     );

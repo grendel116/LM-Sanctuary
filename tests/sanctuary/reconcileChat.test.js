@@ -262,7 +262,12 @@ test('renderLiveToolLogs formats OpenHands file_editor, terminal, and task sub-s
     assert.equal(targets[1], 'verifier: Run smoke tests');
     assert.ok(targets[3].includes('pytest -q'));
     assert.ok(suffixes.some((d) => d.includes('#L1-40')));
-    assert.ok(suffixes.some((d) => d.includes('+3 -2')));
+    const addedLines = bubble.querySelector('.ag-log-added');
+    const removedLines = bubble.querySelector('.ag-log-removed');
+    assert.equal(addedLines?.textContent, '+3');
+    assert.equal(addedLines?.getAttribute('aria-label'), '3 lines added');
+    assert.equal(removedLines?.textContent, '-2');
+    assert.equal(removedLines?.getAttribute('aria-label'), '2 lines deleted');
 
     // Failed edit_file response renders Failed without misleading +0 -7 diff suffix
     const failBubble = dom.document.createElement('div');

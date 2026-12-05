@@ -3,7 +3,7 @@ override: sanctuary:cell_sanctuary_pool
 data:
   placed_refs:
   - ref_id: floor_01
-    base: core:item_stone_chamber_floor
+    base: core:object_stone_chamber_floor
     position:
     - 0.0
     - -0.2
@@ -18,8 +18,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: pool_rim_01
-    base: core:item_pool_basin_rim
+    base: core:object_pool_basin_rim
     position:
     - 0.0
     - 0.05
@@ -34,8 +37,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: pillar_nw
-    base: core:item_basalt_pillar
+    base: core:object_basalt_pillar
     position:
     - -5.2
     - 2.5
@@ -50,8 +56,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: pillar_ne
-    base: core:item_basalt_pillar
+    base: core:object_basalt_pillar
     position:
     - 5.2
     - 2.5
@@ -66,8 +75,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: pillar_sw
-    base: core:item_basalt_pillar
+    base: core:object_basalt_pillar
     position:
     - -5.2
     - 2.5
@@ -82,8 +94,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: pillar_se
-    base: core:item_basalt_pillar
+    base: core:object_basalt_pillar
     position:
     - 5.2
     - 2.5
@@ -98,6 +113,9 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: cushion_north
     base: core:item_plush_cushion
     position:
@@ -114,8 +132,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: lounge_north
-    base: core:item_poolside_lounge
+    base: core:object_lounge
     position:
     - 0.0
     - 0.38
@@ -130,6 +151,9 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: silk_wrap_01
     base: core:item_silk_sanctuary_wrap
     position:
@@ -146,8 +170,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: door_interior_castle
-    base: sanctuary:item_interior_castle_door
+    base: core:object_stone_door
     position:
     - 0.0
     - 0.0
@@ -162,6 +189,9 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: cushion_west
     base: core:item_plush_cushion
     position:
@@ -178,6 +208,9 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: cushion_east
     base: core:item_plush_cushion
     position:
@@ -194,8 +227,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: brazier_nw
-    base: core:light_ember_brazier
+    base: core:object_ember_brazier
     position:
     - -4.2
     - 0.52
@@ -210,8 +246,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: brazier_ne
-    base: core:light_ember_brazier
+    base: core:object_ember_brazier
     position:
     - 4.2
     - 0.52
@@ -226,8 +265,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: brazier_sw
-    base: core:light_ember_brazier
+    base: core:object_ember_brazier
     position:
     - -4.2
     - 0.52
@@ -242,8 +284,11 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: brazier_se
-    base: core:light_ember_brazier
+    base: core:object_ember_brazier
     position:
     - 4.2
     - 0.52
@@ -258,31 +303,70 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: display_mount_north
+    base: core:object_display_mount
+    position:
+    - 0.0
+    - 1.8
+    - -7.95
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+  - ref_id: display_mount_west
+    base: core:object_display_mount
+    position:
+    - -7.95
+    - 1.8
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - 90.0
+    - 0.0
+    scale: 1.0
+  - ref_id: display_mount_east
+    base: core:object_display_mount
+    position:
+    - 7.95
+    - 1.8
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - -90.0
+    - 0.0
+    scale: 1.0
   - ref_id: warhammer_display
     base: core:item_runed_warhammer
     position:
     - 0.0
-    - 0.25
-    - -7.5
+    - 1.8
+    - -7.95
     rotation_deg:
-    - -90.0
-    - -60.0
-    - -30.0
+    - 0.0
+    - 0.0
+    - 0.0
     scale: 1.0
     initial_temp_k: null
     posture: null
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: short_sword_display
     base: sanctuary:item_short_sword
     position:
-    - 7.5
-    - 0.12
+    - -7.95
+    - 1.8
     - 0.0
     rotation_deg:
-    - 88.0
-    - -35.0
+    - 0.0
+    - 90.0
     - 0.0
     scale: 1.0
     initial_temp_k: null
@@ -290,38 +374,28 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: recurve_bow_display
     base: sanctuary:item_recurve_bow
     position:
-    - -7.4
-    - 0.62
-    - 1.6
-    rotation_deg:
-    - 8.0
-    - 55.0
-    - -10.0
-    scale: 1.0
-    initial_temp_k: null
-    posture: null
-    body_preset: null
-    body_weight: null
-    disabled: false
-  - ref_id: aperture_shaft_01
-    base: core:light_aperture_shaft_spot
-    position:
-    - 0.0
-    - 6.45
+    - 7.95
+    - 1.8
     - 0.0
     rotation_deg:
+    - 0.0
     - -90.0
     - 0.0
-    - 0.0
     scale: 1.0
     initial_temp_k: null
     posture: null
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: pool_glow_01
     base: core:light_pool_glow
     position:
@@ -338,6 +412,9 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: sebile_01
     base: sanctuary:actor_sebile
     position:
@@ -354,6 +431,9 @@ data:
     body_preset: Regular - Athletic
     body_weight: 0.65
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: visitor_01
     base: sanctuary:actor_visitor
     position:
@@ -370,15 +450,18 @@ data:
     body_preset: Regular - Muscular
     body_weight: 0.6
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
   - ref_id: aegis_shield_display
     base: sanctuary:item_aegis_shield
     position:
-    - -7.7
-    - 0.2
-    - 1.6
+    - 0.95
+    - 0.28
+    - -5.25
     rotation_deg:
-    - 82.0
-    - 90.0
+    - 25.0
+    - 0.0
     - 0.0
     scale: 1.0
     initial_temp_k: null
@@ -386,3 +469,6 @@ data:
     body_preset: null
     body_weight: null
     disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false

@@ -5,6 +5,7 @@ const VERTEX_STRIDE = 72;
 
 const meshCache = new Map();
 const textureCache = new Map();
+let assetCacheGeneration = 0;
 
 function readAccessor(gltf, binBytes, accessorIdx) {
   if (accessorIdx === undefined || accessorIdx === null) return null;
@@ -187,12 +188,18 @@ export function parseGlb(arrayBuffer) {
   };
 }
 
-export function evaluateMorphedGlb(parsed, presetName = null, bodyWeight = 0.5) {
+export function evaluateMorphedGlb(parsed, presetName = null, bodyWeight = 0.5, morphWeights = null) {
   const n = parsed.vertexCount;
   const w = Math.max(0, Math.min(1, Number(bodyWeight ?? 0.5)));
 
   const pos = new Float32Array(parsed.positions);
-  if (presetName && parsed.morphTargets?.length) {
+  if (morphWeights && parsed.morphTargets?.length) {
+    for (const target of parsed.morphTargets) {
+      const targetWeight = Math.max(0, Math.min(1, Number(morphWeights[target.name] ?? 0)));
+      if (targetWeight === 0) continue;
+      for (let i = 0; i < pos.length; i++) pos[i] += target.posDeltas[i] * targetWeight;
+    }
+  } else if (presetName && parsed.morphTargets?.length) {
     const lowName = `${presetName}_low`;
     const highName = `${presetName}_high`;
     const lowTarget = parsed.morphTargets.find((t) => t.name === lowName);
@@ -269,21 +276,39 @@ export function evaluateMorphedGlb(parsed, presetName = null, bodyWeight = 0.5) 
 export async function fetchGlbMesh(virtualPath) {
   if (!virtualPath) return null;
   if (meshCache.has(virtualPath)) return meshCache.get(virtualPath);
+  const generation = assetCacheGeneration;
   const res = await fetch(`/api/oasis/vfs/${virtualPath}`);
   if (!res.ok) return null;
   const buf = await res.arrayBuffer();
   const parsed = parseGlb(buf);
-  meshCache.set(virtualPath, parsed);
+  if (generation === assetCacheGeneration) meshCache.set(virtualPath, parsed);
   return parsed;
 }
 
-export async function loadRgbaTextureFromUrl(device, virtualPath) {
+export function clearAssetCaches() {
+  assetCacheGeneration += 1;
+  meshCache.clear();
+  for (const { texture } of textureCache.values()) {
+    texture.destroy();
+  }
+  textureCache.clear();
+}
+
+export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0) {
   if (!virtualPath) return null;
-  if (textureCache.has(virtualPath)) return textureCache.get(virtualPath);
-  const res = await fetch(`/api/oasis/vfs/${virtualPath}`);
+  const requestPath = assetRev
+    ? `${virtualPath}${virtualPath.includes('?') ? '&' : '?'}rev=${encodeURIComponent(assetRev)}`
+    : virtualPath;
+  if (textureCache.has(requestPath)) return textureCache.get(requestPath).view;
+  const generation = assetCacheGeneration;
+  const res = await fetch(`/api/oasis/vfs/${requestPath}`);
   if (!res.ok) return null;
   const blob = await res.blob();
   const bmp = await createImageBitmap(blob);
+  if (generation !== assetCacheGeneration) {
+    bmp.close?.();
+    return null;
+  }
   const tex = device.createTexture({
     size: [bmp.width, bmp.height, 1],
     format: 'rgba8unorm',
@@ -298,6 +323,7 @@ export async function loadRgbaTextureFromUrl(device, virtualPath) {
     [bmp.width, bmp.height]
   );
   const view = tex.createView();
-  textureCache.set(virtualPath, view);
+  bmp.close?.();
+  textureCache.set(requestPath, { texture: tex, view });
   return view;
 }

@@ -10,6 +10,10 @@ use std::collections::BTreeSet;
 pub enum SelectionAction {
     Program(String),
     EquipWeapon(EquippedWeapon),
+    DisplayMount {
+        mount_ref_id: String,
+        weapon: EquippedWeapon,
+    },
     Sit {
         seat_pos: [f32; 3],
         yaw_deg: f32,
@@ -38,6 +42,42 @@ pub struct FocusedTarget {
     pub lift_local_anchor: [f32; 3],
     #[allow(dead_code)]
     pub heavy_unliftable_mass_kg: Option<f32>,
+}
+
+pub(crate) fn display_mount_anchor(ent: &SimEntity) -> Option<[f32; 3]> {
+    let act = ent
+        .activators
+        .iter()
+        .find(|act| act.kind == ActivatorKind::DisplayMount)?;
+    let offset = quat_rotate_vec3(ent.rotation_quat, act.offset);
+    Some([
+        ent.position[0] + offset[0] * ent.scale,
+        ent.position[1] + offset[1] * ent.scale,
+        ent.position[2] + offset[2] * ent.scale,
+    ])
+}
+
+pub(crate) fn display_mount_occupant_ref(
+    entities: &[SimEntity],
+    anchor: [f32; 3],
+    picked_up_items: &BTreeSet<String>,
+) -> Option<String> {
+    entities
+        .iter()
+        .find(|ent| {
+            ent.kind == "Weapon"
+                && !picked_up_items.contains(&ent.ref_id)
+                && ent.activators.iter().any(|act| {
+                    act.kind == ActivatorKind::Pickup
+                        && act.equip_slot.is_some()
+                        && act.weapon_class.is_some()
+                })
+                && (0..3)
+                    .map(|axis| (ent.position[axis] - anchor[axis]).powi(2))
+                    .sum::<f32>()
+                    <= 0.12_f32.powi(2)
+        })
+        .map(|ent| ent.ref_id.clone())
 }
 
 #[derive(Debug, Clone)]
@@ -652,6 +692,37 @@ pub fn evaluate_selection_entities(
                             },
                         )
                     }
+                    ActivatorKind::DisplayMount => {
+                        let Some(eq) = player_equipped else {
+                            continue;
+                        };
+                        if display_mount_occupant_ref(entities, anchor_world, picked_up_items)
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let weapon_label = entities
+                            .iter()
+                            .find(|item| item.ref_id == eq.ref_id)
+                            .map(|item| item.display_name.clone())
+                            .unwrap_or_else(|| act.prompt.clone());
+                        (
+                            0.72,
+                            0.34,
+                            true,
+                            "Hang".to_string(),
+                            "F".to_string(),
+                            act.prompt.clone(),
+                            cfg.widget
+                                .show_item_info
+                                .then_some(weapon_label.clone()),
+                            format!("[F] Hang {weapon_label}"),
+                            SelectionAction::DisplayMount {
+                                mount_ref_id: ent.ref_id.clone(),
+                                weapon: eq.clone(),
+                            },
+                        )
+                    }
                     ActivatorKind::Interact => {
                         if is_armor_wrap {
                             (
@@ -907,7 +978,7 @@ mod tests {
     use super::*;
     use crate::hud_font::build_hud_vertices;
     use oasis_core::form_id::FormId;
-    use oasis_core::records::ObjectActivator;
+    use oasis_core::records::{EquipSlot, ObjectActivator, WeaponClass};
     use oasis_core::skeleton::quat_identity;
     use oasis_core::xpbd::PhysicsRigDef;
     use oasis_sim::{MaterialGpuState, SimEntity};
@@ -974,6 +1045,9 @@ mod tests {
             volume_m3: 0.05,
             dimensions_m: [0.5, 0.5, 0.5],
             activators,
+            collision_flags: 0,
+            plane: 0,
+            state_open: false,
             scale: 1.0,
             posture: "standing".to_string(),
             controller: None,
@@ -1004,7 +1078,7 @@ mod tests {
             make_entity(
                 2,
                 "pool_rim_01",
-                "core:item_pool_rim",
+                "core:object_pool_basin_rim",
                 "Architecture",
                 [0.0, 0.0, 0.0],
                 5000.0,
@@ -1017,13 +1091,14 @@ mod tests {
                     equip_slot: None,
                     weapon_class: None,
                     grip_euler_deg: [0.0, 0.0, 0.0],
+                    sound_effects: BTreeMap::new(),
                     prompt: "Sit on Pool Ledge".to_string(),
                 }],
             ),
             make_entity(
                 3,
                 "lounge_north",
-                "core:item_poolside_lounge",
+                "core:object_lounge",
                 "Furniture",
                 [0.0, 0.38, -4.65],
                 65.0,
@@ -1037,6 +1112,7 @@ mod tests {
                         equip_slot: None,
                         weapon_class: None,
                         grip_euler_deg: [0.0, 0.0, 0.0],
+                        sound_effects: BTreeMap::new(),
                         prompt: "Sit on Velvet Lounge".to_string(),
                     },
                     ObjectActivator {
@@ -1048,6 +1124,7 @@ mod tests {
                         equip_slot: None,
                         weapon_class: None,
                         grip_euler_deg: [0.0, 0.0, 0.0],
+                        sound_effects: BTreeMap::new(),
                         prompt: "Sit on Velvet Lounge".to_string(),
                     },
                 ],
@@ -1068,6 +1145,7 @@ mod tests {
                     equip_slot: None,
                     weapon_class: None,
                     grip_euler_deg: [0.0, 0.0, 0.0],
+                    sound_effects: BTreeMap::new(),
                     prompt: "Wear Silk Sanctuary Wrap".to_string(),
                 }],
             ),
@@ -1087,6 +1165,7 @@ mod tests {
                     equip_slot: None,
                     weapon_class: None,
                     grip_euler_deg: [0.0, 0.0, 0.0],
+                    sound_effects: BTreeMap::new(),
                     prompt: "Plush Cushion".to_string(),
                 }],
             ),
@@ -1107,6 +1186,127 @@ mod tests {
             half: [1.28, 0.235, 0.51],
         });
         (entities, bounds, xpbd)
+    }
+
+    #[test]
+    fn empty_display_mount_accepts_equipped_weapon_and_hides_when_occupied() {
+        let (_, bounds, xpbd) = make_test_world();
+        let player = make_entity(
+            1,
+            "visitor_01",
+            "sanctuary:npc_visitor",
+            "Actor",
+            [0.0, 0.0, 0.0],
+            72.0,
+            vec![],
+        );
+        let mount = make_entity(
+            2,
+            "display_mount",
+            "core:object_display_mount",
+            "Furniture",
+            [0.0, 1.45, -1.4],
+            1.0,
+            vec![ObjectActivator {
+                id: "display_slot".to_string(),
+                kind: ActivatorKind::DisplayMount,
+                offset: [0.0, 0.0, 0.0],
+                facing_yaw_deg: 0.0,
+                posture: None,
+                equip_slot: None,
+                weapon_class: None,
+                grip_euler_deg: [0.0, 0.0, 0.0],
+                sound_effects: BTreeMap::new(),
+                prompt: "Hang Equipped Weapon".to_string(),
+            }],
+        );
+        let weapon_entity = make_entity(
+            3,
+            "picked_sword",
+            "sanctuary:item_short_sword",
+            "Weapon",
+            [0.0, 0.0, 0.0],
+            1.0,
+            vec![ObjectActivator {
+                id: "equip_sword".to_string(),
+                kind: ActivatorKind::Pickup,
+                offset: [0.0, 0.0, 0.0],
+                facing_yaw_deg: 0.0,
+                posture: None,
+                equip_slot: Some(EquipSlot::RightHand),
+                weapon_class: Some(WeaponClass::Short),
+                grip_euler_deg: [0.0, 0.0, 0.0],
+                sound_effects: BTreeMap::new(),
+                prompt: "Short Sword".to_string(),
+            }],
+        );
+        let weapon = EquippedWeapon {
+            ref_id: weapon_entity.ref_id.clone(),
+            base_editor_id: weapon_entity.base_editor_id.clone(),
+            mesh_path: String::new(),
+            slot: EquipSlot::RightHand,
+            class: WeaponClass::Short,
+            grip_offset: [0.0, 0.0, 0.0],
+            grip_euler_deg: [0.0, 0.0, 0.0],
+            mass_kg: 1.0,
+        };
+        let mut entities = vec![player, mount, weapon_entity];
+        let camera = SkyrimCamera {
+            yaw: std::f32::consts::PI,
+            pitch: 0.0,
+            first_person: true,
+            third_person_dist: 0.0,
+            target_dist: 0.0,
+            ..Default::default()
+        };
+        let mut state = SelectionState::default();
+        let cfg = SelectionConfig::default();
+        let picked_up = BTreeSet::from(["picked_sword".to_string()]);
+        evaluate_selection_entities(
+            &mut state,
+            &cfg,
+            &entities,
+            bounds,
+            &xpbd,
+            &camera,
+            [0.0, 0.0, 0.0],
+            [0.0, 1.57, 0.0],
+            false,
+            Some(&weapon),
+            &picked_up,
+            0.016,
+        );
+        let focused = state
+            .focused
+            .as_ref()
+            .expect("empty mount should be selectable");
+        assert_eq!(focused.host_ref_id, "display_mount");
+        assert_eq!(focused.action_verb, "Hang");
+        assert!(matches!(
+            focused.action,
+            SelectionAction::DisplayMount { .. }
+        ));
+
+        entities[2].position = [0.0, 1.45, -1.4];
+        let no_picked_up = BTreeSet::new();
+        evaluate_selection_entities(
+            &mut state,
+            &cfg,
+            &entities,
+            bounds,
+            &xpbd,
+            &camera,
+            [0.0, 0.0, 0.0],
+            [0.0, 1.57, 0.0],
+            false,
+            Some(&weapon),
+            &no_picked_up,
+            0.016,
+        );
+        assert!(
+            state.focused.is_none(),
+            "occupied mount must not offer hang"
+        );
     }
 
     #[test]
@@ -1345,6 +1545,7 @@ mod tests {
                 equip_slot: None,
                 weapon_class: None,
                 grip_euler_deg: [0.0, 0.0, 0.0],
+                sound_effects: BTreeMap::new(),
                 prompt: "Hidden Cushion".to_string(),
             }],
         ));

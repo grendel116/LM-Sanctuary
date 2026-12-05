@@ -1,0 +1,50 @@
+- record_type: "SoundEffect"
+  local_id: 0x000A10
+  editor_id: "core:sfx_barefoot_step"
+  keywords: []
+  data:
+    clip_path: "sound/effects/barefoot_slap.wav"
+    pitch_jitter: 0.035
+    max_distance_m: 14.0
+    volume: 0.22
+    category: "footstep"
+- record_type: "SoundEffect"
+  local_id: 0x000A11
+  editor_id: "core:sfx_water_wade"
+  keywords: []
+  data:
+    clip_path: "sound/effects/water_wade.wav"
+    pitch_jitter: 0.08
+    max_distance_m: 14.0
+    volume: 0.52
+    category: "wade"
+- record_type: "SoundEffect"
+  local_id: 0x000A12
+  editor_id: "core:sfx_door_open"
+  keywords: []
+  data:
+    clip_path: "sound/effects/door_latch_creak.wav"
+    pitch_jitter: 0.0
+    max_distance_m: 22.0
+    volume: 0.62
+    category: "door"
+- record_type: "SoundEffect"
+  local_id: 0x000A13
+  editor_id: "core:sfx_door_close"
+  keywords: []
+  data:
+    clip_path: "sound/effects/door_latch_creak.wav"
+    pitch_jitter: 0.035
+    max_distance_m: 22.0
+    volume: 0.62
+    category: "door"
+- record_type: "SoundEffect"
+  local_id: 0x000A14
+  editor_id: "core:sfx_bow_loose"
+  keywords: []
+  data:
+    clip_path: "sound/effects/bow_twang.wav"
+    pitch_jitter: 0.06
+    max_distance_m: 28.0
+    volume: 0.7
+    category: "bow"

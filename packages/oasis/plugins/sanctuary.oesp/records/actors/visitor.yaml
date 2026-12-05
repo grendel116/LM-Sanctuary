@@ -16,6 +16,7 @@ data:
   skin_sss_path: "textures/actors/humanoid/skin_sss_roughness.png"
   body_meshes:
     body: "meshes/actors/humanoid/male_body.glb"
+    genital: "meshes/actors/humanoid/male_genitals.glb"
     head: "meshes/actors/humanoid/male_head.glb"
     eyes: "meshes/actors/humanoid/male_eyes.glb"
     lashes: "meshes/actors/humanoid/male_lashes.glb"

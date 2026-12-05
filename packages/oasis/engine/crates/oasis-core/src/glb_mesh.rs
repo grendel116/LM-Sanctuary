@@ -285,13 +285,30 @@ impl GlbMesh {
             return self.vertices.clone();
         }
 
+        let mut weights = BTreeMap::new();
+        if let Some(low) = low {
+            weights.insert(low.name.clone(), if high.is_some() { 1.0 - w } else { 1.0 });
+        }
+        if let Some(high) = high {
+            weights.insert(high.name.clone(), w);
+        }
+        self.evaluate_morph_weights(&weights)
+    }
+
+    pub fn evaluate_morph_weights(&self, weights: &BTreeMap<String, f32>) -> Vec<GlbVertex> {
         let mut out = self.vertices.clone();
-        for (i, v) in out.iter_mut().enumerate() {
-            let dl = low.and_then(|t| t.pos_deltas.get(i)).copied().unwrap_or([0.0; 3]);
-            let dh = high.and_then(|t| t.pos_deltas.get(i)).copied().unwrap_or(dl);
-            v.pos[0] += dl[0] * (1.0 - w) + dh[0] * w;
-            v.pos[1] += dl[1] * (1.0 - w) + dh[1] * w;
-            v.pos[2] += dl[2] * (1.0 - w) + dh[2] * w;
+        for target in &self.morph_targets {
+            let weight = weights.get(&target.name).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            if weight == 0.0 {
+                continue;
+            }
+            for (i, vertex) in out.iter_mut().enumerate() {
+                if let Some(delta) = target.pos_deltas.get(i) {
+                    vertex.pos[0] += delta[0] * weight;
+                    vertex.pos[1] += delta[1] * weight;
+                    vertex.pos[2] += delta[2] * weight;
+                }
+            }
         }
         out
     }
@@ -718,5 +735,30 @@ mod tests {
         assert_eq!(parsed.morph_targets[0].name, "Athletic_high");
         let morphed = parsed.evaluate_morphed_vertices(Some("Athletic"), 1.0);
         assert!((morphed[1].pos[0] - 1.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn morph_weight_map_composes_independent_targets_and_clamps_weights() {
+        let mesh = GlbMesh {
+            vertices: vec![GlbVertex::default()],
+            indices: vec![],
+            morph_targets: vec![
+                MorphTarget {
+                    name: "ShoulderWidth".to_string(),
+                    pos_deltas: vec![[0.2, 0.0, 0.0]],
+                },
+                MorphTarget {
+                    name: "TorsoLength".to_string(),
+                    pos_deltas: vec![[0.0, 0.4, 0.0]],
+                },
+            ],
+        };
+        let weights = BTreeMap::from([
+            ("ShoulderWidth".to_string(), 0.5),
+            ("TorsoLength".to_string(), 2.0),
+        ]);
+        let morphed = mesh.evaluate_morph_weights(&weights);
+        assert!((morphed[0].pos[0] - 0.1).abs() < 1e-6);
+        assert!((morphed[0].pos[1] - 0.4).abs() < 1e-6);
     }
 }

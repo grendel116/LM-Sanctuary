@@ -44,7 +44,7 @@
   editor_id: "core:act_warm"
   keywords: []
   data:
-    display_name: "Warm at a brazier"
+    display_name: "Warm at a flame"
     procedure:
       type: "warm_at_brazier"
       max_dist_m: 8.0

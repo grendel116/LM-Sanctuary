@@ -1,94 +1,4 @@
 - record_type: "Item"
-  local_id: 0x000101
-  editor_id: "core:item_stone_chamber_floor"
-  keywords: ["core:kw_architecture"]
-  data:
-    item_class: "Architecture"
-    mesh_archetype: "chamber_floor"
-    mesh_path: "meshes/architecture/chamber_floor.glb"
-    dimensions_m: [14.0, 6.2, 14.0]
-    parts:
-      slab:
-        material_mg: { AlSi: 120000000, Si: 40000000, Ca: 20000000 }
-        pigment_rgb: [0.28, 0.27, 0.32]
-      walls_and_vault:
-        material_mg: { AlSi: 180000000, Ca: 45000000 }
-        pigment_rgb: [0.24, 0.25, 0.31]
-- record_type: "Item"
-  local_id: 0x000102
-  editor_id: "core:item_basalt_pillar"
-  keywords: ["core:kw_architecture"]
-  data:
-    item_class: "Architecture"
-    mesh_archetype: "pillar_octagonal"
-    mesh_path: "meshes/architecture/basalt_pillar.glb"
-    dimensions_m: [0.85, 5.2, 0.85]
-    parts:
-      column:
-        material_mg: { AlSi: 45000000, Si: 15000000 }
-- record_type: "Item"
-  local_id: 0x000103
-  editor_id: "core:item_pool_basin_rim"
-  keywords: ["core:kw_architecture"]
-  data:
-    item_class: "Architecture"
-    mesh_archetype: "pool_rim"
-    mesh_path: "meshes/architecture/pool_basin_rim.glb"
-    dimensions_m: [6.8, 0.32, 6.8]
-    activators:
-      - id: "seat_north_west"
-        kind: "sit"
-        offset: [-0.78, 0.14, -3.16]
-        facing_yaw_deg: 0.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_north"
-        kind: "sit"
-        offset: [0.0, 0.14, -3.16]
-        facing_yaw_deg: 0.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_north_east"
-        kind: "sit"
-        offset: [0.78, 0.14, -3.16]
-        facing_yaw_deg: 0.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_south_west"
-        kind: "sit"
-        offset: [-0.78, 0.14, 3.16]
-        facing_yaw_deg: 180.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_south"
-        kind: "sit"
-        offset: [0.0, 0.14, 3.16]
-        facing_yaw_deg: 180.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_south_east"
-        kind: "sit"
-        offset: [0.78, 0.14, 3.16]
-        facing_yaw_deg: 180.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_west"
-        kind: "sit"
-        offset: [-3.16, 0.14, 0.0]
-        facing_yaw_deg: 90.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-      - id: "seat_east"
-        kind: "sit"
-        offset: [3.16, 0.14, 0.0]
-        facing_yaw_deg: -90.0
-        posture: "sitting_poolside"
-        prompt: "Sit on Pool Ledge"
-    parts:
-      stone_rim:
-        material_mg: { Ca: 35000000, Si: 15000000 }
-        pigment_rgb: [0.32, 0.35, 0.42]
-- record_type: "Item"
   local_id: 0x000104
   editor_id: "core:item_plush_cushion"
   keywords: ["core:kw_furniture"]
@@ -99,9 +9,8 @@
     dimensions_m: [0.66, 0.22, 0.66]
     activators:
       - id: "grab_pillow"
-        kind: "pickup"
+        activator: "core:activator_pickup_cushion"
         offset: [0.0, 0.0, 0.0]
-        prompt: "Plush Cushion"
     parts:
       cover:
         material_mg: { Bio: 160000, HC: 80000 }
@@ -120,12 +29,8 @@
     dimensions_m: [0.28, 1.35, 0.14]
     activators:
       - id: "grip_haft"
-        kind: "pickup"
+        activator: "core:activator_equip_warhammer"
         offset: [0.0, 0.08, 0.0]
-        equip_slot: "right_hand"
-        weapon_class: "long"
-        grip_euler_deg: [72.0, 0.0, -24.0]
-        prompt: "Runed Warhammer"
     parts:
       head:
         material_mg: { Fe: 4200000, C: 150000 }
@@ -135,43 +40,6 @@
       haft:
         material_mg: { Bio: 1400000, H2O: 150000 }
         pigment_rgb: [0.34, 0.22, 0.13]
-        finish_roughness: 0.68
-- record_type: "Item"
-  local_id: 0x000107
-  editor_id: "core:item_poolside_lounge"
-  keywords: ["core:kw_furniture"]
-  data:
-    item_class: "Furniture"
-    mesh_archetype: "poolside_lounge"
-    mesh_path: "meshes/furniture/poolside_lounge.glb"
-    dimensions_m: [2.56, 0.86, 1.02]
-    activators:
-      - id: "seat_left"
-        kind: "sit"
-        offset: [-0.80, 0.11, 0.16]
-        facing_yaw_deg: 0.0
-        posture: "sitting_lounge"
-        prompt: "Sit on Velvet Lounge"
-      - id: "seat_center"
-        kind: "sit"
-        offset: [0.0, 0.11, 0.16]
-        facing_yaw_deg: 0.0
-        posture: "sitting_lounge"
-        prompt: "Sit on Velvet Lounge"
-      - id: "seat_right"
-        kind: "sit"
-        offset: [0.80, 0.11, 0.16]
-        facing_yaw_deg: 0.0
-        posture: "sitting_lounge"
-        prompt: "Sit on Velvet Lounge"
-    parts:
-      upholstery:
-        material_mg: { Bio: 9600000, HC: 2400000 }
-        pigment_rgb: [0.36, 0.16, 0.56]
-        finish_roughness: 0.78
-      frame:
-        material_mg: { Bio: 6500000, AlSi: 3500000 }
-        pigment_rgb: [0.24, 0.19, 0.26]
         finish_roughness: 0.68
 - record_type: "Item"
   local_id: 0x000108
@@ -184,9 +52,8 @@
     dimensions_m: [0.42, 0.09, 0.32]
     activators:
       - id: "toggle_silk_wrap"
-        kind: "interact"
+        activator: "core:activator_wear_silk_wrap"
         offset: [0.0, 0.04, 0.0]
-        prompt: "Wear Silk Sanctuary Wrap"
     parts:
       silk:
         material_mg: { Bio: 120000, HC: 60000 }
@@ -204,9 +71,8 @@
     dimensions_m: [0.68, 0.42, 0.62]
     activators:
       - id: "grab_cairn"
-        kind: "pickup"
+        activator: "core:activator_pickup_cairn"
         offset: [0.0, 0.05, 0.0]
-        prompt: "Basalt Mineral Deposit"
     parts:
       stone_cluster:
         material_mg: { AlSi: 4500000, Fe: 1800000 }
