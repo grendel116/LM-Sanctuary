@@ -8,22 +8,6 @@ import { build } from 'vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const SHELL_WEB_DIR = path.join(REPO_ROOT, 'packages', 'shell', 'web');
-const DIST_WEB_DIR = path.join(REPO_ROOT, 'dist', 'web');
-
-function copyDirRecursive(srcDir, dstDir) {
-  if (!fs.existsSync(srcDir)) return;
-  fs.mkdirSync(dstDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const srcPath = path.join(srcDir, entry.name);
-    const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, dstPath);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(srcPath, dstPath);
-    }
-  }
-}
 
 function collectRelativeAssets(rootDir, currentDir = rootDir, out = []) {
   for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
@@ -40,7 +24,6 @@ function collectRelativeAssets(rootDir, currentDir = rootDir, out = []) {
 }
 
 export async function buildWeb(repoRoot = REPO_ROOT) {
-  const shellWeb = path.join(repoRoot, 'packages', 'shell', 'web');
   const distWeb = path.join(repoRoot, 'dist', 'web');
 
   await build({
@@ -48,28 +31,11 @@ export async function buildWeb(repoRoot = REPO_ROOT) {
     logLevel: 'info',
   });
 
-  // Copy static shell assets referenced directly by index.html / manifest.json
-  fs.copyFileSync(path.join(shellWeb, 'manifest.json'), path.join(distWeb, 'manifest.json'));
-  copyDirRecursive(path.join(shellWeb, 'assets', 'img'), path.join(distWeb, 'assets', 'img'));
-  copyDirRecursive(path.join(shellWeb, 'assets', 'vendor'), path.join(distWeb, 'assets', 'vendor'));
-
   const distAssetsDir = path.join(distWeb, 'assets');
-  for (const name of fs.readdirSync(distAssetsDir)) {
-    if (/^manifest-.*\.json$/i.test(name)) {
-      fs.unlinkSync(path.join(distAssetsDir, name));
-    }
-  }
-
-  const distIndexPath = path.join(distWeb, 'index.html');
-  let distIndexHtml = fs.readFileSync(distIndexPath, 'utf8');
-  distIndexHtml = distIndexHtml.replace(
-    /<link rel="manifest" href="\.\/assets\/manifest-[^"]+\.json">/,
-    '<link rel="manifest" href="./manifest.json">'
-  );
+  const distIndexHtml = fs.readFileSync(path.join(distWeb, 'index.html'), 'utf8');
   if (/<link[^>]+href="#/i.test(distIndexHtml)) {
     throw new Error('Built dist/web/index.html contains an unresolved "#" fragment <link> href.');
   }
-  fs.writeFileSync(distIndexPath, distIndexHtml, 'utf8');
 
   const cssFiles = fs
     .readdirSync(distAssetsDir)
@@ -86,18 +52,10 @@ export async function buildWeb(repoRoot = REPO_ROOT) {
     }
   }
 
-  const assets = ['./', ...collectRelativeAssets(distWeb).sort()];
-  const swTemplate = fs.readFileSync(path.join(shellWeb, 'sw.js'), 'utf8');
-  const assetListLiteral = `export const APP_SHELL_ASSETS = [\n${assets.map((a) => `  '${a}',`).join('\n')}\n];`;
-  const updatedSw = swTemplate.replace(
-    /export const APP_SHELL_ASSETS = \[[\s\S]*?\];/,
-    assetListLiteral
-  );
-  if (updatedSw === swTemplate) {
-    throw new Error('Failed to inject APP_SHELL_ASSETS into dist/web/sw.js');
+  if (!fs.existsSync(path.join(distWeb, 'sw.js'))) {
+    throw new Error('Failed to generate dist/web/sw.js during Vite build');
   }
-  fs.writeFileSync(path.join(distWeb, 'sw.js'), updatedSw, 'utf8');
-
+  const assets = ['./', ...collectRelativeAssets(distWeb).sort()];
   return { distWeb, assetCount: assets.length };
 }
 

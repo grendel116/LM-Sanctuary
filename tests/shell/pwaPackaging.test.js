@@ -66,6 +66,9 @@ test('Service Worker APP_SHELL_ASSETS all exist on disk and match modular SPA wi
   assert.ok(APP_SHELL_ASSETS.includes('./'));
   assert.ok(APP_SHELL_ASSETS.includes('./index.html'));
   assert.ok(APP_SHELL_ASSETS.includes('./manifest.json'));
+  assert.ok(APP_SHELL_ASSETS.includes('./assets/vendor/marked.min.js'));
+  assert.ok(APP_SHELL_ASSETS.includes('./assets/vendor/highlight.min.js'));
+  assert.ok(APP_SHELL_ASSETS.includes('./assets/vendor/cropper.min.js'));
   assert.ok(APP_SHELL_ASSETS.some((item) => /^\.\/assets\/index-.*\.js$/.test(item)));
   assert.ok(APP_SHELL_ASSETS.some((item) => /^\.\/assets\/index-.*\.css$/.test(item)));
   assert.equal(

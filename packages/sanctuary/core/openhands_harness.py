@@ -363,7 +363,7 @@ def _build_bash_tool_description(working_dir: str) -> str:
         f"Execute a headless {_SHELL_LABEL} command in the workspace.\n"
         "- Pipes (`|`), `&&`, and `cd` (persisted across calls) work normally; pass `reset=true` to reset cwd.\n"
         "- Prefer `file_editor`, `grep`, and `glob` for reading, searching, and editing files.\n"
-        f"- Python venv: `{py_path}`; JS tests: `node --test tests/<pkg>/<file>.test.js`."
+        f"- Python venv: `{py_path}`; JS tests: `node --test tests/<pkg>/<file>.test.js`; Web build: `node scripts/buildWeb.js`."
     )
 
 

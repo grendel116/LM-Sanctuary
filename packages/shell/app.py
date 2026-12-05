@@ -280,7 +280,8 @@ def app_icon():
 
 @app.route("/assets/<path:filename>")
 def serve_web_assets(filename):
-    return send_from_directory(st.web_dir / "assets", filename)
+    target = _resolve_web_file(f"assets/{filename}")
+    return send_from_directory(target.parent, target.name)
 
 
 @app.route("/static/<path:filename>")
