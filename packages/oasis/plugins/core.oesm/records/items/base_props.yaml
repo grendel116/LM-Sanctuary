@@ -7,7 +7,7 @@
     mesh_path: "meshes/furniture/plush_cushion.glb"
     dimensions_m: [0.66, 0.22, 0.66]
     scripts:
-      - id: "core:script_pickup"
+      - id: "core:pickup"
         params: { id: "grab_pillow", prompt: "Plush Cushion", offset: [0.0, 0.0, 0.0] }
     parts:
       cover:
@@ -25,7 +25,7 @@
     mesh_path: "meshes/weapons/runed_warhammer.glb"
     dimensions_m: [0.28, 1.35, 0.14]
     scripts:
-      - id: "core:script_equip_weapon"
+      - id: "core:equip_weapon"
         params: { id: "grip_haft", prompt: "Runed Warhammer", equip_slot: "right_hand", weapon_class: "long", grip_euler_deg: [72.0, 0.0, -24.0], offset: [0.0, 0.08, 0.0] }
     parts:
       head:
@@ -46,7 +46,7 @@
     mesh_path: "meshes/armor/silk_wrap_folded.glb"
     dimensions_m: [0.42, 0.09, 0.32]
     scripts:
-      - id: "core:script_wear_garment"
+      - id: "core:wear_garment"
         params: { id: "toggle_silk_wrap", prompt: "Wear Silk Sanctuary Wrap", offset: [0.0, 0.04, 0.0] }
     parts:
       silk:
@@ -63,7 +63,7 @@
     mesh_path: "meshes/props/basalt_cairn.glb"
     dimensions_m: [0.68, 0.42, 0.62]
     scripts:
-      - id: "core:script_pickup"
+      - id: "core:pickup"
         params: { id: "grab_cairn", prompt: "Basalt Mineral Deposit", offset: [0.0, 0.05, 0.0] }
     parts:
       stone_cluster:
@@ -158,19 +158,19 @@
         offset_m: [0.24, 0.56, 0.0]
         enabled: false
     scripts:
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_middle_candle", prompt: "Toggle Menorah Candle", offset: [0.0, 0.68, 0.0], target_light_ref_id: "candle_middle_light", target_emitter_ref_id: "candle_middle_emitter" }
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_left_inner_candle", prompt: "Toggle Menorah Candle", offset: [-0.08, 0.60, 0.0], target_light_ref_id: "candle_left_inner_light", target_emitter_ref_id: "candle_left_inner_emitter" }
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_right_inner_candle", prompt: "Toggle Menorah Candle", offset: [0.08, 0.60, 0.0], target_light_ref_id: "candle_right_inner_light", target_emitter_ref_id: "candle_right_inner_emitter" }
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_left_middle_candle", prompt: "Toggle Menorah Candle", offset: [-0.16, 0.60, 0.0], target_light_ref_id: "candle_left_mid_light", target_emitter_ref_id: "candle_left_mid_emitter" }
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_right_middle_candle", prompt: "Toggle Menorah Candle", offset: [0.16, 0.60, 0.0], target_light_ref_id: "candle_right_mid_light", target_emitter_ref_id: "candle_right_mid_emitter" }
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_far_left_candle", prompt: "Toggle Menorah Candle", offset: [-0.24, 0.60, 0.0], target_light_ref_id: "candle_far_left_light", target_emitter_ref_id: "candle_far_left_emitter" }
-      - id: "core:script_light_candle"
+      - id: "core:light_candle"
         params: { id: "light_far_right_candle", prompt: "Toggle Menorah Candle", offset: [0.24, 0.60, 0.0], target_light_ref_id: "candle_far_right_light", target_emitter_ref_id: "candle_far_right_emitter" }
     parts:
       gilded_frame:
@@ -187,7 +187,7 @@
     mesh_path: "meshes/weapons/arrow_quiver.glb"
     dimensions_m: [0.18, 0.56, 0.18]
     scripts:
-      - id: "core:script_pickup"
+      - id: "core:pickup"
         params: { id: "pickup_quiver", prompt: "Quiver of Wooden Arrows", pickup_sfx: "core:sfx_weapon_equip", offset: [0.0, 0.25, 0.0] }
     parts:
       quiver:

@@ -16,17 +16,14 @@ export function renderCellView(
     onSelectCell,
     onSelectRef,
     onInspectBase,
+    onSendRefToProgram,
     onCenterRef,
     onPreviewMorphs,
     onImportActorMesh,
-    onSetCellWorldSpace,
-    onSetCellFilter,
     onSetRefFilter,
-    onToggleRefFilterFlag,
   }
 ) {
   const doc = globalThis.document;
-  const prevCellScroll = hostEl.querySelector?.('.oasis-cell-list-col')?.scrollTop ?? 0;
   const prevRefScroll = hostEl.querySelector?.('.oasis-cell-refs-col')?.scrollTop ?? 0;
   const prevSelectedRefId = hostEl.dataset?.selectedRefId || '';
   hostEl.replaceChildren();
@@ -51,73 +48,29 @@ export function renderCellView(
   titlebar.append(titleLeft, titleRight);
   wrap.appendChild(titlebar);
 
-  // Oasis Builder Cell View Controls Bar
   const ctrlBar = doc.createElement('div');
-  ctrlBar.className = 'oasis-cell-controls-bar';
+  ctrlBar.className = 'oasis-obj-filter-bar';
 
-  const leftCtrls = doc.createElement('div');
-  leftCtrls.className = 'oasis-cell-ctrl-col';
-
-  const wsLbl = doc.createElement('label');
-  wsLbl.className = 'oasis-inline-field';
-  const wsSpan = doc.createElement('span');
-  wsSpan.textContent = 'World Space';
-  const wsSel = doc.createElement('select');
-  wsSel.className = 'oasis-toolbar-select';
-  for (const optVal of ['Interiors', 'All Spaces']) {
+  const cellSel = doc.createElement('select');
+  cellSel.className = 'oasis-toolbar-select';
+  cellSel.setAttribute('aria-label', 'Active Cell');
+  for (const c of allCells) {
     const opt = doc.createElement('option');
-    opt.value = optVal;
-    opt.textContent = optVal;
-    opt.selected = cellWorldSpace === optVal;
-    wsSel.appendChild(opt);
+    opt.value = c.editor_id;
+    opt.textContent = c.data?.display_name ? `${c.data.display_name} (${c.editor_id})` : c.editor_id;
+    opt.selected = c.editor_id === activeCell?.editor_id;
+    cellSel.appendChild(opt);
   }
-  wsSel.addEventListener('change', () => onSetCellWorldSpace?.(wsSel.value));
-  wsLbl.append(wsSpan, wsSel);
-
-  const cfLbl = doc.createElement('label');
-  cfLbl.className = 'oasis-inline-field';
-  const cfSpan = doc.createElement('span');
-  cfSpan.textContent = 'Cell Filter';
-  const cfInput = doc.createElement('input');
-  cfInput.type = 'search';
-  cfInput.className = 'oasis-shader-search';
-  cfInput.value = cellFilter;
-  cfInput.placeholder = 'Filter cells...';
-  cfInput.addEventListener('input', (e) => onSetCellFilter?.(e.target.value));
-  cfLbl.append(cfSpan, cfInput);
-
-  leftCtrls.append(wsLbl, cfLbl);
-
-  const rightCtrls = doc.createElement('div');
-  rightCtrls.className = 'oasis-cell-ctrl-col';
+  cellSel.addEventListener('change', () => onSelectCell?.(cellSel.value));
 
   const rfInput = doc.createElement('input');
   rfInput.type = 'search';
   rfInput.className = 'oasis-shader-search';
   rfInput.value = refFilter;
-  rfInput.placeholder = 'Filter placed Editor ID / Ref ID...';
+  rfInput.placeholder = 'Filter placed refs...';
   rfInput.addEventListener('input', (e) => onSetRefFilter?.(e.target.value));
 
-  const flagsRow = doc.createElement('div');
-  flagsRow.className = 'oasis-cell-flags';
-  const makeFlag = (key, labelText, checked) => {
-    const lbl = doc.createElement('label');
-    lbl.className = 'oasis-check-field';
-    const chk = doc.createElement('input');
-    chk.type = 'checkbox';
-    chk.checked = Boolean(checked);
-    chk.addEventListener('change', () => onToggleRefFilterFlag?.(key, chk.checked));
-    const sp = doc.createElement('span');
-    sp.textContent = labelText;
-    lbl.append(chk, sp);
-    flagsRow.appendChild(lbl);
-  };
-  makeFlag('refVisibleOnly', 'Visible Only', refVisibleOnly);
-  makeFlag('refSelectedOnly', 'Selected Only', refSelectedOnly);
-  makeFlag('refActiveOnly', 'Show only active (*)', refActiveOnly);
-
-  rightCtrls.append(rfInput, flagsRow);
-  ctrlBar.append(leftCtrls, rightCtrls);
+  ctrlBar.append(cellSel, rfInput);
   wrap.appendChild(ctrlBar);
 
   // Resolve effective refs (with staged Cell View edits & live 3D gizmo drag values merged)
@@ -158,6 +111,14 @@ export function renderCellView(
     refLbl.className = 'oasis-muted';
     refLbl.textContent = `Ref ID: ${selectedRef.ref_id}`;
     headRow.append(edLbl, refLbl);
+    if (selectedRef.base || selBase) {
+      const progBtn = doc.createElement('button');
+      progBtn.type = 'button';
+      progBtn.className = 'oasis-btn-xs';
+      progBtn.textContent = '→ Program';
+      progBtn.addEventListener('click', () => onSendRefToProgram?.(selectedRef, selBase));
+      headRow.appendChild(progBtn);
+    }
     if (selectedRef.base) {
       const inspBtn = doc.createElement('button');
       inspBtn.type = 'button';
@@ -326,49 +287,13 @@ export function renderCellView(
     wrap.appendChild(editor);
   }
 
-  // Oasis Builder 2-Column Split Tables: Cells (Left) + Placed References (Right)
-  const tablesSplit = doc.createElement('div');
-  tablesSplit.className = 'oasis-cell-tables-split';
-
-  const cellCol = doc.createElement('div');
-  cellCol.className = 'oasis-cell-list-col';
-  const cellTable = doc.createElement('table');
-  cellTable.className = 'oasis-grid-table';
-  const cHead = doc.createElement('thead');
-  const cHrow = doc.createElement('tr');
-  for (const col of ['EditorID', 'Name']) {
-    const th = doc.createElement('th');
-    th.textContent = col;
-    cHrow.appendChild(th);
-  }
-  cHead.appendChild(cHrow);
-  cellTable.appendChild(cHead);
-
-  const cBody = doc.createElement('tbody');
-  const cq = String(cellFilter || '').trim().toLowerCase();
-  for (const c of allCells) {
-    const name = c.data?.display_name || c.editor_id;
-    if (cq && !`${c.editor_id} ${name}`.toLowerCase().includes(cq)) continue;
-    const tr = doc.createElement('tr');
-    if (c.editor_id === activeCell?.editor_id) tr.className = 'is-selected-row';
-    tr.addEventListener('click', () => onSelectCell?.(c.editor_id));
-    for (const val of [c.editor_id, name]) {
-      const td = doc.createElement('td');
-      td.textContent = val;
-      tr.appendChild(td);
-    }
-    cBody.appendChild(tr);
-  }
-  cellTable.appendChild(cBody);
-  cellCol.appendChild(cellTable);
-
   const refsCol = doc.createElement('div');
   refsCol.className = 'oasis-cell-refs-col';
   const refTable = doc.createElement('table');
   refTable.className = 'oasis-grid-table';
   const rHead = doc.createElement('thead');
   const rHrow = doc.createElement('tr');
-  for (const col of ['Editor ID', 'Ref ID', 'Type', 'Pos (X, Y, Z)', 'Rot', 'Scale', 'State']) {
+  for (const col of ['Ref ID', 'Editor ID', 'Pos (X, Y, Z)', 'State']) {
     const th = doc.createElement('th');
     th.textContent = col;
     rHrow.appendChild(th);
@@ -380,13 +305,7 @@ export function renderCellView(
   const rq = String(refFilter || '').trim().toLowerCase();
   let selectedRowEl = null;
   for (const ref of effectiveRefs) {
-    if (refVisibleOnly && ref.disabled) continue;
-    if (refSelectedOnly && ref.ref_id !== selectedRef?.ref_id) continue;
-    if (refActiveOnly && String(ref.base || '').startsWith('core:')) continue;
     if (rq && !`${ref.ref_id} ${ref.base}`.toLowerCase().includes(rq)) continue;
-
-    const baseRec = byId.get(ref.base);
-    const typeLabel = baseRec?.data?.item_class || baseRec?.record_type || 'Ref';
 
     const tr = doc.createElement('tr');
     tr.dataset.refId = ref.ref_id;
@@ -402,14 +321,10 @@ export function renderCellView(
     });
 
     const posStr = (ref.position || [0, 0, 0]).map((n) => Number(n).toFixed(2)).join(', ');
-    const rotStr = (ref.rotation_deg || [0, 0, 0]).map((n) => `${Number(n).toFixed(0)}°`).join(', ');
     for (const val of [
-      ref.base,
       ref.ref_id,
-      typeLabel,
+      ref.base,
       posStr,
-      rotStr,
-      Number(ref.scale ?? 1.0).toFixed(2),
       ref.disabled ? 'Disabled' : 'Active',
     ]) {
       const td = doc.createElement('td');
@@ -421,10 +336,8 @@ export function renderCellView(
   refTable.appendChild(rBody);
   refsCol.appendChild(refTable);
 
-  tablesSplit.append(cellCol, refsCol);
-  wrap.appendChild(tablesSplit);
+  wrap.appendChild(refsCol);
   hostEl.appendChild(wrap);
-  cellCol.scrollTop = prevCellScroll;
   refsCol.scrollTop = prevRefScroll;
   if (selectedRowEl && selectedRef?.ref_id && selectedRef.ref_id !== prevSelectedRefId) {
     selectedRowEl.scrollIntoView?.({ block: 'nearest' });

@@ -301,13 +301,12 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.equal(host.querySelector('.oasis-cell-pane').hidden, false);
 
     assert.ok(host.querySelector('.oasis-builder-chrome'));
-    assert.ok(host.textContent.includes('[Oasis Builder ·'));
+    assert.ok(host.textContent.includes('Loading...'));
     assert.ok(host.textContent.includes('Object Window'));
     assert.ok(host.textContent.includes('3D Preview — Render Window'));
     assert.ok(host.textContent.includes('Cell View'));
     assert.ok(host.querySelector('select[aria-label="Grid Snap Step"]'));
     assert.ok(host.querySelector('select[aria-label="Active Plane"]'));
-    assert.ok(host.querySelector('input[aria-label="Hide Above Plane"]'));
     assert.ok(host.textContent.includes('Particle'));
     assert.ok(host.textContent.includes('Monster'));
     oasisStore.set({
@@ -395,7 +394,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
 
     // 1. Object Window tree collapse/expand works even when group is already selected;
     //    Furniture/BuildingPiece leaves are consolidated into Object and Prefab.
-    host.querySelector('[data-oasis-category="WorldObjects"]').click();
+    host.querySelector('[data-oasis-category="Objects"]').click();
     assert.ok(host.querySelector('[data-oasis-category="Object"]'));
     assert.ok(host.querySelector('[data-oasis-category="Prefab"]'));
     assert.equal(host.querySelector('[data-oasis-category="Furniture"]'), null);
@@ -404,12 +403,12 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.ok(host.textContent.includes('core:building_piece_window'));
     host.querySelector('[data-oasis-category="Object"]').click();
     assert.ok(host.textContent.includes('core:item_plush_cushion'));
-    host.querySelector('[data-tree-toggle="WorldObjects"]').click();
+    host.querySelector('[data-tree-toggle="Objects"]').click();
     assert.equal(host.querySelector('[data-oasis-category="Object"]'), null);
-    assert.equal(host.querySelector('[data-tree-toggle="WorldObjects"]').textContent, '[+]');
-    host.querySelector('[data-tree-toggle="WorldObjects"]').click();
+    assert.equal(host.querySelector('[data-tree-toggle="Objects"]').textContent, '[+]');
+    host.querySelector('[data-tree-toggle="Objects"]').click();
     assert.ok(host.querySelector('[data-oasis-category="Object"]'));
-    assert.equal(host.querySelector('[data-tree-toggle="WorldObjects"]').textContent, '[-]');
+    assert.equal(host.querySelector('[data-tree-toggle="Objects"]').textContent, '[-]');
     host.querySelector('[data-oasis-category="All"]').click();
 
     // 2. Traditional Dropdown Menu Bar: clicking Edit opens dropdown without duplicating any ref
@@ -1849,30 +1848,22 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
   const scripts = [
     {
       plugin_id: 'core',
-      rel_path: 'scripts/objects/warm_hands.rhai',
+      rel_path: 'scripts/warm_hands.rhai',
+      source: '// Warm Hands at Flame\nfn on_interact(ctx) { ctx.warm_hands(); }\n',
       header: {
-        id: 'core:script_warm_hands',
+        id: 'core:warm_hands',
         display_name: 'Warm Hands at Flame',
-        attaches_to: ['Object'],
-        events: ['on_interact'],
-        reads: [],
-        writes: ['action_warm_hands'],
-        params: [
-          { key: 'prompt', param_type: 'string', doc: 'Prompt', required: false, default: 'Warm Hands' },
-        ],
+        events: ['on_init', 'on_interact'],
       },
     },
     {
       plugin_id: 'sanctuary',
-      rel_path: 'scripts/actors/sebile_mind.rhai',
+      rel_path: 'scripts/sebile_mind.rhai',
+      source: '// Sebile Sanctuary Mind\nfn on_tick(ctx) {}\n',
       header: {
-        id: 'sanctuary:script_sebile_mind',
+        id: 'sanctuary:sebile_mind',
         display_name: 'Sebile Sanctuary Mind',
-        attaches_to: ['Actor'],
         events: ['on_tick', 'on_dialogue'],
-        reads: ['in_dialogue'],
-        writes: ['procedure'],
-        params: [],
       },
     },
   ];
@@ -1883,7 +1874,7 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
       record_type: 'Object',
       data: {
         display_name: 'Iron Brazier',
-        scripts: [{ id: 'core:script_warm_hands', params: { prompt: 'Warm Hands at Flame' } }],
+        scripts: [{ id: 'core:warm_hands', params: { prompt: 'Warm Hands at Flame' } }],
       },
     },
     { editor_id: 'sanctuary:cell_sanctuary_pool', form_id: 2, record_type: 'Cell', data: { placed_refs: [] } },
@@ -1893,7 +1884,6 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     oasisStore.set({
       catalog: { records, scripts, plugins: [], elements: [], body_morphs: {} },
       activeCellId: 'sanctuary:cell_sanctuary_pool',
-      selectedCategory: 'Script:Object',
       selectedObjectId: 'core:object_ember_brazier',
     });
 
@@ -1904,10 +1894,7 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     assert.equal(mainStack.children[2], bottomRow);
     assert.equal(bottomRow.children[0].classList.contains('oasis-object-dock'), true);
     assert.equal(bottomRow.children[2].classList.contains('oasis-cell-pane'), true);
-
-    const scriptRows = host.querySelectorAll('.oasis-script-item');
-    assert.equal(scriptRows.length, 1);
-    assert.equal(scriptRows[0].dataset.scriptId, 'core:script_warm_hands');
+    assert.equal(host.querySelector('[data-oasis-category="Scripts"]'), null);
 
     oasisStore.set({ activeModal: 'form_inspector', inspectedFormId: 'core:object_ember_brazier' });
     assert.ok(host.querySelector('[data-form-field="data-json"]'));
@@ -1919,34 +1906,40 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     const modalStack = host.querySelector('.oasis-modal-stack');
     assert.ok(modalStack?.children[modalStack.children.length - 1]?.classList.contains('oasis-form-script-links'));
     openFromFormBtn.click();
-    assert.equal(oasisStore.get().activeModal, 'script_inspector');
-    assert.equal(oasisStore.get().inspectedScriptId, 'core:script_warm_hands');
+    assert.equal(oasisStore.get().activeModal, null);
+    assert.equal(oasisStore.get().scriptBrowserOpen, true);
+    assert.equal(oasisStore.get().selectedScriptId, 'core:warm_hands');
+
+    const scriptRows = host.querySelectorAll('.oasis-script-item');
+    assert.equal(scriptRows.length, 2);
+    assert.equal(scriptRows[0].dataset.scriptId, 'core:warm_hands');
   } finally {
     resetOasisStoreForTests();
     handle.destroy();
   }
 });
 
-test('Scripts Browser opens script_inspector and Save & Reload posts to /api/oasis/scripts/save', async () => {
+test('Scripts Browser Save & Reload and + New post to /api/oasis/scripts/save and /create', async () => {
   const dom = installMockDom();
   resetOasisStoreForTests();
   const host = dom.document.createElement('div');
   dom.document.body.appendChild(host);
   const origFetch = globalThis.fetch;
   const fetchCalls = [];
-  const sampleSource = '/*---\nid: core:script_warm_hands\nattaches_to: [Object]\nevents: [on_interact]\nparams: []\nreads: []\nwrites: []\n---*/\nfn on_interact(ctx) {}\n';
+  const sampleSource = '// Warm Hands\nfn on_interact(ctx) { ctx.warm_hands(); }\n';
   globalThis.fetch = async (url, opts) => {
     fetchCalls.push({ url, opts });
+    const body = JSON.parse(opts.body);
     const payload = {
       ok: true,
-      script_id: 'core:script_warm_hands',
+      script_id: body.script_id || 'staging:custom_fx',
       records: [],
       scripts: [
         {
           plugin_id: 'core',
-          rel_path: 'scripts/objects/warm_hands.rhai',
-          source: JSON.parse(opts.body).source,
-          header: { id: 'core:script_warm_hands', display_name: 'Warm Hands', attaches_to: ['Object'], events: ['on_interact'], reads: [], writes: [], params: [] },
+          rel_path: 'scripts/warm_hands.rhai',
+          source: body.source || sampleSource,
+          header: { id: 'core:warm_hands', display_name: 'Warm Hands', events: ['on_interact'] },
         },
       ],
       plugins: [],
@@ -1972,22 +1965,18 @@ test('Scripts Browser opens script_inspector and Save & Reload posts to /api/oas
         scripts: [
           {
             plugin_id: 'core',
-            rel_path: 'scripts/objects/warm_hands.rhai',
+            rel_path: 'scripts/warm_hands.rhai',
             source: sampleSource,
-            header: { id: 'core:script_warm_hands', display_name: 'Warm Hands', attaches_to: ['Object'], events: ['on_interact'], reads: [], writes: [], params: [] },
+            header: { id: 'core:warm_hands', display_name: 'Warm Hands', events: ['on_interact'] },
           },
         ],
         plugins: [],
         elements: [],
         body_morphs: {},
       },
-      selectedCategory: 'Script:Object',
+      scriptBrowserOpen: true,
+      selectedScriptId: 'core:warm_hands',
     });
-
-    const openBtn = host.querySelector('[data-ck-action="open-script"]');
-    assert.ok(openBtn);
-    openBtn.click();
-    assert.equal(oasisStore.get().activeModal, 'script_inspector');
 
     const srcArea = host.querySelector('[data-script-field="source"]');
     assert.ok(srcArea);
@@ -2001,8 +1990,19 @@ test('Scripts Browser opens script_inspector and Save & Reload posts to /api/oas
 
     assert.equal(fetchCalls.length, 1);
     assert.equal(fetchCalls[0].url, '/api/oasis/scripts/save');
-    assert.equal(JSON.parse(fetchCalls[0].opts.body).script_id, 'core:script_warm_hands');
+    assert.equal(JSON.parse(fetchCalls[0].opts.body).script_id, 'core:warm_hands');
     assert.ok(JSON.parse(fetchCalls[0].opts.body).source.endsWith('// edited\n'));
+
+    const newBtn = host.querySelector('[data-ck-action="new-script"]');
+    const newName = host.querySelector('[data-script-field="new-name"]');
+    assert.ok(newBtn && newName);
+    newBtn.click();
+    assert.equal(newName.hidden, false);
+    newName.value = 'custom_fx';
+    newBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(fetchCalls[1].url, '/api/oasis/scripts/create');
+    assert.equal(JSON.parse(fetchCalls[1].opts.body).name, 'custom_fx');
   } finally {
     globalThis.fetch = origFetch;
     resetOasisStoreForTests();

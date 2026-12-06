@@ -137,7 +137,7 @@ pub struct SpellDef {
     pub effects: Vec<oasis_core::records::EffectEntry>,
 }
 
-pub const FORCE_PULSE_SPELL_ID: &str = "core:spell_force_pulse";
+pub const FORCE_PULSE_SPELL_ID: &str = "core:force_pulse";
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -744,19 +744,19 @@ impl LoadedAssets {
                 _ => {}
             }
         }
+        let spell_rt = oasis_sim::script_vm::ScriptRuntime::from_assets(scripts)?;
         for s_asset in scripts {
-            if s_asset
-                .header
-                .attaches_to
-                .contains(&oasis_core::scripts::ScriptAttachTarget::Spell)
-            {
+            if s_asset.header.events.iter().any(|e| e == "on_cast") {
+                let cfg = if s_asset.header.events.iter().any(|e| e == "spell_config") {
+                    spell_rt
+                        .call_zero_arg_json(&s_asset.header.id, "spell_config")
+                        .ok()
+                } else {
+                    None
+                };
                 let p_f32 = |key: &str, fallback: f32| -> f32 {
-                    s_asset
-                        .header
-                        .params
-                        .iter()
-                        .find(|p| p.key == key)
-                        .and_then(|p| p.default.as_ref())
+                    cfg.as_ref()
+                        .and_then(|v| v.get(key))
                         .and_then(|v| v.as_f64())
                         .map(|v| v as f32)
                         .unwrap_or(fallback)
@@ -1361,17 +1361,13 @@ impl GameSession {
             oasis_core::records::ConsumableKind::Potion => {
                 if !asset.scripts.is_empty() {
                     for att in &asset.scripts {
-                        let header = self
-                            .world
-                            .script_runtime
-                            .header(&att.id)
-                            .ok_or_else(|| format!("Missing script '{}'", att.id))?
-                            .clone();
-                        let merged = oasis_core::scripts::merge_script_params(&header, &att.params, None)?;
+                        if !self.world.script_runtime.has_fn(&att.id, "on_use") {
+                            continue;
+                        }
                         let writes = self.world.script_runtime.call_event(
                             &att.id,
                             "on_use",
-                            merged,
+                            att.params.clone(),
                             BTreeMap::new(),
                         )?;
                         for w in writes {
@@ -1439,31 +1435,29 @@ impl GameSession {
                 (format!("Drank {}", asset.display_name), "potion_drink")
             }
             oasis_core::records::ConsumableKind::SpellBook => {
-                let spell_id = if let Some(att) = asset.scripts.iter().find(|s| s.id == "core:script_teach_spell") {
-                    let header = self
-                        .world
-                        .script_runtime
-                        .header(&att.id)
-                        .ok_or_else(|| format!("Missing script '{}'", att.id))?
-                        .clone();
-                    let merged = oasis_core::scripts::merge_script_params(&header, &att.params, None)?;
+                let mut learned: Option<String> = None;
+                for att in &asset.scripts {
+                    if !self.world.script_runtime.has_fn(&att.id, "on_use") {
+                        continue;
+                    }
                     let writes = self.world.script_runtime.call_event(
                         &att.id,
                         "on_use",
-                        merged,
+                        att.params.clone(),
                         BTreeMap::new(),
                     )?;
-                    writes
+                    if let Some(id_val) = writes
                         .into_iter()
                         .find(|w| w.field == "teach_spell")
                         .and_then(|w| w.value.as_str().map(|s| s.to_string()))
-                        .ok_or_else(|| format!("SpellBook '{item_id}' teach_spell script returned no spell_id"))?
-                } else {
-                    asset
-                        .spec
-                        .teaches_spell_id
-                        .clone()
-                        .ok_or_else(|| format!("SpellBook '{item_id}' has no teaches_spell_id"))?
+                    {
+                        learned = Some(id_val);
+                        break;
+                    }
+                }
+                let spell_id = match learned.or_else(|| asset.spec.teaches_spell_id.clone()) {
+                    Some(id) => id,
+                    None => return Err(format!("SpellBook '{item_id}' has no teaches_spell_id")),
                 };
                 if self.known_spells.iter().any(|s| s == &spell_id) {
                     return Err(format!("Already know spell '{spell_id}'"));
@@ -1477,34 +1471,30 @@ impl GameSession {
                     .primary_drawn_weapon()
                     .ok_or_else(|| "Equip a weapon first to apply poison".to_string())?
                     .clone();
-                let bonus_dmg = if let Some(att) = asset.scripts.iter().find(|s| s.id == "core:script_venom_coat") {
-                    let header = self
-                        .world
-                        .script_runtime
-                        .header(&att.id)
-                        .ok_or_else(|| format!("Missing script '{}'", att.id))?
-                        .clone();
-                    let merged = oasis_core::scripts::merge_script_params(&header, &att.params, None)?;
+                let mut script_dmg: Option<f32> = None;
+                for att in &asset.scripts {
+                    if !self.world.script_runtime.has_fn(&att.id, "on_use") {
+                        continue;
+                    }
                     let writes = self.world.script_runtime.call_event(
                         &att.id,
                         "on_use",
-                        merged,
+                        att.params.clone(),
                         BTreeMap::new(),
                     )?;
-                    writes
+                    if let Some(v) = writes
                         .into_iter()
                         .find(|w| w.field == "weapon_poison")
                         .and_then(|w| w.value.as_f64())
                         .map(|v| v as f32)
-                        .unwrap_or(10.0)
-                } else {
-                    asset
-                        .spec
-                        .effects
-                        .first()
-                        .map(|e| e.magnitude)
-                        .unwrap_or(10.0)
-                };
+                    {
+                        script_dmg = Some(v);
+                        break;
+                    }
+                }
+                let bonus_dmg = script_dmg
+                    .or_else(|| asset.spec.effects.first().map(|e| e.magnitude))
+                    .unwrap_or(10.0);
                 let max_charges = asset.spec.max_hold_stack.max(1);
                 let stack = self
                     .weapon_poisons
@@ -3091,27 +3081,25 @@ impl GameSession {
                     }
                     let mut impulse = spell.impulse;
                     let mut monster_damage = spell.monster_damage;
-                    if let Some(header) = self.world.script_runtime.header(FORCE_PULSE_SPELL_ID).cloned() {
-                        if let Ok(merged) = oasis_core::scripts::merge_script_params(&header, &BTreeMap::new(), None) {
-                            if let Ok(writes) = self.world.script_runtime.call_event(
-                                FORCE_PULSE_SPELL_ID,
-                                "on_cast",
-                                merged,
-                                BTreeMap::new(),
-                            ) {
-                                for w in writes {
-                                    if w.field == "cast_impulse" {
-                                        if let Some(v) = w.value.get("impulse").and_then(|x| x.as_f64()) {
-                                            impulse = v as f32;
-                                        }
-                                        if let Some(v) = w.value.get("monster_damage").and_then(|x| x.as_f64()) {
-                                            monster_damage = v as f32;
-                                        }
-                                    } else if w.field == "restore_health" {
-                                        if let Some(v) = w.value.as_f64() {
-                                            self.world.player_hp =
-                                                (self.world.player_hp + v as f32).min(self.world.player_max_hp);
-                                        }
+                    if self.world.script_runtime.has_fn(FORCE_PULSE_SPELL_ID, "on_cast") {
+                        if let Ok(writes) = self.world.script_runtime.call_event(
+                            FORCE_PULSE_SPELL_ID,
+                            "on_cast",
+                            BTreeMap::new(),
+                            BTreeMap::new(),
+                        ) {
+                            for w in writes {
+                                if w.field == "cast_impulse" {
+                                    if let Some(v) = w.value.get("impulse").and_then(|x| x.as_f64()) {
+                                        impulse = v as f32;
+                                    }
+                                    if let Some(v) = w.value.get("monster_damage").and_then(|x| x.as_f64()) {
+                                        monster_damage = v as f32;
+                                    }
+                                } else if w.field == "restore_health" {
+                                    if let Some(v) = w.value.as_f64() {
+                                        self.world.player_hp =
+                                            (self.world.player_hp + v as f32).min(self.world.player_max_hp);
                                     }
                                 }
                             }
@@ -5385,7 +5373,7 @@ mod tests {
 
         // 3. Spell book teaches player and destroys the book on use
         assert!(sess.use_consumable_on_player("core:item_spellbook_mend").is_ok());
-        assert!(sess.known_spells.iter().any(|s| s == "core:spell_sanctuary_mend"));
+        assert!(sess.known_spells.iter().any(|s| s == "core:sanctuary_mend"));
         assert!(!sess.consumable_inventory.contains_key("core:item_spellbook_mend"));
 
         // 4. Party monster single-item held stack cap & spell teaching

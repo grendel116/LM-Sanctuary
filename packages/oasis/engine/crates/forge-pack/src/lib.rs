@@ -175,7 +175,7 @@ fn parse_resolved_data(
         RecordType::Prefab => "prefab",
         RecordType::Cell => "cell",
         RecordType::Weather => "weather",
-        RecordType::ColorGrade => "color_grade",
+        RecordType::Grade => "grade",
         RecordType::Wind => "wind",
         RecordType::Shader => "shader",
     };
@@ -1416,7 +1416,7 @@ pub fn compile_plugins(
                     );
                 }
             }
-            ResolvedRecordData::ColorGrade {
+            ResolvedRecordData::Grade {
                 ambient_rgb,
                 accent_rgb,
                 ..
@@ -1428,7 +1428,7 @@ pub fn compile_plugins(
                             "E_PBR_BOUNDS",
                             &rec.winning_plugin,
                             Path::new(&rec.editor_id),
-                            format!("ColorGrade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
+                            format!("Grade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
                         );
                     }
                 }
@@ -1523,36 +1523,52 @@ pub fn compile_plugins(
         }
         for rf in rhai_files {
             match fs::read_to_string(&rf) {
-                Ok(raw) => match oasis_core::scripts::parse_script_file(&raw) {
-                    Ok((header, body)) => {
-                        if let Err(e) = rhai_engine.compile(body) {
-                            push_err(
-                                &mut errors,
-                                "E_SCRIPT_SYNTAX",
-                                &lp.manifest.id,
-                                &rf,
-                                format!("Rhai compile error in '{}': {e}", header.id),
-                            );
-                            continue;
+                Ok(raw) => match rhai_engine.compile(&raw) {
+                    Ok(ast) => {
+                        let file_stem = rf
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("");
+                        let mut events: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                        for f in ast.iter_functions() {
+                            events.insert(f.name.to_string());
                         }
-                        let rel_path = rf
-                            .strip_prefix(&lp.dir)
-                            .unwrap_or(&rf)
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        let id = header.id.clone();
-                        script_map.insert(
-                            id,
-                            oasis_core::scripts::ScriptAsset {
-                                header,
-                                source: raw.clone(),
-                                plugin_id: lp.manifest.id.clone(),
-                                rel_path,
-                                blake3: oasis_core::scripts::hash_script_source(&raw),
-                            },
+                        match oasis_core::scripts::derive_script_header(
+                            &lp.manifest.id,
+                            file_stem,
+                            &raw,
+                            events.into_iter().collect(),
+                        ) {
+                            Ok(header) => {
+                                let rel_path = rf
+                                    .strip_prefix(&lp.dir)
+                                    .unwrap_or(&rf)
+                                    .to_string_lossy()
+                                    .replace('\\', "/");
+                                let id = header.id.clone();
+                                script_map.insert(
+                                    id,
+                                    oasis_core::scripts::ScriptAsset {
+                                        header,
+                                        source: raw.clone(),
+                                        plugin_id: lp.manifest.id.clone(),
+                                        rel_path,
+                                        blake3: oasis_core::scripts::hash_script_source(&raw),
+                                    },
+                                );
+                            }
+                            Err(e) => push_err(&mut errors, "E_SCRIPT_HEADER", &lp.manifest.id, &rf, e),
+                        }
+                    }
+                    Err(e) => {
+                        push_err(
+                            &mut errors,
+                            "E_SCRIPT_SYNTAX",
+                            &lp.manifest.id,
+                            &rf,
+                            format!("Rhai compile error in '{}': {e}", rf.display()),
                         );
                     }
-                    Err(e) => push_err(&mut errors, "E_SCRIPT_HEADER", &lp.manifest.id, &rf, e),
                 },
                 Err(e) => push_err(&mut errors, "E_SCRIPT_IO", &lp.manifest.id, &rf, e.to_string()),
             }
@@ -1566,10 +1582,8 @@ pub fn compile_plugins(
         }
         let validate_att = |errors: &mut Vec<LintDiagnostic>,
                             att: &oasis_core::scripts::ScriptAttachment,
-                            target: oasis_core::scripts::ScriptAttachTarget,
-                            form_params: Option<&BTreeMap<String, serde_json::Value>>,
                             owner_label: &str| {
-            let Some(script) = script_map.get(&att.id) else {
+            if !script_map.contains_key(&att.id) {
                 push_err(
                     errors,
                     "E_SCRIPT_MISSING",
@@ -1577,68 +1591,23 @@ pub fn compile_plugins(
                     Path::new(&rec.editor_id),
                     format!("{owner_label} attaches missing script '{}'", att.id),
                 );
-                return;
-            };
-            if !script.header.attaches_to.contains(&target) {
-                push_err(
-                    errors,
-                    "E_SCRIPT_TARGET",
-                    &rec.winning_plugin,
-                    Path::new(&rec.editor_id),
-                    format!(
-                        "{owner_label} attaches script '{}' which only targets {:?}",
-                        att.id, script.header.attaches_to
-                    ),
-                );
-                return;
-            }
-            let res = match form_params {
-                Some(fp) => oasis_core::scripts::merge_script_params(&script.header, fp, Some(&att.params)),
-                None => oasis_core::scripts::merge_script_params(&script.header, &att.params, None),
-            };
-            if let Err(e) = res {
-                push_err(
-                    errors,
-                    "E_SCRIPT_PARAMS",
-                    &rec.winning_plugin,
-                    Path::new(&rec.editor_id),
-                    format!("{owner_label}: {e}"),
-                );
             }
         };
         match &rec.data {
             ResolvedRecordData::Object { scripts, .. }
             | ResolvedRecordData::Prefab { scripts, .. } => {
                 for att in scripts {
-                    validate_att(
-                        &mut errors,
-                        att,
-                        oasis_core::scripts::ScriptAttachTarget::Object,
-                        None,
-                        &format!("Object '{}'", rec.editor_id),
-                    );
+                    validate_att(&mut errors, att, &format!("Object '{}'", rec.editor_id));
                 }
             }
             ResolvedRecordData::Item { scripts, .. } => {
                 for att in scripts {
-                    validate_att(
-                        &mut errors,
-                        att,
-                        oasis_core::scripts::ScriptAttachTarget::Item,
-                        None,
-                        &format!("Item '{}'", rec.editor_id),
-                    );
+                    validate_att(&mut errors, att, &format!("Item '{}'", rec.editor_id));
                 }
             }
             ResolvedRecordData::Actor { scripts, .. } => {
                 for att in scripts {
-                    validate_att(
-                        &mut errors,
-                        att,
-                        oasis_core::scripts::ScriptAttachTarget::Actor,
-                        None,
-                        &format!("Actor '{}'", rec.editor_id),
-                    );
+                    validate_att(&mut errors, att, &format!("Actor '{}'", rec.editor_id));
                 }
             }
             ResolvedRecordData::Cell { placed_refs, .. } => {
@@ -1646,31 +1615,10 @@ pub fn compile_plugins(
                     if pr.disabled || pr.scripts.is_empty() {
                         continue;
                     }
-                    let Some(base) = active_by_editor.get(&pr.base) else {
-                        continue;
-                    };
-                    let (target, base_scripts) = match &base.data {
-                        ResolvedRecordData::Object { scripts, .. } => {
-                            (oasis_core::scripts::ScriptAttachTarget::Object, scripts.as_slice())
-                        }
-                        ResolvedRecordData::Item { scripts, .. } => {
-                            (oasis_core::scripts::ScriptAttachTarget::Item, scripts.as_slice())
-                        }
-                        ResolvedRecordData::Actor { scripts, .. } => {
-                            (oasis_core::scripts::ScriptAttachTarget::Actor, scripts.as_slice())
-                        }
-                        _ => continue,
-                    };
                     for att in &pr.scripts {
-                        let fp = base_scripts
-                            .iter()
-                            .find(|b| b.id == att.id)
-                            .map(|b| &b.params);
                         validate_att(
                             &mut errors,
                             att,
-                            target,
-                            fp,
                             &format!("PlacedRef '{}' ({})", pr.ref_id, rec.editor_id),
                         );
                     }
@@ -2124,15 +2072,15 @@ mod tests {
         let root = temp_workspace("rhai_scripts");
         write_minimal_core(&root);
         let core_dir = root.join("core.oesm");
-        fs::create_dir_all(core_dir.join("scripts/actors")).unwrap();
+        fs::create_dir_all(core_dir.join("scripts")).unwrap();
         fs::write(
-            core_dir.join("scripts/actors/sandbox.rhai"),
-            "/*---\nid: core:script_sandbox\nattaches_to: [Actor]\nevents: [on_tick]\nwrites: [procedure]\n---*/\nfn on_tick(ctx) { ctx.set(\"procedure\", #{ type: \"idle\" }); }\n",
+            core_dir.join("scripts/sandbox.rhai"),
+            "// Sandbox\nfn on_tick(ctx) { ctx.set(\"procedure\", #{ type: \"idle\" }); }\n",
         )
         .unwrap();
         fs::write(
             core_dir.join("actor.yaml"),
-            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_sandbox\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:sandbox\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
         )
         .unwrap();
         fs::write(

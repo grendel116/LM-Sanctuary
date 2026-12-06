@@ -1,7 +1,7 @@
 import { computeDropToFloorY } from '#oasis/renderer/gizmoMath.js';
 import { createStore } from '#shell/state/store.js';
 
-const DEFAULT_EXPANDED_GROUPS = ['Actors', 'Items', 'WorldObjects', 'WorldData', 'SpecialEffect'];
+const DEFAULT_EXPANDED_GROUPS = ['Actors', 'Items', 'Audio', 'Objects', 'World', 'Effects'];
 
 function createInitialState() {
   return {
@@ -90,6 +90,8 @@ function createInitialState() {
     shaderDockOpen: false,
     abBypass: false,
     shaderSearch: '',
+    scriptBrowserOpen: false,
+    scriptSearch: '',
     catalog: null,
     validation: null,
     compileProgress: { active: false, pct: 0, label: '' },
@@ -235,14 +237,11 @@ export function buildOasisScriptShareCard(sc) {
   if (!sc || typeof sc !== 'object') return null;
   const hdr = sc.header || {};
   const id = String(hdr.id || '');
-  const attaches = (hdr.attaches_to || []).join(', ');
-  const events = (hdr.events || []).join(', ');
-  const reads = (hdr.reads || []).join(', ') || 'none';
-  const writes = (hdr.writes || []).join(', ') || 'none';
+  const events = (hdr.events || []).join(', ') || 'none';
   return {
     type: 'oasis_form',
     title: `${hdr.display_name || id} (Script)`,
-    summary: `Attaches: ${attaches} · Events: ${events} · Reads: ${reads} · Writes: ${writes}`,
+    summary: `Events: ${events}`,
     oasisForm: {
       editor_id: id,
       record_type: 'Script',
@@ -257,12 +256,41 @@ export function buildOasisScriptShareCard(sc) {
 export function openScriptInspector(scriptId) {
   if (!scriptId) return;
   oasisStore.set({
+    scriptBrowserOpen: true,
     selectedScriptId: scriptId,
     inspectedScriptId: scriptId,
-    activeModal: 'script_inspector',
+    activeModal: null,
     openMenuId: null,
     scriptEditor: { busy: false, error: null },
   });
+}
+
+export async function createNewScript(name) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return null;
+  const st = oasisStore.get();
+  oasisStore.set({ scriptEditor: { busy: true, error: null } });
+  try {
+    const res = await apiJson('/api/oasis/scripts/create', {
+      method: 'POST',
+      body: JSON.stringify({ name: trimmed, cell_id: st.activeCellId }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set((prev) => ({
+      catalog,
+      assetRev: (prev.assetRev || 0) + 1,
+      scriptBrowserOpen: true,
+      selectedScriptId: res.script_id || prev.selectedScriptId,
+      scriptEditor: { busy: false, error: null },
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Created script · ${res.script_id}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({ scriptEditor: { busy: false, error: err.message } });
+    notifyCkFeedback('error', `Script create failed: ${err.message}`);
+    throw err;
+  }
 }
 
 export async function saveScriptSource({ script_id, source }) {

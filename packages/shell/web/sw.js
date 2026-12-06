@@ -1,4 +1,4 @@
-export const CACHE_NAME = 'sanctuary-shell-v120';
+export const CACHE_NAME = 'sanctuary-shell-v121';
 
 export const APP_SHELL_ASSETS = [
   './',

@@ -49,7 +49,7 @@ test('PWA manifest sets standalone relative scope, #121214 theme, valid icon, an
 });
 
 test('Service Worker APP_SHELL_ASSETS all exist on disk and match modular SPA without legacy monolith', () => {
-  assert.equal(CACHE_NAME, 'sanctuary-shell-v120');
+  assert.equal(CACHE_NAME, 'sanctuary-shell-v121');
   const indexHtml = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   assert.equal(indexHtml.includes('<link rel="manifest" href="./manifest.json">'), true);
   assert.equal(/<link[^>]+href="#/i.test(indexHtml), false);

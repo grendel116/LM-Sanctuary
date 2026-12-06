@@ -113,7 +113,7 @@ fn resolve_entity_scripts(
             .filter(|rs| rs.id == fs.id)
             .or_else(|| ref_scripts.iter().find(|rs| rs.id == fs.id))
             .map(|rs| &rs.params);
-        let mut params = oasis_core::scripts::merge_script_params(&asset.header, &fs.params, ref_ov)?;
+        let mut params = oasis_core::scripts::merge_attachment_params(&fs.params, ref_ov);
         if let Some(serde_json::Value::String(target)) = params.get("target_light_ref_id").cloned() {
             if inline_lights.iter().any(|l| l.id == target) {
                 params.insert(
@@ -149,171 +149,88 @@ fn json_vec3(val: Option<&serde_json::Value>) -> [f32; 3] {
     ]
 }
 
-fn script_attachments_to_activators(scripts: &[ResolvedScriptAttachment]) -> Vec<oasis_core::records::ObjectActivator> {
+fn script_attachments_to_activators(
+    scripts: &[ResolvedScriptAttachment],
+    script_runtime: &script_vm::ScriptRuntime,
+) -> Result<Vec<oasis_core::records::ObjectActivator>, String> {
     use oasis_core::records::{ActivatorKind, EquipSlot, ObjectActivator, WeaponClass};
     let mut out = Vec::new();
     for (idx, s) in scripts.iter().enumerate() {
-        let p_str = |k: &str| s.params.get(k).and_then(|v| v.as_str()).map(|x| x.to_string());
-        let id = p_str("id").unwrap_or_else(|| format!("script_{idx}"));
-        let prompt = p_str("prompt").unwrap_or_else(|| s.id.clone());
-        let offset = json_vec3(s.params.get("offset"));
-        match s.id.as_str() {
-            "core:script_sit" => {
-                let yaw = s.params.get("facing_yaw_deg").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::Sit,
-                    prompt,
-                    posture: p_str("posture"),
-                    offset,
-                    facing_yaw_deg: yaw,
-                    equip_slot: None,
-                    weapon_class: None,
-                    grip_euler_deg: [0.0; 3],
-                    attach_offset: [0.0; 3],
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: BTreeMap::new(),
-                    target_light_ref_id: None,
-                    target_emitter_ref_id: None,
-                });
+        if !script_runtime.has_fn(&s.id, "on_init") {
+            continue;
+        }
+        let writes = script_runtime.call_event(&s.id, "on_init", s.params.clone(), BTreeMap::new())?;
+        for w in writes {
+            if w.field != "add_activator" {
+                continue;
             }
-            "core:script_pickup" => {
-                let mut sfx = BTreeMap::new();
-                if let Some(ps) = p_str("pickup_sfx").filter(|x| !x.is_empty()) {
-                    sfx.insert("pickup".to_string(), ps);
+            let obj = &w.value;
+            let p_str = |k: &str| {
+                obj.get(k)
+                    .and_then(|v| v.as_str())
+                    .or_else(|| s.params.get(k).and_then(|v| v.as_str()))
+                    .map(|x| x.to_string())
+            };
+            let id = p_str("id").unwrap_or_else(|| format!("script_{idx}"));
+            let prompt = p_str("prompt").unwrap_or_else(|| s.id.clone());
+            let offset = json_vec3(obj.get("offset").or_else(|| s.params.get("offset")));
+            let kind = match obj.get("kind").and_then(|v| v.as_str()).unwrap_or("interact") {
+                "sit" => ActivatorKind::Sit,
+                "pickup" => ActivatorKind::Pickup,
+                "display_mount" => ActivatorKind::DisplayMount,
+                "light_candle" => ActivatorKind::LightCandle,
+                _ => ActivatorKind::Interact,
+            };
+            let equip_slot = match obj.get("equip_slot").and_then(|v| v.as_str()) {
+                Some("left_hand") => Some(EquipSlot::LeftHand),
+                Some("right_hand") => Some(EquipSlot::RightHand),
+                _ => None,
+            };
+            let weapon_class = match obj.get("weapon_class").and_then(|v| v.as_str()) {
+                Some("short") => Some(WeaponClass::Short),
+                Some("long") => Some(WeaponClass::Long),
+                Some("bow") => Some(WeaponClass::Bow),
+                Some("shield") => Some(WeaponClass::Shield),
+                _ => None,
+            };
+            let mut sound_effects = BTreeMap::new();
+            if let Some(map) = obj.get("sound_effects").and_then(|v| v.as_object()) {
+                for (ek, ev) in map {
+                    if let Some(sv) = ev.as_str().filter(|x| !x.is_empty()) {
+                        sound_effects.insert(ek.clone(), sv.to_string());
+                    }
                 }
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::Pickup,
-                    prompt,
-                    posture: None,
-                    offset,
-                    facing_yaw_deg: 0.0,
-                    equip_slot: None,
-                    weapon_class: None,
-                    grip_euler_deg: [0.0; 3],
-                    attach_offset: [0.0; 3],
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: sfx,
-                    target_light_ref_id: None,
-                    target_emitter_ref_id: None,
-                });
             }
-            "core:script_equip_weapon" => {
-                let equip_slot = match p_str("equip_slot").as_deref() {
-                    Some("left_hand") => Some(EquipSlot::LeftHand),
-                    _ => Some(EquipSlot::RightHand),
-                };
-                let weapon_class = match p_str("weapon_class").as_deref() {
-                    Some("long") => Some(WeaponClass::Long),
-                    Some("bow") => Some(WeaponClass::Bow),
-                    Some("shield") => Some(WeaponClass::Shield),
-                    _ => Some(WeaponClass::Short),
-                };
-                let mut sfx = BTreeMap::new();
-                if let Some(ls) = p_str("loose_sfx").filter(|x| !x.is_empty()) {
-                    sfx.insert("loose".to_string(), ls);
-                }
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::Pickup,
-                    prompt,
-                    posture: None,
-                    offset,
-                    facing_yaw_deg: 0.0,
-                    equip_slot,
-                    weapon_class,
-                    grip_euler_deg: json_vec3(s.params.get("grip_euler_deg")),
-                    attach_offset: json_vec3(s.params.get("attach_offset")),
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: sfx,
-                    target_light_ref_id: None,
-                    target_emitter_ref_id: None,
-                });
-            }
-            "core:script_wear_garment" | "core:script_warm_hands" => {
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::Interact,
-                    prompt,
-                    posture: None,
-                    offset,
-                    facing_yaw_deg: 0.0,
-                    equip_slot: None,
-                    weapon_class: None,
-                    grip_euler_deg: [0.0; 3],
-                    attach_offset: [0.0; 3],
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: BTreeMap::new(),
-                    target_light_ref_id: None,
-                    target_emitter_ref_id: None,
-                });
-            }
-            "core:script_door_inspect" => {
-                let mut sfx = BTreeMap::new();
-                if let Some(os) = p_str("open_sfx").filter(|x| !x.is_empty()) {
-                    sfx.insert("open".to_string(), os);
-                }
-                if let Some(cs) = p_str("close_sfx").filter(|x| !x.is_empty()) {
-                    sfx.insert("close".to_string(), cs);
-                }
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::Interact,
-                    prompt,
-                    posture: None,
-                    offset,
-                    facing_yaw_deg: 0.0,
-                    equip_slot: None,
-                    weapon_class: None,
-                    grip_euler_deg: [0.0; 3],
-                    attach_offset: [0.0; 3],
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: sfx,
-                    target_light_ref_id: None,
-                    target_emitter_ref_id: None,
-                });
-            }
-            "core:script_display_mount" => {
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::DisplayMount,
-                    prompt,
-                    posture: None,
-                    offset,
-                    facing_yaw_deg: 0.0,
-                    equip_slot: None,
-                    weapon_class: None,
-                    grip_euler_deg: [0.0; 3],
-                    attach_offset: [0.0; 3],
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: BTreeMap::new(),
-                    target_light_ref_id: None,
-                    target_emitter_ref_id: None,
-                });
-            }
-            "core:script_light_candle" => {
-                out.push(ObjectActivator {
-                    id,
-                    kind: ActivatorKind::LightCandle,
-                    prompt,
-                    posture: None,
-                    offset,
-                    facing_yaw_deg: 0.0,
-                    equip_slot: None,
-                    weapon_class: None,
-                    grip_euler_deg: [0.0; 3],
-                    attach_offset: [0.0; 3],
-                    attach_euler_deg: [0.0; 3],
-                    sound_effects: BTreeMap::new(),
-                    target_light_ref_id: p_str("target_light_ref_id"),
-                    target_emitter_ref_id: p_str("target_emitter_ref_id"),
-                });
-            }
-            _ => {}
+            out.push(ObjectActivator {
+                id,
+                kind,
+                prompt,
+                posture: obj.get("posture").and_then(|v| v.as_str()).map(str::to_string),
+                offset,
+                facing_yaw_deg: obj
+                    .get("facing_yaw_deg")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32,
+                equip_slot,
+                weapon_class,
+                grip_euler_deg: json_vec3(obj.get("grip_euler_deg")),
+                attach_offset: json_vec3(obj.get("attach_offset")),
+                attach_euler_deg: json_vec3(obj.get("attach_euler_deg")),
+                sound_effects,
+                target_light_ref_id: obj
+                    .get("target_light_ref_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string),
+                target_emitter_ref_id: obj
+                    .get("target_emitter_ref_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string),
+            });
         }
     }
-    out
+    Ok(out)
 }
 
 fn remap_inline_activator_targets(
@@ -1059,6 +976,7 @@ impl SimWorld {
         let mut colliders = Vec::new();
         let mut particle_emitters = Vec::new();
 
+        let script_runtime = script_vm::ScriptRuntime::from_assets(&archive.payload.scripts)?;
         let make_sim_light = |id: String,
                               source_ref_id: String,
                               pos: [f32; 3],
@@ -1314,7 +1232,7 @@ impl SimWorld {
                         inline_particles,
                     );
                     if activators.is_empty() && !scripts.is_empty() {
-                        activators = script_attachments_to_activators(&scripts);
+                        activators = script_attachments_to_activators(&scripts, &script_runtime)?;
                     }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
@@ -1468,7 +1386,7 @@ impl SimWorld {
                         inline_particles,
                     );
                     if item_activators.is_empty() && !item_scripts.is_empty() {
-                        item_activators = script_attachments_to_activators(&item_scripts);
+                        item_activators = script_attachments_to_activators(&item_scripts, &script_runtime)?;
                     }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
@@ -1568,7 +1486,7 @@ impl SimWorld {
                         &archive.payload.records,
                     )?;
                     if bp_activators.is_empty() && !bp_scripts.is_empty() {
-                        bp_activators = script_attachments_to_activators(&bp_scripts);
+                        bp_activators = script_attachments_to_activators(&bp_scripts, &script_runtime)?;
                     }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
@@ -1865,7 +1783,6 @@ impl SimWorld {
             }
         }
 
-        let script_runtime = script_vm::ScriptRuntime::from_assets(&archive.payload.scripts)?;
         let mut world = Self {
             tick: 0,
             playing: true,

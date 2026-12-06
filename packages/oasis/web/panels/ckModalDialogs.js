@@ -9,7 +9,6 @@ const MODAL_TITLES = {
   pools: 'Resource Pools (Exact Milligram Conservation)',
   elements: 'Element Table (Genre-Agnostic Primitives)',
   form_inspector: 'Base Form Properties',
-  script_inspector: 'Rhai Script',
   character_rig: 'Humanoid Skeleton & Animation Replacer Rules',
   actor_perceive: 'Embodied Actor Telemetry (Sebile)',
   controls_map: 'Control Map (interface/controls.yaml)',
@@ -306,93 +305,6 @@ function renderFormInspector(
   bodyEl.appendChild(wrap);
 }
 
-function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptToProgram }) {
-  const scripts = state.catalog?.scripts || [];
-  const sc = scripts.find((s) => s.header?.id === state.inspectedScriptId) || null;
-  if (!sc) {
-    const empty = doc.createElement('p');
-    empty.className = 'oasis-muted';
-    empty.textContent = `Script '${state.inspectedScriptId || 'None'}' not found in loaded catalog.`;
-    bodyEl.appendChild(empty);
-    return;
-  }
-
-  const h = sc.header || {};
-  const se = state.scriptEditor || {};
-  const wrap = doc.createElement('section');
-  wrap.className = 'oasis-panel-section oasis-modal-stack';
-
-  const header = doc.createElement('div');
-  header.className = 'oasis-form-header';
-  const titleRow = doc.createElement('div');
-  titleRow.className = 'oasis-form-title-row';
-
-  const titleEl = doc.createElement('div');
-  titleEl.className = 'oasis-form-editor-id';
-  titleEl.textContent = h.display_name || h.id || 'Rhai Script';
-
-  const pills = doc.createElement('div');
-  pills.className = 'oasis-form-pills';
-  const pluginPill = doc.createElement('span');
-  pluginPill.className = 'oasis-form-pill';
-  pluginPill.textContent = sc.plugin_id || '—';
-  pluginPill.title = 'Plugin';
-  pills.appendChild(pluginPill);
-  titleRow.append(titleEl, pills);
-
-  const srcLine = doc.createElement('div');
-  srcLine.className = 'oasis-form-source oasis-mono';
-  srcLine.textContent = sc.rel_path || '—';
-  srcLine.title = sc.rel_path || '';
-  header.append(titleRow, srcLine);
-  wrap.appendChild(header);
-
-  const actions = doc.createElement('div');
-  actions.className = 'oasis-panel-toolbar';
-
-  const editor = doc.createElement('textarea');
-  editor.className = 'oasis-code-editor';
-  editor.dataset.scriptField = 'source';
-  editor.spellcheck = false;
-  editor.rows = 22;
-  editor.readOnly = Boolean(se.busy);
-  editor.value = (sc.source || '').replace(/\r\n/g, '\n');
-
-  const saveBtn = doc.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'oasis-btn oasis-btn-accent';
-  saveBtn.dataset.scriptAction = 'save-script';
-  saveBtn.disabled = Boolean(se.busy);
-  saveBtn.textContent = se.busy ? 'Saving & Reloading…' : 'Save & Reload';
-  saveBtn.addEventListener('click', () => {
-    void onSaveScript?.({ script_id: h.id, source: editor.value });
-  });
-
-  const sendBtn = doc.createElement('button');
-  sendBtn.type = 'button';
-  sendBtn.className = 'oasis-btn';
-  sendBtn.dataset.scriptAction = 'send-script-to-program';
-  sendBtn.textContent = 'Send to Program';
-  sendBtn.addEventListener('click', () => onSendScriptToProgram?.(sc));
-
-  actions.append(saveBtn, sendBtn);
-
-  editor.addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
-      ev.preventDefault();
-      if (!se.busy) void onSaveScript?.({ script_id: h.id, source: editor.value });
-    }
-  });
-
-  const errEl = doc.createElement('div');
-  errEl.className = 'oasis-form-error';
-  errEl.hidden = !se.error;
-  errEl.textContent = se.error || '';
-
-  wrap.append(actions, errEl, editor);
-  bodyEl.appendChild(wrap);
-}
-
 function attachCodeTeachingBar(doc, { recordType, textarea, records = [], readOnly = false }) {
   const schema = getFormSchema(recordType);
   const hintEl = doc.createElement('div');
@@ -620,8 +532,9 @@ function normalizeCreateCategory(cat) {
   if (CREATE_CATEGORIES.includes(cat)) return cat;
   if (cat === 'Actors') return 'Actor';
   if (cat === 'Audio') return 'Sound';
-  if (cat === 'WorldData') return 'Weather';
-  if (cat === 'SpecialEffect') return 'Particle';
+  if (cat === 'World') return 'Weather';
+  if (cat === 'Effects') return 'Particle';
+  if (cat === 'Objects') return 'Object';
   if (cat === 'Items') return 'Weapon';
   return 'Object';
 }
@@ -638,13 +551,73 @@ function suggestEditorId(cat, existingRecords = []) {
   return `staging:${slug}_${Date.now().toString(36)}`;
 }
 
+const ITEM_CLASSES = new Set(['Weapon', 'Armor', 'Potion', 'Book', 'Ammo']);
+
+function starterTemplateFor(cat, editorId) {
+  if (cat === 'Object') {
+    return {
+      display_name: 'Custom Object',
+      mesh_archetype: 'box',
+      dimensions_m: [1.0, 1.0, 1.0],
+      collision_flags: 3,
+      parts: {},
+      scripts: [],
+    };
+  }
+  if (cat === 'Prefab') {
+    return {
+      display_name: 'Custom Prefab',
+      building_role: 'wall',
+      collision_flags: 135,
+      tile_span: [1, 1],
+      mesh_archetype: 'box',
+      dimensions_m: [2.0, 3.0, 0.28],
+      parts: { primary: { material_mg: { AlSi: 120000000, Ca: 40000000 }, pigment_rgb: [0.38, 0.36, 0.34] } },
+    };
+  }
+  if (cat === 'Light') {
+    return {
+      display_name: 'Staged Light',
+      light_kind: { type: 'omni' },
+      color_rgb: [255, 190, 120],
+      lumen_fade: 12.0,
+      radius_m: 7.0,
+      flags: ['inverse_square', 'shadow_caster'],
+    };
+  }
+  if (cat === 'Actor') {
+    return {
+      display_name: 'Staged Actor',
+      archetype: 'humanoid',
+      height_m: 1.72,
+      sex: 'female',
+      mind: { controller: 'reflex', default_posture: 'standing' },
+      body_parts: { body: { material_mg: { Bio: 44000000, Ca: 3200000, H2O: 11000000 } } },
+    };
+  }
+  if (cat === 'Animation') {
+    return {
+      clip_name: 'custom_clip_01',
+      category: 'Custom',
+      duration_s: 0.54,
+      looping: false,
+      full_body: false,
+      tracks: {},
+    };
+  }
+  if (ITEM_CLASSES.has(cat)) {
+    return {
+      item_class: cat,
+      mesh_archetype: String(editorId || cat).split(':').pop() || 'custom_item',
+      dimensions_m: [0.4, 0.4, 0.4],
+      parts: { primary: { material_mg: { AlSi: 2500000 } } },
+    };
+  }
+  return getFormSchema(cat)?.template || {};
+}
+
 function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   const records = state.catalog?.records || [];
-  const elements = state.catalog?.elements || [];
-  const glbAssets = (state.catalog?.vfs_assets || []).filter((a) =>
-    String(a.virtual_path || '').toLowerCase().endsWith('.glb')
-  );
-
   const wrap = doc.createElement('section');
   wrap.className = 'oasis-panel-section';
 
@@ -653,7 +626,7 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   const catRow = doc.createElement('label');
   catRow.className = 'oasis-ref-field';
   const catSpan = doc.createElement('span');
-  catSpan.textContent = 'Type / Category';
+  catSpan.textContent = 'Type';
   const catSel = doc.createElement('select');
   catSel.className = 'oasis-shader-input';
   catSel.dataset.field = 'create-category';
@@ -678,410 +651,31 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   idRow.append(idSpan, idInp);
 
   const fieldsHost = doc.createElement('div');
-  fieldsHost.className = 'oasis-ref-grid';
+  fieldsHost.className = 'oasis-modal-stack';
   fieldsHost.style.marginBlock = '10px';
 
   let activeCollector = () => ({ record_type: 'Item', data: {} });
 
   const renderCategoryFields = (cat) => {
     fieldsHost.replaceChildren();
-    const mkField = (labelText, el) => {
-      const lbl = doc.createElement('label');
-      lbl.className = 'oasis-ref-field';
-      const sp = doc.createElement('span');
-      sp.textContent = labelText;
-      lbl.append(sp, el);
-      fieldsHost.appendChild(lbl);
-      return el;
-    };
-
-    if (cat === 'Light') {
-      const nameInp = doc.createElement('input');
-      nameInp.type = 'text';
-      nameInp.className = 'oasis-shader-input';
-      nameInp.value = 'Staged Light';
-      mkField('Display Name', nameInp);
-
-      const kindSel = doc.createElement('select');
-      kindSel.className = 'oasis-shader-input';
-      for (const k of ['omni', 'spot']) {
-        const o = doc.createElement('option');
-        o.value = k;
-        o.textContent = k;
-        kindSel.appendChild(o);
-      }
-      mkField('Light Kind', kindSel);
-
-      const colInp = doc.createElement('input');
-      colInp.type = 'text';
-      colInp.className = 'oasis-shader-input';
-      colInp.value = '255, 190, 120';
-      mkField('Color RGB (0-255)', colInp);
-
-      const lumInp = doc.createElement('input');
-      lumInp.type = 'number';
-      lumInp.step = '0.5';
-      lumInp.className = 'oasis-shader-input';
-      lumInp.value = '12.0';
-      mkField('Lumen Fade', lumInp);
-
-      const radInp = doc.createElement('input');
-      radInp.type = 'number';
-      radInp.step = '0.5';
-      radInp.className = 'oasis-shader-input';
-      radInp.value = '7.0';
-      mkField('Radius (m)', radInp);
-
-      const shadChk = doc.createElement('input');
-      shadChk.type = 'checkbox';
-      shadChk.checked = true;
-      mkField('Shadow Caster', shadChk);
-
-      activeCollector = () => {
-        const rgb = colInp.value
-          .split(',')
-          .map((s) => Math.max(0, Math.min(255, Math.round(Number(s.trim()) || 0))));
-        const flags = ['inverse_square'];
-        if (shadChk.checked) flags.push('shadow_caster');
-        return {
-          record_type: 'Light',
-          data: {
-            display_name: nameInp.value.trim() || 'Staged Light',
-            light_kind:
-              kindSel.value === 'spot'
-                ? { type: 'spot', inner_deg: 24.0, outer_deg: 48.0 }
-                : { type: 'omni' },
-            color_rgb: [rgb[0] ?? 255, rgb[1] ?? 190, rgb[2] ?? 120],
-            lumen_fade: Math.max(0.1, Number(lumInp.value) || 12.0),
-            radius_m: Math.max(0.5, Number(radInp.value) || 7.0),
-            flags,
-          },
-        };
-      };
-      return;
-    }
-
-    if (cat === 'Prefab') {
-      const defaults = {
-        display_name: 'Custom Prefab',
-        building_role: 'wall',
-        collision_flags: 135,
-        tile_span: [1, 1],
-        mesh_archetype: 'box',
-        dimensions_m: [2.0, 3.0, 0.28],
-        parts: {
-          primary: {
-            material_mg: { AlSi: 120000000, Ca: 40000000 },
-            pigment_rgb: [0.38, 0.36, 0.34],
-          },
-        },
-      };
-      const ta = doc.createElement('textarea');
-      ta.className = 'oasis-code-block';
-      ta.style.minBlockSize = '140px';
-      ta.style.inlineSize = '100%';
-      ta.value = JSON.stringify(defaults, null, 2);
-      fieldsHost.appendChild(ta);
-      activeCollector = () => ({
-        record_type: 'Prefab',
-        data: JSON.parse(ta.value || '{}'),
-      });
-      return;
-    }
-
-    if (cat === 'Object') {
-      const defaults = {
-        display_name: 'Custom Object',
-        mesh_archetype: 'box',
-        dimensions_m: [1.0, 1.0, 1.0],
-        collision_flags: 3,
-        parts: {},
-        activators: [],
-      };
-      const ta = doc.createElement('textarea');
-      ta.className = 'oasis-code-block';
-      ta.style.minBlockSize = '140px';
-      ta.style.inlineSize = '100%';
-      ta.value = JSON.stringify(defaults, null, 2);
-      fieldsHost.appendChild(ta);
-      activeCollector = () => ({
-        record_type: cat,
-        data: JSON.parse(ta.value || '{}'),
-      });
-      return;
-    }
-
-    if (cat === 'BehaviorAction') {
-      const defaults = {
-        display_name: 'Custom behavior',
-        curious: false,
-        special: false,
-        procedure: {
-          type: 'set_posture',
-          posture: 'standing',
-        },
-      };
-      const ta = doc.createElement('textarea');
-      ta.className = 'oasis-code-block';
-      ta.style.minBlockSize = '140px';
-      ta.style.inlineSize = '100%';
-      ta.value = JSON.stringify(defaults, null, 2);
-      fieldsHost.appendChild(ta);
-      activeCollector = () => ({
-        record_type: 'BehaviorAction',
-        data: JSON.parse(ta.value || '{}'),
-      });
-      return;
-    }
-
-    if (cat === 'BehaviorPackage') {
-      const defaults = {
-        display_name: 'Custom behavior package',
-        steps: [
-          {
-            conditions: [],
-            procedure: {
-              type: 'sandbox',
-              radius_m: 6.0,
-              dwell_s: 16.0,
-              preferred_refs: [],
-            },
-          },
-        ],
-      };
-      const ta = doc.createElement('textarea');
-      ta.className = 'oasis-code-block';
-      ta.style.minBlockSize = '140px';
-      ta.style.inlineSize = '100%';
-      ta.value = JSON.stringify(defaults, null, 2);
-      fieldsHost.appendChild(ta);
-      activeCollector = () => ({
-        record_type: 'BehaviorPackage',
-        data: JSON.parse(ta.value || '{}'),
-      });
-      return;
-    }
-
-    if (cat === 'Animation') {
-      const clipInp = doc.createElement('input');
-      clipInp.type = 'text';
-      clipInp.className = 'oasis-shader-input oasis-mono';
-      clipInp.value = 'custom_slash_01';
-      mkField('Clip Name', clipInp);
-
-      const groupInp = doc.createElement('input');
-      groupInp.type = 'text';
-      groupInp.className = 'oasis-shader-input';
-      groupInp.value = 'Combat 1H (Right Hand)';
-      mkField('Category', groupInp);
-
-      const durInp = doc.createElement('input');
-      durInp.type = 'number';
-      durInp.step = '0.02';
-      durInp.className = 'oasis-shader-input';
-      durInp.value = '0.54';
-      mkField('Duration (s)', durInp);
-
-      const loopChk = doc.createElement('input');
-      loopChk.type = 'checkbox';
-      loopChk.checked = false;
-      mkField('Looping', loopChk);
-
-      activeCollector = () => {
-        const dur = Math.max(0.08, Number(durInp.value) || 0.54);
-        return {
-          record_type: 'Animation',
-          data: {
-            clip_name: clipInp.value.trim() || 'custom_slash_01',
-            category: groupInp.value.trim() || 'Custom',
-            duration_s: dur,
-            looping: Boolean(loopChk.checked),
-            full_body: false,
-            preview_weapon: 'sanctuary:item_short_sword',
-            tracks: {
-              'UpperArm.R': [
-                { time_s: 0.0, rot_deg: [-28.0, 8.0, -12.0] },
-                { time_s: Number((dur * 0.5).toFixed(3)), rot_deg: [-88.0, 6.0, -80.0] },
-                { time_s: dur, rot_deg: [-28.0, 8.0, -12.0] },
-              ],
-            },
-          },
-        };
-      };
-      return;
-    }
-
-    if (cat === 'Actor') {
-      const nameInp = doc.createElement('input');
-      nameInp.type = 'text';
-      nameInp.className = 'oasis-shader-input';
-      nameInp.value = 'Staged Actor';
-      mkField('Display Name', nameInp);
-
-      const sexSel = doc.createElement('select');
-      sexSel.className = 'oasis-shader-input';
-      for (const sx of ['female', 'male']) {
-        const o = doc.createElement('option');
-        o.value = sx;
-        o.textContent = sx;
-        sexSel.appendChild(o);
-      }
-      mkField('Sex', sexSel);
-
-      const hInp = doc.createElement('input');
-      hInp.type = 'number';
-      hInp.step = '0.02';
-      hInp.className = 'oasis-shader-input';
-      hInp.value = '1.72';
-      mkField('Height (m)', hInp);
-
-      activeCollector = () => {
-        const sx = sexSel.value === 'male' ? 'male' : 'female';
-        return {
-          record_type: 'Actor',
-          data: {
-            display_name: nameInp.value.trim() || 'Staged Actor',
-            archetype: 'humanoid',
-            height_m: Math.max(0.5, Number(hInp.value) || 1.72),
-            sex: sx,
-            mind: {
-              controller: 'reflex',
-              default_posture: 'standing',
-            },
-            body_parts: {
-              body: { material_mg: { Bio: 44000000, Ca: 3200000, H2O: 11000000 } },
-            },
-            skin_albedo_path: `textures/actors/humanoid/${sx}_skin_albedo.png`,
-            skin_normal_path: 'textures/actors/humanoid/skin_detail_normal.png',
-            skin_sss_path: 'textures/actors/humanoid/skin_sss_roughness.png',
-            skeleton_path: 'meshes/actors/humanoid/skeleton.yaml',
-            anim_rules_path: 'meshes/actors/humanoid/animations/replacer_rules.yaml',
-            body_meshes: {
-              body: `meshes/actors/humanoid/${sx}_body.glb`,
-              head: `meshes/actors/humanoid/${sx}_head.glb`,
-              eyes: `meshes/actors/humanoid/${sx}_eyes.glb`,
-              brows: `meshes/actors/humanoid/${sx}_brows.glb`,
-              mouth: `meshes/actors/humanoid/${sx}_mouth.glb`,
-            },
-          },
-        };
-      };
-      return;
-    }
-
-    const schema = getFormSchema(cat);
-    if (schema) {
-      const ta = doc.createElement('textarea');
-      ta.className = 'oasis-code-editor';
-      ta.style.minBlockSize = '180px';
-      ta.style.inlineSize = '100%';
-      ta.spellcheck = false;
-      ta.value = JSON.stringify(schema.template, null, 2);
-      const teachingBar = attachCodeTeachingBar(doc, {
-        recordType: cat,
-        textarea: ta,
-        records,
-        readOnly: false,
-      });
-      fieldsHost.append(teachingBar.hintEl, ta, teachingBar.helperEl);
-
-      activeCollector = () => ({
-        record_type: cat,
-        data: JSON.parse(ta.value || '{}'),
-      });
-      return;
-    }
-
-    // Item categories: Weapon, Armor, Potion, Book, Ammo
-    const meshSel = doc.createElement('select');
-    meshSel.className = 'oasis-shader-input';
-    meshSel.dataset.field = 'create-mesh';
-    const noneOpt = doc.createElement('option');
-    noneOpt.value = '';
-    noneOpt.textContent = '(None / Procedural Box)';
-    meshSel.appendChild(noneOpt);
-    for (const a of glbAssets) {
-      const o = doc.createElement('option');
-      o.value = a.virtual_path;
-      o.textContent = a.virtual_path;
-      if (a.virtual_path.includes('plush_cushion')) o.selected = true;
-      meshSel.appendChild(o);
-    }
-    mkField('Mesh (.glb)', meshSel);
-
-    const elemSel = doc.createElement('select');
-    elemSel.className = 'oasis-shader-input';
-    elemSel.dataset.field = 'create-element';
-    const elemSymbols = elements.length > 0 ? elements.map((e) => e.symbol) : ['AlSi', 'Fe', 'Bio', 'Ca'];
-    for (const sym of elemSymbols) {
-      const o = doc.createElement('option');
-      o.value = sym;
-      o.textContent = sym;
-      if (sym === 'AlSi') o.selected = true;
-      elemSel.appendChild(o);
-    }
-    mkField('Primary Element', elemSel);
-
-    const massInp = doc.createElement('input');
-    massInp.type = 'number';
-    massInp.step = '100000';
-    massInp.className = 'oasis-shader-input';
-    massInp.value = '2500000';
-    mkField('Mass (mg)', massInp);
-
-    const dimX = doc.createElement('input');
-    dimX.type = 'number';
-    dimX.step = '0.1';
-    dimX.className = 'oasis-shader-input';
-    dimX.value = '0.8';
-    mkField('Dim X (m)', dimX);
-
-    const dimY = doc.createElement('input');
-    dimY.type = 'number';
-    dimY.step = '0.1';
-    dimY.className = 'oasis-shader-input';
-    dimY.value = '0.8';
-    mkField('Dim Y (m)', dimY);
-
-    const dimZ = doc.createElement('input');
-    dimZ.type = 'number';
-    dimZ.step = '0.1';
-    dimZ.className = 'oasis-shader-input';
-    dimZ.value = '0.8';
-    mkField('Dim Z (m)', dimZ);
-
-    const pigInp = doc.createElement('input');
-    pigInp.type = 'text';
-    pigInp.className = 'oasis-shader-input';
-    pigInp.placeholder = 'e.g. 0.42, 0.20, 0.58 (optional)';
-    mkField('Pigment RGB (0-1)', pigInp);
-
-    activeCollector = () => {
-      const part = {
-        material_mg: {
-          [elemSel.value || 'AlSi']: Math.max(1000, Math.round(Number(massInp.value) || 2500000)),
-        },
-      };
-      const pigTxt = pigInp.value.trim();
-      if (pigTxt) {
-        const parts = pigTxt.split(',').map((s) => Math.max(0, Math.min(1, Number(s.trim()) || 0)));
-        if (parts.length >= 3) {
-          part.pigment_rgb = [parts[0], parts[1], parts[2]];
-        }
-      }
-      const data = {
-        item_class: cat,
-        mesh_archetype: String(idInp.value || cat).split(':').pop() || 'custom_prop',
-        dimensions_m: [
-          Math.max(0.05, Number(dimX.value) || 0.8),
-          Math.max(0.05, Number(dimY.value) || 0.8),
-          Math.max(0.05, Number(dimZ.value) || 0.8),
-        ],
-        parts: { primary: part },
-      };
-      if (meshSel.value) data.mesh_path = meshSel.value;
-      return { record_type: 'Item', data };
-    };
+    const recordType = ITEM_CLASSES.has(cat) ? 'Item' : cat;
+    const ta = doc.createElement('textarea');
+    ta.className = 'oasis-code-editor';
+    ta.style.minBlockSize = '180px';
+    ta.style.inlineSize = '100%';
+    ta.spellcheck = false;
+    ta.value = JSON.stringify(starterTemplateFor(cat, idInp.value), null, 2);
+    const teachingBar = attachCodeTeachingBar(doc, {
+      recordType,
+      textarea: ta,
+      records,
+      readOnly: false,
+    });
+    fieldsHost.append(teachingBar.hintEl, ta, teachingBar.helperEl);
+    activeCollector = () => ({
+      record_type: recordType,
+      data: JSON.parse(ta.value || '{}'),
+    });
   };
 
   catSel.addEventListener('change', () => {
@@ -1515,11 +1109,6 @@ export function syncCkModalDialog(
       onRenameObject,
       onInspectScript,
       onClose,
-    });
-  } else if (active === 'script_inspector') {
-    renderScriptInspector(doc, body, state, {
-      onSaveScript,
-      onSendScriptToProgram,
     });
   } else if (active === 'character_rig') {
     renderCharacterRig(doc, body, state);

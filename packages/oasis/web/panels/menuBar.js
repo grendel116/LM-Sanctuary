@@ -66,7 +66,8 @@ function buildMenus(state, actions) {
         { label: 'Active Cell Properties...', onSelect: actions.inspectActiveCell },
         { label: '3D Modeling Pipeline (MCP / Terrain / TRELLIS)...', onSelect: actions.openModelingPipeline },
         { label: 'Weather', onSelect: () => actions.filterCategory('Weather') },
-        { label: 'Color Grades', onSelect: () => actions.filterCategory('ColorGrade') },
+        { label: 'Grades', onSelect: () => actions.filterCategory('Grade') },
+        { label: 'Shaders', onSelect: () => actions.filterCategory('Shader') },
       ],
     },
     {
@@ -86,18 +87,19 @@ function buildMenus(state, actions) {
       label: 'Gameplay',
       items: [
         { label: running ? 'Stop Oasis' : 'Launch Oasis', onSelect: actions.toggleGame },
+        { label: 'Scripts Browser', checked: Boolean(state.scriptBrowserOpen), onSelect: actions.toggleScriptBrowser },
         { label: 'Control Map (controls.yaml)...', onSelect: actions.openControlsMap },
         { label: 'Validate Load Order', onSelect: actions.validateLoadOrder },
       ],
     },
     {
-      id: 'shaders',
-      label: 'Shaders',
+      id: 'scripts',
+      label: 'Scripts',
       items: [
-        { label: 'Shaders Dock', checked: Boolean(state.shaderDockOpen), onSelect: actions.toggleShaderDock },
+        { label: 'Scripts Browser', checked: Boolean(state.scriptBrowserOpen), onSelect: actions.toggleScriptBrowser },
+        { label: 'Spells (on_cast)', onSelect: actions.openSpells },
+        { type: 'sep' },
         { label: 'A/B Shader Bypass', shortcut: 'Num *', checked: Boolean(state.abBypass), onSelect: actions.toggleBypass },
-        { label: 'Spells', onSelect: () => actions.filterCategory('Script:Spell') },
-        { label: 'Shaders', onSelect: () => actions.filterCategory('Shader') },
       ],
     },
   ];

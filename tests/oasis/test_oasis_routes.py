@@ -129,9 +129,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         data = res.get_json()
         self.assertTrue(data["ok"])
         ids = {s["header"]["id"] for s in data["scripts"]}
-        self.assertIn("sanctuary:script_sebile_mind", ids)
-        self.assertIn("core:script_light_candle", ids)
-        self.assertIn("core:spell_force_pulse", ids)
+        self.assertIn("sanctuary:sebile_mind", ids)
+        self.assertIn("core:light_candle", ids)
+        self.assertIn("core:force_pulse", ids)
 
         act, spk = _parse_slm_json_response(
             '{"action": "dance", "speech": "Gladly! Let us dance by the water."}',
@@ -146,13 +146,13 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         res = self.client.get("/api/oasis/scripts")
         self.assertEqual(res.status_code, 200)
         scripts = res.get_json()["scripts"]
-        target = next(s for s in scripts if s["header"]["id"] == "core:script_light_candle")
+        target = next(s for s in scripts if s["header"]["id"] == "core:light_candle")
         orig_source = target["source"]
         disk_path = next(Path("packages/oasis/plugins").glob(f"{target['plugin_id']}.oes*/{target['rel_path']}"))
 
         bad = self.client.post(
             "/api/oasis/scripts/save",
-            json={"script_id": "core:script_light_candle", "source": "bad {{{ syntax"},
+            json={"script_id": "core:light_candle", "source": "bad {{{ syntax"},
         )
         self.assertEqual(bad.status_code, 400, msg=bad.get_data(as_text=True))
         self.assertEqual(
@@ -163,15 +163,29 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         try:
             good = self.client.post(
                 "/api/oasis/scripts/save",
-                json={"script_id": "core:script_light_candle", "source": f"{orig_source}\n// test_scripts_save\n"},
+                json={"script_id": "core:light_candle", "source": f"{orig_source}\n// test_scripts_save\n"},
             )
             self.assertEqual(good.status_code, 200, msg=good.get_data(as_text=True))
             self.assertTrue(good.get_json()["ok"])
         finally:
             self.client.post(
                 "/api/oasis/scripts/save",
-                json={"script_id": "core:script_light_candle", "source": orig_source},
+                json={"script_id": "core:light_candle", "source": orig_source},
             )
+
+        created = self.client.post(
+            "/api/oasis/scripts/create",
+            json={"name": "test_temp_script"},
+        )
+        self.assertEqual(created.status_code, 200, msg=created.get_data(as_text=True))
+        self.assertEqual(created.get_json()["script_id"], "staging:test_temp_script")
+        temp_file = Path("packages/oasis/plugins/staging.oesl/scripts/test_temp_script.rhai")
+        try:
+            self.assertTrue(temp_file.is_file())
+        finally:
+            if temp_file.is_file():
+                temp_file.unlink()
+            self.client.post("/api/oasis/compile")
 
     @classmethod
     def setUpClass(cls):
@@ -354,7 +368,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
                     "collision_flags": 3,
                     "scripts": [
                         {
-                            "id": "core:script_sit",
+                            "id": "core:sit",
                             "params": {
                                 "id": "seat",
                                 "prompt": "Sit on Test Urn",
@@ -371,7 +385,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             r for r in create_object.get_json()["records"] if r["editor_id"] == "staging:object_test_urn"
         )
         self.assertEqual(object_rec["record_type"], "Object")
-        self.assertEqual(object_rec["data"]["scripts"][0]["id"], "core:script_sit")
+        self.assertEqual(object_rec["data"]["scripts"][0]["id"], "core:sit")
 
         copy_res = self.client.post(
             "/api/oasis/ck/object",

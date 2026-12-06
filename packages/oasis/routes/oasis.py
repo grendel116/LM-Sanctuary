@@ -912,6 +912,48 @@ def oasis_scripts_save():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/scripts/create", methods=["POST"])
+def oasis_scripts_create():
+    try:
+        body = request.get_json(silent=True) or {}
+        raw_name = str(body.get("name") or "").strip()
+        if raw_name.startswith("staging:"):
+            raw_name = raw_name[len("staging:") :]
+        stem = re.sub(r"[^a-z0-9_]+", "_", raw_name.lower()).strip("_")
+        if not stem:
+            return jsonify({"ok": False, "error": "Script name must contain [a-z0-9_]"}), 400
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+
+        staging_dir = _ensure_staging_plugin()
+        target = (staging_dir / "scripts" / f"{stem}.rhai").resolve()
+        if target.exists():
+            return jsonify({"ok": False, "error": f"Script 'staging:{stem}' already exists"}), 409
+
+        title = stem.replace("_", " ").title()
+        default_source = f"// {title}\nfn on_interact(ctx) {{\n    \n}}\n"
+        source = body.get("source")
+        text = (source if isinstance(source, str) and source.strip() else default_source).replace("\r\n", "\n")
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="\n")
+        try:
+            rep = compile_world()
+        except Exception as compile_exc:
+            if target.exists():
+                target.unlink()
+            return jsonify({"ok": False, "error": str(compile_exc)}), 400
+        if not rep.get("ok"):
+            if target.exists():
+                target.unlink()
+            errs = (rep.get("validation") or {}).get("errors") or []
+            msg = "; ".join(str(e.get("message") or e) for e in errs[:3]) or "Script compilation failed"
+            return jsonify({"ok": False, "error": msg, "report": rep}), 400
+
+        return jsonify({"ok": True, "script_id": f"staging:{stem}", **build_ck_catalog(cell_id=cell_id)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/ck/catalog", methods=["GET"])
 def oasis_ck_catalog():
     try:
@@ -952,7 +994,7 @@ _ALLOWED_CREATE_TYPES = {
     "Soundscape",
     "Sound",
     "Weather",
-    "ColorGrade",
+    "Grade",
     "Wind",
     "Shader",
 }

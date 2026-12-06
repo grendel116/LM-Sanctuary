@@ -3,7 +3,7 @@ override: core:object_ember_brazier
 disabled: false
 data:
   scripts:
-    - id: core:script_warm_hands
+    - id: core:warm_hands
       params:
         id: warm_hands
         prompt: Warm Hands at Flame

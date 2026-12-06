@@ -90,7 +90,7 @@ data:
     packages: []
     program_id: sebile
   scripts:
-    - id: sanctuary:script_sebile_mind
+    - id: sanctuary:sebile_mind
       params: {}
   sex: female
   skeleton_path: meshes/actors/humanoid/skeleton.yaml

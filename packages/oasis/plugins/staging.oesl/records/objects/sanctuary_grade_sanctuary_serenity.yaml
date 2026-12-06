@@ -1,4 +1,4 @@
-record_type: ColorGrade
+record_type: Grade
 override: sanctuary:grade_sanctuary_serenity
 disabled: false
 data:

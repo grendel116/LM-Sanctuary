@@ -7,7 +7,7 @@
     mesh_path: "meshes/weapons/sanctuary_short_sword.glb"
     dimensions_m: [0.18, 0.72, 0.08]
     scripts:
-      - id: "core:script_equip_weapon"
+      - id: "core:equip_weapon"
         params: { id: "grip_hilt", prompt: "Sanctuary Short Sword", equip_slot: "right_hand", weapon_class: "short", grip_euler_deg: [90.0, 0.0, 0.0], offset: [0.0, -0.22, 0.0] }
     parts:
       blade:
@@ -28,7 +28,7 @@
     mesh_path: "meshes/weapons/sanctuary_recurve_bow.glb"
     dimensions_m: [0.22, 1.15, 0.28]
     scripts:
-      - id: "core:script_equip_weapon"
+      - id: "core:equip_weapon"
         params: { id: "grip_riser", prompt: "Sanctuary Recurve Bow", equip_slot: "left_hand", weapon_class: "bow", grip_euler_deg: [42.0, 0.0, 0.0], loose_sfx: "core:sfx_bow_loose", offset: [0.0, 0.0, 0.0] }
     parts:
       limbs:
@@ -56,7 +56,7 @@
           kind: box
           half_extents_m: [0.27, 0.27, 0.06]
     scripts:
-      - id: "core:script_equip_weapon"
+      - id: "core:equip_weapon"
         params: { id: "grip_strap", prompt: "Sanctuary Aegis Shield", equip_slot: "left_hand", weapon_class: "shield", grip_euler_deg: [0.0, 90.0, 0.0], attach_offset: [0.055, -0.13, 0.0], offset: [0.0, 0.0, -0.042] }
     parts:
       body:

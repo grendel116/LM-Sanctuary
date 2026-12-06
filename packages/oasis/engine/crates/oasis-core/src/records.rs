@@ -317,7 +317,7 @@ pub enum RecordType {
     Prefab,
     Cell,
     Weather,
-    ColorGrade,
+    Grade,
     Wind,
     Shader,
 }
@@ -1052,7 +1052,7 @@ pub enum ResolvedRecordData {
         wind_speed_mps: f32,
         gust_variance: f32,
     },
-    ColorGrade {
+    Grade {
         exposure: f32,
         bloom_threshold: f32,
         bloom_intensity: f32,

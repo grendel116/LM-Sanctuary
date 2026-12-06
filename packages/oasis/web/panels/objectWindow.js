@@ -23,22 +23,17 @@ export function renderObjectWindow(
   hostEl,
   {
     records = [],
-    scripts = [],
     selectedCategory = 'All',
-    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'WorldObjects', 'WorldData', 'SpecialEffect', 'Scripts'],
+    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'WorldObjects', 'WorldData', 'SpecialEffect'],
     searchQuery = '',
     activeOnly = false,
     selectedObjectId = null,
-    selectedScriptId = null,
     onSelectCategory,
     onToggleTreeGroup,
     onSearch,
     onToggleActiveOnly,
     onSelectObject,
     onInspectObject,
-    onSelectScript,
-    onInspectScript,
-    onSendScriptToProgram,
     onEditAnimation,
     onPlaceInCell,
     onSendToProgram,
@@ -63,11 +58,10 @@ export function renderObjectWindow(
   const titlebar = doc.createElement('div');
   titlebar.className = 'oasis-window-titlebar';
   const titleSpan = doc.createElement('span');
-  const isScriptsMode = selectedCategory === 'Scripts' || String(selectedCategory).startsWith('Script:');
-  titleSpan.textContent = isScriptsMode ? 'Scripts Browser' : 'Object Window';
+  titleSpan.textContent = 'Object Window';
   const countSpan = doc.createElement('span');
   countSpan.className = 'oasis-muted';
-  countSpan.textContent = isScriptsMode ? `${scripts.length} scripts` : `${records.length} forms`;
+  countSpan.textContent = `${records.length} forms`;
   titlebar.append(titleSpan, countSpan);
   wrap.appendChild(titlebar);
 
@@ -85,16 +79,6 @@ export function renderObjectWindow(
   search.addEventListener('input', (e) => onSearch?.(e.target.value));
   filterRow.append(filterLbl, search);
 
-  const activeChkLbl = doc.createElement('label');
-  activeChkLbl.className = 'oasis-check-field';
-  const activeChk = doc.createElement('input');
-  activeChk.type = 'checkbox';
-  activeChk.checked = Boolean(activeOnly);
-  activeChk.addEventListener('change', () => onToggleActiveOnly?.(activeChk.checked));
-  const activeTxt = doc.createElement('span');
-  activeTxt.textContent = 'Show only active (*) forms';
-  activeChkLbl.append(activeChk, activeTxt);
-
   const newBtn = doc.createElement('button');
   newBtn.type = 'button';
   newBtn.className = 'oasis-btn-xs oasis-btn-accent';
@@ -102,7 +86,7 @@ export function renderObjectWindow(
   newBtn.textContent = '+ New';
   newBtn.addEventListener('click', () => onNewObject?.(selectedCategory));
 
-  filterBar.append(filterRow, activeChkLbl, newBtn);
+  filterBar.append(filterRow, newBtn);
   wrap.appendChild(filterBar);
 
   const split = doc.createElement('div');
@@ -200,7 +184,7 @@ export function renderObjectWindow(
   table.className = 'oasis-grid-table';
   const thead = doc.createElement('thead');
   const hrow = doc.createElement('tr');
-  const cols = isScriptsMode ? ['Script ID', 'Attaches To', 'Events', 'Source', 'Actions'] : ['Editor ID', 'Form ID', 'Type', 'Actions'];
+  const cols = ['Editor ID', 'Form ID', 'Actions'];
   for (const col of cols) {
     const th = doc.createElement('th');
     th.textContent = col;
@@ -214,63 +198,6 @@ export function renderObjectWindow(
   const groupMatch = TREE_GROUPS.find((g) => g.id === selectedCategory);
 
   let selectedObjRowEl = null;
-  if (isScriptsMode) {
-    const targetFilter = String(selectedCategory).startsWith('Script:')
-      ? String(selectedCategory).slice('Script:'.length)
-      : null;
-    for (const sc of scripts) {
-      const hdr = sc.header || {};
-      const attaches = hdr.attaches_to || [];
-      if (targetFilter && !attaches.includes(targetFilter)) continue;
-      if (activeOnly && sc.plugin_id === 'core') continue;
-      const hay = `${hdr.id || ''} ${hdr.display_name || ''} ${attaches.join(' ')} ${sc.rel_path || ''}`.toLowerCase();
-      if (q && !hay.includes(q)) continue;
-
-      const scId = hdr.id || '';
-      const tr = doc.createElement('tr');
-      tr.className = selectedScriptId === scId ? 'oasis-object-item oasis-script-item is-selected' : 'oasis-object-item oasis-script-item';
-      tr.dataset.scriptId = scId;
-      tr.addEventListener('click', () => onSelectScript?.(sc));
-      tr.addEventListener('dblclick', () => onInspectScript?.(sc));
-      const idTd = doc.createElement('td');
-      idTd.className = 'oasis-mono';
-      idTd.textContent = scId;
-      if (hdr.display_name) idTd.title = hdr.display_name;
-      const attTd = doc.createElement('td');
-      attTd.textContent = attaches.join(', ');
-      const evTd = doc.createElement('td');
-      evTd.className = 'oasis-mono';
-      evTd.textContent = (hdr.events || []).join(', ');
-      const srcTd = doc.createElement('td');
-      srcTd.className = 'oasis-mono';
-      srcTd.textContent = `${sc.plugin_id || ''}/${sc.rel_path || ''}`;
-      const actTd = doc.createElement('td');
-      const actWrap = doc.createElement('div');
-      actWrap.className = 'oasis-row-actions';
-      const openBtn = doc.createElement('button');
-      openBtn.type = 'button';
-      openBtn.className = 'oasis-btn-xs';
-      openBtn.dataset.ckAction = 'open-script';
-      openBtn.textContent = 'Open';
-      openBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        onInspectScript?.(sc);
-      });
-      const progBtn = doc.createElement('button');
-      progBtn.type = 'button';
-      progBtn.className = 'oasis-btn-xs';
-      progBtn.dataset.ckAction = 'send-script-to-program';
-      progBtn.textContent = '→ Program';
-      progBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        onSendScriptToProgram?.(sc);
-      });
-      actWrap.append(openBtn, progBtn);
-      actTd.appendChild(actWrap);
-      tr.append(idTd, attTd, evTd, srcTd, actTd);
-      tbody.appendChild(tr);
-    }
-  } else {
   for (const rec of records) {
     const cat = recordCategory(rec);
     if (selectedCategory !== 'All') {
@@ -380,9 +307,8 @@ export function renderObjectWindow(
     actWrap.appendChild(progBtn);
     tdAct.appendChild(actWrap);
 
-    tr.append(tdId, tdForm, tdType, tdAct);
+    tr.append(tdId, tdForm, tdAct);
     tbody.appendChild(tr);
-  }
   }
 
   table.appendChild(tbody);

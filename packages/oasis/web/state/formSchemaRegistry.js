@@ -19,24 +19,19 @@ export const TREE_GROUPS = [
     children: ['Soundscape', 'Sound'],
   },
   {
-    id: 'WorldObjects',
-    label: 'WorldObjects',
+    id: 'Objects',
+    label: 'Objects',
     children: ['Object', 'Prefab', 'Light'],
   },
   {
-    id: 'WorldData',
-    label: 'WorldData',
-    children: ['Cell', 'Weather', 'ColorGrade', 'Wind'],
+    id: 'World',
+    label: 'World',
+    children: ['Cell', 'Weather', 'Grade', 'Wind'],
   },
   {
-    id: 'SpecialEffect',
-    label: 'SpecialEffect',
+    id: 'Effects',
+    label: 'Effects',
     children: ['Particle', 'Substance', 'Shader'],
-  },
-  {
-    id: 'Scripts',
-    label: 'Scripts',
-    children: ['Script:Object', 'Script:Item', 'Script:Actor', 'Script:Spell'],
   },
 ];
 
@@ -69,7 +64,7 @@ export const CREATE_CATEGORIES = [
   'Soundscape',
   'Sound',
   'Weather',
-  'ColorGrade',
+  'Grade',
   'Wind',
   'Shader',
 ];
@@ -185,7 +180,7 @@ export const FORM_SCHEMAS = {
       f('wind_speed_mps', 'number', 'Wind speed m/s', { required: true }),
     ],
   },
-  ColorGrade: {
+  Grade: {
     summary: 'Color grading, bloom, fog, and ambient light profile.',
     template: { exposure: 1.0, bloom_threshold: 0.95, bloom_intensity: 0.42, fog_density: 0.014, ambient_rgb: [0.02, 0.024, 0.04], accent_rgb: [0.66, 0.33, 0.97], contrast: 1.06 },
     fields: [

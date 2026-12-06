@@ -4,7 +4,7 @@ import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 import { renderMenuBar } from '#oasis/panels/menuBar.js';
 import { renderObjectPreviewDrawer } from '#oasis/panels/objectPreviewDrawer.js';
 import { renderObjectWindow } from '#oasis/panels/objectWindow.js';
-import { renderShaderDock } from '#oasis/panels/shaderDock.js';
+import { renderScriptBrowser } from '#oasis/panels/scriptBrowser.js';
 import { mountWebGpuViewport } from '#oasis/renderer/webgpuViewport.js';
 import {
   buildOasisFormShareCard,
@@ -13,6 +13,7 @@ import {
   closeObjectContextMenu,
   copyBaseObject,
   createBaseObject,
+  createNewScript,
   deleteAnimKeyframe,
   deleteBaseObject,
   downloadSlmModel,
@@ -192,6 +193,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       label,
       title: tip,
       iconPath,
+      iconOnly: true,
       dataset: { gizmoMode: mode },
       onClick: () => oasisStore.set({ gizmoMode: mode }),
     });
@@ -205,6 +207,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     label: 'Snap (Q)',
     title: 'Toggle Grid Snapping (Q)',
     iconPath: 'M2 5h12M2 11h12M5 2v12M11 2v12',
+    iconOnly: true,
     dataset: { ckAction: 'toggle-snap-grid' },
     onClick: () => oasisStore.set((p) => ({ snapGrid: !p.snapGrid })),
   });
@@ -230,40 +233,11 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   }
   planeSel.addEventListener('change', () => oasisStore.set({ activePlane: Number(planeSel.value) || 0 }));
 
-  const hideAboveLabel = doc.createElement('label');
-  hideAboveLabel.className = 'oasis-check-field';
-  hideAboveLabel.title = 'Hide references above the active plane';
-  const hideAboveChk = doc.createElement('input');
-  hideAboveChk.type = 'checkbox';
-  hideAboveChk.setAttribute('aria-label', 'Hide Above Plane');
-  hideAboveChk.addEventListener('change', () => oasisStore.set({ hideAbovePlane: hideAboveChk.checked }));
-  const hideAboveText = doc.createElement('span');
-  hideAboveText.textContent = 'Hide Above';
-  hideAboveLabel.append(hideAboveChk, hideAboveText);
-
-  const snapAngleBtn = makeToolBtn({
-    label: 'Snap Angle',
-    title: 'Toggle Angle Snapping',
-    iconPath: 'M3 13h10M3 13V3m0 10a7 7 0 017-7',
-    iconOnly: true,
-    dataset: { ckAction: 'toggle-snap-angle' },
-    onClick: () => oasisStore.set((p) => ({ snapAngle: !p.snapAngle })),
-  });
-  const angleStepSel = doc.createElement('select');
-  angleStepSel.className = 'oasis-toolbar-select';
-  angleStepSel.setAttribute('aria-label', 'Angle Snap Step');
-  for (const deg of [5, 15, 45, 90]) {
-    const o = doc.createElement('option');
-    o.value = String(deg);
-    o.textContent = `${deg}°`;
-    angleStepSel.appendChild(o);
-  }
-  angleStepSel.addEventListener('change', () => oasisStore.set({ angleStep: Number(angleStepSel.value) || 15 }));
-
   const dropFloorBtn = makeToolBtn({
     label: 'Floor (F)',
     title: 'Drop Selected Reference to Floor (F)',
     iconPath: 'M8 2v9m0 0l-3-3m3 3l3-3M2 14h12',
+    iconOnly: true,
     dataset: { ckAction: 'drop-floor' },
     onClick: () => void dropSelectedRefToFloor(),
   });
@@ -271,29 +245,14 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     label: 'Lights (L)',
     title: 'Toggle Light Radius / Cone Gizmos (L)',
     iconPath: 'M8 2a4 4 0 00-2 7.5V12h4V9.5A4 4 0 008 2zM6 14h4',
+    iconOnly: true,
     dataset: { ckAction: 'toggle-light-radii' },
     onClick: () => oasisStore.set((p) => ({ showLightRadii: p.showLightRadii === false })),
   });
-  snapGrp.append(snapGridBtn, gridStepSel, planeSel, hideAboveLabel, snapAngleBtn, angleStepSel, lightRadiiBtn, dropFloorBtn);
+  snapGrp.append(snapGridBtn, gridStepSel, planeSel, lightRadiiBtn, dropFloorBtn);
 
-  // Camera & Ref Actions Group (Icon-Only)
+  // Ref Actions Group (Icon-Only)
   const refGrp = makeGroup();
-  const centerBtn = makeToolBtn({
-    label: 'Center Camera (C)',
-    title: 'Center Camera on Selected Ref (C)',
-    iconPath: 'M8 5a3 3 0 100 6 3 3 0 000-6zM8 1v2M8 13v2M1 8h2M13 8h2',
-    iconOnly: true,
-    dataset: { ckAction: 'center-ref' },
-    onClick: () => issueCameraCommand('center'),
-  });
-  const topBtn = makeToolBtn({
-    label: 'Top View (T)',
-    title: 'Top-Down Camera Angle (T)',
-    iconPath: 'M2 2h12v12H2V2zm4 4h4v4H6V6z',
-    iconOnly: true,
-    dataset: { ckAction: 'top-view' },
-    onClick: () => issueCameraCommand('top'),
-  });
   const dupBtn = makeToolBtn({
     label: 'Duplicate Ref (Ctrl+D)',
     title: 'Duplicate Selected Reference (Ctrl+D)',
@@ -310,17 +269,17 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     dataset: { ckAction: 'toggle-disable-ref' },
     onClick: () => void toggleDisableSelectedRef(),
   });
-  refGrp.append(centerBtn, topBtn, dupBtn, disableBtn);
+  refGrp.append(dupBtn, disableBtn);
 
-  // Shaders Group (Icon-Only)
+  // Scripts & Shader Bypass Group (Icon-Only)
   const fxGrp = makeGroup();
-  const dockBtn = makeToolBtn({
-    label: 'Shaders Dock',
-    title: 'Toggle Shaders Dock',
-    iconPath: 'M8 1l2 4.5L15 8l-5 2.5L8 15l-2-4.5L1 8l5-2.5L8 1z',
+  const scriptsBtn = makeToolBtn({
+    label: 'Scripts',
+    title: 'Toggle Scripts Browser',
+    iconPath: 'M5 4L1 8l4 4M11 4l4 4-4 4M9.5 2l-3 12',
     iconOnly: true,
-    dataset: { ckAction: 'toggle-shader-dock' },
-    onClick: () => oasisStore.set((p) => ({ shaderDockOpen: !p.shaderDockOpen })),
+    dataset: { ckAction: 'toggle-script-browser' },
+    onClick: () => oasisStore.set((p) => ({ scriptBrowserOpen: !p.scriptBrowserOpen })),
   });
   const bypassBtn = makeToolBtn({
     label: 'A/B Bypass',
@@ -330,7 +289,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     dataset: { ckAction: 'toggle-bypass' },
     onClick: () => oasisStore.set((p) => ({ abBypass: !p.abBypass })),
   });
-  fxGrp.append(dockBtn, bypassBtn);
+  fxGrp.append(scriptsBtn, bypassBtn);
 
   const feedbackBox = doc.createElement('div');
   feedbackBox.className = 'oasis-toolbar-feedback';
@@ -518,23 +477,23 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   bottomRow.append(objectWindowHost, colSplitter, cellPane);
   mainStack.append(renderPane, stackSplitter, bottomRow);
 
-  // Dedicated Right-Side Dock for Live ShaderDock
-  const shaderDockPane = doc.createElement('aside');
-  shaderDockPane.className = 'oasis-window-frame oasis-shader-dock-pane';
-  shaderDockPane.hidden = true;
-  const shaderTitlebar = doc.createElement('div');
-  shaderTitlebar.className = 'oasis-window-titlebar';
-  const shaderTitle = doc.createElement('span');
-  shaderTitle.textContent = 'Shaders Dock';
-  const shaderClose = doc.createElement('button');
-  shaderClose.type = 'button';
-  shaderClose.className = 'oasis-btn-xs';
-  shaderClose.textContent = 'Close';
-  shaderClose.addEventListener('click', () => oasisStore.set({ shaderDockOpen: false }));
-  shaderTitlebar.append(shaderTitle, shaderClose);
-  const shaderDockHost = doc.createElement('div');
-  shaderDockHost.className = 'oasis-shader-dock-body';
-  shaderDockPane.append(shaderTitlebar, shaderDockHost);
+  // Dedicated Right-Side Dock for Scripts Browser
+  const scriptBrowserPane = doc.createElement('aside');
+  scriptBrowserPane.className = 'oasis-window-frame oasis-shader-dock-pane';
+  scriptBrowserPane.hidden = true;
+  const scriptTitlebar = doc.createElement('div');
+  scriptTitlebar.className = 'oasis-window-titlebar';
+  const scriptTitle = doc.createElement('span');
+  scriptTitle.textContent = 'Scripts';
+  const scriptClose = doc.createElement('button');
+  scriptClose.type = 'button';
+  scriptClose.className = 'oasis-btn-xs';
+  scriptClose.textContent = 'Close';
+  scriptClose.addEventListener('click', () => oasisStore.set({ scriptBrowserOpen: false }));
+  scriptTitlebar.append(scriptTitle, scriptClose);
+  const scriptBrowserHost = doc.createElement('div');
+  scriptBrowserHost.className = 'oasis-shader-dock-body';
+  scriptBrowserPane.append(scriptTitlebar, scriptBrowserHost);
 
   // Centered Oasis Builder Modal Dialog for Data/Plugins, Resource Pools, Elements, Base Form Inspector, Character & Controls
   const modalDialog = doc.createElement('dialog');
@@ -552,7 +511,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   contextMenuEl.setAttribute('role', 'menu');
   contextMenuEl.hidden = true;
 
-  workspace.append(mainStack, shaderDockPane);
+  workspace.append(mainStack, scriptBrowserPane);
   root.append(chrome, workspace, modalDialog, contextMenuEl);
   hostEl.appendChild(root);
 
@@ -735,7 +694,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       void validateAndCompileOasis();
       void openModal('plugins');
     },
-    toggleShaderDock: () => oasisStore.set((p) => ({ shaderDockOpen: !p.shaderDockOpen })),
+    toggleScriptBrowser: () => oasisStore.set((p) => ({ scriptBrowserOpen: !p.scriptBrowserOpen })),
+    openSpells: () => oasisStore.set({ scriptBrowserOpen: true, scriptSearch: 'on_cast' }),
     toggleBypass: () => oasisStore.set((p) => ({ abBypass: !p.abBypass })),
   };
 
@@ -745,8 +705,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     const records = st.catalog?.records || [];
     const poolsAudit = st.catalog?.pools?.audit;
     const statusText = st.catalog
-      ? `[Oasis Builder · ${records.length} records · ${poolsAudit?.all_conserved ? 'Δmass = 0 mg' : 'DRIFT!'}]`
-      : st.error || '[Oasis Builder · Loading...]';
+      ? `${records.length} forms · ${poolsAudit?.all_conserved ? 'Δ0 mg' : 'DRIFT!'}`
+      : st.error || 'Loading...';
 
     renderMenuBar(menubarHost, {
       state: st,
@@ -774,17 +734,13 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     }
     snapGridBtn.classList.toggle('is-active', Boolean(st.snapGrid));
     snapGridBtn.setAttribute('aria-pressed', String(Boolean(st.snapGrid)));
-    snapAngleBtn.classList.toggle('is-active', Boolean(st.snapAngle));
-    snapAngleBtn.setAttribute('aria-pressed', String(Boolean(st.snapAngle)));
     lightRadiiBtn.classList.toggle('is-active', st.showLightRadii !== false);
     lightRadiiBtn.setAttribute('aria-pressed', String(st.showLightRadii !== false));
     gridStepSel.value = String(st.gridStep);
     planeSel.value = String(st.activePlane ?? 0);
-    hideAboveChk.checked = Boolean(st.hideAbovePlane);
-    angleStepSel.value = String(st.angleStep);
     poolsBtn.classList.toggle('is-active', st.activeModal === 'pools');
     pluginsBtn.classList.toggle('is-active', st.activeModal === 'plugins');
-    dockBtn.classList.toggle('is-active', st.shaderDockOpen);
+    scriptsBtn.classList.toggle('is-active', Boolean(st.scriptBrowserOpen));
     bypassBtn.classList.toggle('is-active', st.abBypass);
 
     const cp = st.compileProgress;
@@ -859,17 +815,13 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     if (showObj) {
       renderObjectWindow(objectWindowHost, {
         records,
-        scripts: st.catalog?.scripts || [],
         selectedCategory: st.selectedCategory,
         expandedTreeGroups: st.expandedTreeGroups,
         searchQuery: st.objectSearch,
-        activeOnly: st.objectActiveOnly,
         selectedObjectId: st.selectedObjectId,
-        selectedScriptId: st.selectedScriptId,
         onSelectCategory: (cat) => oasisStore.set({ selectedCategory: cat }),
         onToggleTreeGroup: (grpId) => toggleTreeGroup(grpId),
         onSearch: (val) => oasisStore.set({ objectSearch: val }),
-        onToggleActiveOnly: (val) => oasisStore.set({ objectActiveOnly: val }),
         onSelectObject: (rec) => {
           if (rec.record_type === 'Cell') {
             oasisStore.set({
@@ -884,9 +836,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
           }
         },
         onInspectObject: (rec) => openFormInspector(rec.editor_id),
-        onSelectScript: (sc) => oasisStore.set({ selectedScriptId: sc.header?.id || null }),
-        onInspectScript: (sc) => openScriptInspector(sc.header?.id || null),
-        onSendScriptToProgram: (sc) => sendScriptToProgram(sc),
         onEditAnimation: (rec) => void loadAnimationForPreview(rec.editor_id),
         onPlaceInCell: (rec) => void placeObjectInActiveCell(rec.editor_id, [0.0, 0.0, 2.2]),
         onSendToProgram: (rec) => sendRecordToProgram(rec),
@@ -930,6 +879,9 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         onSelectCell: (cid) => oasisStore.set({ activeCellId: cid, previewMode: 'cell', pendingCellRefEdits: {}, liveRefTransform: null }),
         onSelectRef: (rid, edId) => selectCellReference(rid, edId),
         onInspectBase: (edId) => openFormInspector(edId),
+        onSendRefToProgram: (_ref, baseRec) => {
+          if (baseRec) sendRecordToProgram(baseRec);
+        },
         onCenterRef: () => issueCameraCommand('center'),
         onPreviewMorphs: (patch) => stageCellRefPatch(patch),
         onImportActorMesh: (payload) => void importActorMeshSlot(payload),
@@ -940,24 +892,22 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       });
     }
 
-    shaderDockPane.hidden = !st.shaderDockOpen;
-    if (st.shaderDockOpen) {
-      const shaderFeatures = records
-        .filter((r) => r.record_type === 'Shader')
-        .map((r) => ({
-          editor_id: r.editor_id,
-          feature: r.data?.feature || r.editor_id,
-          enabled: Boolean(r.data?.enabled),
-          settings: r.data?.settings || {},
-        }));
-      renderShaderDock(shaderDockHost, {
-        shaderFeatures,
-        searchQuery: st.shaderSearch,
-        abBypass: st.abBypass,
-        onSearch: (val) => oasisStore.set({ shaderSearch: val }),
-        onToggleBypass: () => oasisStore.set((prev) => ({ abBypass: !prev.abBypass })),
-        onSaveSparse: (feature, enabled, settings) =>
-          void saveSparseShaderOverride(feature, enabled, settings),
+    scriptBrowserPane.hidden = !st.scriptBrowserOpen;
+    if (st.scriptBrowserOpen) {
+      renderScriptBrowser(scriptBrowserHost, {
+        scripts: st.catalog?.scripts || [],
+        selectedScriptId: st.selectedScriptId,
+        searchQuery: st.scriptSearch,
+        scriptEditor: st.scriptEditor,
+        onSearch: (val) => oasisStore.set({ scriptSearch: val }),
+        onSelectScript: (sc) =>
+          oasisStore.set({
+            selectedScriptId: sc.header?.id || null,
+            scriptEditor: { busy: false, error: null },
+          }),
+        onCreateScript: (name) => void createNewScript(name).catch(() => {}),
+        onSaveScript: (payload) => void saveScriptSource(payload).catch(() => {}),
+        onSendScriptToProgram: (sc) => sendScriptToProgram(sc),
       });
     }
 

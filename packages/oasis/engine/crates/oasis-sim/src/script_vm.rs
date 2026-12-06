@@ -1,6 +1,6 @@
-use oasis_core::scripts::{hash_script_source, parse_script_file, ScriptAsset, ScriptHeader};
+use oasis_core::scripts::{derive_script_header, hash_script_source, ScriptAsset, ScriptHeader};
 use rhai::{Dynamic, Engine, EvalAltResult, Position, Scope, AST};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,6 @@ pub struct ScriptWrite {
 #[derive(Clone)]
 pub struct ScriptContext {
     header: Arc<ScriptHeader>,
-    reads: Arc<BTreeSet<String>>,
-    writes: Arc<BTreeSet<String>>,
     params: Arc<BTreeMap<String, Value>>,
     snapshot: Arc<BTreeMap<(String, Option<String>), Value>>,
     pending_writes: Arc<Mutex<Vec<ScriptWrite>>>,
@@ -29,12 +27,8 @@ impl ScriptContext {
         params: BTreeMap<String, Value>,
         snapshot: BTreeMap<(String, Option<String>), Value>,
     ) -> Self {
-        let reads = Arc::new(header.reads.iter().cloned().collect());
-        let writes = Arc::new(header.writes.iter().cloned().collect());
         Self {
             header,
-            reads,
-            writes,
             params: Arc::new(params),
             snapshot: Arc::new(snapshot),
             pending_writes: Arc::new(Mutex::new(Vec::new())),
@@ -45,13 +39,44 @@ impl ScriptContext {
         std::mem::take(&mut *self.pending_writes.lock().expect("script writes lock"))
     }
 
-    fn param(&mut self, key: &str) -> Result<Dynamic, Box<EvalAltResult>> {
-        if !self.header.params.iter().any(|p| p.key == key) {
-            return Err(Box::new(EvalAltResult::ErrorRuntime(
-                format!("Script '{}' accessed undeclared param '{key}'", self.header.id).into(),
+    fn push_write(&self, field: &str, target: Option<String>, value: Value) {
+        self.pending_writes
+            .lock()
+            .expect("script writes lock")
+            .push(ScriptWrite {
+                field: field.to_string(),
+                target,
+                value,
+            });
+    }
+
+    fn to_json(value: &Dynamic) -> Result<Value, Box<EvalAltResult>> {
+        rhai::serde::from_dynamic(value).map_err(|e| {
+            Box::new(EvalAltResult::ErrorRuntime(
+                format!("Failed to convert script value: {e}").into(),
                 Position::NONE,
-            )));
+            ))
+        })
+    }
+
+    fn to_f64(value: &Dynamic) -> Result<f64, Box<EvalAltResult>> {
+        if let Ok(v) = value.as_float() {
+            return Ok(v as f64);
         }
+        if let Ok(v) = value.as_int() {
+            return Ok(v as f64);
+        }
+        Self::to_json(value)?
+            .as_f64()
+            .ok_or_else(|| {
+                Box::new(EvalAltResult::ErrorRuntime(
+                    "Expected numeric value".into(),
+                    Position::NONE,
+                ))
+            })
+    }
+
+    fn param(&mut self, key: &str) -> Result<Dynamic, Box<EvalAltResult>> {
         let val = self.params.get(key).cloned().unwrap_or(Value::Null);
         rhai::serde::to_dynamic(&val).map_err(|e| {
             Box::new(EvalAltResult::ErrorRuntime(
@@ -59,6 +84,18 @@ impl ScriptContext {
                 Position::NONE,
             ))
         })
+    }
+
+    fn param_or(&mut self, key: &str, default: Dynamic) -> Result<Dynamic, Box<EvalAltResult>> {
+        match self.params.get(key) {
+            Some(val) if !val.is_null() => rhai::serde::to_dynamic(val).map_err(|e| {
+                Box::new(EvalAltResult::ErrorRuntime(
+                    format!("Failed to convert param '{key}': {e}").into(),
+                    Position::NONE,
+                ))
+            }),
+            _ => Ok(default),
+        }
     }
 
     fn get_field(&mut self, field: &str) -> Result<Dynamic, Box<EvalAltResult>> {
@@ -74,16 +111,6 @@ impl ScriptContext {
         field: &str,
         target: Option<String>,
     ) -> Result<Dynamic, Box<EvalAltResult>> {
-        if !self.reads.contains(field) {
-            return Err(Box::new(EvalAltResult::ErrorRuntime(
-                format!(
-                    "Script '{}' attempted undeclared read of field '{field}'",
-                    self.header.id
-                )
-                .into(),
-                Position::NONE,
-            )));
-        }
         let val = self
             .snapshot
             .get(&(field.to_string(), target))
@@ -116,31 +143,67 @@ impl ScriptContext {
         target: Option<String>,
         value: Dynamic,
     ) -> Result<(), Box<EvalAltResult>> {
-        if !self.writes.contains(field) {
-            return Err(Box::new(EvalAltResult::ErrorRuntime(
-                format!(
-                    "Script '{}' attempted undeclared write to field '{field}'",
-                    self.header.id
-                )
-                .into(),
-                Position::NONE,
-            )));
-        }
-        let json_val: Value = rhai::serde::from_dynamic(&value).map_err(|e| {
-            Box::new(EvalAltResult::ErrorRuntime(
-                format!("Invalid value for field '{field}': {e}").into(),
-                Position::NONE,
-            ))
-        })?;
-        self.pending_writes
-            .lock()
-            .expect("script writes lock")
-            .push(ScriptWrite {
-                field: field.to_string(),
-                target,
-                value: json_val,
-            });
+        let json_val = Self::to_json(&value)?;
+        self.push_write(field, target, json_val);
         Ok(())
+    }
+
+    fn add_activator(&mut self, spec: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let json_val = Self::to_json(&spec)?;
+        self.push_write("add_activator", None, json_val);
+        Ok(())
+    }
+
+    fn restore_pool(&mut self, pool: &str, magnitude: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let mag = Self::to_f64(&magnitude)?;
+        self.push_write("restore_pool", None, json!({ "pool": pool, "magnitude": mag }));
+        Ok(())
+    }
+
+    fn add_stat_bonus(
+        &mut self,
+        key: &str,
+        magnitude: Dynamic,
+        duration_s: Dynamic,
+    ) -> Result<(), Box<EvalAltResult>> {
+        let mag = Self::to_f64(&magnitude)?;
+        let dur = Self::to_f64(&duration_s)?;
+        self.push_write(
+            "stat_bonus",
+            None,
+            json!({ "key": key, "magnitude": mag, "duration_s": dur }),
+        );
+        Ok(())
+    }
+
+    fn teach_spell(&mut self, spell_id: &str) {
+        self.push_write("teach_spell", None, json!(spell_id));
+    }
+
+    fn coat_weapon(&mut self, damage: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let dmg = Self::to_f64(&damage)?;
+        self.push_write("weapon_poison", None, json!(dmg));
+        Ok(())
+    }
+
+    fn cast_impulse(&mut self, spec: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let json_val = Self::to_json(&spec)?;
+        self.push_write("cast_impulse", None, json_val);
+        Ok(())
+    }
+
+    fn restore_health(&mut self, amount: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let amt = Self::to_f64(&amount)?;
+        self.push_write("restore_health", None, json!(amt));
+        Ok(())
+    }
+
+    fn warm_hands(&mut self) {
+        self.push_write("action_warm_hands", None, json!(true));
+    }
+
+    fn play_sfx(&mut self, sfx_id: &str) {
+        self.push_write("play_sfx", None, json!(sfx_id));
     }
 }
 
@@ -164,15 +227,33 @@ impl std::fmt::Debug for ScriptRuntime {
     }
 }
 
+pub fn ast_fn_names(ast: &AST) -> Vec<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for f in ast.iter_functions() {
+        names.insert(f.name.to_string());
+    }
+    names.into_iter().collect()
+}
+
 fn build_engine() -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(50_000);
     engine.register_type_with_name::<ScriptContext>("ScriptContext");
     engine.register_fn("param", ScriptContext::param);
+    engine.register_fn("param", ScriptContext::param_or);
     engine.register_fn("get", ScriptContext::get_field);
     engine.register_fn("get", ScriptContext::get_target);
     engine.register_fn("set", ScriptContext::set_field);
     engine.register_fn("set", ScriptContext::set_target);
+    engine.register_fn("add_activator", ScriptContext::add_activator);
+    engine.register_fn("restore_pool", ScriptContext::restore_pool);
+    engine.register_fn("add_stat_bonus", ScriptContext::add_stat_bonus);
+    engine.register_fn("teach_spell", ScriptContext::teach_spell);
+    engine.register_fn("coat_weapon", ScriptContext::coat_weapon);
+    engine.register_fn("cast_impulse", ScriptContext::cast_impulse);
+    engine.register_fn("restore_health", ScriptContext::restore_health);
+    engine.register_fn("warm_hands", ScriptContext::warm_hands);
+    engine.register_fn("play_sfx", ScriptContext::play_sfx);
     engine
 }
 
@@ -204,14 +285,17 @@ impl ScriptRuntime {
         let engine = Arc::new(build_engine());
         let mut scripts = BTreeMap::new();
         for asset in assets {
-            let (_, body) = parse_script_file(&asset.source)?;
             let ast = engine
-                .compile(body)
+                .compile(&asset.source)
                 .map_err(|e| format!("Failed to compile script '{}': {e}", asset.header.id))?;
+            let mut hdr = asset.header.clone();
+            if hdr.events.is_empty() {
+                hdr.events = ast_fn_names(&ast);
+            }
             scripts.insert(
-                asset.header.id.clone(),
+                hdr.id.clone(),
                 CompiledScript {
-                    header: Arc::new(asset.header.clone()),
+                    header: Arc::new(hdr),
                     ast: Arc::new(ast),
                     source_path: None,
                 },
@@ -221,10 +305,10 @@ impl ScriptRuntime {
     }
 
     /// Re-parse and compile all `<plugin>/scripts/**/*.rhai` files in load order.
-    /// Fails loud without mutating active scripts if any file has invalid front-matter or syntax.
+    /// Fails loud without mutating active scripts if any file has invalid syntax.
     pub fn hot_reload_from_plugins(&mut self, plugin_dirs: &[(String, PathBuf)]) -> Result<usize, String> {
         let mut next_scripts = BTreeMap::new();
-        for (_plugin_id, dir) in plugin_dirs {
+        for (plugin_id, dir) in plugin_dirs {
             let scripts_dir = dir.join("scripts");
             if !scripts_dir.is_dir() {
                 continue;
@@ -234,13 +318,15 @@ impl ScriptRuntime {
             for path in files {
                 let raw = fs::read_to_string(&path)
                     .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-                let (header, body) = parse_script_file(&raw)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
                 let _hash = hash_script_source(&raw);
                 let ast = self
                     .engine
-                    .compile(body)
+                    .compile(&raw)
                     .map_err(|e| format!("{}: Rhai compile error: {e}", path.display()))?;
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let events = ast_fn_names(&ast);
+                let header = derive_script_header(plugin_id, stem, &raw, events)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
                 next_scripts.insert(
                     header.id.clone(),
                     CompiledScript {
@@ -258,6 +344,25 @@ impl ScriptRuntime {
 
     pub fn header(&self, script_id: &str) -> Option<&ScriptHeader> {
         self.scripts.get(script_id).map(|s| s.header.as_ref())
+    }
+
+    pub fn has_fn(&self, script_id: &str, fn_name: &str) -> bool {
+        self.scripts
+            .get(script_id)
+            .is_some_and(|s| s.header.events.iter().any(|e| e == fn_name))
+    }
+
+    pub fn call_zero_arg_json(&self, script_id: &str, fn_name: &str) -> Result<Value, String> {
+        let compiled = self
+            .scripts
+            .get(script_id)
+            .ok_or_else(|| format!("Unknown script '{script_id}'"))?;
+        let mut scope = Scope::new();
+        let out = self
+            .engine
+            .call_fn::<Dynamic>(&mut scope, &compiled.ast, fn_name, ())
+            .map_err(|e| format!("Script '{script_id}::{fn_name}' runtime error: {e}"))?;
+        rhai::serde::from_dynamic(&out).map_err(|e| format!("Script '{script_id}::{fn_name}' JSON error: {e}"))
     }
 
     pub fn call_event(
@@ -287,37 +392,32 @@ mod tests {
     use serde_json::json;
 
     fn make_asset(id: &str, src: &str) -> ScriptAsset {
-        let (header, _) = parse_script_file(src).expect("valid script");
-        assert_eq!(header.id, id);
+        let (plugin, stem) = id.split_once(':').expect("plugin:stem");
+        let engine = build_engine();
+        let ast = engine.compile(src).expect("valid rhai");
+        let header = derive_script_header(plugin, stem, src, ast_fn_names(&ast)).unwrap();
         ScriptAsset {
             header,
             source: src.to_string(),
-            plugin_id: "core".to_string(),
-            rel_path: "scripts/test.rhai".to_string(),
+            plugin_id: plugin.to_string(),
+            rel_path: format!("scripts/{stem}.rhai"),
             blake3: hash_script_source(src),
         }
     }
 
     #[test]
-    fn executes_declared_reads_writes_and_params() {
-        let src = r#"/*---
-id: core:test_toggle
-attaches_to: [Object]
-events: [on_interact]
-reads: [light_enabled]
-writes: [light_enabled]
-params:
-  - key: target
-    type: string
-    required: true
----*/
+    fn executes_open_reads_writes_and_param_defaults() {
+        let src = r#"// Toggle Candle
 fn on_interact(ctx) {
-    let t = ctx.param("target");
+    let t = ctx.param("target", "candle_default");
     let cur = ctx.get("light_enabled", t);
     ctx.set("light_enabled", t, !cur);
 }
 "#;
         let rt = ScriptRuntime::from_assets(&[make_asset("core:test_toggle", src)]).unwrap();
+        assert!(rt.has_fn("core:test_toggle", "on_interact"));
+        assert!(!rt.has_fn("core:test_toggle", "on_use"));
+
         let mut params = BTreeMap::new();
         params.insert("target".to_string(), json!("candle_1"));
         let mut snap = BTreeMap::new();
@@ -335,58 +435,23 @@ fn on_interact(ctx) {
     }
 
     #[test]
-    fn fails_loud_on_undeclared_read_write_or_param() {
-        let bad_read = r#"/*---
-id: core:bad_read
-attaches_to: [Object]
-events: [on_interact]
-reads: []
-writes: []
----*/
-fn on_interact(ctx) {
-    let _x = ctx.get("secret_field");
+    fn executes_activator_and_gameplay_helpers() {
+        let src = r#"
+fn on_init(ctx) {
+    ctx.add_activator(#{ id: "seat", kind: "sit", prompt: ctx.param("prompt", "Sit") });
+}
+fn on_use(ctx) {
+    ctx.restore_pool("health", ctx.param("magnitude", 35.0));
 }
 "#;
-        let bad_write = r#"/*---
-id: core:bad_write
-attaches_to: [Object]
-events: [on_interact]
-reads: []
-writes: []
----*/
-fn on_interact(ctx) {
-    ctx.set("position", [0.0, 1.0, 0.0]);
-}
-"#;
-        let bad_param = r#"/*---
-id: core:bad_param
-attaches_to: [Object]
-events: [on_interact]
-params: []
----*/
-fn on_interact(ctx) {
-    let _p = ctx.param("undeclared");
-}
-"#;
-        let rt = ScriptRuntime::from_assets(&[
-            make_asset("core:bad_read", bad_read),
-            make_asset("core:bad_write", bad_write),
-            make_asset("core:bad_param", bad_param),
-        ])
-        .unwrap();
+        let rt = ScriptRuntime::from_assets(&[make_asset("core:combo", src)]).unwrap();
+        let init_writes = rt.call_event("core:combo", "on_init", BTreeMap::new(), BTreeMap::new()).unwrap();
+        assert_eq!(init_writes[0].field, "add_activator");
+        assert_eq!(init_writes[0].value["prompt"], json!("Sit"));
 
-        assert!(rt
-            .call_event("core:bad_read", "on_interact", BTreeMap::new(), BTreeMap::new())
-            .unwrap_err()
-            .contains("undeclared read"));
-        assert!(rt
-            .call_event("core:bad_write", "on_interact", BTreeMap::new(), BTreeMap::new())
-            .unwrap_err()
-            .contains("undeclared write"));
-        assert!(rt
-            .call_event("core:bad_param", "on_interact", BTreeMap::new(), BTreeMap::new())
-            .unwrap_err()
-            .contains("undeclared param"));
+        let use_writes = rt.call_event("core:combo", "on_use", BTreeMap::new(), BTreeMap::new()).unwrap();
+        assert_eq!(use_writes[0].field, "restore_pool");
+        assert_eq!(use_writes[0].value, json!({ "pool": "health", "magnitude": 35.0 }));
     }
 
     #[test]
@@ -396,11 +461,7 @@ fn on_interact(ctx) {
         let scripts_dir = tmp.join("core.oesm").join("scripts");
         fs::create_dir_all(&scripts_dir).unwrap();
         let file = scripts_dir.join("ping.rhai");
-        fs::write(
-            &file,
-            "/*---\nid: core:ping\nattaches_to: [Object]\nevents: [on_interact]\nwrites: [pinged]\n---*/\nfn on_interact(ctx) { ctx.set(\"pinged\", 1); }\n",
-        )
-        .unwrap();
+        fs::write(&file, "fn on_interact(ctx) { ctx.set(\"pinged\", 1); }\n").unwrap();
 
         let mut rt = ScriptRuntime::empty();
         let plugins = vec![("core".to_string(), tmp.join("core.oesm"))];
@@ -409,11 +470,7 @@ fn on_interact(ctx) {
         assert_eq!(writes[0].value, json!(1));
 
         // Write broken syntax -> reload fails loud and preserves working v1
-        fs::write(
-            &file,
-            "/*---\nid: core:ping\nattaches_to: [Object]\nevents: [on_interact]\nwrites: [pinged]\n---*/\nfn on_interact(ctx) { broken syntax !!! }\n",
-        )
-        .unwrap();
+        fs::write(&file, "fn on_interact(ctx) { broken syntax !!! }\n").unwrap();
         assert!(rt.hot_reload_from_plugins(&plugins).is_err());
         let still_works = rt.call_event("core:ping", "on_interact", BTreeMap::new(), BTreeMap::new()).unwrap();
         assert_eq!(still_works[0].value, json!(1));

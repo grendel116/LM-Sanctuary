@@ -244,15 +244,10 @@ fn eval_actor_mind_script(
     event_fn: &str,
 ) -> Option<ActiveStepOwned> {
     use oasis_core::records::SlmBrainConfig;
-    use oasis_core::scripts::ScriptEvent;
-    let att = actor.scripts.iter().find(|s| {
-        world.script_runtime.header(&s.id).is_some_and(|h| {
-            h.events.iter().any(|e| match event_fn {
-                "on_dialogue" => *e == ScriptEvent::OnDialogue,
-                _ => *e == ScriptEvent::OnTick,
-            })
-        })
-    })?;
+    let att = actor
+        .scripts
+        .iter()
+        .find(|s| world.script_runtime.has_fn(&s.id, event_fn))?;
     let mut snap = BTreeMap::new();
     let nearby_grooving = world.entities.iter().any(|e| {
         e.ref_id != actor.ref_id

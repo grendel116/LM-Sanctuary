@@ -30,7 +30,7 @@ data:
     default_posture: "sitting_poolside"
     packages: []
   scripts:
-    - id: "sanctuary:script_sebile_mind"
+    - id: "sanctuary:sebile_mind"
       params: {}
   body_parts:
     body:

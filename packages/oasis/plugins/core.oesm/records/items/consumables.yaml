@@ -11,7 +11,7 @@
         material_mg: { AlSi: 120000, H2O: 150000, Bio: 30000 }
         pigment_rgb: [0.88, 0.18, 0.24]
     scripts:
-      - id: "core:script_restore_pool"
+      - id: "core:restore_pool"
         params: { pool: "health", magnitude: 35.0 }
     consumable:
       kind: "potion"
@@ -30,7 +30,7 @@
         material_mg: { AlSi: 120000, H2O: 150000, Ex: 5000 }
         pigment_rgb: [0.24, 0.45, 0.96]
     scripts:
-      - id: "core:script_restore_pool"
+      - id: "core:restore_pool"
         params: { pool: "magicka", magnitude: 40.0 }
     consumable:
       kind: "potion"
@@ -49,7 +49,7 @@
         material_mg: { AlSi: 120000, H2O: 150000, Bio: 30000 }
         pigment_rgb: [0.22, 0.84, 0.36]
     scripts:
-      - id: "core:script_restore_pool"
+      - id: "core:restore_pool"
         params: { pool: "stamina", magnitude: 45.0 }
     consumable:
       kind: "potion"
@@ -68,7 +68,7 @@
         material_mg: { AlSi: 120000, H2O: 150000, Au: 5000 }
         pigment_rgb: [0.95, 0.78, 0.22]
     scripts:
-      - id: "core:script_eagle_eye_bonus"
+      - id: "core:eagle_eye_bonus"
         params: { stat_bonus_key: "arrow_recovery_chance", magnitude: 0.25, duration_s: 120.0 }
     consumable:
       kind: "potion"
@@ -88,11 +88,11 @@
         material_mg: { Bio: 220000, Au: 10000 }
         pigment_rgb: [0.46, 0.24, 0.78]
     scripts:
-      - id: "core:script_teach_spell"
-        params: { spell_id: "core:spell_sanctuary_mend" }
+      - id: "core:teach_spell"
+        params: { spell_id: "core:sanctuary_mend" }
     consumable:
       kind: "spell_book"
-      teaches_spell_id: "core:spell_sanctuary_mend"
+      teaches_spell_id: "core:sanctuary_mend"
       max_hold_stack: 1
       effects: []
 - record_type: "Item"
@@ -108,7 +108,7 @@
         material_mg: { AlSi: 80000, Bio: 60000 }
         pigment_rgb: [0.42, 0.88, 0.18]
     scripts:
-      - id: "core:script_venom_coat"
+      - id: "core:venom_coat"
         params: { damage: 14.0 }
     consumable:
       kind: "poison"
