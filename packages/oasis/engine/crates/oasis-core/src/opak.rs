@@ -19,6 +19,8 @@ pub struct OpakPayload {
     pub vfs_assets: Vec<VfsAssetSummary>,
     #[serde(default)]
     pub light_placer_rules: Vec<LightPlacerRule>,
+    #[serde(default)]
+    pub scripts: Vec<crate::scripts::ScriptAsset>,
 }
 
 #[derive(Debug, Clone)]

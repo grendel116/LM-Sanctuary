@@ -276,14 +276,205 @@ def _launch_dcc_expression(py_expr: str) -> tuple[Path, int]:
     return dcc_exe, proc.pid
 
 
+def _sanctuary_tools_bootstrap_lines(repo_root: Path) -> list[str]:
+    blender_dir = str((repo_root / "packages" / "oasis" / "blender").resolve())
+    return [
+        "import sys",
+        f"_bd = {json.dumps(blender_dir)}",
+        "_bd in sys.path or sys.path.insert(0, _bd)",
+        "if not hasattr(bpy.types.Scene, 'sanctuary_repo_root'):",
+        "    import sanctuary_oasis_tools",
+        "    sanctuary_oasis_tools.register()",
+        f"bpy.context.scene.sanctuary_repo_root = {json.dumps(str(repo_root.resolve()))}",
+    ]
+
+
 def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
-    py_expr = (
-        "import bpy; "
-        "bpy.ops.wm.read_factory_settings(use_empty=True); "
-        f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(abs_glb_path))})"
-    )
-    dcc_exe, pid = _launch_dcc_expression(py_expr)
+    repo_root = Path(__file__).resolve().parents[2]
+    lines = [
+        "import bpy",
+        "bpy.ops.wm.read_factory_settings(use_empty=True)",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(abs_glb_path))})",
+    ]
+    dcc_exe, pid = _launch_dcc_expression("; ".join(lines))
     return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe), "glb_path": str(abs_glb_path)}
+
+
+def staged_animation_blend_path(editor_id: str, staging_dir: Path) -> Path:
+    stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in editor_id) or "clip"
+    return staging_dir / "animations" / f"{stem}.blend"
+
+
+def build_animation_blend_file(
+    editor_id: str,
+    clip_name: str,
+    repo_root: Path,
+    blend_path: Path,
+    actor_preset: str = "female",
+    force_rebuild: bool = False,
+) -> tuple[Path, bool]:
+    """Build or preserve a ready-to-pose staged .blend file with OasisHumanoid, meshes, prop, and Action."""
+    if not force_rebuild and blend_path.is_file() and blend_path.stat().st_size > 0:
+        return blend_path, False
+
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    blend_path.parent.mkdir(parents=True, exist_ok=True)
+    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = blend_path.stem
+    build_script = dcc_dir / f"{safe_stem}_build.py"
+    lines = [
+        "import bpy",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        "cube = bpy.data.objects.get('Cube')",
+        "if cube is not None: bpy.data.objects.remove(cube, do_unlink=True)",
+        f"bpy.context.scene.sanctuary_actor_preset = {json.dumps(actor_preset)}",
+        "bpy.ops.sanctuary.import_rig()",
+        "bpy.ops.sanctuary.import_actor_meshes()",
+        f"bpy.ops.sanctuary.import_clip(editor_id_override={json.dumps(editor_id)})",
+        "rig = bpy.data.objects.get('OasisHumanoid')",
+        "if rig is not None:",
+        "    bpy.context.view_layer.objects.active = rig",
+        "    rig.select_set(True)",
+        f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
+    ]
+    build_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = subprocess.run(
+        [str(dcc_exe), "--background", "--python-exit-code", "1", "--python", str(build_script)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    build_script.unlink(missing_ok=True)
+    if proc.returncode != 0 or not blend_path.is_file() or blend_path.stat().st_size == 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"Blender animation assembly failed: {detail}")
+    return blend_path, True
+
+
+def compile_animation_blend_to_yaml(
+    blend_path: Path,
+    yaml_out_path: Path,
+    repo_root: Path,
+) -> None:
+    """Compile a staged .blend animation file into an Oasis Animation YAML override via headless Blender."""
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found to compile staged .blend animations."
+        )
+    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir.mkdir(parents=True, exist_ok=True)
+    compile_script = dcc_dir / f"{blend_path.stem}_compile.py"
+    lines = [
+        "import bpy",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        "from sanctuary_oasis_tools import anim_ops",
+        f"anim_ops.export_clip_from_scene(bpy.context.scene, filepath_override={json.dumps(str(yaml_out_path))})",
+    ]
+    compile_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = subprocess.run(
+        [
+            str(dcc_exe),
+            "--background",
+            str(blend_path),
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(compile_script),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    compile_script.unlink(missing_ok=True)
+    if proc.returncode != 0 or not yaml_out_path.is_file() or yaml_out_path.stat().st_size == 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"Failed to compile staged animation '{blend_path.name}': {detail}")
+    os.utime(yaml_out_path, None)
+
+
+def launch_dcc_for_animation(
+    editor_id: str,
+    clip_name: str,
+    repo_root: Path,
+    blend_path: Path,
+    actor_preset: str = "female",
+) -> dict[str, Any]:
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    blend_path, created_blend = build_animation_blend_file(
+        editor_id,
+        clip_name,
+        repo_root,
+        blend_path,
+        actor_preset=actor_preset,
+    )
+    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir.mkdir(parents=True, exist_ok=True)
+    gui_boot = dcc_dir / f"{blend_path.stem}_gui.py"
+    gui_lines = [
+        "import bpy, os",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        "def _sanctuary_gui_setup():",
+        "    theme_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'interface_theme', 'Sanctuary.xml')",
+        "    if os.path.isfile(theme_path) and getattr(bpy.context.preferences.themes[0], 'filepath', '') != theme_path:",
+        "        try: bpy.ops.script.execute_preset(filepath=theme_path, menu_idname='USERPREF_MT_interface_theme_presets')",
+        "        except Exception: pass",
+        "    kc_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'keyconfig', 'Skyrim_Native.py')",
+        "    if os.path.isfile(kc_path):",
+        "        try: bpy.ops.preferences.keyconfig_activate(filepath=kc_path)",
+        "        except Exception: pass",
+        "    rig = bpy.data.objects.get('OasisHumanoid')",
+        "    if rig is not None:",
+        "        try:",
+        "            from pathlib import Path as _P",
+        "            import sanctuary_oasis_tools",
+        "            sanctuary_oasis_tools.rig_ops.ensure_editable_attach_node(bpy.context, rig, _P(bpy.context.scene.sanctuary_repo_root))",
+        "        except Exception:",
+        "            pass",
+        "        bpy.context.view_layer.objects.active = rig",
+        "        rig.select_set(True)",
+        "        try: bpy.ops.object.mode_set(mode='POSE')",
+        "        except Exception: pass",
+        "    for win in bpy.context.window_manager.windows:",
+        "        for area in win.screen.areas:",
+        "            if area.type == 'VIEW_3D':",
+        "                space = area.spaces.active",
+        "                space.show_region_ui = True",
+        "                if hasattr(space, 'shading') and space.shading is not None:",
+        "                    space.shading.color_type = 'OBJECT'",
+        "                if space.region_3d is not None:",
+        "                    space.region_3d.view_location = (0.0, 0.0, 0.95)",
+        "                    space.region_3d.view_distance = 2.6",
+        "    return None",
+        "bpy.app.timers.register(_sanctuary_gui_setup, first_interval=0.15)",
+    ]
+    gui_boot.write_text("\n".join(gui_lines) + "\n", encoding="utf-8")
+    proc = subprocess.Popen(
+        [str(dcc_exe), str(blend_path), "--python", str(gui_boot)],
+        stdin=subprocess.DEVNULL,
+        **_dcc_popen_kwargs(),
+    )
+    return {
+        "ok": True,
+        "pid": proc.pid,
+        "dcc_exe": str(dcc_exe),
+        "editor_id": editor_id,
+        "clip_name": clip_name,
+        "blend_path": str(blend_path),
+        "created_blend": created_blend,
+    }
 
 
 def launch_dcc_for_actor_assembly(
@@ -304,6 +495,7 @@ def launch_dcc_for_actor_assembly(
             f"parts = {parts!r}",
             f"bones = {bones!r}",
             "bpy.ops.wm.read_factory_settings(use_empty=True)",
+            *_sanctuary_tools_bootstrap_lines(Path(__file__).resolve().parents[2]),
             "arm_data = bpy.data.armatures.new('OasisHumanoid')",
             "arm_obj = bpy.data.objects.new('OasisHumanoid', arm_data)",
             "bpy.context.scene.collection.objects.link(arm_obj)",

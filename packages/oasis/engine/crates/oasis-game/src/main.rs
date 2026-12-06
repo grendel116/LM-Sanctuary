@@ -239,6 +239,9 @@ impl ApplicationHandler for OasisApp {
                         if down && crate::tween_ui::handle_menu_key(sess, kc) {
                             return;
                         }
+                        if !down && crate::tween_ui::handle_menu_key_release(sess, kc) {
+                            return;
+                        }
                     }
                     if down && kev.repeat {
                         return;

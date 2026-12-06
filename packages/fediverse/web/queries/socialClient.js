@@ -140,7 +140,16 @@ const LINKED_POST_FIELDS = [
   'blueskyCid',
   'threadsPostId',
   'parentCanonicalId',
+  'formId',
+  'mediaHash',
+  'chatThreadId',
 ];
+
+export function mintCanonicalPostId() {
+  const rand = globalThis.crypto?.randomUUID?.();
+  if (rand) return `sanc_${rand}`;
+  return `sanc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
 const CROSSPOST_RECOVERY_KEY = 'crosspost_recovery_v1';
 const CROSSPOST_MATCH_WINDOW_MS = 10 * 60 * 1000;
 let linkedPostSyncPromise = null;
@@ -232,6 +241,14 @@ export async function syncLinkedPostsWithSanctuary() {
     await kvSet(LINKED_POST_DELETIONS_KEY, []);
 
     const response = await fetchSanctuaryLinkedPosts({ nodeUrl });
+    if (Array.isArray(response?.fields)) {
+      for (const field of response.fields) {
+        const clean = String(field || '').trim();
+        if (clean && !LINKED_POST_FIELDS.includes(clean)) {
+          LINKED_POST_FIELDS.push(clean);
+        }
+      }
+    }
     const remoteRecords = Array.isArray(response?.records) ? response.records : [];
     const deletedIds = new Set(
       Array.isArray(response?.deletedIds) ? response.deletedIds.map(String) : []

@@ -1179,8 +1179,10 @@ def verify_bounded_llm_request_configuration():
     }
     with mock.patch.object(v1_client, "get_v1_model_info", return_value=model_info):
         active, fast, deep = openhands_harness.build_openhands_llms(cfg, gear="vision")
+    assert active.timeout == openhands_harness._OPENHANDS_LLM_TIMEOUT_SECONDS
+    assert fast.timeout == openhands_harness._OPENHANDS_LLM_TIMEOUT_SECONDS
+    assert deep.timeout == openhands_harness._OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS
     for llm in (active, fast, deep):
-        assert llm.timeout == openhands_harness._OPENHANDS_LLM_TIMEOUT_SECONDS
         assert llm.num_retries == 0
 
 
@@ -1274,6 +1276,238 @@ def verify_transient_502_recovery_and_llm_turn_budget():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_timeout_condense_and_graceful_wrapup():
+    assert openhands_harness._is_timeout_llm_error("litellm.Timeout: APITimeoutError - Request timed out") is True
+    assert openhands_harness._is_timeout_llm_error("ReadTimeout: timed out after 90s") is True
+    assert openhands_harness._is_timeout_llm_error("Gateway Timeout 504") is True
+    assert openhands_harness._is_timeout_llm_error("BadGatewayError status_code=502") is False
+    assert openhands_harness._is_timeout_llm_error("APIError status_code=401") is False
+
+    tmp = Path(tempfile.mkdtemp(prefix="oh_timeout_"))
+    repo = tmp / "repo"
+    repo.mkdir()
+    ps = tmp / "project_settings.json"
+    ps.write_text(
+        json.dumps({
+            "greenpt_api_key": "sk-timeout",
+            "greenpt_base_url": "https://example.invalid/v1",
+            "security_preset": "auto",
+            "routing_policy": "auto",
+            "openhands_model": "glm-5.3",
+            "cloud_fast_model": "glm-5.3-flash",
+            "folders": [str(repo)],
+        }),
+        encoding="utf-8",
+    )
+
+    from openhands.sdk.conversation.state import ConversationExecutionStatus
+    from openhands.sdk.event import ActionEvent, ObservationEvent
+    from openhands.sdk.llm import TextContent
+
+    model_info = {
+        "context_tokens": 32768,
+        "max_output_tokens": 2048,
+        "output_uncapped": False,
+        "supports_reasoning_effort": False,
+    }
+
+    def _run_with_mock_conv(*, fail_wrapup: bool):
+        captured: dict[str, Any] = {"condense_calls": 0, "switches": [], "sent": [], "run_calls": 0}
+
+        class FakeConv:
+            def __init__(self, **kwargs):
+                captured["agent"] = kwargs["agent"]
+                captured["callbacks"] = kwargs.get("callbacks") or []
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 10)
+                self.state = mock.MagicMock()
+                self.state.execution_status = ConversationExecutionStatus.IDLE
+                self.state.events = []
+
+            def set_confirmation_policy(self, _policy):
+                return None
+
+            def send_message(self, msg):
+                captured["sent"].append(msg)
+
+            def condense(self):
+                captured["condense_calls"] += 1
+
+            def switch_llm(self, llm):
+                captured["switches"].append(llm.usage_id)
+
+            def close(self):
+                return None
+
+            def run(self):
+                captured["run_calls"] += 1
+                idx = captured["run_calls"]
+                if idx == 1:
+                    act_ev = mock.MagicMock(spec=ActionEvent)
+                    act_ev.tool_name = "grep"
+                    act_ev.tool_call_id = "tc_t1"
+                    act_ev.action = mock.MagicMock()
+                    act_ev.action.pattern = "foo"
+                    obs_ev = mock.MagicMock(spec=ObservationEvent)
+                    obs_ev.tool_name = "grep"
+                    obs_ev.tool_call_id = "tc_t1"
+                    obs_ev.observation = mock.MagicMock()
+                    obs_ev.observation.is_error = False
+                    obs_ev.observation.content = [TextContent(text="match line 1")]
+                    for cb in captured["callbacks"]:
+                        cb(act_ev)
+                        cb(obs_ev)
+                    self.state.execution_status = ConversationExecutionStatus.ERROR
+                    raise RuntimeError("litellm.Timeout: APITimeoutError - Request timed out")
+                if idx == 2:
+                    self.state.execution_status = ConversationExecutionStatus.ERROR
+                    raise RuntimeError("litellm.Timeout: APITimeoutError - Request timed out")
+                if fail_wrapup:
+                    self.state.execution_status = ConversationExecutionStatus.ERROR
+                    raise RuntimeError("litellm.Timeout: APITimeoutError - Request timed out")
+                self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_TRANSIENT_RETRY_DELAYS", (0.0,)),
+            mock.patch.object(openhands_harness, "Conversation", FakeConv),
+            mock.patch.object(openhands_harness, "get_agent_final_response", return_value="Wrapped up after timeout."),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            out, pairs = openhands_harness.run_turn(
+                "Inspect repo",
+                session_id=f"oh_timeout_{'fail' if fail_wrapup else 'ok'}",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=10,
+                settings_path=str(ps),
+            )
+            return out, pairs, captured
+
+    try:
+        out_ok, pairs_ok, cap_ok = _run_with_mock_conv(fail_wrapup=False)
+        assert cap_ok["agent"].condenser.max_size == openhands_harness._CLOUD_CONDENSER_MAX_SIZE
+        assert cap_ok["agent"].condenser.keep_first == 4
+        assert cap_ok["condense_calls"] == 2, cap_ok["condense_calls"]
+        assert cap_ok["switches"] == ["fast_llm"], cap_ok["switches"]
+        assert cap_ok["run_calls"] == 3, cap_ok["run_calls"]
+        assert len(cap_ok["sent"]) == 2 and "upstream LLM timeout" in cap_ok["sent"][1]
+        assert len(pairs_ok) >= 2
+        assert out_ok == "Wrapped up after timeout.", out_ok
+
+        out_fail, _, cap_fail = _run_with_mock_conv(fail_wrapup=True)
+        assert cap_fail["run_calls"] == 3
+        assert out_fail.startswith("Error: [OpenHands]"), out_fail
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def verify_502_condense_and_partial_progress_summary():
+    tmp = Path(tempfile.mkdtemp(prefix="oh_502_summary_"))
+    repo = tmp / "repo"
+    repo.mkdir()
+    ps = tmp / "project_settings.json"
+    ps.write_text(
+        json.dumps({
+            "greenpt_api_key": "sk-502-summary",
+            "greenpt_base_url": "https://example.invalid/v1",
+            "security_preset": "auto",
+            "routing_policy": "auto",
+            "openhands_model": "glm-5.3",
+            "cloud_fast_model": "glm-5.3-flash",
+            "folders": [str(repo)],
+        }),
+        encoding="utf-8",
+    )
+
+    from openhands.sdk.conversation.state import ConversationExecutionStatus
+    from openhands.sdk.event import ActionEvent, ObservationEvent
+    from openhands.sdk.llm import TextContent
+
+    model_info = {
+        "context_tokens": 32768,
+        "max_output_tokens": 2048,
+        "output_uncapped": False,
+        "supports_reasoning_effort": False,
+    }
+    captured: dict[str, Any] = {"condense_calls": 0, "switches": [], "run_calls": 0}
+
+    class FakeConv:
+        def __init__(self, **kwargs):
+            captured["callbacks"] = kwargs.get("callbacks") or []
+            self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 10)
+            self.state = mock.MagicMock()
+            self.state.execution_status = ConversationExecutionStatus.IDLE
+            self.state.events = []
+
+        def set_confirmation_policy(self, _policy):
+            return None
+
+        def send_message(self, _msg):
+            return None
+
+        def condense(self):
+            captured["condense_calls"] += 1
+
+        def switch_llm(self, llm):
+            captured["switches"].append(llm.usage_id)
+
+        def close(self):
+            return None
+
+        def run(self):
+            captured["run_calls"] += 1
+            if captured["run_calls"] == 1:
+                act_ev = mock.MagicMock(spec=ActionEvent)
+                act_ev.tool_name = "file_editor"
+                act_ev.tool_call_id = "tc_502_edit"
+                act_ev.action = {"command": "str_replace", "path": "src/app.py"}
+                obs_ev = mock.MagicMock(spec=ObservationEvent)
+                obs_ev.tool_name = "file_editor"
+                obs_ev.tool_call_id = "tc_502_edit"
+                obs_ev.observation = mock.MagicMock()
+                obs_ev.observation.is_error = False
+                obs_ev.observation.content = [TextContent(text="Updated src/app.py")]
+                for cb in captured["callbacks"]:
+                    cb(act_ev)
+                    cb(obs_ev)
+            self.state.execution_status = ConversationExecutionStatus.ERROR
+            raise RuntimeError("litellm.exceptions.BadGatewayError status_code=502")
+
+    try:
+        with (
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+            mock.patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+            mock.patch.object(openhands_harness, "_TRANSIENT_RETRY_DELAYS", (0.0, 0.0)),
+            mock.patch.object(openhands_harness, "Conversation", FakeConv),
+            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+        ):
+            out, pairs = openhands_harness.run_turn(
+                "Edit src/app.py",
+                session_id="oh_502_partial_summary",
+                gear="deep",
+                tool_band="coding",
+                path=str(repo),
+                max_iterations=10,
+                settings_path=str(ps),
+            )
+            assert captured["run_calls"] == 3, captured["run_calls"]
+            assert captured["condense_calls"] == 1, captured["condense_calls"]
+            assert captured["switches"] == ["fast_llm"], captured["switches"]
+            assert len(pairs) >= 2
+            assert out.startswith("Error: [OpenHands]"), out
+            assert "502" in out, out
+            assert "src/app.py" in out, out
+            assert 'Send "continue" to resume' in out, out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -1288,4 +1522,6 @@ if __name__ == "__main__":
     verify_verify_extension_and_wrapup_without_build_gate_loop()
     verify_bounded_llm_request_configuration()
     verify_transient_502_recovery_and_llm_turn_budget()
+    verify_timeout_condense_and_graceful_wrapup()
+    verify_502_condense_and_partial_progress_summary()
     print("ALL test_openhands_bridge CHECKS PASSED")

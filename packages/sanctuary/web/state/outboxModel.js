@@ -8,6 +8,7 @@ import {
   storePut,
 } from '#shell/storage/kvStorage.js';
 import { createStore } from '#shell/state/store.js';
+import { registerPendingSource } from '#shell/state/pendingRegistry.js';
 import { connectionStore, onSanctuaryEvent } from '#sanctuary/state/connection.js';
 import { createUserMessageId } from '#sanctuary/state/types.js';
 
@@ -207,6 +208,7 @@ export async function flushOutbox(options = {}) {
           connectionStore.set({ activeProgram: item.programId });
         }
         await transport.sendChat({
+          ...(item.programId ? { program_id: item.programId } : {}),
           session_id: item.sessionId,
           message: item.message,
           msg_id: item.msgId,
@@ -261,6 +263,18 @@ export function attachOutboxAutoFlush(options = {}) {
     void flushOutbox(options);
   });
 }
+
+registerPendingSource({
+  id: 'sanctuary-chat',
+  label: 'Sanctuary Chat',
+  list: () => outboxStore.get().items.map((it) => ({
+    id: it.msgId,
+    kind: 'chat_turn',
+    target: `${it.programId}/${it.sessionId}`,
+    createdAt: it.createdAt,
+  })),
+  retry: () => flushOutbox(),
+});
 
 export function resetOutboxForTests() {
   activeFlushPromise = null;

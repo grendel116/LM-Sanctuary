@@ -509,6 +509,13 @@ def _get_safe_local_path(image_url: str, program_id: str = None) -> str | None:
     if not cleaned_parts:
         return None
 
+    if cleaned_parts[0] == "media" and len(cleaned_parts) == 2:
+        from sanctuary.utils.media_pool import resolve_media_pool_path
+
+        pool_path, _scope = resolve_media_pool_path(cleaned_parts[1])
+        if pool_path:
+            return pool_path
+
     from sanctuary.variables.settings import PROGRAMS_DIR
     programs_root = Path(PROGRAMS_DIR)
 

@@ -470,6 +470,7 @@ pub fn gen_chamber_floor_glb() -> GlbMesh {
                         0.5,
                     );
                 }
+                let y_door_top = y0 + 2.85;
                 for s in 0..arch_segs {
                     let a0 = (s as f32 / arch_segs as f32) * std::f32::consts::PI;
                     let a1 = ((s + 1) as f32 / arch_segs as f32) * std::f32::consts::PI;
@@ -477,9 +478,14 @@ pub fn gen_chamber_floor_glb() -> GlbMesh {
                     let ya0 = y_spring + bay_r * 0.55 * a0.sin();
                     let x1 = uc - bay_r * a1.cos();
                     let ya1 = y_spring + bay_r * 0.55 * a1.sin();
+                    let yb = if wall_idx == 1 && is_center && x0 > -0.92 && x1 < 0.92 {
+                        y_door_top
+                    } else {
+                        y0
+                    };
                     b.push_inward_quad(
-                        to_world(x0, y0, fill_depth),
-                        to_world(x1, y0, fill_depth),
+                        to_world(x0, yb, fill_depth),
+                        to_world(x1, yb, fill_depth),
                         to_world(x1, ya1, fill_depth),
                         to_world(x0, ya0, fill_depth),
                         room_ref,
@@ -567,6 +573,8 @@ pub fn gen_chamber_floor_glb() -> GlbMesh {
         );
     }
 
+    append_pool_rim_geometry(&mut b, 0.25);
+
     b.build()
 }
 
@@ -587,8 +595,7 @@ pub fn gen_basalt_pillar_glb() -> GlbMesh {
     b.build()
 }
 
-pub fn gen_pool_rim_glb() -> GlbMesh {
-    let mut b = GlbBuilder::new();
+fn append_pool_rim_geometry(b: &mut GlbBuilder, y_off: f32) {
     // Continuous mitered beveled coping loop around the 6.0m x 6.0m pool
     let profile: &[(f32, f32)] = &[
         (2.94, -0.14), // bottom inner
@@ -605,7 +612,7 @@ pub fn gen_pool_rim_glb() -> GlbMesh {
     for (ci, &(sx, sz)) in corners.iter().enumerate() {
         let mut ring = Vec::with_capacity(pn);
         for (pi, &(r, y)) in profile.iter().enumerate() {
-            let v = b.push_v(sx * r, y, sz * r, ci as f32 * 2.0, pi as f32 / (pn - 1) as f32);
+            let v = b.push_v(sx * r, y + y_off, sz * r, ci as f32 * 2.0, pi as f32 / (pn - 1) as f32);
             ring.push(v);
         }
         rings.push(ring);
@@ -617,6 +624,11 @@ pub fn gen_pool_rim_glb() -> GlbMesh {
             b.push_quad(rings[ci][pi], rings[ni][pi], rings[ni][np], rings[ci][np]);
         }
     }
+}
+
+pub fn gen_pool_rim_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    append_pool_rim_geometry(&mut b, 0.0);
     b.build()
 }
 
@@ -1066,6 +1078,46 @@ pub fn gen_recurve_bow_glb() -> GlbMesh {
     b.build()
 }
 
+pub fn gen_arrow_quiver_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    // Leather quiver body (tilted slightly, resting from y=0.0 to y=0.46) + rim + 5 arrow shafts
+    let sectors = 12usize;
+    let r_bot = 0.055f32;
+    let r_top = 0.072f32;
+    let mut ring_bot = Vec::with_capacity(sectors);
+    let mut ring_top = Vec::with_capacity(sectors);
+    for s in 0..sectors {
+        let a = (s as f32 / sectors as f32) * std::f32::consts::TAU;
+        let (sa, ca) = a.sin_cos();
+        let u = s as f32 / sectors as f32;
+        ring_bot.push(b.push_v(ca * r_bot, 0.0, sa * r_bot, u, 0.0));
+        ring_top.push(b.push_v(ca * r_top, 0.44, sa * r_top, u, 1.0));
+    }
+    for s in 0..sectors {
+        let sn = (s + 1) % sectors;
+        b.push_quad(ring_bot[s], ring_bot[sn], ring_top[sn], ring_top[s]);
+    }
+    // Base cap + top rim collar
+    let center_bot = b.push_v(0.0, 0.0, 0.0, 0.5, 0.5);
+    for s in 0..sectors {
+        let sn = (s + 1) % sectors;
+        b.push_tri(center_bot, ring_bot[sn], ring_bot[s]);
+    }
+    b.add_box([0.0, 0.44, 0.0], [0.078, 0.022, 0.078]);
+    // 5 wooden arrow shafts & fletching protruding from the top opening
+    for (ax, az, tilt_y) in [
+        (-0.024, -0.015, 0.54),
+        (0.022, -0.018, 0.55),
+        (0.0, 0.022, 0.56),
+        (-0.016, 0.018, 0.53),
+        (0.020, 0.014, 0.54),
+    ] {
+        b.add_box([ax, tilt_y * 0.5 + 0.14, az], [0.005, 0.16, 0.005]);
+        b.add_box([ax, tilt_y, az], [0.016, 0.028, 0.004]);
+    }
+    b.build()
+}
+
 pub fn gen_aegis_shield_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
     // Convex 18-sector circular targe shield facing +Z (0.54m diameter) with boss & forearm grip
@@ -1326,6 +1378,7 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
         (sanc_m.join("weapons/sanctuary_short_sword.glb"), gen_short_sword_glb().to_glb_bytes()),
         (sanc_m.join("weapons/sanctuary_recurve_bow.glb"), gen_recurve_bow_glb().to_glb_bytes()),
         (sanc_m.join("weapons/sanctuary_aegis_shield.glb"), gen_aegis_shield_glb().to_glb_bytes()),
+        (core_m.join("weapons/arrow_quiver.glb"), gen_arrow_quiver_glb().to_glb_bytes()),
         (core_m.join("armor/silk_sanctuary_wrap.glb"), crate::actor_sculpt::gen_silk_wrap_glb(false, skel.as_ref()).to_glb_bytes()),
         (core_m.join("armor/silk_wrap_folded.glb"), gen_folded_silk_wrap_glb().to_glb_bytes()),
         (core_m.join("monsters/pool_slime.glb"), gen_pool_slime_glb().to_glb_bytes()),
@@ -1382,7 +1435,7 @@ mod tests {
             [-4.7, 0.2, -6.94],
             [4.7, 0.2, -6.94],
             [-4.7, 0.2, 6.94],
-            [0.0, 0.2, 6.94],
+            [0.0, 3.05, 6.94],
             [4.7, 0.2, 6.94],
             [-6.94, 0.2, -4.7],
             [-6.94, 0.2, 4.7],

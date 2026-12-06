@@ -690,6 +690,7 @@ mod tests {
             volume_m3: 1.0,
             dimensions_m: dims,
             activators: Vec::new(),
+            scripts: Vec::new(),
             collision_flags: flags,
             plane: CollisionMap::plane_of_y(pos[1]),
             state_open: false,

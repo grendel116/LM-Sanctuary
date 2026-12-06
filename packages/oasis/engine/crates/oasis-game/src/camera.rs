@@ -453,12 +453,11 @@ impl SkyrimCamera {
 
         if self.is_first_person_view() {
             let look_down = (-self.pitch).max(0.0);
-            let lens_fwd = 0.16 + 0.09 * look_down.sin();
-            let wall_bound = (room_half_extent - 0.22).max(1.0);
+            let lens_fwd = 0.22 + 0.09 * look_down.sin();
             let eye = [
-                (anchor[0] + sy * lens_fwd).clamp(-wall_bound, wall_bound),
+                anchor[0] + sy * lens_fwd,
                 anchor[1] + 0.015 - 0.025 * look_down.sin(),
-                (anchor[2] + cy * lens_fwd).clamp(-wall_bound, wall_bound),
+                anchor[2] + cy * lens_fwd,
             ];
             let target = [
                 eye[0] + forward[0],
@@ -469,14 +468,21 @@ impl SkyrimCamera {
         }
 
         let right = [-cy, 0.0, sy];
+        let raw_y = anchor[1] - forward[1] * self.third_person_dist + 0.18;
         let mut eye = [
             anchor[0] - forward[0] * self.third_person_dist + right[0] * self.over_shoulder_x,
-            (anchor[1] - forward[1] * self.third_person_dist + 0.18).clamp(0.25, 5.6),
+            if anchor[2] <= 7.0 {
+                raw_y.clamp(0.25, 5.6)
+            } else {
+                raw_y.max(anchor[1] - 1.35)
+            },
             anchor[2] - forward[2] * self.third_person_dist + right[2] * self.over_shoulder_x,
         ];
-        let bound = room_half_extent - 0.35;
-        eye[0] = eye[0].clamp(-bound, bound);
-        eye[2] = eye[2].clamp(-bound, bound);
+        if anchor[2] <= 7.0 {
+            let bound = room_half_extent - 0.35;
+            eye[0] = eye[0].clamp(-bound, bound);
+            eye[2] = eye[2].clamp(-bound, bound);
+        }
 
         let look_at = [
             anchor[0] + forward[0] * 4.0 + right[0] * (self.over_shoulder_x * 0.4),
@@ -542,5 +548,22 @@ mod tests {
         assert!(!cam.first_person);
         assert!((cam.target_dist - 2.6).abs() < 1e-4);
         assert!((cam.dialogue.target_fov_deg - 80.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn third_person_camera_follows_player_into_inward_castle_and_courtyard() {
+        let cam = SkyrimCamera::default();
+        let anchor = [0.0, -1.43, 20.0];
+        let (eye, _) = cam.compute_eye_and_target(anchor, 7.0);
+        assert!(
+            eye[2] > 15.0,
+            "3rd-person camera must follow player into courtyard, got eye_z={}",
+            eye[2]
+        );
+        assert!(
+            eye[1] < 0.0,
+            "3rd-person camera must descend into -3m courtyard, got eye_y={}",
+            eye[1]
+        );
     }
 }

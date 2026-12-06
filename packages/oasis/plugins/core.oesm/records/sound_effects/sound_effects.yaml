@@ -16,14 +16,14 @@
     clip_path: "sound/effects/water_wade.wav"
     pitch_jitter: 0.08
     max_distance_m: 14.0
-    volume: 0.52
+    volume: 0.30
     category: "wade"
 - record_type: "SoundEffect"
   local_id: 0x000A12
   editor_id: "core:sfx_door_open"
   keywords: []
   data:
-    clip_path: "sound/effects/door_latch_creak.wav"
+    clip_path: "sound/effects/door_open.wav"
     pitch_jitter: 0.0
     max_distance_m: 22.0
     volume: 0.62
@@ -33,7 +33,7 @@
   editor_id: "core:sfx_door_close"
   keywords: []
   data:
-    clip_path: "sound/effects/door_latch_creak.wav"
+    clip_path: "sound/effects/door_close.wav"
     pitch_jitter: 0.035
     max_distance_m: 22.0
     volume: 0.62
@@ -48,3 +48,153 @@
     max_distance_m: 28.0
     volume: 0.7
     category: "bow"
+- record_type: "SoundEffect"
+  local_id: 0x000A15
+  editor_id: "core:sfx_barefoot_step_2"
+  keywords: []
+  data:
+    clip_path: "sound/effects/footstep_stone_2.wav"
+    pitch_jitter: 0.04
+    max_distance_m: 14.0
+    volume: 0.28
+    category: "footstep"
+- record_type: "SoundEffect"
+  local_id: 0x000A16
+  editor_id: "core:sfx_barefoot_step_3"
+  keywords: []
+  data:
+    clip_path: "sound/effects/footstep_stone_3.wav"
+    pitch_jitter: 0.04
+    max_distance_m: 14.0
+    volume: 0.28
+    category: "footstep"
+- record_type: "SoundEffect"
+  local_id: 0x000A17
+  editor_id: "core:sfx_barefoot_step_4"
+  keywords: []
+  data:
+    clip_path: "sound/effects/footstep_stone_4.wav"
+    pitch_jitter: 0.04
+    max_distance_m: 14.0
+    volume: 0.28
+    category: "footstep"
+- record_type: "SoundEffect"
+  local_id: 0x000A18
+  editor_id: "core:sfx_sword_swing"
+  keywords: []
+  data:
+    clip_path: "sound/effects/sword_swing.wav"
+    pitch_jitter: 0.06
+    max_distance_m: 18.0
+    volume: 0.55
+    category: "weapon_swing"
+- record_type: "SoundEffect"
+  local_id: 0x000A19
+  editor_id: "core:sfx_sword_clash"
+  keywords: []
+  data:
+    clip_path: "sound/effects/sword_clash.wav"
+    pitch_jitter: 0.06
+    max_distance_m: 22.0
+    volume: 0.65
+    category: "weapon_impact"
+- record_type: "SoundEffect"
+  local_id: 0x000A1A
+  editor_id: "core:sfx_weapon_equip"
+  keywords: []
+  data:
+    clip_path: "sound/effects/weapon_equip.wav"
+    pitch_jitter: 0.04
+    max_distance_m: 12.0
+    volume: 0.45
+    category: "equip"
+- record_type: "SoundEffect"
+  local_id: 0x000A1B
+  editor_id: "core:sfx_ui_select"
+  keywords: []
+  data:
+    clip_path: "sound/effects/ui_select.wav"
+    pitch_jitter: 0.03
+    max_distance_m: 12.0
+    volume: 0.32
+    category: "ui_select"
+- record_type: "SoundEffect"
+  local_id: 0x000A1C
+  editor_id: "core:sfx_ui_open"
+  keywords: []
+  data:
+    clip_path: "sound/effects/ui_open.wav"
+    pitch_jitter: 0.02
+    max_distance_m: 12.0
+    volume: 0.38
+    category: "ui_open"
+- record_type: "SoundEffect"
+  local_id: 0x000A1D
+  editor_id: "core:sfx_ui_close"
+  keywords: []
+  data:
+    clip_path: "sound/effects/ui_close.wav"
+    pitch_jitter: 0.02
+    max_distance_m: 12.0
+    volume: 0.35
+    category: "ui_close"
+- record_type: "SoundEffect"
+  local_id: 0x000A1E
+  editor_id: "core:sfx_potion_drink"
+  keywords: []
+  data:
+    clip_path: "sound/effects/potion_drink.wav"
+    pitch_jitter: 0.05
+    max_distance_m: 14.0
+    volume: 0.55
+    category: "potion_drink"
+- record_type: "SoundEffect"
+  local_id: 0x000A1F
+  editor_id: "core:sfx_page_turn"
+  keywords: []
+  data:
+    clip_path: "sound/effects/page_turn.wav"
+    pitch_jitter: 0.05
+    max_distance_m: 14.0
+    volume: 0.52
+    category: "page_turn"
+- record_type: "SoundEffect"
+  local_id: 0x000A20
+  editor_id: "core:sfx_pop_pickup"
+  keywords: []
+  data:
+    clip_path: "sound/effects/pop_pickup.wav"
+    pitch_jitter: 0.08
+    max_distance_m: 18.0
+    volume: 0.48
+    category: "pop"
+- record_type: "SoundEffect"
+  local_id: 0x000A21
+  editor_id: "core:sfx_bump_thud"
+  keywords: []
+  data:
+    clip_path: "sound/effects/bump_thud.wav"
+    pitch_jitter: 0.06
+    max_distance_m: 18.0
+    volume: 0.55
+    category: "bump"
+- record_type: "SoundEffect"
+  local_id: 0x000A22
+  editor_id: "core:sfx_arrow_impact"
+  keywords: []
+  data:
+    clip_path: "sound/effects/arrow_impact.wav"
+    pitch_jitter: 0.07
+    max_distance_m: 26.0
+    volume: 0.58
+    category: "arrow_impact"
+- record_type: "SoundEffect"
+  local_id: 0x000A23
+  editor_id: "core:sfx_spell_cast"
+  keywords: []
+  data:
+    clip_path: "sound/effects/spell_cast.wav"
+    pitch_jitter: 0.06
+    max_distance_m: 22.0
+    volume: 0.52
+    category: "spell_cast"

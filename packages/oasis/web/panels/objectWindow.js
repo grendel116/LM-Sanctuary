@@ -1,37 +1,16 @@
 import { formatFormIdHex } from '#oasis/state/oasisStore.js';
+import { TREE_GROUPS } from '#oasis/state/formSchemaRegistry.js';
+import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
-const TREE_GROUPS = [
-  {
-    id: 'Actors',
-    label: 'Actors',
-    children: ['Actor', 'Monster', 'Skeleton', 'BodyPhysics', 'Animation', 'BehaviorPackage', 'BehaviorAction'],
-  },
-  {
-    id: 'Items',
-    label: 'Items',
-    children: ['Weapon', 'Armor'],
-  },
-  {
-    id: 'WorldObjects',
-    label: 'WorldObjects',
-    children: ['Object', 'Architecture', 'Furniture', 'Light', 'Activator', 'BuildingPiece', 'Prefab'],
-  },
-  {
-    id: 'WorldData',
-    label: 'WorldData',
-    children: ['Cell', 'WeatherProfile', 'LocationGrade'],
-  },
-  {
-    id: 'SpecialEffect',
-    label: 'SpecialEffect',
-    children: ['ParticleEmitter', 'Spell', 'Substance', 'Basin', 'FluidEmitter', 'ShaderFeatureOverride'],
-  },
-];
+const OBJECT_ITEM_CLASSES = new Set(['Furniture', 'Clutter', 'MineralDeposit', 'Architecture']);
 
 function recordCategory(rec) {
+  if (rec.record_type === 'BuildingPiece') return 'Architecture';
   if (rec.record_type === 'Object') return 'Object';
   if (rec.record_type === 'Item') {
-    return rec.data?.item_class || 'Item';
+    const cls = rec.data?.item_class || '';
+    if (!cls || OBJECT_ITEM_CLASSES.has(cls)) return 'Object';
+    return cls;
   }
   return rec.record_type;
 }
@@ -45,8 +24,9 @@ export function renderObjectWindow(
   hostEl,
   {
     records = [],
+    scripts = [],
     selectedCategory = 'All',
-    expandedTreeGroups = ['Actors', 'Items', 'WorldObjects', 'WorldData', 'SpecialEffect'],
+    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'WorldObjects', 'WorldData', 'SpecialEffect', 'WorldSystems', 'Scripts'],
     searchQuery = '',
     activeOnly = false,
     selectedObjectId = null,
@@ -80,10 +60,11 @@ export function renderObjectWindow(
   const titlebar = doc.createElement('div');
   titlebar.className = 'oasis-window-titlebar';
   const titleSpan = doc.createElement('span');
-  titleSpan.textContent = 'Object Window';
+  const isScriptsMode = selectedCategory === 'Scripts' || String(selectedCategory).startsWith('Script:');
+  titleSpan.textContent = isScriptsMode ? 'Scripts Browser' : 'Object Window';
   const countSpan = doc.createElement('span');
   countSpan.className = 'oasis-muted';
-  countSpan.textContent = `${records.length} forms`;
+  countSpan.textContent = isScriptsMode ? `${scripts.length} scripts` : `${records.length} forms`;
   titlebar.append(titleSpan, countSpan);
   wrap.appendChild(titlebar);
 
@@ -216,7 +197,8 @@ export function renderObjectWindow(
   table.className = 'oasis-grid-table';
   const thead = doc.createElement('thead');
   const hrow = doc.createElement('tr');
-  for (const col of ['Editor ID', 'Form ID', 'Type', 'Actions']) {
+  const cols = isScriptsMode ? ['Script ID', 'Attaches To', 'Events', 'Source'] : ['Editor ID', 'Form ID', 'Type', 'Actions'];
+  for (const col of cols) {
     const th = doc.createElement('th');
     th.textContent = col;
     hrow.appendChild(th);
@@ -229,6 +211,37 @@ export function renderObjectWindow(
   const groupMatch = TREE_GROUPS.find((g) => g.id === selectedCategory);
 
   let selectedObjRowEl = null;
+  if (isScriptsMode) {
+    const targetFilter = String(selectedCategory).startsWith('Script:')
+      ? String(selectedCategory).slice('Script:'.length)
+      : null;
+    for (const sc of scripts) {
+      const hdr = sc.header || {};
+      const attaches = hdr.attaches_to || [];
+      if (targetFilter && !attaches.includes(targetFilter)) continue;
+      if (activeOnly && sc.plugin_id === 'core') continue;
+      const hay = `${hdr.id || ''} ${hdr.display_name || ''} ${attaches.join(' ')} ${sc.rel_path || ''}`.toLowerCase();
+      if (q && !hay.includes(q)) continue;
+
+      const tr = doc.createElement('tr');
+      tr.className = 'oasis-object-item oasis-script-item';
+      tr.dataset.scriptId = hdr.id || '';
+      const idTd = doc.createElement('td');
+      idTd.className = 'oasis-mono';
+      idTd.textContent = hdr.id || '';
+      if (hdr.display_name) idTd.title = hdr.display_name;
+      const attTd = doc.createElement('td');
+      attTd.textContent = attaches.join(', ');
+      const evTd = doc.createElement('td');
+      evTd.className = 'oasis-mono';
+      evTd.textContent = (hdr.events || []).join(', ');
+      const srcTd = doc.createElement('td');
+      srcTd.className = 'oasis-mono';
+      srcTd.textContent = `${sc.plugin_id || ''}/${sc.rel_path || ''}`;
+      tr.append(idTd, attTd, evTd, srcTd);
+      tbody.appendChild(tr);
+    }
+  } else {
   for (const rec of records) {
     const cat = recordCategory(rec);
     if (selectedCategory !== 'All') {
@@ -247,16 +260,7 @@ export function renderObjectWindow(
     tr.className = isSelObj ? 'oasis-object-item is-selected' : 'oasis-object-item';
     if (isSelObj) selectedObjRowEl = tr;
     tr.dataset.editorId = rec.editor_id;
-    const placeable =
-      rec.record_type === 'Item' ||
-      rec.record_type === 'Object' ||
-      rec.record_type === 'Actor' ||
-      rec.record_type === 'Light' ||
-      rec.record_type === 'Prefab' ||
-      rec.record_type === 'BuildingPiece' ||
-      rec.record_type === 'ParticleEmitter' ||
-      rec.record_type === 'Basin' ||
-      rec.record_type === 'FluidEmitter';
+    const placeable = isPlaceableRecord(rec);
     if (placeable) {
       tr.draggable = true;
       tr.title = 'Drag into 3D Preview to place, right-click for New / Copy / Delete, or double-click to inspect';
@@ -349,6 +353,7 @@ export function renderObjectWindow(
 
     tr.append(tdId, tdForm, tdType, tdAct);
     tbody.appendChild(tr);
+  }
   }
 
   table.appendChild(tbody);

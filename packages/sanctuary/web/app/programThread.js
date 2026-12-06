@@ -43,6 +43,7 @@ import {
   uploadSanctuaryMedia,
 } from '#sanctuary/queries/sanctuary.js';
 import {
+  checkSanctuaryHealth,
   connectionStore,
   getProgramAvatarVersion,
   onSanctuaryEvent,
@@ -79,6 +80,7 @@ export function mountProgramThread(containerEl, {
   onProgramChanged = null,
   onClientAction = null,
   onBrowserCommand = null,
+  onOpenSanctuaryUri = null,
 } = {}) {
   const doc = globalThis.document;
   containerEl.replaceChildren();
@@ -87,6 +89,10 @@ export function mountProgramThread(containerEl, {
   let hasExplicitProgram = Boolean(programId);
   let currentProgramId = programId || initConn.activeProgram || initConn.programs?.[0]?.id || '';
   let currentSessionId = sessionId || 'default';
+  let lastServerProgramId = initConn.activeProgram || (hasExplicitProgram ? currentProgramId : '');
+  let lastServerSessionId = initConn.activeSession || '';
+  let pendingLocalSwitchSeq = 0;
+  let pendingLocalProgramId = '';
   let currentTemperature = 0.95;
   let selectedModel = '';
   let activeUserName = 'User';
@@ -327,6 +333,10 @@ export function mountProgramThread(containerEl, {
 
   function syncComposerHeight() {
     inputWrapper.classList.toggle('has-unsent-text', textarea.value.trim().length > 0);
+    inputWrapper.classList.toggle(
+      'has-slash-command',
+      /^\/[a-zA-Z][a-zA-Z0-9_-]{1,31}(?:$|\s)/.test(textarea.value.trimStart())
+    );
     if (supportsFieldSizing) return;
     textarea.style.overflowY = 'hidden';
     textarea.style.height = 'auto';
@@ -678,6 +688,7 @@ export function mountProgramThread(containerEl, {
         if (activeTurnPromise === execute) {
           activeTurnPromise = null;
         }
+        reconcileActiveProgramWithConnection();
       }
     })();
 
@@ -767,6 +778,7 @@ export function mountProgramThread(containerEl, {
       cancelBtn.disabled = true;
       try {
         await updateMessageText({
+          program_id: currentProgramId,
           session_id: currentSessionId,
           msg_id: msg.id,
           new_text: nextText,
@@ -991,6 +1003,7 @@ export function mountProgramThread(containerEl, {
           try {
             const res = await editTurn(
               {
+                program_id: currentProgramId,
                 session_id: currentSessionId,
                 msg_id: msg.id,
                 new_text: null,
@@ -1037,7 +1050,11 @@ export function mountProgramThread(containerEl, {
         await removeQueuedTurn(currentProgramId, currentSessionId, msg.id);
         if (connectionStore.get().mode === 'online') {
           try {
-            await deleteMessage({ session_id: currentSessionId, msg_id: msg.id });
+            await deleteMessage({
+              program_id: currentProgramId,
+              session_id: currentSessionId,
+              msg_id: msg.id,
+            });
           } catch (err) {
             if (err?.status !== 404) throw err;
           }
@@ -1057,6 +1074,7 @@ export function mountProgramThread(containerEl, {
         syncComposerHeight();
         textarea.focus?.();
       },
+      onOpenSanctuaryUri,
     };
   }
 
@@ -1181,7 +1199,7 @@ export function mountProgramThread(containerEl, {
     }
   }
 
-  async function refreshSession() {
+  async function refreshSession({ selectOnServer = false } = {}) {
     if (destroyed) return;
     if (!currentProgramId) {
       const conn = connectionStore.get();
@@ -1192,7 +1210,7 @@ export function mountProgramThread(containerEl, {
         return;
       }
     }
-    await loadProgramSession(currentProgramId, currentSessionId);
+    await loadProgramSession(currentProgramId, currentSessionId, { selectOnServer });
   }
 
   function reconcileActiveProgramWithConnection() {
@@ -1204,6 +1222,8 @@ export function mountProgramThread(containerEl, {
       if (conn.mode === 'online' && roster.length === 0 && currentProgramId) {
         currentProgramId = '';
         currentSessionId = 'default';
+        lastServerProgramId = '';
+        lastServerSessionId = '';
         hasExplicitProgram = false;
         sessionStore.set({
           activeProgramId: '',
@@ -1216,19 +1236,58 @@ export function mountProgramThread(containerEl, {
       }
       return false;
     }
+
     const existsInRoster = roster.length === 0 || roster.some((p) => p.id === currentProgramId);
     if (!currentProgramId || (!existsInRoster && (conn.mode === 'online' || !hasExplicitProgram))) {
       if (fallbackId !== currentProgramId) {
         currentProgramId = fallbackId;
-        currentSessionId = 'default';
+        currentSessionId = conn.activeSession || 'default';
+        lastServerProgramId = conn.activeProgram || fallbackId;
+        lastServerSessionId = conn.activeSession || currentSessionId;
         hasExplicitProgram = false;
         pinnedToBottom = true;
         needsInitialScroll = true;
         lastSessionScrollKey = `${currentProgramId}:${currentSessionId}`;
         if (!generating && conn.mode !== 'connecting') {
-          void refreshSession();
+          void refreshSession({ selectOnServer: false });
         }
         return true;
+      }
+    }
+
+    if (conn.mode === 'online' && !pendingLocalProgramId) {
+      const serverProg = conn.activeProgram || '';
+      const serverSess = conn.activeSession || '';
+      const remoteProgramChanged = Boolean(serverProg && serverProg !== lastServerProgramId);
+      const remoteSessionChanged = Boolean(
+        serverProg
+        && serverProg === currentProgramId
+        && serverSess
+        && lastServerSessionId
+        && serverSess !== lastServerSessionId
+      );
+      if (!generating) {
+        if (serverProg) lastServerProgramId = serverProg;
+        if (serverSess) lastServerSessionId = serverSess;
+        if (
+          (remoteProgramChanged && serverProg !== currentProgramId)
+          || (remoteSessionChanged && serverSess !== currentSessionId)
+        ) {
+          stopReattachedMonitor();
+          stopActiveSpeech();
+          if (remoteProgramChanged) {
+            currentProgramId = serverProg;
+          }
+          currentSessionId = remoteSessionChanged ? serverSess : (serverSess || 'default');
+          hasExplicitProgram = true;
+          pinnedToBottom = true;
+          needsInitialScroll = true;
+          lastSessionScrollKey = `${currentProgramId}:${currentSessionId}`;
+          syncPlaceholder();
+          void onProgramChanged?.(currentProgramId, currentSessionId);
+          void refreshSession({ selectOnServer: false });
+          return true;
+        }
       }
     }
     return false;
@@ -1269,8 +1328,14 @@ export function mountProgramThread(containerEl, {
     if (nextProgramId) {
       hasExplicitProgram = true;
       currentProgramId = nextProgramId;
+      lastServerProgramId = nextProgramId;
     }
-    if (nextSessionId) currentSessionId = nextSessionId;
+    if (nextSessionId) {
+      currentSessionId = nextSessionId;
+      lastServerSessionId = nextSessionId;
+    }
+    const switchSeq = ++pendingLocalSwitchSeq;
+    pendingLocalProgramId = nextProgramId || currentProgramId;
     pinnedToBottom = true;
     needsInitialScroll = true;
     lastSessionScrollKey = `${currentProgramId}:${currentSessionId}`;
@@ -1282,7 +1347,14 @@ export function mountProgramThread(containerEl, {
     syncPlaceholder();
     stopActiveSpeech();
     void onProgramChanged?.(currentProgramId, currentSessionId);
-    void refreshSession();
+    void refreshSession({ selectOnServer: true }).finally(() => {
+      if (switchSeq === pendingLocalSwitchSeq) {
+        pendingLocalProgramId = '';
+        const latest = connectionStore.get();
+        if (latest.activeProgram) lastServerProgramId = latest.activeProgram;
+        if (latest.activeSession) lastServerSessionId = latest.activeSession;
+      }
+    });
   }
 
   async function submitTurn() {
@@ -1301,7 +1373,7 @@ export function mountProgramThread(containerEl, {
       await withTurnMonitor(currentProgramId, async (signal, typingRow, turnDispatched) => {
         try {
           const contData = await continueGeneration(
-            { session_id: currentSessionId, model: selectedModel || undefined },
+            { program_id: currentProgramId, session_id: currentSessionId, model: selectedModel || undefined },
             { signal }
           );
           if (!signal.aborted) {
@@ -1375,6 +1447,7 @@ export function mountProgramThread(containerEl, {
         }
         const data = await sendChat(
           {
+            program_id: currentProgramId,
             session_id: currentSessionId,
             msg_id: userMsgId,
             message: outboundMessage,
@@ -1500,6 +1573,7 @@ export function mountProgramThread(containerEl, {
     syncPlaceholder();
     try {
       const res = await generateUserImpersonation({
+        program_id: currentProgramId,
         session_id: currentSessionId,
         model: selectedModel || undefined,
       });
@@ -1578,12 +1652,28 @@ export function mountProgramThread(containerEl, {
       void refreshSession();
     }
   });
-  const onWindowFocus = () => {
-    if (destroyed || generating || connectionStore.get().mode !== 'online') return;
-    void refreshSession();
+  const onWindowFocus = async () => {
+    if (destroyed || generating) return;
+    if (connectionStore.get().nodeUrl) {
+      const prevProg = currentProgramId;
+      const prevSess = currentSessionId;
+      await checkSanctuaryHealth();
+      if (destroyed || generating) return;
+      if (currentProgramId !== prevProg || currentSessionId !== prevSess) return;
+    }
+    if (connectionStore.get().mode !== 'online') return;
+    void refreshSession({ selectOnServer: false });
+  };
+  const onVisibilityChange = () => {
+    if (doc?.visibilityState === 'visible') {
+      void onWindowFocus();
+    }
   };
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('focus', onWindowFocus);
+  }
+  if (typeof doc?.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', onVisibilityChange);
   }
 
   void refreshModelsAndConfig();
@@ -1625,6 +1715,9 @@ export function mountProgramThread(containerEl, {
       offHealth();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('focus', onWindowFocus);
+      }
+      if (typeof doc?.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
       }
     },
   };

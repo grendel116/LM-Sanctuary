@@ -33,6 +33,7 @@ function createInitialConnectionState() {
     gpuMode: 'idle',
     activeModel: '',
     activeProgram: '',
+    activeSession: '',
     generatingSessions: [],
     programs: [],
     avatarVersions: {},
@@ -45,6 +46,7 @@ function createInitialConnectionState() {
 export const connectionStore = createStore(createInitialConnectionState());
 
 let pollTimer = null;
+let statusEventSource = null;
 let connectionGeneration = 0;
 let lastAvatarStamp = 0;
 let lastCachedProgramsJson = '';
@@ -144,6 +146,14 @@ export function stopSanctuaryConnection() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  if (statusEventSource) {
+    try {
+      statusEventSource.close?.();
+    } catch {
+      // Ignore EventSource close errors
+    }
+    statusEventSource = null;
+  }
 }
 
 /**
@@ -219,6 +229,7 @@ export async function checkSanctuaryHealth(options = {}) {
       gpuMode: health?.gpu_mode || 'idle',
       activeModel: health?.active_model || '',
       activeProgram: health?.active_program || '',
+      activeSession: health?.active_session || '',
       generatingSessions: Array.isArray(health?.generating_sessions) ? health.generating_sessions : [],
       programs,
       runtimeConfig,
@@ -258,12 +269,42 @@ export async function checkSanctuaryHealth(options = {}) {
   }
 }
 
+function startStatusEventStream(options) {
+  if (statusEventSource || typeof globalThis.EventSource !== 'function') return;
+  const snap = connectionStore.get();
+  if (!snap.nodeUrl || snap.authHeaders?.Authorization) return;
+  try {
+    const es = new globalThis.EventSource(resolveNodeUrl('/api/events/status', snap.nodeUrl));
+    statusEventSource = es;
+    es.addEventListener?.('connection_status', (evt) => {
+      if (statusEventSource !== es) return;
+      try {
+        const parsed = JSON.parse(evt?.data || '{}');
+        const st = parsed?.status;
+        if (!st) return;
+        const curr = connectionStore.get();
+        if (
+          (st.active_program && st.active_program !== curr.activeProgram)
+          || (st.active_session && st.active_session !== curr.activeSession)
+        ) {
+          void checkSanctuaryHealth(options);
+        }
+      } catch {
+        // Ignore malformed SSE payloads
+      }
+    });
+  } catch {
+    statusEventSource = null;
+  }
+}
+
 function startPollingLoop(pollIntervalMs, options) {
   if (pollIntervalMs > 0) {
     pollTimer = setInterval(() => {
       void checkSanctuaryHealth(options);
     }, pollIntervalMs);
     pollTimer?.unref?.();
+    startStatusEventStream(options);
   }
 }
 
@@ -279,7 +320,7 @@ function startPollingLoop(pollIntervalMs, options) {
  */
 export async function initSanctuaryConnection(options = {}) {
   const {
-    pollIntervalMs = 10000,
+    pollIntervalMs = 4000,
     fetchImpl,
     locationObj,
     capacitorObj,
@@ -354,7 +395,7 @@ export async function initSanctuaryConnection(options = {}) {
  * @param {{ pollIntervalMs?: number, fetchImpl?: typeof fetch, locationObj?: Location }} [options]
  */
 export async function setSanctuaryNodeUrl(rawUrl, options = {}) {
-  const { pollIntervalMs = 10000, fetchImpl, locationObj } = options;
+  const { pollIntervalMs = 4000, fetchImpl, locationObj } = options;
   const normalized = normalizeNodeUrl(rawUrl || '');
   if (normalized && !isSecureSanctuaryNodeUrl(normalized)) {
     throw new TypeError(INSECURE_NODE_ERROR);
@@ -370,6 +411,7 @@ export async function setSanctuaryNodeUrl(rawUrl, options = {}) {
       gpuMode: 'idle',
       activeModel: '',
       activeProgram: '',
+      activeSession: '',
       generatingSessions: [],
       runtimeConfig: null,
       error: null,

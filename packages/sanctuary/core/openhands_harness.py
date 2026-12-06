@@ -1866,7 +1866,9 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
 
 
 _OPENHANDS_LLM_TIMEOUT_SECONDS = 90
-_TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0,)
+_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS = 180
+_CLOUD_CONDENSER_MAX_SIZE = 72
+_TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0, 25.0)
 _TRANSIENT_LLM_TOKENS = (
     "badgatewayerror",
     "serviceunavailableerror",
@@ -1885,6 +1887,15 @@ _TRANSIENT_LLM_TOKENS = (
     "gateway timeout",
     "timed out",
 )
+_TIMEOUT_LLM_TOKENS = (
+    "apitimeouterror",
+    "readtimeout",
+    "gateway timeout",
+    "timed out",
+    "timeout",
+    "408",
+    "504",
+)
 
 
 def _is_transient_llm_error(err: Any) -> bool:
@@ -1894,6 +1905,55 @@ def _is_transient_llm_error(err: Any) -> bool:
     cls_name = type(err).__name__.lower() if not isinstance(err, str) else ""
     text = f"{cls_name} {err}".lower()
     return any(tok in text for tok in _TRANSIENT_LLM_TOKENS)
+
+
+def _is_timeout_llm_error(err: Any) -> bool:
+    """Return True when an upstream LLM failure is a request/read/gateway timeout."""
+    if err is None:
+        return False
+    cls_name = type(err).__name__.lower() if not isinstance(err, str) else ""
+    text = f"{cls_name} {err}".lower()
+    return any(tok in text for tok in _TIMEOUT_LLM_TOKENS)
+
+
+def _format_partial_progress_on_error(
+    exc: Exception,
+    recorded_pairs: list[dict[str, Any]],
+    *,
+    has_mutated_files: bool,
+) -> str:
+    """Summarize completed tool calls and edited files when an upstream LLM error exhausts retries."""
+    calls = [p for p in recorded_pairs if isinstance(p, dict) and p.get("type") == "call"]
+    edited_files: list[str] = []
+    seen_files: set[str] = set()
+    recent_steps: list[str] = []
+    for call in calls:
+        name = str(call.get("name") or "tool")
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        path_val = str(args.get("path") or "").strip()
+        cmd_val = str(args.get("command") or "").strip()
+        pat_val = str(args.get("pattern") or "").strip()
+        if name == "file_editor" and path_val and cmd_val.lower() != "view" and path_val not in seen_files:
+            seen_files.add(path_val)
+            edited_files.append(path_val)
+        detail = path_val or cmd_val or pat_val
+        if detail:
+            recent_steps.append(f"{name}({detail[:60]})")
+        else:
+            recent_steps.append(name)
+
+    lines = [
+        f"Error: [OpenHands] Upstream LLM unavailable after retries ({type(exc).__name__}: {str(exc)[:240]})",
+        f"- Completed tool calls: {len(calls)}",
+    ]
+    if edited_files:
+        lines.append(f"- Modified files: {', '.join(edited_files)}")
+    elif has_mutated_files:
+        lines.append("- Modified files: yes (see workspace diff)")
+    if recent_steps:
+        lines.append(f"- Last completed steps: {', '.join(recent_steps[-3:])}")
+    lines.append('Send "continue" to resume once the upstream provider recovers.')
+    return "\n".join(lines)
 
 
 def resolve_v1_config(
@@ -2069,7 +2129,7 @@ def build_openhands_llms(
             reasoning_effort=None,
             capability_overrides={"supports_reasoning_effort": False, "supports_responses_api": False},
             litellm_extra_body={"cache_prompt": True},
-            timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
+            timeout=_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS,
             num_retries=0,
             log_completions_to_file=False,
         )
@@ -2095,7 +2155,7 @@ def build_openhands_llms(
         temperature=temperature,
         reasoning_effort=deep_re,
         capability_overrides=deep_caps,
-        timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
+        timeout=_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS,
         num_retries=0,
         log_completions_to_file=False,
     )
@@ -2768,7 +2828,7 @@ def run_coding_turn(
     condenser = (
         LLMSummarizingCondenser(llm=fast_llm, max_size=20, keep_first=2)
         if cfg.get("is_local")
-        else LLMSummarizingCondenser(llm=fast_llm, max_size=240, keep_first=4)
+        else LLMSummarizingCondenser(llm=fast_llm, max_size=_CLOUD_CONDENSER_MAX_SIZE, keep_first=4)
     )
     agent = Agent(
         llm=active_llm,
@@ -3115,11 +3175,12 @@ def run_coding_turn(
             try:
                 conversation.run()
             except Exception as run_exc:
+                is_timeout = _is_timeout_llm_error(run_exc)
+                is_cancelled = cancel_event.is_set() or (session_id and session_id in cancelled_sessions)
                 if (
                     _is_transient_llm_error(run_exc)
                     and transient_retries < len(_TRANSIENT_RETRY_DELAYS)
-                    and not cancel_event.is_set()
-                    and not (session_id and session_id in cancelled_sessions)
+                    and not is_cancelled
                 ):
                     delay = float(_TRANSIENT_RETRY_DELAYS[transient_retries])
                     transient_retries += 1
@@ -3137,6 +3198,12 @@ def run_coding_turn(
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
                         conversation_error_detail = ""
+                    if is_timeout or transient_retries >= 2:
+                        try:
+                            conversation.condense()
+                            print("[OpenHands] Condensed conversation history before transient retry.", flush=True)
+                        except Exception:
+                            pass
                     if (
                         transient_retries >= 1
                         and current_llm_role == "deep"
@@ -3144,6 +3211,30 @@ def run_coding_turn(
                     ):
                         conversation.switch_llm(fast_llm)
                         current_llm_role = "fast"
+                    continue
+                if (
+                    is_timeout
+                    and not final_wrapup_attempted
+                    and not is_cancelled
+                    and (len(recorded_pairs) > 0 or has_mutated_files or is_plan_turn)
+                ):
+                    final_wrapup_attempted = True
+                    if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
+                        conversation.state.execution_status = ConversationExecutionStatus.IDLE
+                        conversation_error_detail = ""
+                    try:
+                        conversation.condense()
+                    except Exception:
+                        pass
+                    if current_llm_role == "deep" and fast_llm.model != deep_llm.model:
+                        conversation.switch_llm(fast_llm)
+                        current_llm_role = "fast"
+                    conversation.max_iteration_per_run = 2
+                    conversation.send_message(
+                        "An upstream LLM timeout occurred after substantial progress. Do NOT call any exploration or shell tools — "
+                        "call `finish` immediately with a concise summary of the work completed so far, any files modified, "
+                        "verification status, and what remains."
+                    )
                     continue
                 raise
 
@@ -3318,6 +3409,8 @@ def run_coding_turn(
             raise InterruptedError("Coding session cancelled by user request.") from exc
         if not cfg.get("is_local") and cfg.get("api_key") and _is_quota_error_text(str(exc)):
             v1_client.mark_quota_exhausted(cfg["api_key"])
+        if _is_transient_llm_error(exc) and (recorded_pairs or has_mutated_files):
+            return _format_partial_progress_on_error(exc, recorded_pairs, has_mutated_files=has_mutated_files), recorded_pairs
         return f"Error: [OpenHands] {type(exc).__name__}: {exc}", recorded_pairs
     finally:
         honey.reset_active_honey_mode(honey_token)

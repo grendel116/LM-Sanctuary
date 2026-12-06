@@ -1,7 +1,21 @@
-use crate::records::ParticleEmitterDef;
+use crate::records::{ParticleCollisionPolicy, ParticleEmitterDef};
 use crate::skeleton::{quat_normalize, quat_rotate_vec3, Quat};
+use std::collections::BTreeMap;
 
 pub const MAX_PARTICLE_CAPACITY: usize = 4096;
+const PARTICLE_GRAVITY_MPS2: f32 = 9.81;
+
+#[derive(Debug, Clone, Copy)]
+pub enum ParticleCollider {
+    Box {
+        center: [f32; 3],
+        half_extents: [f32; 3],
+    },
+    Sphere {
+        center: [f32; 3],
+        radius: f32,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub struct ParticleEmitterInstance {
@@ -23,9 +37,11 @@ pub struct ParticleRenderInstance {
 
 pub struct ParticleSimulation {
     emitters: Vec<EmitterState>,
+    templates: BTreeMap<String, usize>,
     positions: Vec<[f32; 3]>,
     velocities: Vec<[f32; 3]>,
     ages_s: Vec<f32>,
+    stuck: Vec<bool>,
     emitter_indices: Vec<usize>,
     counts: Vec<usize>,
     random_states: Vec<u64>,
@@ -82,14 +98,68 @@ impl ParticleSimulation {
 
         Ok(Self {
             emitters: states,
+            templates: BTreeMap::new(),
             positions: Vec::with_capacity(capacity),
             velocities: Vec::with_capacity(capacity),
             ages_s: Vec::with_capacity(capacity),
+            stuck: Vec::with_capacity(capacity),
             emitter_indices: Vec::with_capacity(capacity),
             counts: vec![0; count],
             random_states,
             emission_accumulators: vec![0.0; count],
         })
+    }
+
+    pub fn register_template(&mut self, editor_id: String, definition: ParticleEmitterDef) {
+        if let Some(&idx) = self.templates.get(&editor_id) {
+            self.emitters[idx].definition = definition;
+            return;
+        }
+        let idx = self.emitters.len();
+        self.emitters.push(EmitterState {
+            ref_id: format!("__template::{editor_id}"),
+            definition,
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            enabled: false,
+        });
+        self.counts.push(0);
+        self.random_states.push(emitter_seed(0x9E37_79B9_7F4A_7C15, &editor_id));
+        self.emission_accumulators.push(0.0);
+        self.templates.insert(editor_id, idx);
+    }
+
+    pub fn spawn_burst(
+        &mut self,
+        editor_id: &str,
+        origin: [f32; 3],
+        base_velocity: [f32; 3],
+        count: usize,
+    ) {
+        let Some(&emitter_index) = self.templates.get(editor_id) else {
+            return;
+        };
+        let max_particles = self.emitters[emitter_index].definition.max_particles;
+        for _ in 0..count {
+            if self.positions.len() >= MAX_PARTICLE_CAPACITY
+                || self.counts[emitter_index] >= max_particles
+            {
+                break;
+            }
+            let definition = &self.emitters[emitter_index].definition;
+            let vel = std::array::from_fn(|axis| {
+                base_velocity[axis]
+                    + definition.initial_velocity_mps[axis]
+                    + definition.velocity_spread_mps[axis]
+                        * next_unit(&mut self.random_states[emitter_index])
+            });
+            self.positions.push(origin);
+            self.velocities.push(vel);
+            self.ages_s.push(0.0);
+            self.stuck.push(false);
+            self.emitter_indices.push(emitter_index);
+            self.counts[emitter_index] += 1;
+        }
     }
 
     pub fn emitter_enabled(&self, ref_id: &str) -> Result<bool, String> {
@@ -104,6 +174,15 @@ impl ParticleSimulation {
     }
 
     pub fn step(&mut self, dt: f32) {
+        self.step_with_collision(dt, &[], |_, _| f32::NEG_INFINITY);
+    }
+
+    pub fn step_with_collision(
+        &mut self,
+        dt: f32,
+        colliders: &[ParticleCollider],
+        ground_y: impl Fn(f32, f32) -> f32,
+    ) {
         let dt = dt.clamp(0.0, 0.1);
         let mut index = 0;
         while index < self.positions.len() {
@@ -113,20 +192,70 @@ impl ParticleSimulation {
                     .definition
                     .lifetime_s
             {
-                let emitter_index = self.emitter_indices.swap_remove(index);
-                self.positions.swap_remove(index);
-                self.velocities.swap_remove(index);
-                self.ages_s.swap_remove(index);
-                self.counts[emitter_index] -= 1;
-            } else {
-                let emitter = &self.emitters[self.emitter_indices[index]];
-                let velocity = &mut self.velocities[index];
-                for axis in 0..3 {
-                    velocity[axis] += emitter.definition.acceleration_mps2[axis] * dt;
-                    self.positions[index][axis] += velocity[axis] * dt;
-                }
-                index += 1;
+                self.remove_particle(index);
+                continue;
             }
+            if !self.stuck[index] {
+                let def = &self.emitters[self.emitter_indices[index]].definition;
+                let drag_factor = (1.0 - def.drag.max(0.0) * dt).max(0.0);
+                let vel = &mut self.velocities[index];
+                vel[0] = (vel[0] + def.acceleration_mps2[0] * dt) * drag_factor;
+                vel[1] = (vel[1] + (def.acceleration_mps2[1] - PARTICLE_GRAVITY_MPS2 * def.gravity_scale) * dt)
+                    * drag_factor;
+                vel[2] = (vel[2] + def.acceleration_mps2[2] * dt) * drag_factor;
+                for axis in 0..3 {
+                    self.positions[index][axis] += vel[axis] * dt;
+                }
+                if def.collision_policy != ParticleCollisionPolicy::None {
+                    let radius = def.particle_radius_m.max(0.001);
+                    let floor = ground_y(self.positions[index][0], self.positions[index][2]);
+                    let mut hit_normal = None;
+                    let mut hit_push = [0.0f32; 3];
+                    if floor.is_finite() && self.positions[index][1] - radius < floor {
+                        hit_normal = Some([0.0, 1.0, 0.0]);
+                        hit_push = [0.0, floor + radius - self.positions[index][1], 0.0];
+                    } else {
+                        for col in colliders {
+                            if let Some((n, push)) = collide_particle(self.positions[index], radius, *col) {
+                                hit_normal = Some(n);
+                                hit_push = push;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(n) = hit_normal {
+                        for axis in 0..3 {
+                            self.positions[index][axis] += hit_push[axis];
+                        }
+                        match def.collision_policy {
+                            ParticleCollisionPolicy::None => {}
+                            ParticleCollisionPolicy::KillOnHit => {
+                                self.remove_particle(index);
+                                continue;
+                            }
+                            ParticleCollisionPolicy::Stick => {
+                                self.velocities[index] = [0.0; 3];
+                                self.stuck[index] = true;
+                            }
+                            ParticleCollisionPolicy::Collide => {
+                                let v = self.velocities[index];
+                                let vn = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+                                if vn < 0.0 {
+                                    let rest = def.restitution.clamp(0.0, 1.0);
+                                    let fric = (1.0 - def.friction.clamp(0.0, 1.0)).max(0.0);
+                                    let vt = [v[0] - n[0] * vn, v[1] - n[1] * vn, v[2] - n[2] * vn];
+                                    self.velocities[index] = [
+                                        vt[0] * fric - n[0] * vn * rest,
+                                        vt[1] * fric - n[1] * vn * rest,
+                                        vt[2] * fric - n[2] * vn * rest,
+                                    ];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            index += 1;
         }
 
         for emitter_index in 0..self.emitters.len() {
@@ -206,8 +335,68 @@ impl ParticleSimulation {
         self.velocities
             .push(quat_rotate_vec3(emitter.rotation, local_velocity));
         self.ages_s.push(0.0);
+        self.stuck.push(false);
         self.emitter_indices.push(emitter_index);
         self.counts[emitter_index] += 1;
+    }
+
+    fn remove_particle(&mut self, index: usize) {
+        let emitter_index = self.emitter_indices.swap_remove(index);
+        self.positions.swap_remove(index);
+        self.velocities.swap_remove(index);
+        self.ages_s.swap_remove(index);
+        self.stuck.swap_remove(index);
+        self.counts[emitter_index] -= 1;
+    }
+}
+
+fn collide_particle(pos: [f32; 3], radius: f32, col: ParticleCollider) -> Option<([f32; 3], [f32; 3])> {
+    match col {
+        ParticleCollider::Sphere { center, radius: r } => {
+            let d = [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]];
+            let dist_sq = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            let min_d = radius + r;
+            if dist_sq >= min_d * min_d {
+                return None;
+            }
+            let dist = dist_sq.sqrt();
+            let n = if dist > 1e-5 { [d[0] / dist, d[1] / dist, d[2] / dist] } else { [0.0, 1.0, 0.0] };
+            let pen = min_d - dist;
+            Some((n, [n[0] * pen, n[1] * pen, n[2] * pen]))
+        }
+        ParticleCollider::Box { center, half_extents } => {
+            let rel = [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]];
+            let clamped = [
+                rel[0].clamp(-half_extents[0], half_extents[0]),
+                rel[1].clamp(-half_extents[1], half_extents[1]),
+                rel[2].clamp(-half_extents[2], half_extents[2]),
+            ];
+            let diff = [rel[0] - clamped[0], rel[1] - clamped[1], rel[2] - clamped[2]];
+            let dist_sq = diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2];
+            if dist_sq >= radius * radius {
+                return None;
+            }
+            let dist = dist_sq.sqrt();
+            if dist > 1e-5 {
+                let n = [diff[0] / dist, diff[1] / dist, diff[2] / dist];
+                let pen = radius - dist;
+                Some((n, [n[0] * pen, n[1] * pen, n[2] * pen]))
+            } else {
+                let pen_x = half_extents[0] - rel[0].abs();
+                let pen_y = half_extents[1] - rel[1].abs();
+                let pen_z = half_extents[2] - rel[2].abs();
+                if pen_y <= pen_x && pen_y <= pen_z {
+                    let s = if rel[1] >= 0.0 { 1.0 } else { -1.0 };
+                    Some(([0.0, s, 0.0], [0.0, s * (pen_y + radius), 0.0]))
+                } else if pen_x <= pen_z {
+                    let s = if rel[0] >= 0.0 { 1.0 } else { -1.0 };
+                    Some(([s, 0.0, 0.0], [s * (pen_x + radius), 0.0, 0.0]))
+                } else {
+                    let s = if rel[2] >= 0.0 { 1.0 } else { -1.0 };
+                    Some(([0.0, 0.0, s], [0.0, 0.0, s * (pen_z + radius)]))
+                }
+            }
+        }
     }
 }
 
@@ -259,6 +448,7 @@ mod tests {
                 temperature_k: 780.0,
                 collision_policy: ParticleCollisionPolicy::None,
                 max_particles,
+                ..ParticleEmitterDef::default()
             },
             position: [1.0, 2.0, 3.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -315,5 +505,46 @@ mod tests {
             emitter("second", 2, true, 1),
         ])
         .is_err());
+    }
+
+    #[test]
+    fn gravity_particles_collide_stick_kill_and_burst() {
+        let mut sim = ParticleSimulation::new(vec![]).unwrap();
+        let bounce_def = ParticleEmitterDef {
+            lifetime_s: 2.0,
+            initial_velocity_mps: [0.0, 0.0, 0.0],
+            velocity_spread_mps: [0.0; 3],
+            gravity_scale: 1.0,
+            restitution: 0.5,
+            friction: 0.2,
+            particle_radius_m: 0.05,
+            collision_policy: ParticleCollisionPolicy::Collide,
+            max_particles: 16,
+            ..ParticleEmitterDef::default()
+        };
+        sim.register_template("core:bounce".into(), bounce_def);
+        sim.spawn_burst("core:bounce", [0.0, 0.3, 0.0], [0.0, 0.0, 0.0], 2);
+        assert_eq!(sim.len(), 2);
+        for _ in 0..30 {
+            sim.step_with_collision(1.0 / 60.0, &[], |_, _| 0.0);
+        }
+        assert!(sim.render_instances().iter().all(|p| p.position[1] >= 0.049));
+
+        let kill_def = ParticleEmitterDef {
+            lifetime_s: 2.0,
+            initial_velocity_mps: [0.0, -5.0, 0.0],
+            velocity_spread_mps: [0.0; 3],
+            gravity_scale: 1.0,
+            particle_radius_m: 0.05,
+            collision_policy: ParticleCollisionPolicy::KillOnHit,
+            max_particles: 8,
+            ..ParticleEmitterDef::default()
+        };
+        sim.register_template("core:kill".into(), kill_def);
+        sim.spawn_burst("core:kill", [0.0, 0.2, 0.0], [0.0, -5.0, 0.0], 2);
+        for _ in 0..15 {
+            sim.step_with_collision(1.0 / 60.0, &[ParticleCollider::Box { center: [0.0, 0.0, 0.0], half_extents: [1.0, 0.05, 1.0] }], |_, _| 0.0);
+        }
+        assert_eq!(sim.len(), 2);
     }
 }

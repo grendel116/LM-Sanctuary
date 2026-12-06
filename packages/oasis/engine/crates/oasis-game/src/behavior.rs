@@ -235,6 +235,118 @@ struct ActiveStepOwned {
     step: BehaviorStep,
 }
 
+fn eval_actor_mind_script(
+    world: &SimWorld,
+    actor: &SimEntity,
+    player: &SimEntity,
+    in_dialogue: bool,
+    player_message: Option<&str>,
+    event_fn: &str,
+) -> Option<ActiveStepOwned> {
+    use oasis_core::records::SlmBrainConfig;
+    use oasis_core::scripts::ScriptEvent;
+    let att = actor.scripts.iter().find(|s| {
+        world.script_runtime.header(&s.id).is_some_and(|h| {
+            h.events.iter().any(|e| match event_fn {
+                "on_dialogue" => *e == ScriptEvent::OnDialogue,
+                _ => *e == ScriptEvent::OnTick,
+            })
+        })
+    })?;
+    let mut snap = BTreeMap::new();
+    let nearby_grooving = world.entities.iter().any(|e| {
+        e.ref_id != actor.ref_id
+            && e.posture.starts_with("grooving")
+            && dist_xz(actor.position, e.position) <= 5.0
+    });
+    let dist_m = dist_xz(actor.position, player.position);
+    snap.insert(("in_dialogue".to_string(), None), serde_json::json!(in_dialogue));
+    snap.insert(("nearby_grooving".to_string(), None), serde_json::json!(nearby_grooving));
+    snap.insert(("player_posture".to_string(), None), serde_json::json!(player.posture));
+    snap.insert(("player_distance_m".to_string(), None), serde_json::json!(dist_m));
+    snap.insert(("player_held_item".to_string(), None), serde_json::json!(""));
+    snap.insert(("actor_temp_k".to_string(), None), serde_json::json!(actor.material.temperature_k));
+    snap.insert(
+        ("player_message".to_string(), None),
+        serde_json::json!(player_message.unwrap_or("")),
+    );
+
+    let writes = world
+        .script_runtime
+        .call_event(&att.id, event_fn, att.params.clone(), snap)
+        .ok()?;
+
+    let mut proc_val: Option<PackageProcedure> = None;
+    let mut slm_directive: Option<String> = None;
+    let mut slm_allowed: Option<Vec<String>> = None;
+    let mut curious = false;
+    let mut special = false;
+
+    for w in writes {
+        match w.field.as_str() {
+            "procedure" => {
+                if let Ok(p) = serde_json::from_value::<PackageProcedure>(w.value) {
+                    proc_val = Some(p);
+                }
+            }
+            "slm_directive" => {
+                if let Some(s) = w.value.as_str() {
+                    slm_directive = Some(s.to_string());
+                }
+            }
+            "slm_allowed_actions" => {
+                if let Ok(v) = serde_json::from_value::<Vec<String>>(w.value) {
+                    slm_allowed = Some(v);
+                }
+            }
+            "curious" => curious = w.value.as_bool().unwrap_or(false),
+            "special" => special = w.value.as_bool().unwrap_or(false),
+            _ => {}
+        }
+    }
+
+    let procedure = proc_val.unwrap_or(PackageProcedure::DialogueConverse);
+    let card_id = att
+        .params
+        .get("card_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| actor.program_id.clone());
+    let decision_interval_s = att
+        .params
+        .get("decision_interval_s")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(25.0) as f32;
+    let brain = slm_directive.map(|goal_directive| SlmBrainConfig {
+        enabled: true,
+        card_id,
+        inline_persona: None,
+        goal_directive,
+        allowed_actions: slm_allowed.unwrap_or_else(|| vec!["core:act_stay".to_string()]),
+        action_priorities: BTreeMap::new(),
+        decision_interval_s: if in_dialogue { 0.0 } else { decision_interval_s },
+        speak_on_enter: false,
+    });
+    let step = BehaviorStep {
+        conditions: Vec::new(),
+        procedure,
+        slm_brain: brain.clone(),
+        curious,
+        special,
+    };
+    let pkg = BehaviorPackageDef {
+        editor_id: att.id.clone(),
+        display_name: att.id.clone(),
+        slm_brain: brain,
+        steps: vec![step.clone()],
+    };
+    Some(ActiveStepOwned {
+        pkg,
+        step_idx: 0,
+        step,
+    })
+}
+
 pub fn select_active_step<'a>(
     actor: &SimEntity,
     player: &SimEntity,
@@ -587,14 +699,29 @@ impl BehaviorSystem {
         // Winning package + step brain (step-level over package-level), kept
         // in sync with the runtime-tracked active step so SLM goals follow the
         // behavior that is actually executing.
-        let active = select_active_step(
+        let active_owned = eval_actor_mind_script(
+            world,
             actor,
             player.unwrap_or(actor),
-            &world.entities,
-            &world.behavior_packages,
             is_dialogue_turn,
-            false,
-        );
+            player_message.as_deref(),
+            if is_dialogue_turn { "on_dialogue" } else { "on_tick" },
+        )
+        .or_else(|| {
+            select_active_step(
+                actor,
+                player.unwrap_or(actor),
+                &world.entities,
+                &world.behavior_packages,
+                is_dialogue_turn,
+                false,
+            )
+            .map(|a| ActiveStepOwned {
+                pkg: a.pkg.clone(),
+                step_idx: a.step_idx,
+                step: a.step.clone(),
+            })
+        });
         let fallback_pkg = || {
             actor
                 .active_package_id
@@ -607,7 +734,7 @@ impl BehaviorSystem {
                         .and_then(|id| world.behavior_packages.get(id))
                 })
         };
-        let (pkg, brain) = match active {
+        let (pkg, brain) = match active_owned {
             Some(a) => {
                 let brain = a
                     .step
@@ -618,7 +745,7 @@ impl BehaviorSystem {
                 (Some(a.pkg), brain)
             }
             None => match fallback_pkg() {
-                Some(p) => (Some(p), p.slm_brain.clone().filter(|b| b.enabled)),
+                Some(p) => (Some(p.clone()), p.slm_brain.clone().filter(|b| b.enabled)),
                 None => (None, None),
             },
         };
@@ -853,7 +980,7 @@ impl BehaviorSystem {
                         e.controller,
                         Some(MindController::Program | MindController::LocalSlm)
                     )
-                    && !e.packages.is_empty()
+                    && (!e.packages.is_empty() || !e.scripts.is_empty())
             })
             .map(|e| e.ref_id.clone())
             .collect();
@@ -902,18 +1029,28 @@ impl BehaviorSystem {
                 }
                 continue;
             }
-            let Some(active) = select_active_step(
+            let Some(active) = eval_actor_mind_script(
+                world,
                 &actor,
                 &player,
-                &world.entities,
-                &world.behavior_packages,
                 in_dialogue,
-                player_weapon_drawn,
+                None,
+                "on_tick",
             )
-            .map(|a| ActiveStepOwned {
-                pkg: a.pkg.clone(),
-                step_idx: a.step_idx,
-                step: a.step.clone(),
+            .or_else(|| {
+                select_active_step(
+                    &actor,
+                    &player,
+                    &world.entities,
+                    &world.behavior_packages,
+                    in_dialogue,
+                    player_weapon_drawn,
+                )
+                .map(|a| ActiveStepOwned {
+                    pkg: a.pkg.clone(),
+                    step_idx: a.step_idx,
+                    step: a.step.clone(),
+                })
             })
             else {
                 // No eligible step anywhere: leave any contagion posture
@@ -1566,7 +1703,7 @@ pub fn apply_slm_action(
                 actor_ref_id,
                 actor.position,
                 18.0,
-                Some("pool_rim_01"),
+                Some("floor_01"),
                 None,
             ) {
                 let _ = world.apply_intent(
@@ -1738,6 +1875,7 @@ mod tests {
             volume_m3: 0.06,
             dimensions_m: [0.5, 1.68, 0.4],
             activators: vec![],
+            scripts: vec![],
             collision_flags: 0,
             plane: 0,
             state_open: false,
@@ -1776,6 +1914,8 @@ mod tests {
             kind: ActivatorKind::Interact,
             offset: [0.0, 0.0, 0.0],
             facing_yaw_deg: 0.0,
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             posture: None,
             equip_slot: None,
             weapon_class: None,

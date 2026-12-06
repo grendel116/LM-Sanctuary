@@ -444,6 +444,51 @@ def run_tests():
     assert sp_hist_item["shared_post"]["authorName"] == "Charlie"
     assert sp_hist_item["user_note"] == "Mood check"
 
+    # Cross-device program_id isolation: explicit program_id on /chat and /history
+    # never misdirects into whichever global active_program another client selected.
+    (TMP_PROGS / "yuki" / "sessions").mkdir(parents=True, exist_ok=True)
+    (TMP_PROGS / "yuki" / "yuki.json").write_text(
+        json.dumps({"data": {"name": "Yuki", "first_mes": "Hi, I am Yuki."}}),
+        encoding="utf-8",
+    )
+    assert client.post("/api/programs/select", json={"program_id": "yuki"}).status_code == 200
+    health_yuki = client.get("/api/mobile/health").get_json()
+    assert health_yuki["active_program"] == "yuki"
+    assert health_yuki["active_session"] == "default"
+
+    # Passive GET /history?program_id=aria reads aria without clobbering active_program=yuki
+    aria_ro_hist = client.get("/history?session_id=default&program_id=aria")
+    assert aria_ro_hist.status_code == 200
+    aria_ro_data = aria_ro_hist.get_json()
+    assert aria_ro_data["active_program"] == "aria"
+    assert aria_ro_data["character_name"] == "Aria Prime"
+    assert client.get("/api/mobile/health").get_json()["active_program"] == "yuki"
+
+    # Explicit POST /chat with program_id='aria' while server is on 'yuki' routes strictly to 'aria'
+    async def fake_scoped_run(session_id, new_message_text, *a, **kw):
+        assert st.runner.program_id == "aria"
+        await runner.append_message_to_session(session_id, "user", new_message_text, msg_id=kw.get("msg_id") or "usr_scoped_1")
+        await runner.append_message_to_session(
+            session_id, "program", "Aria heard you.", msg_id="prgm_scoped_1", sender_id="aria", sender_name="Aria Prime"
+        )
+        return "Aria heard you.", [], (kw.get("msg_id") or "usr_scoped_1"), "prgm_scoped_1"
+
+    with mock.patch.object(st.runner, "run_async", side_effect=fake_scoped_run), \
+         mock.patch.object(st, "build_generation_response", return_value=({"status": "ok"}, 200)):
+        scoped_res = client.post("/chat", json={
+            "program_id": "aria",
+            "session_id": "default",
+            "msg_id": "usr_scoped_1",
+            "message": "Hello Aria specifically",
+        })
+    assert scoped_res.status_code == 200
+    from sanctuary.utils.session_data import read_session_data
+    aria_default = read_session_data(str(TMP_PROGS / "aria" / "sessions" / "default.json"))
+    assert any(m.get("id") == "usr_scoped_1" for m in aria_default.get("messages", []))
+    assert not (TMP_PROGS / "yuki" / "sessions" / "default.json").exists()
+    shutil.rmtree(TMP_PROGS / "yuki", ignore_errors=True)
+    assert client.post("/api/programs/select", json={"program_id": "aria"}).status_code == 200
+
     # Rerolling the program reply via /edit preserves shared_post and user_note on the user message
     async def fake_reroll_llm_loop(*a, **kw):
         runner._upsert_history_message(

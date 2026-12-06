@@ -6,6 +6,8 @@ import { openUserModal } from '#shell/components/UserModal.js';
 import { createUserIconSvg } from '#shell/constants/avatars.js';
 import { toUnifiedItem } from '#fediverse/core/schema/unifiedItem.js';
 import { NEWTAB_URL, stripTrackingParams } from '#browser/core/urlPrivacy.js';
+import { parseSanctuaryUri } from '#shell/core/sanctuaryUri.js';
+import { openMediaLightbox } from '#sanctuary/components/PortraitGrid.js';
 import { refreshKeePassStatus, subscribeBrowserHostEvents } from '#browser/adapters/browserBridge.js';
 import { exchangeOAuthCode, verifyCredentials } from '#fediverse/queries/fediverse.js';
 import { completeMatrixOidcFlow } from '#fediverse/queries/matrix.js';
@@ -542,6 +544,11 @@ export function createAppShell(
   }
 
   function openExternalInBrowser(rawUrl, { activate = true, inSplit = false } = {}) {
+    const parsedSanctuary = parseSanctuaryUri(rawUrl);
+    if (parsedSanctuary && parsedSanctuary.kind !== 'newtab') {
+      void openSanctuaryUri(parsedSanctuary.uri);
+      return;
+    }
     const useStrip = browserStore.get().privacy.stripTrackingParams !== false;
     const cleanUrl = useStrip ? stripTrackingParams(rawUrl) : String(rawUrl || '').trim();
     if (!cleanUrl) return;
@@ -550,6 +557,42 @@ export function createAppShell(
     if (activate) {
       navigateToTab('browser');
     }
+  }
+
+  async function openSanctuaryUri(rawUri) {
+    const parsed = parseSanctuaryUri(rawUri);
+    if (!parsed) return false;
+    if (parsed.kind === 'newtab') {
+      ensureBrowserScreenMounted();
+      openBrowserTab(NEWTAB_URL, { activate: true });
+      navigateToTab('browser');
+      return true;
+    }
+    if (parsed.kind === 'form') {
+      navigateToTab('oasis');
+      const handle = ensureOasisScreenMounted();
+      await handle?.selectFormById?.(parsed.id);
+      return true;
+    }
+    if (parsed.kind === 'thread') {
+      if (isSanctuaryCollapsed) setSanctuaryCollapsed(false);
+      sanctuaryCtrl.switchProgram(parsed.programId, parsed.sessionId);
+      if (Number(globalThis.innerWidth || 1280) < 1024) {
+        navigateToTab('sanctuary');
+      }
+      return true;
+    }
+    if (parsed.kind === 'media') {
+      openMediaLightbox(`/images/media/${parsed.hash}${parsed.ext || ''}`, {
+        source: 'sanctuary',
+      });
+      return true;
+    }
+    if (parsed.kind === 'post') {
+      navigateToTab('home');
+      return true;
+    }
+    return false;
   }
 
   const sanctuaryDockPane = doc.createElement('div');
@@ -565,6 +608,7 @@ export function createAppShell(
   const sanctuaryCtrl = mountProgramThread(sanctuaryDockPane, {
     onOpenCompose: () => openCompose({}),
     onOpenPrograms: () => openProgramsPage(),
+    onOpenSanctuaryUri: (uri) => openSanctuaryUri(uri),
     onProgramChanged: () => {
       if (activeTab === 'messages') renderActiveScreen();
     },

@@ -1526,6 +1526,91 @@ impl XpbdWorld {
         best
     }
 
+    pub fn raycast_static_obstacles(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_dist: f32,
+    ) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        let mut consider = |t: f32| {
+            if t >= 0.0 && t <= max_dist && best.is_none_or(|b| t < b) {
+                best = Some(t);
+            }
+        };
+        for obs in &self.static_obstacles {
+            match *obs {
+                StaticObstacle::Box { center, half } => {
+                    let mut t_min = 0.0f32;
+                    let mut t_max = max_dist;
+                    let mut hit = true;
+                    for axis in 0..3 {
+                        let lo = center[axis] - half[axis];
+                        let hi = center[axis] + half[axis];
+                        if dir[axis].abs() < 1e-6 {
+                            if origin[axis] < lo || origin[axis] > hi {
+                                hit = false;
+                                break;
+                            }
+                        } else {
+                            let inv = 1.0 / dir[axis];
+                            let mut t0 = (lo - origin[axis]) * inv;
+                            let mut t1 = (hi - origin[axis]) * inv;
+                            if t0 > t1 {
+                                std::mem::swap(&mut t0, &mut t1);
+                            }
+                            t_min = t_min.max(t0);
+                            t_max = t_max.min(t1);
+                            if t_min > t_max {
+                                hit = false;
+                                break;
+                            }
+                        }
+                    }
+                    if hit {
+                        consider(t_min);
+                    }
+                }
+                StaticObstacle::Cylinder {
+                    center,
+                    radius,
+                    half_height,
+                } => {
+                    let ox = origin[0] - center[0];
+                    let oz = origin[2] - center[2];
+                    let a = dir[0] * dir[0] + dir[2] * dir[2];
+                    let b = 2.0 * (ox * dir[0] + oz * dir[2]);
+                    let c = ox * ox + oz * oz - radius * radius;
+                    let y_lo = center[1] - half_height;
+                    let y_hi = center[1] + half_height;
+                    if a > 1e-8 {
+                        let disc = b * b - 4.0 * a * c;
+                        if disc >= 0.0 {
+                            let sd = disc.sqrt();
+                            for t in [(-b - sd) / (2.0 * a), (-b + sd) / (2.0 * a)] {
+                                let y = origin[1] + dir[1] * t;
+                                if y >= y_lo && y <= y_hi {
+                                    consider(t);
+                                }
+                            }
+                        }
+                    }
+                    if dir[1].abs() > 1e-6 {
+                        for cap_y in [y_lo, y_hi] {
+                            let t = (cap_y - origin[1]) / dir[1];
+                            let hx = origin[0] + dir[0] * t - center[0];
+                            let hz = origin[2] + dir[2] * t - center[2];
+                            if hx * hx + hz * hz <= radius * radius {
+                                consider(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
     pub fn add_actor_impact(&mut self, actor_idx: usize, impulse_local: [f32; 3]) {
         if let Some(actor) = self.actors.get_mut(actor_idx) {
             actor.impact_vel = add3(actor.impact_vel, impulse_local);
@@ -2114,8 +2199,8 @@ impl XpbdWorld {
 
         // Solid perimeter wall & alcove AABBs with smooth Euclidean corner push-out (no teleport snaps)
         let wall_boxes: [([f32; 2], [f32; 2]); 10] = [
-            // South wall (solid across full width)
-            ([-9.5, 7.0], [9.5, 9.5]),
+            // Solid South wall behind sealed stone door
+            ([-9.5, wall_half], [9.5, 9.5]),
             // North wall left/right flanks + alcove back wall
             ([-9.5, -9.5], [-bay_half, -wall_half]),
             ([bay_half, -9.5], [9.5, -wall_half]),

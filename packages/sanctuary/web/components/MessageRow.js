@@ -12,6 +12,7 @@ import {
   openMediaLightbox,
   updatePortraitGridToolbar,
 } from '#sanctuary/components/PortraitGrid.js';
+import { parseSanctuaryUri } from '#shell/core/sanctuaryUri.js';
 
 export const LIVE_ROW_SELECTOR = '.message-row:not(#welcome-message):not(.typing-row):not(.thought-row)';
 
@@ -635,6 +636,156 @@ export function highlightQuotedDialogue(rootEl) {
   }
 }
 
+const SLASH_COMMAND_INLINE_RE = /(^|[\s([{"“'])(\/[a-zA-Z][a-zA-Z0-9_-]{1,31})(?=$|[\s,;!?)\]"”']|\.(?![a-zA-Z0-9_/]))/g;
+const SLASH_COMMAND_EXACT_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]{1,31}$/;
+
+function createSlashCommandPill(doc, token) {
+  const cmdName = token.slice(1);
+  const pill = doc.createElement('span');
+  pill.className = 'slash-command-pill';
+  pill.dataset.command = cmdName.toLowerCase();
+  const sigil = doc.createElement('span');
+  sigil.className = 'slash-command-sigil';
+  sigil.textContent = '/';
+  pill.append(sigil, doc.createTextNode(cmdName));
+  return pill;
+}
+
+function splitSlashCommandsInTextNode(textNode) {
+  const doc = globalThis.document;
+  const text = textNode.nodeValue || '';
+  SLASH_COMMAND_INLINE_RE.lastIndex = 0;
+  if (!SLASH_COMMAND_INLINE_RE.test(text) || !textNode.parentNode) return;
+  SLASH_COMMAND_INLINE_RE.lastIndex = 0;
+
+  const frag = doc.createDocumentFragment();
+  let lastIdx = 0;
+  for (const match of text.matchAll(SLASH_COMMAND_INLINE_RE)) {
+    const prefix = match[1] || '';
+    const token = match[2];
+    const tokenStart = match.index + prefix.length;
+    if (tokenStart > lastIdx) {
+      frag.appendChild(doc.createTextNode(text.slice(lastIdx, tokenStart)));
+    }
+    frag.appendChild(createSlashCommandPill(doc, token));
+    lastIdx = tokenStart + token.length;
+  }
+  if (lastIdx < text.length) {
+    frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+  }
+  textNode.parentNode.replaceChild(frag, textNode);
+}
+
+export function highlightSlashCommands(rootEl) {
+  if (!rootEl) return;
+  const doc = globalThis.document;
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 1) {
+      const tag = node.tagName?.toLowerCase?.();
+      if (
+        tag === 'pre' ||
+        tag === 'a' ||
+        tag === 'button' ||
+        tag === 'textarea' ||
+        tag === 'details' ||
+        tag === 'summary' ||
+        node.classList?.contains?.('antigravity-logs-container') ||
+        node.classList?.contains?.('slash-command-pill')
+      ) {
+        return;
+      }
+      if (tag === 'code') {
+        const trimmed = (node.textContent || '').trim();
+        if (SLASH_COMMAND_EXACT_RE.test(trimmed)) {
+          const cmdName = trimmed.slice(1);
+          node.classList.add('slash-command-pill');
+          node.dataset.command = cmdName.toLowerCase();
+          const sigil = doc.createElement('span');
+          sigil.className = 'slash-command-sigil';
+          sigil.textContent = '/';
+          node.replaceChildren(sigil, doc.createTextNode(cmdName));
+        }
+        return;
+      }
+      for (const child of [...node.childNodes]) {
+        walk(child);
+      }
+    } else if (node.nodeType === 3) {
+      splitSlashCommandsInTextNode(node);
+    }
+  };
+  for (const child of [...rootEl.childNodes]) {
+    walk(child);
+  }
+}
+
+const SANCTUARY_URI_INLINE_RE = /\bsanctuary:\/\/(?:form|post|media|thread)\/[a-zA-Z0-9_.:/-]{1,512}/gi;
+
+export function highlightSanctuaryUris(rootEl, ctx = {}) {
+  if (!rootEl) return;
+  const doc = globalThis.document;
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 1) {
+      const tag = node.tagName?.toLowerCase?.();
+      if (
+        tag === 'pre' ||
+        tag === 'a' ||
+        tag === 'button' ||
+        tag === 'textarea' ||
+        tag === 'details' ||
+        tag === 'summary' ||
+        node.classList?.contains?.('antigravity-logs-container') ||
+        node.classList?.contains?.('sanctuary-uri-link')
+      ) {
+        return;
+      }
+      for (const child of [...node.childNodes]) {
+        walk(child);
+      }
+    } else if (node.nodeType === 3) {
+      const text = node.nodeValue || '';
+      SANCTUARY_URI_INLINE_RE.lastIndex = 0;
+      if (!SANCTUARY_URI_INLINE_RE.test(text) || !node.parentNode) return;
+      SANCTUARY_URI_INLINE_RE.lastIndex = 0;
+
+      const frag = doc.createDocumentFragment();
+      let lastIdx = 0;
+      let matchedAny = false;
+      for (const match of text.matchAll(SANCTUARY_URI_INLINE_RE)) {
+        const rawCandidate = match[0].replace(/[.,;!?)\]]+$/, '');
+        const parsed = parseSanctuaryUri(rawCandidate);
+        if (!parsed) continue;
+        matchedAny = true;
+        if (match.index > lastIdx) {
+          frag.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
+        }
+        const link = doc.createElement('a');
+        link.className = 'sanctuary-uri-link';
+        link.href = parsed.uri;
+        link.dataset.sanctuaryKind = parsed.kind;
+        link.textContent = parsed.uri;
+        link.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          ctx.onOpenSanctuaryUri?.(parsed.uri, parsed);
+        });
+        frag.appendChild(link);
+        lastIdx = match.index + rawCandidate.length;
+      }
+      if (!matchedAny) return;
+      if (lastIdx < text.length) {
+        frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+      }
+      node.parentNode.replaceChild(frag, node);
+    }
+  };
+  for (const child of [...rootEl.childNodes]) {
+    walk(child);
+  }
+}
+
 const _SPECIAL_FENCE_RE = /```(sanctuary-plan|sanctuary-widget)[ \t]*\r?\n([\s\S]*?)```/gi;
 const _WIDGET_IFRAMES = new Set();
 let _widgetResizeListenerBound = false;
@@ -687,7 +838,7 @@ function splitSpecialFenceSegments(rawText) {
   return segments;
 }
 
-function renderMarkdownSegmentInto(element, rawText) {
+function renderMarkdownSegmentInto(element, rawText, ctx = {}) {
   const doc = globalThis.document;
   if (typeof globalThis.marked?.parse === 'function') {
     try {
@@ -702,6 +853,8 @@ function renderMarkdownSegmentInto(element, rawText) {
         }
       }
       highlightQuotedDialogue(element);
+      highlightSlashCommands(element);
+      highlightSanctuaryUris(element, ctx);
       return;
     } catch {
       // Fall through to plain paragraph nodes
@@ -715,6 +868,8 @@ function renderMarkdownSegmentInto(element, rawText) {
   });
   element.replaceChildren(...nodes);
   highlightQuotedDialogue(element);
+  highlightSlashCommands(element);
+  highlightSanctuaryUris(element, ctx);
 }
 
 function createSanctuaryPlanCard(doc, planMarkdown, msg, ctx = {}) {
@@ -796,7 +951,7 @@ function createSanctuaryWidgetEmbed(doc, widgetHtml) {
 function renderMarkdownInto(element, rawText, msg = null, ctx = {}) {
   const segments = splitSpecialFenceSegments(rawText);
   if (!segments) {
-    renderMarkdownSegmentInto(element, rawText);
+    renderMarkdownSegmentInto(element, rawText, ctx);
     return;
   }
   const doc = globalThis.document;
@@ -809,7 +964,7 @@ function renderMarkdownInto(element, rawText, msg = null, ctx = {}) {
     } else {
       const wrap = doc.createElement('div');
       wrap.className = 'markdown-segment';
-      renderMarkdownSegmentInto(wrap, seg.content);
+      renderMarkdownSegmentInto(wrap, seg.content, ctx);
       nodes.push(wrap);
     }
   }

@@ -606,3 +606,132 @@ test('programThread closes user edit immediately, stops active turn before savin
     dom.restore();
   }
 });
+
+test('programThread syncs remote active_program changes without reverting on window focus and scopes /chat by program_id', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetOutboxForTests();
+  resetSessionStoreForTests();
+  resetConnectionStoreForTests();
+
+  let serverActiveProgram = 'sebile';
+  const selectCalls = [];
+  const historyUrls = [];
+  const chatBodies = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/api/mobile/health')) {
+      return jsonResponse({
+        status: 'online',
+        active_program: serverActiveProgram,
+        active_session: 'default',
+        programs: [
+          { id: 'sebile', name: 'Sebile', theme: { primary_accent: '#9370db' } },
+          { id: 'yuki', name: 'Yuki', theme: { primary_accent: '#4ea8de' } },
+        ],
+      });
+    }
+    if (u.endsWith('/api/programs/select')) {
+      const body = JSON.parse(init?.body || '{}');
+      selectCalls.push(body.program_id);
+      serverActiveProgram = body.program_id;
+      return jsonResponse({ status: 'success', active: serverActiveProgram });
+    }
+    if (u.includes('/history')) {
+      historyUrls.push(u);
+      const parsed = new URL(u, 'http://127.0.0.1:5000');
+      const reqProg = parsed.searchParams.get('program_id') || serverActiveProgram;
+      return jsonResponse({
+        active_program: reqProg,
+        character_name: reqProg === 'yuki' ? 'Yuki' : 'Sebile',
+        history: [
+          { id: `m_${reqProg}`, role: 'program', sender_id: reqProg, text: `Hello from ${reqProg}`, timestamp: 100 },
+        ],
+        state: { name: 'calm' },
+      });
+    }
+    if (u.endsWith('/models')) {
+      return jsonResponse({ models: [{ value: 'local-llm', label: 'Local LLM' }], status: { temperature: 0.9 } });
+    }
+    if (u.endsWith('/api/config')) {
+      return jsonResponse({ active_user: 'builder', program_moods: {} });
+    }
+    if (u.endsWith('/chat') && init.method === 'POST') {
+      const body = JSON.parse(init?.body || '{}');
+      chatBodies.push(body);
+      return jsonResponse({
+        message: { id: 'prgm_yuki_1', role: 'program', sender_id: body.program_id, text: 'Yuki reply.', timestamp: 101 },
+        state: { name: 'calm' },
+      });
+    }
+    if (u.includes('/api/session_tool_calls')) {
+      return jsonResponse({ pending: null });
+    }
+    return jsonResponse({});
+  };
+
+  let ctrl = null;
+  const programChangedEvents = [];
+  try {
+    connectionStore.set({
+      mode: 'online',
+      nodeUrl: 'http://127.0.0.1:5000',
+      activeProgram: 'sebile',
+      activeSession: 'default',
+      programs: [
+        { id: 'sebile', name: 'Sebile', theme: { primary_accent: '#9370db' } },
+        { id: 'yuki', name: 'Yuki', theme: { primary_accent: '#4ea8de' } },
+      ],
+    });
+
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    ctrl = mountProgramThread(host, {
+      programId: 'sebile',
+      sessionId: 'default',
+      onProgramChanged: (progId, sessId) => programChangedEvents.push(`${progId}:${sessId}`),
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ctrl.getCurrentProgramId(), 'sebile');
+    assert.ok(historyUrls.some((u) => u.includes('program_id=sebile')));
+    assert.equal(selectCalls.length, 0);
+
+    // Mobile switches the server active program to 'yuki' -> health update arrives on Desktop
+    serverActiveProgram = 'yuki';
+    connectionStore.set({ activeProgram: 'yuki', activeSession: 'default' });
+    await new Promise((r) => setTimeout(r, 35));
+
+    assert.equal(ctrl.getCurrentProgramId(), 'yuki');
+    assert.equal(host.querySelector('#user-input').placeholder, 'Ask Yuki');
+    assert.ok(host.querySelector('#chat-container').textContent.includes('Hello from yuki'));
+    assert.ok(programChangedEvents.includes('yuki:default'));
+    // Desktop must NOT call /api/programs/select with 'sebile' when window regains focus
+    globalThis.window?.dispatchEvent?.(new Event('focus'));
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(selectCalls, []);
+
+    // Sending a message includes explicit program_id: 'yuki'
+    const textarea = host.querySelector('#user-input');
+    const form = host.querySelector('#input-area');
+    textarea.value = 'Hey Yuki';
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 35));
+
+    assert.equal(chatBodies.length, 1);
+    assert.equal(chatBodies[0].program_id, 'yuki');
+    assert.equal(chatBodies[0].message, 'Hey Yuki');
+  } finally {
+    ctrl?.destroy();
+    globalThis.fetch = prevFetch;
+    resetAuthStoreForTests();
+    resetOutboxForTests();
+    resetSessionStoreForTests();
+    resetConnectionStoreForTests();
+    resetMemoryStorageForTests();
+    dom.restore();
+  }
+});

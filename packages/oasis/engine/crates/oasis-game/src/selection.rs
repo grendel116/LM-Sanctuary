@@ -1,10 +1,10 @@
 use crate::camera::SkyrimCamera;
-use crate::game_state::EquippedWeapon;
-use oasis_core::records::{ActivatorKind, MindController, SelectionConfig};
+use crate::game_state::{EquippedWeapon, FlyingArrow};
+use oasis_core::records::{ActivatorKind, AmmoSpec, MindController, SelectionConfig};
 use oasis_core::skeleton::quat_rotate_vec3;
 use oasis_core::xpbd::{StaticObstacle, XpbdWorld};
 use oasis_sim::{SimEntity, SimWorld};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub enum SelectionAction {
@@ -22,6 +22,16 @@ pub enum SelectionAction {
     WarmHands,
     InspectGate,
     PickupWearable(String),
+    PickupAmmo {
+        ref_id: String,
+        projectile_id: String,
+        display_name: String,
+        count: u32,
+    },
+    RecoverArrow {
+        arrow_index: usize,
+        projectile_id: String,
+    },
     ToggleCandle {
         light_ref_id: String,
         emitter_ref_id: String,
@@ -377,6 +387,7 @@ fn find_lift_body_for_entity(xpbd: &XpbdWorld, ref_id: &str, is_actor: bool) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_selection(
     state: &mut SelectionState,
     cfg: &SelectionConfig,
@@ -388,9 +399,11 @@ pub fn evaluate_selection(
     sneaking: bool,
     player_equipped: Option<&EquippedWeapon>,
     picked_up_items: &BTreeSet<String>,
+    ammo_items: &BTreeMap<String, AmmoSpec>,
+    flying_arrows: &[FlyingArrow],
     dt: f32,
 ) {
-    evaluate_selection_entities(
+    evaluate_selection_with_ammo(
         state,
         cfg,
         &world.entities,
@@ -402,6 +415,8 @@ pub fn evaluate_selection(
         sneaking,
         player_equipped,
         picked_up_items,
+        ammo_items,
+        flying_arrows,
         dt,
     );
 }
@@ -419,6 +434,42 @@ pub fn evaluate_selection_entities(
     sneaking: bool,
     player_equipped: Option<&EquippedWeapon>,
     picked_up_items: &BTreeSet<String>,
+    dt: f32,
+) {
+    let empty_ammo = BTreeMap::new();
+    evaluate_selection_with_ammo(
+        state,
+        cfg,
+        entities,
+        bounds_m,
+        xpbd,
+        camera,
+        player_pos,
+        player_head_world,
+        sneaking,
+        player_equipped,
+        picked_up_items,
+        &empty_ammo,
+        &[],
+        dt,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_selection_with_ammo(
+    state: &mut SelectionState,
+    cfg: &SelectionConfig,
+    entities: &[SimEntity],
+    bounds_m: [f32; 3],
+    xpbd: &XpbdWorld,
+    camera: &SkyrimCamera,
+    player_pos: [f32; 3],
+    player_head_world: [f32; 3],
+    sneaking: bool,
+    player_equipped: Option<&EquippedWeapon>,
+    picked_up_items: &BTreeSet<String>,
+    ammo_items: &BTreeMap<String, AmmoSpec>,
+    flying_arrows: &[FlyingArrow],
     dt: f32,
 ) {
     let pov_enabled = if camera.first_person {
@@ -501,7 +552,7 @@ pub fn evaluate_selection_entities(
                 title: ent.display_name.clone(),
                 item_info: if cfg.widget.show_item_info {
                     if lift_body_idx.is_some() {
-                        Some("Hold F: Lift".to_string())
+                        Some("Hold F: Tug".to_string())
                     } else {
                         None
                     }
@@ -509,7 +560,7 @@ pub fn evaluate_selection_entities(
                     None
                 },
                 window_prompt: if lift_body_idx.is_some() {
-                    format!("[F] Activate {} (Hold: Lift)", ent.display_name)
+                    format!("[F] Talk to {} (Hold: Tug)", ent.display_name)
                 } else {
                     format!("[F] Activate {}", ent.display_name)
                 },
@@ -612,6 +663,8 @@ pub fn evaluate_selection_entities(
                                 class,
                                 grip_offset: act.offset,
                                 grip_euler_deg: act.grip_euler_deg,
+                                attach_offset: act.attach_offset,
+                                attach_euler_deg: act.attach_euler_deg,
                                 mass_kg: ent.mass_kg,
                             };
                             let liftable = lift_body_idx.is_some();
@@ -637,6 +690,27 @@ pub fn evaluate_selection_entities(
                                     format!("[F] Equip {}", act.prompt)
                                 },
                                 SelectionAction::EquipWeapon(eq),
+                            )
+                        } else if let Some(ammo) = ammo_items.get(&ent.base_editor_id) {
+                            (
+                                1.0,
+                                0.28,
+                                false,
+                                "Take".to_string(),
+                                "F".to_string(),
+                                format!("{} ({})", act.prompt, ammo.count),
+                                if cfg.widget.show_item_info {
+                                    Some(format!("{} Arrows", ammo.count))
+                                } else {
+                                    None
+                                },
+                                format!("[F] Take {} (+{})", act.prompt, ammo.count),
+                                SelectionAction::PickupAmmo {
+                                    ref_id: ent.ref_id.clone(),
+                                    projectile_id: ammo.projectile_id.clone(),
+                                    display_name: act.prompt.clone(),
+                                    count: ammo.count,
+                                },
                             )
                         } else {
                             if lift_body_idx.is_none() {
@@ -752,6 +826,7 @@ pub fn evaluate_selection_entities(
                         } else if ent.kind == "Architecture"
                             || ent.base_editor_id == "core:object_stone_door"
                         {
+                            let verb = if ent.state_open { "Close" } else { "Open" };
                             let clean_title = act
                                 .prompt
                                 .strip_prefix("Inspect ")
@@ -761,11 +836,15 @@ pub fn evaluate_selection_entities(
                                 0.55,
                                 0.45,
                                 true,
-                                "Inspect".to_string(),
+                                verb.to_string(),
                                 "F".to_string(),
                                 clean_title,
-                                Some("Sealed Portal · Next Exploration Zone".to_string()),
-                                format!("[F] {}", act.prompt),
+                                Some(if ent.state_open {
+                                    "Portal Open · Inward Castle".to_string()
+                                } else {
+                                    "Stone Gate · Inward Castle".to_string()
+                                }),
+                                format!("[F] {verb} {}", ent.display_name),
                                 SelectionAction::InspectGate,
                             )
                         } else {
@@ -851,6 +930,49 @@ pub fn evaluate_selection_entities(
             ) {
                 scored.push(c);
             }
+        }
+    }
+
+    for (arrow_index, arr) in flying_arrows.iter().enumerate() {
+        if !arr.stuck || !arr.recoverable {
+            continue;
+        }
+        let target = FocusedTarget {
+            key: format!("arrow_{arrow_index}"),
+            host_ref_id: format!("arrow_{arrow_index}"),
+            anchor_world: arr.pos,
+            widget_world: [arr.pos[0], arr.pos[1] + 0.12, arr.pos[2]],
+            action_verb: "Recover".to_string(),
+            key_hint: "F".to_string(),
+            title: "Wooden Arrow".to_string(),
+            item_info: None,
+            window_prompt: "[F] Recover Arrow".to_string(),
+            action: SelectionAction::RecoverArrow {
+                arrow_index,
+                projectile_id: arr.projectile_id.clone(),
+            },
+            lift_body_idx: None,
+            lift_local_anchor: [0.0; 3],
+            heavy_unliftable_mass_kg: None,
+        };
+        if let Some(c) = score_candidate(
+            target,
+            0.20,
+            0.95,
+            false,
+            false,
+            arr.pos,
+            player_chest,
+            fwd_xz,
+            cam_eye,
+            sight_dir,
+            max_angle,
+            cfg.max_interaction_range_m,
+            cfg,
+            state.previous_key.as_deref(),
+            xpbd,
+        ) {
+            scored.push(c);
         }
     }
 
@@ -1077,6 +1199,7 @@ mod tests {
             volume_m3: 0.05,
             dimensions_m: [0.5, 0.5, 0.5],
             activators,
+            scripts: Vec::new(),
             collision_flags: 0,
             plane: 0,
             state_open: false,
@@ -1120,6 +1243,8 @@ mod tests {
                     kind: ActivatorKind::Sit,
                     offset: [0.78, 0.14, -3.16],
                     facing_yaw_deg: 0.0,
+                    attach_offset: [0.0, 0.0, 0.0],
+                    attach_euler_deg: [0.0, 0.0, 0.0],
                     posture: Some("sitting_poolside".to_string()),
                     equip_slot: None,
                     weapon_class: None,
@@ -1143,6 +1268,8 @@ mod tests {
                         kind: ActivatorKind::Sit,
                         offset: [0.0, 0.09, 0.08],
                         facing_yaw_deg: 0.0,
+                        attach_offset: [0.0, 0.0, 0.0],
+                        attach_euler_deg: [0.0, 0.0, 0.0],
                         posture: Some("sitting_lounge".to_string()),
                         equip_slot: None,
                         weapon_class: None,
@@ -1157,6 +1284,8 @@ mod tests {
                         kind: ActivatorKind::Sit,
                         offset: [0.80, 0.09, 0.08],
                         facing_yaw_deg: 0.0,
+                        attach_offset: [0.0, 0.0, 0.0],
+                        attach_euler_deg: [0.0, 0.0, 0.0],
                         posture: Some("sitting_lounge".to_string()),
                         equip_slot: None,
                         weapon_class: None,
@@ -1176,6 +1305,8 @@ mod tests {
                 [0.78, 0.50, -4.55],
                 0.2,
                 vec![ObjectActivator {
+                    attach_offset: [0.0, 0.0, 0.0],
+                    attach_euler_deg: [0.0, 0.0, 0.0],
                     id: "toggle_silk_wrap".to_string(),
                     kind: ActivatorKind::Interact,
                     offset: [0.0, 0.04, 0.0],
@@ -1198,6 +1329,8 @@ mod tests {
                 [0.90, 0.56, -4.55],
                 0.4,
                 vec![ObjectActivator {
+                    attach_offset: [0.0, 0.0, 0.0],
+                    attach_euler_deg: [0.0, 0.0, 0.0],
                     id: "grab_pillow".to_string(),
                     kind: ActivatorKind::Pickup,
                     offset: [0.0, 0.0, 0.0],
@@ -1251,6 +1384,8 @@ mod tests {
             [0.0, 1.45, -1.4],
             1.0,
             vec![ObjectActivator {
+                attach_offset: [0.0, 0.0, 0.0],
+                attach_euler_deg: [0.0, 0.0, 0.0],
                 id: "display_slot".to_string(),
                 kind: ActivatorKind::DisplayMount,
                 offset: [0.0, 0.0, 0.0],
@@ -1273,6 +1408,8 @@ mod tests {
             [0.0, 0.0, 0.0],
             1.0,
             vec![ObjectActivator {
+                attach_offset: [0.0, 0.0, 0.0],
+                attach_euler_deg: [0.0, 0.0, 0.0],
                 id: "equip_sword".to_string(),
                 kind: ActivatorKind::Pickup,
                 offset: [0.0, 0.0, 0.0],
@@ -1288,6 +1425,8 @@ mod tests {
             }],
         );
         let weapon = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: weapon_entity.ref_id.clone(),
             base_editor_id: weapon_entity.base_editor_id.clone(),
             mesh_path: String::new(),
@@ -1584,6 +1723,8 @@ mod tests {
             [-6.0, 0.45, -5.2],
             0.4,
             vec![ObjectActivator {
+                attach_offset: [0.0, 0.0, 0.0],
+                attach_euler_deg: [0.0, 0.0, 0.0],
                 id: "grab_pillow".to_string(),
                 kind: ActivatorKind::Pickup,
                 offset: [0.0, 0.0, 0.0],

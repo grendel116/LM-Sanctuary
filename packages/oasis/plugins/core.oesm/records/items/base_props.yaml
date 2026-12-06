@@ -7,10 +7,9 @@
     mesh_archetype: "cushion_round"
     mesh_path: "meshes/furniture/plush_cushion.glb"
     dimensions_m: [0.66, 0.22, 0.66]
-    activators:
-      - id: "grab_pillow"
-        activator: "core:activator_pickup_cushion"
-        offset: [0.0, 0.0, 0.0]
+    scripts:
+      - id: "core:script_pickup"
+        params: { id: "grab_pillow", prompt: "Plush Cushion", offset: [0.0, 0.0, 0.0] }
     parts:
       cover:
         material_mg: { Bio: 160000, HC: 80000 }
@@ -27,10 +26,9 @@
     mesh_archetype: "warhammer_heavy_01"
     mesh_path: "meshes/weapons/runed_warhammer.glb"
     dimensions_m: [0.28, 1.35, 0.14]
-    activators:
-      - id: "grip_haft"
-        activator: "core:activator_equip_warhammer"
-        offset: [0.0, 0.08, 0.0]
+    scripts:
+      - id: "core:script_equip_weapon"
+        params: { id: "grip_haft", prompt: "Runed Warhammer", equip_slot: "right_hand", weapon_class: "long", grip_euler_deg: [72.0, 0.0, -24.0], offset: [0.0, 0.08, 0.0] }
     parts:
       head:
         material_mg: { Fe: 4200000, C: 150000 }
@@ -50,10 +48,9 @@
     mesh_archetype: "silk_wrap_folded"
     mesh_path: "meshes/armor/silk_wrap_folded.glb"
     dimensions_m: [0.42, 0.09, 0.32]
-    activators:
-      - id: "toggle_silk_wrap"
-        activator: "core:activator_wear_silk_wrap"
-        offset: [0.0, 0.04, 0.0]
+    scripts:
+      - id: "core:script_wear_garment"
+        params: { id: "toggle_silk_wrap", prompt: "Wear Silk Sanctuary Wrap", offset: [0.0, 0.04, 0.0] }
     parts:
       silk:
         material_mg: { Bio: 120000, HC: 60000 }
@@ -69,10 +66,9 @@
     mesh_archetype: "basalt_cairn"
     mesh_path: "meshes/props/basalt_cairn.glb"
     dimensions_m: [0.68, 0.42, 0.62]
-    activators:
-      - id: "grab_cairn"
-        activator: "core:activator_pickup_cairn"
-        offset: [0.0, 0.05, 0.0]
+    scripts:
+      - id: "core:script_pickup"
+        params: { id: "grab_cairn", prompt: "Basalt Mineral Deposit", offset: [0.0, 0.05, 0.0] }
     parts:
       stone_cluster:
         material_mg: { AlSi: 4500000, Fe: 1800000 }
@@ -99,20 +95,6 @@
         material_mg: { Bio: 4500000, HC: 250000 }
         pigment_rgb: [0.24, 0.12, 0.065]
         finish_roughness: 0.54
-- record_type: "Object"
-  local_id: 0x00010C
-  editor_id: "core:object_menorah_candles"
-  keywords: ["core:kw_furniture"]
-  data:
-    display_name: "Menorah Candles"
-    mesh_archetype: "menorah_candles"
-    mesh_path: "meshes/furniture/menorah_candles.glb"
-    dimensions_m: [0.50, 0.14, 0.05]
-    parts:
-      wax:
-        material_mg: { Bio: 85000, HC: 15000 }
-        pigment_rgb: [0.91, 0.84, 0.67]
-        finish_roughness: 0.76
 - record_type: "Item"
   local_id: 0x00010E
   editor_id: "core:item_candle_menorah"
@@ -123,44 +105,107 @@
     mesh_archetype: "candle_menorah"
     mesh_path: "meshes/furniture/candle_menorah.glb"
     dimensions_m: [0.55, 0.51, 0.30]
-    activators:
-      - id: "light_middle_candle"
-        activator: "core:activator_light_candle"
-        offset: [0.0, 0.68, 0.0]
-        target_light_ref_id: "menorah_candle_middle_light"
-        target_emitter_ref_id: "menorah_candle_middle_emitter"
-      - id: "light_left_inner_candle"
-        activator: "core:activator_light_candle"
-        offset: [-0.08, 0.60, 0.0]
-        target_light_ref_id: "menorah_candle_left_inner_light"
-        target_emitter_ref_id: "menorah_candle_left_inner_emitter"
-      - id: "light_right_inner_candle"
-        activator: "core:activator_light_candle"
-        offset: [0.08, 0.60, 0.0]
-        target_light_ref_id: "menorah_candle_right_inner_light"
-        target_emitter_ref_id: "menorah_candle_right_inner_emitter"
-      - id: "light_left_middle_candle"
-        activator: "core:activator_light_candle"
-        offset: [-0.16, 0.60, 0.0]
-        target_light_ref_id: "menorah_candle_left_mid_light"
-        target_emitter_ref_id: "menorah_candle_left_mid_emitter"
-      - id: "light_right_middle_candle"
-        activator: "core:activator_light_candle"
-        offset: [0.16, 0.60, 0.0]
-        target_light_ref_id: "menorah_candle_right_mid_light"
-        target_emitter_ref_id: "menorah_candle_right_mid_emitter"
-      - id: "light_far_left_candle"
-        activator: "core:activator_light_candle"
-        offset: [-0.24, 0.60, 0.0]
-        target_light_ref_id: "menorah_candle_far_left_light"
-        target_emitter_ref_id: "menorah_candle_far_left_emitter"
-      - id: "light_far_right_candle"
-        activator: "core:activator_light_candle"
-        offset: [0.24, 0.60, 0.0]
-        target_light_ref_id: "menorah_candle_far_right_light"
-        target_emitter_ref_id: "menorah_candle_far_right_emitter"
+    lights:
+      - id: "candle_middle_light"
+        base: "core:light_candle_flame"
+        offset_m: [0.0, 0.68, 0.0]
+        enabled: false
+      - id: "candle_left_inner_light"
+        base: "core:light_candle_flame"
+        offset_m: [-0.08, 0.60, 0.0]
+        enabled: false
+      - id: "candle_right_inner_light"
+        base: "core:light_candle_flame"
+        offset_m: [0.08, 0.60, 0.0]
+        enabled: false
+      - id: "candle_left_mid_light"
+        base: "core:light_candle_flame"
+        offset_m: [-0.16, 0.60, 0.0]
+        enabled: false
+      - id: "candle_right_mid_light"
+        base: "core:light_candle_flame"
+        offset_m: [0.16, 0.60, 0.0]
+        enabled: false
+      - id: "candle_far_left_light"
+        base: "core:light_candle_flame"
+        offset_m: [-0.24, 0.60, 0.0]
+        enabled: false
+      - id: "candle_far_right_light"
+        base: "core:light_candle_flame"
+        offset_m: [0.24, 0.60, 0.0]
+        enabled: false
+    particles:
+      - id: "candle_middle_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [0.0, 0.64, 0.0]
+        enabled: false
+      - id: "candle_left_inner_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [-0.08, 0.56, 0.0]
+        enabled: false
+      - id: "candle_right_inner_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [0.08, 0.56, 0.0]
+        enabled: false
+      - id: "candle_left_mid_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [-0.16, 0.56, 0.0]
+        enabled: false
+      - id: "candle_right_mid_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [0.16, 0.56, 0.0]
+        enabled: false
+      - id: "candle_far_left_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [-0.24, 0.56, 0.0]
+        enabled: false
+      - id: "candle_far_right_emitter"
+        base: "core:particle_candle_flame"
+        offset_m: [0.24, 0.56, 0.0]
+        enabled: false
+    scripts:
+      - id: "core:script_light_candle"
+        params: { id: "light_middle_candle", prompt: "Toggle Menorah Candle", offset: [0.0, 0.68, 0.0], target_light_ref_id: "candle_middle_light", target_emitter_ref_id: "candle_middle_emitter" }
+      - id: "core:script_light_candle"
+        params: { id: "light_left_inner_candle", prompt: "Toggle Menorah Candle", offset: [-0.08, 0.60, 0.0], target_light_ref_id: "candle_left_inner_light", target_emitter_ref_id: "candle_left_inner_emitter" }
+      - id: "core:script_light_candle"
+        params: { id: "light_right_inner_candle", prompt: "Toggle Menorah Candle", offset: [0.08, 0.60, 0.0], target_light_ref_id: "candle_right_inner_light", target_emitter_ref_id: "candle_right_inner_emitter" }
+      - id: "core:script_light_candle"
+        params: { id: "light_left_middle_candle", prompt: "Toggle Menorah Candle", offset: [-0.16, 0.60, 0.0], target_light_ref_id: "candle_left_mid_light", target_emitter_ref_id: "candle_left_mid_emitter" }
+      - id: "core:script_light_candle"
+        params: { id: "light_right_middle_candle", prompt: "Toggle Menorah Candle", offset: [0.16, 0.60, 0.0], target_light_ref_id: "candle_right_mid_light", target_emitter_ref_id: "candle_right_mid_emitter" }
+      - id: "core:script_light_candle"
+        params: { id: "light_far_left_candle", prompt: "Toggle Menorah Candle", offset: [-0.24, 0.60, 0.0], target_light_ref_id: "candle_far_left_light", target_emitter_ref_id: "candle_far_left_emitter" }
+      - id: "core:script_light_candle"
+        params: { id: "light_far_right_candle", prompt: "Toggle Menorah Candle", offset: [0.24, 0.60, 0.0], target_light_ref_id: "candle_far_right_light", target_emitter_ref_id: "candle_far_right_emitter" }
     parts:
       gilded_frame:
         material_mg: { Au: 85000, Cu: 15000 }
         pigment_rgb: [0.88, 0.66, 0.24]
         finish_roughness: 0.22
+- record_type: "Item"
+  local_id: 0x000C10
+  editor_id: "core:item_wooden_arrow_quiver"
+  keywords: []
+  data:
+    display_name: "Quiver of Wooden Arrows"
+    item_class: "Ammo"
+    mesh_archetype: "arrow_quiver_01"
+    mesh_path: "meshes/weapons/arrow_quiver.glb"
+    dimensions_m: [0.18, 0.56, 0.18]
+    scripts:
+      - id: "core:script_pickup"
+        params: { id: "pickup_quiver", prompt: "Quiver of Wooden Arrows", pickup_sfx: "core:sfx_weapon_equip", offset: [0.0, 0.25, 0.0] }
+    parts:
+      quiver:
+        material_mg: { Bio: 350000 }
+        pigment_rgb: [0.38, 0.22, 0.12]
+        finish_roughness: 0.72
+      arrows:
+        material_mg: { Bio: 500000, Fe: 200000 }
+        pigment_rgb: [0.62, 0.48, 0.30]
+        finish_roughness: 0.55
+    ammo:
+      projectile_id: "core:proj_wooden_arrow"
+      count: 20
+      recovery_chance: 0.10

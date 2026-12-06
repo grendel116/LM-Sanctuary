@@ -148,6 +148,7 @@ def mobile_health():
         "gpu_mode": gpu_mode,
         "active_model": active_model,
         "active_program": active_program,
+        "active_session": active_sess,
         "generating_sessions": gen_sessions,
         "feed_profile_updated_at": get_feed_profile_updated_at(),
         "programs": programs,

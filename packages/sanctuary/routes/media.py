@@ -196,6 +196,20 @@ def crop_profile_picture():
 def serve_image(filename):
     import mimetypes
     from sanctuary.runners.program import get_active_program
+    from sanctuary.utils import media_pool
+    from shell.vault.social_vault import VaultLockedError
+
+    target_path = None
+    norm_filename = str(filename or '').replace('\\', '/').lstrip('/')
+    if norm_filename.startswith('media/'):
+        pool_path, scope = media_pool.resolve_media_pool_path(norm_filename[len('media/'):])
+        if pool_path and scope == 'private':
+            try:
+                media_pool.require_private_media_unlocked()
+            except VaultLockedError as exc:
+                return jsonify({'error': str(exc), 'locked': True, 'vault': 'keepassxc'}), 503
+        target_path = pool_path
+
     requested_program = (request.args.get('program_id') or '').strip()
     if requested_program and not st.PROGRAM_ID_RE.match(requested_program):
         requested_program = ''
@@ -213,7 +227,8 @@ def serve_image(filename):
             return cand
         return None
 
-    target_path = _resolve_in_program(requested_program) or _resolve_in_program(active_program)
+    if not target_path:
+        target_path = _resolve_in_program(requested_program) or _resolve_in_program(active_program)
     if not target_path and os.path.isdir(programs_root):
         for prog in os.listdir(programs_root):
             found = _resolve_in_program(prog)
@@ -317,21 +332,19 @@ def upload_media():
         if file_length > 20 * 1024 * 1024:
             return jsonify({'error': 'File exceeds the 20MB limit'}), 413
 
-    import uuid
-    import time
     from werkzeug.utils import secure_filename
+    from sanctuary.utils import media_pool
 
     filename = secure_filename(file.filename)
     ext = os.path.splitext(filename)[1].lower()
-    unique_name = f"upload_{int(time.time())}_{uuid.uuid4().hex}{ext}"
+    raw_bytes = file.read()
+    stored = media_pool.store_media_bytes(raw_bytes, ext, scope="private")
 
-    active_program = os.getenv("ACTIVE_PROGRAM", "sebile")
-    uploads_dir = os.path.normpath(os.path.join(st.get_program_dir(active_program), 'uploads'))
-    os.makedirs(uploads_dir, exist_ok=True)
-    local_path = os.path.join(uploads_dir, unique_name)
-    file.save(local_path)
-
-    return jsonify({'file_path': f'/images/uploads/{unique_name}'})
+    return jsonify({
+        'file_path': stored['file_path'],
+        'media_hash': stored['hash'],
+        'uri': stored['uri'],
+    })
 
 
 @media_bp.route('/delete_image', methods=['POST'])

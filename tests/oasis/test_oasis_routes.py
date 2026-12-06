@@ -32,11 +32,114 @@ from sanctuary.core.openhands_harness import OasisEngineAction, _OasisEngineExec
 
 
 class OasisBuilderRoutesTests(unittest.TestCase):
+    def test_staged_animation_blend_compiles_with_opak_and_attaches_shield_prop(self):
+        from oasis.forge3d import (
+            build_animation_blend_file,
+            detect_dcc_executable,
+            staged_animation_blend_path,
+        )
+        from oasis.routes.oasis import _ensure_staging_plugin, compile_world, inspect_form
+
+        dcc_exe = detect_dcc_executable()
+        if not dcc_exe:
+            self.skipTest("Blender/Mixar executable not installed")
+
+        staging_dir = _ensure_staging_plugin()
+        blend_path = staged_animation_blend_path("core:anim_shield_block", staging_dir)
+        if blend_path.exists():
+            blend_path.unlink()
+
+        try:
+            bp, created = build_animation_blend_file(
+                "core:anim_shield_block",
+                "shield_block",
+                REPO_ROOT,
+                blend_path,
+            )
+            self.assertTrue(created)
+            self.assertTrue(bp.is_file())
+
+            # Reopening preserves existing .blend
+            bp2, created2 = build_animation_blend_file(
+                "core:anim_shield_block",
+                "shield_block",
+                REPO_ROOT,
+                blend_path,
+            )
+            self.assertFalse(created2)
+            self.assertEqual(bp2, bp)
+
+            # Verify shield prop attachment and modify Forearm.L keyframe in .blend
+            verify_py = Path(tempfile.gettempdir()) / "oasis_verify_shield_prop.py"
+            verify_py.write_text(
+                "\n".join([
+                    "import bpy",
+                    "rig = bpy.data.objects['OasisHumanoid']",
+                    "nodes = [o for o in bpy.data.objects if o.get('oasis_attach_node')]",
+                    "props = [o for o in bpy.data.objects if o.get('oasis_preview_prop') and not o.get('oasis_attach_node')]",
+                    "assert len(nodes) == 1 and len(props) == 1, (nodes, props)",
+                    "n = nodes[0]",
+                    "p = props[0]",
+                    "assert n.parent == rig and n.parent_type == 'BONE' and n.parent_bone == 'Forearm.L' and not n.hide_select",
+                    "assert p.parent == n and not p.hide_select",
+                    "bpy.context.view_layer.objects.active = rig",
+                    "bpy.ops.object.mode_set(mode='POSE')",
+                    "bpy.context.scene.frame_set(1)",
+                    "pb = rig.pose.bones['Forearm.L']",
+                    "pb.rotation_quaternion = (0.7071068, -0.7071068, 0.0, 0.0)",
+                    "pb.keyframe_insert(data_path='rotation_quaternion', frame=1)",
+                    "bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath)",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            try:
+                proc = subprocess.run(
+                    [str(dcc_exe), "--background", str(bp), "--python-exit-code", "1", "--python", str(verify_py)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            finally:
+                verify_py.unlink(missing_ok=True)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+            # compile_world() must compile the newer .blend into YAML + world.opak
+            rep = compile_world()
+            self.assertTrue(rep["ok"], msg=rep)
+            insp = inspect_form("core:anim_shield_block")
+            self.assertEqual(insp["winning_plugin"], "staging")
+            self.assertEqual(insp["data"].get("preview_weapon"), "sanctuary:item_aegis_shield")
+            self.assertAlmostEqual(insp["data"]["tracks"]["Forearm.L"][0]["rot_deg"][0], -90.0, delta=1.0)
+        finally:
+            rev = self.client.post("/api/oasis/ck/forge3d/revert", json={"editor_id": "core:anim_shield_block"})
+            self.assertEqual(rev.status_code, 200, msg=rev.get_data(as_text=True))
+            self.assertFalse(blend_path.exists())
+
     def test_body_morphs_read_shape_keys_from_actor_glb(self):
         morphs = _body_morphs_for_records(
             [{"record_type": "Actor", "data": {"body_meshes": {"body": "meshes/actors/humanoid/male_body.glb"}}}]
         )
         self.assertIn("Muscular", morphs["meshes/actors/humanoid/male_body.glb"])
+
+    def test_scripts_endpoint_and_slm_short_action_matching(self):
+        from packages.oasis.slm_sidecar import _parse_slm_json_response
+
+        res = self.client.get("/api/oasis/scripts")
+        self.assertEqual(res.status_code, 200, msg=res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertTrue(data["ok"])
+        ids = {s["header"]["id"] for s in data["scripts"]}
+        self.assertIn("sanctuary:script_sebile_mind", ids)
+        self.assertIn("core:script_light_candle", ids)
+        self.assertIn("core:spell_force_pulse", ids)
+
+        act, spk = _parse_slm_json_response(
+            '{"action": "dance", "speech": "Gladly! Let us dance by the water."}',
+            ["core:act_stay", "core:act_dance", "sanctuary:act_pulse_wings"],
+            True,
+        )
+        self.assertEqual(act, "core:act_dance")
+        self.assertIn("dance", spk)
 
     @classmethod
     def setUpClass(cls):
@@ -195,7 +298,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(create_light.status_code, 200, msg=create_light.get_data(as_text=True))
         self.assertTrue(any(r["editor_id"] == "staging:light_test_orb" for r in create_light.get_json()["records"]))
 
-        create_activator = self.client.post(
+        bad_activator = self.client.post(
             "/api/oasis/ck/object",
             json={
                 "action": "create",
@@ -204,7 +307,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
                 "data": {"activator_kind": "sit", "prompt": "Sit on Test Urn"},
             },
         )
-        self.assertEqual(create_activator.status_code, 200, msg=create_activator.get_data(as_text=True))
+        self.assertEqual(bad_activator.status_code, 400)
         create_object = self.client.post(
             "/api/oasis/ck/object",
             json={
@@ -217,11 +320,14 @@ class OasisBuilderRoutesTests(unittest.TestCase):
                     "mesh_path": "meshes/furniture/plush_cushion.glb",
                     "dimensions_m": [0.5, 0.7, 0.5],
                     "collision_flags": 3,
-                    "activators": [
+                    "scripts": [
                         {
-                            "id": "seat",
-                            "activator": "staging:activator_test_sit",
-                            "offset": [0.0, 0.2, 0.0],
+                            "id": "core:script_sit",
+                            "params": {
+                                "id": "seat",
+                                "prompt": "Sit on Test Urn",
+                                "offset": [0.0, 0.2, 0.0],
+                            },
                         }
                     ],
                     "parts": {"primary": {"material_mg": {"AlSi": 2000000}}},
@@ -233,7 +339,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             r for r in create_object.get_json()["records"] if r["editor_id"] == "staging:object_test_urn"
         )
         self.assertEqual(object_rec["record_type"], "Object")
-        self.assertEqual(object_rec["data"]["activators"][0]["activator"], "staging:activator_test_sit")
+        self.assertEqual(object_rec["data"]["scripts"][0]["id"], "core:script_sit")
 
         copy_res = self.client.post(
             "/api/oasis/ck/object",
@@ -764,6 +870,88 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         finally:
             with slm_mod._DOWNLOAD_LOCK:
                 slm_mod._DOWNLOAD_STATE.update(prev_dl)
+
+    def test_oesl_pack_export_import_and_safety(self):
+        import io
+        import zipfile
+        from unittest import mock as _mock
+        import oasis.routes.oasis as oasis_mod
+
+        app = Flask(__name__)
+        app.register_blueprint(oasis_bp)
+        client = app.test_client()
+
+        tmp_root = Path(tempfile.mkdtemp(prefix="oasis_pack_test_"))
+        try:
+            plugins_dir = tmp_root / "plugins"
+            staging_dir = plugins_dir / "staging.oesl"
+            (staging_dir / "records" / "objects").mkdir(parents=True)
+            (staging_dir / "plugin.yaml").write_text(
+                yaml.safe_dump({"schema_version": 1, "id": "staging", "kind": "light"}),
+                encoding="utf-8",
+            )
+            (staging_dir / "records" / "objects" / "bench_01.yaml").write_text(
+                yaml.safe_dump({"editor_id": "staging:bench_01", "name": "Test Bench"}),
+                encoding="utf-8",
+            )
+            loadorder = plugins_dir / "loadorder.yaml"
+            loadorder.write_text(
+                yaml.safe_dump({"plugins": [{"path": "core.oesm", "enabled": True}, {"path": "staging.oesl", "enabled": True}]}),
+                encoding="utf-8",
+            )
+
+            with (
+                _mock.patch.object(oasis_mod, "PLUGINS_DIR", plugins_dir),
+                _mock.patch.object(oasis_mod, "LOADORDER_PATH", loadorder),
+            ):
+                exp = client.post("/api/oasis/ck/pack/export", json={"pack_id": "friend_bench"})
+                self.assertEqual(exp.status_code, 200)
+                zip_bytes = exp.data
+
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                    names = set(zf.namelist())
+                    self.assertIn("plugin.yaml", names)
+                    self.assertIn("records/objects/bench_01.yaml", names)
+
+                imp = client.post(
+                    "/api/oasis/ck/pack/import",
+                    data={"file": (io.BytesIO(zip_bytes), "friend_bench.oesl.zip")},
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(imp.status_code, 200)
+                imp_json = imp.get_json()
+                self.assertTrue(imp_json["ok"])
+                self.assertEqual(imp_json["plugin_dir"], "friend_bench.oesl")
+                self.assertTrue((plugins_dir / "friend_bench.oesl" / "records" / "objects" / "bench_01.yaml").is_file())
+
+                lo_after = yaml.safe_load(loadorder.read_text(encoding="utf-8"))
+                paths = [p["path"] for p in lo_after["plugins"]]
+                self.assertLess(paths.index("friend_bench.oesl"), paths.index("staging.oesl"))
+
+                # Zip-slip rejection
+                bad_buf = io.BytesIO()
+                with zipfile.ZipFile(bad_buf, "w") as zf:
+                    zf.writestr("../evil.yaml", "bad: true")
+                bad_resp = client.post(
+                    "/api/oasis/ck/pack/import",
+                    data={"file": (io.BytesIO(bad_buf.getvalue()), "evil.zip")},
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(bad_resp.status_code, 400)
+
+                # Disallowed extension rejection
+                exe_buf = io.BytesIO()
+                with zipfile.ZipFile(exe_buf, "w") as zf:
+                    zf.writestr("plugin.yaml", "id: bad_ext\n")
+                    zf.writestr("payload.exe", "MZ")
+                exe_resp = client.post(
+                    "/api/oasis/ck/pack/import",
+                    data={"file": (io.BytesIO(exe_buf.getvalue()), "bad_ext.zip")},
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(exe_resp.status_code, 400)
+        finally:
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

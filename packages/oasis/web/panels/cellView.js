@@ -6,6 +6,7 @@ export function renderCellView(
     activeCellId = 'sanctuary:cell_sanctuary_pool',
     selectedRefId = null,
     liveRefTransform = null,
+    pendingCellRefEdits = {},
     cellWorldSpace = 'Interiors',
     cellFilter = '',
     refFilter = '',
@@ -16,7 +17,6 @@ export function renderCellView(
     onSelectRef,
     onInspectBase,
     onCenterRef,
-    onSaveRef,
     onPreviewMorphs,
     onImportActorMesh,
     onSetCellWorldSpace,
@@ -120,19 +120,22 @@ export function renderCellView(
   ctrlBar.append(leftCtrls, rightCtrls);
   wrap.appendChild(ctrlBar);
 
-  // Resolve effective refs (with live 3D gizmo drag values merged)
+  // Resolve effective refs (with staged Cell View edits & live 3D gizmo drag values merged)
   const rawRefs = activeCell?.data?.placed_refs || [];
-  const effectiveRefs = rawRefs.map((r) =>
-    liveRefTransform?.ref_id === r.ref_id
-      ? {
-          ...r,
-          position: liveRefTransform.position ? [...liveRefTransform.position] : r.position,
-          rotation_deg: liveRefTransform.rotation_deg ? [...liveRefTransform.rotation_deg] : r.rotation_deg,
-          scale: liveRefTransform.scale ?? r.scale,
-          body_morphs: liveRefTransform.body_morphs ?? r.body_morphs,
-        }
-      : r
-  );
+  const effectiveRefs = rawRefs.map((r) => {
+    const staged = pendingCellRefEdits?.[r.ref_id];
+    const live = liveRefTransform?.ref_id === r.ref_id ? liveRefTransform : null;
+    if (!staged && !live) return r;
+    const merged = { ...staged, ...live };
+    return {
+      ...r,
+      position: merged.position ? [...merged.position] : r.position,
+      rotation_deg: merged.rotation_deg ? [...merged.rotation_deg] : r.rotation_deg,
+      scale: merged.scale ?? r.scale,
+      disabled: merged.disabled ?? r.disabled,
+      body_morphs: merged.body_morphs ?? r.body_morphs,
+    };
+  });
   const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId) || effectiveRefs[0] || null;
   if (hostEl.dataset) {
     hostEl.dataset.selectedRefId = selectedRef?.ref_id || '';
@@ -207,11 +210,33 @@ export function renderCellView(
     const currentMorphs = () => Object.fromEntries(
       morphInputs.map(({ name, input }) => [name, Number(input.value)])
     );
+    const buildCurrentPatch = () => {
+      const payload = {
+        ref_id: selectedRef.ref_id,
+        position: [Number(px.value) || 0, Number(py.value) || 0, Number(pz.value) || 0],
+        rotation_deg: [Number(rx.value) || 0, Number(ry.value) || 0, Number(rz.value) || 0],
+        scale: Number(scale.value) || 1.0,
+        disabled: disChk.checked,
+      };
+      if (morphInputs.length) payload.body_morphs = currentMorphs();
+      return payload;
+    };
+    const emitStagePatch = () => {
+      onPreviewMorphs?.(buildCurrentPatch());
+    };
+    for (const numInput of [px, py, pz, rx, ry, rz, scale]) {
+      numInput.addEventListener('input', emitStagePatch);
+      numInput.addEventListener('change', emitStagePatch);
+    }
+    disChk.addEventListener('change', emitStagePatch);
     if (selBase?.record_type === 'Actor') {
       const bodyMesh = selBase.data?.body_meshes?.body;
       const slots = Object.keys(selBase.data?.body_meshes || {});
       const names = bodyMorphs[bodyMesh] || [];
       const initial = { ...(selBase.data?.body_morphs || {}), ...(selectedRef.body_morphs || {}) };
+      if (pendingCellRefEdits?.[selectedRef.ref_id]?.body_morphs) {
+        Object.assign(initial, pendingCellRefEdits[selectedRef.ref_id].body_morphs);
+      }
       if (liveRefTransform?.ref_id === selectedRef.ref_id && liveRefTransform.body_morphs) {
         Object.assign(initial, liveRefTransform.body_morphs);
       }
@@ -245,7 +270,7 @@ export function renderCellView(
         morphPanel.appendChild(empty);
       }
       const previewMorphs = () => {
-        onPreviewMorphs?.({ ref_id: selectedRef.ref_id, body_morphs: currentMorphs() });
+        emitStagePatch();
       };
       for (const name of names) {
         const lbl = doc.createElement('label');
@@ -297,23 +322,7 @@ export function renderCellView(
       grid.append(meshFileInput, importMeshBtn);
     }
 
-    const saveBtn = doc.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'oasis-btn oasis-btn-accent';
-    saveBtn.textContent = 'Save to staging.oesl';
-    saveBtn.addEventListener('click', () => {
-      const payload = {
-        ref_id: selectedRef.ref_id,
-        position: [Number(px.value) || 0, Number(py.value) || 0, Number(pz.value) || 0],
-        rotation_deg: [Number(rx.value) || 0, Number(ry.value) || 0, Number(rz.value) || 0],
-        scale: Number(scale.value) || 1.0,
-        disabled: disChk.checked,
-      };
-      if (morphInputs.length) payload.body_morphs = currentMorphs();
-      onSaveRef?.(payload);
-    });
-
-    editor.append(grid, saveBtn);
+    editor.append(grid);
     wrap.appendChild(editor);
   }
 

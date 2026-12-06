@@ -1,6 +1,8 @@
 import { renderPluginInspector } from '#oasis/panels/pluginInspector.js';
 import { renderPoolMonitor } from '#oasis/panels/poolMonitor.js';
+import { CREATE_CATEGORIES, getFormSchema, validateFormData } from '#oasis/state/formSchemaRegistry.js';
 import { formatFormIdHex } from '#oasis/state/oasisStore.js';
+import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
 const MODAL_TITLES = {
   plugins: 'Data — Plugins & OasisVfs Load Order',
@@ -214,14 +216,7 @@ function renderFormInspector(
   actions.className = 'oasis-panel-toolbar';
   actions.style.marginBlock = '10px';
 
-  if (
-    rec.record_type === 'Item' ||
-    rec.record_type === 'Object' ||
-    rec.record_type === 'Actor' ||
-    rec.record_type === 'Animation' ||
-    rec.record_type === 'Light' ||
-    rec.record_type === 'BuildingPiece'
-  ) {
+  if (isPlaceableRecord(rec) || rec.record_type === 'Animation') {
     const isoBtn = doc.createElement('button');
     isoBtn.type = 'button';
     isoBtn.className = 'oasis-btn oasis-btn-accent';
@@ -271,6 +266,91 @@ function renderFormInspector(
   editor.readOnly = !isEditable || Boolean(fe.busy);
   editor.rows = 14;
   editor.value = JSON.stringify(cleanData, null, 2);
+
+  // Auto-generated script param controls from .rhai YAML front-matter
+  const scriptCatalog = state.catalog?.scripts || [];
+  const attachedScripts = Array.isArray(cleanData.scripts) ? cleanData.scripts : [];
+  if (attachedScripts.length > 0 && scriptCatalog.length > 0) {
+    const scriptsBox = doc.createElement('div');
+    scriptsBox.className = 'oasis-script-params-box';
+    attachedScripts.forEach((att, sIdx) => {
+      const scAsset = scriptCatalog.find((s) => s.header?.id === att.id);
+      if (!scAsset?.header) return;
+      const card = doc.createElement('div');
+      card.className = 'oasis-script-param-card';
+      card.dataset.scriptId = att.id;
+      const hdr = doc.createElement('div');
+      hdr.className = 'oasis-script-param-title';
+      hdr.textContent = `${scAsset.header.display_name || att.id} (${att.id})`;
+      card.appendChild(hdr);
+      for (const p of scAsset.header.params || []) {
+        const row = doc.createElement('label');
+        row.className = 'oasis-inline-field';
+        const lbl = doc.createElement('span');
+        lbl.textContent = p.key;
+        if (p.doc) lbl.title = p.doc;
+        const curVal = att.params?.[p.key] !== undefined ? att.params[p.key] : p.default;
+        const updateParam = (nextVal) => {
+          try {
+            const parsed = JSON.parse(editor.value);
+            if (!Array.isArray(parsed.scripts)) parsed.scripts = [];
+            if (!parsed.scripts[sIdx]) parsed.scripts[sIdx] = { id: att.id, params: {} };
+            if (!parsed.scripts[sIdx].params || typeof parsed.scripts[sIdx].params !== 'object') {
+              parsed.scripts[sIdx].params = {};
+            }
+            parsed.scripts[sIdx].params[p.key] = nextVal;
+            editor.value = JSON.stringify(parsed, null, 2);
+          } catch (_) {}
+        };
+        let ctrl;
+        const pType = p.type || p.param_type;
+        if (pType === 'enum' && Array.isArray(p.enum_values) && p.enum_values.length > 0) {
+          ctrl = doc.createElement('select');
+          for (const ev of p.enum_values) {
+            const opt = doc.createElement('option');
+            opt.value = ev;
+            opt.textContent = ev;
+            if (curVal === ev) opt.selected = true;
+            ctrl.appendChild(opt);
+          }
+          ctrl.addEventListener('change', () => updateParam(ctrl.value));
+        } else if (pType === 'boolean') {
+          ctrl = doc.createElement('input');
+          ctrl.type = 'checkbox';
+          ctrl.checked = Boolean(curVal);
+          ctrl.addEventListener('change', () => updateParam(ctrl.checked));
+        } else if (pType === 'number') {
+          ctrl = doc.createElement('input');
+          ctrl.type = 'number';
+          ctrl.step = 'any';
+          ctrl.value = curVal ?? '';
+          ctrl.addEventListener('input', () => {
+            const num = Number(ctrl.value);
+            if (!Number.isNaN(num)) updateParam(num);
+          });
+        } else {
+          ctrl = doc.createElement('input');
+          ctrl.type = 'text';
+          ctrl.value = Array.isArray(curVal) || (curVal && typeof curVal === 'object') ? JSON.stringify(curVal) : (curVal ?? '');
+          ctrl.addEventListener('input', () => {
+            if (pType === 'vec3' || pType === 'array' || pType === 'object') {
+              try { updateParam(JSON.parse(ctrl.value)); } catch (_) {}
+            } else {
+              updateParam(ctrl.value);
+            }
+          });
+        }
+        ctrl.dataset.scriptParam = `${att.id}:${p.key}`;
+        ctrl.disabled = !isEditable || Boolean(fe.busy);
+        row.append(lbl, ctrl);
+        card.appendChild(row);
+      }
+      scriptsBox.appendChild(card);
+    });
+    if (scriptsBox.children.length > 0) {
+      wrap.appendChild(scriptsBox);
+    }
+  }
 
   if (isEditable) {
     const fmtBtn = doc.createElement('button');
@@ -357,8 +437,140 @@ function renderFormInspector(
     }
   }
 
-  wrap.append(actions, localErrEl, editor);
+  const teachingBar = attachCodeTeachingBar(doc, {
+    recordType: rec.record_type,
+    textarea: editor,
+    records,
+    readOnly: !isEditable || Boolean(fe.busy),
+  });
+
+  wrap.append(actions, localErrEl, teachingBar.hintEl, editor, teachingBar.helperEl);
   bodyEl.appendChild(wrap);
+}
+
+function attachCodeTeachingBar(doc, { recordType, textarea, records = [], readOnly = false }) {
+  const schema = getFormSchema(recordType);
+  const hintEl = doc.createElement('div');
+  hintEl.className = 'oasis-muted';
+  hintEl.dataset.schemaHint = recordType;
+  hintEl.style.fontSize = '11px';
+  hintEl.style.marginBlock = '4px';
+
+  const refreshHint = () => {
+    try {
+      const parsed = JSON.parse(textarea.value || '{}');
+      const res = validateFormData(recordType, parsed, records);
+      if (!res.ok) {
+        hintEl.style.color = '#f87171';
+        hintEl.textContent = res.errors[0];
+      } else if (res.warnings.length > 0) {
+        hintEl.style.color = '#fbbf24';
+        hintEl.textContent = res.warnings[0];
+      } else {
+        hintEl.style.color = '#86efac';
+        hintEl.textContent = schema ? `Valid ${recordType} schema — ${schema.summary}` : `Valid JSON (${recordType})`;
+      }
+    } catch (err) {
+      hintEl.style.color = '#f87171';
+      hintEl.textContent = `JSON syntax: ${err.message}`;
+    }
+  };
+  textarea.addEventListener('input', refreshHint);
+  refreshHint();
+
+  const helperEl = doc.createElement('div');
+  helperEl.style.marginTop = '8px';
+  if (!schema) return { hintEl, helperEl, refreshHint };
+
+  const insertAtCursor = (snippet) => {
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? start;
+    textarea.value = textarea.value.slice(0, start) + snippet + textarea.value.slice(end);
+    textarea.selectionStart = textarea.selectionEnd = start + snippet.length;
+    textarea.focus?.();
+    refreshHint();
+  };
+
+  const refTypes = [...new Set(schema.fields.map((f) => f.refType).filter(Boolean))];
+  if (!readOnly && refTypes.length > 0) {
+    const refBar = doc.createElement('div');
+    refBar.className = 'oasis-panel-toolbar';
+    refBar.style.marginBottom = '6px';
+    const refSel = doc.createElement('select');
+    refSel.className = 'oasis-shader-input';
+    refSel.dataset.schemaRefPicker = recordType;
+    const matching = records.filter((r) => !r.deleted && refTypes.includes(r.record_type));
+    for (const r of matching) {
+      const opt = doc.createElement('option');
+      opt.value = r.editor_id;
+      opt.textContent = `${r.editor_id} (${r.record_type})`;
+      refSel.appendChild(opt);
+    }
+    if (matching.length === 0) {
+      const opt = doc.createElement('option');
+      opt.value = '';
+      opt.textContent = `(No ${refTypes.join('/')} forms loaded)`;
+      refSel.appendChild(opt);
+    }
+    const insBtn = doc.createElement('button');
+    insBtn.type = 'button';
+    insBtn.className = 'oasis-btn-xs';
+    insBtn.textContent = 'Insert Form ID';
+    insBtn.disabled = matching.length === 0;
+    insBtn.addEventListener('click', () => {
+      if (refSel.value) insertAtCursor(`"${refSel.value}"`);
+    });
+    refBar.append(refSel, insBtn);
+    helperEl.appendChild(refBar);
+  }
+
+  const details = doc.createElement('details');
+  const summary = doc.createElement('summary');
+  summary.className = 'oasis-muted';
+  summary.style.cursor = 'pointer';
+  summary.textContent = `Schema Reference (${recordType} — ${schema.fields.length} fields)`;
+  details.appendChild(summary);
+
+  const list = doc.createElement('div');
+  list.style.display = 'grid';
+  list.style.gap = '4px';
+  list.style.marginTop = '6px';
+  for (const field of schema.fields) {
+    const row = doc.createElement('div');
+    row.style.display = 'flex';
+    row.style.alignItems = 'center';
+    row.style.gap = '8px';
+    row.style.fontSize = '11px';
+    const chip = doc.createElement('button');
+    chip.type = 'button';
+    chip.className = 'oasis-btn-xs oasis-mono';
+    chip.textContent = field.key;
+    chip.title = readOnly ? field.doc : `Insert "${field.key}" into JSON`;
+    chip.disabled = readOnly;
+    chip.addEventListener('click', () => {
+      try {
+        const parsed = JSON.parse(textarea.value || '{}');
+        const leaf = field.key.split('.').pop();
+        if (parsed && typeof parsed === 'object' && !(leaf in parsed) && !field.key.includes('.')) {
+          const val = field.enumValues?.[0] ?? field.defaultVal ?? (field.type === 'array' ? [] : field.type === 'object' ? {} : field.type === 'boolean' ? false : field.type === 'number' ? 1.0 : '');
+          parsed[leaf] = val;
+          textarea.value = JSON.stringify(parsed, null, 2);
+          refreshHint();
+          return;
+        }
+      } catch {}
+      insertAtCursor(`"${field.key.split('.').pop()}": `);
+    });
+    const meta = doc.createElement('span');
+    meta.className = 'oasis-muted';
+    const extra = field.enumValues ? ` [${field.enumValues.join(' | ')}]` : field.refType ? ` -> ${field.refType}` : '';
+    meta.textContent = `${field.type}${extra}: ${field.doc}`;
+    row.append(chip, meta);
+    list.appendChild(row);
+  }
+  details.appendChild(list);
+  helperEl.appendChild(details);
+  return { hintEl, helperEl, refreshHint };
 }
 
 function renderCharacterRig(doc, bodyEl, state) {
@@ -458,33 +670,18 @@ function renderControlsMap(doc, bodyEl, state) {
   bodyEl.appendChild(wrap);
 }
 
-const CREATE_CATEGORIES = [
-  'Furniture',
-  'Architecture',
-  'Weapon',
-  'Armor',
-  'Object',
-  'Activator',
-  'Light',
-  'BuildingPiece',
-  'Actor',
-  'Skeleton',
-  'BodyPhysics',
-  'Animation',
-  'BehaviorPackage',
-  'BehaviorAction',
-  'WeatherProfile',
-  'LocationGrade',
-  'ShaderFeatureOverride',
-];
-
 function normalizeCreateCategory(cat) {
+  if (cat === 'BuildingPiece') return 'Architecture';
+  if (cat === 'Furniture') return 'Object';
   if (CREATE_CATEGORIES.includes(cat)) return cat;
   if (cat === 'Actors') return 'Actor';
+  if (cat === 'Magic') return 'Spell';
+  if (cat === 'Audio') return 'SoundEffect';
   if (cat === 'WorldData') return 'WeatherProfile';
-  if (cat === 'SpecialEffect') return 'ShaderFeatureOverride';
+  if (cat === 'SpecialEffect') return 'ParticleEmitter';
+  if (cat === 'WorldSystems') return 'Keyword';
   if (cat === 'Items') return 'Weapon';
-  return 'Furniture';
+  return 'Object';
 }
 
 function suggestEditorId(cat, existingRecords = []) {
@@ -622,7 +819,7 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       return;
     }
 
-    if (cat === 'BuildingPiece') {
+    if (cat === 'Architecture') {
       const defaults = {
         display_name: 'Custom Building Piece',
         building_role: 'wall',
@@ -837,60 +1034,21 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       return;
     }
 
-    if (
-      cat === 'WeatherProfile' ||
-      cat === 'LocationGrade' ||
-      cat === 'ShaderFeatureOverride' ||
-      cat === 'Skeleton' ||
-      cat === 'BodyPhysics' ||
-      cat === 'BehaviorPackage' ||
-      cat === 'BehaviorAction'
-    ) {
-      const defaults =
-        cat === 'WeatherProfile'
-          ? {
-              sky_rayleigh: 0.45,
-              sky_mie: 0.18,
-              precipitation_rate: 0.0,
-              wind_speed_mps: 1.2,
-              gust_variance: 0.25,
-            }
-          : cat === 'LocationGrade'
-            ? {
-                exposure: 1.0,
-                bloom_threshold: 0.95,
-                bloom_intensity: 0.42,
-                fog_density: 0.014,
-                ambient_rgb: [0.02, 0.024, 0.04],
-                accent_rgb: [0.66, 0.33, 0.97],
-                contrast: 1.06,
-              }
-            : cat === 'Skeleton'
-              ? {
-                  display_name: 'Custom Skeleton',
-                  skeleton_path: 'meshes/actors/humanoid/skeleton.yaml',
-                }
-              : cat === 'BodyPhysics'
-                ? {
-                    schema_version: 1,
-                    clothed_multipliers: { amplitude_scale: 0.56, stiffness_scale: 1.52, damping_scale: 1.24 },
-                    regions: {},
-                    morph_scores: {},
-                    anatomy_chain: { spring_stiffness: 60.0, damping: 6.0, gravity_y: -9.81, buoyancy_acc: 9.81 },
-                    wings: { spring_stiffness: 40.0, damping: 4.5, gravity_y: -2.0, flutter_hz: 5.2, flutter_amp_m: 0.04 },
-                    cloth: { spring_stiffness: 55.0, damping: 5.0, wet_damping: 9.0, gravity_y: -9.81, wet_gravity_y: -11.0, wind_gain: 0.25 },
-                  }
-                  : {
-                      feature: 'custom_feature',
-                      enabled: true,
-                      settings: {},
-                    };
+    const schema = getFormSchema(cat);
+    if (schema) {
       const ta = doc.createElement('textarea');
-      ta.className = 'oasis-code-block';
-      ta.style.minBlockSize = '140px';
+      ta.className = 'oasis-code-editor';
+      ta.style.minBlockSize = '180px';
       ta.style.inlineSize = '100%';
-      ta.value = JSON.stringify(defaults, null, 2);
-      fieldsHost.appendChild(ta);
+      ta.spellcheck = false;
+      ta.value = JSON.stringify(schema.template, null, 2);
+      const teachingBar = attachCodeTeachingBar(doc, {
+        recordType: cat,
+        textarea: ta,
+        records,
+        readOnly: false,
+      });
+      fieldsHost.append(teachingBar.hintEl, ta, teachingBar.helperEl);
 
       activeCollector = () => ({
         record_type: cat,

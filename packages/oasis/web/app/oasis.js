@@ -1,5 +1,6 @@
 import { renderCellView } from '#oasis/panels/cellView.js';
 import { syncCkModalDialog } from '#oasis/panels/ckModalDialogs.js';
+import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 import { renderMenuBar } from '#oasis/panels/menuBar.js';
 import { renderObjectPreviewDrawer } from '#oasis/panels/objectPreviewDrawer.js';
 import { renderObjectWindow } from '#oasis/panels/objectWindow.js';
@@ -48,6 +49,7 @@ import {
   saveSelectedRefCurrentTransform,
   saveSparseShaderOverride,
   setAnimEditorPatch,
+  stageCellRefPatch,
   startSlmSidecar,
   stopOasisGame,
   stopSlmSidecar,
@@ -348,9 +350,15 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
   chrome.append(menubarHost, toolbar, chromeProgressLine);
 
-  // 3-Window Oasis Builder Docked Workspace: Left Object Window | Right (Render Window over Cell View) | Optional ShaderDock
+  // Full-width 3D Preview on top, Object Window & Cell View side-by-side underneath, optional ShaderDock on right
   const workspace = doc.createElement('div');
   workspace.className = 'oasis-ck-workspace';
+
+  const mainStack = doc.createElement('div');
+  mainStack.className = 'oasis-main-stack';
+
+  const bottomRow = doc.createElement('div');
+  bottomRow.className = 'oasis-bottom-row';
 
   const objectWindowHost = doc.createElement('div');
   objectWindowHost.className = 'oasis-window-frame oasis-object-dock';
@@ -359,9 +367,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   colSplitter.className = 'oasis-col-splitter';
   colSplitter.setAttribute('role', 'separator');
   colSplitter.setAttribute('aria-orientation', 'vertical');
-
-  const rightStack = doc.createElement('div');
-  rightStack.className = 'oasis-right-stack';
 
   // Top-Right Window: Render Window (3D Preview — always visible)
   const renderPane = doc.createElement('section');
@@ -435,7 +440,41 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   returnCellBtn.title = 'Return to Active Cell (Esc)';
   returnCellBtn.hidden = true;
   returnCellBtn.addEventListener('click', () => oasisStore.set({ previewMode: 'cell', liveEmitOffset: null }));
-  renderBadgeWrap.append(renderModeLbl, toggleForgeBtn, openDccBtn, revertObjBtn, sendRenderBtn, returnCellBtn);
+  const zoomOutBtn = doc.createElement('button');
+  zoomOutBtn.type = 'button';
+  zoomOutBtn.className = 'oasis-btn-xs';
+  zoomOutBtn.dataset.ckAction = 'viewport-zoom-out';
+  zoomOutBtn.textContent = '−';
+  zoomOutBtn.title = 'Zoom Out';
+  zoomOutBtn.addEventListener('click', () => issueCameraCommand('zoom-out'));
+
+  const zoomInBtn = doc.createElement('button');
+  zoomInBtn.type = 'button';
+  zoomInBtn.className = 'oasis-btn-xs';
+  zoomInBtn.dataset.ckAction = 'viewport-zoom-in';
+  zoomInBtn.textContent = '+';
+  zoomInBtn.title = 'Zoom In';
+  zoomInBtn.addEventListener('click', () => issueCameraCommand('zoom-in'));
+
+  const fitBtn = doc.createElement('button');
+  fitBtn.type = 'button';
+  fitBtn.className = 'oasis-btn-xs';
+  fitBtn.dataset.ckAction = 'viewport-fit';
+  fitBtn.textContent = 'Fit';
+  fitBtn.title = 'Fit Full Mesh in View';
+  fitBtn.addEventListener('click', () => issueCameraCommand('fit'));
+
+  renderBadgeWrap.append(
+    renderModeLbl,
+    zoomOutBtn,
+    zoomInBtn,
+    fitBtn,
+    toggleForgeBtn,
+    openDccBtn,
+    revertObjBtn,
+    sendRenderBtn,
+    returnCellBtn
+  );
   renderTitlebar.append(renderTitle, renderBadgeWrap);
 
   const objectForgeHost = doc.createElement('div');
@@ -451,14 +490,15 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   stackSplitter.setAttribute('role', 'separator');
   stackSplitter.setAttribute('aria-orientation', 'horizontal');
 
-  // Bottom-Right Window: Cell View (always visible underneath 3D Preview unless toggled off in View menu)
+  // Bottom-Right Window: Cell View (side-by-side with Object Window underneath 3D Preview)
   const cellPane = doc.createElement('section');
   cellPane.className = 'oasis-window-frame oasis-cell-pane';
   const cellViewHost = doc.createElement('div');
   cellViewHost.className = 'oasis-cell-host';
   cellPane.appendChild(cellViewHost);
 
-  rightStack.append(renderPane, stackSplitter, cellPane);
+  bottomRow.append(objectWindowHost, colSplitter, cellPane);
+  mainStack.append(renderPane, stackSplitter, bottomRow);
 
   // Dedicated Right-Side Dock for Live ShaderDock
   const shaderDockPane = doc.createElement('aside');
@@ -494,7 +534,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   contextMenuEl.setAttribute('role', 'menu');
   contextMenuEl.hidden = true;
 
-  workspace.append(objectWindowHost, colSplitter, rightStack, shaderDockPane);
+  workspace.append(mainStack, shaderDockPane);
   root.append(chrome, workspace, modalDialog, contextMenuEl);
   hostEl.appendChild(root);
 
@@ -511,13 +551,13 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   const onSplitMove = (e) => {
     if (!resizing) return;
     if (resizing === 'col') {
-      const rect = workspace.getBoundingClientRect();
+      const rect = bottomRow.getBoundingClientRect();
       if (rect.width > 0) {
-        const pct = Math.max(22, Math.min(58, ((e.clientX - rect.left) / rect.width) * 100));
+        const pct = Math.max(22, Math.min(72, ((e.clientX - rect.left) / rect.width) * 100));
         oasisStore.set({ leftSplitPct: Number(pct.toFixed(1)) });
       }
     } else if (resizing === 'row') {
-      const rect = rightStack.getBoundingClientRect();
+      const rect = mainStack.getBoundingClientRect();
       if (rect.height > 0) {
         const pct = Math.max(26, Math.min(76, ((e.clientY - rect.top) / rect.height) * 100));
         oasisStore.set({ renderSplitPct: Number(pct.toFixed(1)) });
@@ -584,9 +624,58 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
   const menuActions = {
     setOpenMenu: (id) => oasisStore.set({ openMenuId: id }),
-    newObject: () => openCreateObjectModal(oasisStore.get().selectedCategory || 'Furniture'),
+    newObject: () => openCreateObjectModal(oasisStore.get().selectedCategory || 'Object'),
     openPlugins: () => void openModal('plugins'),
     saveStagedCell: () => void saveSelectedRefCurrentTransform(),
+    exportPack: async () => {
+      try {
+        const packId = `oasis_pack_${Date.now()}`;
+        const resp = await fetch('/api/oasis/ck/pack/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pack_id: packId }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.error || `Export failed (${resp.status})`);
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = doc.createElement('a');
+        a.href = url;
+        a.download = `${packId}.oesl.zip`;
+        doc.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        notifyCkFeedback('ok', `Exported ${packId}.oesl.zip`);
+      } catch (err) {
+        notifyCkFeedback('error', err.message || 'Pack export failed');
+      }
+    },
+    importPack: () => {
+      const inp = doc.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.zip,.oesl.zip';
+      inp.addEventListener('change', async () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          const resp = await fetch('/api/oasis/ck/pack/import', { method: 'POST', body: fd });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || `Import failed (${resp.status})`);
+          }
+          notifyCkFeedback('ok', `Imported ${data.plugin_dir} (${data.file_count} files)`);
+          await refreshCkCatalog().catch(() => {});
+        } catch (err) {
+          notifyCkFeedback('error', err.message || 'Pack import failed');
+        }
+      });
+      inp.click();
+    },
     compileArchive: () => void validateAndCompileOasis(),
     reloadOasis: () => void validateAndCompileOasis({ reloadAssets: true }).catch(() => {}),
     setGizmoMode: (mode) => oasisStore.set({ gizmoMode: mode }),
@@ -649,14 +738,17 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
     const showObj = st.showObjectWindow !== false;
     const showCell = st.showCellView !== false;
+    const showBottom = showObj || showCell;
     objectWindowHost.hidden = !showObj;
-    colSplitter.hidden = !showObj;
+    colSplitter.hidden = !(showObj && showCell);
     cellPane.hidden = !showCell;
-    stackSplitter.hidden = !showCell;
+    bottomRow.hidden = !showBottom;
+    stackSplitter.hidden = !showBottom;
 
-    objectWindowHost.style.flexBasis = `${st.leftSplitPct}%`;
-    renderPane.style.flexBasis = showCell ? `${st.renderSplitPct}%` : '100%';
-    renderPane.style.flexGrow = showCell ? '0' : '1';
+    objectWindowHost.style.flexBasis = showCell ? `${st.leftSplitPct}%` : '100%';
+    objectWindowHost.style.flexGrow = showCell ? '0' : '1';
+    renderPane.style.flexBasis = showBottom ? `${st.renderSplitPct}%` : '100%';
+    renderPane.style.flexGrow = showBottom ? '0' : '1';
 
     for (const [mode, btn] of gizmoBtns.entries()) {
       btn.classList.toggle('is-active', st.gizmoMode === mode);
@@ -707,6 +799,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       isoRec &&
         (isoRec.record_type === 'Item' ||
           isoRec.record_type === 'Object' ||
+          isoRec.record_type === 'BuildingPiece' ||
           isoRec.record_type === 'Light' ||
           isoRec.record_type === 'Animation')
     );
@@ -747,6 +840,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     if (showObj) {
       renderObjectWindow(objectWindowHost, {
         records,
+        scripts: st.catalog?.scripts || [],
         selectedCategory: st.selectedCategory,
         expandedTreeGroups: st.expandedTreeGroups,
         searchQuery: st.objectSearch,
@@ -781,38 +875,40 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     // Morph-slider drags only change liveRefTransform.body_morphs; rebuilding the
     // panel mid-drag would destroy the slider being dragged.
     const { body_morphs: _live, ...liveRest } = st.liveRefTransform || {};
+    const editingInCellView =
+      Boolean(
+        doc.activeElement &&
+          cellViewHost.contains?.(doc.activeElement) &&
+          (doc.activeElement.tagName === 'INPUT' || doc.activeElement.tagName === 'SELECT')
+      ) &&
+      lastCellViewKey?.[4] === st.selectedRefId &&
+      lastCellViewKey?.[3] === st.activeCellId;
     const cellViewKey = [
       records, showCell, st.catalog?.body_morphs, st.activeCellId, st.selectedRefId, st.cellWorldSpace,
       st.cellFilter, st.refFilter, st.refVisibleOnly, st.refSelectedOnly, st.refActiveOnly,
       JSON.stringify(liveRest),
     ];
     const cellViewStale = !lastCellViewKey || cellViewKey.some((v, i) => v !== lastCellViewKey[i]);
-    lastCellViewKey = cellViewKey;
-    if (showCell && cellViewStale) {
+    if (showCell && cellViewStale && !editingInCellView) {
+      lastCellViewKey = cellViewKey;
       renderCellView(cellViewHost, {
         records,
         bodyMorphs: st.catalog?.body_morphs || {},
         activeCellId: st.activeCellId,
         selectedRefId: st.selectedRefId,
         liveRefTransform: st.liveRefTransform,
+        pendingCellRefEdits: st.pendingCellRefEdits,
         cellWorldSpace: st.cellWorldSpace,
         cellFilter: st.cellFilter,
         refFilter: st.refFilter,
         refVisibleOnly: st.refVisibleOnly,
         refSelectedOnly: st.refSelectedOnly,
         refActiveOnly: st.refActiveOnly,
-        onSelectCell: (cid) => oasisStore.set({ activeCellId: cid, previewMode: 'cell' }),
+        onSelectCell: (cid) => oasisStore.set({ activeCellId: cid, previewMode: 'cell', pendingCellRefEdits: {}, liveRefTransform: null }),
         onSelectRef: (rid, edId) => selectCellReference(rid, edId),
         onInspectBase: (edId) => openFormInspector(edId),
         onCenterRef: () => issueCameraCommand('center'),
-        onSaveRef: (payload) => void saveCellRefEdit(payload),
-        onPreviewMorphs: (patch) =>
-          oasisStore.set((prev) => ({
-            liveRefTransform: {
-              ...(prev.liveRefTransform?.ref_id === patch.ref_id ? prev.liveRefTransform : {}),
-              ...patch,
-            },
-          })),
+        onPreviewMorphs: (patch) => stageCellRefPatch(patch),
         onImportActorMesh: (payload) => void importActorMeshSlot(payload),
         onSetCellWorldSpace: (ws) => oasisStore.set({ cellWorldSpace: ws }),
         onSetCellFilter: (val) => oasisStore.set({ cellFilter: val }),
@@ -876,13 +972,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       contextMenuEl.style.top = `${Math.max(8, cm.y || 120)}px`;
       const targetRec = cm.editorId ? records.find((r) => r.editor_id === cm.editorId) || null : null;
       const mutable = Boolean(targetRec && targetRec.record_type !== 'Cell' && targetRec.record_type !== 'ResourcePoolDef');
-      const placeable = Boolean(
-        targetRec &&
-        (targetRec.record_type === 'Item' ||
-          targetRec.record_type === 'Object' ||
-          targetRec.record_type === 'Actor' ||
-          targetRec.record_type === 'Light')
-      );
+      const placeable = isPlaceableRecord(targetRec);
       const addCtxItem = (label, actionId, disabled, onClick) => {
         const b = doc.createElement('button');
         b.type = 'button';
@@ -898,13 +988,14 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         });
         contextMenuEl.appendChild(b);
       };
-      addCtxItem('New...', 'new', false, () => openCreateObjectModal(cm.category || st.selectedCategory || 'Furniture'));
+      addCtxItem('New...', 'new', false, () => openCreateObjectModal(cm.category || st.selectedCategory || 'Object'));
       addCtxItem('Copy', 'copy', !mutable, () => void copyBaseObject(targetRec.editor_id));
       addCtxItem('Delete...', 'delete', !mutable, () => openDeleteObjectModal(targetRec.editor_id));
       const forgeable = Boolean(
         targetRec &&
           (targetRec.record_type === 'Item' ||
             targetRec.record_type === 'Object' ||
+            targetRec.record_type === 'BuildingPiece' ||
             targetRec.record_type === 'Light' ||
             targetRec.record_type === 'Animation')
       );
@@ -1089,6 +1180,16 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
   return {
     refreshCatalog: () => refreshCkCatalog().catch(() => {}),
+    async selectFormById(editorId) {
+      const target = String(editorId || '').trim();
+      if (!target) return false;
+      const st = oasisStore.get();
+      if (!Array.isArray(st.catalog) || st.catalog.length === 0) {
+        await refreshCkCatalog().catch(() => {});
+      }
+      openFormInspector(target);
+      return true;
+    },
     destroy() {
       if (statusTimer) clearInterval(statusTimer);
       doc.removeEventListener('keydown', onKeyDown, true);

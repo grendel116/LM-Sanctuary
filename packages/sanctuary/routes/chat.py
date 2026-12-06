@@ -33,6 +33,50 @@ def _handle_chat_vault_locked(exc):
     return jsonify({"error": str(exc), "locked": True, "vault": "keepassxc"}), 503
 
 
+def _resolve_request_program(
+    raw_program_id: str | None,
+    session_id: str,
+    *,
+    activate: bool,
+    persist_active: bool = False,
+) -> str:
+    """Resolve and optionally activate the target program for a session request."""
+    if not raw_program_id:
+        return get_active_program()
+
+    prog = "".join(c for c in str(raw_program_id).strip() if c.isalnum() or c in "-_")
+    prog_dir = os.path.join(vs.PROGRAMS_DIR, prog) if prog else ""
+    if not prog or not os.path.isdir(prog_dir):
+        raise LookupError(f"Program '{raw_program_id}' does not exist")
+
+    is_group_id = isinstance(session_id, str) and session_id.startswith("group_")
+    if activate and not is_group_id:
+        with st.runner._lock:
+            if session_id in st.runner.generating_sessions:
+                busy_prog = st.runner.sessions_program.get(session_id)
+                if busy_prog not in (None, prog):
+                    raise RuntimeError(
+                        f"Session '{session_id}' is busy generating for '{busy_prog}'"
+                    )
+
+        runner_prog = getattr(st.runner, "program_id", None)
+        if runner_prog != prog or get_active_program() != prog:
+            os.environ["ACTIVE_PROGRAM"] = prog
+            st._cached_active_program = prog
+            st.reload_program_state(prog)
+            if persist_active:
+                try:
+                    set_active_program(prog)
+                    target_sess = "default" if str(session_id).endswith("_voice") else session_id
+                    if target_sess:
+                        set_active_session(target_sess)
+                except Exception as exc:
+                    print(f"Error persisting active program '{prog}': {exc}")
+                st.broadcast_status()
+
+    return prog
+
+
 def _sanitize_shared_post(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -170,19 +214,24 @@ def open_ai_chat_completions():
 @chat_bp.route('/api/proactive_action', methods=['POST'])
 @st.requires_auth
 def proactive_action():
-    session_id = request.json.get('session_id', 'default')
-    selected_model = request.json.get('model')
-    
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    selected_model = payload_json.get('model')
+    requested_program = payload_json.get('program_id')
+
     if session_id in cancelled_sessions:
         return jsonify({'error': 'Session cancelled'}), 400
-        
+
+    try:
+        active_program = _resolve_request_program(requested_program, session_id, activate=True, persist_active=False)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
+
     try:
         import os
         import json
-        from sanctuary.runners.program import get_active_program
-        pass
-        
-        active_program = get_active_program()
         program_path = os.path.join(vs.PROGRAMS_DIR, active_program)
         
         name = "Program"
@@ -344,22 +393,32 @@ You must return a valid JSON object matching the following schema:
 @st.requires_auth
 def history():
     session_id = request.args.get('session_id', 'default')
+    requested_program = request.args.get('program_id')
     try:
-        # Seed missing initial greeting before returning history
-        st.runner._ensure_first_message(session_id)
+        target_program = _resolve_request_program(requested_program, session_id, activate=False)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
 
+    try:
         async def fetch_history_data():
+            if hasattr(st.runner, "get_history_snapshot"):
+                return await st.runner.get_history_snapshot(session_id, program_id=target_program)
+            st.runner._ensure_first_message(session_id)
             hist = await st.runner.get_history(session_id)
             inv = await st.runner._get_inversion_mode(session_id, history=hist)
-            return hist, inv
+            inv_state = st.runner.get_inversion_state(session_id)
+            raw_by = {
+                raw_m["id"]: raw_m
+                for raw_m in getattr(st.runner, "sessions_history", {}).get(session_id, [])
+                if isinstance(raw_m, dict) and raw_m.get("id")
+            }
+            raw_gm = getattr(st.runner, "sessions_group_meta", {}).get(session_id)
+            return hist, inv, inv_state, raw_by, raw_gm, (session_id in st.runner.generating_sessions)
 
-        chat_history, inversion_mode = st.run_async(fetch_history_data())
+        chat_history, inversion_mode, inv_state, raw_by_id, raw_group_meta, is_generating = st.run_async(
+            fetch_history_data()
+        )
 
-        raw_by_id = {}
-        with st.runner._lock:
-            for raw_m in getattr(st.runner, "sessions_history", {}).get(session_id, []):
-                if isinstance(raw_m, dict) and raw_m.get("id"):
-                    raw_by_id[raw_m["id"]] = raw_m
         for item in chat_history:
             raw_m = raw_by_id.get(item.get("id"))
             if isinstance(raw_m, dict) and isinstance(raw_m.get("shared_post"), dict):
@@ -367,28 +426,34 @@ def history():
                 item["user_note"] = str(raw_m.get("user_note") or "")
 
         state_info = st.extract_mood(chat_history)
-        
-        active_program = get_active_program()
-        raw_group_meta = getattr(st.runner, "sessions_group_meta", {}).get(session_id)
+
+        active_program = target_program
+        server_active_program = get_active_program()
         if raw_group_meta and raw_group_meta.get("is_group"):
             host_id = raw_group_meta.get("host_id")
-            if host_id and host_id != active_program:
+            if host_id:
                 active_program = host_id
-                os.environ["ACTIVE_PROGRAM"] = host_id
-                try:
-                    set_active_program(host_id)
-                except Exception as e:
-                    print(f"Error saving active program: {e}")
+                if host_id != server_active_program:
+                    os.environ["ACTIVE_PROGRAM"] = host_id
+                    st._cached_active_program = host_id
+                    try:
+                        set_active_program(host_id)
+                    except Exception as e:
+                        print(f"Error saving active program: {e}")
+                    server_active_program = host_id
 
-        if session_id and not session_id.endswith('_voice'):
+        if session_id and not session_id.endswith('_voice') and active_program == server_active_program:
             try:
-                set_active_session(session_id)
+                prev_sess = get_active_session()
+                if prev_sess != session_id:
+                    set_active_session(session_id)
+                    st.broadcast_status()
             except Exception as e:
                 print(f"Error saving active session: {e}")
-        
+
         from sanctuary.core.program_config import get_program_name, get_program_greeting
-        program_name = get_program_name()
-        welcome_message = get_program_greeting()
+        program_name = get_program_name(active_program)
+        welcome_message = get_program_greeting(active_program)
         theme = st.load_theme(active_program)
         group_meta = st.enrich_group_meta(raw_group_meta)
 
@@ -396,13 +461,13 @@ def history():
             'history': chat_history,
             'state': state_info,
             'inversion_active': inversion_mode,
-            'inversion_state': st.runner.get_inversion_state(session_id),
+            'inversion_state': inv_state,
             'character_name': program_name,
             'active_program': active_program,
             'theme': theme,
             'welcome_message': welcome_message,
             'group_meta': group_meta,
-            'generating': session_id in st.runner.generating_sessions
+            'generating': is_generating
         })
     except VaultLockedError as vle:
         return jsonify({'error': str(vle), 'locked': True, 'vault': 'keepassxc'}), 503
@@ -421,17 +486,31 @@ def generation_status():
 @chat_bp.route('/chat', methods=['POST'])
 @st.requires_auth
 def chat():
-    user_message = request.json.get('message')
-    image_data = request.json.get('image_data')
-    image_mime = request.json.get('image_mime')
-    media_path = request.json.get('media_path')
-    session_id = request.json.get('session_id', 'default')
-    selected_model = request.json.get('model')
-    is_voice_call = request.json.get('is_voice_call', False)
-    shared_post = _sanitize_shared_post(request.json.get('shared_post'))
-    user_note = str(request.json.get('user_note') or '') if shared_post else ''
+    payload_json = request.get_json(silent=True) or {}
+    user_message = payload_json.get('message')
+    image_data = payload_json.get('image_data')
+    image_mime = payload_json.get('image_mime')
+    media_path = payload_json.get('media_path')
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    selected_model = payload_json.get('model')
+    is_voice_call = payload_json.get('is_voice_call', False)
+    shared_post = _sanitize_shared_post(payload_json.get('shared_post'))
+    user_note = str(payload_json.get('user_note') or '') if shared_post else ''
     if shared_post and not str(user_message or '').strip():
         user_message = _format_shared_post_llm_text(shared_post, user_note)
+
+    try:
+        _resolve_request_program(
+            requested_program,
+            session_id,
+            activate=True,
+            persist_active=not bool(is_voice_call),
+        )
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
 
     st.prepare_generation_request(
         session_id,
@@ -495,11 +574,20 @@ def chat():
 @chat_bp.route('/edit', methods=['POST'])
 @st.requires_auth
 def edit():
-    session_id = request.json.get('session_id', 'default')
-    msg_id = request.json.get('msg_id')
-    new_text = request.json.get('new_text') # None means reroll (use original text)
-    selected_model = request.json.get('model')
-    force_offload = request.json.get('force_offload', False)
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    msg_id = payload_json.get('msg_id')
+    new_text = payload_json.get('new_text') # None means reroll (use original text)
+    selected_model = payload_json.get('model')
+    force_offload = payload_json.get('force_offload', False)
+
+    try:
+        _resolve_request_program(requested_program, session_id, activate=True, persist_active=True)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
 
     st.prepare_generation_request(session_id)
     start_time = time.time()
@@ -601,9 +689,18 @@ def generate_impersonated_message(session_id, user_profile, model):
 @chat_bp.route('/api/generate_user_message', methods=['POST'])
 @st.requires_auth
 def generate_user_message():
-    session_id = request.json.get('session_id', 'default')
-    model = request.json.get('model')
-    user_profile = request.json.get('user_profile', '').strip()
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    model = payload_json.get('model')
+    user_profile = payload_json.get('user_profile', '').strip()
+
+    try:
+        _resolve_request_program(requested_program, session_id, activate=True, persist_active=False)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
     
     if not user_profile:
         # Load active user profile file
@@ -634,12 +731,21 @@ def generate_user_message():
 @chat_bp.route('/update_message', methods=['POST'])
 @st.requires_auth
 def update_message():
-    session_id = request.json.get('session_id', 'default')
-    msg_id = request.json.get('msg_id')
-    new_text = request.json.get('new_text')
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    msg_id = payload_json.get('msg_id')
+    new_text = payload_json.get('new_text')
     
     if not msg_id or new_text is None:
         return jsonify({'error': 'msg_id and new_text are required'}), 400
+
+    try:
+        _resolve_request_program(requested_program, session_id, activate=True, persist_active=False)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
 
     try:
         existing_sp = None
@@ -676,11 +782,20 @@ def update_message():
 @chat_bp.route('/delete', methods=['POST'])
 @st.requires_auth
 def delete_message():
-    session_id = request.json.get('session_id', 'default')
-    msg_id = request.json.get('msg_id')
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    msg_id = payload_json.get('msg_id')
 
     if not msg_id:
         return jsonify({'error': 'msg_id is required'}), 400
+
+    try:
+        _resolve_request_program(requested_program, session_id, activate=True, persist_active=False)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
 
     try:
         st.cancel_message_image_work(session_id, msg_id)
@@ -699,8 +814,17 @@ def delete_message():
 @chat_bp.route('/continue', methods=['POST'])
 @st.requires_auth
 def continue_generation():
-    session_id = request.json.get('session_id', 'default')
-    model = request.json.get('model')
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    model = payload_json.get('model')
+
+    try:
+        _resolve_request_program(requested_program, session_id, activate=True, persist_active=True)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
 
     st.prepare_generation_request(session_id)
     start_time = time.time()
@@ -847,7 +971,15 @@ def continue_generation():
 @chat_bp.route('/reset', methods=['POST'])
 @st.requires_auth
 def reset():
-    session_id = request.json.get('session_id', 'default')
+    payload_json = request.get_json(silent=True) or {}
+    session_id = payload_json.get('session_id', 'default')
+    requested_program = payload_json.get('program_id')
+    try:
+        _resolve_request_program(requested_program, session_id, activate=True, persist_active=False)
+    except LookupError as exc:
+        return jsonify({'error': str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({'error': str(exc)}), 409
     try:
         st.cancel_session_image_work(session_id)
         st.run_async(st.runner.reset_session(session_id))

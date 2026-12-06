@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import atexit
+import io
 import json
 import os
+import re
 import struct
 import subprocess
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -79,8 +82,31 @@ def validate_plugins(loadorder_path: Path = LOADORDER_PATH) -> dict[str, Any]:
     return _run_cli_json("forge-pack", ["validate", str(loadorder_path), "--json"])
 
 
+def compile_staged_animations(staging_dir: Path = PLUGINS_DIR / "staging.oesl") -> list[str]:
+    """Compile any staged .blend animation files newer than their YAML overrides into staging.oesl/records/objects/."""
+    anim_dir = staging_dir / "animations"
+    if not anim_dir.is_dir():
+        return []
+    from oasis.forge3d import compile_animation_blend_to_yaml
+
+    compiled: list[str] = []
+    repo_root = OASIS_DIR.parents[1]
+    obj_dir = staging_dir / "records" / "objects"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    for blend_path in sorted(anim_dir.glob("*.blend")):
+        if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
+            continue
+        yaml_out = obj_dir / f"{blend_path.stem}.yaml"
+        if not yaml_out.is_file() or blend_path.stat().st_mtime > yaml_out.stat().st_mtime:
+            compile_animation_blend_to_yaml(blend_path, yaml_out, repo_root)
+            compiled.append(blend_path.name)
+    return compiled
+
+
 def compile_world(loadorder_path: Path = LOADORDER_PATH, output_opak: Path = OPAK_PATH) -> dict[str, Any]:
     OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if loadorder_path == LOADORDER_PATH:
+        compile_staged_animations()
     return _run_cli_json("forge-pack", ["build", str(loadorder_path), "--out", str(output_opak), "--json"])
 
 
@@ -119,6 +145,9 @@ def _latest_plugin_mtime() -> float:
     latest = 0.0
     for path in PLUGINS_DIR.rglob("*"):
         if path.is_file():
+            suf = path.suffix.lower()
+            if suf.startswith(".blend") and suf != ".blend":
+                continue
             latest = max(latest, path.stat().st_mtime)
     return latest
 
@@ -427,6 +456,7 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         "elements": payload.get("elements", {}).get("elements", []),
         "records": records,
         "light_placer_rules": payload.get("light_placer_rules", []),
+        "scripts": payload.get("scripts", []),
         "body_morphs": _body_morphs_for_records(records),
         "skeleton": load_skeleton_def(_resolve_vfs_file),
         "vfs_assets": payload.get("vfs_assets", []),
@@ -641,6 +671,19 @@ def _normalize_new_editor_id(raw_id: str) -> str:
     return f"{ns}:{local}"
 
 
+def _revert_staged_record_files(staging_dir: Path, editor_id: str) -> None:
+    stem = _safe_file_stem(editor_id)
+    for sub in ("objects", "cells", "deleted", "animations"):
+        cand = staging_dir / "records" / sub / f"{stem}.yaml"
+        if cand.is_file():
+            cand.unlink()
+    anim_dir = staging_dir / "animations"
+    if anim_dir.is_dir():
+        for blend_cand in anim_dir.glob(f"{stem}.blend*"):
+            if blend_cand.is_file():
+                blend_cand.unlink()
+
+
 def _run_staging_tx(mutator_fn):
     import shutil
 
@@ -651,12 +694,21 @@ def _run_staging_tx(mutator_fn):
     if had_staging:
         for p in staging_dir.rglob("*"):
             if p.is_file():
-                snapshot[p.relative_to(staging_dir)] = p.read_bytes()
+                rel = p.relative_to(staging_dir)
+                if rel.parts and rel.parts[0] == "animations":
+                    continue
+                snapshot[rel] = p.read_bytes()
 
     def _restore() -> None:
         LOADORDER_PATH.write_bytes(orig_lo)
         if staging_dir.exists():
-            shutil.rmtree(staging_dir)
+            for child in list(staging_dir.iterdir()):
+                if child.name == "animations":
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
         if had_staging:
             staging_dir.mkdir(parents=True, exist_ok=True)
             for rel, raw in snapshot.items():
@@ -785,6 +837,27 @@ def oasis_status():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/scripts", methods=["GET"])
+def oasis_scripts_list():
+    try:
+        payload = _read_opak_payload()
+        return jsonify({"ok": True, "scripts": payload.get("scripts", [])})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/scripts/reload", methods=["POST"])
+def oasis_scripts_reload():
+    try:
+        rep = compile_world_pack()
+        if not rep.get("ok"):
+            return jsonify({"ok": False, "error": "Script compilation failed", "report": rep}), 400
+        payload = _read_opak_payload()
+        return jsonify({"ok": True, "scripts": payload.get("scripts", []), "report": rep})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/ck/catalog", methods=["GET"])
 def oasis_ck_catalog():
     try:
@@ -813,19 +886,20 @@ def oasis_vfs_file(virtual_path: str):
 _ALLOWED_CREATE_TYPES = {
     "Item",
     "Object",
-    "Activator",
     "Actor",
+    "Monster",
     "Skeleton",
     "BodyPhysics",
     "Animation",
-    "BehaviorPackage",
-    "BehaviorAction",
     "Light",
     "BuildingPiece",
+    "ParticleEmitter",
+    "Substance",
+    "Soundscape",
+    "SoundEffect",
     "WeatherProfile",
     "LocationGrade",
     "WindProfile",
-    "Spell",
     "ShaderFeatureOverride",
     "Keyword",
 }
@@ -953,6 +1027,13 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                     ):
                         ypath.unlink()
 
+            anim_dir = staging_dir / "animations"
+            if anim_dir.is_dir():
+                stem = _safe_file_stem(editor_id)
+                for blend_cand in anim_dir.glob(f"{stem}.blend*"):
+                    if blend_cand.is_file():
+                        blend_cand.unlink()
+
             if target.get("defining_plugin") != "staging":
                 del_dir = staging_dir / "records" / "deleted"
                 del_dir.mkdir(parents=True, exist_ok=True)
@@ -1004,6 +1085,13 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             obj_path = staging_dir / "records" / sub / f"{_safe_file_stem(editor_id)}.yaml"
             obj_path.parent.mkdir(parents=True, exist_ok=True)
             prev_doc = _load_existing_yaml_doc(obj_path)
+
+            anim_dir = staging_dir / "animations"
+            if anim_dir.is_dir():
+                stem = _safe_file_stem(editor_id)
+                for blend_cand in anim_dir.glob(f"{stem}.blend*"):
+                    if blend_cand.is_file():
+                        blend_cand.unlink()
 
             if target.get("defining_plugin") != "staging":
                 clean_patch = _clean_override_data_for_yaml(raw_data, target.get("data") or {})
@@ -1068,12 +1156,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Missing 'editor_id'")
 
         def _do_revert_any() -> str:
-            staging_dir = PLUGINS_DIR / "staging.oesl"
-            stem = _safe_file_stem(editor_id)
-            for sub in ("objects", "cells", "deleted"):
-                cand = staging_dir / "records" / sub / f"{stem}.yaml"
-                if cand.is_file():
-                    cand.unlink()
+            _revert_staged_record_files(PLUGINS_DIR / "staging.oesl", editor_id)
             return editor_id
 
         reverted_id = _run_staging_tx(_do_revert_any)
@@ -1282,12 +1365,7 @@ def oasis_ck_forge3d_revert():
             return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
 
         def _do_revert() -> str:
-            staging_dir = PLUGINS_DIR / "staging.oesl"
-            stem = _safe_file_stem(editor_id)
-            for sub in ("objects", "cells", "deleted"):
-                cand = staging_dir / "records" / sub / f"{stem}.yaml"
-                if cand.is_file():
-                    cand.unlink()
+            _revert_staged_record_files(PLUGINS_DIR / "staging.oesl", editor_id)
             return editor_id
 
         reverted_id = _run_staging_tx(_do_revert)
@@ -1302,7 +1380,13 @@ def oasis_ck_forge3d_revert():
 def oasis_ck_forge3d_open_dcc():
     try:
         import shutil
-        from oasis.forge3d import detect_dcc_executable, launch_dcc_for_actor_assembly, launch_dcc_for_glb
+        from oasis.forge3d import (
+            detect_dcc_executable,
+            launch_dcc_for_actor_assembly,
+            launch_dcc_for_animation,
+            launch_dcc_for_glb,
+            staged_animation_blend_path,
+        )
 
         dcc_exe = detect_dcc_executable()
         if not dcc_exe:
@@ -1354,14 +1438,14 @@ def oasis_ck_forge3d_open_dcc():
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
         if rec.get("record_type") == "Animation":
-            from oasis.anim_io import export_rigged_animation_glb_bytes
-
-            slug = _safe_file_stem(editor_id.split(":", 1)[-1])
-            dcc_dir = OASIS_DATA_DIR / "dcc_staging"
-            dcc_dir.mkdir(parents=True, exist_ok=True)
-            target_disk = dcc_dir / f"{slug}.glb"
-            target_disk.write_bytes(export_rigged_animation_glb_bytes(rec, _resolve_vfs_file))
-            res = launch_dcc_for_glb(target_disk)
+            clip_name = str(
+                (rec.get("data") or {}).get("clip_name")
+                or editor_id.split(":", 1)[-1].removeprefix("anim_")
+            )
+            staging_dir = _ensure_staging_plugin()
+            blend_path = staged_animation_blend_path(editor_id, staging_dir)
+            res = launch_dcc_for_animation(editor_id, clip_name, OASIS_DIR.parents[1], blend_path)
+            ensure_world_compiled(force=bool(res.get("created_blend")))
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
         mesh_vpath = (rec.get("data") or {}).get("mesh_path")
@@ -1628,6 +1712,156 @@ def oasis_ck_animation_export_glb():
             headers={"Content-Disposition": f'attachment; filename="{slug}.glb"'},
         )
     except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+_PACK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_PACK_ALLOWED_EXTS = frozenset({".yaml", ".yml", ".glb", ".wav", ".ogg", ".png", ".jpg", ".webp", ".json"})
+_PACK_MAX_BYTES = 25 * 1024 * 1024
+_PACK_MAX_ENTRIES = 200
+
+
+def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None) -> bytes:
+    clean_id = str(pack_id or "").strip()
+    if not _PACK_ID_RE.match(clean_id) or clean_id in ("core", "sanctuary", "staging"):
+        raise ValueError("Invalid pack_id (must be alphanumeric/underscore/hyphen and not a reserved plugin id)")
+    staging_dir = PLUGINS_DIR / "staging.oesl"
+    if not staging_dir.is_dir():
+        raise ValueError("staging.oesl has no staged edits to export")
+
+    filter_stems = {str(eid).split(":", 1)[-1].strip() for eid in (editor_ids or []) if str(eid).strip()}
+    manifest = {
+        "schema_version": 1,
+        "id": clean_id,
+        "kind": "light",
+        "version": "0.1.0",
+        "author": "OasisPack",
+        "masters": ["core", "sanctuary"],
+        "description": f"Self-contained Oasis light plugin pack ({clean_id}).",
+    }
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("plugin.yaml", yaml.safe_dump(manifest, sort_keys=False))
+        for root_name in ("records", *_ASSET_ROOTS):
+            sub = staging_dir / root_name
+            if not sub.is_dir():
+                continue
+            for fpath in sorted(sub.rglob("*")):
+                if not fpath.is_file():
+                    continue
+                if fpath.suffix.lower() not in _PACK_ALLOWED_EXTS:
+                    continue
+                if root_name == "records" and filter_stems and fpath.stem not in filter_stems:
+                    continue
+                rel = fpath.relative_to(staging_dir).as_posix()
+                zf.write(fpath, rel)
+    return buf.getvalue()
+
+
+def _import_oesl_pack_bytes(raw_bytes: bytes) -> dict[str, Any]:
+    if not raw_bytes or len(raw_bytes) > _PACK_MAX_BYTES:
+        raise ValueError("Pack archive is empty or exceeds 25 MiB limit")
+
+    buf = io.BytesIO(raw_bytes)
+    with zipfile.ZipFile(buf, "r") as zf:
+        infos = zf.infolist()
+        if not infos or len(infos) > _PACK_MAX_ENTRIES:
+            raise ValueError(f"Pack archive must contain between 1 and {_PACK_MAX_ENTRIES} entries")
+
+        total_size = 0
+        validated: list[tuple[zipfile.ZipInfo, str]] = []
+        for info in infos:
+            if info.is_dir():
+                continue
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ":" in name.split("/", 1)[0]:
+                raise ValueError(f"Unsafe archive path: {name}")
+            parts = [p for p in name.split("/") if p]
+            if not parts or any(p in (".", "..") for p in parts):
+                raise ValueError(f"Unsafe archive path: {name}")
+            if Path(name).suffix.lower() not in _PACK_ALLOWED_EXTS:
+                raise ValueError(f"Disallowed file type in pack: {name}")
+            total_size += info.file_size
+            if total_size > _PACK_MAX_BYTES:
+                raise ValueError("Uncompressed pack exceeds 25 MiB limit")
+            validated.append((info, "/".join(parts)))
+
+        manifest_entry = next((pair for pair in validated if pair[1] == "plugin.yaml"), None)
+        if not manifest_entry:
+            raise ValueError("Pack archive is missing plugin.yaml")
+        manifest = yaml.safe_load(zf.read(manifest_entry[0]).decode("utf-8")) or {}
+        if not isinstance(manifest, dict):
+            raise ValueError("plugin.yaml must be a YAML mapping")
+        pack_id = str(manifest.get("id") or "").strip()
+        if not _PACK_ID_RE.match(pack_id) or pack_id in ("core", "sanctuary", "staging"):
+            raise ValueError(f"Invalid or reserved pack id in plugin.yaml: {pack_id!r}")
+
+        folder_name = f"{pack_id}.oesl"
+        dest_dir = (PLUGINS_DIR / folder_name).resolve()
+        plugins_root = PLUGINS_DIR.resolve()
+        if os.path.commonpath([str(dest_dir), str(plugins_root)]) != str(plugins_root):
+            raise ValueError("Invalid destination plugin directory")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        written = 0
+        for info, rel_posix in validated:
+            target = (dest_dir / rel_posix).resolve()
+            if os.path.commonpath([str(target), str(dest_dir)]) != str(dest_dir):
+                raise ValueError(f"Path traversal detected: {rel_posix}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(zf.read(info))
+            written += 1
+
+    if LOADORDER_PATH.is_file():
+        lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    else:
+        lo_data = {"plugins": []}
+    plugins = list(lo_data.get("plugins") or [])
+    if not any(p.get("path") == folder_name for p in plugins):
+        new_entry = {"path": folder_name, "enabled": True}
+        staging_idx = next((i for i, p in enumerate(plugins) if p.get("path") == "staging.oesl"), None)
+        if staging_idx is not None:
+            plugins.insert(staging_idx, new_entry)
+        else:
+            plugins.append(new_entry)
+        lo_data["plugins"] = plugins
+        LOADORDER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+
+    return {"ok": True, "pack_id": pack_id, "plugin_dir": folder_name, "file_count": written}
+
+
+@oasis_bp.route("/ck/pack/export", methods=["POST"])
+def oasis_ck_pack_export():
+    try:
+        body = request.get_json(silent=True) or {}
+        pack_id = str(body.get("pack_id") or f"oasis_pack_{int(time.time())}").strip()
+        editor_ids = body.get("editor_ids") if isinstance(body.get("editor_ids"), list) else None
+        zip_bytes = _export_oesl_pack_bytes(pack_id, editor_ids=editor_ids)
+        return Response(
+            zip_bytes,
+            status=200,
+            mimetype="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{pack_id}.oesl.zip"'},
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/pack/import", methods=["POST"])
+def oasis_ck_pack_import():
+    try:
+        f = request.files.get("file")
+        if f is None:
+            return jsonify({"ok": False, "error": "Missing 'file' upload"}), 400
+        res = _import_oesl_pack_bytes(f.read())
+        return jsonify(res)
+    except (ValueError, zipfile.BadZipFile, yaml.YAMLError) as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500

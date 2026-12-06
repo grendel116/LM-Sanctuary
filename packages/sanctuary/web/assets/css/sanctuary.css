@@ -745,6 +745,11 @@ button, input, select, textarea {
     background: rgba(26, 28, 35, 0.8);
 }
 
+.input-wrapper.has-slash-command {
+    border-color: color-mix(in srgb, var(--primary-accent) 75%, #fff);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--primary-accent) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
 #user-input,
 .sanctuary-user-input {
     flex: 1;
@@ -1084,6 +1089,57 @@ button, input, select, textarea {
 }
 .dialogue-quote {
     color: var(--quote-color);
+}
+.slash-command-pill,
+.message-text code.slash-command-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 1px;
+    padding: 0.12em 0.55em;
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 0.88em;
+    font-weight: 500;
+    line-height: 1.35;
+    letter-spacing: 0;
+    white-space: nowrap;
+    vertical-align: baseline;
+    color: var(--text-main, #f3effa);
+    background: color-mix(in srgb, var(--primary-accent, #a855f7) 24%, transparent);
+    border: 1px solid var(--primary-accent, #a855f7);
+    transition: background 0.15s ease;
+}
+.slash-command-pill:hover,
+.message-text code.slash-command-pill:hover {
+    background: color-mix(in srgb, var(--primary-accent, #a855f7) 34%, transparent);
+}
+.slash-command-sigil {
+    color: inherit;
+    font-weight: 600;
+    opacity: 0.85;
+}
+.message-text a.sanctuary-uri-link,
+.sanctuary-uri-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.08em 0.48em;
+    border-radius: 5px;
+    border: 1px solid color-mix(in srgb, var(--primary-accent, #a855f7) 55%, transparent);
+    background: color-mix(in srgb, var(--primary-accent, #a855f7) 14%, transparent);
+    color: var(--quote-color, #d6c2ef);
+    font-size: 0.88em;
+    text-decoration: none;
+}
+.message-text a.sanctuary-uri-link:hover,
+.sanctuary-uri-link:hover {
+    background: color-mix(in srgb, var(--primary-accent, #a855f7) 26%, transparent);
+    text-decoration: none;
+}
+@media (prefers-reduced-motion: reduce) {
+    .slash-command-pill,
+    .message-text code.slash-command-pill {
+        transition: none;
+    }
 }
 .message-text p {
     margin: 0 0 12px 0;

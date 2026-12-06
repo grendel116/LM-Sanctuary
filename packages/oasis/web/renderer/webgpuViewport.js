@@ -21,6 +21,7 @@ import {
   clearAssetCaches,
   evaluateMorphedGlb,
   fetchGlbMesh,
+  getCachedParsedGlb,
   loadRgbaTextureFromUrl,
 } from './glbLoader.js';
 
@@ -250,6 +251,69 @@ function createBoxFallback() {
   };
 }
 
+export function computeFitCameraForBounds(
+  bounds,
+  fovRad = (52 * Math.PI) / 180,
+  aspect = 1.5,
+  padding = 1.28
+) {
+  const bMin = bounds?.min || [-0.5, 0, -0.5];
+  const bMax = bounds?.max || [0.5, 1, 0.5];
+  const cx = (bMin[0] + bMax[0]) * 0.5;
+  const cy = (bMin[1] + bMax[1]) * 0.5;
+  const cz = (bMin[2] + bMax[2]) * 0.5;
+  const dx = Math.max(0.05, bMax[0] - bMin[0]);
+  const dy = Math.max(0.05, bMax[1] - bMin[1]);
+  const dz = Math.max(0.05, bMax[2] - bMin[2]);
+  const radius = Math.max(0.25, 0.5 * Math.hypot(dx, dy, dz));
+  const halfV = fovRad * 0.5;
+  const halfH = Math.atan(Math.tan(halfV) * Math.max(0.4, aspect));
+  const limitingHalf = Math.max(0.15, Math.min(halfV, halfH));
+  const dist = Math.max(0.6, Math.min(160.0, (radius / Math.sin(limitingHalf)) * padding));
+  return { target: [cx, cy, cz], dist, radius };
+}
+
+export function computeDrawsWorldBounds(draws, gpuMeshes, resolveMeshKey = null) {
+  if (!Array.isArray(draws) || draws.length === 0 || !gpuMeshes) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let loadedCount = 0;
+
+  for (const d of draws) {
+    const key = d._meshKey || (typeof resolveMeshKey === 'function' ? resolveMeshKey(d) : (d.meshPath ? `${d.meshPath}::` : '__box__'));
+    const mesh = gpuMeshes.get(key) || (d.meshPath ? gpuMeshes.get(`${d.meshPath}::`) : null);
+    if (!mesh?.bounds) continue;
+    loadedCount += 1;
+    const pos = d.pos || [0, 0, 0];
+    const scl = d.scale || [1, 1, 1];
+    const b = mesh.bounds;
+    const x0 = b.min[0] * scl[0];
+    const x1 = b.max[0] * scl[0];
+    const y0 = b.min[1] * scl[1];
+    const y1 = b.max[1] * scl[1];
+    const z0 = b.min[2] * scl[2];
+    const z1 = b.max[2] * scl[2];
+    const rx = Math.max(Math.abs(x0), Math.abs(x1));
+    const rz = Math.max(Math.abs(z0), Math.abs(z1));
+    const rHoriz = Math.hypot(rx, rz);
+    minX = Math.min(minX, pos[0] - rHoriz);
+    maxX = Math.max(maxX, pos[0] + rHoriz);
+    minY = Math.min(minY, pos[1] + Math.min(y0, y1));
+    maxY = Math.max(maxY, pos[1] + Math.max(y0, y1));
+    minZ = Math.min(minZ, pos[2] - rHoriz);
+    maxZ = Math.max(maxZ, pos[2] + rHoriz);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return {
+    bounds: { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] },
+    loadedCount,
+  };
+}
+
 function lightDirFromDeg(rotDeg = [0, 0, 0]) {
   const pitch = ((rotDeg[0] || 0) * Math.PI) / 180;
   const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
@@ -379,20 +443,23 @@ function buildGridAndPlacementWireframe(state, placementEditorId, placementRecor
   return new Float32Array(verts);
 }
 
-function resolveEffectiveRefs(cell, liveRefTransform) {
+function resolveEffectiveRefs(cell, liveRefTransform, pendingCellRefEdits = null) {
   const refs = cell?.data?.placed_refs || [];
-  if (!liveRefTransform?.ref_id) return refs;
-  return refs.map((ref) =>
-    ref.ref_id === liveRefTransform.ref_id
-      ? {
-          ...ref,
-          position: liveRefTransform.position ? [...liveRefTransform.position] : ref.position,
-          rotation_deg: liveRefTransform.rotation_deg ? [...liveRefTransform.rotation_deg] : ref.rotation_deg,
-          scale: liveRefTransform.scale ?? ref.scale,
-          body_morphs: liveRefTransform.body_morphs ?? ref.body_morphs,
-        }
-      : ref
-  );
+  if (!liveRefTransform?.ref_id && !pendingCellRefEdits) return refs;
+  return refs.map((ref) => {
+    const staged = pendingCellRefEdits?.[ref.ref_id];
+    const live = liveRefTransform?.ref_id === ref.ref_id ? liveRefTransform : null;
+    if (!staged && !live) return ref;
+    const merged = { ...staged, ...live };
+    return {
+      ...ref,
+      position: merged.position ? [...merged.position] : ref.position,
+      rotation_deg: merged.rotation_deg ? [...merged.rotation_deg] : ref.rotation_deg,
+      scale: merged.scale ?? ref.scale,
+      disabled: merged.disabled ?? ref.disabled,
+      body_morphs: merged.body_morphs ?? ref.body_morphs,
+    };
+  });
 }
 
 function computePartMaterialHints(parts, fallbackSkin = null) {
@@ -449,45 +516,6 @@ function computePartMaterialHints(parts, fallbackSkin = null) {
   return { elemRatios, pigment, finishRoughness, skinPaths: hasAnyMap ? maps : null };
 }
 
-function expandPrefabRefs(refs, byId) {
-  return refs.flatMap((ref) => {
-    const prefab = byId.get(ref.base);
-    if (prefab?.record_type !== 'Prefab' || ref.disabled) return [ref];
-    const pos = ref.position || [0, 0, 0];
-    const rot = ref.rotation_deg || [0, 0, 0];
-    const scale = ref.scale ?? 1;
-    const anchor = mat4FromQuatPos(quatFromEulerXyzDeg(rot), pos);
-    return (prefab.data?.members || []).filter((member) => !member.disabled).map((member) => {
-      if (!byId.has(member.base)) {
-        throw new Error(`Prefab ${ref.base}: member ${member.ref_id} references missing form ${member.base}`);
-      }
-      const offset = (member.offset_m || [0, 0, 0]).map((v) => v * scale);
-      const rotation = member.rotation_deg || [0, 0, 0];
-      return {
-        ...member,
-        ref_id: ref.ref_id,
-        position: [
-          pos[0] + anchor[0] * offset[0] + anchor[4] * offset[1] + anchor[8] * offset[2],
-          pos[1] + anchor[1] * offset[0] + anchor[5] * offset[1] + anchor[9] * offset[2],
-          pos[2] + anchor[2] * offset[0] + anchor[6] * offset[1] + anchor[10] * offset[2],
-        ],
-        rotation_deg: rot.map((v, i) => v + rotation[i]),
-        scale: scale * (member.scale ?? 1),
-        prefabAnchorBase: ref.base,
-      };
-    });
-  });
-}
-
-function prefabModel(ref, pos, rotDeg, scale) {
-  if (!ref.prefabAnchorBase) return undefined;
-  const model = mat4FromQuatPos(quatFromEulerXyzDeg(rotDeg), pos);
-  for (let column = 0; column < 3; column += 1) {
-    for (let row = 0; row < 3; row += 1) model[column * 4 + row] *= scale;
-  }
-  return model;
-}
-
 export function collectPreviewDraws(state, animTimeOverride = null) {
   const {
     catalog,
@@ -496,6 +524,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     selectedObjectId,
     selectedRefId,
     liveRefTransform,
+    pendingCellRefEdits,
     hideAbovePlane = false,
     activePlane = 0,
   } = state;
@@ -517,27 +546,12 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
 
   if (previewMode === 'object' && selectedObjectId) {
     const rec = byId.get(selectedObjectId);
-    if (rec?.record_type === 'Prefab') {
-      const cellId = Symbol('prefab-preview-cell');
-      const preview = collectPreviewDraws({
-        ...state,
-        previewMode: 'cell',
-        activeCellId: cellId,
-        selectedRefId: null,
-        liveRefTransform: null,
-        hideAbovePlane: false,
-        catalog: {
-          ...catalog,
-          records: [...records, {
-            editor_id: cellId,
-            record_type: 'Cell',
-            data: { placed_refs: [{ ref_id: 'prefab-preview', base: rec.editor_id }] },
-          }],
-        },
-      }, animTimeOverride);
-      draws.push(...preview.draws);
-      lights.push(...preview.lights);
-    } else if (rec?.record_type === 'Item' || rec?.record_type === 'Object') {
+    if (
+      rec?.record_type === 'Item' ||
+      rec?.record_type === 'Object' ||
+      rec?.record_type === 'BuildingPiece' ||
+      rec?.record_type === 'Monster'
+    ) {
       const hints = computePartMaterialHints(rec.data?.parts);
       draws.push({
         meshPath: rec.data?.mesh_path || null,
@@ -577,6 +591,31 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             isWing: 0.0,
             matClass: 0.0,
           });
+        }
+      }
+      if (rec.record_type === 'Object' || rec.record_type === 'Item') {
+        for (const att of rec.data?.lights || []) {
+          if (att.enabled === false) continue;
+          const lrec = byId.get(att.light);
+          if (lrec?.record_type === 'Light') {
+            const emitPos = att.offset_m || lrec.data?.emit_offset || [0, 0, 0];
+            lights.push(resolveLightRecord(lrec, emitPos, [0, 0, 0]));
+            draws.push({
+              meshPath: null,
+              pos: emitPos,
+              rotDeg: [0, 0, 0],
+              scale: [0.14, 0.14, 0.14],
+              albedo: [1.0, 0.88, 0.35],
+              metallic: 0.0,
+              roughness: 0.2,
+              tempK: Math.max(1400, lrec.data?.heat_temp_k || 1400),
+              flux: 1.5,
+              thinFilm: 0.0,
+              isWater: 0.0,
+              isWing: 0.0,
+              matClass: 0.0,
+            });
+          }
         }
       }
     } else if (rec?.record_type === 'Actor') {
@@ -730,6 +769,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
                 equip_slot: attachment.equip_slot ?? definition.equip_slot,
                 weapon_class: attachment.weapon_class ?? definition.weapon_class,
                 grip_euler_deg: attachment.grip_euler_deg ?? definition.grip_euler_deg,
+                attach_offset: attachment.attach_offset ?? definition.attach_offset,
+                attach_euler_deg: attachment.attach_euler_deg ?? definition.attach_euler_deg,
               };
             })
             .find((a) => a.kind === 'pickup') || {};
@@ -745,11 +786,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         if (handIdx !== undefined) {
           const gOff = pickupAct.offset || [0, -0.22, 0];
           const gDeg = pickupAct.grip_euler_deg || [90, 0, 0];
-          const armM = isShield ? mat4ModelEuler([0.055, -0.13, 0.0], [0, 0, 0], [1, 1, 1]) : null;
+          const aOff = pickupAct.attach_offset || [0, 0, 0];
+          const aDeg = pickupAct.attach_euler_deg || [0, 0, 0];
+          const nodeM = mat4ModelEuler(aOff, aDeg, [1, 1, 1]);
           const rotM = mat4ModelEuler([0, 0, 0], useLeftHand && pickupAct.weapon_class !== 'bow' && !isShield ? [gDeg[0], -gDeg[1], -gDeg[2]] : gDeg, [1, 1, 1]);
           const negOffM = mat4ModelEuler([-gOff[0], -gOff[1], -gOff[2]], [0, 0, 0], [1, 1, 1]);
           const baseGripM = mat4Mul(rotM, negOffM);
-          const gripM = armM ? mat4Mul(armM, baseGripM) : baseGripM;
+          const gripM = mat4Mul(nodeM, baseGripM);
           const customModelMat = mat4Mul(animEval.worldMats[handIdx], gripM);
           const whints = computePartMaterialHints(weapRec.data?.parts);
           draws.push({
@@ -929,7 +972,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     });
   }
 
-  const effectiveRefsRaw = resolveEffectiveRefs(cell, liveRefTransform);
+  const effectiveRefsRaw = resolveEffectiveRefs(cell, liveRefTransform, pendingCellRefEdits);
   const effectiveRefs = hideAbovePlane
     ? effectiveRefsRaw.filter(
         (ref) => (Number(ref.position?.[1]) || 0) <= (Number(activePlane) || 0) * 3.0
@@ -937,7 +980,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     : effectiveRefsRaw;
   const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId && !r.disabled) || null;
 
-  for (const ref of expandPrefabRefs(effectiveRefs, byId)) {
+  for (const ref of effectiveRefs) {
     if (ref.disabled) continue;
     const base = byId.get(ref.base);
     if (!base) continue;
@@ -947,7 +990,6 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     const isSel = ref.ref_id === selectedRefId;
 
     if (base.record_type === 'Light') {
-      if (ref.prefabAnchorBase && ref.light_enabled === false && !base.data?.mesh_path) continue;
       const off = base.data?.emit_offset || [0, 0, 0];
       const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
       const sy = Math.sin(yaw);
@@ -955,22 +997,19 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const ox = off[0] * cy + off[2] * sy;
       const oz = -off[0] * sy + off[2] * cy;
       const emitWorldPos = [pos[0] + ox * sc, pos[1] + off[1] * sc, pos[2] + oz * sc];
-      if (!ref.prefabAnchorBase || ref.light_enabled !== false) {
-        lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
-      }
+      lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
 
       if (base.data?.mesh_path) {
         const hints = computePartMaterialHints(base.data?.parts);
         const effTemp = ref.initial_temp_k ?? base.data?.heat_temp_k ?? 294.15;
         draws.push({
           refId: ref.ref_id,
-          editorId: ref.prefabAnchorBase || ref.base,
+          editorId: ref.base,
           meshPath: base.data.mesh_path,
           skinPaths: hints.skinPaths,
           pos,
           rotDeg,
           scale: [sc, sc, sc],
-          customModelMat: prefabModel(ref, pos, rotDeg, sc),
           albedo: isSel ? [1.0, 0.85, 0.25] : hints.pigment || [0.36, 0.34, 0.32],
           metallic: 0.72,
           roughness: hints.finishRoughness ?? 0.42,
@@ -985,7 +1024,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       } else {
         draws.push({
           refId: ref.ref_id,
-          editorId: ref.prefabAnchorBase || ref.base,
+          editorId: ref.base,
           meshPath: null,
           pos: emitWorldPos,
           rotDeg,
@@ -1025,14 +1064,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
         draws.push({
           refId: ref.ref_id,
-          editorId: ref.prefabAnchorBase || ref.base,
+          editorId: ref.base,
           meshPath: mpath,
           morphWeights: morphs,
           skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
           pos,
           rotDeg,
           scale: [sc, sc, sc],
-          customModelMat: prefabModel(ref, pos, rotDeg, sc),
           albedo: isSel
             ? [1.0, 0.9, 0.3]
             : pSpec?.pigment_rgb ||
@@ -1068,18 +1106,21 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
-    } else if (base.record_type === 'Item' || base.record_type === 'Object') {
+    } else if (
+      base.record_type === 'Item' ||
+      base.record_type === 'Object' ||
+      base.record_type === 'BuildingPiece'
+    ) {
       const isItem = base.record_type === 'Item';
       const hints = computePartMaterialHints(base.data?.parts);
       draws.push({
         refId: ref.ref_id,
-        editorId: ref.prefabAnchorBase || ref.base,
+        editorId: ref.base,
         meshPath: base.data?.mesh_path || null,
         skinPaths: hints.skinPaths,
         pos,
         rotDeg,
         scale: [sc, sc, sc],
-        customModelMat: prefabModel(ref, pos, rotDeg, sc),
         albedo: isSel
           ? [1.0, 0.85, 0.25]
           : hints.pigment
@@ -1117,6 +1158,26 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             pos[2] + oz * sc,
           ];
           lights.push(resolveLightRecord(lightRecord, emitWorldPos, rotDeg));
+        }
+      }
+      if (isItem || base.record_type === 'Object') {
+        for (const att of base.data?.lights || []) {
+          if (att.enabled === false) continue;
+          const lrec = byId.get(att.light);
+          if (lrec?.record_type === 'Light') {
+            const off = att.offset_m || lrec.data?.emit_offset || [0, 0, 0];
+            const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
+            const sy = Math.sin(yaw);
+            const cy = Math.cos(yaw);
+            const ox = off[0] * cy + off[2] * sy;
+            const oz = -off[0] * sy + off[2] * cy;
+            const emitWorldPos = [
+              pos[0] + ox * sc,
+              pos[1] + off[1] * sc,
+              pos[2] + oz * sc,
+            ];
+            lights.push(resolveLightRecord(lrec, emitWorldPos, rotDeg));
+          }
         }
       }
       for (const rule of rules) {
@@ -1167,18 +1228,18 @@ export function mountWebGpuViewport(
   let camYaw = 0.45;
   let camPitch = 0.44;
   let camDist = 9.8;
+  let objCamTarget = [0, 0.5, 0];
+  let objCamDist = 3.2;
+  let lastFramedObjKey = '';
 
-  const isHumanoidObjectPreview = (st) => {
-    if (st.previewMode !== 'object' || !st.selectedObjectId) return false;
-    const r = (st.catalog?.records || []).find((x) => x.editor_id === st.selectedObjectId);
-    return r?.record_type === 'Actor' || r?.record_type === 'Animation';
-  };
-
-  const getCameraState = (aspect = 1.5, previewMode = 'cell', humanoidIso = false) => {
-    const dist = previewMode === 'object' ? Math.min(camDist, humanoidIso ? 3.1 : 2.8) : camDist;
-    const target = previewMode === 'object' ? (humanoidIso ? [0, 0.92, 0] : [0, 0.05, 0]) : camTarget;
+  const getCameraState = (aspect = 1.5, previewMode = 'cell') => {
+    const isObj = previewMode === 'object';
+    const dist = isObj ? objCamDist : camDist;
+    const target = isObj ? objCamTarget : camTarget;
     const eye = computeOrbitEye(target, camYaw, camPitch, dist);
-    const proj = mat4ReverseZPerspective((52 * Math.PI) / 180, aspect, 0.08, 120.0);
+    const near = Math.max(0.02, Math.min(0.08, dist * 0.01));
+    const far = Math.max(120.0, dist * 6.0);
+    const proj = mat4ReverseZPerspective((52 * Math.PI) / 180, aspect, near, far);
     const view = mat4LookAt(eye, target, [0, 1, 0]);
     const vp = mat4Mul(proj, view);
     const invVp = mat4Invert(vp);
@@ -1327,7 +1388,7 @@ export function mountWebGpuViewport(
   const makeRayFromPointer = (clientX, clientY) => {
     const st = getState();
     const { rect, cssW, cssH } = getViewportCssSize();
-    const { eye, invVp } = getCameraState(cssW / cssH, st.previewMode, isHumanoidObjectPreview(st));
+    const { eye, invVp } = getCameraState(cssW / cssH, st.previewMode);
     if (!invVp) return null;
     const left = rect?.left ?? 0;
     const top = rect?.top ?? 0;
@@ -1457,12 +1518,17 @@ export function mountWebGpuViewport(
 
     if (dragMode === 'pan') {
       const right = [Math.cos(camYaw), 0, -Math.sin(camYaw)];
-      const panSpeed = camDist * 0.0016;
-      camTarget = [
-        camTarget[0] - right[0] * dx * panSpeed,
-        Math.max(-2, Math.min(8, camTarget[1] + dy * panSpeed)),
-        camTarget[2] - right[2] * dx * panSpeed,
+      const isObj = st.previewMode === 'object';
+      const activeDist = isObj ? objCamDist : camDist;
+      const panSpeed = activeDist * 0.0016;
+      const prevT = isObj ? objCamTarget : camTarget;
+      const nextT = [
+        prevT[0] - right[0] * dx * panSpeed,
+        Math.max(-20, Math.min(20, prevT[1] + dy * panSpeed)),
+        prevT[2] - right[2] * dx * panSpeed,
       ];
+      if (isObj) objCamTarget = nextT;
+      else camTarget = nextT;
       return;
     }
 
@@ -1571,7 +1637,12 @@ export function mountWebGpuViewport(
 
   const onWheel = (e) => {
     e.preventDefault();
-    camDist = Math.max(1.5, Math.min(28.0, camDist + e.deltaY * 0.01));
+    const factor = Math.exp(e.deltaY * 0.0014);
+    if (getState().previewMode === 'object') {
+      objCamDist = Math.max(0.4, Math.min(160.0, objCamDist * factor));
+    } else {
+      camDist = Math.max(0.8, Math.min(120.0, camDist * factor));
+    }
   };
 
   canvas.addEventListener('contextmenu', onContextMenu);
@@ -1919,19 +1990,51 @@ export function mountWebGpuViewport(
           device.queue.writeBuffer(paletteBuf, 0, animPaletteFloats);
         }
 
+        const fitBounds = computeDrawsWorldBounds(draws, gpuMeshes, drawMeshKey);
+        if (st.previewMode === 'object' && st.selectedObjectId) {
+          const frameKey = `${st.selectedObjectId}:${fitBounds?.loadedCount || 0}`;
+          if (frameKey !== lastFramedObjKey && fitBounds?.bounds) {
+            const fitted = computeFitCameraForBounds(fitBounds.bounds, (52 * Math.PI) / 180, cssW / Math.max(1, cssH));
+            objCamTarget = fitted.target;
+            objCamDist = fitted.dist;
+            lastFramedObjKey = frameKey;
+          }
+        } else {
+          lastFramedObjKey = '';
+        }
+
         if (st.cameraCommand && st.cameraCommand.nonce !== lastCameraNonce) {
           lastCameraNonce = st.cameraCommand.nonce;
-          if (st.cameraCommand.type === 'center' && selectedRef) {
+          const cmdType = st.cameraCommand.type;
+          const isObj = st.previewMode === 'object';
+          if (cmdType === 'zoom-in') {
+            if (isObj) objCamDist = Math.max(0.4, Math.min(160.0, objCamDist * 0.78));
+            else camDist = Math.max(0.8, Math.min(120.0, camDist * 0.78));
+          } else if (cmdType === 'zoom-out') {
+            if (isObj) objCamDist = Math.max(0.4, Math.min(160.0, objCamDist * 1.28));
+            else camDist = Math.max(0.8, Math.min(120.0, camDist * 1.28));
+          } else if (cmdType === 'fit' || (isObj && (cmdType === 'center' || cmdType === 'reset'))) {
+            if (fitBounds?.bounds) {
+              const fitted = computeFitCameraForBounds(fitBounds.bounds, (52 * Math.PI) / 180, cssW / Math.max(1, cssH));
+              if (isObj) {
+                objCamTarget = fitted.target;
+                objCamDist = fitted.dist;
+              } else {
+                camTarget = fitted.target;
+                camDist = fitted.dist;
+              }
+            }
+          } else if (cmdType === 'center' && selectedRef) {
             const p = selectedRef.position || [0, 0, 0];
             camTarget = [p[0], p[1] + 0.5, p[2]];
             camDist = Math.min(camDist, 5.5);
-          } else if (st.cameraCommand.type === 'top') {
+          } else if (cmdType === 'top') {
             const p = selectedRef?.position || [0, 0, 0];
             camTarget = [p[0], 0, p[2]];
             camYaw = 0;
             camPitch = 1.48;
             camDist = 11.0;
-          } else if (st.cameraCommand.type === 'reset') {
+          } else if (cmdType === 'reset') {
             camTarget = [0, 0.7, 0];
             camYaw = 0.45;
             camPitch = 0.44;
@@ -1939,7 +2042,7 @@ export function mountWebGpuViewport(
           }
         }
 
-        const { eye, vp } = getCameraState(cssW / cssH, st.previewMode, isHumanoidObjectPreview(st));
+        const { eye, vp } = getCameraState(cssW / cssH, st.previewMode);
 
         let gizmoDraws = [];
         if (st.previewMode === 'cell' && selectedRef && st.gizmoMode !== 'select') {
@@ -1955,21 +2058,42 @@ export function mountWebGpuViewport(
         }
 
         const instFloats = [];
+        const usedMeshKeys = new Set(['__box__']);
         for (const d of draws) {
           const meshKey = drawMeshKey(d);
           d._meshKey = meshKey;
-          const pendingKey = `${assetRev}:${meshKey}`;
-          if (d.meshPath && !gpuMeshes.has(meshKey) && !pendingMeshes.has(pendingKey)) {
-            pendingMeshes.add(pendingKey);
-            void fetchGlbMesh(`${d.meshPath}?rev=${assetRev}`).then((parsed) => {
-              pendingMeshes.delete(pendingKey);
-              if (parsed && !destroyed && (Number(getState().assetRev) || 0) === assetRev) {
-                uploadMesh(
-                  meshKey,
-                  evaluateMorphedGlb(parsed, d.morphWeights)
-                );
+          if (d.meshPath) {
+            const requestPath = `${d.meshPath}?rev=${assetRev}`;
+            const baseMeshKey = `${d.meshPath}::`;
+            usedMeshKeys.add(meshKey);
+            usedMeshKeys.add(baseMeshKey);
+            if (!gpuMeshes.has(meshKey)) {
+              const cachedParsed = getCachedParsedGlb(requestPath);
+              if (cachedParsed) {
+                if (!gpuMeshes.has(baseMeshKey)) {
+                  uploadMesh(baseMeshKey, evaluateMorphedGlb(cachedParsed, null));
+                }
+                if (meshKey !== baseMeshKey) {
+                  uploadMesh(meshKey, evaluateMorphedGlb(cachedParsed, d.morphWeights));
+                }
+              } else {
+                const pendingKey = `${assetRev}:${d.meshPath}`;
+                if (!pendingMeshes.has(pendingKey)) {
+                  pendingMeshes.add(pendingKey);
+                  void fetchGlbMesh(requestPath).then((parsed) => {
+                    pendingMeshes.delete(pendingKey);
+                    if (parsed && !destroyed && (Number(getState().assetRev) || 0) === assetRev) {
+                      if (!gpuMeshes.has(baseMeshKey)) {
+                        uploadMesh(baseMeshKey, evaluateMorphedGlb(parsed, null));
+                      }
+                      if (meshKey !== baseMeshKey && !gpuMeshes.has(meshKey)) {
+                        uploadMesh(meshKey, evaluateMorphedGlb(parsed, d.morphWeights));
+                      }
+                    }
+                  });
+                }
               }
-            });
+            }
           }
           const m = d.customModelMat || mat4ModelEuler(d.pos, d.rotDeg, d.scale);
           const er = d.elemRatios || [0, 0, 0, 0];
@@ -2096,7 +2220,10 @@ export function mountWebGpuViewport(
           draws.forEach((d, idx) => {
             const isTrans = d.isWater > 0.5 || d.isWing > 0.5;
             if (isTrans !== transparentPass) return;
-            const gm = (d._meshKey && gpuMeshes.get(d._meshKey)) || gpuMeshes.get('__box__');
+            const gm =
+              (d._meshKey && gpuMeshes.get(d._meshKey)) ||
+              (d.meshPath && gpuMeshes.get(`${d.meshPath}::`)) ||
+              gpuMeshes.get('__box__');
             pass.setBindGroup(1, getSkinBindGroup(d.skinPaths));
             pass.setVertexBuffer(0, gm.vbuf);
             pass.setIndexBuffer(gm.ibuf, 'uint32');
@@ -2142,6 +2269,13 @@ export function mountWebGpuViewport(
         postPass.end();
 
         device.queue.submit([enc.finish()]);
+        for (const [key, entry] of gpuMeshes) {
+          if (key !== '__box__' && !key.endsWith('::') && !usedMeshKeys.has(key)) {
+            entry.vbuf.destroy();
+            entry.ibuf.destroy();
+            gpuMeshes.delete(key);
+          }
+        }
 
         const modeLabel = st.gizmoMode.toUpperCase();
         const selLabel = selectedRef

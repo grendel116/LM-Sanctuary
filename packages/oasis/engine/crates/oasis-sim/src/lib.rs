@@ -1,6 +1,6 @@
-pub mod fluids;
 pub mod monsters;
 pub mod navigation;
+pub mod script_vm;
 
 pub use monsters::{
     MonsterAllegiance, MonsterHitResult, MonsterRecipeDef, MonsterRuntime, PartyMonster,
@@ -13,65 +13,328 @@ use oasis_core::elements::ElementTable;
 use oasis_core::form_id::FormId;
 use oasis_core::opak::OpakArchive;
 use oasis_core::particles::{
-    emitter_seed, ParticleEmitterInstance, ParticleSimulation,
+    emitter_seed, ParticleCollider, ParticleEmitterInstance, ParticleSimulation,
 };
 use oasis_core::pools::{PoolAuditReport, PoolBucket, ResourcePools};
 use oasis_core::records::{
-    resolve_activator_attachments, BehaviorStep, ColliderDef, CompiledPluginInfo, FlickerCurve,
-    ActivatorAttachment, LightFlag, LightKind, MindController, PackageProcedure,
-    PartComposition, PlacedRef, PrefabActivatorAttachment, ResolvedRecord,
+    resolve_activator_attachments, BehaviorStep, ColliderDef, ColliderShapeDef,
+    CompiledPluginInfo, FlickerCurve, InlineLight, InlineParticle, LightFlag, LightKind,
+    MindController, PackageProcedure, PartComposition, PlacedRef,
     ResolvedRecordData, SlmBrainConfig, WaterPoolSpec,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
 
-fn remap_prefab_activators(
+fn spawn_inline_attachments<F>(
+    archive: &oasis_core::opak::OpakArchive,
+    pr: &PlacedRef,
+    inline_lights: &[InlineLight],
+    inline_particles: &[InlineParticle],
+    lights: &mut Vec<SimLight>,
+    particle_emitters: &mut Vec<ParticleEmitterInstance>,
+    seed: u64,
+    make_sim_light: &F,
+) -> Result<(), String>
+where
+    F: Fn(
+        String,
+        String,
+        [f32; 3],
+        [f32; 3],
+        &oasis_core::records::ResolvedRecord,
+        Option<[u8; 3]>,
+        Option<f32>,
+        Option<f32>,
+        Option<f32>,
+    ) -> Result<SimLight, String>,
+{
+    let rot = oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg);
+    for il in inline_lights {
+        let Some(lrec) = archive.lookup(&il.base) else {
+            return Err(format!("Inline light '{}' on '{}' references missing '{}'", il.id, pr.ref_id, il.base));
+        };
+        let scaled = [il.offset_m[0] * pr.scale, il.offset_m[1] * pr.scale, il.offset_m[2] * pr.scale];
+        let rotated = oasis_core::skeleton::quat_rotate_vec3(rot, scaled);
+        let lpos = [pr.position[0] + rotated[0], pr.position[1] + rotated[1], pr.position[2] + rotated[2]];
+        let rid = format!("{}::{}", pr.ref_id, il.id);
+        let mut sim_light = make_sim_light(
+            rid.clone(),
+            rid,
+            lpos,
+            pr.rotation_deg,
+            lrec,
+            None,
+            None,
+            None,
+            pr.initial_temp_k,
+        )?;
+        sim_light.enabled = il.enabled;
+        lights.push(sim_light);
+    }
+    for ip in inline_particles {
+        let Some(prec) = archive.lookup(&ip.base) else {
+            return Err(format!("Inline particle '{}' on '{}' references missing '{}'", ip.id, pr.ref_id, ip.base));
+        };
+        let ResolvedRecordData::ParticleEmitter { definition } = &prec.data else {
+            return Err(format!("Inline particle '{}' on '{}' references non-ParticleEmitter '{}'", ip.id, pr.ref_id, ip.base));
+        };
+        let scaled = [ip.offset_m[0] * pr.scale, ip.offset_m[1] * pr.scale, ip.offset_m[2] * pr.scale];
+        let rotated = oasis_core::skeleton::quat_rotate_vec3(rot, scaled);
+        let ppos = [pr.position[0] + rotated[0], pr.position[1] + rotated[1], pr.position[2] + rotated[2]];
+        let rid = format!("{}::{}", pr.ref_id, ip.id);
+        particle_emitters.push(ParticleEmitterInstance {
+            ref_id: rid.clone(),
+            definition: definition.clone(),
+            position: ppos,
+            rotation: rot,
+            enabled: ip.enabled,
+            seed: emitter_seed(seed, &rid),
+        });
+    }
+    Ok(())
+}
+
+fn resolve_entity_scripts(
+    form_scripts: &[oasis_core::scripts::ScriptAttachment],
+    ref_scripts: &[oasis_core::scripts::ScriptAttachment],
+    script_assets: &[oasis_core::scripts::ScriptAsset],
+    owner_ref_id: &str,
+    inline_lights: &[InlineLight],
+    inline_particles: &[InlineParticle],
+) -> Result<Vec<ResolvedScriptAttachment>, String> {
+    let mut out = Vec::with_capacity(form_scripts.len());
+    for (idx, fs) in form_scripts.iter().enumerate() {
+        let Some(asset) = script_assets.iter().find(|a| a.header.id == fs.id) else {
+            return Err(format!("Entity '{owner_ref_id}' references missing script '{}'", fs.id));
+        };
+        let ref_ov = ref_scripts
+            .get(idx)
+            .filter(|rs| rs.id == fs.id)
+            .or_else(|| ref_scripts.iter().find(|rs| rs.id == fs.id))
+            .map(|rs| &rs.params);
+        let mut params = oasis_core::scripts::merge_script_params(&asset.header, &fs.params, ref_ov)?;
+        if let Some(serde_json::Value::String(target)) = params.get("target_light_ref_id").cloned() {
+            if inline_lights.iter().any(|l| l.id == target) {
+                params.insert(
+                    "target_light_ref_id".to_string(),
+                    serde_json::Value::String(format!("{owner_ref_id}::{target}")),
+                );
+            }
+        }
+        if let Some(serde_json::Value::String(target)) = params.get("target_emitter_ref_id").cloned() {
+            if inline_particles.iter().any(|p| p.id == target) {
+                params.insert(
+                    "target_emitter_ref_id".to_string(),
+                    serde_json::Value::String(format!("{owner_ref_id}::{target}")),
+                );
+            }
+        }
+        out.push(ResolvedScriptAttachment {
+            id: fs.id.clone(),
+            params,
+        });
+    }
+    Ok(out)
+}
+
+fn json_vec3(val: Option<&serde_json::Value>) -> [f32; 3] {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return [0.0, 0.0, 0.0];
+    };
+    [
+        arr.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        arr.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        arr.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+    ]
+}
+
+fn script_attachments_to_activators(scripts: &[ResolvedScriptAttachment]) -> Vec<oasis_core::records::ObjectActivator> {
+    use oasis_core::records::{ActivatorKind, EquipSlot, ObjectActivator, WeaponClass};
+    let mut out = Vec::new();
+    for (idx, s) in scripts.iter().enumerate() {
+        let p_str = |k: &str| s.params.get(k).and_then(|v| v.as_str()).map(|x| x.to_string());
+        let id = p_str("id").unwrap_or_else(|| format!("script_{idx}"));
+        let prompt = p_str("prompt").unwrap_or_else(|| s.id.clone());
+        let offset = json_vec3(s.params.get("offset"));
+        match s.id.as_str() {
+            "core:script_sit" => {
+                let yaw = s.params.get("facing_yaw_deg").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::Sit,
+                    prompt,
+                    posture: p_str("posture"),
+                    offset,
+                    facing_yaw_deg: yaw,
+                    equip_slot: None,
+                    weapon_class: None,
+                    grip_euler_deg: [0.0; 3],
+                    attach_offset: [0.0; 3],
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: BTreeMap::new(),
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
+                });
+            }
+            "core:script_pickup" => {
+                let mut sfx = BTreeMap::new();
+                if let Some(ps) = p_str("pickup_sfx").filter(|x| !x.is_empty()) {
+                    sfx.insert("pickup".to_string(), ps);
+                }
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::Pickup,
+                    prompt,
+                    posture: None,
+                    offset,
+                    facing_yaw_deg: 0.0,
+                    equip_slot: None,
+                    weapon_class: None,
+                    grip_euler_deg: [0.0; 3],
+                    attach_offset: [0.0; 3],
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: sfx,
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
+                });
+            }
+            "core:script_equip_weapon" => {
+                let equip_slot = match p_str("equip_slot").as_deref() {
+                    Some("left_hand") => Some(EquipSlot::LeftHand),
+                    _ => Some(EquipSlot::RightHand),
+                };
+                let weapon_class = match p_str("weapon_class").as_deref() {
+                    Some("long") => Some(WeaponClass::Long),
+                    Some("bow") => Some(WeaponClass::Bow),
+                    Some("shield") => Some(WeaponClass::Shield),
+                    _ => Some(WeaponClass::Short),
+                };
+                let mut sfx = BTreeMap::new();
+                if let Some(ls) = p_str("loose_sfx").filter(|x| !x.is_empty()) {
+                    sfx.insert("loose".to_string(), ls);
+                }
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::Pickup,
+                    prompt,
+                    posture: None,
+                    offset,
+                    facing_yaw_deg: 0.0,
+                    equip_slot,
+                    weapon_class,
+                    grip_euler_deg: json_vec3(s.params.get("grip_euler_deg")),
+                    attach_offset: json_vec3(s.params.get("attach_offset")),
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: sfx,
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
+                });
+            }
+            "core:script_wear_garment" | "core:script_warm_hands" => {
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::Interact,
+                    prompt,
+                    posture: None,
+                    offset,
+                    facing_yaw_deg: 0.0,
+                    equip_slot: None,
+                    weapon_class: None,
+                    grip_euler_deg: [0.0; 3],
+                    attach_offset: [0.0; 3],
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: BTreeMap::new(),
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
+                });
+            }
+            "core:script_door_inspect" => {
+                let mut sfx = BTreeMap::new();
+                if let Some(os) = p_str("open_sfx").filter(|x| !x.is_empty()) {
+                    sfx.insert("open".to_string(), os);
+                }
+                if let Some(cs) = p_str("close_sfx").filter(|x| !x.is_empty()) {
+                    sfx.insert("close".to_string(), cs);
+                }
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::Interact,
+                    prompt,
+                    posture: None,
+                    offset,
+                    facing_yaw_deg: 0.0,
+                    equip_slot: None,
+                    weapon_class: None,
+                    grip_euler_deg: [0.0; 3],
+                    attach_offset: [0.0; 3],
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: sfx,
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
+                });
+            }
+            "core:script_display_mount" => {
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::DisplayMount,
+                    prompt,
+                    posture: None,
+                    offset,
+                    facing_yaw_deg: 0.0,
+                    equip_slot: None,
+                    weapon_class: None,
+                    grip_euler_deg: [0.0; 3],
+                    attach_offset: [0.0; 3],
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: BTreeMap::new(),
+                    target_light_ref_id: None,
+                    target_emitter_ref_id: None,
+                });
+            }
+            "core:script_light_candle" => {
+                out.push(ObjectActivator {
+                    id,
+                    kind: ActivatorKind::LightCandle,
+                    prompt,
+                    posture: None,
+                    offset,
+                    facing_yaw_deg: 0.0,
+                    equip_slot: None,
+                    weapon_class: None,
+                    grip_euler_deg: [0.0; 3],
+                    attach_offset: [0.0; 3],
+                    attach_euler_deg: [0.0; 3],
+                    sound_effects: BTreeMap::new(),
+                    target_light_ref_id: p_str("target_light_ref_id"),
+                    target_emitter_ref_id: p_str("target_emitter_ref_id"),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn remap_inline_activator_targets(
     mut activators: Vec<oasis_core::records::ObjectActivator>,
-    prefab_root: Option<&str>,
-    prefab_activators: Option<&[PrefabActivatorAttachment]>,
-    records: &[ResolvedRecord],
-    rotation_deg: [f32; 3],
-    scale: f32,
-) -> Result<Vec<oasis_core::records::ObjectActivator>, String> {
-    if let Some(root) = prefab_root {
-        let old_prefix = "menorah_candle_";
-        let new_prefix = format!("{root}::candle_");
-        for activator in &mut activators {
-            if let Some(target) = activator.target_light_ref_id.as_mut() {
-                *target = target.replace(old_prefix, &new_prefix);
+    owner_ref_id: &str,
+    inline_lights: &[InlineLight],
+    inline_particles: &[InlineParticle],
+) -> Vec<oasis_core::records::ObjectActivator> {
+    for activator in &mut activators {
+        if let Some(target) = activator.target_light_ref_id.as_mut() {
+            if inline_lights.iter().any(|l| l.id == *target) {
+                *target = format!("{owner_ref_id}::{target}");
             }
-            if let Some(target) = activator.target_emitter_ref_id.as_mut() {
-                *target = target.replace(old_prefix, &new_prefix);
+        }
+        if let Some(target) = activator.target_emitter_ref_id.as_mut() {
+            if inline_particles.iter().any(|p| p.id == *target) {
+                *target = format!("{owner_ref_id}::{target}");
             }
         }
     }
-    if let Some(extra) = prefab_activators {
-        let attachments = extra
-            .iter()
-            .map(|entry| ActivatorAttachment {
-                id: entry.id.clone(),
-                activator: entry.activator.clone(),
-                offset: entry.offset,
-                facing_yaw_deg: 0.0,
-                target_light_ref_id: None,
-                target_emitter_ref_id: None,
-            })
-            .collect::<Vec<_>>();
-        let mut resolved = oasis_core::records::resolve_activator_attachments(&attachments, records)?;
-        let rotation = oasis_core::skeleton::quat_from_euler_xyz_deg(rotation_deg);
-        for activator in &mut resolved {
-            let local = [
-                activator.offset[0] * scale,
-                activator.offset[1] * scale,
-                activator.offset[2] * scale,
-            ];
-            activator.offset = oasis_core::skeleton::quat_rotate_vec3(rotation, local);
-            activator.facing_yaw_deg += rotation_deg[1];
-        }
-        activators.extend(resolved);
-    }
-    Ok(activators)
+    activators
 }
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -178,6 +441,13 @@ fn default_vol_m3() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedScriptAttachment {
+    pub id: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimEntity {
     pub entity_id: u32,
     pub ref_id: String,
@@ -210,6 +480,8 @@ pub struct SimEntity {
     pub dimensions_m: [f32; 3],
     #[serde(default)]
     pub activators: Vec<oasis_core::records::ObjectActivator>,
+    #[serde(default)]
+    pub scripts: Vec<ResolvedScriptAttachment>,
     #[serde(default)]
     pub collision_flags: u32,
     #[serde(default)]
@@ -455,12 +727,10 @@ pub struct SimWorld {
     pub lights: Vec<SimLight>,
     pub colliders: Vec<PlacedCollider>,
     pub particles: ParticleSimulation,
-    pub basins: Vec<fluids::Basin>,
-    pub fluid_emitters: Vec<fluids::FluidEmitterState>,
-    pub fluid_particles: fluids::ParticlePool,
     pub substances: BTreeMap<String, oasis_core::records::SubstanceDef>,
     pub behavior_packages: BTreeMap<String, BehaviorPackageDef>,
     pub behavior_actions: BTreeMap<String, BehaviorActionDef>,
+    pub script_runtime: script_vm::ScriptRuntime,
     pub shader_features: Vec<ShaderFeatureState>,
     pub events: Vec<SimEvent>,
     pub player_trail: VecDeque<[f32; 3]>,
@@ -668,7 +938,7 @@ impl SimWorld {
             .lookup(cell_id)
             .ok_or_else(|| format!("Cell '{cell_id}' not found in .opak archive"))?;
 
-        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, placed_refs) =
+        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, mut placed_refs, root_linked_cells, root_origin_m) =
             match &cell_rec.data {
                 ResolvedRecordData::Cell {
                     display_name,
@@ -680,6 +950,8 @@ impl SimWorld {
                     water_pool,
                     soundscape,
                     placed_refs,
+                    world_origin_m,
+                    linked_cells,
                 } => (
                     display_name.clone(),
                     *interior,
@@ -690,9 +962,57 @@ impl SimWorld {
                     water_pool.clone(),
                     soundscape.clone(),
                     placed_refs.clone(),
+                    linked_cells.clone(),
+                    *world_origin_m,
                 ),
                 _ => return Err(format!("Record '{cell_id}' is not a Cell")),
             };
+
+        // Seamless multi-cell streaming: linked cells load eagerly into this
+        // cell's frame, each translated by its `world_origin_m` relative to the
+        // root's own origin. Every link must resolve to a Cell with an explicit
+        // origin — an ambiguous frame is rejected loudly, never silently
+        // skipped. Standalone cells (no links) keep their own frame untouched.
+        let root_origin = if root_linked_cells.is_empty() {
+            [0.0, 0.0, 0.0]
+        } else {
+            root_origin_m.ok_or_else(|| {
+                format!("Cell '{cell_id}' links neighbors but declares no world_origin_m frame")
+            })?
+        };
+        let mut visited = std::collections::BTreeSet::new();
+        visited.insert(cell_id.to_string());
+        let mut frontier: Vec<String> = root_linked_cells;
+        while let Some(linked_id) = frontier.pop() {
+            if !visited.insert(linked_id.clone()) {
+                continue;
+            }
+            let linked_rec = archive.lookup(&linked_id).ok_or_else(|| {
+                format!("Cell '{cell_id}' links missing cell '{linked_id}'")
+            })?;
+            let ResolvedRecordData::Cell {
+                world_origin_m: Some(origin),
+                linked_cells: next_links,
+                placed_refs: linked_refs,
+                ..
+            } = &linked_rec.data
+            else {
+                return Err(format!(
+                    "Cell '{cell_id}' links '{linked_id}', which is not a Cell with a world_origin_m frame"
+                ));
+            };
+            for pr in linked_refs {
+                placed_refs.push(PlacedRef {
+                    position: [
+                        pr.position[0] + origin[0] - root_origin[0],
+                        pr.position[1] + origin[1] - root_origin[1],
+                        pr.position[2] + origin[2] - root_origin[2],
+                    ],
+                    ..pr.clone()
+                });
+            }
+            frontier.extend(next_links.iter().cloned());
+        }
 
         let weather_profile = weather_id
             .as_deref()
@@ -738,8 +1058,6 @@ impl SimWorld {
         let mut lights = Vec::new();
         let mut colliders = Vec::new();
         let mut particle_emitters = Vec::new();
-        let mut basins: Vec<fluids::Basin> = Vec::new();
-        let mut fluid_emitters: Vec<fluids::FluidEmitterState> = Vec::new();
 
         let make_sim_light = |id: String,
                               source_ref_id: String,
@@ -794,62 +1112,7 @@ impl SimWorld {
             }
         };
 
-        let mut expanded_placed_refs = Vec::with_capacity(placed_refs.len());
-        for pr in &placed_refs {
-            if pr.disabled {
-                continue;
-            }
-            let base_rec = archive.lookup(&pr.base);
-            if let Some(base_rec) = base_rec {
-                if let ResolvedRecordData::Prefab { members, .. } = &base_rec.data {
-                    let anchor_rotation = oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg);
-                    for member in members {
-                        let scaled_offset = [
-                            member.offset_m[0] * pr.scale,
-                            member.offset_m[1] * pr.scale,
-                            member.offset_m[2] * pr.scale,
-                        ];
-                        let rotated_offset =
-                            oasis_core::skeleton::quat_rotate_vec3(anchor_rotation, scaled_offset);
-                        let member_rotation_deg = [
-                            pr.rotation_deg[0] + member.rotation_deg[0],
-                            pr.rotation_deg[1] + member.rotation_deg[1],
-                            pr.rotation_deg[2] + member.rotation_deg[2],
-                        ];
-                        expanded_placed_refs.push(PlacedRef {
-                            ref_id: format!("{}::{}", pr.ref_id, member.ref_id),
-                            base: member.base.clone(),
-                            position: [
-                                pr.position[0] + rotated_offset[0],
-                                pr.position[1] + rotated_offset[1],
-                                pr.position[2] + rotated_offset[2],
-                            ],
-                            rotation_deg: member_rotation_deg,
-                            scale: pr.scale * member.scale,
-                            initial_temp_k: None,
-                            posture: None,
-                            body_morphs: BTreeMap::new(),
-                            disabled: member.disabled,
-                            plane: pr.plane,
-                            is_roof: pr.is_roof,
-                            state_open: false,
-                            light_enabled: member.light_enabled,
-                            particle_enabled: member.particle_enabled,
-                            prefab_root: Some(pr.ref_id.clone()),
-                            prefab_activators: if member.activators.is_empty() {
-                                None
-                            } else {
-                                Some(member.activators.clone())
-                            },
-                        });
-                    }
-                    continue;
-                }
-            }
-            expanded_placed_refs.push(pr.clone());
-        }
-
-        for (idx, pr) in expanded_placed_refs.iter().enumerate() {
+        for (idx, pr) in placed_refs.iter().enumerate() {
             if pr.disabled {
                 continue;
             }
@@ -861,19 +1124,6 @@ impl SimWorld {
             }
 
             match &base_rec.data {
-                ResolvedRecordData::Basin { definition } => {
-                    basins.push(fluids::Basin::from_def(pr.ref_id.clone(), pr.position, definition));
-                    continue;
-                }
-                ResolvedRecordData::FluidEmitter { definition } => {
-                    fluid_emitters.push(fluids::FluidEmitterState::from_def(
-                        pr.ref_id.clone(),
-                        pr.position,
-                        definition,
-                        pr.particle_enabled.unwrap_or(true),
-                    ));
-                    continue;
-                }
                 ResolvedRecordData::ParticleEmitter { definition } => {
                     particle_emitters.push(ParticleEmitterInstance {
                         ref_id: pr.ref_id.clone(),
@@ -943,8 +1193,11 @@ impl SimWorld {
                     parts,
                     activators,
                     light,
+                    lights: inline_lights,
+                    particles: inline_particles,
                     collision_flags,
                     colliders: _,
+                    scripts: form_scripts,
                 } => {
                     let light_record = light
                         .as_deref()
@@ -1036,14 +1289,33 @@ impl SimWorld {
                             }
                         }
                     }
-                    let activators = remap_prefab_activators(
-                        resolve_activator_attachments(activators, &archive.payload.records)?,
-                        pr.prefab_root.as_deref(),
-                        pr.prefab_activators.as_deref(),
-                        &archive.payload.records,
-                        pr.rotation_deg,
-                        pr.scale,
+                    spawn_inline_attachments(
+                        &archive,
+                        pr,
+                        inline_lights,
+                        inline_particles,
+                        &mut lights,
+                        &mut particle_emitters,
+                        seed,
+                        &make_sim_light,
                     )?;
+                    let scripts = resolve_entity_scripts(
+                        form_scripts,
+                        &pr.scripts,
+                        &archive.payload.scripts,
+                        &pr.ref_id,
+                        inline_lights,
+                        inline_particles,
+                    )?;
+                    let mut activators = remap_inline_activator_targets(
+                        resolve_activator_attachments(activators, &archive.payload.records)?,
+                        &pr.ref_id,
+                        inline_lights,
+                        inline_particles,
+                    );
+                    if activators.is_empty() && !scripts.is_empty() {
+                        activators = script_attachments_to_activators(&scripts);
+                    }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -1072,6 +1344,7 @@ impl SimWorld {
                         volume_m3,
                         dimensions_m: *dimensions_m,
                         activators,
+                        scripts,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
                             *collision_flags,
                             pr.rotation_deg[1],
@@ -1111,6 +1384,9 @@ impl SimWorld {
                     parts,
                     activators,
                     collision_flags,
+                    lights: inline_lights,
+                    particles: inline_particles,
+                    scripts: form_scripts,
                     ..
                 } => {
                     let (comp, mut mat, mass_kg, volume_m3) =
@@ -1164,6 +1440,36 @@ impl SimWorld {
                         }
                     }
 
+                    spawn_inline_attachments(
+                        &archive,
+                        pr,
+                        inline_lights,
+                        inline_particles,
+                        &mut lights,
+                        &mut particle_emitters,
+                        seed,
+                        &make_sim_light,
+                    )?;
+                    let item_scripts = resolve_entity_scripts(
+                        form_scripts,
+                        &pr.scripts,
+                        &archive.payload.scripts,
+                        &pr.ref_id,
+                        inline_lights,
+                        inline_particles,
+                    )?;
+                    let mut item_activators = remap_inline_activator_targets(
+                        resolve_activator_attachments(
+                            activators,
+                            &archive.payload.records,
+                        )?,
+                        &pr.ref_id,
+                        inline_lights,
+                        inline_particles,
+                    );
+                    if item_activators.is_empty() && !item_scripts.is_empty() {
+                        item_activators = script_attachments_to_activators(&item_scripts);
+                    }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -1191,17 +1497,8 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
-                        activators: remap_prefab_activators(
-                            resolve_activator_attachments(
-                                activators,
-                                &archive.payload.records,
-                            )?,
-                            pr.prefab_root.as_deref(),
-                            pr.prefab_activators.as_deref(),
-                            &archive.payload.records,
-                            pr.rotation_deg,
-                            pr.scale,
-                        )?,
+                        activators: item_activators,
+                        scripts: item_scripts,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
                             *collision_flags,
                             pr.rotation_deg[1],
@@ -1243,6 +1540,7 @@ impl SimWorld {
                     dimensions_m,
                     parts,
                     activators,
+                    scripts: form_scripts,
                 } => {
                     let (comp, mut mat, mass_kg, volume_m3) =
                         synthesize_material_from_parts(parts, &elements, pr.initial_temp_k.unwrap_or(ambient_temp_k));
@@ -1257,6 +1555,21 @@ impl SimWorld {
                         mat.temperature_k = t;
                     }
                     let _ = tile_span;
+                    let bp_scripts = resolve_entity_scripts(
+                        form_scripts,
+                        &pr.scripts,
+                        &archive.payload.scripts,
+                        &pr.ref_id,
+                        &[],
+                        &[],
+                    )?;
+                    let mut bp_activators = resolve_activator_attachments(
+                        activators,
+                        &archive.payload.records,
+                    )?;
+                    if bp_activators.is_empty() && !bp_scripts.is_empty() {
+                        bp_activators = script_attachments_to_activators(&bp_scripts);
+                    }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -1284,17 +1597,8 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
-                        activators: remap_prefab_activators(
-                            resolve_activator_attachments(
-                                activators,
-                                &archive.payload.records,
-                            )?,
-                            pr.prefab_root.as_deref(),
-                            pr.prefab_activators.as_deref(),
-                            &archive.payload.records,
-                            pr.rotation_deg,
-                            pr.scale,
-                        )?,
+                        activators: bp_activators,
+                        scripts: bp_scripts,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
                             *collision_flags,
                             pr.rotation_deg[1],
@@ -1321,7 +1625,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
-                        walk_surface: None,
+                        walk_surface: walk_surface.clone(),
                         material: mat,
                     }
                 }
@@ -1341,7 +1645,16 @@ impl SimWorld {
                     anim_rules_path,
                     wing_span_m,
                     accent_hex,
+                    scripts: form_scripts,
                 } => {
+                    let actor_scripts = resolve_entity_scripts(
+                        form_scripts,
+                        &pr.scripts,
+                        &archive.payload.scripts,
+                        &pr.ref_id,
+                        &[],
+                        &[],
+                    )?;
                     let (comp, mut mat, mass_kg, volume_m3) = synthesize_material_from_parts(
                         body_parts,
                         &elements,
@@ -1387,6 +1700,7 @@ impl SimWorld {
                         volume_m3: volume_m3.max(0.055),
                         dimensions_m: [0.55, *height_m, 0.45],
                         activators: Vec::new(),
+                        scripts: actor_scripts,
                         collision_flags: 0,
                         plane: pr.plane,
                         state_open: false,
@@ -1447,39 +1761,7 @@ impl SimWorld {
             if let ResolvedRecordData::Substance { definition } = &rec.data {
                 substances.insert(rec.editor_id.clone(), definition.clone());
             }
-            if let ResolvedRecordData::BehaviorPackage {
-                display_name,
-                slm_brain,
-                steps,
-            } = &rec.data
-            {
-                behavior_packages.insert(
-                    rec.editor_id.clone(),
-                    BehaviorPackageDef {
-                        editor_id: rec.editor_id.clone(),
-                        display_name: display_name.clone(),
-                        slm_brain: slm_brain.clone(),
-                        steps: steps.clone(),
-                    },
-                );
-            } else if let ResolvedRecordData::BehaviorAction {
-                display_name,
-                procedure,
-                curious,
-                special,
-            } = &rec.data
-            {
-                behavior_actions.insert(
-                    rec.editor_id.clone(),
-                    BehaviorActionDef {
-                        editor_id: rec.editor_id.clone(),
-                        display_name: display_name.clone(),
-                        procedure: procedure.clone(),
-                        curious: *curious,
-                        special: *special,
-                    },
-                );
-            } else if let ResolvedRecordData::Monster {
+            if let ResolvedRecordData::Monster {
                 display_name,
                 species_kind,
                 mesh_path,
@@ -1573,24 +1855,17 @@ impl SimWorld {
                 }
             }
         }
-        let particles = ParticleSimulation::new(particle_emitters)?;
-
-        // The authored `water_pool` becomes a full basin; its box height then
-        // follows the basin's fill level (see `sync_legacy_pool`).
-        if let Some(wp) = &cell.water_pool {
-            let mut pool = fluids::Basin::from_def(
-                "water_pool".to_string(),
-                wp.center,
-                &oasis_core::records::BasinDef {
-                    size: wp.size,
-                    substance: "core:substance_water".to_string(),
-                    initial_fill: wp.initial_fill,
-                },
-            );
-            pool.drives_legacy_pool = true;
-            basins.push(pool);
+        let mut particles = ParticleSimulation::new(particle_emitters)?;
+        for rec in &archive.payload.records {
+            if rec.deleted || rec.disabled {
+                continue;
+            }
+            if let ResolvedRecordData::ParticleEmitter { definition } = &rec.data {
+                particles.register_template(rec.editor_id.clone(), definition.clone());
+            }
         }
 
+        let script_runtime = script_vm::ScriptRuntime::from_assets(&archive.payload.scripts)?;
         let mut world = Self {
             tick: 0,
             playing: true,
@@ -1605,12 +1880,10 @@ impl SimWorld {
             lights,
             colliders,
             particles,
-            basins,
-            fluid_emitters,
-            fluid_particles: fluids::ParticlePool::default(),
             substances,
             behavior_packages,
             behavior_actions,
+            script_runtime,
             shader_features,
             events: Vec::new(),
             player_trail: VecDeque::with_capacity(32),
@@ -1632,7 +1905,6 @@ impl SimWorld {
             player_mp_regen_delay_s: 0.0,
             player_block_mitigation: 0.0,
         };
-        world.sync_legacy_pool();
         Ok(world)
     }
 
@@ -1650,7 +1922,38 @@ impl SimWorld {
 
     pub fn step_one_tick(&mut self) {
         self.tick += 1;
-        self.particles.step(FIXED_DT);
+        let particle_colliders: Vec<ParticleCollider> = self
+            .colliders
+            .iter()
+            .map(|c| {
+                let off = oasis_core::skeleton::quat_rotate_vec3(c.rotation_quat, c.definition.offset_m);
+                let s = c.scale.max(0.05);
+                let center = [
+                    c.position[0] + off[0] * s,
+                    c.position[1] + off[1] * s,
+                    c.position[2] + off[2] * s,
+                ];
+                match c.definition.shape {
+                    ColliderShapeDef::Sphere { radius_m } => ParticleCollider::Sphere {
+                        center,
+                        radius: radius_m * s,
+                    },
+                    ColliderShapeDef::Capsule { half_height_m, radius_m } => ParticleCollider::Box {
+                        center,
+                        half_extents: [radius_m * s, (half_height_m + radius_m) * s, radius_m * s],
+                    },
+                    ColliderShapeDef::Box { half_extents_m } => ParticleCollider::Box {
+                        center,
+                        half_extents: [
+                            half_extents_m[0] * s,
+                            half_extents_m[1] * s,
+                            half_extents_m[2] * s,
+                        ],
+                    },
+                }
+            })
+            .collect();
+        self.particles.step_with_collision(FIXED_DT, &particle_colliders, |_, _| 0.0);
 
         // Collect radiative heat emitters from Light records with heat_temp_k > 420 K
         let heat_sources: Vec<([f32; 3], f32)> = self
@@ -1906,29 +2209,6 @@ impl SimWorld {
 
         self.step_monsters_tick(visitor_pos);
         self.separate_bodies();
-        fluids::step_fluids(
-            &mut self.basins,
-            &mut self.fluid_emitters,
-            &mut self.fluid_particles,
-            &self.substances,
-            FIXED_DT,
-        );
-        self.sync_legacy_pool();
-    }
-
-    /// Keeps `cell.water_pool` (read by wading, monsters, navigation and the
-    /// renderer) in step with the migrated pool basin's fill level.
-    fn sync_legacy_pool(&mut self) {
-        let Some(basin) = self.basins.iter().find(|b| b.drives_legacy_pool) else {
-            return;
-        };
-        let (floor, level) = (basin.floor_y(), basin.level_m().min(basin.size[1]));
-        if let Some(wp) = self.cell.water_pool.as_mut() {
-            if (wp.size[1] - level).abs() > 1e-5 {
-                wp.size[1] = level;
-                wp.center[1] = floor + level * 0.5;
-            }
-        }
     }
 
     /// Soft circle-vs-circle collision between standing actors, the player and
@@ -2271,33 +2551,21 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn sanctuary_pool_starts_full_and_an_added_spout_stays_idle() {
+    fn sanctuary_pool_has_no_basins_and_supports_collision_particle_bursts() {
         let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("oasis_fixture_fill_{nanos}.opak"));
+        let path = std::env::temp_dir().join(format!("oasis_fixture_particles_{nanos}.opak"));
         let build = build_opak(&plugins.join("loadorder.yaml"), &path);
         assert!(build.ok, "{:?}", build.validation.errors);
         let archive = OpakArchive::open_mmap(&path).unwrap();
         let mut world = SimWorld::from_archive(&archive, "sanctuary:cell_sanctuary_pool", 42).unwrap();
-        let full_h = world.cell.water_pool.as_ref().unwrap().size[1];
-        assert!(full_h > 1.0, "pool starts full, got {full_h}");
-        world.fluid_emitters.push(fluids::FluidEmitterState {
-            ref_id: "spout".into(),
-            position: [0.0, 2.2, 0.0],
-            substance: "core:substance_water".into(),
-            flow_lps: 300.0,
-            tank_l: 1000.0,
-            pending_l: 0.0,
-            initial_velocity_mps: [0.0; 3],
-            enabled: true,
-        });
-        for _ in 0..5 * 60 {
+        let before = world.particles.len();
+        world.particles.spawn_burst("core:particle_water_splash", [0.0, 0.35, 0.0], [0.0, 1.5, 0.0], 6);
+        assert_eq!(world.particles.len(), before + 6);
+        for _ in 0..30 {
             world.step_one_tick();
         }
-        assert!(world.fluid_particles.particles.is_empty(), "no stream into a full pool");
-        assert_eq!(world.fluid_emitters[0].tank_l, 1000.0);
-        assert_eq!(world.cell.water_pool.as_ref().unwrap().size[1], full_h);
         let _ = fs::remove_file(path);
     }
 
@@ -2321,7 +2589,7 @@ mod tests {
         for _ in 0..2 { world.particles.step(0.1); }
         let particles = world.particles.render_instances();
         for root in ["brazier_nw", "brazier_ne", "brazier_sw", "brazier_se"] {
-            let brazier = world.entities.iter().find(|e| e.ref_id == format!("{root}::brazier")).unwrap();
+            let brazier = world.entities.iter().find(|e| e.ref_id == root).unwrap();
             let light = world.lights.iter().find(|l| l.source_ref_id == format!("{root}::light")).unwrap();
             assert!((light.position[1] - brazier.position[1] - 0.535).abs() < 0.001);
             for (flame, offset) in brazier_flames {
@@ -2343,7 +2611,7 @@ mod tests {
             ("far_left", [-0.24, 0.56, 0.0]),
             ("far_right", [0.24, 0.56, 0.0]),
         ];
-        let menorah = world.entities.iter().find(|e| e.ref_id == "menorah_north::menorah").unwrap().position;
+        let menorah = world.entities.iter().find(|e| e.ref_id == "menorah_north").unwrap().position;
         for (name, _) in candles {
             let id = format!("menorah_north::candle_{name}_emitter");
             assert!(!world.particles.emitter_enabled(&id).unwrap());
@@ -2407,35 +2675,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_pool_is_a_basin_whose_box_follows_fill_level_and_refills_from_emitter() {
-        let (mut world, root) = test_world();
-        let pool = world.basins.iter().find(|b| b.drives_legacy_pool).expect("pool migrated to basin");
-        assert!((pool.capacity_l() - 6.0 * 1.2 * 6.0 * 1000.0).abs() < 1.0);
-        assert_eq!(pool.volume_l, pool.capacity_l());
-        let full_h = world.cell.water_pool.as_ref().unwrap().size[1];
-
-        let half = world.basins.iter().find(|b| b.drives_legacy_pool).unwrap().capacity_l() * 0.5;
-        world.basins.iter_mut().find(|b| b.drives_legacy_pool).unwrap().volume_l = half;
-        world.fluid_emitters.push(fluids::FluidEmitterState {
-            ref_id: "spout".into(),
-            position: [0.0, 1.0, 0.0],
-            substance: "core:substance_water".into(),
-            flow_lps: 5000.0,
-            tank_l: 40000.0,
-            pending_l: 0.0,
-            initial_velocity_mps: [0.0; 3],
-            enabled: true,
-        });
-        let total_before = fluids::total_liters(&world.basins, &world.fluid_emitters, &world.fluid_particles);
-        world.step_ticks(1);
-        let wp = world.cell.water_pool.as_ref().unwrap();
-        assert!(wp.size[1] < full_h * 0.55 && wp.size[1] > full_h * 0.49, "half-full box, got {}", wp.size[1]);
-        assert!((wp.center[1] - (-1.2 + wp.size[1] * 0.5)).abs() < 1e-3, "bottom stays fixed");
-
-        world.step_ticks(600);
-        let wp = world.cell.water_pool.as_ref().unwrap();
-        assert!((wp.size[1] - full_h).abs() < 1e-3, "refilled to the rim");
-        assert!((fluids::total_liters(&world.basins, &world.fluid_emitters, &world.fluid_particles) - total_before).abs() < 1.0);
+    fn water_pool_spec_loads_cleanly_without_basin_records() {
+        let (world, root) = test_world();
+        let wp = world.cell.water_pool.as_ref().expect("water_pool spec loaded");
+        assert!((wp.size[1] - 1.2).abs() < 1e-4);
         fs::remove_dir_all(root).unwrap();
     }
 

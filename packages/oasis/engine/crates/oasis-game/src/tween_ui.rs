@@ -36,6 +36,7 @@ pub enum QuickBinding {
         hand: EquipHand,
     },
     PartyMonster { party_uid: u32, label: String },
+    Consumable { item_id: String, label: String },
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +65,8 @@ pub enum UiClickAction {
     SynthesizeRecipe(String),
     BeckonSebile,
     ActivateQuickSlot(usize),
+    UseConsumable(String),
+    GiveConsumableToParty { item_id: String, party_uid: u32 },
 }
 
 pub struct TweenUiState {
@@ -74,6 +77,8 @@ pub struct TweenUiState {
     pub quick_slots: [Option<QuickBinding>; 4],
     pub active_quick_slot: Option<usize>,
     pub click_regions: Vec<UiClickRegion>,
+    pub hovered_hub_screen: Option<MenuScreen>,
+    pub key_selected_hub_screen: Option<MenuScreen>,
 }
 
 impl Default for TweenUiState {
@@ -93,6 +98,8 @@ impl Default for TweenUiState {
             ],
             active_quick_slot: Some(0),
             click_regions: Vec::new(),
+            hovered_hub_screen: None,
+            key_selected_hub_screen: None,
         }
     }
 }
@@ -103,6 +110,8 @@ impl TweenUiState {
     }
 
     pub fn open_or_toggle(&mut self, target: MenuScreen) {
+        self.hovered_hub_screen = None;
+        self.key_selected_hub_screen = None;
         if self.screen == target {
             self.screen = MenuScreen::Closed;
         } else {
@@ -112,6 +121,8 @@ impl TweenUiState {
     }
 
     pub fn close(&mut self) {
+        self.hovered_hub_screen = None;
+        self.key_selected_hub_screen = None;
         self.screen = MenuScreen::Closed;
     }
 
@@ -218,6 +229,59 @@ pub fn handle_menu_scroll(sess: &mut GameSession, delta_y: f32) -> bool {
     true
 }
 
+fn hub_direction_target(kc: KeyCode) -> Option<MenuScreen> {
+    match kc {
+        KeyCode::KeyW | KeyCode::ArrowUp => Some(MenuScreen::Synthesis),
+        KeyCode::KeyA | KeyCode::ArrowLeft => Some(MenuScreen::Bag),
+        KeyCode::KeyD | KeyCode::ArrowRight => Some(MenuScreen::Social),
+        KeyCode::KeyS | KeyCode::ArrowDown => Some(MenuScreen::WorldMap),
+        _ => None,
+    }
+}
+
+fn play_ui_sfx(sess: &GameSession, category: &str) {
+    let pos = sess.current_player_pos();
+    let _ = sess.audio.play_category(category, pos, pos);
+}
+
+fn toggle_menu_sfx(sess: &mut GameSession, target: MenuScreen) {
+    sess.tween_ui.open_or_toggle(target);
+    play_ui_sfx(
+        sess,
+        if sess.tween_ui.is_open() {
+            "ui_open"
+        } else {
+            "ui_close"
+        },
+    );
+}
+
+pub fn handle_menu_key_release(sess: &mut GameSession, kc: KeyCode) -> bool {
+    if sess.tween_ui.screen != MenuScreen::TweenHub {
+        return false;
+    }
+    if kc == KeyCode::KeyC {
+        if let Some(target) = sess
+            .tween_ui
+            .hovered_hub_screen
+            .take()
+            .or_else(|| sess.tween_ui.key_selected_hub_screen.take())
+        {
+            toggle_menu_sfx(sess, target);
+            return true;
+        }
+        return false;
+    }
+    if let Some(target) = hub_direction_target(kc) {
+        if sess.tween_ui.key_selected_hub_screen == Some(target) {
+            sess.tween_ui.key_selected_hub_screen = None;
+            toggle_menu_sfx(sess, target);
+            return true;
+        }
+    }
+    false
+}
+
 pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
     if !sess.tween_ui.is_open() {
         return false;
@@ -225,59 +289,72 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
     match kc {
         KeyCode::Escape | KeyCode::Tab => {
             sess.tween_ui.close();
+            play_ui_sfx(sess, "ui_close");
             true
         }
         KeyCode::KeyC => {
-            sess.tween_ui.open_or_toggle(MenuScreen::TweenHub);
+            toggle_menu_sfx(sess, MenuScreen::TweenHub);
             true
         }
         KeyCode::KeyB => {
-            sess.tween_ui.open_or_toggle(MenuScreen::Bag);
+            toggle_menu_sfx(sess, MenuScreen::Bag);
             true
         }
         KeyCode::KeyP => {
-            sess.tween_ui.open_or_toggle(MenuScreen::Synthesis);
+            toggle_menu_sfx(sess, MenuScreen::Synthesis);
             true
         }
         KeyCode::KeyO => {
-            sess.tween_ui.open_or_toggle(MenuScreen::Social);
+            toggle_menu_sfx(sess, MenuScreen::Social);
             true
         }
         KeyCode::KeyM => {
-            sess.tween_ui.open_or_toggle(MenuScreen::WorldMap);
+            toggle_menu_sfx(sess, MenuScreen::WorldMap);
             true
         }
         KeyCode::KeyQ => {
-            sess.tween_ui.open_or_toggle(MenuScreen::QuickFavorites);
+            toggle_menu_sfx(sess, MenuScreen::QuickFavorites);
             true
         }
         KeyCode::KeyW | KeyCode::ArrowUp if sess.tween_ui.screen == MenuScreen::TweenHub => {
-            sess.tween_ui.open_or_toggle(MenuScreen::Synthesis);
+            sess.tween_ui.key_selected_hub_screen = Some(MenuScreen::Synthesis);
+            play_ui_sfx(sess, "ui_select");
             true
         }
         KeyCode::KeyA | KeyCode::ArrowLeft if sess.tween_ui.screen == MenuScreen::TweenHub => {
-            sess.tween_ui.open_or_toggle(MenuScreen::Bag);
+            sess.tween_ui.key_selected_hub_screen = Some(MenuScreen::Bag);
+            play_ui_sfx(sess, "ui_select");
             true
         }
         KeyCode::KeyD | KeyCode::ArrowRight if sess.tween_ui.screen == MenuScreen::TweenHub => {
-            sess.tween_ui.open_or_toggle(MenuScreen::Social);
+            sess.tween_ui.key_selected_hub_screen = Some(MenuScreen::Social);
+            play_ui_sfx(sess, "ui_select");
             true
         }
         KeyCode::KeyS | KeyCode::ArrowDown if sess.tween_ui.screen == MenuScreen::TweenHub => {
-            sess.tween_ui.open_or_toggle(MenuScreen::WorldMap);
+            sess.tween_ui.key_selected_hub_screen = Some(MenuScreen::WorldMap);
+            play_ui_sfx(sess, "ui_select");
             true
         }
         KeyCode::ArrowUp | KeyCode::KeyW => {
             let len = active_list_len(sess);
             if len > 0 {
-                sess.tween_ui.selected_idx = sess.tween_ui.selected_idx.saturating_sub(1);
+                let prev = sess.tween_ui.selected_idx;
+                sess.tween_ui.selected_idx = prev.saturating_sub(1);
+                if sess.tween_ui.selected_idx != prev {
+                    play_ui_sfx(sess, "ui_select");
+                }
             }
             true
         }
         KeyCode::ArrowDown | KeyCode::KeyS => {
             let len = active_list_len(sess);
             if len > 0 {
-                sess.tween_ui.selected_idx = (sess.tween_ui.selected_idx + 1).min(len - 1);
+                let prev = sess.tween_ui.selected_idx;
+                sess.tween_ui.selected_idx = (prev + 1).min(len - 1);
+                if sess.tween_ui.selected_idx != prev {
+                    play_ui_sfx(sess, "ui_select");
+                }
             }
             true
         }
@@ -289,6 +366,7 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
                         BagTab::Elements => BagTab::Gear,
                     };
                     sess.tween_ui.selected_idx = 0;
+                    play_ui_sfx(sess, "ui_select");
                 }
                 MenuScreen::Social => {
                     sess.tween_ui.social_tab = match sess.tween_ui.social_tab {
@@ -296,9 +374,11 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
                         SocialTab::Characters => SocialTab::Party,
                     };
                     sess.tween_ui.selected_idx = 0;
+                    play_ui_sfx(sess, "ui_select");
                 }
                 MenuScreen::Synthesis => {
                     sess.tween_ui.selected_idx = sess.tween_ui.selected_idx.saturating_sub(1);
+                    play_ui_sfx(sess, "ui_select");
                 }
                 _ => {}
             }
@@ -312,6 +392,7 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
                         BagTab::Elements => BagTab::Gear,
                     };
                     sess.tween_ui.selected_idx = 0;
+                    play_ui_sfx(sess, "ui_select");
                 }
                 MenuScreen::Social => {
                     sess.tween_ui.social_tab = match sess.tween_ui.social_tab {
@@ -319,11 +400,13 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
                         SocialTab::Characters => SocialTab::Party,
                     };
                     sess.tween_ui.selected_idx = 0;
+                    play_ui_sfx(sess, "ui_select");
                 }
                 MenuScreen::Synthesis => {
                     let len = active_list_len(sess);
                     if len > 0 {
                         sess.tween_ui.selected_idx = (sess.tween_ui.selected_idx + 1).min(len - 1);
+                        play_ui_sfx(sess, "ui_select");
                     }
                 }
                 _ => {}
@@ -461,31 +544,48 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
     };
 
     match action {
-        UiClickAction::CloseMenu => sess.tween_ui.close(),
-        UiClickAction::OpenScreen(s) => sess.tween_ui.open_or_toggle(s),
+        UiClickAction::CloseMenu => {
+            sess.tween_ui.close();
+            play_ui_sfx(sess, "ui_close");
+        }
+        UiClickAction::OpenScreen(s) => toggle_menu_sfx(sess, s),
         UiClickAction::SelectBagTab(tab) => {
             sess.tween_ui.bag_tab = tab;
             sess.tween_ui.selected_idx = 0;
+            play_ui_sfx(sess, "ui_select");
         }
         UiClickAction::SelectSocialTab(tab) => {
             sess.tween_ui.social_tab = tab;
             sess.tween_ui.selected_idx = 0;
+            play_ui_sfx(sess, "ui_select");
         }
         UiClickAction::SelectIndex(idx) => {
             sess.tween_ui.selected_idx = idx;
+            play_ui_sfx(sess, "ui_select");
         }
         UiClickAction::BagGearRow(idx) => {
-            // SkyUI Left-Click on item row = assign/toggle Right Hand (Left-Click attack hand)
+            // Clicking a consumable or ammo row only selects it; use requires [F] or the Use button.
             sess.tween_ui.selected_idx = idx;
-            equip_or_toggle_gear_at(sess, idx, EquipHand::Right);
+            let is_select_only = matches!(
+                collect_gear_entries(sess).get(idx).map(|e| &e.kind),
+                Some(GearKind::Consumable(_, _)) | Some(GearKind::Ammo(_, _))
+            );
+            if is_select_only {
+                play_ui_sfx(sess, "ui_select");
+            } else {
+                equip_or_toggle_gear_at(sess, idx, EquipHand::Right);
+                play_ui_sfx(sess, "equip");
+            }
         }
         UiClickAction::EquipGearHand { idx, hand } => {
             sess.tween_ui.selected_idx = idx;
             equip_or_toggle_gear_at(sess, idx, hand);
+            play_ui_sfx(sess, "equip");
         }
         UiClickAction::ToggleWearable => {
             sess.player_wearing_wrap = !sess.player_wearing_wrap;
             sess.spawn_pop_burst(sess.last_player_heart_world, sess.player_wearing_wrap, 0.78);
+            play_ui_sfx(sess, "equip");
             let verb = if sess.player_wearing_wrap {
                 "Wore"
             } else {
@@ -511,6 +611,7 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
         },
         UiClickAction::BindQuickSlot { slot, binding } => {
             sess.tween_ui.bind_slot(slot, binding);
+            play_ui_sfx(sess, "ui_select");
             sess.status_flash = Some((format!("Bound to Quick Slot [{}]", slot + 1), 1.4));
         }
         UiClickAction::SynthesizeRecipe(recipe_id) => {
@@ -521,9 +622,20 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
                 .beckon_actor(&mut sess.world, "sebile_01", &sess.sanctuary_url);
             sess.status_flash = Some(("Called Sebile over".to_string(), 1.6));
             sess.tween_ui.close();
+            play_ui_sfx(sess, "ui_close");
         }
         UiClickAction::ActivateQuickSlot(slot) => {
             activate_quick_slot_with_hand(sess, slot, Some(EquipHand::Right));
+        }
+        UiClickAction::UseConsumable(item_id) => {
+            match sess.use_consumable_on_player(&item_id) {
+                Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
+            }
+        }
+        UiClickAction::GiveConsumableToParty { item_id, party_uid } => {
+            match sess.give_consumable_to_party_monster(&item_id, party_uid) {
+                Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
+            }
         }
     }
     true
@@ -643,6 +755,11 @@ pub fn activate_quick_slot_with_hand(
                 }
             }
         }
+        QuickBinding::Consumable { item_id, .. } => {
+            match sess.use_consumable_on_player(&item_id) {
+                Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
+            }
+        }
     }
 }
 
@@ -660,6 +777,8 @@ enum GearKind {
     SpellForcePulse,
     Weapon(EquippedWeapon),
     SilkWrap,
+    Ammo(String, u32),
+    Consumable(String, u32),
 }
 
 fn hand_tag_for_spell(sess: &GameSession) -> Option<&'static str> {
@@ -697,7 +816,7 @@ fn collect_gear_entries(sess: &GameSession) -> Vec<GearEntry> {
     let spell_tag = hand_tag_for_spell(sess);
     let mut list = vec![GearEntry {
         label: "Force Pulse".to_string(),
-        subtitle: "Spell (1H) · 14 MP · Light Kinetic Nudge".to_string(),
+        subtitle: "Spell (1H) · 14 MP · Kinetic Shockwave".to_string(),
         slot_tag: spell_tag,
         equipped: spell_tag.is_some(),
         kind: GearKind::SpellForcePulse,
@@ -732,6 +851,40 @@ fn collect_gear_entries(sess: &GameSession) -> Vec<GearEntry> {
             },
             equipped: sess.player_wearing_wrap,
             kind: GearKind::SilkWrap,
+        });
+    }
+    for (proj_id, count) in &sess.ammo_inventory {
+        let label = if proj_id == "core:proj_wooden_arrow" {
+            "Wooden Arrows".to_string()
+        } else {
+            proj_id.clone()
+        };
+        list.push(GearEntry {
+            label: format!("{label} (x{count})"),
+            subtitle: "Ammo · Used by Bow · 10% Sticky Recovery".to_string(),
+            slot_tag: Some("AMMO"),
+            equipped: false,
+            kind: GearKind::Ammo(proj_id.clone(), *count),
+        });
+    }
+    for (item_id, count) in &sess.consumable_inventory {
+        if *count == 0 {
+            continue;
+        }
+        let Some(asset) = sess.assets.consumables.get(item_id) else {
+            continue;
+        };
+        let kind_label = match asset.spec.kind {
+            oasis_core::records::ConsumableKind::Potion => "Potion · [F] Drink",
+            oasis_core::records::ConsumableKind::SpellBook => "Spell Book · [F] Learn (Destroys)",
+            oasis_core::records::ConsumableKind::Poison => "Poison · [F] Coat Weapon",
+        };
+        list.push(GearEntry {
+            label: format!("{} (x{count})", asset.display_name),
+            subtitle: kind_label.to_string(),
+            slot_tag: Some("USE"),
+            equipped: false,
+            kind: GearKind::Consumable(item_id.clone(), *count),
         });
     }
     list
@@ -769,6 +922,19 @@ fn selected_gear_quick_binding(sess: &GameSession) -> Option<QuickBinding> {
             })
         }
         GearKind::SilkWrap => None,
+        GearKind::Ammo(_, _) => None,
+        GearKind::Consumable(item_id, _) => {
+            let label = sess
+                .assets
+                .consumables
+                .get(item_id)
+                .map(|a| a.display_name.clone())
+                .unwrap_or_else(|| sel.label.clone());
+            Some(QuickBinding::Consumable {
+                item_id: item_id.clone(),
+                label,
+            })
+        }
     }
 }
 
@@ -820,6 +986,14 @@ fn equip_or_toggle_gear_at(sess: &mut GameSession, idx: usize, requested_hand: E
             };
             sess.status_flash = Some((format!("{verb} Silk Sanctuary Wrap"), 1.3));
         }
+        GearKind::Ammo(_, _) => {
+            sess.status_flash = Some(("Arrows are loosed automatically with a Bow".to_string(), 1.4));
+        }
+        GearKind::Consumable(item_id, _) => {
+            match sess.use_consumable_on_player(&item_id) {
+                Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
+            }
+        }
     }
 }
 
@@ -832,6 +1006,7 @@ fn select_gear_with_f_key(sess: &mut GameSession, idx: usize) {
         GearKind::SpellForcePulse => {
             let (pop_hand, now_eq) = sess.hands.press_f_on_spell();
             sess.spawn_hand_pop(pop_hand, now_eq, 0.90);
+            play_ui_sfx(sess, "equip");
             let tag = hand_tag_for_spell(sess).unwrap_or("Off");
             let msg = if now_eq {
                 format!("Equipped Force Pulse [{tag}]")
@@ -844,6 +1019,7 @@ fn select_gear_with_f_key(sess: &mut GameSession, idx: usize) {
             let ref_id = w.ref_id.clone();
             let (pop_hand, now_eq) = sess.hands.press_f_on_weapon(w);
             sess.spawn_hand_pop(pop_hand, now_eq, 0.92);
+            play_ui_sfx(sess, "equip");
             let tag = hand_tag_for_weapon(sess, &ref_id).unwrap_or("Off");
             let msg = if now_eq {
                 format!("Equipped {} [{tag}]", entry.label)
@@ -855,12 +1031,21 @@ fn select_gear_with_f_key(sess: &mut GameSession, idx: usize) {
         GearKind::SilkWrap => {
             sess.player_wearing_wrap = !sess.player_wearing_wrap;
             sess.spawn_pop_burst(sess.last_player_heart_world, sess.player_wearing_wrap, 0.78);
+            play_ui_sfx(sess, "equip");
             let verb = if sess.player_wearing_wrap {
                 "Wore"
             } else {
                 "Stored"
             };
             sess.status_flash = Some((format!("{verb} Silk Sanctuary Wrap"), 1.3));
+        }
+        GearKind::Ammo(_, _) => {
+            sess.status_flash = Some(("Arrows are loosed automatically with a Bow".to_string(), 1.4));
+        }
+        GearKind::Consumable(item_id, _) => {
+            match sess.use_consumable_on_player(&item_id) {
+                Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
+            }
         }
     }
 }
@@ -942,6 +1127,12 @@ fn drop_gear_at(sess: &mut GameSession, idx: usize) {
             sess.status_flash = Some(("Dropped Silk Sanctuary Wrap".to_string(), 1.4));
             sess.tween_ui.selected_idx = 0;
         }
+        GearKind::Ammo(_, _) => {
+            sess.status_flash = Some(("Ammo stacks cannot be dropped here".to_string(), 1.4));
+        }
+        GearKind::Consumable(_, _) => {
+            sess.status_flash = Some(("Use [F] to consume or coat weapon".to_string(), 1.4));
+        }
     }
 }
 
@@ -969,6 +1160,119 @@ fn draw_card(
     sh: f32,
 ) {
     push_quad(verts, x, y, w, h, [0.0, 0.0], [1.0, 1.0], bg, 4.0, 6.0, sw, sh);
+}
+
+fn quick_binding_matches_target(a: &QuickBinding, b: &QuickBinding) -> bool {
+    match (a, b) {
+        (QuickBinding::SpellForcePulse { .. }, QuickBinding::SpellForcePulse { .. }) => true,
+        (QuickBinding::Weapon { ref_id: r1, .. }, QuickBinding::Weapon { ref_id: r2, .. }) => r1 == r2,
+        (QuickBinding::PartyMonster { party_uid: u1, .. }, QuickBinding::PartyMonster { party_uid: u2, .. }) => u1 == u2,
+        (QuickBinding::Consumable { item_id: i1, .. }, QuickBinding::Consumable { item_id: i2, .. }) => i1 == i2,
+        _ => false,
+    }
+}
+
+fn draw_status_pill(
+    verts: &mut Vec<HudVertex>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    bg: [f32; 4],
+    accent: [f32; 4],
+    fg: [f32; 4],
+    sw: f32,
+    sh: f32,
+) {
+    draw_card(verts, x, y, w, h, bg, sw, sh);
+    draw_flat(verts, x, y, w, 3.0, accent, sw, sh);
+    let scale = 0.86f32;
+    let tw = label.len() as f32 * 7.0 * scale;
+    push_text(
+        verts,
+        label,
+        x + ((w - tw) * 0.5).max(6.0),
+        y + (h - 12.0) * 0.5,
+        scale,
+        fg,
+        sw,
+        sh,
+    );
+}
+
+fn draw_quick_slot_indicators(
+    verts: &mut Vec<HudVertex>,
+    regions: &mut Vec<UiClickRegion>,
+    x_base: f32,
+    y: f32,
+    current_binding: &QuickBinding,
+    quick_slots: &[Option<QuickBinding>; 4],
+    sw: f32,
+    sh: f32,
+) {
+    push_text(
+        verts,
+        "QUICK SLOTS",
+        x_base,
+        y - 16.0,
+        0.78,
+        [0.64, 0.74, 0.90, 0.88],
+        sw,
+        sh,
+    );
+    for (s, slot_val) in quick_slots.iter().enumerate() {
+        let sx = x_base + (s as f32) * 66.0;
+        let is_bound_here = slot_val
+            .as_ref()
+            .is_some_and(|b| quick_binding_matches_target(b, current_binding));
+        let has_other = !is_bound_here && slot_val.is_some();
+        let (bg, accent, fg, lbl) = if is_bound_here {
+            (
+                [0.82, 0.58, 0.14, 0.98],
+                [1.0, 0.94, 0.65, 1.0],
+                [0.06, 0.08, 0.14, 1.0],
+                format!("*[{}]", s + 1),
+            )
+        } else if has_other {
+            (
+                [0.20, 0.24, 0.42, 0.94],
+                [0.42, 0.78, 0.96, 0.75],
+                [0.86, 0.92, 1.0, 0.95],
+                format!(".[{}]", s + 1),
+            )
+        } else {
+            (
+                [0.12, 0.14, 0.24, 0.90],
+                [0.24, 0.28, 0.44, 0.60],
+                [0.66, 0.72, 0.86, 0.88],
+                format!("[{}]", s + 1),
+            )
+        };
+        draw_card(verts, sx, y, 60.0, 34.0, bg, sw, sh);
+        draw_flat(verts, sx, y, 60.0, 3.0, accent, sw, sh);
+        let tw = lbl.len() as f32 * 7.0 * 0.92;
+        push_text(
+            verts,
+            &lbl,
+            sx + ((60.0 - tw) * 0.5).max(6.0),
+            y + 11.0,
+            0.92,
+            fg,
+            sw,
+            sh,
+        );
+        regions.push(UiClickRegion {
+            x: sx,
+            y,
+            w: 60.0,
+            h: 34.0,
+            action: UiClickAction::BindQuickSlot {
+                slot: s,
+                binding: current_binding.clone(),
+            },
+        });
+    }
 }
 
 fn draw_btn(
@@ -1445,36 +1749,6 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
     let cx = sw * 0.5;
     let cy = sh * 0.5 - 10.0;
 
-    // Subtle geometric center diamond (NO "OASIS" text!)
-    push_quad(
-        verts,
-        cx - 22.0,
-        cy - 22.0,
-        44.0,
-        44.0,
-        [0.0, 0.0],
-        [1.0, 1.0],
-        [0.58, 0.44, 0.96, 0.86],
-        3.0,
-        1.0,
-        sw,
-        sh,
-    );
-    push_quad(
-        verts,
-        cx - 9.0,
-        cy - 9.0,
-        18.0,
-        18.0,
-        [0.0, 0.0],
-        [1.0, 1.0],
-        [0.98, 0.94, 0.82, 0.96],
-        3.0,
-        1.0,
-        sw,
-        sh,
-    );
-
     let gear_count = collect_gear_entries(sess).len();
     let party_count = sess.world.party.len();
     let elem_kg: u64 = sess.world.player_elements_mg.values().copied().sum();
@@ -1530,25 +1804,60 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
         ),
     ];
 
+    let [mx, my] = sess.input.cursor_pos;
+    sess.tween_ui.hovered_hub_screen = None;
     let mut regions = Vec::new();
     for (x, y, w, h, title, sub, meta, bg, accent, scr) in cards {
-        draw_card(verts, x, y, w, h, bg, sw, sh);
-        draw_flat(verts, x + 10.0, y + 12.0, 5.0, h - 24.0, accent, sw, sh);
-        push_text(verts, title, x + 26.0, y + 20.0, 1.30, accent, sw, sh);
-        push_text(verts, sub, x + 26.0, y + 50.0, 1.04, [0.96, 0.97, 1.0, 0.96], sw, sh);
-        push_text(verts, &meta, x + 26.0, y + 80.0, 0.95, [0.76, 0.82, 0.94, 0.90], sw, sh);
+        let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
+        if hovered {
+            sess.tween_ui.hovered_hub_screen = Some(scr);
+        }
+        let active = hovered || sess.tween_ui.key_selected_hub_screen == Some(scr);
+        let (dx, dy, dw, dh, card_bg) = if active {
+            (
+                x - 10.0,
+                y - 10.0,
+                w + 20.0,
+                h + 20.0,
+                [
+                    (bg[0] + 0.07_f32).min(1.0),
+                    (bg[1] + 0.07_f32).min(1.0),
+                    (bg[2] + 0.09_f32).min(1.0),
+                    0.98,
+                ],
+            )
+        } else {
+            (x, y, w, h, bg)
+        };
+        draw_card(verts, dx, dy, dw, dh, card_bg, sw, sh);
+        if active {
+            draw_flat(verts, dx, dy, dw, 4.0, accent, sw, sh);
+        }
+        draw_flat(
+            verts,
+            dx + 10.0,
+            dy + 12.0,
+            if active { 6.0 } else { 5.0 },
+            dh - 24.0,
+            accent,
+            sw,
+            sh,
+        );
+        push_text(verts, title, dx + 26.0, dy + 20.0, if active { 1.38 } else { 1.30 }, accent, sw, sh);
+        push_text(verts, sub, dx + 26.0, dy + 50.0, 1.04, [0.96, 0.97, 1.0, 0.96], sw, sh);
+        push_text(verts, &meta, dx + 26.0, dy + 80.0, 0.95, [0.76, 0.82, 0.94, 0.90], sw, sh);
         regions.push(UiClickRegion {
-            x,
-            y,
-            w,
-            h,
+            x: dx,
+            y: dy,
+            w: dw,
+            h: dh,
             action: UiClickAction::OpenScreen(scr),
         });
     }
     sess.tween_ui.click_regions.extend(regions);
     render_violet_footer(
         verts,
-        "[WASD / Arrows] Open Menu   [Click] Select   [C / Esc] Resume",
+        "[Hover + Release C] or [Click] Open   [WASD / Arrows] Select   [Esc] Resume",
         sw,
         sh,
     );
@@ -1760,6 +2069,70 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                     sh,
                 );
 
+                // Top-right Equipped & Quick-Slot indicator pills
+                let mut pill_x_right = rx + rw - 20.0;
+                if sel.equipped {
+                    if let Some(tag) = sel.slot_tag {
+                        let lbl = if tag == "WORN" {
+                            "WORN".to_string()
+                        } else {
+                            format!("EQUIPPED: {tag}")
+                        };
+                        let pw = (lbl.len() as f32 * 7.0 * 0.86 + 22.0).max(96.0);
+                        pill_x_right -= pw;
+                        let (bg, acc) = if tag == "2H" || tag == "LH+RH" {
+                            ([0.34, 0.22, 0.62, 0.96], [0.76, 0.56, 1.0, 1.0])
+                        } else {
+                            ([0.14, 0.48, 0.36, 0.96], [0.36, 0.96, 0.72, 1.0])
+                        };
+                        draw_status_pill(
+                            verts,
+                            pill_x_right,
+                            dy + 14.0,
+                            pw,
+                            26.0,
+                            &lbl,
+                            bg,
+                            acc,
+                            [0.96, 1.0, 0.98, 1.0],
+                            sw,
+                            sh,
+                        );
+                        pill_x_right -= 8.0;
+                    }
+                }
+                if let Some(qb) = selected_gear_quick_binding(sess) {
+                    let bound_slots: Vec<String> = sess
+                        .tween_ui
+                        .quick_slots
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(s, v)| {
+                            v.as_ref()
+                                .filter(|b| quick_binding_matches_target(b, &qb))
+                                .map(|_| format!("{}", s + 1))
+                        })
+                        .collect();
+                    if !bound_slots.is_empty() {
+                        let lbl = format!("SLOT [{}]", bound_slots.join(","));
+                        let pw = (lbl.len() as f32 * 7.0 * 0.86 + 22.0).max(86.0);
+                        pill_x_right -= pw;
+                        draw_status_pill(
+                            verts,
+                            pill_x_right,
+                            dy + 14.0,
+                            pw,
+                            26.0,
+                            &lbl,
+                            [0.74, 0.50, 0.12, 0.96],
+                            [1.0, 0.92, 0.56, 1.0],
+                            [0.08, 0.08, 0.12, 1.0],
+                            sw,
+                            sh,
+                        );
+                    }
+                }
+
                 let note = match &sel.kind {
                     GearKind::SpellForcePulse => {
                         "L-Click Row: Equip RH  |  R-Click Row: Equip LH  |  Press [F] 2x: Equip Both Hands"
@@ -1777,6 +2150,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                         "L-Click Row: Equip RH  |  R-Click Row: Equip LH  |  Press [F] 2x: Swap RH -> LH"
                     }
                     GearKind::SilkWrap => "Click or press [F] to wear or store apparel.",
+                    GearKind::Ammo(_, _) => "Ammo stack used automatically when firing a bow.",
+                    GearKind::Consumable(_, _) => "Press [F] or click Use; can also be given/taught to a Party Monster.",
                 };
                 push_text(
                     verts,
@@ -1792,6 +2167,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                 let btn_y = dy + 98.0;
                 match &sel.kind {
                     GearKind::SpellForcePulse => {
+                        let in_r = !sess.hands.sheathed && matches!(sess.hands.right, Some(HandItem::SpellForcePulse));
+                        let in_l = !sess.hands.sheathed && matches!(sess.hands.left, Some(HandItem::SpellForcePulse));
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1799,8 +2176,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             btn_y,
                             132.0,
                             34.0,
-                            "Equip RH (LMB)",
-                            [0.16, 0.56, 0.46, 0.95],
+                            if in_r { "RH: Equipped" } else { "Equip RH (LMB)" },
+                            if in_r { [0.20, 0.72, 0.54, 0.98] } else { [0.16, 0.42, 0.36, 0.92] },
                             [1.0, 1.0, 1.0, 0.98],
                             UiClickAction::EquipGearHand {
                                 idx: sess.tween_ui.selected_idx,
@@ -1809,6 +2186,9 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sw,
                             sh,
                         );
+                        if in_r {
+                            draw_flat(verts, rx + 20.0, btn_y, 132.0, 3.0, [0.55, 1.0, 0.84, 1.0], sw, sh);
+                        }
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1816,8 +2196,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             btn_y,
                             132.0,
                             34.0,
-                            "Equip LH (RMB)",
-                            [0.16, 0.44, 0.74, 0.95],
+                            if in_l { "LH: Equipped" } else { "Equip LH (RMB)" },
+                            if in_l { [0.22, 0.58, 0.88, 0.98] } else { [0.14, 0.34, 0.56, 0.92] },
                             [1.0, 1.0, 1.0, 0.98],
                             UiClickAction::EquipGearHand {
                                 idx: sess.tween_ui.selected_idx,
@@ -1826,8 +2206,12 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sw,
                             sh,
                         );
+                        if in_l {
+                            draw_flat(verts, rx + 160.0, btn_y, 132.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
+                        }
                     }
                     GearKind::Weapon(w) if w.is_shield() => {
+                        let is_eq = hand_tag_for_weapon(sess, &w.ref_id).is_some();
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1835,8 +2219,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             btn_y,
                             164.0,
                             34.0,
-                            "Equip Shield [LH]",
-                            [0.16, 0.48, 0.78, 0.95],
+                            if is_eq { "Shield [LH] On" } else { "Equip Shield [LH]" },
+                            if is_eq { [0.22, 0.62, 0.90, 0.98] } else { [0.14, 0.36, 0.58, 0.92] },
                             [1.0, 1.0, 1.0, 0.98],
                             UiClickAction::EquipGearHand {
                                 idx: sess.tween_ui.selected_idx,
@@ -1845,6 +2229,9 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sw,
                             sh,
                         );
+                        if is_eq {
+                            draw_flat(verts, rx + 20.0, btn_y, 164.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
+                        }
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1861,6 +2248,7 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                         );
                     }
                     GearKind::Weapon(w) if w.requires_two_hands() => {
+                        let is_eq = hand_tag_for_weapon(sess, &w.ref_id).is_some();
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1868,8 +2256,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             btn_y,
                             148.0,
                             34.0,
-                            "Equip [2H]",
-                            [0.40, 0.26, 0.74, 0.95],
+                            if is_eq { "Equipped [2H]" } else { "Equip [2H]" },
+                            if is_eq { [0.52, 0.34, 0.88, 0.98] } else { [0.32, 0.22, 0.58, 0.92] },
                             [1.0, 1.0, 1.0, 0.98],
                             UiClickAction::EquipGearHand {
                                 idx: sess.tween_ui.selected_idx,
@@ -1878,6 +2266,9 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sw,
                             sh,
                         );
+                        if is_eq {
+                            draw_flat(verts, rx + 20.0, btn_y, 148.0, 3.0, [0.80, 0.64, 1.0, 1.0], sw, sh);
+                        }
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1893,7 +2284,10 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sh,
                         );
                     }
-                    GearKind::Weapon(_) => {
+                    GearKind::Weapon(w) => {
+                        let tag = hand_tag_for_weapon(sess, &w.ref_id);
+                        let in_r = matches!(tag, Some("RH" | "LH+RH"));
+                        let in_l = matches!(tag, Some("LH" | "LH+RH"));
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1901,8 +2295,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             btn_y,
                             128.0,
                             34.0,
-                            "Equip RH (LMB)",
-                            [0.16, 0.56, 0.46, 0.95],
+                            if in_r { "RH: Equipped" } else { "Equip RH (LMB)" },
+                            if in_r { [0.20, 0.72, 0.54, 0.98] } else { [0.16, 0.42, 0.36, 0.92] },
                             [1.0, 1.0, 1.0, 0.98],
                             UiClickAction::EquipGearHand {
                                 idx: sess.tween_ui.selected_idx,
@@ -1911,6 +2305,9 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sw,
                             sh,
                         );
+                        if in_r {
+                            draw_flat(verts, rx + 20.0, btn_y, 128.0, 3.0, [0.55, 1.0, 0.84, 1.0], sw, sh);
+                        }
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1918,8 +2315,8 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             btn_y,
                             128.0,
                             34.0,
-                            "Equip LH (RMB)",
-                            [0.16, 0.44, 0.74, 0.95],
+                            if in_l { "LH: Equipped" } else { "Equip LH (RMB)" },
+                            if in_l { [0.22, 0.58, 0.88, 0.98] } else { [0.14, 0.34, 0.56, 0.92] },
                             [1.0, 1.0, 1.0, 0.98],
                             UiClickAction::EquipGearHand {
                                 idx: sess.tween_ui.selected_idx,
@@ -1928,6 +2325,9 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sw,
                             sh,
                         );
+                        if in_l {
+                            draw_flat(verts, rx + 156.0, btn_y, 128.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
+                        }
                         draw_btn(
                             verts,
                             &mut regions,
@@ -1977,25 +2377,36 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                             sh,
                         );
                     }
-                }
-
-                if let Some(qb) = selected_gear_quick_binding(sess) {
-                    let qx_base = rx + rw - 284.0;
-                    if qx_base > rx + 412.0 {
-                        for s in 0..4 {
+                    GearKind::Ammo(_, _) => {}
+                    GearKind::Consumable(item_id, _) => {
+                        draw_btn(
+                            verts,
+                            &mut regions,
+                            rx + 20.0,
+                            btn_y,
+                            150.0,
+                            34.0,
+                            "[F] Use / Apply",
+                            [0.22, 0.54, 0.42, 0.95],
+                            [1.0, 1.0, 1.0, 0.98],
+                            UiClickAction::UseConsumable(item_id.clone()),
+                            sw,
+                            sh,
+                        );
+                        if let Some(pm) = sess.world.party.first() {
                             draw_btn(
                                 verts,
                                 &mut regions,
-                                qx_base + (s as f32) * 66.0,
+                                rx + 180.0,
                                 btn_y,
-                                60.0,
+                                180.0,
                                 34.0,
-                                &format!("[{}]", s + 1),
-                                [0.16, 0.18, 0.34, 0.94],
-                                [0.96, 0.92, 1.0, 0.98],
-                                UiClickAction::BindQuickSlot {
-                                    slot: s,
-                                    binding: qb.clone(),
+                                &format!("Give -> {}", pm.display_name.chars().take(10).collect::<String>()),
+                                [0.38, 0.34, 0.72, 0.95],
+                                [1.0, 1.0, 1.0, 0.98],
+                                UiClickAction::GiveConsumableToParty {
+                                    item_id: item_id.clone(),
+                                    party_uid: pm.uid,
                                 },
                                 sw,
                                 sh,
@@ -2003,10 +2414,26 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                         }
                     }
                 }
+
+                if let Some(qb) = selected_gear_quick_binding(sess) {
+                    let qx_base = rx + rw - 284.0;
+                    if qx_base > rx + 412.0 {
+                        draw_quick_slot_indicators(
+                            verts,
+                            &mut regions,
+                            qx_base,
+                            btn_y,
+                            &qb,
+                            &sess.tween_ui.quick_slots,
+                            sw,
+                            sh,
+                        );
+                    }
+                }
             }
             render_violet_footer(
                 verts,
-                "[Up/Down] Scroll   [L-Click] Equip RH   [R-Click] Equip LH   [F] Select (2x Both)   [1-4] Quick Slot   [X] Drop   [Esc] Back",
+                "[Up/Down] Scroll   [L-Click] Select / Equip RH   [R-Click] Equip LH   [F] Use / Select   [1-4] Quick Slot   [X] Drop   [Esc] Back",
                 sw,
                 sh,
             );
@@ -2424,18 +2851,25 @@ fn render_social_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
                         sw,
                         sh,
                     );
+                    let held_str = pm
+                        .held_item
+                        .as_ref()
+                        .map(|h| format!("{} (x{})", h.display_name, h.count))
+                        .unwrap_or_else(|| "None".to_string());
                     push_text(
                         verts,
                         &format!(
-                            "HP {:.0}/{:.0}   |   ATK {:.0}   |   Active in Sanctuary: {}/{MAX_SUMMONED_PARTY}",
+                            "HP {:.0}/{:.0}   |   ATK {:.0}   |   Active: {}/{MAX_SUMMONED_PARTY}   |   Held: {}   |   Spells: {}",
                             pm.hp,
                             pm.max_hp,
                             pm.attack_damage,
-                            sess.world.summoned_party_count()
+                            sess.world.summoned_party_count(),
+                            held_str,
+                            pm.known_spells.len(),
                         ),
                         rx + 24.0,
                         panel_y + 60.0,
-                        1.02,
+                        0.96,
                         [0.78, 0.88, 0.98, 0.95],
                         sw,
                         sh,
@@ -2475,38 +2909,20 @@ fn render_social_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
                         sh,
                     );
 
-                    push_text(
+                    let party_binding = QuickBinding::PartyMonster {
+                        party_uid: pm.uid,
+                        label: pm.display_name.clone(),
+                    };
+                    draw_quick_slot_indicators(
                         verts,
-                        "Bind Companion to Quick Slot [1 - 4]:",
+                        &mut regions,
                         rx + 24.0,
-                        panel_y + 170.0,
-                        0.98,
-                        [0.80, 0.86, 0.96, 0.92],
+                        panel_y + 196.0,
+                        &party_binding,
+                        &sess.tween_ui.quick_slots,
                         sw,
                         sh,
                     );
-                    for s in 0..4 {
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 24.0 + (s as f32) * 86.0,
-                            panel_y + 196.0,
-                            78.0,
-                            34.0,
-                            &format!("Slot [{}]", s + 1),
-                            [0.14, 0.20, 0.36, 0.94],
-                            [0.94, 0.94, 1.0, 0.98],
-                            UiClickAction::BindQuickSlot {
-                                slot: s,
-                                binding: QuickBinding::PartyMonster {
-                                    party_uid: pm.uid,
-                                    label: pm.display_name.clone(),
-                                },
-                            },
-                            sw,
-                            sh,
-                        );
-                    }
                 }
             }
         }
@@ -2790,6 +3206,11 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
                 format!("{short} ({h})")
             }
             Some(QuickBinding::PartyMonster { label, .. }) => label.chars().take(13).collect(),
+            Some(QuickBinding::Consumable { item_id, label }) => {
+                let cnt = sess.consumable_inventory.get(item_id).copied().unwrap_or(0);
+                let short: String = label.chars().take(10).collect();
+                format!("{short} ({cnt})")
+            }
             None => "Empty".to_string(),
         };
         draw_btn(
@@ -2889,6 +3310,8 @@ mod tests {
             class: WeaponClass::Short,
             grip_offset: [0.0, -0.22, 0.0],
             grip_euler_deg: [90.0, 0.0, 0.0],
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             mass_kg: 2.4,
         });
         sess.inventory_weapons.push(EquippedWeapon {
@@ -2899,6 +3322,8 @@ mod tests {
             class: WeaponClass::Shield,
             grip_offset: [0.0, 0.0, -0.042],
             grip_euler_deg: [0.0, 90.0, 0.0],
+            attach_offset: [0.055, -0.13, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             mass_kg: 2.6,
         });
 
@@ -3005,6 +3430,72 @@ mod tests {
         // Resource bars stay visible behind the [Q] list
         assert!(!verts.is_empty());
 
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn bag_row_click_selects_consumable_without_using_it() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join("oasis_tween_ui_consumable_select_test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        sess.consumable_inventory
+            .insert("core:item_potion_health".to_string(), 2);
+        sess.world.player_hp = 50.0;
+        sess.tween_ui.open_or_toggle(MenuScreen::Bag);
+        sess.tween_ui.bag_tab = BagTab::Gear;
+
+        let mut verts = Vec::new();
+        let vp = oasis_core::skeleton::mat4_identity();
+        append_sandbox_hud(&mut verts, &mut sess, &vp, 1600, 900);
+        let row_pos = sess
+            .tween_ui
+            .click_regions
+            .iter()
+            .find_map(|r| match r.action {
+                UiClickAction::BagGearRow(idx) => {
+                    let entries = collect_gear_entries(&sess);
+                    if matches!(
+                        entries.get(idx).map(|e| &e.kind),
+                        Some(GearKind::Consumable(id, _)) if id == "core:item_potion_health"
+                    ) {
+                        Some([r.x + 8.0, r.y + 8.0])
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .expect("health potion row click region");
+
+        assert!(handle_menu_click(&mut sess, row_pos));
+        assert_eq!(
+            sess.consumable_inventory.get("core:item_potion_health").copied(),
+            Some(2)
+        );
+        assert!((sess.world.player_hp - 50.0).abs() < 1e-4);
+
+        handle_menu_key(&mut sess, KeyCode::KeyF);
+        assert_eq!(
+            sess.consumable_inventory.get("core:item_potion_health").copied(),
+            Some(1)
+        );
+        assert!(sess.world.player_hp > 50.0);
         let _ = std::fs::remove_file(&tmp_opak);
     }
 }

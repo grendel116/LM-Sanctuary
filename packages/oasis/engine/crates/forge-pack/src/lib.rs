@@ -87,6 +87,22 @@ fn push_warn(
     });
 }
 
+fn collect_rhai_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read scripts directory {}: {e}", dir.display()))?
+        .filter_map(|res| res.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_rhai_files(&path, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rhai") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 fn collect_yaml_files(dir: &Path, is_records_root: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|e| format!("Failed to read directory {}: {e}", dir.display()))?
@@ -100,7 +116,7 @@ fn collect_yaml_files(dir: &Path, is_records_root: bool, out: &mut Vec<PathBuf>)
                 let dir_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
                 if matches!(
                     dir_name,
-                    "light_placer" | "meshes" | "textures" | "shaders" | "interface"
+                    "light_placer" | "meshes" | "textures" | "shaders" | "interface" | "animations"
                 ) {
                     continue;
                 }
@@ -122,6 +138,10 @@ fn merge_json_value(dst: &mut serde_json::Value, patch: &serde_json::Value) {
     match (dst, patch) {
         (serde_json::Value::Object(dst_map), serde_json::Value::Object(patch_map)) => {
             for (k, v) in patch_map {
+                if k == "tracks" && v.is_object() {
+                    dst_map.insert(k.clone(), v.clone());
+                    continue;
+                }
                 match dst_map.get_mut(k) {
                     Some(existing) => merge_json_value(existing, v),
                     None => {
@@ -143,22 +163,16 @@ fn parse_resolved_data(
     let tag = match record_type {
         RecordType::Keyword => "keyword",
         RecordType::ResourcePoolDef => "resource_pool_def",
-        RecordType::Prefab => "prefab",
         RecordType::Object => "object",
-        RecordType::Activator => "activator",
         RecordType::Item => "item",
         RecordType::Actor => "actor",
         RecordType::Skeleton => "skeleton",
         RecordType::BodyPhysics => "body_physics",
         RecordType::Animation => "animation",
         RecordType::Monster => "monster",
-        RecordType::BehaviorPackage => "behavior_package",
-        RecordType::BehaviorAction => "behavior_action",
         RecordType::Light => "light",
         RecordType::ParticleEmitter => "particle_emitter",
         RecordType::Substance => "substance",
-        RecordType::Basin => "basin",
-        RecordType::FluidEmitter => "fluid_emitter",
         RecordType::Soundscape => "soundscape",
         RecordType::SoundEffect => "sound_effect",
         RecordType::BuildingPiece => "building_piece",
@@ -166,7 +180,6 @@ fn parse_resolved_data(
         RecordType::WeatherProfile => "weather_profile",
         RecordType::LocationGrade => "location_grade",
         RecordType::WindProfile => "wind_profile",
-        RecordType::Spell => "spell",
         RecordType::ShaderFeatureOverride => "shader_feature_override",
     };
 
@@ -272,6 +285,15 @@ fn check_particle_emitter(
         || definition.emissive < 0.0
         || !definition.temperature_k.is_finite()
         || definition.temperature_k < 0.0
+        || !definition.gravity_scale.is_finite()
+        || !definition.restitution.is_finite()
+        || !(0.0..=1.0).contains(&definition.restitution)
+        || !definition.friction.is_finite()
+        || !(0.0..=1.0).contains(&definition.friction)
+        || !definition.drag.is_finite()
+        || definition.drag < 0.0
+        || !definition.particle_radius_m.is_finite()
+        || definition.particle_radius_m <= 0.0
         || definition.max_particles == 0
         || definition.max_particles > MAX_PARTICLE_CAPACITY
     {
@@ -916,21 +938,6 @@ pub fn compile_plugins(
         }
     };
 
-    let check_activator_refs = |activators: &[ActivatorAttachment],
-                                plugin: &str,
-                                editor_id: &str,
-                                errors: &mut Vec<LintDiagnostic>| {
-        for attachment in activators {
-            check_typed_ref(
-                &attachment.activator,
-                RecordType::Activator,
-                plugin,
-                editor_id,
-                errors,
-            );
-        }
-    };
-
     let mounted_dirs: Vec<(String, PathBuf)> = loaded_plugins
         .iter()
         .map(|lp| (lp.manifest.id.clone(), lp.dir.clone()))
@@ -981,14 +988,10 @@ pub fn compile_plugins(
                 collision_flags,
                 creation_rule,
                 colliders,
+                ammo,
+                consumable,
                 ..
             } => {
-                check_activator_refs(
-                    activators,
-                    &rec.winning_plugin,
-                    &rec.editor_id,
-                    &mut errors,
-                );
                 check_collision_flags(
                     *collision_flags,
                     &rec.winning_plugin,
@@ -996,6 +999,34 @@ pub fn compile_plugins(
                     &mut errors,
                 );
                 check_collider_defs(colliders, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                if let Some(ammo_spec) = ammo {
+                    if ammo_spec.count == 0
+                        || !ammo_spec.recovery_chance.is_finite()
+                        || !(0.0..=1.0).contains(&ammo_spec.recovery_chance)
+                    {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Item '{}' ammo requires count > 0 and recovery_chance in 0..=1",
+                                rec.editor_id
+                            ),
+                        );
+                    }
+                }
+                if let Some(cons) = consumable {
+                    if cons.max_hold_stack == 0 {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!("Consumable Item '{}' max_hold_stack must be > 0", rec.editor_id),
+                        );
+                    }
+                }
                 if let Some(mp) = mesh_path {
                     check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
@@ -1035,18 +1066,12 @@ pub fn compile_plugins(
             ResolvedRecordData::Object {
                 mesh_path,
                 parts,
-                activators,
+                activators: _,
                 light,
                 collision_flags,
                 colliders,
                 ..
             } => {
-                check_activator_refs(
-                    activators,
-                    &rec.winning_plugin,
-                    &rec.editor_id,
-                    &mut errors,
-                );
                 check_collision_flags(
                     *collision_flags,
                     &rec.winning_plugin,
@@ -1088,60 +1113,14 @@ pub fn compile_plugins(
                     }
                 }
             }
-            ResolvedRecordData::Activator {
-                activator_kind,
-                equip_slot,
-                weapon_class,
-                sound_effects,
-                ..
-            } => {
-                for (event, sound_id) in sound_effects {
-                    if event.trim().is_empty() {
-                        push_err(
-                            &mut errors,
-                            "E_SCHEMA_INVALID",
-                            &rec.winning_plugin,
-                            Path::new(&rec.editor_id),
-                            format!("Activator '{}' has an empty sound event name", rec.editor_id),
-                        );
-                    }
-                    check_typed_ref(
-                        sound_id,
-                        RecordType::SoundEffect,
-                        &rec.winning_plugin,
-                        &rec.editor_id,
-                        &mut errors,
-                    );
-                }
-                if *activator_kind == oasis_core::records::ActivatorKind::Pickup
-                    && (equip_slot.is_some() != weapon_class.is_some())
-                {
-                    push_err(
-                        &mut errors,
-                        "E_EQUIP_CLASS",
-                        &rec.winning_plugin,
-                        Path::new(&rec.editor_id),
-                        format!(
-                            "Pickup Activator '{}' must set both equip_slot and weapon_class (or neither)",
-                            rec.editor_id
-                        ),
-                    );
-                }
-            }
             ResolvedRecordData::BuildingPiece {
                 mesh_path,
                 parts,
-                activators,
+                activators: _,
                 collision_flags,
                 walk_surface,
                 ..
             } => {
-                check_activator_refs(
-                    activators,
-                    &rec.winning_plugin,
-                    &rec.editor_id,
-                    &mut errors,
-                );
                 check_collision_flags(
                     *collision_flags,
                     &rec.winning_plugin,
@@ -1205,23 +1184,7 @@ pub fn compile_plugins(
                         );
                     }
                 }
-                for pkg_id in &mind.packages {
-                    check_ref(pkg_id, &rec.winning_plugin, &rec.editor_id, &mut errors);
-                    if let Some(pkg_rec) = resolved_records.iter().find(|r| r.editor_id == *pkg_id) {
-                        if pkg_rec.record_type != RecordType::BehaviorPackage {
-                            push_err(
-                                &mut errors,
-                                "E_REF_TYPE_MISMATCH",
-                                &rec.winning_plugin,
-                                Path::new(&rec.editor_id),
-                                format!(
-                                    "Actor '{}' mind package '{}' has type {:?}, expected BehaviorPackage",
-                                    rec.editor_id, pkg_id, pkg_rec.record_type
-                                ),
-                            );
-                        }
-                    }
-                }
+                let _ = &mind.packages;
                 for opt_tex in [skin_albedo_path, skin_normal_path, skin_sss_path] {
                     if let Some(tp) = opt_tex {
                         check_vfs_asset(tp, &rec.winning_plugin, &rec.editor_id, &mut errors);
@@ -1309,19 +1272,6 @@ pub fn compile_plugins(
                 }
             }
             ResolvedRecordData::Light { .. } => {}
-            ResolvedRecordData::Prefab { members, .. } => {
-                for member in members {
-                    if member.ref_id.trim().is_empty() || member.base.trim().is_empty() {
-                        push_err(
-                            &mut errors,
-                            "E_PREFAB_INVALID",
-                            &rec.winning_plugin,
-                            Path::new(&rec.editor_id),
-                            format!("Prefab '{}' has a member with an empty ref_id or base", rec.editor_id),
-                        );
-                    }
-                }
-            }
             ResolvedRecordData::ParticleEmitter { definition } => {
                 check_particle_emitter(
                     definition,
@@ -1329,6 +1279,12 @@ pub fn compile_plugins(
                     &rec.editor_id,
                     &mut errors,
                 );
+                if let Some(sub_id) = definition.substance.as_deref() {
+                    check_typed_ref(sub_id, RecordType::Substance, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                if let Some(impact_id) = definition.impact_emitter.as_deref() {
+                    check_typed_ref(impact_id, RecordType::ParticleEmitter, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
             }
             ResolvedRecordData::Substance { definition } => {
                 check_substance(
@@ -1338,47 +1294,6 @@ pub fn compile_plugins(
                     &rec.editor_id,
                     &mut errors,
                 );
-            }
-            ResolvedRecordData::Basin { definition } => {
-                check_typed_ref(
-                    &definition.substance,
-                    RecordType::Substance,
-                    &rec.winning_plugin,
-                    &rec.editor_id,
-                    &mut errors,
-                );
-                let size_ok = definition.size.iter().all(|v| v.is_finite() && *v > 0.0);
-                if !size_ok || !(0.0..=1.0).contains(&definition.initial_fill) {
-                    push_err(
-                        &mut errors,
-                        "E_BASIN_INVALID",
-                        &rec.winning_plugin,
-                        Path::new(&rec.editor_id),
-                        format!("Basin '{}' needs a positive size and initial_fill within 0..1", rec.editor_id),
-                    );
-                }
-            }
-            ResolvedRecordData::FluidEmitter { definition } => {
-                check_typed_ref(
-                    &definition.substance,
-                    RecordType::Substance,
-                    &rec.winning_plugin,
-                    &rec.editor_id,
-                    &mut errors,
-                );
-                let vel_ok = definition.initial_velocity_mps.iter().all(|v| v.is_finite());
-                if !(definition.flow_lps.is_finite() && definition.flow_lps > 0.0)
-                    || !(definition.budget_l.is_finite() && definition.budget_l >= 0.0)
-                    || !vel_ok
-                {
-                    push_err(
-                        &mut errors,
-                        "E_FLUID_EMITTER_INVALID",
-                        &rec.winning_plugin,
-                        Path::new(&rec.editor_id),
-                        format!("FluidEmitter '{}' needs flow_lps > 0 and a finite budget_l >= 0", rec.editor_id),
-                    );
-                }
             }
             ResolvedRecordData::Soundscape {
                 ambient_clip_path,
@@ -1458,6 +1373,8 @@ pub fn compile_plugins(
                 location_grade,
                 soundscape,
                 placed_refs,
+                world_origin_m,
+                linked_cells,
                 ..
             } => {
                 if let Some(w) = weather {
@@ -1475,8 +1392,43 @@ pub fn compile_plugins(
                         &mut errors,
                     );
                 }
+                let mut seen_ref_ids = std::collections::HashSet::new();
                 for pr in placed_refs {
+                    if !seen_ref_ids.insert(pr.ref_id.as_str()) {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Cell '{}' contains duplicate placed_ref ref_id '{}'",
+                                rec.editor_id, pr.ref_id
+                            ),
+                        );
+                    }
                     check_ref(&pr.base, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for linked in linked_cells {
+                    check_typed_ref(
+                        linked,
+                        RecordType::Cell,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                }
+                if !linked_cells.is_empty() && world_origin_m.is_none() {
+                    push_err(
+                        &mut errors,
+                        "E_SCHEMA_INVALID",
+                        &rec.winning_plugin,
+                        Path::new(&rec.editor_id),
+                        format!(
+                            "Cell '{}' links {} neighbor(s) but has no world_origin_m frame",
+                            rec.editor_id,
+                            linked_cells.len()
+                        ),
+                    );
                 }
             }
             ResolvedRecordData::WeatherProfile {
@@ -1508,35 +1460,6 @@ pub fn compile_plugins(
                             format!("LocationGrade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
                         );
                     }
-                }
-            }
-            ResolvedRecordData::Spell {
-                magicka_cost,
-                cooldown_s,
-                range_m,
-                cone_cos,
-                impulse,
-                lift,
-                monster_damage,
-                burst_scale,
-                ..
-            } => {
-                let ok = *magicka_cost >= 0.0
-                    && *cooldown_s >= 0.0
-                    && *range_m > 0.0
-                    && (-1.0..=1.0).contains(cone_cos)
-                    && *impulse >= 0.0
-                    && *lift >= 0.0
-                    && *monster_damage >= 0.0
-                    && *burst_scale >= 0.0;
-                if !ok {
-                    push_err(
-                        &mut errors,
-                        "E_PBR_BOUNDS",
-                        &rec.winning_plugin,
-                        Path::new(&rec.editor_id),
-                        format!("Spell '{}' has a negative value, range_m <= 0, or cone_cos outside -1..=1", rec.editor_id),
-                    );
                 }
             }
             _ => {}
@@ -1614,6 +1537,179 @@ pub fn compile_plugins(
         }
     }
 
+    // Load, compile-check, and pack <plugin>/scripts/**/*.rhai in load order
+    let mut script_map: BTreeMap<String, oasis_core::scripts::ScriptAsset> = BTreeMap::new();
+    let rhai_engine = rhai::Engine::new();
+    for lp in &loaded_plugins {
+        let scripts_dir = lp.dir.join("scripts");
+        if !scripts_dir.is_dir() {
+            continue;
+        }
+        let mut rhai_files = Vec::new();
+        if let Err(e) = collect_rhai_files(&scripts_dir, &mut rhai_files) {
+            push_err(&mut errors, "E_SCRIPT_IO", &lp.manifest.id, &scripts_dir, e);
+            continue;
+        }
+        for rf in rhai_files {
+            match fs::read_to_string(&rf) {
+                Ok(raw) => match oasis_core::scripts::parse_script_file(&raw) {
+                    Ok((header, body)) => {
+                        if let Err(e) = rhai_engine.compile(body) {
+                            push_err(
+                                &mut errors,
+                                "E_SCRIPT_SYNTAX",
+                                &lp.manifest.id,
+                                &rf,
+                                format!("Rhai compile error in '{}': {e}", header.id),
+                            );
+                            continue;
+                        }
+                        let rel_path = rf
+                            .strip_prefix(&lp.dir)
+                            .unwrap_or(&rf)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let id = header.id.clone();
+                        script_map.insert(
+                            id,
+                            oasis_core::scripts::ScriptAsset {
+                                header,
+                                source: raw.clone(),
+                                plugin_id: lp.manifest.id.clone(),
+                                rel_path,
+                                blake3: oasis_core::scripts::hash_script_source(&raw),
+                            },
+                        );
+                    }
+                    Err(e) => push_err(&mut errors, "E_SCRIPT_HEADER", &lp.manifest.id, &rf, e),
+                },
+                Err(e) => push_err(&mut errors, "E_SCRIPT_IO", &lp.manifest.id, &rf, e.to_string()),
+            }
+        }
+    }
+
+    // Validate script attachments on Object, Item, Actor, and PlacedRef
+    for rec in &resolved_records {
+        if rec.deleted || rec.disabled {
+            continue;
+        }
+        let validate_att = |errors: &mut Vec<LintDiagnostic>,
+                            att: &oasis_core::scripts::ScriptAttachment,
+                            target: oasis_core::scripts::ScriptAttachTarget,
+                            form_params: Option<&BTreeMap<String, serde_json::Value>>,
+                            owner_label: &str| {
+            let Some(script) = script_map.get(&att.id) else {
+                push_err(
+                    errors,
+                    "E_SCRIPT_MISSING",
+                    &rec.winning_plugin,
+                    Path::new(&rec.editor_id),
+                    format!("{owner_label} attaches missing script '{}'", att.id),
+                );
+                return;
+            };
+            if !script.header.attaches_to.contains(&target) {
+                push_err(
+                    errors,
+                    "E_SCRIPT_TARGET",
+                    &rec.winning_plugin,
+                    Path::new(&rec.editor_id),
+                    format!(
+                        "{owner_label} attaches script '{}' which only targets {:?}",
+                        att.id, script.header.attaches_to
+                    ),
+                );
+                return;
+            }
+            let res = match form_params {
+                Some(fp) => oasis_core::scripts::merge_script_params(&script.header, fp, Some(&att.params)),
+                None => oasis_core::scripts::merge_script_params(&script.header, &att.params, None),
+            };
+            if let Err(e) = res {
+                push_err(
+                    errors,
+                    "E_SCRIPT_PARAMS",
+                    &rec.winning_plugin,
+                    Path::new(&rec.editor_id),
+                    format!("{owner_label}: {e}"),
+                );
+            }
+        };
+        match &rec.data {
+            ResolvedRecordData::Object { scripts, .. }
+            | ResolvedRecordData::BuildingPiece { scripts, .. } => {
+                for att in scripts {
+                    validate_att(
+                        &mut errors,
+                        att,
+                        oasis_core::scripts::ScriptAttachTarget::Object,
+                        None,
+                        &format!("Object '{}'", rec.editor_id),
+                    );
+                }
+            }
+            ResolvedRecordData::Item { scripts, .. } => {
+                for att in scripts {
+                    validate_att(
+                        &mut errors,
+                        att,
+                        oasis_core::scripts::ScriptAttachTarget::Item,
+                        None,
+                        &format!("Item '{}'", rec.editor_id),
+                    );
+                }
+            }
+            ResolvedRecordData::Actor { scripts, .. } => {
+                for att in scripts {
+                    validate_att(
+                        &mut errors,
+                        att,
+                        oasis_core::scripts::ScriptAttachTarget::Actor,
+                        None,
+                        &format!("Actor '{}'", rec.editor_id),
+                    );
+                }
+            }
+            ResolvedRecordData::Cell { placed_refs, .. } => {
+                for pr in placed_refs {
+                    if pr.disabled || pr.scripts.is_empty() {
+                        continue;
+                    }
+                    let Some(base) = active_by_editor.get(&pr.base) else {
+                        continue;
+                    };
+                    let (target, base_scripts) = match &base.data {
+                        ResolvedRecordData::Object { scripts, .. } => {
+                            (oasis_core::scripts::ScriptAttachTarget::Object, scripts.as_slice())
+                        }
+                        ResolvedRecordData::Item { scripts, .. } => {
+                            (oasis_core::scripts::ScriptAttachTarget::Item, scripts.as_slice())
+                        }
+                        ResolvedRecordData::Actor { scripts, .. } => {
+                            (oasis_core::scripts::ScriptAttachTarget::Actor, scripts.as_slice())
+                        }
+                        _ => continue,
+                    };
+                    for att in &pr.scripts {
+                        let fp = base_scripts
+                            .iter()
+                            .find(|b| b.id == att.id)
+                            .map(|b| &b.params);
+                        validate_att(
+                            &mut errors,
+                            att,
+                            target,
+                            fp,
+                            &format!("PlacedRef '{}' ({})", pr.ref_id, rec.editor_id),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let scripts: Vec<oasis_core::scripts::ScriptAsset> = script_map.into_values().collect();
+
     let ok = errors.is_empty();
     let report = ValidationReport {
         ok,
@@ -1630,6 +1726,7 @@ pub fn compile_plugins(
             records: resolved_records,
             vfs_assets: vfs.manifest(),
             light_placer_rules,
+            scripts,
         })
     } else {
         None
@@ -1675,11 +1772,14 @@ pub fn init_audio_assets(plugins_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(&effects_dir)
         .map_err(|e| format!("Failed creating {}: {e}", effects_dir.display()))?;
 
-    let ambience_samples = pool_ambience_samples(22_050 * 4);
-    oasis_core::texture_gen::write_if_changed_atomic(
-        &ambience_dir.join("pool_water.wav"),
-        &encode_pcm16_wav(&ambience_samples, 22_050),
-    )?;
+    let ambience_dest = ambience_dir.join("pool_water.wav");
+    if !ambience_dest.is_file() {
+        let ambience_samples = pool_ambience_samples(22_050 * 4);
+        oasis_core::texture_gen::write_if_changed_atomic(
+            &ambience_dest,
+            &encode_pcm16_wav(&ambience_samples, 22_050),
+        )?;
+    }
 
     for (name, samples) in [
         ("barefoot_slap.wav", barefoot_slap_samples(22_050)),
@@ -1687,10 +1787,13 @@ pub fn init_audio_assets(plugins_dir: &Path) -> Result<(), String> {
         ("door_latch_creak.wav", door_creak_samples(22_050)),
         ("bow_twang.wav", bow_twang_samples(22_050)),
     ] {
-        oasis_core::texture_gen::write_if_changed_atomic(
-            &effects_dir.join(name),
-            &encode_pcm16_wav(&samples, 22_050),
-        )?;
+        let dest = effects_dir.join(name);
+        if !dest.is_file() {
+            oasis_core::texture_gen::write_if_changed_atomic(
+                &dest,
+                &encode_pcm16_wav(&samples, 22_050),
+            )?;
+        }
     }
 
     Ok(())
@@ -1884,6 +1987,7 @@ mod tests {
             temperature_k: 0.0,
             collision_policy: oasis_core::records::ParticleCollisionPolicy::None,
             max_particles: oasis_core::particles::MAX_PARTICLE_CAPACITY + 1,
+            ..Default::default()
         };
         let mut errors = Vec::new();
         check_particle_emitter(&definition, "core", "core:particle_test", &mut errors);
@@ -1931,13 +2035,20 @@ mod tests {
     }
 
     #[test]
-    fn real_load_order_compiles_with_basins_and_emitters() {
+    fn real_load_order_compiles_without_basins_and_with_modular_forms() {
         let order = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/loadorder.yaml");
-        let out = std::env::temp_dir().join("oasis_basin_check.opak");
+        let out = std::env::temp_dir().join("oasis_modular_check.opak");
         let report = build_opak(&order, &out);
         assert!(report.ok, "{:?}", report.validation);
-        assert_eq!(report.record_counts.get("Basin"), Some(&2));
-        assert_eq!(report.record_counts.get("FluidEmitter"),         Some(&2));
+        assert_eq!(report.record_counts.get("Basin"), None);
+        assert_eq!(report.record_counts.get("FluidEmitter"), None);
+        assert_eq!(report.record_counts.get("Prefab"), None);
+        assert_eq!(report.record_counts.get("Activator"), None);
+        assert_eq!(report.record_counts.get("BehaviorPackage"), None);
+        assert_eq!(report.record_counts.get("BehaviorAction"), None);
+        assert_eq!(report.record_counts.get("Spell"), None);
+        assert_eq!(report.record_counts.get("MagicEffect"), None);
+        assert!(!report.validation.plugins.is_empty());
         let _ = fs::remove_file(out);
     }
 
@@ -2037,18 +2148,19 @@ mod tests {
     }
 
     #[test]
-    fn compiles_behavior_packages_and_rejects_missing_package_refs() {
-        let root = temp_workspace("behavior_packages");
+    fn compiles_rhai_scripts_and_rejects_missing_script_refs() {
+        let root = temp_workspace("rhai_scripts");
         write_minimal_core(&root);
         let core_dir = root.join("core.oesm");
+        fs::create_dir_all(core_dir.join("scripts/actors")).unwrap();
         fs::write(
-            core_dir.join("packages.yaml"),
-            "- record_type: BehaviorPackage\n  local_id: 0x000300\n  editor_id: core:pkg_sandbox\n  keywords: []\n  data:\n    display_name: Sandbox\n    steps:\n      - conditions: []\n        procedure:\n          type: sandbox\n          radius_m: 4.0\n          dwell_s: 15.0\n",
+            core_dir.join("scripts/actors/sandbox.rhai"),
+            "/*---\nid: core:script_sandbox\nattaches_to: [Actor]\nevents: [on_tick]\nwrites: [procedure]\n---*/\nfn on_tick(ctx) { ctx.set(\"procedure\", #{ type: \"idle\" }); }\n",
         )
         .unwrap();
         fs::write(
             core_dir.join("actor.yaml"),
-            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n    packages:\n      - core:pkg_sandbox\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_sandbox\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
         )
         .unwrap();
         fs::write(
@@ -2057,17 +2169,46 @@ mod tests {
         )
         .unwrap();
 
-        let (ok_rep, _) = compile_plugins(&root.join("loadorder.yaml"));
+        let (ok_rep, ok_payload) = compile_plugins(&root.join("loadorder.yaml"));
         assert!(ok_rep.ok, "errors: {:?}", ok_rep.errors);
+        assert_eq!(ok_payload.unwrap().scripts.len(), 1);
 
         fs::write(
             core_dir.join("actor.yaml"),
-            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n    packages:\n      - core:pkg_missing\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_missing\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
         )
         .unwrap();
         let (bad_rep, _) = compile_plugins(&root.join("loadorder.yaml"));
         assert!(!bad_rep.ok);
-        assert!(bad_rep.errors.iter().any(|e| e.code == "E_DANGLING_REF"));
+        assert!(bad_rep.errors.iter().any(|e| e.code == "E_SCRIPT_MISSING"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_duplicate_ref_id_within_cell() {
+        let root = temp_workspace("dup_cell_ref_id");
+        write_minimal_core(&root);
+        let core_dir = root.join("core.oesm");
+        fs::write(
+            core_dir.join("cell_dup.yaml"),
+            "record_type: Cell\nlocal_id: 0x000310\neditor_id: core:cell_dup\nkeywords: []\ndata:\n  display_name: Dup\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 4.0, 10.0]\n  placed_refs:\n    - ref_id: \"dup_01\"\n      base: \"core:object_wall\"\n      position: [0.0, 0.0, 0.0]\n      rotation_deg: [0.0, 0.0, 0.0]\n    - ref_id: \"dup_01\"\n      base: \"core:object_wall\"\n      position: [2.0, 0.0, 0.0]\n      rotation_deg: [0.0, 0.0, 0.0]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let (rep, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(!rep.ok, "duplicate ref_id in cell must fail validation");
+        assert!(
+            rep.errors
+                .iter()
+                .any(|e| e.code == "E_SCHEMA_INVALID" && e.message.contains("dup_01")),
+            "expected E_SCHEMA_INVALID naming dup_01, got: {:?}",
+            rep.errors
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

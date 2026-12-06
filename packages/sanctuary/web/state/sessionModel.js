@@ -104,17 +104,19 @@ export async function loadProgramSession(programId, sessionId = 'default', optio
     return sessionStore.get();
   }
 
+  const selectOnServer = options.selectOnServer !== false;
+
   if (conn.mode === 'online') {
     let data;
     try {
       const onlineLoad = onlineLoadQueue.then(async () => {
         if (seq !== latestLoadSeq) return null;
-        if (targetProgram !== connectionStore.get().activeProgram) {
+        if (selectOnServer && targetProgram !== connectionStore.get().activeProgram) {
           await transport.selectProgram(targetProgram);
           connectionStore.set({ activeProgram: targetProgram });
         }
         if (seq !== latestLoadSeq) return null;
-        return transport.fetchHistory(targetSession);
+        return transport.fetchHistory(targetSession, { programId: targetProgram });
       });
       onlineLoadQueue = onlineLoad.then(() => {}, () => {});
       data = await onlineLoad;

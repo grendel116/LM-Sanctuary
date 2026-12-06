@@ -4,7 +4,12 @@ disabled: false
 keywords:
 - core:kw_heat_source
 data:
-  activators: []
+  scripts:
+    - id: core:script_warm_hands
+      params:
+        id: warm_hands
+        prompt: Warm Hands at Flame
+        offset: [0.0, 0.4, 0.0]
   collision_flags: 0
   dimensions_m:
   - 0.65

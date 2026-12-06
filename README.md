@@ -76,14 +76,13 @@ cargo build --release --workspace
 
 ---
 
-## Legal, Trademarks & Open-Source Licensing
+## ⚖️ Legal Notice & Licensing
 
-Copyright (C) 2026 Davy & Sebile.
+**LM-Sanctuary** is an unofficial, non-commercial, personal project created for educational and hobbyist purposes. It is **not affiliated with, endorsed by, or sponsored by** any of the involved component creators. All third-party copyrights, trademarks, and intellectual property belong to their respective owners.
 
-**LM-Sanctuary** (including **Oasis Engine** and **Oasis Builder**) is free software licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** ([LICENSE](./LICENSE)):
-
-* **Copyleft & Weak-Copyleft Components**: Combines Mozilla Gecko / Firefox ESR (`MPL-2.0`, [LICENSES/MPL-2.0.txt](./LICENSES/MPL-2.0.txt), per MPL-2.0 Section 3.3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (`GPL-3.0`, [LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt), combined via GNU AGPLv3 Section 13), [Ultralytics](https://github.com/ultralytics/ultralytics) (`AGPL-3.0`), and [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0` / `MIT` Character Card V2/V3 spec).
-* **Permissive & Ecosystem Libraries**: Uses `wgpu`, `winit`, `blake3`, `serde`, `llama.cpp`, `OpenHands` (`openhands-sdk` / `openhands-tools`), `PyTorch`, `Hugging Face Transformers / Diffusers / Safetensors`, `Kokoro ONNX`, `faster-whisper`, `Flask`, `marked`, `Cropper.js`, `Highlight.js`, and `@capacitor/*` under their respective `MIT`, `Apache-2.0`, `BSD-3-Clause`, and `CC0-1.0` licenses ([LICENSES/](./LICENSES/)).
-* **Non-Affiliation & Trademarks**: LM-Sanctuary is an independent project and is **not affiliated with, endorsed by, or sponsored by** the Mozilla Foundation, SillyTavern, ComfyUI, All Hands AI (OpenHands), Ultralytics, Blender Foundation, The Matrix.org Foundation, Mastodon gGmbH, Bluesky Social PBC, or Meta Platforms. All third-party product and company names are trademarks of their respective holders.
+* **Original LM-Sanctuary Code & Clean-Room Assets (`CC0-1.0`)**: Original code authored for LM-Sanctuary (`packages/{shell,sanctuary,browser,fediverse,oasis}/` excluding `packages/sanctuary/core/comfy_engine/`, plus `packages/oasis/engine/crates/`, `android/`, and `packages/browser/gecko/chrome/`) and clean-room procedural Oasis assets are dedicated to the public domain under **Creative Commons Zero 1.0 Universal (`CC0-1.0`)** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)).
+* **Combined Distribution (`AGPL-3.0-or-later`)**: When distributed as a combined work carrying upstream copyleft components, the combined distribution is licensed under **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** ([LICENSE](./LICENSE)) with no additional restrictions beyond the upstream licenses:
+  * **Copyleft & Weak-Copyleft Components**: Combines Mozilla Gecko / Firefox ESR (`MPL-2.0`, [LICENSES/MPL-2.0.txt](./LICENSES/MPL-2.0.txt), per MPL-2.0 Section 3.3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (`GPL-3.0`, [LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt), combined via GNU AGPLv3 Section 13), [Ultralytics](https://github.com/ultralytics/ultralytics) (`AGPL-3.0`), and [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0` / `MIT` Character Card V2/V3 spec).
+  * **Permissive & Ecosystem Libraries**: Uses `wgpu`, `winit`, `blake3`, `serde`, `llama.cpp`, `OpenHands` (`openhands-sdk` / `openhands-tools`), `PyTorch`, `Hugging Face Transformers / Diffusers / Safetensors`, `Kokoro ONNX`, `faster-whisper`, `Flask`, `marked`, `Cropper.js`, `Highlight.js`, and `@capacitor/*` under their respective `MIT`, `Apache-2.0`, `BSD-3-Clause`, and `CC0-1.0` licenses ([LICENSES/](./LICENSES/)).
 
 Distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**. See [LICENSING.md](./LICENSING.md) for the complete multi-license breakdown and attribution notices.

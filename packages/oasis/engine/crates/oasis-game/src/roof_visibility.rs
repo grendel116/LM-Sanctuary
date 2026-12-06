@@ -278,6 +278,7 @@ mod tests {
             volume_m3: 1.0,
             dimensions_m: dims,
             activators: vec![],
+            scripts: vec![],
             collision_flags: 0,
             plane: 0,
             state_open: false,

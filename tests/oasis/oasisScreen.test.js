@@ -9,6 +9,8 @@ import { pickPlacedRef, pickRenderedDraw } from '#oasis/renderer/gizmoMath.js';
 import {
   clearAssetCaches,
   evaluateMorphedGlb,
+  fetchGlbMesh,
+  getCachedParsedGlb,
   loadRgbaTextureFromUrl,
 } from '#oasis/renderer/glbLoader.js';
 import { collectPreviewDraws } from '#oasis/renderer/webgpuViewport.js';
@@ -16,6 +18,8 @@ import {
   importActorMeshSlot,
   oasisStore,
   resetOasisStoreForTests,
+  saveSelectedRefCurrentTransform,
+  stageCellRefPatch,
 } from '#oasis/state/oasisStore.js';
 
 test('GLB morph weight maps compose named targets independently', () => {
@@ -95,7 +99,7 @@ test('Reload asset revisions fetch fresh textures and release cached GPU texture
   }
 });
 
-test('Cell View sliders preview and save flat body_morphs', () => {
+test('Cell View sliders preview and save flat body_morphs', async () => {
   const dom = installMockDom();
   const host = dom.document.createElement('div');
   const actor = {
@@ -131,9 +135,80 @@ test('Cell View sliders preview and save flat body_morphs', () => {
   chubby.dispatchEvent(new Event('input', { bubbles: true }));
   assert.equal(preview.ref_id, 'actor_01');
   assert.deepEqual(preview.body_morphs, { Regular: 0.3, Athletic: 0.7, Chubby: 0.5 });
+  assert.equal(
+    Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Save to staging.oesl'),
+    undefined
+  );
 
-  Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Save to staging.oesl').click();
-  assert.deepEqual(saved.body_morphs, { Regular: 0.3, Athletic: 0.7, Chubby: 0.5 });
+  resetOasisStoreForTests();
+  const prevFetch = globalThis.fetch;
+  let savedPayload = null;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).includes('/api/oasis/ck/cell_ref')) {
+      savedPayload = JSON.parse(options.body);
+      return new Response(JSON.stringify({ ok: true, records: [cell, actor] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true, records: [cell, actor] }), { status: 200 });
+  };
+  try {
+    oasisStore.set({
+      catalog: { records: [cell, actor], body_morphs: { 'meshes/test_body.glb': ['Regular', 'Athletic', 'Chubby'] } },
+      activeCellId: cell.editor_id,
+      selectedRefId: 'actor_01',
+    });
+    stageCellRefPatch(preview);
+    await saveSelectedRefCurrentTransform();
+    assert.deepEqual(savedPayload.body_morphs, { Regular: 0.3, Athletic: 0.7, Chubby: 0.5 });
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('getCachedParsedGlb returns cached GLB synchronously after fetchGlbMesh', async () => {
+  clearAssetCaches();
+  const prevFetch = globalThis.fetch;
+  const gltfJson = JSON.stringify({
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: 44 }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 6 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 0 }, indices: 1 }] }],
+  });
+  const jsonBytes = new TextEncoder().encode(gltfJson + ' '.repeat((4 - (gltfJson.length % 4)) % 4));
+  const binBytes = new Uint8Array(44);
+  new Uint16Array(binBytes.buffer, 36, 3).set([0, 1, 2]);
+  const totalLen = 12 + 8 + jsonBytes.length + 8 + binBytes.length;
+  const glb = new Uint8Array(totalLen);
+  const dv = new DataView(glb.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, totalLen, true);
+  dv.setUint32(12, jsonBytes.length, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  glb.set(jsonBytes, 20);
+  dv.setUint32(20 + jsonBytes.length, binBytes.length, true);
+  dv.setUint32(24 + jsonBytes.length, 0x004e4942, true);
+  glb.set(binBytes, 28 + jsonBytes.length);
+
+  globalThis.fetch = async () => new Response(glb, { status: 200 });
+  try {
+    assert.equal(getCachedParsedGlb('meshes/test_sync.glb?rev=1'), null);
+    const parsed = await fetchGlbMesh('meshes/test_sync.glb?rev=1');
+    assert.equal(parsed.vertexCount, 3);
+    assert.equal(getCachedParsedGlb('meshes/test_sync.glb?rev=1'), parsed);
+  } finally {
+    globalThis.fetch = prevFetch;
+    clearAssetCaches();
+  }
 });
 
 test('Actor mesh slot imports upload multipart data without overriding the browser boundary', async () => {
@@ -318,14 +393,22 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
       },
     });
 
-    // 1. Object Window tree collapse/expand works even when group is already selected
+    // 1. Object Window tree collapse/expand works even when group is already selected;
+    //    Furniture/BuildingPiece leaves are consolidated into Object and Architecture.
     host.querySelector('[data-oasis-category="WorldObjects"]').click();
-    assert.ok(host.querySelector('[data-oasis-category="Furniture"]'));
-    host.querySelector('[data-tree-toggle="WorldObjects"]').click();
+    assert.ok(host.querySelector('[data-oasis-category="Object"]'));
+    assert.ok(host.querySelector('[data-oasis-category="Architecture"]'));
     assert.equal(host.querySelector('[data-oasis-category="Furniture"]'), null);
+    assert.equal(host.querySelector('[data-oasis-category="BuildingPiece"]'), null);
+    host.querySelector('[data-oasis-category="Architecture"]').click();
+    assert.ok(host.textContent.includes('core:building_piece_window'));
+    host.querySelector('[data-oasis-category="Object"]').click();
+    assert.ok(host.textContent.includes('core:item_plush_cushion'));
+    host.querySelector('[data-tree-toggle="WorldObjects"]').click();
+    assert.equal(host.querySelector('[data-oasis-category="Object"]'), null);
     assert.equal(host.querySelector('[data-tree-toggle="WorldObjects"]').textContent, '[+]');
     host.querySelector('[data-tree-toggle="WorldObjects"]').click();
-    assert.ok(host.querySelector('[data-oasis-category="Furniture"]'));
+    assert.ok(host.querySelector('[data-oasis-category="Object"]'));
     assert.equal(host.querySelector('[data-tree-toggle="WorldObjects"]').textContent, '[-]');
     host.querySelector('[data-oasis-category="All"]').click();
 
@@ -408,11 +491,19 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     await new Promise((r) => setTimeout(r, 10));
     assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.base === 'core:item_plush_cushion'));
 
-    // Cell View Save to staging.oesl button
-    const saveRefBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Save to staging.oesl');
-    saveRefBtn.click();
+    // Global staging save (Ctrl+S) persists Cell View edits without per-panel Save button
+    assert.equal(
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Save to staging.oesl'),
+      undefined
+    );
+    const prevCallsLen = calls.length;
+    document.body.dispatchEvent(
+      Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 's', ctrlKey: true })
+    );
     await new Promise((r) => setTimeout(r, 10));
-    assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.ref_id === 'cushion_north'));
+    assert.ok(
+      calls.slice(prevCallsLen).some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.ref_id === 'cushion_north')
+    );
 
     // Launch Oasis button
     const launchBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Launch Oasis');
@@ -485,75 +576,50 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
   }
 });
 
-test('prefab previews render and pick members as independently transformed anchors', () => {
+test('object and item inline lights render at transformed world positions in Cell and Object Preview', () => {
   const records = [
-    { editor_id: 'core:mesh', record_type: 'Object', data: { mesh_path: 'mesh.glb' } },
     { editor_id: 'core:light', record_type: 'Light', data: { color_rgb: [255, 255, 255] } },
-    { editor_id: 'core:flame', record_type: 'ParticleEmitter', data: {} },
     {
-      editor_id: 'core:prefab', record_type: 'Prefab', data: { members: [
-        { ref_id: 'mesh', base: 'core:mesh', offset_m: [1, 1, 0], rotation_deg: [90, 0, 0], scale: 0.5 },
-        { ref_id: 'off', base: 'core:light', offset_m: [0, 1, 0], light_enabled: false },
-        { ref_id: 'on', base: 'core:light', offset_m: [0, 2, 0] },
-        { ref_id: 'hidden', base: 'core:missing', disabled: true },
-        { ref_id: 'flame', base: 'core:flame' },
-      ] },
+      editor_id: 'core:brazier',
+      record_type: 'Object',
+      data: {
+        mesh_path: 'brazier.glb',
+        lights: [
+          { ref_id: 'off', light: 'core:light', offset_m: [0, 1, 0], enabled: false },
+          { ref_id: 'on', light: 'core:light', offset_m: [1, 2, 0] },
+        ],
+      },
     },
     {
-      editor_id: 'core:cell', record_type: 'Cell', data: { placed_refs: [
-        { ref_id: 'first', base: 'core:prefab', position: [10, 0, 5], rotation_deg: [0, 90, 0], scale: 2 },
-        { ref_id: 'second', base: 'core:prefab', position: [-3, 0, 0], rotation_deg: [0, 0, 0], scale: 1 },
-        { ref_id: 'disabled', base: 'core:prefab', disabled: true },
-      ] },
+      editor_id: 'core:cell',
+      record_type: 'Cell',
+      data: {
+        placed_refs: [
+          { ref_id: 'first', base: 'core:brazier', position: [10, 0, 5], rotation_deg: [0, 90, 0], scale: 2 },
+          { ref_id: 'disabled', base: 'core:brazier', disabled: true },
+        ],
+      },
     },
   ];
   const state = {
-    catalog: { records }, previewMode: 'cell', activeCellId: 'core:cell',
-    selectedRefId: 'first', hideAbovePlane: true, activePlane: 0,
+    catalog: { records },
+    previewMode: 'cell',
+    activeCellId: 'core:cell',
+    selectedRefId: 'first',
+    hideAbovePlane: true,
+    activePlane: 0,
   };
-  const result = collectPreviewDraws(state);
-  const first = result.draws.find((draw) => draw.refId === 'first' && draw.meshPath);
-  const second = result.draws.find((draw) => draw.refId === 'second' && draw.meshPath);
+  const cellResult = collectPreviewDraws(state);
   const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, `${a} != ${b}`);
-  assert.equal(result.draws.filter((draw) => draw.meshPath).length, 2);
-  assert.equal(result.lights.length, 2);
-  assert.equal(first.editorId, 'core:prefab');
-  assert.equal(result.selectedRef.ref_id, 'first');
-  first.pos.forEach((v, i) => near(v, [10, 2, 3][i]));
-  second.pos.forEach((v, i) => near(v, [-2, 1, 0][i]));
-  assert.deepEqual(first.scale, [1, 1, 1]);
-  assert.deepEqual(first.rotDeg, [90, 90, 0]);
+  assert.equal(cellResult.draws.filter((draw) => draw.meshPath === 'brazier.glb').length, 1);
+  assert.equal(cellResult.lights.length, 1);
+  // yaw 90 deg rotates offset [1, 2, 0] * scale 2 -> [0, 4, -2] + pos [10, 0, 5] = [10, 4, 3]
+  cellResult.lights[0].position.forEach((v, i) => near(v, [10, 4, 3][i]));
 
-  const moved = collectPreviewDraws({
-    ...state,
-    liveRefTransform: { ref_id: 'first', position: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 3 },
-  });
-  const movedMesh = moved.draws.find((draw) => draw.refId === 'first' && draw.meshPath);
-  movedMesh.pos.forEach((v, i) => near(v, [3, 3, 0][i]));
-  assert.deepEqual(movedMesh.scale, [1.5, 1.5, 1.5]);
-  assert.equal(moved.draws.find((draw) => draw.refId === 'second' && draw.meshPath).pos[0], -2);
-
-  const model = first.customModelMat;
-  const normal = [model[8], model[9], model[10]];
-  const origin = first.pos.map((v, i) => v + normal[i] * 2);
-  const mesh = {
-    bounds: { min: [-0.5, -0.5, 0], max: [0.5, 0.5, 0] },
-    positions: new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0]),
-    indices: new Uint16Array([0, 1, 2]),
-  };
-  const hit = pickRenderedDraw(origin, normal.map((v) => -v), [{ ...first, _meshKey: 'mesh' }], new Map([['mesh', mesh]]));
-  assert.equal(hit?.refId, 'first');
-  assert.equal(hit?.editorId, 'core:prefab');
-
-  const isolated = collectPreviewDraws({ ...state, previewMode: 'object', selectedObjectId: 'core:prefab' });
-  const isolatedMesh = isolated.draws.find((draw) => draw.meshPath === 'mesh.glb');
-  assert.deepEqual(isolatedMesh.pos, [1, 1, 0]);
+  const isolated = collectPreviewDraws({ ...state, previewMode: 'object', selectedObjectId: 'core:brazier' });
+  assert.equal(isolated.draws.filter((draw) => draw.meshPath === 'brazier.glb').length, 1);
   assert.equal(isolated.lights.length, 1);
-  const brokenPrefab = { ...records[3], data: { members: [{ ref_id: 'broken', base: 'core:missing' }] } };
-  assert.throws(
-    () => collectPreviewDraws({ ...state, catalog: { records: [...records.slice(0, 3), brokenPrefab, records[4]] } }),
-    /Prefab core:prefab: member broken references missing form core:missing/
-  );
+  isolated.lights[0].position.forEach((v, i) => near(v, [1, 2, 0][i]));
 });
 
 test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitters', () => {
@@ -995,13 +1061,14 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
     assert.equal(modal.open, true);
     const categorySel = modal.querySelector('[data-field="create-category"]');
     assert.ok(Array.from(categorySel.children).some((o) => o.value === 'Object'));
-    assert.ok(Array.from(categorySel.children).some((o) => o.value === 'Activator'));
-    categorySel.value = 'Activator';
+    assert.ok(Array.from(categorySel.children).some((o) => o.value === 'SoundEffect'));
+    assert.ok(!Array.from(categorySel.children).some((o) => o.value === 'Activator'));
+    categorySel.value = 'SoundEffect';
     categorySel.dispatchEvent(new Event('change', { bubbles: true }));
-    assert.equal(JSON.parse(modal.querySelector('textarea').value).activator_kind, 'sit');
+    assert.equal(JSON.parse(modal.querySelector('textarea').value).max_distance_m, 14.0);
     categorySel.value = 'Object';
     categorySel.dispatchEvent(new Event('change', { bubbles: true }));
-    assert.deepEqual(JSON.parse(modal.querySelector('textarea').value).activators, []);
+    assert.equal(JSON.parse(modal.querySelector('textarea').value).display_name, 'Custom Object');
     const idInp = modal.querySelector('[data-field="create-editor-id"]');
     idInp.value = 'staging:object_custom';
     modal.querySelector('[data-ck-action="confirm-create-object"]').click();
@@ -1736,6 +1803,130 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
   } finally {
     resetOasisStoreForTests();
     globalThis.fetch = prevFetch;
+    handle.destroy();
+  }
+});
+
+test('3D Preview frames full mesh bounds without 2.8m clamp and exposes Zoom/Fit controls', async () => {
+  const { computeDrawsWorldBounds, computeFitCameraForBounds } = await import('#oasis/renderer/webgpuViewport.js');
+
+  const smallFit = computeFitCameraForBounds({ min: [-0.25, 0, -0.25], max: [0.25, 0.5, 0.25] }, (52 * Math.PI) / 180, 1.5);
+  assert.deepEqual(smallFit.target, [0, 0.25, 0]);
+  assert.ok(smallFit.dist >= 0.6 && smallFit.dist < 3.0);
+
+  const largeFit = computeFitCameraForBounds({ min: [-6, 0, -6], max: [6, 6, 6] }, (52 * Math.PI) / 180, 1.5);
+  assert.deepEqual(largeFit.target, [0, 3, 0]);
+  assert.ok(largeFit.dist > 15.0, `Expected large mesh fit dist > 15m, got ${largeFit.dist}`);
+
+  const mockMeshes = new Map([
+    ['meshes/test_hall.glb::', { bounds: { min: [-4, 0, -4], max: [4, 5, 4] } }],
+  ]);
+  const worldBounds = computeDrawsWorldBounds([{ meshPath: 'meshes/test_hall.glb', pos: [1, 0, 2], scale: [1, 1, 1] }], mockMeshes);
+  assert.equal(worldBounds?.loadedCount, 1);
+  assert.deepEqual(worldBounds?.bounds?.min[1], 0);
+  assert.deepEqual(worldBounds?.bounds?.max[1], 5);
+
+  const dom = installMockDom();
+  resetOasisStoreForTests();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+  try {
+    const zoomOut = host.querySelector('[data-ck-action="viewport-zoom-out"]');
+    const zoomIn = host.querySelector('[data-ck-action="viewport-zoom-in"]');
+    const fitBtn = host.querySelector('[data-ck-action="viewport-fit"]');
+    assert.ok(zoomOut && zoomIn && fitBtn);
+
+    zoomOut.click();
+    assert.equal(oasisStore.get().cameraCommand?.type, 'zoom-out');
+    zoomIn.click();
+    assert.equal(oasisStore.get().cameraCommand?.type, 'zoom-in');
+    fitBtn.click();
+    assert.equal(oasisStore.get().cameraCommand?.type, 'fit');
+  } finally {
+    resetOasisStoreForTests();
+    handle.destroy();
+  }
+});
+
+test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Browser and Cell View, with auto-generated script param panel', () => {
+  const dom = installMockDom();
+  resetOasisStoreForTests();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const scripts = [
+    {
+      plugin_id: 'core',
+      rel_path: 'scripts/objects/warm_hands.rhai',
+      header: {
+        id: 'core:script_warm_hands',
+        display_name: 'Warm Hands at Flame',
+        attaches_to: ['Object'],
+        events: ['on_interact'],
+        reads: [],
+        writes: ['action_warm_hands'],
+        params: [
+          { key: 'prompt', param_type: 'string', doc: 'Prompt', required: false, default: 'Warm Hands' },
+        ],
+      },
+    },
+    {
+      plugin_id: 'sanctuary',
+      rel_path: 'scripts/actors/sebile_mind.rhai',
+      header: {
+        id: 'sanctuary:script_sebile_mind',
+        display_name: 'Sebile Sanctuary Mind',
+        attaches_to: ['Actor'],
+        events: ['on_tick', 'on_dialogue'],
+        reads: ['in_dialogue'],
+        writes: ['procedure'],
+        params: [],
+      },
+    },
+  ];
+  const records = [
+    {
+      editor_id: 'core:object_ember_brazier',
+      form_id: 1,
+      record_type: 'Object',
+      data: {
+        display_name: 'Iron Brazier',
+        scripts: [{ id: 'core:script_warm_hands', params: { prompt: 'Warm Hands at Flame' } }],
+      },
+    },
+    { editor_id: 'sanctuary:cell_sanctuary_pool', form_id: 2, record_type: 'Cell', data: { placed_refs: [] } },
+  ];
+  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+  try {
+    oasisStore.set({
+      catalog: { records, scripts, plugins: [], elements: [], body_morphs: {} },
+      activeCellId: 'sanctuary:cell_sanctuary_pool',
+      selectedCategory: 'Script:Object',
+      selectedObjectId: 'core:object_ember_brazier',
+    });
+
+    const mainStack = host.querySelector('.oasis-main-stack');
+    const bottomRow = host.querySelector('.oasis-bottom-row');
+    assert.ok(mainStack && bottomRow);
+    assert.equal(mainStack.children[0].classList.contains('oasis-render-pane'), true);
+    assert.equal(mainStack.children[2], bottomRow);
+    assert.equal(bottomRow.children[0].classList.contains('oasis-object-dock'), true);
+    assert.equal(bottomRow.children[2].classList.contains('oasis-cell-pane'), true);
+
+    const scriptRows = host.querySelectorAll('.oasis-script-item');
+    assert.equal(scriptRows.length, 1);
+    assert.equal(scriptRows[0].dataset.scriptId, 'core:script_warm_hands');
+
+    oasisStore.set({ activeModal: 'form_inspector', inspectedFormId: 'core:object_ember_brazier' });
+    const paramInput = host.querySelector('[data-script-param="core:script_warm_hands:prompt"]');
+    assert.ok(paramInput);
+    assert.equal(paramInput.value, 'Warm Hands at Flame');
+    paramInput.value = 'Bask by Embers';
+    paramInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const jsonVal = JSON.parse(host.querySelector('[data-form-field="data-json"]').value);
+    assert.equal(jsonVal.scripts[0].params.prompt, 'Bask by Embers');
+  } finally {
+    resetOasisStoreForTests();
     handle.destroy();
   }
 });

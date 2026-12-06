@@ -2501,7 +2501,7 @@ class OpenSourceRunner(BaseProgramRunner):
 
             return media
 
-        def _normalize_message(self, msg: dict) -> dict:
+        def _normalize_message(self, msg: dict, default_sender_id: str = None) -> dict:
             text = msg.get("text", "") or ""
             tool_calls = msg.get("tool_calls", [])
 
@@ -2531,7 +2531,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     m.setdefault("prompt", image_prompt)
                 if m.get("url"):
                     clean_url_path = m["url"].split("?", 1)[0]
-                    is_user_upload = clean_url_path.startswith("/images/uploads/")
+                    is_user_upload = clean_url_path.startswith(("/images/uploads/", "/images/media/"))
                     local_img = _get_safe_local_path(m["url"], program_id=sender_id if role == "program" else None)
                     if local_img:
                         norm_local = os.path.abspath(local_img)
@@ -2555,7 +2555,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     m["program_id"] = sender_id
 
             if not sender_id and role == "program":
-                sender_id = next((m.get("program_id") for m in media if m.get("program_id")), None) or get_active_program()
+                sender_id = next((m.get("program_id") for m in media if m.get("program_id")), None) or default_sender_id or get_active_program()
             if role == "program" and sender_id:
                 try:
                     from sanctuary.core.program_config import _load_card_data
@@ -2629,6 +2629,115 @@ class OpenSourceRunner(BaseProgramRunner):
 
                 return chat_history
 
+        async def get_history_snapshot(self, session_id: str, program_id: str = None):
+            """Read a session history snapshot without clobbering the runner's active program state."""
+            from cryptography.fernet import InvalidToken
+            from shell.vault.social_vault import VaultLockedError
+
+            is_group_id = isinstance(session_id, str) and session_id.startswith("group_")
+            runner_prog = getattr(self, "program_id", None) or get_active_program()
+            if (
+                is_group_id
+                or not program_id
+                or (
+                    program_id == runner_prog
+                    and (
+                        session_id not in self.generating_sessions
+                        or self.sessions_program.get(session_id) in (None, program_id)
+                    )
+                )
+            ):
+                hist = await self.get_history(session_id)
+                inv_mode = await self._get_inversion_mode(session_id, history=hist)
+                inv_state = self.get_inversion_state(session_id)
+                with self._lock:
+                    raw_by_id = {
+                        raw_m["id"]: raw_m
+                        for raw_m in getattr(self, "sessions_history", {}).get(session_id, [])
+                        if isinstance(raw_m, dict) and raw_m.get("id")
+                    }
+                    raw_group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
+                    is_gen = session_id in self.generating_sessions
+                return hist, inv_mode, inv_state, raw_by_id, raw_group_meta, is_gen
+
+            path = self._get_session_path(session_id, program_id=program_id)
+            raw_messages = []
+            inv_state = new_state(program_id)
+            raw_group_meta = None
+
+            if os.path.exists(path):
+                try:
+                    data = read_session_data(path)
+                    if isinstance(data, dict):
+                        raw_messages = list(data.get("messages", []) or [])
+                        gm = data.get("group_meta")
+                        if isinstance(gm, dict):
+                            raw_group_meta = gm
+                        inv_state = data.get("inversion_state", new_state(program_id))
+                    elif isinstance(data, list):
+                        raw_messages = list(data)
+                except VaultLockedError:
+                    raise
+                except InvalidToken as exc:
+                    raise VaultLockedError(
+                        "Encrypted chat session could not be decrypted with the active vault key."
+                    ) from exc
+                except Exception as e:
+                    print(f"Error reading session snapshot {session_id} for {program_id}: {e}")
+
+            if not raw_messages:
+                try:
+                    from sanctuary.core.program_config import (
+                        get_program_greeting,
+                        get_program_name,
+                        replace_placeholders,
+                    )
+                    greeting = replace_placeholders(get_program_greeting(program_id), program_id=program_id).strip()
+                    if greeting:
+                        raw_messages = [{
+                            "id": f"first_mes_{program_id}",
+                            "role": "program",
+                            "text": greeting,
+                            "tool_calls": [],
+                            "inversion_active": "",
+                            "mood": None,
+                            "timestamp": time.time(),
+                            "sender_id": program_id,
+                            "sender_name": get_program_name(program_id),
+                        }]
+                except Exception:
+                    pass
+
+            hidden_prefixes = ("tool_", "port_", "quest_", "sys_", "itm_")
+            chat_history = []
+            raw_by_id = {}
+            inv_mode = ""
+            for msg in raw_messages:
+                if not isinstance(msg, dict):
+                    continue
+                msg_id = msg.get("id", "")
+                if msg_id:
+                    raw_by_id[msg_id] = msg
+                text = msg.get("text", "") or ""
+                if msg.get("role") == "system-memory" or msg_id.startswith(hidden_prefixes):
+                    continue
+                if text.lower().startswith("[system:") or text.startswith("[Tool Response from") or any(
+                    k in text for k in ("Generate a portrait of yourself", "[GENERATE_IMAGE:", "generate_program_portrait")
+                ):
+                    continue
+                if text.strip() in ("*(Generation cancelled)*", "*(Generation stopped)*", "(Generation cancelled)", "(Generation stopped)"):
+                    continue
+                if msg.get("role") == "program":
+                    if not text.strip() and not msg.get("tool_calls"):
+                        continue
+                    if msg.get("inversion_active") is not None:
+                        inv_mode = msg.get("inversion_active") or ""
+                chat_history.append(self._normalize_message(msg, default_sender_id=program_id))
+
+            with self._lock:
+                is_gen = session_id in self.generating_sessions and self.sessions_program.get(session_id) == program_id
+            return chat_history, inv_mode, inv_state, raw_by_id, raw_group_meta, is_gen
+
         async def run_async(
             self,
             session_id: str,
@@ -2689,12 +2798,16 @@ class OpenSourceRunner(BaseProgramRunner):
             file_path_resolved = None
             if media_path and media_path.startswith("/images/"):
                 try:
-                    rel_path = media_path[len("/images/") :]
-                    local_file_path = os.path.normpath(
-                        os.path.join(project_root, "core", "programs", get_active_program(), rel_path)
-                    )
-                    if os.path.exists(local_file_path):
-                        file_path_resolved = local_file_path
+                    resolved_pool = _get_safe_local_path(media_path)
+                    if resolved_pool and os.path.exists(resolved_pool):
+                        file_path_resolved = resolved_pool
+                    else:
+                        rel_path = media_path[len("/images/") :]
+                        local_file_path = os.path.normpath(
+                            os.path.join(project_root, "core", "programs", get_active_program(), rel_path)
+                        )
+                        if os.path.exists(local_file_path):
+                            file_path_resolved = local_file_path
                 except Exception as e:
                     print(f"Error handling media_path in OpenSourceRunner: {e}")
 

@@ -9,6 +9,7 @@ data:
   weather: "core:weather_still_sanctuary"
   location_grade: "sanctuary:grade_sanctuary_serenity"
   soundscape: "core:soundscape_sanctuary_pool"
+  world_origin_m: [0.0, 0.0, 0.0]
   bounds_m: [14.0, 6.0, 14.0]
   water_pool:
     center: [0.0, -0.55, 0.0]
@@ -19,10 +20,6 @@ data:
     - ref_id: "floor_01"
       base: "core:object_stone_chamber_floor"
       position: [0.0, -0.2, 0.0]
-      rotation_deg: [0.0, 0.0, 0.0]
-    - ref_id: "pool_rim_01"
-      base: "core:object_pool_basin_rim"
-      position: [0.0, 0.05, 0.0]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "pillar_nw"
       base: "core:object_basalt_pillar"
@@ -81,20 +78,20 @@ data:
       position: [3.65, 0.12, -0.3]
       rotation_deg: [0.0, -75.0, 0.0]
     - ref_id: "brazier_nw"
-      base: "core:prefab_ember_brazier"
-      position: [-4.25, 0.0, -4.25]
+      base: "core:object_ember_brazier"
+      position: [-4.25, 0.525, -4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_ne"
-      base: "core:prefab_ember_brazier"
-      position: [4.25, 0.0, -4.25]
+      base: "core:object_ember_brazier"
+      position: [4.25, 0.525, -4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_sw"
-      base: "core:prefab_ember_brazier"
-      position: [-4.25, 0.0, 4.25]
+      base: "core:object_ember_brazier"
+      position: [-4.25, 0.525, 4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "brazier_se"
-      base: "core:prefab_ember_brazier"
-      position: [4.25, 0.0, 4.25]
+      base: "core:object_ember_brazier"
+      position: [4.25, 0.525, 4.25]
       rotation_deg: [0.0, 0.0, 0.0]
     - ref_id: "display_mount_north"
       base: "core:object_display_mount"
@@ -124,6 +121,10 @@ data:
       base: "sanctuary:item_recurve_bow"
       position: [7.95, 1.8, 0.0]
       rotation_deg: [0.0, -90.0, 0.0]
+    - ref_id: "quiver_nw"
+      base: "core:item_wooden_arrow_quiver"
+      position: [-6.05, 0.0, -6.05]
+      rotation_deg: [12.0, 42.0, 6.0]
     - ref_id: "aperture_shaft_01"
       base: "core:light_aperture_shaft_spot"
       position: [0.0, 6.45, 0.0]

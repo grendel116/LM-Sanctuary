@@ -16,7 +16,7 @@ use oasis_core::skeleton::{
     apply_directional_lean, apply_foot_ik_detailed, apply_foot_ik_locked, apply_look_at_ik, apply_look_at_ik_with_spine,
     apply_tdm_headtrack, mat4_from_trs, mat4_identity, mat4_mul, quat_from_euler_xyz_deg,
     quat_mul, quat_normalize, quat_rotate_vec3, AnimEvalContext, AnimGraphPlayer, AnimationClip,
-    CompiledSkeleton, Mat4, MeleeAttackKind, ReplacerRulesFile, SkeletonDef, MAX_BONES,
+    CompiledSkeleton, Mat4, MeleeAttackKind, Quat, ReplacerRulesFile, SkeletonDef, MAX_BONES,
 };
 use oasis_core::texture_gen::decode_png_rgba8;
 use oasis_core::vfs::OasisVfs;
@@ -85,6 +85,9 @@ pub struct LoadedAssets {
     pub textures: BTreeMap<String, SkinTextureImage>,
     pub skeleton: CompiledSkeleton,
     pub spells: BTreeMap<String, SpellDef>,
+    pub magic_effects: BTreeMap<String, oasis_core::records::MagicEffectArchetype>,
+    pub ammo_items: BTreeMap<String, oasis_core::records::AmmoSpec>,
+    pub consumables: BTreeMap<String, ConsumableAsset>,
     pub physics_rig: PhysicsRigDef,
     pub softbody_presets: SoftbodyPresetsDef,
     pub reactions: ReactionsDef,
@@ -100,6 +103,28 @@ pub struct LoadedAssets {
 }
 
 #[derive(Debug, Clone)]
+pub struct ConsumableAsset {
+    pub display_name: String,
+    pub spec: oasis_core::records::ConsumableSpec,
+    pub scripts: Vec<oasis_core::scripts::ScriptAttachment>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimedStatBonus {
+    pub key: String,
+    pub magnitude: f32,
+    pub remaining_s: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct WeaponPoisonStack {
+    pub item_id: String,
+    pub charges: u32,
+    pub max_charges: u32,
+    pub bonus_damage: f32,
+}
+
+#[derive(Debug, Clone)]
 pub struct SpellDef {
     pub magicka_cost: f32,
     pub cooldown_s: f32,
@@ -109,6 +134,7 @@ pub struct SpellDef {
     pub lift: f32,
     pub monster_damage: f32,
     pub burst_scale: f32,
+    pub effects: Vec<oasis_core::records::EffectEntry>,
 }
 
 pub const FORCE_PULSE_SPELL_ID: &str = "core:spell_force_pulse";
@@ -123,6 +149,8 @@ pub struct EquippedWeapon {
     pub class: WeaponClass,
     pub grip_offset: [f32; 3],
     pub grip_euler_deg: [f32; 3],
+    pub attach_offset: [f32; 3],
+    pub attach_euler_deg: [f32; 3],
     pub mass_kg: f32,
 }
 
@@ -518,12 +546,22 @@ fn lock_world_foot_targets(
 
 fn foot_contact_impacts(
     previous_contacts: &mut [Option<bool>; 2],
-    current_contacts: [bool; 2],
+    foot_clearances: [f32; 2],
 ) -> [bool; 2] {
+    const PLANT_CLEARANCE_M: f32 = 0.010;
+    const LIFT_CLEARANCE_M: f32 = 0.025;
     let mut impacts = [false; 2];
     for i in 0..2 {
-        impacts[i] = previous_contacts[i] == Some(false) && current_contacts[i];
-        previous_contacts[i] = Some(current_contacts[i]);
+        let next_contact = match previous_contacts[i] {
+            Some(true) => foot_clearances[i] < LIFT_CLEARANCE_M,
+            Some(false) => {
+                let planted = foot_clearances[i] <= PLANT_CLEARANCE_M;
+                impacts[i] = planted;
+                planted
+            }
+            None => foot_clearances[i] <= PLANT_CLEARANCE_M,
+        };
+        previous_contacts[i] = Some(next_contact);
     }
     impacts
 }
@@ -545,6 +583,9 @@ pub struct FlyingArrow {
     pub age_s: f32,
     pub stuck: bool,
     pub power: f32,
+    pub projectile_id: String,
+    pub recoverable: bool,
+    pub recovery_chance: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -595,6 +636,9 @@ pub struct GameSession {
     pub active_seat_y: BTreeMap<String, f32>,
     pub active_seat_yaw_deg: BTreeMap<String, f32>,
     pub status_flash: Option<(String, f32)>,
+    /// Runtime [E]-toggled open state per stone-door ref (collision rebuilds
+    /// read these; placement YAML `state_open` seeds the initial value).
+    pub door_open_states: BTreeMap<String, bool>,
     pub lmb_hold_s: f32,
     pub rmb_hold_s: f32,
     pub swing_timer_s: f32,
@@ -616,6 +660,12 @@ pub struct GameSession {
     pub nocked_arrow: Option<([f32; 3], [f32; 3])>,
     pub tween_ui: crate::tween_ui::TweenUiState,
     pub inventory_weapons: Vec<EquippedWeapon>,
+    pub ammo_inventory: BTreeMap<String, u32>,
+    pub arrow_recovery_bonus: f32,
+    pub consumable_inventory: BTreeMap<String, u32>,
+    pub active_stat_bonuses: Vec<TimedStatBonus>,
+    pub known_spells: Vec<String>,
+    pub weapon_poisons: BTreeMap<String, WeaponPoisonStack>,
     pub spell_cooldown_s: f32,
     pub left_cast_pulse_s: f32,
     pub right_cast_pulse_s: f32,
@@ -625,7 +675,11 @@ pub struct GameSession {
 }
 
 impl LoadedAssets {
-    pub fn load_from_vfs(vfs: &OasisVfs, records: &[ResolvedRecord]) -> Result<Self, String> {
+    pub fn load_from_vfs(
+        vfs: &OasisVfs,
+        records: &[ResolvedRecord],
+        scripts: &[oasis_core::scripts::ScriptAsset],
+    ) -> Result<Self, String> {
         let skel_raw = vfs.read_to_string("meshes/actors/humanoid/skeleton.yaml")?;
         let skel_def: SkeletonDef =
             serde_yaml::from_str(&skel_raw).map_err(|e| format!("Invalid skeleton.yaml: {e}"))?;
@@ -639,6 +693,9 @@ impl LoadedAssets {
         let mut softbody_presets: Option<SoftbodyPresetsDef> = None;
         let mut body_physics_count = 0usize;
         let mut spells = BTreeMap::new();
+        let mut magic_effects = BTreeMap::new();
+        let mut ammo_items = BTreeMap::new();
+        let mut consumables = BTreeMap::new();
         for rec in records.iter().filter(|r| !r.deleted) {
             match &rec.data {
                 ResolvedRecordData::BodyPhysics {
@@ -661,32 +718,63 @@ impl LoadedAssets {
                         cloth: cloth.clone(),
                     });
                 }
-                ResolvedRecordData::Spell {
-                    magicka_cost,
-                    cooldown_s,
-                    range_m,
-                    cone_cos,
-                    impulse,
-                    lift,
-                    monster_damage,
-                    burst_scale,
+                ResolvedRecordData::Item {
+                    display_name,
+                    ammo,
+                    consumable,
+                    scripts,
                     ..
                 } => {
-                    spells.insert(
-                        rec.editor_id.clone(),
-                        SpellDef {
-                            magicka_cost: *magicka_cost,
-                            cooldown_s: *cooldown_s,
-                            range_m: *range_m,
-                            cone_cos: *cone_cos,
-                            impulse: *impulse,
-                            lift: *lift,
-                            monster_damage: *monster_damage,
-                            burst_scale: *burst_scale,
-                        },
-                    );
+                    if let Some(ammo_spec) = ammo {
+                        ammo_items.insert(rec.editor_id.clone(), ammo_spec.clone());
+                    }
+                    if let Some(cons_spec) = consumable {
+                        consumables.insert(
+                            rec.editor_id.clone(),
+                            ConsumableAsset {
+                                display_name: display_name
+                                    .clone()
+                                    .unwrap_or_else(|| rec.editor_id.clone()),
+                                spec: cons_spec.clone(),
+                                scripts: scripts.clone(),
+                            },
+                        );
+                    }
                 }
                 _ => {}
+            }
+        }
+        for s_asset in scripts {
+            if s_asset
+                .header
+                .attaches_to
+                .contains(&oasis_core::scripts::ScriptAttachTarget::Spell)
+            {
+                let p_f32 = |key: &str, fallback: f32| -> f32 {
+                    s_asset
+                        .header
+                        .params
+                        .iter()
+                        .find(|p| p.key == key)
+                        .and_then(|p| p.default.as_ref())
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(fallback)
+                };
+                spells.insert(
+                    s_asset.header.id.clone(),
+                    SpellDef {
+                        magicka_cost: p_f32("magicka_cost", 14.0),
+                        cooldown_s: p_f32("cooldown_s", 0.55),
+                        range_m: p_f32("range_m", 4.0),
+                        cone_cos: p_f32("cone_cos", 0.35),
+                        impulse: p_f32("impulse", 0.0),
+                        lift: p_f32("lift", 0.0),
+                        monster_damage: p_f32("monster_damage", 0.0),
+                        burst_scale: p_f32("burst_scale", 0.45),
+                        effects: Vec::new(),
+                    },
+                );
             }
         }
         if !spells.contains_key(FORCE_PULSE_SPELL_ID) {
@@ -778,6 +866,9 @@ impl LoadedAssets {
             textures,
             skeleton,
             spells,
+            magic_effects,
+            ammo_items,
+            consumables,
             physics_rig,
             softbody_presets,
             reactions,
@@ -908,7 +999,7 @@ impl GameSession {
             enable_audio,
         )?;
         audio.transition_to(world.cell.soundscape.as_deref())?;
-        let mut assets = LoadedAssets::load_from_vfs(&vfs, &archive.payload.records)?;
+        let mut assets = LoadedAssets::load_from_vfs(&vfs, &archive.payload.records, &archive.payload.scripts)?;
         assets.apply_animation_records(&vfs, &archive.payload.records)?;
 
         for ent in world.entities.iter().filter(|e| e.kind == "Actor" && !e.body_morphs.is_empty()) {
@@ -1048,15 +1139,20 @@ impl GameSession {
             } else if ent.base_editor_id == "core:object_stone_door" {
                 let p = ent.position;
                 let s = ent.scale;
-                // Recessed sealed gate leaves + flanking stone jambs
-                xpbd.static_obstacles.push(StaticObstacle::Box {
-                    center: [p[0], p[1] + 1.50 * s, p[2]],
-                    half: [0.92 * s, 1.50 * s, 0.14 * s],
-                });
+                // Flanking stone jambs always block; the gate leaves block only
+                // while the door is shut. Toggling [E] swings the leaves and
+                // lets the player walk straight through the doorway — the
+                // opening is a collision change, not a teleport.
                 for sx in [-1.05f32, 1.05] {
                     xpbd.static_obstacles.push(StaticObstacle::Box {
                         center: [p[0] + sx * s, p[1] + 1.55 * s, p[2]],
                         half: [0.20 * s, 1.55 * s, 0.21 * s],
+                    });
+                }
+                if !ent.state_open {
+                    xpbd.static_obstacles.push(StaticObstacle::Box {
+                        center: [p[0], p[1] + 1.50 * s, p[2]],
+                        half: [0.92 * s, 1.50 * s, 0.14 * s],
                     });
                 }
             } else if ent
@@ -1137,10 +1233,16 @@ impl GameSession {
         }
 
         let input = InputState::from_control_scheme(assets.controls.as_ref());
-        let object_open_audio_states = world
+        let object_open_audio_states: BTreeMap<String, bool> = world
             .entities
             .iter()
             .map(|entity| (entity.ref_id.clone(), entity.state_open))
+            .collect();
+        let door_open_states_init: BTreeMap<String, bool> = world
+            .entities
+            .iter()
+            .filter(|e| e.base_editor_id == "core:object_stone_door" && e.state_open)
+            .map(|e| (e.ref_id.clone(), true))
             .collect();
         Ok(Self {
             world,
@@ -1183,6 +1285,7 @@ impl GameSession {
             active_seat_y,
             active_seat_yaw_deg: BTreeMap::new(),
             status_flash: None,
+            door_open_states: door_open_states_init,
             lmb_hold_s: 0.0,
             rmb_hold_s: 0.0,
             swing_timer_s: 0.0,
@@ -1204,6 +1307,19 @@ impl GameSession {
             nocked_arrow: None,
             tween_ui: crate::tween_ui::TweenUiState::default(),
             inventory_weapons: Vec::new(),
+            ammo_inventory: BTreeMap::from([("core:proj_wooden_arrow".to_string(), 5)]),
+            arrow_recovery_bonus: 0.0,
+            consumable_inventory: BTreeMap::from([
+                ("core:item_potion_health".to_string(), 2),
+                ("core:item_potion_magic".to_string(), 2),
+                ("core:item_potion_stamina".to_string(), 2),
+                ("core:item_potion_eagle_eye".to_string(), 1),
+                ("core:item_spellbook_mend".to_string(), 1),
+                ("core:item_poison_venom".to_string(), 3),
+            ]),
+            active_stat_bonuses: Vec::new(),
+            known_spells: vec![FORCE_PULSE_SPELL_ID.to_string()],
+            weapon_poisons: BTreeMap::new(),
             spell_cooldown_s: 0.0,
             left_cast_pulse_s: 0.0,
             right_cast_pulse_s: 0.0,
@@ -1211,6 +1327,271 @@ impl GameSession {
             foot_contact_states: BTreeMap::new(),
             object_open_audio_states,
         })
+    }
+
+    pub fn add_ammo(&mut self, projectile_id: &str, count: u32) -> u32 {
+        let entry = self.ammo_inventory.entry(projectile_id.to_string()).or_insert(0);
+        *entry = entry.saturating_add(count);
+        *entry
+    }
+
+    pub fn effective_arrow_recovery_chance(&self, base_chance: f32) -> f32 {
+        let timed: f32 = self
+            .active_stat_bonuses
+            .iter()
+            .filter(|b| b.key == "arrow_recovery_chance")
+            .map(|b| b.magnitude)
+            .sum();
+        (base_chance + self.arrow_recovery_bonus + timed).clamp(0.0, 1.0)
+    }
+
+    pub fn use_consumable_on_player(&mut self, item_id: &str) -> Result<String, String> {
+        let have = self.consumable_inventory.get(item_id).copied().unwrap_or(0);
+        if have == 0 {
+            return Err(format!("No '{item_id}' in inventory"));
+        }
+        let asset = self
+            .assets
+            .consumables
+            .get(item_id)
+            .ok_or_else(|| format!("Unknown consumable '{item_id}'"))?
+            .clone();
+
+        let (msg, sfx_cat) = match asset.spec.kind {
+            oasis_core::records::ConsumableKind::Potion => {
+                if !asset.scripts.is_empty() {
+                    for att in &asset.scripts {
+                        let header = self
+                            .world
+                            .script_runtime
+                            .header(&att.id)
+                            .ok_or_else(|| format!("Missing script '{}'", att.id))?
+                            .clone();
+                        let merged = oasis_core::scripts::merge_script_params(&header, &att.params, None)?;
+                        let writes = self.world.script_runtime.call_event(
+                            &att.id,
+                            "on_use",
+                            merged,
+                            BTreeMap::new(),
+                        )?;
+                        for w in writes {
+                            match w.field.as_str() {
+                                "restore_pool" => {
+                                    let pool = w.value.get("pool").and_then(|v| v.as_str()).unwrap_or("health");
+                                    let mag = w.value.get("magnitude").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                                    match pool {
+                                        "magicka" => {
+                                            self.world.player_mp = (self.world.player_mp + mag).min(self.world.player_max_mp);
+                                        }
+                                        "stamina" => {
+                                            self.world.player_sp = (self.world.player_sp + mag).min(self.world.player_max_sp);
+                                        }
+                                        _ => {
+                                            self.world.player_hp = (self.world.player_hp + mag).min(self.world.player_max_hp);
+                                        }
+                                    }
+                                }
+                                "stat_bonus" => {
+                                    let key = w.value.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let mag = w.value.get("magnitude").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                                    let dur = w.value.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                                    if !key.is_empty() && dur > 0.0 {
+                                        self.active_stat_bonuses.push(TimedStatBonus {
+                                            key,
+                                            magnitude: mag,
+                                            remaining_s: dur,
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                } else {
+                    for entry in &asset.spec.effects {
+                        match self.assets.magic_effects.get(&entry.effect_id) {
+                            Some(oasis_core::records::MagicEffectArchetype::RestoreHealth) => {
+                                self.world.player_hp =
+                                    (self.world.player_hp + entry.magnitude).min(self.world.player_max_hp);
+                            }
+                            Some(oasis_core::records::MagicEffectArchetype::RestoreMagicka) => {
+                                self.world.player_mp =
+                                    (self.world.player_mp + entry.magnitude).min(self.world.player_max_mp);
+                            }
+                            Some(oasis_core::records::MagicEffectArchetype::RestoreStamina) => {
+                                self.world.player_sp =
+                                    (self.world.player_sp + entry.magnitude).min(self.world.player_max_sp);
+                            }
+                            _ => {
+                                if let Some(key) = &asset.spec.stat_bonus_key {
+                                    if entry.duration_s > 0.0 {
+                                        self.active_stat_bonuses.push(TimedStatBonus {
+                                            key: key.clone(),
+                                            magnitude: entry.magnitude,
+                                            remaining_s: entry.duration_s,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (format!("Drank {}", asset.display_name), "potion_drink")
+            }
+            oasis_core::records::ConsumableKind::SpellBook => {
+                let spell_id = if let Some(att) = asset.scripts.iter().find(|s| s.id == "core:script_teach_spell") {
+                    let header = self
+                        .world
+                        .script_runtime
+                        .header(&att.id)
+                        .ok_or_else(|| format!("Missing script '{}'", att.id))?
+                        .clone();
+                    let merged = oasis_core::scripts::merge_script_params(&header, &att.params, None)?;
+                    let writes = self.world.script_runtime.call_event(
+                        &att.id,
+                        "on_use",
+                        merged,
+                        BTreeMap::new(),
+                    )?;
+                    writes
+                        .into_iter()
+                        .find(|w| w.field == "teach_spell")
+                        .and_then(|w| w.value.as_str().map(|s| s.to_string()))
+                        .ok_or_else(|| format!("SpellBook '{item_id}' teach_spell script returned no spell_id"))?
+                } else {
+                    asset
+                        .spec
+                        .teaches_spell_id
+                        .clone()
+                        .ok_or_else(|| format!("SpellBook '{item_id}' has no teaches_spell_id"))?
+                };
+                if self.known_spells.iter().any(|s| s == &spell_id) {
+                    return Err(format!("Already know spell '{spell_id}'"));
+                }
+                self.known_spells.push(spell_id.clone());
+                (format!("Learned {spell_id} (tome consumed)"), "page_turn")
+            }
+            oasis_core::records::ConsumableKind::Poison => {
+                let weapon = self
+                    .hands
+                    .primary_drawn_weapon()
+                    .ok_or_else(|| "Equip a weapon first to apply poison".to_string())?
+                    .clone();
+                let bonus_dmg = if let Some(att) = asset.scripts.iter().find(|s| s.id == "core:script_venom_coat") {
+                    let header = self
+                        .world
+                        .script_runtime
+                        .header(&att.id)
+                        .ok_or_else(|| format!("Missing script '{}'", att.id))?
+                        .clone();
+                    let merged = oasis_core::scripts::merge_script_params(&header, &att.params, None)?;
+                    let writes = self.world.script_runtime.call_event(
+                        &att.id,
+                        "on_use",
+                        merged,
+                        BTreeMap::new(),
+                    )?;
+                    writes
+                        .into_iter()
+                        .find(|w| w.field == "weapon_poison")
+                        .and_then(|w| w.value.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(10.0)
+                } else {
+                    asset
+                        .spec
+                        .effects
+                        .first()
+                        .map(|e| e.magnitude)
+                        .unwrap_or(10.0)
+                };
+                let max_charges = asset.spec.max_hold_stack.max(1);
+                let stack = self
+                    .weapon_poisons
+                    .entry(weapon.ref_id.clone())
+                    .or_insert(WeaponPoisonStack {
+                        item_id: item_id.to_string(),
+                        charges: 0,
+                        max_charges,
+                        bonus_damage: bonus_dmg,
+                    });
+                if stack.charges >= stack.max_charges {
+                    return Err(format!(
+                        "Weapon already coated with max poison charges ({}/{})",
+                        stack.charges, stack.max_charges
+                    ));
+                }
+                stack.item_id = item_id.to_string();
+                stack.charges += 1;
+                stack.bonus_damage = bonus_dmg;
+                (
+                    format!("Coated weapon with {} ({}/{})", asset.display_name, stack.charges, stack.max_charges),
+                    "equip",
+                )
+            }
+        };
+
+        if have <= 1 {
+            self.consumable_inventory.remove(item_id);
+        } else {
+            self.consumable_inventory.insert(item_id.to_string(), have - 1);
+        }
+        self.spawn_pop_burst(self.last_player_heart_world, true, 0.80);
+        let p_pos = self.current_player_pos();
+        let _ = self.audio.play_category(sfx_cat, p_pos, p_pos);
+        Ok(msg)
+    }
+
+    pub fn give_consumable_to_party_monster(
+        &mut self,
+        item_id: &str,
+        party_uid: u32,
+    ) -> Result<String, String> {
+        let have = self.consumable_inventory.get(item_id).copied().unwrap_or(0);
+        if have == 0 {
+            return Err(format!("No '{item_id}' in inventory"));
+        }
+        let asset = self
+            .assets
+            .consumables
+            .get(item_id)
+            .ok_or_else(|| format!("Unknown consumable '{item_id}'"))?
+            .clone();
+
+        let msg = match asset.spec.kind {
+            oasis_core::records::ConsumableKind::SpellBook => {
+                let spell_id = asset
+                    .spec
+                    .teaches_spell_id
+                    .as_deref()
+                    .ok_or_else(|| format!("SpellBook '{item_id}' has no teaches_spell_id"))?;
+                self.world.teach_party_monster_spell(party_uid, spell_id)?;
+                format!("Taught {spell_id} to party #{party_uid} (tome destroyed)")
+            }
+            oasis_core::records::ConsumableKind::Potion
+            | oasis_core::records::ConsumableKind::Poison => {
+                let mag = asset.spec.effects.first().map(|e| e.magnitude).unwrap_or(20.0);
+                let new_count = self.world.give_party_monster_item(
+                    party_uid,
+                    oasis_sim::monsters::HeldConsumableStack {
+                        item_id: item_id.to_string(),
+                        display_name: asset.display_name.clone(),
+                        kind: asset.spec.kind,
+                        count: 1,
+                        max_stack: asset.spec.max_hold_stack.max(1),
+                        magnitude: mag,
+                    },
+                )?;
+                format!("Gave {} to party #{party_uid} (x{new_count})", asset.display_name)
+            }
+        };
+
+        if have <= 1 {
+            self.consumable_inventory.remove(item_id);
+        } else {
+            self.consumable_inventory.insert(item_id.to_string(), have - 1);
+        }
+        Ok(msg)
     }
 
     pub fn spawn_hand_pop(&mut self, hand: EquipHand, is_pickup: bool, scale: f32) {
@@ -1315,6 +1696,45 @@ impl GameSession {
         self.status_flash = Some((format!("Hung {display_name} on the mount"), 1.4));
     }
 
+    /// Toggle a stone door's open state: flips the entity flag (collision
+    /// reads it) and records runtime state for the toggle handler. Placement
+    /// YAML may seed a door with `state_open: true`.
+    pub fn set_door_open(&mut self, ref_id: &str, open: bool) -> bool {
+        let Some((p, s)) = self
+            .world
+            .entities
+            .iter_mut()
+            .find(|e| e.ref_id == ref_id)
+            .map(|ent| {
+                ent.state_open = open;
+                (ent.position, ent.scale)
+            })
+        else {
+            return false;
+        };
+        self.door_open_states.insert(ref_id.to_string(), open);
+        let leaf_center = [p[0], p[1] + 1.50 * s, p[2]];
+        let leaf_half = [0.92 * s, 1.50 * s, 0.14 * s];
+        self.xpbd.static_obstacles.retain(|obs| {
+            !matches!(
+                *obs,
+                StaticObstacle::Box { center, half }
+                    if (center[0] - leaf_center[0]).abs() < 1e-3
+                        && (center[1] - leaf_center[1]).abs() < 1e-3
+                        && (center[2] - leaf_center[2]).abs() < 1e-3
+                        && (half[0] - leaf_half[0]).abs() < 1e-3
+                        && (half[2] - leaf_half[2]).abs() < 1e-3
+            )
+        });
+        if !open {
+            self.xpbd.static_obstacles.push(StaticObstacle::Box {
+                center: leaf_center,
+                half: leaf_half,
+            });
+        }
+        open
+    }
+
     pub fn spawn_pop_burst(&mut self, pos: [f32; 3], is_pickup: bool, scale: f32) {
         if self.pop_bursts.len() >= 8 {
             self.pop_bursts.remove(0);
@@ -1330,6 +1750,10 @@ impl GameSession {
             },
             scale,
         });
+        if scale >= 0.3 {
+            let listener = self.current_player_pos();
+            let _ = self.audio.play_category("pop", pos, listener);
+        }
     }
 
     pub(crate) fn camera_forward(&self) -> [f32; 3] {
@@ -1403,6 +1827,14 @@ impl GameSession {
         let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == "visitor_01") else {
             return [0.0, 1.57, 4.2];
         };
+        if self.camera.is_first_person_view() {
+            // Anchor X/Z directly to entity position so strafe/walk head-bone sway never jitters the camera.
+            return [
+                ent.position[0],
+                ent.position[1] + self.first_person_head_local[1],
+                ent.position[2],
+            ];
+        }
         if self.actor_head_world.contains_key("visitor_01") {
             let rot = quat_from_euler_xyz_deg(ent.rotation_deg);
             let off = quat_rotate_vec3(rot, self.first_person_head_local);
@@ -1496,23 +1928,23 @@ impl GameSession {
         let dialogue_locked = self.camera.is_gameplay_input_locked();
 
         if !dialogue_locked {
-            if self.input.take_pressed(GameAction::TweenMenu) {
-                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::TweenHub);
-            }
-            if self.input.take_pressed(GameAction::Bag) {
-                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::Bag);
-            }
-            if self.input.take_pressed(GameAction::Synthesis) {
-                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::Synthesis);
-            }
-            if self.input.take_pressed(GameAction::Social) {
-                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::Social);
-            }
-            if self.input.take_pressed(GameAction::WorldMap) {
-                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::WorldMap);
-            }
-            if self.input.take_pressed(GameAction::Favorites) {
-                self.tween_ui.open_or_toggle(crate::tween_ui::MenuScreen::QuickFavorites);
+            for (act, screen) in [
+                (GameAction::TweenMenu, crate::tween_ui::MenuScreen::TweenHub),
+                (GameAction::Bag, crate::tween_ui::MenuScreen::Bag),
+                (GameAction::Synthesis, crate::tween_ui::MenuScreen::Synthesis),
+                (GameAction::Social, crate::tween_ui::MenuScreen::Social),
+                (GameAction::WorldMap, crate::tween_ui::MenuScreen::WorldMap),
+                (GameAction::Favorites, crate::tween_ui::MenuScreen::QuickFavorites),
+            ] {
+                if self.input.take_pressed(act) {
+                    self.tween_ui.open_or_toggle(screen);
+                    let p_pos = self.current_player_pos();
+                    let _ = self.audio.play_category(
+                        if self.tween_ui.is_open() { "ui_open" } else { "ui_close" },
+                        p_pos,
+                        p_pos,
+                    );
+                }
             }
             if !self.tween_ui.is_open() {
                 for (slot, act) in [
@@ -1594,6 +2026,10 @@ impl GameSession {
         }
 
         let mag = (fwd * fwd + strafe * strafe).sqrt();
+        for bonus in &mut self.active_stat_bonuses {
+            bonus.remaining_s -= dt;
+        }
+        self.active_stat_bonuses.retain(|b| b.remaining_s > 0.0);
         self.player_moving = !siphoning && mag > 0.01;
         let walking = (!self.input.always_run) ^ self.input.is_held(GameAction::WalkHold);
         self.tdm.player_walking = walking;
@@ -1660,17 +2096,31 @@ impl GameSession {
             self.wade_timer_s = 0.12;
         }
         if entered || wading {
-            let w = &mut self.world;
-            if let Some(b) = w.basins.iter_mut().find(|b| b.drives_legacy_pool) {
-                if let Some(def) = w.substances.get(&b.substance) {
-                    if entered {
-                        oasis_sim::fluids::splash(b, &mut w.fluid_particles, def, player_pos, 3.0);
-                    } else {
-                        let dir = [mx / step_len, mz / step_len];
-                        oasis_sim::fluids::wade_splash(b, &mut w.fluid_particles, def, player_pos, dir, wade_speed.min(3.0));
-                    }
-                }
-            }
+            let (dx, dz) = if step_len > 1e-4 {
+                (mx / step_len, mz / step_len)
+            } else {
+                (0.0, 0.0)
+            };
+            let (burst_origin, base_vel, count) = if entered {
+                (
+                    [player_pos[0] + dx * 0.25, -0.02, player_pos[2] + dz * 0.25],
+                    [dx * 0.6, 1.5, dz * 0.6],
+                    14,
+                )
+            } else {
+                let speed = wade_speed.min(3.0);
+                (
+                    [player_pos[0] + dx * 0.42, -0.02, player_pos[2] + dz * 0.42],
+                    [dx * speed * 1.15, 0.85, dz * speed * 1.15],
+                    8,
+                )
+            };
+            self.world.particles.spawn_burst(
+                "core:particle_water_splash",
+                burst_origin,
+                base_vel,
+                count,
+            );
         }
         self.player_was_in_pool = player_in_pool;
         let cam_head_pos = if player_ragdolled {
@@ -1718,6 +2168,8 @@ impl GameSession {
                             class: act.weapon_class?,
                             grip_offset: act.offset,
                             grip_euler_deg: act.grip_euler_deg,
+                            attach_offset: act.attach_offset,
+                            attach_euler_deg: act.attach_euler_deg,
                             mass_kg: w.mass_kg,
                         }))
                     } else {
@@ -1769,6 +2221,8 @@ impl GameSession {
             self.input.sneaking,
             self.hands.primary_drawn_weapon(),
             &self.picked_up_items,
+            &self.assets.ammo_items,
+            &self.flying_arrows,
             dt,
         );
 
@@ -1794,29 +2248,68 @@ impl GameSession {
         } else {
             self.input.take_pressed(GameAction::Activate)
         };
+        let mut pending_actor_tug: Option<(usize, String, [f32; 3])> = None;
         if ui_locked {
             self.selection.hold_progress = 0.0;
             self.activate_hold_s = 0.0;
             self.activate_consumed_grab = false;
         } else if self.grab_latched {
             self.selection.hold_progress = 0.0;
+            let mut grabbed_actor_info: Option<(usize, String, [f32; 3], bool)> = None;
+            let mut drop_pop: Option<[f32; 3]> = None;
             if let Some(tether) = &mut self.xpbd.grab_tether {
                 tether.target_world = [
                     grab_origin[0] + sight_dir[0] * self.grab_dist,
                     (grab_origin[1] + sight_dir[1] * self.grab_dist).max(0.10),
                     grab_origin[2] + sight_dir[2] * self.grab_dist,
                 ];
-                self.active_prompt =
-                    Some("[F] Drop Object | [Wheel] Distance".to_string());
+                let target_w = tether.target_world;
+                let owner_actor = self
+                    .xpbd
+                    .bodies
+                    .get(tether.body_idx)
+                    .and_then(|b| b.owner_actor);
+                if let Some(actor_idx) = owner_actor.filter(|&ai| !self.xpbd.actors[ai].is_player) {
+                    self.active_prompt =
+                        Some("[F] Let Go | [Wheel] Distance".to_string());
+                    let a = &self.xpbd.actors[actor_idx];
+                    grabbed_actor_info =
+                        Some((actor_idx, a.ref_id.clone(), target_w, a.is_ragdolled()));
+                } else {
+                    self.active_prompt =
+                        Some("[F] Drop Object | [Wheel] Distance".to_string());
+                }
                 if pressed_activate {
-                    let drop_pop_pos = tether.target_world;
-                    self.xpbd.grab_tether = None;
-                    self.grab_latched = false;
-                    self.activate_consumed_grab = true;
-                    self.spawn_pop_burst(drop_pop_pos, false, 0.85);
+                    drop_pop = Some(target_w);
                 }
             } else {
                 self.grab_latched = false;
+            }
+            if let Some(drop_pop_pos) = drop_pop {
+                self.xpbd.grab_tether = None;
+                self.grab_latched = false;
+                self.activate_consumed_grab = true;
+                self.spawn_pop_burst(drop_pop_pos, false, 0.85);
+            } else if let Some((actor_idx, actor_ref, target_w, is_ragdolled)) = grabbed_actor_info {
+                if !is_ragdolled {
+                    if let Some(ent_pos) = self
+                        .world
+                        .entities
+                        .iter()
+                        .find(|e| e.ref_id == actor_ref)
+                        .map(|e| e.position)
+                    {
+                        let player_to_actor = (ent_pos[0] - player_pos[0]).hypot(ent_pos[2] - player_pos[2]);
+                        let tether_stretch = (target_w[0] - ent_pos[0]).hypot(target_w[2] - ent_pos[2]);
+                        if player_to_actor > 2.6 || tether_stretch > 2.0 {
+                            self.xpbd.grab_tether = None;
+                            self.grab_latched = false;
+                            self.spawn_pop_burst(ent_pos, false, 0.45);
+                        } else {
+                            pending_actor_tug = Some((actor_idx, actor_ref, target_w));
+                        }
+                    }
+                }
             }
             if !self.input.is_held(GameAction::Activate) {
                 self.activate_hold_s = 0.0;
@@ -2056,6 +2549,40 @@ impl GameSession {
                             self.status_flash =
                                 Some(("Picked up Silk Sanctuary Wrap".to_string(), 1.4));
                         }
+                        SelectionAction::PickupAmmo {
+                            ref_id,
+                            projectile_id,
+                            display_name,
+                            count,
+                        } => {
+                            self.picked_up_items.insert(ref_id.clone());
+                            self.xpbd.set_prop_active(&ref_id, false);
+                            let total = self.add_ammo(&projectile_id, count);
+                            if let Err(error) = self.audio.play_activator_effect(
+                                "core:item_wooden_arrow_quiver",
+                                "pickup",
+                                player_pos,
+                                player_pos,
+                            ) {
+                                eprintln!("[oasis-audio] {error}");
+                            }
+                            self.spawn_pop_burst(player_pos, true, 0.85);
+                            self.status_flash = Some((
+                                format!("Picked up {display_name} (+{count} -> {total})"),
+                                1.8,
+                            ));
+                        }
+                        SelectionAction::RecoverArrow {
+                            arrow_index,
+                            projectile_id,
+                        } => {
+                            if arrow_index < self.flying_arrows.len() && self.flying_arrows[arrow_index].recoverable {
+                                self.flying_arrows.remove(arrow_index);
+                                let total = self.add_ammo(&projectile_id, 1);
+                                self.spawn_pop_burst(player_pos, true, 0.65);
+                                self.status_flash = Some((format!("Recovered Arrow ({total})"), 1.4));
+                            }
+                        }
                         SelectionAction::ToggleCandle {
                             light_ref_id,
                             emitter_ref_id,
@@ -2076,8 +2603,8 @@ impl GameSession {
                         },
                         SelectionAction::InspectGate => {
                             self.status_flash = Some((
-                                "Sealed Gate to the Interior Castle - gather Elements and prepare your Party.".to_string(),
-                                2.8,
+                                "The heavy stone gate to the Interior Castle is sealed shut.".to_string(),
+                                2.2,
                             ));
                         }
                         SelectionAction::LiftOnly => {
@@ -2442,25 +2969,39 @@ impl GameSession {
                                 }
                             }
                         }
-                        let arrow_speed = 16.0 + 18.0 * power;
-                        let spawn_pos = self.last_player_left_hand_world;
-                        if self.flying_arrows.len() >= 16 {
-                            self.flying_arrows.remove(0);
+                        let arrow_count = self
+                            .ammo_inventory
+                            .get("core:proj_wooden_arrow")
+                            .copied()
+                            .unwrap_or(0);
+                        if arrow_count == 0 {
+                            self.status_flash = Some(("Out of Arrows — find a Quiver!".to_string(), 1.5));
+                            self.lmb_hold_s = 0.0;
+                        } else {
+                            self.ammo_inventory.insert("core:proj_wooden_arrow".to_string(), arrow_count - 1);
+                            let arrow_speed = 16.0 + 18.0 * power;
+                            let spawn_pos = self.last_player_left_hand_world;
+                            if self.flying_arrows.len() >= 16 {
+                                self.flying_arrows.remove(0);
+                            }
+                            self.flying_arrows.push(FlyingArrow {
+                                pos: spawn_pos,
+                                vel: [
+                                    arrow_dir[0] * arrow_speed,
+                                    arrow_dir[1] * arrow_speed,
+                                    arrow_dir[2] * arrow_speed,
+                                ],
+                                dir: arrow_dir,
+                                age_s: 0.0,
+                                stuck: false,
+                                power,
+                                projectile_id: "core:proj_wooden_arrow".to_string(),
+                                recoverable: false,
+                                recovery_chance: 0.10,
+                            });
+                            self.spawn_pop_burst(spawn_pos, true, 0.50);
+                            self.lmb_hold_s = 0.0;
                         }
-                        self.flying_arrows.push(FlyingArrow {
-                            pos: spawn_pos,
-                            vel: [
-                                arrow_dir[0] * arrow_speed,
-                                arrow_dir[1] * arrow_speed,
-                                arrow_dir[2] * arrow_speed,
-                            ],
-                            dir: arrow_dir,
-                            age_s: 0.0,
-                            stuck: false,
-                            power,
-                        });
-                        self.spawn_pop_burst(spawn_pos, true, 0.50);
-                        self.lmb_hold_s = 0.0;
                     } else if !self.input.lmb_held {
                         self.lmb_hold_s = 0.0;
                     }
@@ -2548,12 +3089,56 @@ impl GameSession {
                     } else {
                         self.right_cast_pulse_s = 1.0;
                     }
+                    let mut impulse = spell.impulse;
+                    let mut monster_damage = spell.monster_damage;
+                    if let Some(header) = self.world.script_runtime.header(FORCE_PULSE_SPELL_ID).cloned() {
+                        if let Ok(merged) = oasis_core::scripts::merge_script_params(&header, &BTreeMap::new(), None) {
+                            if let Ok(writes) = self.world.script_runtime.call_event(
+                                FORCE_PULSE_SPELL_ID,
+                                "on_cast",
+                                merged,
+                                BTreeMap::new(),
+                            ) {
+                                for w in writes {
+                                    if w.field == "cast_impulse" {
+                                        if let Some(v) = w.value.get("impulse").and_then(|x| x.as_f64()) {
+                                            impulse = v as f32;
+                                        }
+                                        if let Some(v) = w.value.get("monster_damage").and_then(|x| x.as_f64()) {
+                                            monster_damage = v as f32;
+                                        }
+                                    } else if w.field == "restore_health" {
+                                        if let Some(v) = w.value.as_f64() {
+                                            self.world.player_hp =
+                                                (self.world.player_hp + v as f32).min(self.world.player_max_hp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for entry in &spell.effects {
+                        match self.assets.magic_effects.get(&entry.effect_id) {
+                            Some(oasis_core::records::MagicEffectArchetype::Impulse) => {
+                                impulse = entry.magnitude;
+                            }
+                            Some(oasis_core::records::MagicEffectArchetype::DamageHealth) => {
+                                monster_damage = entry.magnitude;
+                            }
+                            Some(oasis_core::records::MagicEffectArchetype::RestoreHealth) => {
+                                self.world.player_hp =
+                                    (self.world.player_hp + entry.magnitude).min(self.world.player_max_hp);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let _ = self.audio.play_category("spell_cast", player_pos, player_pos);
                     self.xpbd.apply_cone_shockwave(
                         [player_pos[0], player_pos[1] + 0.85, player_pos[2]],
                         combat_dir,
                         spell.range_m,
                         spell.cone_cos,
-                        spell.impulse,
+                        impulse,
                         spell.lift,
                         Some("visitor_01"),
                     );
@@ -2562,7 +3147,7 @@ impl GameSession {
                         combat_dir,
                         spell.range_m,
                         spell.cone_cos,
-                        spell.monster_damage,
+                        monster_damage,
                     );
                     for h in hits {
                         self.spawn_pop_burst(h.pos, true, spell.burst_scale * 1.2);
@@ -2670,13 +3255,24 @@ impl GameSession {
                     if self.swing_is_heavy { 0.30 } else { 0.16 },
                     Some("visitor_01"),
                 );
-                let melee_dmg = if self.swing_is_heavy {
+                let mut melee_dmg = if self.swing_is_heavy {
                     42.0
                 } else if is_jab {
                     30.0
                 } else {
                     24.0
                 };
+                if let Some(w) = self.hands.primary_drawn_weapon().map(|w| w.ref_id.clone()) {
+                    if let Some(poison) = self.weapon_poisons.get_mut(&w) {
+                        if poison.charges > 0 {
+                            poison.charges -= 1;
+                            melee_dmg += poison.bonus_damage;
+                            if poison.charges == 0 {
+                                self.weapon_poisons.remove(&w);
+                            }
+                        }
+                    }
+                }
                 let hits = self.world.damage_monsters_in_cone(
                     [player_pos[0], player_pos[1] + 0.6, player_pos[2]],
                     combat_dir,
@@ -2700,6 +3296,23 @@ impl GameSession {
 
         // Step flying arrows (ballistic arc, swept XPBD impact, floor/wall stick)
         let mut arrow_impacts: Vec<([f32; 3], f32)> = Vec::new();
+        let mut arrow_stick_positions: Vec<[f32; 3]> = Vec::new();
+        let recovery_bonus: f32 = self.arrow_recovery_bonus
+            + self
+                .active_stat_bonuses
+                .iter()
+                .filter(|b| b.key == "arrow_recovery_chance")
+                .map(|b| b.magnitude)
+                .sum::<f32>();
+        let tick_mix = self.world.tick;
+        let roll_arrow_sticky = |pos: [f32; 3], base_chance: f32| -> bool {
+            let effective = (base_chance + recovery_bonus).clamp(0.0, 1.0);
+            let hash = tick_mix
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add((pos[0].to_bits() as u64) ^ (pos[2].to_bits() as u64).rotate_left(17));
+            let roll = ((hash >> 40) as f32) / ((1u64 << 24) as f32);
+            roll < effective
+        };
         for arr in &mut self.flying_arrows {
             arr.age_s += dt;
             if arr.stuck {
@@ -2719,7 +3332,12 @@ impl GameSession {
                 ) {
                     arr.stuck = true;
                     arr.vel = [0.0; 3];
-                    arrow_impacts.push((hit.pos, 0.80));
+                    if roll_arrow_sticky(hit.pos, arr.recovery_chance) {
+                        arr.recoverable = true;
+                        arrow_stick_positions.push(hit.pos);
+                    } else {
+                        arrow_impacts.push((hit.pos, 0.42));
+                    }
                     if hit.became_dazed {
                         self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", hit.display_name), 2.0));
                     }
@@ -2747,7 +3365,32 @@ impl GameSession {
                             seg_dir[2] * imp,
                         ],
                     );
-                    arrow_impacts.push((hit_pt, 0.70));
+                    if roll_arrow_sticky(hit_pt, arr.recovery_chance) {
+                        arr.recoverable = true;
+                        arrow_stick_positions.push(hit_pt);
+                    } else {
+                        arrow_impacts.push((hit_pt, 0.38));
+                    }
+                    continue;
+                }
+                if let Some(hit_dist) =
+                    self.xpbd
+                        .raycast_static_obstacles(arr.pos, seg_dir, seg_len + 0.06)
+                {
+                    let hit_pt = [
+                        arr.pos[0] + seg_dir[0] * hit_dist,
+                        arr.pos[1] + seg_dir[1] * hit_dist,
+                        arr.pos[2] + seg_dir[2] * hit_dist,
+                    ];
+                    arr.pos = hit_pt;
+                    arr.stuck = true;
+                    arr.vel = [0.0; 3];
+                    if roll_arrow_sticky(hit_pt, arr.recovery_chance) {
+                        arr.recoverable = true;
+                        arrow_stick_positions.push(hit_pt);
+                    } else {
+                        arrow_impacts.push((hit_pt, 0.36));
+                    }
                     continue;
                 }
             }
@@ -2762,25 +3405,112 @@ impl GameSession {
                 &self.world.entities,
             );
             if arr.pos[1] <= floor_h + 0.03
-                || arr.pos[0].abs() >= bounds[0] * 0.5 - 0.08
-                || arr.pos[2].abs() >= bounds[2] * 0.5 - 0.08
-                || arr.pos[1] >= bounds[1] - 0.08
+                || (arr.age_s > 0.04
+                    && (arr.pos[0].abs() >= bounds[0] * 0.5 - 0.08
+                        || arr.pos[2].abs() >= bounds[2] * 0.5 - 0.08
+                        || arr.pos[1] >= bounds[1] - 0.08))
             {
                 arr.pos[1] = arr.pos[1].max(floor_h + 0.03).min(bounds[1] - 0.08);
                 arr.stuck = true;
                 arr.vel = [0.0; 3];
+                if roll_arrow_sticky(arr.pos, arr.recovery_chance) {
+                    arr.recoverable = true;
+                    arrow_stick_positions.push(arr.pos);
+                } else {
+                    arrow_impacts.push((arr.pos, 0.34));
+                }
             }
         }
-        for (hp, sc) in arrow_impacts {
-            self.spawn_pop_burst(hp, true, sc);
+        let listener_now = self.current_player_pos();
+        for sp in arrow_stick_positions {
+            let _ = self.audio.play_category("arrow_impact", sp, listener_now);
         }
-        self.flying_arrows.retain(|a| a.age_s < 12.0);
+        for (hp, sc) in arrow_impacts {
+            let _ = self.audio.play_category("arrow_impact", hp, listener_now);
+            self.spawn_pop_burst(hp, true, sc);
+            self.world.particles.spawn_burst(
+                "core:particle_arrow_poof",
+                hp,
+                [0.0, 0.25, 0.0],
+                10,
+            );
+            // Arrow shattered into waste: return 25g Bio + 10g Fe from Bound -> Waste if available
+            for (sym, mg) in [("Bio", 25_000u64), ("Fe", 10_000u64)] {
+                if let Some(idx) = self.world.elements.index_of(sym) {
+                    let _ = self.world.pools.transfer(
+                        idx,
+                        oasis_core::pools::PoolBucket::Bound,
+                        oasis_core::pools::PoolBucket::Waste,
+                        mg,
+                        "arrow_shatter",
+                    );
+                }
+            }
+        }
+        self.flying_arrows.retain(|a| (!a.stuck || a.recoverable) && a.age_s < 12.0);
 
         // Apply True Directional Movement (TDM) 360Â° locomotion, banking & collisions to visitor_01
         let actor_start_positions: BTreeMap<String, [f32; 3]> = self.world.entities.iter()
             .filter(|ent| ent.kind == "Actor")
             .map(|ent| (ent.ref_id.clone(), ent.position))
             .collect();
+        if let Some((actor_idx, actor_ref, target_w)) = pending_actor_tug {
+            if let Some(ent_pos) = self
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == actor_ref)
+                .map(|e| e.position)
+            {
+                let dx = target_w[0] - ent_pos[0];
+                let dz = target_w[2] - ent_pos[2];
+                let dist = (dx * dx + dz * dz).sqrt();
+                if dist > 0.12 {
+                    let nx = dx / dist;
+                    let nz = dz / dist;
+                    self.xpbd
+                        .add_actor_impact(actor_idx, [nx * 0.35, 0.0, nz * 0.35]);
+                    if dist > 0.25 {
+                        let step_speed = ((dist - 0.25) * 1.6).min(1.25);
+                        let mut cand_x = ent_pos[0] + nx * step_speed * dt;
+                        let mut cand_z = ent_pos[2] + nz * step_speed * dt;
+                        let pdx = cand_x - player_pos[0];
+                        let pdz = cand_z - player_pos[2];
+                        let pdist = (pdx * pdx + pdz * pdz).sqrt();
+                        if pdist < 0.68 && pdist > 1e-4 {
+                            cand_x = player_pos[0] + (pdx / pdist) * 0.68;
+                            cand_z = player_pos[2] + (pdz / pdist) * 0.68;
+                        }
+                        let ([cx, cz], _) = self.xpbd.clamp_chamber_walkable(
+                            [cand_x, cand_z],
+                            ent_pos[1],
+                            0.34,
+                        );
+                        if dist > 0.65 && self.active_seat_y.contains_key(&actor_ref) {
+                            self.active_seat_y.remove(&actor_ref);
+                            self.active_seat_yaw_deg.remove(&actor_ref);
+                        }
+                        if let Some(ent) =
+                            self.world.entities.iter_mut().find(|e| e.ref_id == actor_ref)
+                        {
+                            ent.position[0] = cx;
+                            ent.position[2] = cz;
+                            let target_yaw = dx.atan2(dz);
+                            let cur_yaw = ent.rotation_deg[1].to_radians();
+                            let yaw_diff = shortest_angle_diff_rad(cur_yaw, target_yaw);
+                            let max_turn = 4.5 * dt;
+                            ent.rotation_deg[1] =
+                                (cur_yaw + yaw_diff.clamp(-max_turn, max_turn)).to_degrees();
+                            if dist > 0.65 && ent.posture.starts_with("sitting") {
+                                ent.posture = "standing".to_string();
+                            }
+                        }
+                        self.xpbd.actors[actor_idx].actor_pos[0] = cx;
+                        self.xpbd.actors[actor_idx].actor_pos[2] = cz;
+                    }
+                }
+            }
+        }
         let mut chamber_floor_y: f32 = 0.0;
         if !player_ragdolled {
         if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
@@ -3238,7 +3968,7 @@ impl GameSession {
                     let ref_id = actor.ref_id.clone();
                     let pt = self.xpbd.bodies[chest_b].pos;
                     self.xpbd
-                        .apply_world_impulse(chest_b, pt, [dx / d * 56.0, 6.0, dz / d * 56.0]);
+                        .apply_world_impulse(chest_b, pt, [dx / d * 14.0, 1.5, dz / d * 14.0]);
                     if let Some(rp) = self.reaction_players.get_mut(&ref_id) {
                         if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::BodyBump, 1.1, [-dx / d, 0.2, -dz / d]) {
                             self.xpbd.add_actor_impact(ai, imp);
@@ -3251,6 +3981,7 @@ impl GameSession {
                             }
                         }
                     }
+                    let _ = self.audio.play_category("bump", pt, p_now.0);
                     self.bump_cooldown_s = 1.0;
                     break;
                 }
@@ -3564,6 +4295,8 @@ impl GameSession {
             }
 
             // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment, world-XZ foot lock & TIP shuffle
+            let mut ik_foot_clearances: Option<[f32; 2]> = None;
+            let mut ik_foot_world_pos = [[0.0f32; 3]; 2];
             if matches!(
                 ent.posture.as_str(),
                 "standing" | "walking" | "sneaking" | "wading" | "grooving"
@@ -3611,6 +4344,10 @@ impl GameSession {
                 );
                 let lnl = [wnl[0] * cy - wnl[2] * sy, wnl[1], wnl[0] * sy + wnl[2] * cy];
                 let lnr = [wnr[0] * cy - wnr[2] * sy, wnr[1], wnr[0] * sy + wnr[2] * cy];
+                ik_foot_world_pos = [
+                    [ground_world_xz[0][0], hl, ground_world_xz[0][1]],
+                    [ground_world_xz[1][0], hr, ground_world_xz[1][1]],
+                ];
 
                 if is_player
                     && !self.player_moving
@@ -3660,8 +4397,10 @@ impl GameSession {
                             (dx * cy - dz * sy) / s,
                             (dx * sy + dz * cy) / s,
                         ]);
+                        ik_foot_world_pos[fi][0] = target_w[0];
+                        ik_foot_world_pos[fi][2] = target_w[1];
                     }
-                    apply_foot_ik_locked(
+                    ik_foot_clearances = Some(apply_foot_ik_locked(
                         &self.assets.skeleton,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
@@ -3670,7 +4409,7 @@ impl GameSession {
                         lift_y,
                         &mut ap.pelvis_ik_y,
                         dt,
-                    );
+                    ));
                 } else if let Some(locked_world_xz) = npc_locked_world_xz {
                     let lock_actor_xz = locked_world_xz.map(|[world_x, world_z]| {
                         let dx = world_x - ent.position[0];
@@ -3680,7 +4419,7 @@ impl GameSession {
                             (dx * sy + dz * cy) / s,
                         ]
                     });
-                    apply_foot_ik_locked(
+                    ik_foot_clearances = Some(apply_foot_ik_locked(
                         &self.assets.skeleton,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
@@ -3689,16 +4428,16 @@ impl GameSession {
                         [0.0; 2],
                         &mut ap.pelvis_ik_y,
                         dt,
-                    );
+                    ));
                 } else {
-                    apply_foot_ik_detailed(
+                    ik_foot_clearances = Some(apply_foot_ik_detailed(
                         &self.assets.skeleton,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
                         [lnl, lnr],
                         &mut ap.pelvis_ik_y,
                         dt,
-                    );
+                    ));
                 }
             }
 
@@ -3761,42 +4500,28 @@ impl GameSession {
 
             let (world_mats, world_rots, palette) =
                 self.assets.skeleton.pose_to_world_and_palette(&pose);
-            let audio_foot_eligible = matches!(
-                ent.posture.as_str(),
-                "standing" | "walking" | "sneaking" | "wading" | "grooving"
-            ) && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled());
-            if audio_foot_eligible {
-                let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
-                let scale = ent.scale.max(0.05);
-                let mut foot_positions = [[0.0; 3]; 2];
-                let mut contacts = [false; 2];
-                for (foot_i, bone_name) in ["Foot.L", "Foot.R"].iter().enumerate() {
-                    let Some(bone_i) = self.assets.skeleton.bone_index(bone_name) else {
-                        continue;
-                    };
-                    let local_x = world_mats[bone_i][12] * scale;
-                    let local_y = world_mats[bone_i][13] * scale;
-                    let local_z = world_mats[bone_i][14] * scale;
-                    let foot_x = ent.position[0] + local_x * cy + local_z * sy;
-                    let foot_y = ent.position[1] + local_y;
-                    let foot_z = ent.position[2] - local_x * sy + local_z * cy;
-                    let ground_y = self
-                        .xpbd
-                        .support_height_and_normal(foot_x, foot_z, ent.position[1] + 0.12)
-                        .0;
-                    foot_positions[foot_i] = [foot_x, ground_y, foot_z];
-                    contacts[foot_i] = (!is_player || self.player_grounded)
-                        && foot_y <= ground_y + 0.13;
-                }
+            if let Some(raw_clearances) = ik_foot_clearances {
+                let clearances = if is_player && !self.player_grounded {
+                    [f32::INFINITY; 2]
+                } else {
+                    raw_clearances
+                };
                 let impacts = foot_contact_impacts(
                     self.foot_contact_states
                         .entry(ent.ref_id.clone())
                         .or_insert([None, None]),
-                    contacts,
+                    clearances,
                 );
                 for foot_i in 0..2 {
                     if impacts[foot_i] {
-                        footstep_events.push(("footstep", foot_positions[foot_i]));
+                        let category = if ent.posture == "wading"
+                            || ik_foot_world_pos[foot_i][1] < -0.15
+                        {
+                            "wade"
+                        } else {
+                            "footstep"
+                        };
+                        footstep_events.push((category, ik_foot_world_pos[foot_i]));
                     }
                 }
             } else {
@@ -3894,12 +4619,21 @@ impl GameSession {
                 let s = ent.scale;
                 let local_head = [wm[head_i][12] * s, wm[head_i][13] * s, wm[head_i][14] * s];
                 if ref_id == "visitor_01" {
+                    let fp_target = if self.camera.is_first_person_view() {
+                        let mut eye_y = if self.input.sneaking { 1.24 } else { 1.57 };
+                        if let Some(&seat_y) = self.active_seat_y.get("visitor_01") {
+                            eye_y += (seat_y + 0.085) - 0.90;
+                        }
+                        [0.0, eye_y, 0.0]
+                    } else {
+                        local_head
+                    };
                     if !self.actor_head_world.contains_key("visitor_01") {
-                        self.first_person_head_local = local_head;
+                        self.first_person_head_local = fp_target;
                     } else {
                         self.first_person_head_local = smooth_camera_head_local(
                             self.first_person_head_local,
-                            local_head,
+                            fp_target,
                             dt,
                         );
                     }
@@ -4087,6 +4821,17 @@ impl GameSession {
                                 match item_r {
                                     HandItem::Weapon(rw) => {
                                         if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
+                                            let (rw_node_pos, rw_node_rot) = self.actor_equip_node_transform(
+                                                &ref_id,
+                                                "EquipNode.R",
+                                                rw.attach_offset,
+                                                quat_from_euler_xyz_deg(rw.attach_euler_deg),
+                                            );
+                                            let node_m = mat4_from_trs(
+                                                rw_node_pos,
+                                                rw_node_rot,
+                                                [1.0, 1.0, 1.0],
+                                            );
                                             let rot_m = mat4_from_trs(
                                                 [0.0, 0.0, 0.0],
                                                 quat_from_euler_xyz_deg(rw.grip_euler_deg),
@@ -4097,7 +4842,7 @@ impl GameSession {
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let grip_m = mat4_mul(&rot_m, &neg_grip_t);
+                                            let grip_m = mat4_mul(&node_m, &mat4_mul(&rot_m, &neg_grip_t));
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: rw.ref_id.clone(),
                                                 mesh_path: rw.mesh_path.clone(),
@@ -4131,10 +4876,10 @@ impl GameSession {
                                                 .bone_index("Forearm.L")
                                                 .or_else(|| self.assets.skeleton.bone_index("Hand.L"));
                                             if let Some(bi) = attach_i {
-                                                // Strap convex targe mid-forearm on the outer (+X) dorsal side facing outward
+                                                // Equip placement node: strap position/rotation is data on the item attachment
                                                 let arm_t = mat4_from_trs(
-                                                    [0.055, -0.13, 0.0],
-                                                    [0.0, 0.0, 0.0, 1.0],
+                                                    lw.attach_offset,
+                                                    quat_from_euler_xyz_deg(lw.attach_euler_deg),
                                                     [1.0, 1.0, 1.0],
                                                 );
                                                 let rot_m = mat4_from_trs(
@@ -4174,7 +4919,17 @@ impl GameSession {
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let grip_m = mat4_mul(&palm_t, &mat4_mul(&rot_m, &neg_grip_t));
+                                            let (node_pos, node_rot) = self.actor_equip_node_transform(
+                                                &ref_id,
+                                                "EquipNode.L",
+                                                lw.attach_offset,
+                                                quat_from_euler_xyz_deg(lw.attach_euler_deg),
+                                            );
+                                            let node_m = mat4_from_trs(node_pos, node_rot, [1.0, 1.0, 1.0]);
+                                            let grip_m = mat4_mul(
+                                                &palm_t,
+                                                &mat4_mul(&node_m, &mat4_mul(&rot_m, &neg_grip_t)),
+                                            );
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: lw.ref_id.clone(),
                                                 mesh_path: lw.mesh_path.clone(),
@@ -4204,6 +4959,36 @@ impl GameSession {
             }
             self.actor_palettes.insert(ref_id, pal);
         }
+    }
+
+    /// Equip placement node layer: if the actor's active clip keys a pseudo-bone
+    /// `EquipNode.<L|R>` (rot_deg / pos_offset like any bone track), those keys
+    /// modify the item attachment transform on top of the activator's data-driven
+    /// `attach_offset` / `attach_euler_deg`. Clips without the track are unaffected.
+    fn actor_equip_node_transform(
+        &self,
+        ref_id: &str,
+        node_bone: &str,
+        base_offset: [f32; 3],
+        base_rot: Quat,
+    ) -> ([f32; 3], Quat) {
+        let Some(player) = self.anim_players.get(ref_id) else {
+            return (base_offset, base_rot);
+        };
+        let Some(clip) = self.assets.clips.get(player.active_clip_name()) else {
+            return (base_offset, base_rot);
+        };
+        let Some((q, p)) = clip.sample_bone_quat(node_bone, player.active_clip_time()) else {
+            return (base_offset, base_rot);
+        };
+        (
+            [
+                base_offset[0] + p[0],
+                base_offset[1] + p[1],
+                base_offset[2] + p[2],
+            ],
+            quat_mul(base_rot, q),
+        )
     }
 
     pub fn evaluate_actor_palette(
@@ -4477,6 +5262,8 @@ mod tests {
             .find(|act| act.kind == ActivatorKind::Pickup)
             .expect("shield pickup activator");
         let weapon = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: shield.ref_id.clone(),
             base_editor_id: shield.base_editor_id.clone(),
             mesh_path: shield.mesh_path.clone().unwrap_or_default(),
@@ -4550,8 +5337,77 @@ mod tests {
             sess.step_frame(FIXED_DT);
         }
         let y = |id: &str| sess.world.entities.iter().find(|e| e.ref_id == id).expect(id).position[1];
-        assert!(y("menorah_north::side_table").abs() < 1e-4, "table mesh origin must stay on the floor");
-        assert!((y("menorah_north::menorah") - 0.56).abs() < 1e-4, "menorah must rest on the table top");
+        assert!(y("menorah_side_table").abs() < 1e-4, "table mesh origin must stay on the floor");
+        assert!((y("menorah_north") - 0.56).abs() < 1e-4, "menorah must rest on the table top");
+    }
+
+    #[test]
+    fn quiver_stacking_and_sticky_recovery_bonus_work() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!("oasis_quiver_{}.opak", std::process::id()));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "{:?}", rep.validation.errors);
+        let mut sess = GameSession::new(&tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool", "http://127.0.0.1:5000".to_string()).expect("session");
+        assert!(sess.world.entities.iter().any(|e| e.ref_id == "quiver_nw" && e.base_editor_id == "core:item_wooden_arrow_quiver"));
+        let start = sess.ammo_inventory.get("core:proj_wooden_arrow").copied().unwrap_or(0);
+        let stacked = sess.add_ammo("core:proj_wooden_arrow", 20);
+        assert_eq!(stacked, start + 20);
+        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.10).abs() < 1e-5);
+        sess.arrow_recovery_bonus = 0.25;
+        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.35).abs() < 1e-5);
+        sess.arrow_recovery_bonus = 1.5;
+        assert!((sess.effective_arrow_recovery_chance(0.10) - 1.0).abs() < 1e-5);
+        let _ = std::fs::remove_file(tmp_opak);
+    }
+
+    #[test]
+    fn consumables_potions_spellbooks_poisons_and_party_stack_work() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!("oasis_cons_{}.opak", std::process::id()));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "{:?}", rep.validation.errors);
+        let mut sess = GameSession::new(&tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool", "http://127.0.0.1:5000".to_string()).expect("session");
+
+        // 1. Health potion restores HP and decrements stack
+        sess.world.player_hp = 50.0;
+        assert!(sess.use_consumable_on_player("core:item_potion_health").is_ok());
+        assert!((sess.world.player_hp - 85.0).abs() < 1e-4);
+        assert_eq!(sess.consumable_inventory.get("core:item_potion_health").copied(), Some(1));
+
+        // 2. Timed stat potion boosts arrow_recovery_chance and expires after duration
+        assert!(sess.use_consumable_on_player("core:item_potion_eagle_eye").is_ok());
+        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.35).abs() < 1e-4);
+        sess.active_stat_bonuses[0].remaining_s = 0.001;
+        sess.step_frame(FIXED_DT);
+        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.10).abs() < 1e-4);
+
+        // 3. Spell book teaches player and destroys the book on use
+        assert!(sess.use_consumable_on_player("core:item_spellbook_mend").is_ok());
+        assert!(sess.known_spells.iter().any(|s| s == "core:spell_sanctuary_mend"));
+        assert!(!sess.consumable_inventory.contains_key("core:item_spellbook_mend"));
+
+        // 4. Party monster single-item held stack cap & spell teaching
+        sess.world.party.push(oasis_sim::PartyMonster {
+            uid: 99,
+            recipe_id: "core:monster_pool_slime".into(),
+            display_name: "Slime".into(),
+            species_kind: "slime".into(),
+            accent_hex: "#44AAFF".into(),
+            hp: 40.0,
+            max_hp: 40.0,
+            attack_damage: 6.0,
+            bound_mg: BTreeMap::new(),
+            summoned_ref_id: None,
+            held_item: None,
+            known_spells: Vec::new(),
+        });
+        assert!(sess.give_consumable_to_party_monster("core:item_poison_venom", 99).is_ok());
+        assert!(sess.give_consumable_to_party_monster("core:item_potion_health", 99).is_err(), "cannot hold 2 different items");
+        assert!(sess.give_consumable_to_party_monster("core:item_poison_venom", 99).is_ok());
+        assert_eq!(sess.world.party[0].held_item.as_ref().map(|h| h.count), Some(2));
+        let _ = std::fs::remove_file(tmp_opak);
     }
 
     #[test]
@@ -4635,19 +5491,27 @@ mod tests {
     fn foot_audio_triggers_only_when_ik_contact_lands() {
         let mut previous = [None, None];
         assert_eq!(
-            foot_contact_impacts(&mut previous, [true, true]),
+            foot_contact_impacts(&mut previous, [0.0, 0.0]),
             [false, false]
         );
+        // Minor clearance jitter (< LIFT_CLEARANCE_M) keeps contact planted without re-triggering.
         assert_eq!(
-            foot_contact_impacts(&mut previous, [false, true]),
+            foot_contact_impacts(&mut previous, [0.020, 0.0]),
             [false, false]
         );
+        // Lifting past LIFT_CLEARANCE_M unplants left foot.
         assert_eq!(
-            foot_contact_impacts(&mut previous, [true, true]),
+            foot_contact_impacts(&mut previous, [0.030, 0.0]),
+            [false, false]
+        );
+        // Landing back <= PLANT_CLEARANCE_M triggers impact on left foot only.
+        assert_eq!(
+            foot_contact_impacts(&mut previous, [0.008, 0.0]),
             [true, false]
         );
+        // Lifting both feet clears both contacts without firing impacts.
         assert_eq!(
-            foot_contact_impacts(&mut previous, [false, false]),
+            foot_contact_impacts(&mut previous, [0.040, 0.040]),
             [false, false]
         );
     }
@@ -4790,6 +5654,8 @@ mod tests {
             .clone();
         let sw_act = sw_ent.activators.iter().find(|a| a.equip_slot.is_some()).unwrap();
         let sword = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: sw_ent.ref_id.clone(),
             base_editor_id: sw_ent.base_editor_id.clone(),
             mesh_path: sw_ent.mesh_path.clone().unwrap_or_default(),
@@ -4812,7 +5678,7 @@ mod tests {
         );
         let (sy, cy) = sess.camera.yaw.sin_cos();
         let look_down = (-sess.camera.pitch).max(0.0);
-        let lens_fwd = 0.16 + 0.09 * look_down.sin();
+        let lens_fwd = 0.22 + 0.09 * look_down.sin();
         assert!((eye[0] - (head_pos[0] + sy * lens_fwd)).abs() < 1e-3);
         assert!((eye[1] - (head_pos[1] + 0.015 - 0.025 * look_down.sin())).abs() < 1e-3);
         assert!((eye[2] - (head_pos[2] + cy * lens_fwd)).abs() < 1e-3);
@@ -5802,7 +6668,7 @@ mod tests {
             .world
             .entities
             .iter()
-            .find(|entity| entity.ref_id == "menorah_north::menorah")
+            .find(|entity| entity.ref_id == "menorah_north")
             .expect("placed menorah");
         assert_eq!(menorah.activators.len(), 7);
         assert!(menorah
@@ -5871,7 +6737,7 @@ mod tests {
             .focused
             .as_ref()
             .expect("middle candle should be selectable");
-        assert_eq!(focused.key, "menorah_north::menorah::light_middle_candle");
+        assert_eq!(focused.key, "menorah_north::light_middle_candle");
         assert!(matches!(
             &focused.action,
             SelectionAction::ToggleCandle { .. }
@@ -5985,6 +6851,8 @@ mod tests {
 
         // 2. Shield is always LH (Right Click) and blocks on RMB while Sword in RH swings on LMB
         let shield = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "aegis_shield_display".to_string(),
             base_editor_id: "sanctuary:item_aegis_shield".to_string(),
             mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb".to_string(),
@@ -5995,6 +6863,8 @@ mod tests {
             mass_kg: 2.6,
         };
         let sword = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "short_sword_display".to_string(),
             base_editor_id: "sanctuary:item_short_sword".to_string(),
             mesh_path: "meshes/weapons/sanctuary_short_sword.glb".to_string(),
@@ -6187,6 +7057,8 @@ mod tests {
         sess.swing_timer_s = 0.0;
 
         let hammer = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "warhammer_display".to_string(),
             base_editor_id: "core:item_runed_warhammer".to_string(),
             mesh_path: "meshes/weapons/runed_warhammer.glb".to_string(),
@@ -6205,6 +7077,8 @@ mod tests {
 
         // 5. Bow aiming locks arrow onto camera crosshair (ignoring focused activator) with torso twist + lower-body pivot
         let bow = EquippedWeapon {
+            attach_offset: [0.0, 0.0, 0.0],
+            attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "recurve_bow_display".to_string(),
             base_editor_id: "sanctuary:item_recurve_bow".to_string(),
             mesh_path: "meshes/weapons/sanctuary_recurve_bow.glb".to_string(),
@@ -6348,6 +7222,368 @@ mod tests {
             fwd_ahead_of_head > 0.16,
             "1st-person lens must sit strictly in front of sneaking Head bone (got {fwd_ahead_of_head:.3}m, head={head_w:?}, eye={eye_1p:?})"
         );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn first_person_camera_head_has_no_lateral_strafe_jitter() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_fp_strafe_stability.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        sess.camera.toggle_pov();
+        assert!(sess.camera.is_first_person_view());
+
+        sess.input.on_key(KeyCode::KeyD, true);
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+            let p_pos = sess.current_player_pos();
+            let head = sess.camera_head_pos();
+            assert!(
+                (head[0] - p_pos[0]).abs() < 1e-5 && (head[2] - p_pos[2]).abs() < 1e-5,
+                "1st-person camera_head_pos X/Z must match player position without lateral sway (p={p_pos:?}, head={head:?})"
+            );
+        }
+        sess.input.on_key(KeyCode::KeyD, false);
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn first_person_camera_enters_north_alcove_with_player() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_fp_alcove_cam.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        sess.camera.toggle_pov();
+        assert!(sess.camera.is_first_person_view());
+
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 0.08, -8.2];
+        }
+        sess.camera.yaw = std::f32::consts::PI; // Facing -Z into alcove
+        sess.step_frame(FIXED_DT);
+        let p_pos = sess.current_player_pos();
+        let (eye, _) = sess.camera.compute_eye_and_target(
+            sess.camera_head_pos(),
+            sess.world.cell.bounds_m[0] * 0.5,
+        );
+        assert!(
+            p_pos[2] < -7.5 && (eye[2] - p_pos[2]).abs() < 0.35,
+            "1st-person camera eye must enter North alcove with player (p_z={}, eye_z={})",
+            p_pos[2],
+            eye[2]
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn arrow_hits_static_pillar_and_spawns_compact_pop() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_arrow_pillar_hit.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // Fire an arrow straight at pillar_nw (-4.9, 1.5, -4.9) from (-3.0, 1.5, -4.9)
+        sess.flying_arrows.push(FlyingArrow {
+            projectile_id: "core:proj_wooden_arrow".to_string(),
+            pos: [-3.0, 1.5, -4.9],
+            vel: [-36.0, 0.0, 0.0],
+            dir: [-1.0, 0.0, 0.0],
+            power: 1.0,
+            age_s: 0.0,
+            stuck: false,
+            recoverable: false,
+            recovery_chance: 0.0, // force shatter pop
+        });
+        sess.pop_bursts.clear();
+        for _ in 0..10 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert!(
+            sess.flying_arrows.is_empty(),
+            "Non-recoverable arrow hitting pillar_nw must shatter and despawn"
+        );
+        assert!(
+            !sess.pop_bursts.is_empty() && sess.pop_bursts[0].scale < 0.45,
+            "Arrow impact must spawn compact pop burst (< 0.45), got {:?}",
+            sess.pop_bursts.iter().map(|b| b.scale).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn strafe_clips_keep_pelvis_upright() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_strafe_pelvis_upright.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        let pelvis_idx = sess.assets.skeleton.bone_index("Pelvis").expect("Pelvis");
+        for clip_name in ["stroll_left", "stroll_right", "jog_left", "jog_right"] {
+            let clip = sess.assets.clips.get(clip_name).expect(clip_name);
+            for i in 0..=12 {
+                let t = clip.duration_s * (i as f32 / 12.0);
+                let pose = sess.assets.skeleton.sample_clip_pose(Some(clip), t);
+                let r = pose.local_rot[pelvis_idx];
+                // Local up vector (0,1,0) rotated by quaternion r = [x,y,z,w]
+                let up_y = 1.0 - 2.0 * (r[0] * r[0] + r[2] * r[2]);
+                assert!(
+                    up_y > 0.90,
+                    "{clip_name} at t={t:.2}s has flipped Pelvis up_y={up_y:.3}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn sprint_bump_does_not_ragdoll_sebile() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_sprint_bump_no_ragdoll.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        let seb_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "sebile_01")
+            .unwrap()
+            .position;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [seb_pos[0], seb_pos[1], seb_pos[2] + 0.45];
+        }
+        sess.player_sprinting = true;
+        sess.bump_cooldown_s = 0.0;
+        sess.input.on_key(KeyCode::KeyW, true);
+        sess.input.on_key(KeyCode::ShiftLeft, true);
+        sess.step_frame(FIXED_DT);
+        sess.input.on_key(KeyCode::KeyW, false);
+        sess.input.on_key(KeyCode::ShiftLeft, false);
+
+        let seb_ai = sess
+            .xpbd
+            .actors
+            .iter()
+            .position(|a| a.ref_id == "sebile_01")
+            .unwrap();
+        assert!(
+            !sess.xpbd.actors[seb_ai].is_ragdolled(),
+            "Sprinting bump must not ragdoll Sebile"
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn grabbing_actor_shows_tug_prompt_and_gently_tugs_without_ragdoll() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_actor_gentle_tug.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // Place visitor close in front of Sebile and verify selection shows Tug (not Lift).
+        let seb_start = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "sebile_01")
+            .unwrap()
+            .position;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [seb_start[0], seb_start[1], seb_start[2] + 1.4];
+        }
+        sess.camera.yaw = std::f32::consts::PI; // Facing -Z toward Sebile
+        sess.camera.pitch = -0.05;
+        sess.step_frame(FIXED_DT);
+        if let Some(focused) = &sess.selection.focused {
+            if focused.host_ref_id == "sebile_01" {
+                assert_eq!(focused.item_info.as_deref(), Some("Hold F: Tug"));
+            }
+        }
+
+        // Latch grab onto Sebile's chest and step while walking away to tug her gently.
+        let seb_ai = sess
+            .xpbd
+            .actors
+            .iter()
+            .position(|a| a.ref_id == "sebile_01")
+            .unwrap();
+        let chest_b = sess.xpbd.actors[seb_ai].body_indices[2];
+        sess.xpbd.grab_tether = Some(oasis_core::xpbd::GrabTether {
+            body_idx: chest_b,
+            local_anchor: [0.0; 3],
+            target_world: [seb_start[0], seb_start[1] + 1.1, seb_start[2] + 1.2],
+            compliance: 0.00005,
+            damping: 14.0,
+        });
+        sess.grab_latched = true;
+        sess.grab_dist = 1.2;
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [seb_start[0], seb_start[1], seb_start[2] + 2.0];
+        }
+        sess.camera.yaw = std::f32::consts::PI; // Facing -Z toward Sebile
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+        }
+        let seb_after = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "sebile_01")
+            .unwrap()
+            .position;
+        assert!(
+            !sess.xpbd.actors[seb_ai].is_ragdolled(),
+            "Gentle tug must not ragdoll Sebile"
+        );
+        assert!(
+            seb_after[2] > seb_start[2] + 0.05,
+            "Gentle tug should pull Sebile toward target_world (+Z): start={seb_start:?}, after={seb_after:?}"
+        );
+        let seb_clip = sess.anim_players["sebile_01"].active_clip.as_str();
+        assert!(
+            seb_clip == "stroll_fwd" || seb_clip == "wade_fwd",
+            "Tugged actor should step with walking locomotion + foot IK, got clip '{seb_clip}'"
+        );
+
+        // Moving too far away (> 2.6m) breaks the tug automatically.
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [seb_after[0], seb_after[1], seb_after[2] + 3.5];
+        }
+        sess.step_frame(FIXED_DT);
+        assert!(
+            !sess.grab_latched && sess.xpbd.grab_tether.is_none(),
+            "Tug must break when player moves too far away"
+        );
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn stone_door_stays_sealed_and_blocks_south_wall() {
+        let tmp_opak = std::env::temp_dir().join("oasis_test_stone_door_sealed.opak");
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        assert_eq!(rep.record_counts.get("Cell").copied(), Some(1));
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        let door = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "door_interior_castle")
+            .expect("door_interior_castle");
+        assert!(!door.state_open, "Sanctuary stone door must start sealed");
+
+        let (blocked_xz, floor_y) = sess.xpbd.clamp_chamber_walkable([0.0, 8.2], 0.0, 0.34);
+        assert!(
+            blocked_xz[1] < 6.7,
+            "Sealed South wall & stone door must keep player inside Sanctuary, got z={}",
+            blocked_xz[1]
+        );
+        assert!(floor_y >= 0.0, "Chamber floor_y must stay >= 0.0, got {floor_y}");
         let _ = std::fs::remove_file(&tmp_opak);
     }
 }

@@ -512,6 +512,7 @@ def _update_program_references(old_id: str, new_id: str, new_name: str = None):
 def _get_current_status():
     """Build the combined connection status payload."""
     from sanctuary.runners import local_server
+    from sanctuary.runners.program import get_active_session
     is_remote_configured, _, remote_cloud_url = remote_configuration()
     
     # Load temperature dynamically
@@ -541,6 +542,7 @@ def _get_current_status():
         "local_online": local_server.check_local_server_status(),
         "temperature": temperature,
         "active_program": get_active_program(),
+        "active_session": get_active_session(),
         "programs": valid_programs,
         "env_path": os.path.abspath(str(env_path)),
     }

@@ -20,6 +20,7 @@ rand_core = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+rhai = { version = "1", features = ["sync", "serde"] }
 tiny_http = "0.12"
 oasis-core = { path = "crates/oasis-core" }
 forge-pack = { path = "crates/forge-pack" }

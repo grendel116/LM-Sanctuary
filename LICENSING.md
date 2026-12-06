@@ -1,13 +1,17 @@
 # LM-Sanctuary Licensing, Attribution & Legal Notices
 
-**LM-Sanctuary** (including **Sanctuary Browser**, **Oasis Engine**, and **Oasis Builder**) is sovereign free software combining LM-Sanctuary's Fediverse/Matrix social client, local AI node, and Rust/WebGPU 3D engine with Mozilla's Gecko platform, [SillyTavern](https://github.com/SillyTavern/SillyTavern) interoperability schemas, and [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
+## ⚖️ Legal Notice
+
+**LM-Sanctuary** (including **Sanctuary Browser**, **Oasis Engine**, and **Oasis Builder**) is an unofficial, non-commercial, personal project created strictly for educational and hobbyist purposes. It is not affiliated with, endorsed by, or sponsored by any of the involved component creators, which use a variety of copyleft and permissive licenses. All third-party intellectual property is attributed to its respective owners.
+
+Original LM-Sanctuary code and clean-room assets are dedicated to the public domain under **`CC0-1.0`** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)). When distributed as a combined work with embedded copyleft components—Mozilla's Gecko platform, [SillyTavern](https://github.com/SillyTavern/SillyTavern) interoperability schemas, [ComfyUI](https://github.com/comfyanonymous/ComfyUI), and optional Ultralytics—the combined distribution is licensed under **`AGPL-3.0-or-later`** ([LICENSE](./LICENSE)) with no additional restrictions beyond the upstream licenses.
 
 ---
 
 ## 1. License Matrix
 
-- **LM-Sanctuary Core, Oasis Engine, Oasis Builder, Web/Mobile Client & Sanctuary Browser Host (`AGPL-3.0-or-later`)**:
-  - `packages/{shell,sanctuary,browser,fediverse,oasis}/`, `packages/oasis/engine/crates/{oasis-core,forge-pack,oasis-sim,oasis-mcp,oasis-game}/`, `android/`, and Sanctuary's native Gecko host modules (`packages/browser/gecko/chrome/`) are licensed under the **GNU Affero General Public License, version 3 or (at your option) any later version** ([LICENSE](./LICENSE)).
+- **Original LM-Sanctuary Core, Oasis Engine, Oasis Builder, Web/Mobile Client & Sanctuary Browser Host (`CC0-1.0` standalone; `AGPL-3.0-or-later` as combined work)**:
+  - Original code in `packages/{shell,sanctuary,browser,fediverse,oasis}/` (excluding `packages/sanctuary/core/comfy_engine/`), `packages/oasis/engine/crates/{oasis-core,forge-pack,oasis-sim,oasis-mcp,oasis-game}/`, `android/`, and Sanctuary's native Gecko host modules (`packages/browser/gecko/chrome/`) is dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)). The combined distribution integrating `comfy_engine/`, Gecko, and optional `ultralytics` is distributed under the **GNU Affero General Public License, version 3 or (at your option) any later version** ([LICENSE](./LICENSE)).
 - **Embedded ComfyUI Diffusion Engine (`GPL-3.0`)**:
   - The embedded diffusion workflow engine in `packages/sanctuary/core/comfy_engine/` is derived from [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and remains licensed under the **GNU General Public License v3.0** ([LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt)), combined with LM-Sanctuary's AGPLv3 node under **GNU AGPLv3 Section 13, paragraph 2**.
 - **Ultralytics Vision Detector (`AGPL-3.0`)**:
@@ -16,8 +20,8 @@
   - LM-Sanctuary interoperates with [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0`) PNG/`chara_card_v2`/`chara_card_v3` character cards and World Info `.json` lorebook schemas ([Character Card V2/V3 specification](https://github.com/kwaroran/character-card-spec-v3), `MIT` / public specification) inside `packages/sanctuary/`.
 - **Mozilla Gecko / Firefox ESR / GeckoView Components (`MPL-2.0`)**:
   - Upstream Firefox ESR, Mozilla `GeckoView`, and Mozilla-derived patches used in `packages/browser/gecko/` remain licensed under the **Mozilla Public License 2.0** ([LICENSES/MPL-2.0.txt](./LICENSES/MPL-2.0.txt)), combined into an AGPLv3 Larger Work per **MPL-2.0 Section 3.3**.
-- **In-App KDBX 4.0 Vault & KeePassXC-Protocol Interoperability (`AGPL-3.0-or-later`)**:
-  - Built-in encrypted password, API-key, social/Matrix token, and `.kdbx` master-key escrow support (`packages/shell/vault/keepassxc_client.py`, `packages/shell/routes/keepassxc.py`) uses a clean-room KDBX 4.0 (Argon2id + ChaCha20/AES-256-CBC + HMAC-SHA256) and NaCl `crypto_box` implementation under LM-Sanctuary's `AGPL-3.0-or-later` license, keeping `.kdbx` vaults portable with KeePassXC and KeePassDX.
+- **In-App KDBX 4.0 Vault & KeePassXC-Protocol Interoperability (`CC0-1.0`)**:
+  - Built-in encrypted password, API-key, social/Matrix token, and `.kdbx` master-key escrow support (`packages/shell/vault/keepassxc_client.py`, `packages/shell/routes/keepassxc.py`) uses a clean-room KDBX 4.0 (Argon2id + ChaCha20/AES-256-CBC + HMAC-SHA256) and NaCl `crypto_box` implementation dedicated under `CC0-1.0`, keeping `.kdbx` vaults portable with KeePassXC and KeePassDX.
 - **Oasis 3D Engine & Oasis Builder Rust Dependencies (`MIT` / `Apache-2.0` / `CC0-1.0`)**:
   - `wgpu` & `naga` (`MIT OR Apache-2.0`, Copyright (c) gfx-rs developers)
   - `winit` (`Apache-2.0`, Copyright (c) The winit contributors)
@@ -43,16 +47,17 @@
 
 ## 2. Clean-Room 3D Assets & Local BYO Asset Policy
 
-- **Bundled Oasis Assets (`AGPL-3.0-or-later`)**: Every bundled `.glb` mesh, `.png` skin/eye texture, `.wgsl` shader, and YAML Form/plugin definition (`core.oesm`, `sanctuary.oesp`, `shader_preset.oesl`) generated by `forge-pack init-assets` (`packages/oasis/engine/crates/oasis-core/src/{mesh_gen,actor_sculpt,texture_gen,skeleton}.rs`) is original, clean-room procedural code/data authored for LM-Sanctuary.
+- **Bundled Oasis Assets (`CC0-1.0`)**: Every bundled `.glb` mesh, `.png` skin/eye texture, `.wgsl` shader, and YAML Form/plugin definition (`core.oesm`, `sanctuary.oesp`, `shader_preset.oesl`) generated by `forge-pack init-assets` (`packages/oasis/engine/crates/oasis-core/src/{mesh_gen,actor_sculpt,texture_gen,skeleton}.rs`) is original, clean-room procedural code/data authored for LM-Sanctuary and dedicated under `CC0-1.0` ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)).
 - **User-Supplied Local Imports (Never Redistributed)**: Optional local conversion utilities (such as Blender `.glb` import bridges) exist solely so users who own licensed local copies of compatible games, mods, or DCC rigs can convert assets on their own machine for personal local use. Output paths for user-imported assets (`packages/oasis/plugins/local_bodies.oesp/` and `packages/oasis/plugins/core.oesm/meshes/actors/humanoid/animations/*.anim.glb`) are gitignored and **must never be committed or redistributed** without explicit license permission from their respective copyright holders.
 - **MakeHuman CC0 Reference Pose Pack (`CC0-1.0`)**: `packages/oasis/poses/{MakeHumanPoses.glb,makehuman_poses_cc0.json}` bundles 99 public-domain reference poses from [MakeHuman System Poses](https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_poses.html) and MakeHuman Community pose packs ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)), pre-retargeted to Oasis's 20-bone humanoid rig for authoring Animation Forms.
+- **Bundled Oasis CC0 Sound Effects & Ambience (`CC0-1.0`)**: Public-domain `.wav` ambience and SFX clips in `packages/oasis/plugins/core.oesm/sound/` are `CC0-1.0` ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)).
 - **Model Weights**: AI/ML model checkpoints (`.gguf`, `.safetensors`, `.onnx`) are not distributed in this repository and remain subject to the upstream model licenses chosen by the user when downloaded.
 
 ---
 
 ## 3. Attribution, Non-Affiliation & Trademarks
 
-- Copyright (C) 2026 Davy & Sebile
+- Original LM-Sanctuary code & clean-room assets: dedicated to the public domain (`CC0-1.0`) by Davy & Sebile (2026).
 
 LM-Sanctuary, Sanctuary Browser, Oasis Engine, and **Oasis Builder** are independent open-source projects and are **not affiliated with, endorsed by, or sponsored by**:
 - The Mozilla Foundation (*Firefox*, *Gecko*, *GeckoView*)

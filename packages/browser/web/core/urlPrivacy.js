@@ -5,7 +5,9 @@
  * and configurable search resolution (with zero forced default engine).
  */
 
-export const NEWTAB_URL = 'sanctuary://newtab';
+import { NEWTAB_URL, isSanctuaryUri, parseSanctuaryUri } from '#shell/core/sanctuaryUri.js';
+
+export { NEWTAB_URL };
 
 export const SEARCH_ENGINES = Object.freeze([
   { id: 'duckduckgo', label: 'DuckDuckGo', alias: '@ddg', aliases: ['ddg', 'duckduckgo'], template: 'https://duckduckgo.com/?q=%s' },
@@ -87,7 +89,7 @@ function isTrackingParam(name) {
  */
 export function stripTrackingParams(rawUrl) {
   const input = String(rawUrl || '').trim();
-  if (!input || input === NEWTAB_URL) return input;
+  if (!input || isSanctuaryUri(input)) return input;
   let parsed;
   try {
     parsed = new URL(input);
@@ -187,6 +189,10 @@ export function resolveAddressBarInput(rawInput, { searchConfig = {}, stripTrack
   const trimmed = String(rawInput || '').trim();
   if (!trimmed || trimmed === NEWTAB_URL) {
     return { kind: 'newtab', url: NEWTAB_URL };
+  }
+  const sanctuaryParsed = parseSanctuaryUri(trimmed);
+  if (sanctuaryParsed) {
+    return { kind: 'sanctuary_uri', parsed: sanctuaryParsed, url: sanctuaryParsed.uri };
   }
 
   const atMatch = /^@([a-z0-9_-]+)\s+(.+)$/i.exec(trimmed);
@@ -292,7 +298,7 @@ export function getSearchEngineLabel(searchConfig = {}) {
  */
 export function extractHostname(rawUrl) {
   const input = String(rawUrl || '').trim();
-  if (!input || input === NEWTAB_URL) return '';
+  if (!input || isSanctuaryUri(input)) return '';
   try {
     const parsed = new URL(input);
     return parsed.hostname.toLowerCase();

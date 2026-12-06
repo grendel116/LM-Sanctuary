@@ -260,6 +260,10 @@ export function evaluateMorphedGlb(parsed, morphWeights = null) {
   };
 }
 
+export function getCachedParsedGlb(virtualPath) {
+  return virtualPath ? (meshCache.get(virtualPath) || null) : null;
+}
+
 export async function fetchGlbMesh(virtualPath) {
   if (!virtualPath) return null;
   if (meshCache.has(virtualPath)) return meshCache.get(virtualPath);

@@ -224,6 +224,7 @@ export function openVoiceCallOverlay({
       statusEl.textContent = `${programName} is thinking...`;
 
       const chatRes = await sendChat({
+        program_id: programId || undefined,
         session_id: `${sessionId}_voice`,
         message: userText,
         is_voice_call: true,

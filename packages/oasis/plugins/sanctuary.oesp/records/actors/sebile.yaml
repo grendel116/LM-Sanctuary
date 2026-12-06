@@ -29,8 +29,10 @@ data:
     controller: "program"
     program_id: "sebile"
     default_posture: "sitting_poolside"
-    packages:
-      - "sanctuary:pkg_sebile_package"
+    packages: []
+  scripts:
+    - id: "sanctuary:script_sebile_mind"
+      params: {}
   body_parts:
     body:
       material_mg: { Bio: 44000000, H2O: 11000000, Ca: 3200000 }

@@ -7064,9 +7064,9 @@ progress.threads-import-progress::-moz-progress-bar {
 }
 
 .oasis-object-dock {
-  flex: 0 0 38%;
+  flex: 0 0 46%;
   min-inline-size: 260px;
-  max-inline-size: 58%;
+  max-inline-size: 75%;
 }
 
 .oasis-col-splitter {
@@ -7080,9 +7080,17 @@ progress.threads-import-progress::-moz-progress-bar {
   background: rgba(168, 85, 247, 0.35);
 }
 
-.oasis-right-stack {
+.oasis-main-stack {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.oasis-bottom-row {
+  display: flex;
+  flex-direction: row;
   flex: 1 1 auto;
   min-inline-size: 0;
   min-block-size: 0;

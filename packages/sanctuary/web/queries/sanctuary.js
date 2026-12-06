@@ -80,8 +80,10 @@ export function createStatusEventSource(opts = {}) {
 // Chat & tool approval lifecycle
 
 export function fetchHistory(sessionId = 'default', opts = {}) {
-  const qs = new URLSearchParams({ session_id: sessionId }).toString();
-  return requestNode(`/history?${qs}`, opts);
+  const { programId, ...reqOpts } = opts || {};
+  const params = new URLSearchParams({ session_id: sessionId });
+  if (programId) params.set('program_id', programId);
+  return requestNode(`/history?${params.toString()}`, reqOpts);
 }
 
 export function fetchGenerationStatus(sessionId = 'default', opts = {}) {
@@ -142,10 +144,14 @@ export function continueGeneration(payload = {}, opts = {}) {
 }
 
 export function resetSession(sessionId = 'default', opts = {}) {
+  const { programId, ...reqOpts } = opts || {};
   return requestNode('/reset', {
     method: 'POST',
-    json: { session_id: sessionId },
-    ...opts,
+    json: {
+      session_id: sessionId,
+      ...(programId ? { program_id: programId } : {}),
+    },
+    ...reqOpts,
   });
 }
 

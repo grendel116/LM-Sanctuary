@@ -60,12 +60,75 @@ pub struct ColliderDef {
 #[serde(rename_all = "snake_case")]
 pub enum ParticleCollisionPolicy {
     None,
+    Collide,
+    KillOnHit,
+    Stick,
 }
 
 impl Default for ParticleCollisionPolicy {
     fn default() -> Self {
         Self::None
     }
+}
+
+fn default_particle_restitution() -> f32 {
+    0.25
+}
+
+fn default_particle_friction() -> f32 {
+    0.6
+}
+
+fn default_particle_radius() -> f32 {
+    0.02
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_ammo_count() -> u32 {
+    20
+}
+
+fn default_arrow_recovery_chance() -> f32 {
+    0.10
+}
+
+fn default_consumable_max_stack() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsumableKind {
+    Potion,
+    SpellBook,
+    Poison,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumableSpec {
+    pub kind: ConsumableKind,
+    #[serde(default)]
+    pub effects: Vec<EffectEntry>,
+    #[serde(default)]
+    pub stat_bonus_key: Option<String>,
+    #[serde(default)]
+    pub teaches_spell_id: Option<String>,
+    #[serde(default = "default_consumable_max_stack")]
+    pub max_hold_stack: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AmmoSpec {
+    pub projectile_id: String,
+    #[serde(default = "default_ammo_count")]
+    pub count: u32,
+    #[serde(default = "default_arrow_recovery_chance")]
+    pub recovery_chance: f32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,29 +163,6 @@ pub struct SubstanceDef {
     pub cohesion: f32,
 }
 
-/// An open container volume (bucket, trough, pool, or a whole room). Placed
-/// at the volume's center; `size` is the full interior in meters.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BasinDef {
-    pub size: [f32; 3],
-    pub substance: String,
-    /// 0.0 = empty, 1.0 = full.
-    #[serde(default)]
-    pub initial_fill: f32,
-}
-
-/// Drains a fixed budget of a Substance into whichever Basin lies below it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct FluidEmitterDef {
-    pub substance: String,
-    pub flow_lps: f32,
-    pub budget_l: f32,
-    #[serde(default)]
-    pub initial_velocity_mps: [f32; 3],
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ParticleEmitterDef {
@@ -131,6 +171,7 @@ pub struct ParticleEmitterDef {
     pub initial_velocity_mps: [f32; 3],
     #[serde(default)]
     pub velocity_spread_mps: [f32; 3],
+    #[serde(default)]
     pub acceleration_mps2: [f32; 3],
     pub size_start_m: f32,
     pub size_end_m: f32,
@@ -142,7 +183,83 @@ pub struct ParticleEmitterDef {
     pub temperature_k: f32,
     #[serde(default)]
     pub collision_policy: ParticleCollisionPolicy,
+    #[serde(default)]
+    pub gravity_scale: f32,
+    #[serde(default = "default_particle_restitution")]
+    pub restitution: f32,
+    #[serde(default = "default_particle_friction")]
+    pub friction: f32,
+    #[serde(default)]
+    pub drag: f32,
+    #[serde(default = "default_particle_radius")]
+    pub particle_radius_m: f32,
+    #[serde(default)]
+    pub substance: Option<String>,
+    #[serde(default)]
+    pub impact_emitter: Option<String>,
     pub max_particles: usize,
+}
+
+impl Default for ParticleEmitterDef {
+    fn default() -> Self {
+        Self {
+            emission_rate_hz: 24.0,
+            lifetime_s: 1.0,
+            initial_velocity_mps: [0.0, 1.0, 0.0],
+            velocity_spread_mps: [0.1, 0.1, 0.1],
+            acceleration_mps2: [0.0, 0.0, 0.0],
+            size_start_m: 0.04,
+            size_end_m: 0.01,
+            color_start_rgba: [1.0, 1.0, 1.0, 1.0],
+            color_end_rgba: [1.0, 1.0, 1.0, 0.0],
+            emissive: 0.0,
+            temperature_k: 293.15,
+            collision_policy: ParticleCollisionPolicy::None,
+            gravity_scale: 0.0,
+            restitution: default_particle_restitution(),
+            friction: default_particle_friction(),
+            drag: 0.0,
+            particle_radius_m: default_particle_radius(),
+            substance: None,
+            impact_emitter: None,
+            max_particles: 32,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EffectEntry {
+    pub effect_id: String,
+    #[serde(default = "default_one_f32")]
+    pub magnitude: f32,
+    #[serde(default)]
+    pub area_m: f32,
+    #[serde(default)]
+    pub duration_s: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MagicEffectArchetype {
+    Impulse,
+    DamageHealth,
+    RestoreHealth,
+    RestoreStamina,
+    RestoreMagicka,
+    Light,
+    Telekinesis,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MagicEffectDelivery {
+    SelfOnly,
+    Touch,
+    Cone,
+    Projectile,
+    Area,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,22 +305,16 @@ pub struct AnimKeyframeRecord {
 pub enum RecordType {
     Keyword,
     ResourcePoolDef,
-    Prefab,
     Object,
-    Activator,
     Item,
     Actor,
     Skeleton,
     BodyPhysics,
     Animation,
     Monster,
-    BehaviorPackage,
-    BehaviorAction,
     Light,
     ParticleEmitter,
     Substance,
-    Basin,
-    FluidEmitter,
     Soundscape,
     SoundEffect,
     BuildingPiece,
@@ -211,7 +322,6 @@ pub enum RecordType {
     WeatherProfile,
     LocationGrade,
     WindProfile,
-    Spell,
     ShaderFeatureOverride,
 }
 
@@ -312,6 +422,10 @@ pub struct ObjectActivator {
     #[serde(default)]
     pub grip_euler_deg: [f32; 3],
     #[serde(default)]
+    pub attach_offset: [f32; 3],
+    #[serde(default)]
+    pub attach_euler_deg: [f32; 3],
+    #[serde(default)]
     pub sound_effects: BTreeMap<String, String>,
     #[serde(default)]
     pub target_light_ref_id: Option<String>,
@@ -329,6 +443,10 @@ pub struct ActivatorAttachment {
     pub offset: [f32; 3],
     #[serde(default)]
     pub facing_yaw_deg: f32,
+    #[serde(default)]
+    pub attach_offset: [f32; 3],
+    #[serde(default)]
+    pub attach_euler_deg: [f32; 3],
     #[serde(default)]
     pub target_light_ref_id: Option<String>,
     #[serde(default)]
@@ -593,10 +711,8 @@ pub struct PlacedRef {
     pub light_enabled: Option<bool>,
     #[serde(default)]
     pub particle_enabled: Option<bool>,
-    #[serde(default)]
-    pub prefab_root: Option<String>,
-    #[serde(default)]
-    pub prefab_activators: Option<Vec<PrefabActivatorAttachment>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<crate::scripts::ScriptAttachment>,
 }
 
 fn default_scale() -> f32 {
@@ -706,32 +822,25 @@ fn default_crossfade_s() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PrefabMember {
-    pub ref_id: String,
+#[serde(deny_unknown_fields)]
+pub struct InlineLight {
+    pub id: String,
     pub base: String,
     #[serde(default)]
     pub offset_m: [f32; 3],
-    #[serde(default)]
-    pub rotation_deg: [f32; 3],
-    #[serde(default = "default_scale")]
-    pub scale: f32,
-    #[serde(default)]
-    pub disabled: bool,
-    #[serde(default)]
-    pub light_enabled: Option<bool>,
-    #[serde(default)]
-    pub particle_enabled: Option<bool>,
-    #[serde(default)]
-    pub activators: Vec<PrefabActivatorAttachment>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct PrefabActivatorAttachment {
+pub struct InlineParticle {
     pub id: String,
-    pub activator: String,
+    pub base: String,
     #[serde(default)]
-    pub offset: [f32; 3],
+    pub offset_m: [f32; 3],
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -745,11 +854,6 @@ pub enum ResolvedRecordData {
     ResourcePoolDef {
         bucket: PoolBucket,
         label: String,
-    },
-    Prefab {
-        display_name: String,
-        #[serde(default)]
-        members: Vec<PrefabMember>,
     },
     Object {
         #[serde(default)]
@@ -765,23 +869,15 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         light: Option<String>,
         #[serde(default)]
+        lights: Vec<InlineLight>,
+        #[serde(default)]
+        particles: Vec<InlineParticle>,
+        #[serde(default)]
         collision_flags: u32,
         #[serde(default)]
         colliders: Vec<ColliderDef>,
-    },
-    Activator {
-        activator_kind: ActivatorKind,
-        prompt: String,
-        #[serde(default)]
-        posture: Option<String>,
-        #[serde(default)]
-        equip_slot: Option<EquipSlot>,
-        #[serde(default)]
-        weapon_class: Option<WeaponClass>,
-        #[serde(default)]
-        grip_euler_deg: [f32; 3],
-        #[serde(default)]
-        sound_effects: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scripts: Vec<crate::scripts::ScriptAttachment>,
     },
     Item {
         item_class: String,
@@ -801,6 +897,16 @@ pub enum ResolvedRecordData {
         creation_rule: Option<CreationRule>,
         #[serde(default)]
         colliders: Vec<ColliderDef>,
+        #[serde(default)]
+        ammo: Option<AmmoSpec>,
+        #[serde(default)]
+        consumable: Option<ConsumableSpec>,
+        #[serde(default)]
+        lights: Vec<InlineLight>,
+        #[serde(default)]
+        particles: Vec<InlineParticle>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scripts: Vec<crate::scripts::ScriptAttachment>,
     },
     BuildingPiece {
         #[serde(default)]
@@ -821,6 +927,8 @@ pub enum ResolvedRecordData {
         parts: BTreeMap<String, PartComposition>,
         #[serde(default)]
         activators: Vec<ActivatorAttachment>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scripts: Vec<crate::scripts::ScriptAttachment>,
     },
     Actor {
         display_name: String,
@@ -848,6 +956,8 @@ pub enum ResolvedRecordData {
         wing_span_m: Option<f32>,
         #[serde(default)]
         accent_hex: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scripts: Vec<crate::scripts::ScriptAttachment>,
     },
     Skeleton {
         #[serde(default)]
@@ -891,24 +1001,6 @@ pub enum ResolvedRecordData {
         description: String,
         parts: BTreeMap<String, PartComposition>,
     },
-    BehaviorPackage {
-        display_name: String,
-        /// Fallback brain applied to every step that has none of its own.
-        #[serde(default)]
-        slm_brain: Option<SlmBrainConfig>,
-        /// Ordered priority stack; first step whose conditions hold runs.
-        /// Required (no default) so pre-`steps` flat packages fail loudly
-        /// at compile instead of silently doing nothing.
-        steps: Vec<BehaviorStep>,
-    },
-    BehaviorAction {
-        display_name: String,
-        procedure: PackageProcedure,
-        #[serde(default)]
-        curious: bool,
-        #[serde(default)]
-        special: bool,
-    },
     Light {
         display_name: String,
         #[serde(default)]
@@ -934,12 +1026,6 @@ pub enum ResolvedRecordData {
     },
     Substance {
         definition: SubstanceDef,
-    },
-    Basin {
-        definition: BasinDef,
-    },
-    FluidEmitter {
-        definition: FluidEmitterDef,
     },
     Soundscape {
         #[serde(default)]
@@ -974,6 +1060,15 @@ pub enum ResolvedRecordData {
         soundscape: Option<String>,
         #[serde(default)]
         placed_refs: Vec<PlacedRef>,
+        /// Position of this cell's local origin in the shared seamless world
+        /// frame. The loading cell's own frame is the anchor ([0,0,0]); linked
+        /// cells are translated by their `world_origin_m` so neighbors share
+        /// one continuous coordinate space with no teleport or fade.
+        #[serde(default)]
+        world_origin_m: Option<[f32; 3]>,
+        /// Neighbor Cell editor_ids that stream into the same SimWorld.
+        #[serde(default)]
+        linked_cells: Vec<String>,
     },
     WeatherProfile {
         sky_rayleigh: f32,
@@ -1006,18 +1101,6 @@ pub enum ResolvedRecordData {
         transient_wind_influence: f32,
         leaf_transient_flutter_max: f32,
     },
-    Spell {
-        #[serde(default)]
-        display_name: Option<String>,
-        magicka_cost: f32,
-        cooldown_s: f32,
-        range_m: f32,
-        cone_cos: f32,
-        impulse: f32,
-        lift: f32,
-        monster_damage: f32,
-        burst_scale: f32,
-    },
     ShaderFeatureOverride {
         feature: String,
         enabled: bool,
@@ -1041,63 +1124,10 @@ pub struct ResolvedRecord {
 }
 
 pub fn resolve_activator_attachments(
-    attachments: &[ActivatorAttachment],
-    records: &[ResolvedRecord],
+    _attachments: &[ActivatorAttachment],
+    _records: &[ResolvedRecord],
 ) -> Result<Vec<ObjectActivator>, String> {
-    attachments
-        .iter()
-        .map(|attachment| {
-            let record = records
-                .iter()
-                .find(|record| {
-                    record.editor_id == attachment.activator && !record.deleted && !record.disabled
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "Activator '{}' referenced by '{}' is missing or disabled",
-                        attachment.activator, attachment.id
-                    )
-                })?;
-            let ResolvedRecordData::Activator {
-                activator_kind,
-                prompt,
-                posture,
-                equip_slot,
-                weapon_class,
-                grip_euler_deg,
-                sound_effects,
-            } = &record.data
-            else {
-                return Err(format!(
-                    "Record '{}' referenced by activator attachment '{}' is not an Activator",
-                    attachment.activator, attachment.id
-                ));
-            };
-            if *activator_kind == ActivatorKind::LightCandle
-                && (attachment.target_light_ref_id.is_none()
-                    || attachment.target_emitter_ref_id.is_none())
-            {
-                return Err(format!(
-                    "Light-candle activator '{}' must reference both a light and a particle emitter",
-                    attachment.id
-                ));
-            }
-            Ok(ObjectActivator {
-                id: attachment.id.clone(),
-                kind: *activator_kind,
-                offset: attachment.offset,
-                facing_yaw_deg: attachment.facing_yaw_deg,
-                posture: posture.clone(),
-                equip_slot: *equip_slot,
-                weapon_class: *weapon_class,
-                grip_euler_deg: *grip_euler_deg,
-                sound_effects: sound_effects.clone(),
-                target_light_ref_id: attachment.target_light_ref_id.clone(),
-                target_emitter_ref_id: attachment.target_emitter_ref_id.clone(),
-                prompt: prompt.clone(),
-            })
-        })
-        .collect()
+    Ok(Vec::new())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1120,12 +1150,8 @@ pub struct SelectionPriorityConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ActivatorAttachment, RecordType, ResolvedRecord, ResolvedRecordData,
-        resolve_activator_attachments,
-    };
+    use super::ResolvedRecordData;
     use super::collision::*;
-    use crate::form_id::FormId;
 
     #[test]
     fn collision_rotate_yaw_pinned() {
@@ -1196,47 +1222,6 @@ mod tests {
         assert!(serde_json::from_value::<super::WalkSurfaceDef>(bad).is_err());
         let good = serde_json::json!({ "start_y_m": 0.0, "end_y_m": 3.0, "plane_delta": 1 });
         assert!(serde_json::from_value::<super::WalkSurfaceDef>(good).is_ok());
-    }
-
-    #[test]
-    fn behavior_action_cues_are_independent_and_default_off() {
-        for (curious, special) in [
-            (false, false),
-            (true, false),
-            (false, true),
-            (true, true),
-        ] {
-            let data = serde_json::json!({
-                "kind": "behavior_action",
-                "display_name": "Test action",
-                "procedure": { "type": "idle" },
-                "curious": curious,
-                "special": special,
-            });
-            let parsed: ResolvedRecordData = serde_json::from_value(data).unwrap();
-            assert!(matches!(
-                parsed,
-                ResolvedRecordData::BehaviorAction {
-                    curious: parsed_curious,
-                    special: parsed_special,
-                    ..
-                } if parsed_curious == curious && parsed_special == special
-            ));
-        }
-
-        let legacy = serde_json::json!({
-            "kind": "behavior_action",
-            "display_name": "Legacy action",
-            "procedure": { "type": "idle" },
-        });
-        assert!(matches!(
-            serde_json::from_value::<ResolvedRecordData>(legacy).unwrap(),
-            ResolvedRecordData::BehaviorAction {
-                curious: false,
-                special: false,
-                ..
-            }
-        ));
     }
 
     #[test]
@@ -1332,40 +1317,6 @@ mod tests {
             object_roundtrip["activators"][0]["activator"],
             "core:activator_sit_lounge"
         );
-
-        let activator = ResolvedRecord {
-            form_id: FormId(1),
-            editor_id: "core:activator_sit_lounge".to_string(),
-            record_type: RecordType::Activator,
-            disabled: false,
-            deleted: false,
-            keywords: Vec::new(),
-            defining_plugin: "core".to_string(),
-            winning_plugin: "core".to_string(),
-            override_chain: vec!["core".to_string()],
-            data: serde_json::from_value(serde_json::json!({
-                "kind": "activator",
-                "activator_kind": "sit",
-                "posture": "sitting_lounge",
-                "prompt": "Sit on Lounge"
-            }))
-            .unwrap(),
-        };
-        let resolved = resolve_activator_attachments(
-            &[ActivatorAttachment {
-                id: "seat_left".to_string(),
-                activator: "core:activator_sit_lounge".to_string(),
-                offset: [-0.8, 0.11, 0.16],
-                facing_yaw_deg: 0.0,
-                target_light_ref_id: None,
-                target_emitter_ref_id: None,
-            }],
-            &[activator],
-        )
-        .unwrap();
-        assert_eq!(resolved[0].kind, super::ActivatorKind::Sit);
-        assert_eq!(resolved[0].posture.as_deref(), Some("sitting_lounge"));
-        assert_eq!(resolved[0].prompt, "Sit on Lounge");
     }
 }
 

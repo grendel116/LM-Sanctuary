@@ -1,6 +1,7 @@
 use crate::{synthesize_material_from_parts, MaterialGpuState, MoveGait, SimEntity, SimWorld, FIXED_DT};
 use oasis_core::form_id::FormId;
 use oasis_core::pools::PoolBucket;
+use oasis_core::records::ConsumableKind;
 use oasis_core::skeleton::quat_from_euler_xyz_deg;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,6 +35,16 @@ pub enum MonsterAllegiance {
     Wild,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HeldConsumableStack {
+    pub item_id: String,
+    pub display_name: String,
+    pub kind: ConsumableKind,
+    pub count: u32,
+    pub max_stack: u32,
+    pub magnitude: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartyMonster {
     pub uid: u32,
@@ -46,6 +57,10 @@ pub struct PartyMonster {
     pub attack_damage: f32,
     pub bound_mg: BTreeMap<String, u64>,
     pub summoned_ref_id: Option<String>,
+    #[serde(default)]
+    pub held_item: Option<HeldConsumableStack>,
+    #[serde(default)]
+    pub known_spells: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +202,7 @@ fn spawn_monster_entity(
         volume_m3: recipe.volume_m3,
         dimensions_m: recipe.dimensions_m,
         activators: Vec::new(),
+        scripts: Vec::new(),
         collision_flags: 0,
         plane: 0,
         state_open: false,
@@ -436,6 +452,8 @@ impl SimWorld {
             attack_damage: recipe.attack_damage,
             bound_mg: recipe.cost_mg.clone(),
             summoned_ref_id: None,
+            held_item: None,
+            known_spells: Vec::new(),
         });
 
         self.push_event(
@@ -455,6 +473,56 @@ impl SimWorld {
         }
 
         Ok(uid)
+    }
+
+    pub fn give_party_monster_item(
+        &mut self,
+        party_uid: u32,
+        stack: HeldConsumableStack,
+    ) -> Result<u32, String> {
+        let pm = self
+            .party
+            .iter_mut()
+            .find(|p| p.uid == party_uid)
+            .ok_or_else(|| format!("Party monster #{party_uid} not found"))?;
+        match &mut pm.held_item {
+            Some(existing) if existing.item_id == stack.item_id => {
+                if existing.count >= existing.max_stack {
+                    return Err(format!(
+                        "{} already holds max stack ({}) of {}",
+                        pm.display_name, existing.max_stack, existing.display_name
+                    ));
+                }
+                existing.count = (existing.count + stack.count).min(existing.max_stack);
+                Ok(existing.count)
+            }
+            Some(existing) => Err(format!(
+                "{} is already holding {} (x{})",
+                pm.display_name, existing.display_name, existing.count
+            )),
+            None => {
+                let c = stack.count.min(stack.max_stack.max(1));
+                pm.held_item = Some(HeldConsumableStack { count: c, ..stack });
+                Ok(c)
+            }
+        }
+    }
+
+    pub fn teach_party_monster_spell(
+        &mut self,
+        party_uid: u32,
+        spell_id: &str,
+    ) -> Result<(), String> {
+        let pm = self
+            .party
+            .iter_mut()
+            .find(|p| p.uid == party_uid)
+            .ok_or_else(|| format!("Party monster #{party_uid} not found"))?;
+        if pm.known_spells.iter().any(|s| s == spell_id) {
+            return Err(format!("{} already knows {}", pm.display_name, spell_id));
+        }
+        pm.known_spells.push(spell_id.to_string());
+        Ok(())
     }
 
     pub fn toggle_summon_party_monster(
@@ -852,7 +920,19 @@ impl SimWorld {
 
             match mr.allegiance {
                 MonsterAllegiance::Party { party_uid } => {
+                    let mut bonus_poison_dmg = 0.0f32;
                     if let Some(pm) = self.party.iter_mut().find(|p| p.uid == party_uid) {
+                        if mr.hp < mr.max_hp * 0.40 {
+                            if let Some(held) = pm.held_item.as_mut() {
+                                if held.kind == ConsumableKind::Potion && held.count > 0 {
+                                    held.count -= 1;
+                                    mr.hp = (mr.hp + held.magnitude).min(mr.max_hp);
+                                    if held.count == 0 {
+                                        pm.held_item = None;
+                                    }
+                                }
+                            }
+                        }
                         pm.hp = mr.hp;
                     }
                     let wild_target = active_wild_positions
@@ -872,11 +952,30 @@ impl SimWorld {
                     if let Some((dist, target_rid, target_pos, delta)) = wild_target {
                         if dist <= 1.35 && mr.attack_cooldown_s <= 0.0 {
                             mr.attack_cooldown_s = 1.10;
+                            if let Some(pm) = self.party.iter_mut().find(|p| p.uid == party_uid) {
+                                if let Some(held) = pm.held_item.as_mut() {
+                                    if held.kind == ConsumableKind::Poison && held.count > 0 {
+                                        let h = self
+                                            .tick
+                                            .wrapping_mul(6364136223846793005)
+                                            .wrapping_add((party_uid as u64).rotate_left(19))
+                                            .wrapping_add(ent_idx as u64);
+                                        let roll = ((h >> 40) as f32) / ((1u64 << 24) as f32);
+                                        if roll < 0.40 {
+                                            held.count -= 1;
+                                            bonus_poison_dmg = held.magnitude;
+                                            if held.count == 0 {
+                                                pm.held_item = None;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             let inv = 1.0 / dist.max(0.01);
                             pending_attacks.push((
                                 rid.clone(),
                                 target_rid,
-                                mr.attack_damage,
+                                mr.attack_damage + bonus_poison_dmg,
                                 [delta[0] * inv, 0.0, delta[2] * inv],
                             ));
                         } else if dist > 1.15 && self.tick % 12 == 0 {

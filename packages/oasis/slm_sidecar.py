@@ -524,6 +524,20 @@ def build_slm_messages(
     return messages
 
 
+def _match_allowed_action(raw_act: str, allowed_actions: list[str], default_action: str) -> str:
+    act = raw_act.strip()
+    if act in allowed_actions:
+        return act
+    norm = act.lower().replace(" ", "_").replace("-", "_")
+    for candidate in allowed_actions:
+        c_low = candidate.lower()
+        tail = c_low.split(":", 1)[-1]
+        short = tail[4:] if tail.startswith("act_") else tail
+        if norm in (c_low, tail, short):
+            return candidate
+    return default_action
+
+
 def _parse_slm_json_response(raw_content: str, allowed_actions: list[str], expect_speech: bool) -> tuple[str, str]:
     cleaned = _strip_think_prefix(raw_content)
     default_action = "stay" if "stay" in allowed_actions else allowed_actions[0]
@@ -533,9 +547,11 @@ def _parse_slm_json_response(raw_content: str, allowed_actions: list[str], expec
         try:
             parsed = json.loads(cleaned[start : end + 1])
             if isinstance(parsed, dict):
-                act = str(parsed.get("action") or default_action).strip()
-                if act not in allowed_actions:
-                    act = default_action
+                act = _match_allowed_action(
+                    str(parsed.get("action") or default_action),
+                    allowed_actions,
+                    default_action,
+                )
                 spk = _extract_spoken_only(str(parsed.get("speech") or ""))
                 return act, spk
         except json.JSONDecodeError:

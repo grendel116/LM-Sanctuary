@@ -659,6 +659,19 @@ def delete_social_draft(draft_id: str) -> None:
             )
 
 
+LINKED_POST_FIELDS: tuple[str, ...] = (
+    "mastodonStatusId",
+    "mastodonInstance",
+    "blueskyUri",
+    "blueskyCid",
+    "threadsPostId",
+    "parentCanonicalId",
+    "formId",
+    "mediaHash",
+    "chatThreadId",
+)
+
+
 def list_social_linked_posts() -> dict:
     cipher = _fernet()
     with closing(_connect()) as conn:
@@ -672,6 +685,7 @@ def list_social_linked_posts() -> dict:
             ).fetchall()
         ]
     return {
+        "fields": list(LINKED_POST_FIELDS),
         "records": [
             json.loads(cipher.decrypt(row["encrypted_record"]).decode("utf-8"))
             for row in rows
@@ -687,14 +701,7 @@ def save_social_linked_post(record: dict) -> dict:
     if not canonical_id or len(canonical_id) > 512:
         raise InvalidSocialLinkedPost("Canonical ID must be between 1 and 512 characters")
 
-    fields = (
-        "mastodonStatusId",
-        "mastodonInstance",
-        "blueskyUri",
-        "blueskyCid",
-        "threadsPostId",
-        "parentCanonicalId",
-    )
+    fields = LINKED_POST_FIELDS
     saved = {"canonicalId": canonical_id}
     for field in fields:
         value = record.get(field)

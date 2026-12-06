@@ -1531,29 +1531,6 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 ]
             })
             .collect::<Vec<_>>();
-        let mut particle_instance_data = particle_instance_data;
-        for p in &session.world.fluid_particles.particles {
-            if particle_instance_data.len() >= MAX_PARTICLE_CAPACITY {
-                break;
-            }
-            let Some(def) = session.world.substances.get(&p.substance) else {
-                continue;
-            };
-            let c = def.color_rgba;
-            let fade = (1.0 - p.rest_s / oasis_sim::fluids::DRAIN_FADE_S).clamp(0.0, 1.0);
-            let size = def.particle_radius_m * 2.0;
-            particle_instance_data.push([
-                p.pos[0],
-                p.pos[1] + size * 0.5,
-                p.pos[2],
-                size,
-                c[0],
-                c[1],
-                c[2],
-                c[3] * fade,
-                0.0,
-            ]);
-        }
         if !particle_instance_data.is_empty() {
             self.queue.write_buffer(
                 &self.particle_instance_buf,
@@ -1944,7 +1921,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             if let Some(mpath) = &ent.mesh_path {
                 if self.static_meshes.contains_key(mpath) {
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                    let m = mat4_model_quat(ent.position, ent.rotation_quat, [ent.scale, ent.scale, ent.scale]);
+                    let mut draw_pos = ent.position;
+                    if ent.base_editor_id == "core:object_stone_door" && ent.state_open {
+                        draw_pos[1] += 2.75 * ent.scale;
+                    }
+                    let m = mat4_model_quat(draw_pos, ent.rotation_quat, [ent.scale, ent.scale, ent.scale]);
                     let mat = &ent.material;
                     let has_custom_maps = ent.diffuse_map.is_some()
                         || ent.normal_map.is_some()

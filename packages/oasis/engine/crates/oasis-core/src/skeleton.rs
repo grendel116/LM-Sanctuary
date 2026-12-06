@@ -1106,6 +1106,16 @@ impl AnimGraphPlayer {
         self.crossfade_t = 1.0;
     }
 
+    /// Name of the clip currently driving this player (used for equip-node sampling).
+    pub fn active_clip_name(&self) -> &str {
+        &self.active_clip
+    }
+
+    /// Current evaluation time within the active clip.
+    pub fn active_clip_time(&self) -> f32 {
+        self.active_time
+    }
+
     pub fn step_and_evaluate(
         &mut self,
         skel: &CompiledSkeleton,
@@ -1247,9 +1257,10 @@ pub fn apply_foot_ik_locked(
     foot_lift_y: [f32; 2],
     pelvis_ik_y: &mut f32,
     dt: f32,
-) {
+) -> [f32; 2] {
+    let mut clearances = [f32::INFINITY; 2];
     let Some(pelv_i) = skel.bone_index("Pelvis") else {
-        return;
+        return clearances;
     };
     let min_g = foot_ground_actor_y[0].min(foot_ground_actor_y[1]);
     let target_pelv = if min_g < -0.004 {
@@ -1269,7 +1280,9 @@ pub fn apply_foot_ik_locked(
         ("Thigh.R", "Calf.R", "Foot.R", foot_ground_actor_y[1], foot_normals_actor[1], foot_target_actor_xz[1], foot_lift_y[1]),
     ];
 
-    for (th_name, cf_name, ft_name, ground_y, surf_n, lock_xz, lift_y) in legs {
+    for (leg_i, (th_name, cf_name, ft_name, ground_y, surf_n, lock_xz, lift_y)) in
+        legs.into_iter().enumerate()
+    {
         let (Some(th_i), Some(cf_i), Some(ft_i)) = (
             skel.bone_index(th_name),
             skel.bone_index(cf_name),
@@ -1289,6 +1302,11 @@ pub fn apply_foot_ik_locked(
             (ground_y + ankle_clearance + lift_y)
                 .max(p_foot[1] + lift_y * 0.5)
                 .min(p_hip[1] - 0.14)
+        };
+        clearances[leg_i] = if lock_xz.is_some() && lift_y <= 0.001 {
+            0.0
+        } else {
+            (desired_y - (ground_y + ankle_clearance)).max(0.0)
         };
         let contact_w = if lock_xz.is_some() && lift_y <= 0.001 {
             1.0
@@ -1364,6 +1382,7 @@ pub fn apply_foot_ik_locked(
             pose.local_rot[ft_i] = quat_normalize(quat_mul(quat_conj(new_cf_world), blended_ft_world));
         }
     }
+    clearances
 }
 
 pub fn apply_foot_ik_detailed(
@@ -1373,7 +1392,7 @@ pub fn apply_foot_ik_detailed(
     foot_normals_actor: [[f32; 3]; 2],
     pelvis_ik_y: &mut f32,
     dt: f32,
-) {
+) -> [f32; 2] {
     apply_foot_ik_locked(
         skel,
         pose,
@@ -1383,7 +1402,7 @@ pub fn apply_foot_ik_detailed(
         [0.0, 0.0],
         pelvis_ik_y,
         dt,
-    );
+    )
 }
 
 pub fn apply_foot_ik(

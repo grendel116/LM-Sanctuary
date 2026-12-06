@@ -5,11 +5,14 @@ use rand_core::{RngCore, SeedableRng};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+const AMBIENT_VOLUME_SCALE: f32 = 0.45;
 
 #[derive(Clone)]
 struct SoundscapeAsset {
@@ -48,6 +51,7 @@ pub struct AudioEngine {
     sender: Option<mpsc::Sender<AudioCommand>>,
     worker: Option<JoinHandle<()>>,
     active_soundscape: Option<String>,
+    category_cursor: AtomicUsize,
 }
 
 struct OutputDevice {
@@ -194,6 +198,7 @@ impl AudioEngine {
             sender,
             worker,
             active_soundscape: None,
+            category_cursor: AtomicUsize::new(0),
         })
     }
 
@@ -225,15 +230,14 @@ impl AudioEngine {
         source_pos: [f32; 3],
         listener_pos: [f32; 3],
     ) -> Result<bool, String> {
-        let Some(sound_id) = self
-            .catalog
-            .effects_by_category
-            .get(category)
-            .and_then(|sound_ids| sound_ids.first())
-        else {
+        let Some(sound_ids) = self.catalog.effects_by_category.get(category) else {
             return Ok(false);
         };
-        self.send_effect(sound_id, source_pos, listener_pos)
+        if sound_ids.is_empty() {
+            return Ok(false);
+        }
+        let idx = self.category_cursor.fetch_add(1, Ordering::Relaxed) % sound_ids.len();
+        self.send_effect(&sound_ids[idx], source_pos, listener_pos)
     }
 
     pub fn play_activator_effect(
@@ -345,21 +349,24 @@ impl AudioPlayback {
         };
 
         let mut new_sinks = Vec::new();
-        for path in [&soundscape.ambient_path, &soundscape.music_path]
-            .into_iter()
-            .flatten()
-        {
-            let file = match File::open(path) {
-                Ok(file) => file,
+        for (path, volume_scale) in [
+            (soundscape.ambient_path.as_ref(), AMBIENT_VOLUME_SCALE),
+            (soundscape.music_path.as_ref(), 1.0),
+        ] {
+            let Some(path) = path else {
+                continue;
+            };
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
                 Err(error) => {
                     eprintln!(
-                        "[oasis-audio] failed opening soundscape clip '{}': {error}",
+                        "[oasis-audio] failed reading soundscape clip '{}': {error}",
                         path.display()
                     );
                     return;
                 }
             };
-            let decoder = match Decoder::new(BufReader::new(file)) {
+            let decoder = match Decoder::new(Cursor::new(bytes)) {
                 Ok(decoder) => decoder,
                 Err(error) => {
                     eprintln!(
@@ -376,14 +383,15 @@ impl AudioPlayback {
                     return;
                 }
             };
-            let start_volume = if fade_s > 0.0 { 0.0 } else { soundscape.volume };
+            let target_volume = soundscape.volume * volume_scale;
+            let start_volume = if fade_s > 0.0 { 0.0 } else { target_volume };
             sink.set_volume(start_volume);
-            sink.append(decoder.repeat_infinite());
+            sink.append(decoder.buffered().repeat_infinite());
             new_sinks.push(FadingSink {
                 sink,
                 start_volume,
                 current_volume: start_volume,
-                target_volume: soundscape.volume,
+                target_volume,
                 elapsed_s: 0.0,
                 duration_s: fade_s,
             });

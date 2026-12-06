@@ -9,7 +9,7 @@ function createInitialState() {
     error: null,
     activeModal: null, // null | 'plugins' | 'pools' | 'elements' | 'form_inspector' | 'character_rig' | 'actor_perceive' | 'controls_map' | 'object_create' | 'object_delete'
     inspectedFormId: null,
-    createObjectCategory: 'Furniture',
+    createObjectCategory: 'Object',
     deleteTargetEditorId: null,
     contextMenu: null,
     objectForgeOpen: true,
@@ -80,6 +80,7 @@ function createInitialState() {
     angleStep: 15,
     cameraCommand: null,
     liveRefTransform: null,
+    pendingCellRefEdits: {},
     shaderDockOpen: false,
     abBypass: false,
     shaderSearch: '',
@@ -130,17 +131,37 @@ export function getEffectivePlacedRefs(state = oasisStore.get()) {
   const cell = getActiveCellRecord(state);
   const refs = cell?.data?.placed_refs || [];
   const live = state.liveRefTransform;
-  if (!live?.ref_id) return refs;
-  return refs.map((ref) =>
-    ref.ref_id === live.ref_id
-      ? {
-          ...ref,
-          position: live.position ? [...live.position] : ref.position,
-          rotation_deg: live.rotation_deg ? [...live.rotation_deg] : ref.rotation_deg,
-          scale: live.scale ?? ref.scale,
-        }
-      : ref
-  );
+  const pending = state.pendingCellRefEdits || {};
+  if (!live?.ref_id && Object.keys(pending).length === 0) return refs;
+  return refs.map((ref) => {
+    const staged = pending[ref.ref_id];
+    const liveMatch = live?.ref_id === ref.ref_id ? live : null;
+    if (!staged && !liveMatch) return ref;
+    const merged = { ...staged, ...liveMatch };
+    return {
+      ...ref,
+      position: merged.position ? [...merged.position] : ref.position,
+      rotation_deg: merged.rotation_deg ? [...merged.rotation_deg] : ref.rotation_deg,
+      scale: merged.scale ?? ref.scale,
+      disabled: merged.disabled ?? ref.disabled,
+      body_morphs: merged.body_morphs ?? ref.body_morphs,
+    };
+  });
+}
+
+export function stageCellRefPatch(patch) {
+  if (!patch?.ref_id) return;
+  oasisStore.set((prev) => {
+    const prevRefPatch = prev.pendingCellRefEdits?.[patch.ref_id] || {};
+    const merged = { ...prevRefPatch, ...patch };
+    return {
+      pendingCellRefEdits: { ...(prev.pendingCellRefEdits || {}), [patch.ref_id]: merged },
+      liveRefTransform: {
+        ...(prev.liveRefTransform?.ref_id === patch.ref_id ? prev.liveRefTransform : {}),
+        ...merged,
+      },
+    };
+  });
 }
 
 export function getSelectedPlacedRef(state = oasisStore.get()) {
@@ -503,12 +524,22 @@ export async function validateAndCompileOasis({ reloadAssets = false } = {}) {
 
 export async function saveCellRefEdit(payload) {
   try {
+    const st = oasisStore.get();
+    const staged = payload?.ref_id ? st.pendingCellRefEdits?.[payload.ref_id] : null;
+    const finalPayload =
+      staged?.body_morphs && payload.body_morphs === undefined
+        ? { ...payload, body_morphs: staged.body_morphs }
+        : payload;
     const catalog = await apiJson('/api/oasis/ck/cell_ref', {
       method: 'POST',
-      body: JSON.stringify({ cell_id: oasisStore.get().activeCellId, ...payload }),
+      body: JSON.stringify({ cell_id: st.activeCellId, ...finalPayload }),
     });
-    oasisStore.set({ catalog, error: null, liveRefTransform: null });
-    notifyCkFeedback('ok', `Saved ${payload.ref_id || 'cell ref'} to staging.oesl`);
+    oasisStore.set((prev) => {
+      const nextPending = { ...(prev.pendingCellRefEdits || {}) };
+      if (finalPayload?.ref_id) delete nextPending[finalPayload.ref_id];
+      return { catalog, error: null, liveRefTransform: null, pendingCellRefEdits: nextPending };
+    });
+    notifyCkFeedback('ok', `Saved ${finalPayload.ref_id || 'cell ref'} to staging.oesl`);
     return catalog;
   } catch (err) {
     notifyCkFeedback('error', `Save failed: ${err.message}`);
@@ -518,15 +549,29 @@ export async function saveCellRefEdit(payload) {
 
 
 export async function saveSelectedRefCurrentTransform() {
-  const ref = getSelectedPlacedRef(oasisStore.get());
-  if (!ref) return null;
-  return saveCellRefEdit({
-    ref_id: ref.ref_id,
-    position: [...(ref.position || [0, 0, 0])],
-    rotation_deg: [...(ref.rotation_deg || [0, 0, 0])],
-    scale: ref.scale ?? 1.0,
-    disabled: Boolean(ref.disabled),
-  });
+  const st = oasisStore.get();
+  const effectiveRefs = getEffectivePlacedRefs(st);
+  const pendingIds = Object.keys(st.pendingCellRefEdits || {});
+  const targets =
+    pendingIds.length > 0
+      ? effectiveRefs.filter((r) => pendingIds.includes(r.ref_id))
+      : [getSelectedPlacedRef(st)].filter(Boolean);
+  if (targets.length === 0) return null;
+  let lastCatalog = null;
+  for (const ref of targets) {
+    const payload = {
+      ref_id: ref.ref_id,
+      position: [...(ref.position || [0, 0, 0])],
+      rotation_deg: [...(ref.rotation_deg || [0, 0, 0])],
+      scale: ref.scale ?? 1.0,
+      disabled: Boolean(ref.disabled),
+    };
+    if (ref.body_morphs && typeof ref.body_morphs === 'object') {
+      payload.body_morphs = { ...ref.body_morphs };
+    }
+    lastCatalog = await saveCellRefEdit(payload);
+  }
+  return lastCatalog;
 }
 
 export async function placeObjectInActiveCell(editorId, position = [0.0, 0.0, 2.0]) {
@@ -666,11 +711,11 @@ export function closeObjectContextMenu() {
   }
 }
 
-export function openCreateObjectModal(category = 'Furniture') {
+export function openCreateObjectModal(category = 'Object') {
   const st = oasisStore.get();
   oasisStore.set({
     activeModal: 'object_create',
-    createObjectCategory: category || 'Furniture',
+    createObjectCategory: category || 'Object',
     contextMenu: null,
     openMenuId: null,
     modalData: { ...st.modalData, loading: false, error: null },

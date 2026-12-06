@@ -90,10 +90,11 @@ data:
   mind:
     controller: program
     default_posture: sitting_poolside
-    packages:
-    - sanctuary:pkg_sebile_package
-    - core:pkg_friendly_sandbox
+    packages: []
     program_id: sebile
+  scripts:
+    - id: sanctuary:script_sebile_mind
+      params: {}
   sex: female
   skeleton_path: meshes/actors/humanoid/skeleton.yaml
   skin_albedo_path: textures/actors/humanoid/female_skin_albedo.png

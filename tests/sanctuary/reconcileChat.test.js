@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { installMockDom } from '#mocks/mockDom.js';
 import {
   LIVE_ROW_SELECTOR,
+  highlightSlashCommands,
   pairToolCalls,
   parseMusicDiscoveryItems,
   reconcileChat,
@@ -780,6 +781,117 @@ test('non-portrait images render as compact attachment-media-strip while ComfyUI
     assert.ok(portGrid.querySelector('.portrait-animate-btn'));
   } finally {
     connectionStore.set({ nodeUrl: prevNodeUrl });
+    dom.restore();
+  }
+});
+
+test('highlightSlashCommands wraps /commands in pill spans while ignoring URLs, paths, ratios, and pre blocks', () => {
+  const dom = installMockDom();
+  try {
+    const doc = dom.document;
+    const chat = doc.createElement('div');
+    const sentinel = doc.createElement('div');
+    sentinel.id = 'bottom-sentinel';
+    chat.appendChild(sentinel);
+
+    reconcileChat(
+      chat,
+      [
+        {
+          id: 'usr_cmd_1',
+          role: 'user',
+          text: '/plan refactor auth and run /honey-debt. Try /help. (/grill_me) "Use /plan"',
+        },
+        {
+          id: 'prgm_cmd_1',
+          role: 'program',
+          sender_id: 'sebile',
+          text: 'Ignore https://example.com/plan, /api/chat, /images/uploads/pic.png, /index.html, yes/no, 2026/12/05, and /a.',
+        },
+      ],
+      { programId: 'sebile', sessionId: 'default' }
+    );
+
+    const userRow = chat.querySelector('[data-msg-id="usr_cmd_1"]');
+    const userPills = [...userRow.querySelectorAll('.slash-command-pill')];
+    assert.deepEqual(
+      userPills.map((el) => el.dataset.command),
+      ['plan', 'honey-debt', 'help', 'grill_me', 'plan']
+    );
+    assert.deepEqual(
+      userPills.map((el) => el.textContent),
+      ['/plan', '/honey-debt', '/help', '/grill_me', '/plan']
+    );
+    assert.equal(userPills[0].querySelector('.slash-command-sigil')?.textContent, '/');
+    assert.ok(userRow.querySelector('.dialogue-quote'));
+
+    const progRow = chat.querySelector('[data-msg-id="prgm_cmd_1"]');
+    assert.equal(progRow.querySelectorAll('.slash-command-pill').length, 0);
+
+    // Inline <code>/plan</code> becomes a pill, while <pre><code>/plan</code></pre> stays untouched
+    const root = doc.createElement('div');
+    const p = doc.createElement('p');
+    const inlineCode = doc.createElement('code');
+    inlineCode.textContent = '/plan';
+    p.append('Run ', inlineCode, ' now.');
+
+    const pre = doc.createElement('pre');
+    const preCode = doc.createElement('code');
+    preCode.textContent = '/plan';
+    pre.appendChild(preCode);
+
+    root.append(p, pre);
+    highlightSlashCommands(root);
+
+    assert.equal(inlineCode.classList.contains('slash-command-pill'), true);
+    assert.equal(inlineCode.dataset.command, 'plan');
+    assert.equal(inlineCode.querySelector('.slash-command-sigil')?.textContent, '/');
+    assert.equal(inlineCode.textContent, '/plan');
+    assert.equal(preCode.classList.contains('slash-command-pill'), false);
+    assert.equal(preCode.querySelector('.slash-command-sigil'), null);
+
+    const css = fs.readFileSync(
+      path.join(REPO_ROOT, 'packages', 'sanctuary', 'web', 'assets', 'css', 'sanctuary.css'),
+      'utf8'
+    );
+    assert.ok(css.includes('.slash-command-pill'));
+    assert.ok(css.includes('.slash-command-sigil'));
+    assert.ok(css.includes('.input-wrapper.has-slash-command'));
+    assert.ok(css.includes('.sanctuary-uri-link'));
+  } finally {
+    dom.restore();
+  }
+});
+
+test('highlightSanctuaryUris turns sanctuary:// links into clickable gate anchors', () => {
+  const dom = installMockDom();
+  try {
+    const doc = dom.document;
+    const chat = doc.createElement('div');
+    const opened = [];
+    reconcileChat(
+      chat,
+      [
+        {
+          id: 'prgm_uri_1',
+          role: 'program',
+          sender_id: 'sebile',
+          text: 'Open sanctuary://form/core:anim_paddle_right or sanctuary://thread/sebile/default.',
+        },
+      ],
+      {
+        programId: 'sebile',
+        sessionId: 'default',
+        onOpenSanctuaryUri: (uri) => opened.push(uri),
+      }
+    );
+    const links = [...chat.querySelectorAll('.sanctuary-uri-link')];
+    assert.equal(links.length, 2);
+    assert.equal(links[0].getAttribute('href'), 'sanctuary://form/core:anim_paddle_right');
+    assert.equal(links[1].getAttribute('href'), 'sanctuary://thread/sebile/default');
+    links[0].click();
+    assert.deepEqual(opened, ['sanctuary://form/core:anim_paddle_right']);
+  } finally {
     dom.restore();
   }
 });

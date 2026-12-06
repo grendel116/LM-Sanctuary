@@ -8,6 +8,7 @@ pub mod particles;
 pub mod pools;
 pub mod reactions;
 pub mod records;
+pub mod scripts;
 pub mod skeleton;
 pub mod texture_gen;
 pub mod vfs;

@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "sanctuary_oasis_tools"
+version = "0.1.0"
+name = "Sanctuary Oasis Tools"
+tagline = "Rig, animation YAML, and GLB/world.opak pipeline for LM-Sanctuary"
+maintainer = "LM-Sanctuary"
+type = "add-on"
+blender_version_min = "4.2.0"
+license = ["SPDX:MIT"]
+tags = ["Animation", "Import-Export", "Rigging"]
+
+[permissions]
+files = "Read and write Oasis plugin YAML, GLB meshes, and world.opak"
