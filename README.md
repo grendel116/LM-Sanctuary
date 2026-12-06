@@ -49,8 +49,6 @@ cargo build --release --workspace
 ./target/release/forge-pack build ../plugins/loadorder.yaml --out ../../../data/oasis/world.opak
 ```
 
-Oasis animation sources and compiled `.opak` files are local-only and are not included in fresh clones. Restore the animation files from a separately maintained local copy before building. The archive contains animation records and an asset manifest; animation clip files remain external and must also be retained. Git history can still contain previously tracked animation files.
-
 ---
 
 ## Adding Models (Optional)

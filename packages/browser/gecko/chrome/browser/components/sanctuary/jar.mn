@@ -7,3 +7,4 @@ browser.jar:
     content/browser/sanctuary/private/private.css (private/private.css)
     content/browser/sanctuary/private/private.js (private/private.js)
     content/browser/sanctuary/private/favicon-private.svg (private/favicon-private.svg)
+    content/browser/sanctuary/modals/modals.css (modals/modals.css)

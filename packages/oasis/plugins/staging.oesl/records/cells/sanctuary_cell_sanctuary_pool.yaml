@@ -511,18 +511,18 @@ data:
     position:
     - 0.0
     - 0.0
-    - -3.25
+    - -3.75
     rotation_deg:
     - 0.0
     - 0.0
     - 0.0
-    scale: 1.0
+    scale: 0.95
     initial_temp_k: null
     posture: sitting_poolside
     body_morphs:
       Athletic: 0.0
       Chubby: 0.0
-      Luscious: 1.0
+      Luscious: 0.4
       Lusty: 0.0
       Petite: 0.7
       Regular: 0.0

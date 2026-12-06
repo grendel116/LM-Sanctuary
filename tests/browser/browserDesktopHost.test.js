@@ -402,7 +402,10 @@ test('SanctuaryWindowHost uses real gBrowser tabs with Sanctuary managed panels,
 
   globalThis.ChromeUtils = {
     defineESModuleGetters() {},
-    importESModule() {
+    importESModule(uri) {
+      if (String(uri).endsWith('SanctuaryModalStyle.sys.mjs') && lazyStyleModule) {
+        return lazyStyleModule;
+      }
       throw new Error('moz-src unavailable in node test');
     },
     generateQI() { return {}; },
@@ -1681,6 +1684,233 @@ test('SanctuaryAgentPageParent and SanctuaryAgentPageChild build DOM snapshots, 
     assert.equal(waitRes.found, true);
   } finally {
     globalThis.JSWindowActorParent = prevParentBase;
+    globalThis.JSWindowActorChild = prevChildBase;
+    dom.restore();
+  }
+});
+
+test('SanctuaryModalStyle & SanctuaryWindowHost style protocol handler / standalone / SubDialog Gecko modals and bridge PopupNotifications', async () => {
+  const dom = installMockDom();
+  const prevChromeUtils = globalThis.ChromeUtils;
+  const prevServices = globalThis.Services;
+  const prevChildBase = globalThis.JSWindowActorChild;
+
+  const registeredActors = new Map();
+  let lazyStyleModule = null;
+  globalThis.JSWindowActorChild = class {};
+  globalThis.ChromeUtils = {
+    defineESModuleGetters(target, map) {
+      for (const [k, uri] of Object.entries(map || {})) {
+        if (uri.endsWith('SanctuaryModalStyle.sys.mjs')) {
+          Object.defineProperty(target, k, {
+            configurable: true,
+            get: () => lazyStyleModule?.SanctuaryModalStyle || lazyStyleModule,
+          });
+        }
+      }
+    },
+    registerWindowActor(name, cfg) {
+      registeredActors.set(name, cfg);
+    },
+    importESModule(uri) {
+      if (String(uri).endsWith('SanctuaryModalStyle.sys.mjs') && lazyStyleModule) {
+        return lazyStyleModule;
+      }
+      throw new Error('moz-src unavailable in node test');
+    },
+    generateQI() { return {}; },
+  };
+  globalThis.Services = {
+    obs: { addObserver() {} },
+    io: { newURI: (s) => ({ spec: s }) },
+    prefs: { getStringPref: (_k, d) => d || 'http://127.0.0.1:5000' },
+    scriptSecurityManager: {
+      getSystemPrincipal: () => ({ isSystemPrincipal: true }),
+      createNullPrincipal: () => ({ isNullPrincipal: true }),
+    },
+  };
+
+  try {
+    const modalMod = await import(
+      '../../packages/browser/gecko/chrome/browser/components/sanctuary/SanctuaryModalStyle.sys.mjs'
+    );
+    lazyStyleModule = modalMod;
+    const { SanctuaryModalStyleChild } = await import(
+      '../../packages/browser/gecko/chrome/browser/components/sanctuary/SanctuaryModalStyleChild.sys.mjs'
+    );
+    const { SanctuaryWindowHost } = await import(
+      '../../packages/browser/gecko/chrome/browser/components/sanctuary/SanctuaryWindowHost.sys.mjs'
+    );
+
+    // 1. Actor matches cover Open in App / Return to App protocol handler dialogs, downloads, prompts, certs, and interstitials
+    for (const expectedPattern of [
+      'chrome://mozapps/content/handling/*',
+      'chrome://mozapps/content/downloads/*',
+      'chrome://global/content/commonDialog.xhtml*',
+      'chrome://global/content/selectDialog.xhtml*',
+      'chrome://global/content/appPicker.xhtml*',
+      'chrome://pippki/content/*',
+      'chrome://browser/content/webrtcIndicator.xhtml*',
+      'about:httpsonlyerror*',
+      'about:certerror*',
+      'about:neterror*',
+    ]) {
+      assert.ok(
+        modalMod.MODAL_ACTOR_MATCHES.includes(expectedPattern),
+        `MODAL_ACTOR_MATCHES includes ${expectedPattern}`
+      );
+    }
+    assert.equal(modalMod.MODAL_ACTOR_CONFIG.includeChrome, true);
+    assert.equal(modalMod.MODAL_ACTOR_CONFIG.allFrames, true);
+
+    // 2. Program theme tokens sync into CSP-safe USER_SHEET for both SubDialog.styleDialog and standalone SanctuaryModalStyleChild
+    const doc = dom.document;
+    const browserRoot = doc.createElement('div');
+    browserRoot.id = 'browser';
+    doc.body.appendChild(browserRoot);
+
+    let panelHiddenCalls = 0;
+    let panelUpdatedNotifications = null;
+    const mockNotification = { id: 'webrtc', anchorElement: { id: 'hidden-urlbar-icon' } };
+    const fakePn = {
+      isPanelOpen: false,
+      _isActiveBrowser: () => false,
+      _getVisibleAnchorElement: (el) => el,
+      getNotificationsForBrowser: () => [mockNotification],
+      _getAnchorsForNotifications: (list) => new Set(list.map((n) => n.anchorElement)),
+      _update: (list) => {
+        panelUpdatedNotifications = list;
+        fakePn.isPanelOpen = true;
+      },
+      _hidePanel: async () => {
+        panelHiddenCalls += 1;
+        fakePn.isPanelOpen = false;
+      },
+    };
+
+    const shellBrowser = doc.createElement('browser');
+    shellBrowser.currentURI = { spec: 'http://127.0.0.1:5000/' };
+    const shellTab = doc.createElement('tab');
+    shellTab.linkedBrowser = shellBrowser;
+    const tabs = [shellTab];
+    let managedTab = null;
+
+    const fakeWin = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      document: {
+        documentElement: doc.documentElement,
+        head: doc.head,
+        getElementById: (id) => doc.getElementById(id),
+        createXULElement: (tag) => doc.createElement(tag),
+        createElementNS: (_ns, tag) => doc.createElement(tag),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      PopupNotifications: fakePn,
+      gBrowser: {
+        tabs,
+        selectedTab: shellTab,
+        get selectedBrowser() { return shellBrowser; },
+        tabContainer: { addEventListener() {}, removeEventListener() {} },
+        addEventListener() {},
+        removeEventListener() {},
+        addTabsProgressListener() {},
+        removeTabsProgressListener() {},
+        getTabForBrowser: (b) => (b === shellBrowser ? shellTab : managedTab),
+        getBrowserForTab: (t) => t?.linkedBrowser || null,
+        getPanel: (b) => b?._panel || null,
+        hideTab() {},
+        addTab: (url) => {
+          const b = doc.createElement('browser');
+          b.currentURI = { spec: url };
+          b.frameLoader = { id: 'managed-fl' };
+          const p = doc.createElement('notificationbox');
+          p.id = 'panel-managed';
+          b._panel = p;
+          doc.body.appendChild(p);
+          const t = doc.createElement('tab');
+          t.linkedBrowser = b;
+          t.linkedPanel = p.id;
+          managedTab = t;
+          tabs.push(t);
+          return t;
+        },
+        removeTab() {},
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    modalMod.SanctuaryModalStyle.registerActor();
+    SanctuaryWindowHost.mount(fakeWin);
+    assert.ok(registeredActors.has('SanctuaryModalStyle'));
+
+    SanctuaryWindowHost.applyProgramTheme(fakeWin, {
+      primary_accent: '#10b981',
+      accent_bg: 'rgba(16, 185, 129, 0.18)',
+      accent_border: 'rgba(16, 185, 129, 0.45)',
+      bg_canvas: '#121214',
+    });
+
+    const subDialogSheets = [];
+    modalMod.styleDialog({
+      contentWindow: {
+        windowUtils: {
+          USER_SHEET: 1,
+          loadSheetUsingURIString(uri, kind) {
+            subDialogSheets.push({ uri, kind });
+          },
+        },
+      },
+    });
+    assert.equal(subDialogSheets[0]?.uri, modalMod.MODAL_SHEET_URI);
+    assert.equal(subDialogSheets[0]?.kind, 1);
+    assert.ok(decodeURIComponent(subDialogSheets[1]?.uri || '').includes('--primary-accent:#10b981!important'));
+
+    const standaloneSheets = [];
+    const modalChild = new SanctuaryModalStyleChild();
+    const modalDoc = { nodeType: 9 };
+    Object.defineProperty(modalChild, 'document', { value: modalDoc });
+    Object.defineProperty(modalChild, 'contentWindow', {
+      value: {
+        windowUtils: {
+          USER_SHEET: 1,
+          loadSheetUsingURIString(uri, kind) {
+            standaloneSheets.push({ uri, kind });
+          },
+        },
+      },
+    });
+    modalChild.handleEvent({ type: 'DOMDocElementInserted', target: modalDoc });
+    assert.equal(standaloneSheets[0]?.uri, modalMod.MODAL_SHEET_URI);
+    assert.ok(decodeURIComponent(standaloneSheets[1]?.uri || '').includes('--primary-accent:#10b981!important'));
+
+    // 3. Chrome stylesheet centers .dialogOverlay / #window-modal-dialog and bridges PopupNotifications to #sanctuary-popup-anchor
+    const chromeCss = doc.getElementById('sanctuary-shell-chrome-style')?.textContent || '';
+    assert.match(chromeCss, /#window-modal-dialog::backdrop/);
+    assert.match(chromeCss, /margin-top:\s*0\s*!important/);
+    assert.match(chromeCss, /#notification-popup::part\(content\)/);
+
+    const mockActor = { browsingContext: { top: { embedderElement: shellBrowser } }, sendAsyncMessage() {} };
+    await SanctuaryWindowHost.loadTab(fakeWin, mockActor, { tabId: 'tab-m1', url: 'https://vscode.dev/' });
+    SanctuaryWindowHost.syncLayout(fakeWin, mockActor, {
+      active: true,
+      overlayOpen: false,
+      focusedPane: 'primary',
+      panes: [{ tabId: 'tab-m1', pane: 'primary', x: 68, y: 88, width: 900, height: 700 }],
+    });
+
+    assert.equal(doc.documentElement.style.getPropertyValue('--sanctuary-pane-top'), '96px');
+    assert.equal(fakePn._isActiveBrowser(managedTab.linkedBrowser), true);
+    assert.equal(fakePn._getVisibleAnchorElement({ id: 'old' })?.id, 'sanctuary-popup-anchor');
+    assert.deepEqual(panelUpdatedNotifications, [mockNotification]);
+
+    SanctuaryWindowHost.syncLayout(fakeWin, mockActor, { active: false, overlayOpen: true, panes: [] });
+    assert.ok(panelHiddenCalls >= 1);
+  } finally {
+    globalThis.ChromeUtils = prevChromeUtils;
+    globalThis.Services = prevServices;
     globalThis.JSWindowActorChild = prevChildBase;
     dom.restore();
   }

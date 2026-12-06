@@ -5169,26 +5169,26 @@ mod tests {
         )
         .expect("GameSession::new");
 
-        // 1. Verify imported HKX .anim.glb clips loaded with native looping flags & >=18 tracks
+        // 1. Verify Animation Forms & .anim.yaml clips loaded with native looping flags & bone tracks
         assert!(
             sess.assets.clips.len() >= 38,
-            "Expected >= 38 imported clips, got {}",
+            "Expected >= 38 loaded clips, got {}",
             sess.assets.clips.len()
         );
-        for (name, exp_loop) in [
-            ("idle_breathe", true),
-            ("warm_hands", true),
-            ("stroll_fwd", true),
-            ("jog_fwd", true),
-            ("dash_fwd", true),
-            ("halt_settle", false),
-            ("long_carry", true),
-            ("long_swipe", false),
-            ("short_carry", true),
-            ("short_swipe", false),
-            ("bow_carry", true),
-            ("bow_draw", false),
-            ("bow_loose", false),
+        for (name, exp_loop, min_tracks) in [
+            ("idle_breathe", true, 18),
+            ("warm_hands", true, 18),
+            ("stroll_fwd", true, 18),
+            ("jog_fwd", true, 18),
+            ("dash_fwd", true, 18),
+            ("halt_settle", false, 18),
+            ("long_carry", true, 18),
+            ("attack_2h_swipe_left", false, 6),
+            ("short_carry", true, 18),
+            ("attack_rh_swipe_left", false, 6),
+            ("bow_carry", true, 18),
+            ("bow_draw", false, 18),
+            ("bow_loose", false, 18),
         ] {
             let clip = sess
                 .assets
@@ -5197,8 +5197,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("Missing clip '{name}'"));
             assert_eq!(clip.looping, exp_loop, "looping mismatch on '{name}'");
             assert!(
-                clip.tracks.len() >= 18,
-                "Expected >= 18 tracks on '{name}', got {}",
+                clip.tracks.len() >= min_tracks,
+                "Expected >= {min_tracks} tracks on '{name}', got {}",
                 clip.tracks.len()
             );
         }

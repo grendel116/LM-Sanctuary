@@ -4,6 +4,8 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   Downloads: "resource://gre/modules/Downloads.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  SanctuaryModalStyle:
+    "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs",
 });
 
 const WINDOW_STATES = new WeakMap();
@@ -14,6 +16,21 @@ let hostTabSeq = 0;
 function nextHostTabId() {
   hostTabSeq += 1;
   return `tab_host_${Date.now().toString(36)}_${hostTabSeq}`;
+}
+
+function resolveSanctuaryModalStyle() {
+  if (lazy.SanctuaryModalStyle) {
+    return lazy.SanctuaryModalStyle;
+  }
+  try {
+    return (
+      ChromeUtils?.importESModule?.(
+        "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs"
+      )?.SanctuaryModalStyle || null
+    );
+  } catch {
+    return null;
+  }
 }
 
 function startSanctuaryModules() {
@@ -33,6 +50,11 @@ function startSanctuaryModules() {
       },
       remoteTypes: ["web", "webIsolated", "webCOOP+COEP", "file"],
     });
+  } catch {
+    // Already registered or unavailable in minimal test harness
+  }
+  try {
+    resolveSanctuaryModalStyle()?.registerActor?.();
   } catch {
     // Already registered or unavailable in minimal test harness
   }
@@ -166,6 +188,127 @@ function applyShellWindowChromeStyle(win) {
       font-size: 11.5px !important;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
     }
+    /* Sanctuary Gecko SubDialogs (tab-modal & window-modal) */
+    .dialogStack > .dialogOverlay,
+    #window-modal-dialog > .dialogOverlay {
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+    }
+    .dialogOverlay[topmost="true"],
+    #window-modal-dialog::backdrop {
+      background-color: rgba(10, 10, 14, 0.76) !important;
+      backdrop-filter: blur(6px) !important;
+    }
+    #window-modal-dialog > .dialogOverlay[topmost="true"] {
+      background-color: transparent !important;
+      backdrop-filter: none !important;
+    }
+    #window-modal-dialog[open] {
+      inset: 0 !important;
+      margin: auto !important;
+      padding: 0 !important;
+      border: 0 !important;
+      background: transparent !important;
+      color-scheme: dark !important;
+    }
+    .dialogOverlay > .dialogBox:not(.spotlightBox),
+    #window-modal-dialog > .dialogOverlay > .dialogBox:not(.spotlightBox) {
+      margin-top: 0 !important;
+      background-color: #16161a !important;
+      background-clip: padding-box !important;
+      border: 1px solid var(--accent-border, rgba(255, 255, 255, 0.14)) !important;
+      outline: none !important;
+      border-radius: 16px !important;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8) !important;
+      overflow: hidden !important;
+      color: #f3effa !important;
+    }
+    /* Sanctuary PopupNotifications (Camera/Mic/Screen Share/Geolocation/Site Permissions) & Menus */
+    #sanctuary-popup-anchor {
+      position: fixed !important;
+      left: var(--sanctuary-pane-left, 16px) !important;
+      top: var(--sanctuary-pane-top, 96px) !important;
+      width: 1px !important;
+      height: 1px !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+      z-index: 30 !important;
+    }
+    :root {
+      color-scheme: dark !important;
+      --arrowpanel-background: #16161a !important;
+      --arrowpanel-color: #f3effa !important;
+      --arrowpanel-border-color: rgba(255, 255, 255, 0.12) !important;
+      --arrowpanel-border-radius: 14px !important;
+      --panel-background-color: #16161a !important;
+      --panel-text-color: #f3effa !important;
+      --panel-border-color: rgba(255, 255, 255, 0.12) !important;
+      --panel-border-radius: 10px !important;
+      --menuitem-hover-background-color: var(--accent-bg, rgba(147, 112, 219, 0.2)) !important;
+    }
+    #notification-popup,
+    #invalid-form-popup,
+    menupopup {
+      color-scheme: dark !important;
+      --panel-background-color: #16161a !important;
+      --panel-text-color: #f3effa !important;
+      --panel-border-color: rgba(255, 255, 255, 0.12) !important;
+      appearance: none !important;
+    }
+    #notification-popup::part(content),
+    #invalid-form-popup::part(content) {
+      background: #16161a !important;
+      color: #f3effa !important;
+      border: 1px solid var(--accent-border, rgba(255, 255, 255, 0.14)) !important;
+      border-radius: 14px !important;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72) !important;
+    }
+    menupopup::part(content) {
+      background: #16161a !important;
+      color: #f3effa !important;
+      border: 1px solid rgba(255, 255, 255, 0.12) !important;
+      border-radius: 10px !important;
+      padding: 5px !important;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65) !important;
+    }
+    menupopup > menuitem,
+    menupopup > menu {
+      border-radius: 6px !important;
+      color: #f3effa !important;
+    }
+    menupopup > menuitem[_moz-menuactive="true"]:not([disabled="true"]),
+    menupopup > menu[_moz-menuactive="true"]:not([disabled="true"]) {
+      background-color: var(--accent-bg, rgba(147, 112, 219, 0.22)) !important;
+      color: #ffffff !important;
+    }
+    menupopup > menuseparator {
+      border-color: rgba(255, 255, 255, 0.08) !important;
+    }
+    popupnotification .popup-notification-primary-button,
+    popupnotification button[default="true"] {
+      background-color: var(--accent-bg, rgba(147, 112, 219, 0.2)) !important;
+      border: 1px solid var(--accent-border, rgba(147, 112, 219, 0.48)) !important;
+      color: #f3effa !important;
+      border-radius: 8px !important;
+    }
+    popupnotification .popup-notification-secondary-button {
+      background-color: rgba(255, 255, 255, 0.05) !important;
+      border: 1px solid rgba(255, 255, 255, 0.12) !important;
+      color: #9ca3af !important;
+      border-radius: 8px !important;
+    }
+    /* Tab & Window <notification-message> infobars (blocked popups, DRM, crashed frame) */
+    notification-message {
+      background-color: #18181f !important;
+      color: #f3effa !important;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+      --message-bar-background-color: #18181f !important;
+      --message-bar-text-color: #f3effa !important;
+      --button-background-color: var(--accent-bg, rgba(147, 112, 219, 0.18)) !important;
+      --button-border-color: var(--accent-border, rgba(147, 112, 219, 0.45)) !important;
+      --button-text-color: #f3effa !important;
+    }
     #context-bookmarkpage,
     #context-bookmarklink,
     #context-bookmarkframe,
@@ -215,6 +358,13 @@ function ensureStatusPanelLayer(win) {
   if (panel && browserWrap && panel.parentNode !== browserWrap) {
     browserWrap.appendChild(panel);
   }
+  if (browserWrap && !doc.getElementById("sanctuary-popup-anchor")) {
+    const createEl = tag =>
+      typeof doc.createXULElement === "function" ? doc.createXULElement(tag) : doc.createElement(tag);
+    const anchor = createEl("hbox");
+    anchor.id = "sanctuary-popup-anchor";
+    browserWrap.appendChild(anchor);
+  }
   if (
     win.gBrowser &&
     typeof win.gBrowser.appendStatusPanel === "function" &&
@@ -228,6 +378,62 @@ function ensureStatusPanelLayer(win) {
         hostWrap.appendChild(targetPanel);
       }
     };
+  }
+}
+
+function ensurePopupNotificationsBridge(win, state) {
+  const pn = win?.PopupNotifications;
+  if (!pn || pn._sanctuaryBridged) {
+    return;
+  }
+  pn._sanctuaryBridged = true;
+  const origIsActive =
+    typeof pn._isActiveBrowser === "function" ? pn._isActiveBrowser.bind(pn) : () => false;
+  pn._isActiveBrowser = browser => {
+    const focused = getFocusedManagedBrowser(state);
+    if (focused && (focused === browser || (focused.frameLoader && focused.frameLoader === browser?.frameLoader))) {
+      return true;
+    }
+    return origIsActive(browser);
+  };
+  const origGetVisibleAnchor =
+    typeof pn._getVisibleAnchorElement === "function" ? pn._getVisibleAnchorElement.bind(pn) : null;
+  pn._getVisibleAnchorElement = anchorEl => {
+    if (state.active && !state.overlayOpen) {
+      const sanctuaryAnchor = win.document?.getElementById?.("sanctuary-popup-anchor");
+      if (sanctuaryAnchor) {
+        return sanctuaryAnchor;
+      }
+    }
+    return origGetVisibleAnchor ? origGetVisibleAnchor(anchorEl) : anchorEl;
+  };
+}
+
+function syncPopupNotificationsForPane(win, state) {
+  const pn = win?.PopupNotifications;
+  if (!pn) {
+    return;
+  }
+  const focused = getFocusedManagedBrowser(state);
+  if (!focused) {
+    try {
+      pn._hidePanel?.()?.catch?.(() => {});
+    } catch {}
+    return;
+  }
+  try {
+    const notifications = pn.getNotificationsForBrowser?.(focused);
+    if (Array.isArray(notifications) && notifications.length > 0 && typeof pn._update === "function") {
+      const anchors =
+        typeof pn._getAnchorsForNotifications === "function"
+          ? pn._getAnchorsForNotifications(notifications)
+          : new Set();
+      pn._update(notifications, anchors);
+    } else if (pn.isPanelOpen) {
+      pn._hidePanel?.()?.catch?.(() => {});
+    }
+  } catch {
+    // Ignore transient PopupNotifications refresh errors
   }
 }
 
@@ -1108,6 +1314,7 @@ export const SanctuaryWindowHost = {
     state.shellTab = resolveShellTab(win, state);
     applyShellWindowChromeStyle(win);
     ensureStatusPanelLayer(win);
+    ensurePopupNotificationsBridge(win, state);
     syncShellChromeMode(win, true);
     wrapFallbackRouting(win);
     if (isPrivateWindow(win)) {
@@ -1624,6 +1831,7 @@ export const SanctuaryWindowHost = {
     syncShellChromeMode(win, true);
     applyShellWindowChromeStyle(win);
     ensureStatusPanelLayer(win);
+    ensurePopupNotificationsBridge(win, state);
     let rec = state.tabs.get(tabId);
     if (!rec) {
       rec = createManagedTab(win, state, tabId, {
@@ -2027,6 +2235,7 @@ export const SanctuaryWindowHost = {
     syncShellChromeMode(win, true);
     applyShellWindowChromeStyle(win);
     ensureStatusPanelLayer(win);
+    ensurePopupNotificationsBridge(win, state);
     if (
       state.shellTab &&
       win.gBrowser &&
@@ -2101,6 +2310,7 @@ export const SanctuaryWindowHost = {
         const bottomGap = winH > 0 ? Math.max(8, winH - (topPx + heightPx) + 8) : 8;
         rootEl.setAttribute("data-sanctuary-browser-active", "true");
         rootEl.style?.setProperty?.("--sanctuary-pane-left", `${leftPx + 8}px`);
+        rootEl.style?.setProperty?.("--sanctuary-pane-top", `${topPx + 8}px`);
         rootEl.style?.setProperty?.("--sanctuary-pane-right", `${rightGap}px`);
         rootEl.style?.setProperty?.("--sanctuary-pane-bottom", `${bottomGap}px`);
         rootEl.style?.setProperty?.("--sanctuary-pane-max-w", `${Math.max(160, widthPx - 16)}px`);
@@ -2108,6 +2318,7 @@ export const SanctuaryWindowHost = {
         rootEl.removeAttribute?.("data-sanctuary-browser-active");
       }
     }
+    syncPopupNotificationsForPane(win, state);
   },
 
   async captureTabPreview(win, { tabId = "" } = {}) {
@@ -2164,6 +2375,11 @@ export const SanctuaryWindowHost = {
     }
     if (tokens.bg_canvas) {
       rootStyle.setProperty("--bg-color", String(tokens.bg_canvas));
+    }
+    try {
+      resolveSanctuaryModalStyle()?.setThemeTokens?.(tokens);
+    } catch {
+      // SanctuaryModalStyle unavailable in minimal test harness
     }
   },
 

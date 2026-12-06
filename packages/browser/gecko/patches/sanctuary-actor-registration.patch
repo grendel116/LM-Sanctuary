@@ -18,7 +18,7 @@ diff --git a/browser/components/moz.build b/browser/components/moz.build
 diff --git a/browser/components/BrowserGlue.sys.mjs b/browser/components/BrowserGlue.sys.mjs
 --- a/browser/components/BrowserGlue.sys.mjs
 +++ b/browser/components/BrowserGlue.sys.mjs
-@@ -759,6 +759,44 @@ BrowserGlue.prototype = {
+@@ -759,6 +759,50 @@ BrowserGlue.prototype = {
  
    // the first browser window has finished initializing
    _onFirstWindowLoaded: function BG__onFirstWindowLoaded(aWindow) {
@@ -53,6 +53,9 @@ diff --git a/browser/components/BrowserGlue.sys.mjs b/browser/components/Browser
 +          remoteTypes: ["web", "webIsolated", "webCOOP+COEP", "file"],
 +        },
 +      });
++      ChromeUtils.importESModule(
++        "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs"
++      ).SanctuaryModalStyle.registerActor();
 +    } catch (ex) {
 +      console.error("SanctuaryHost actor registration failed:", ex);
 +    }
@@ -184,3 +187,26 @@ diff --git a/browser/modules/URILoadingHelper.sys.mjs b/browser/modules/URILoadi
  
      let {
        allowThirdPartyFixup,
+diff --git a/toolkit/modules/SubDialog.sys.mjs b/toolkit/modules/SubDialog.sys.mjs
+--- a/toolkit/modules/SubDialog.sys.mjs
++++ b/toolkit/modules/SubDialog.sys.mjs
+@@ -6,6 +6,11 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+ 
+ let lazy = {};
+ 
++ChromeUtils.defineESModuleGetters(lazy, {
++  styleDialog:
++    "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs",
++});
++
+ XPCOMUtils.defineLazyServiceGetter(
+   lazy,
+   "dragService",
+@@ -374,6 +379,7 @@ SubDialog.prototype = {
+     for (let styleSheetURL of this._injectedStyleSheets) {
+       this.injectStylesheet(styleSheetURL);
+     }
++    lazy.styleDialog(this._frame);
+ 
+     let { contentDocument } = this._frame;
+     // Provide the ability for the dialog to know that it is loaded in a frame

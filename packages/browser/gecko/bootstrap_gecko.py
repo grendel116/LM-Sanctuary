@@ -701,7 +701,10 @@ def audit_staged_tree(firefox_dir: Path, *, config: dict[str, Any] | None = None
         ff_path / "browser" / "components" / "sanctuary" / "SanctuaryAgentPageParent.sys.mjs",
         ff_path / "browser" / "components" / "sanctuary" / "SanctuaryHostChild.sys.mjs",
         ff_path / "browser" / "components" / "sanctuary" / "SanctuaryHostParent.sys.mjs",
+        ff_path / "browser" / "components" / "sanctuary" / "SanctuaryModalStyle.sys.mjs",
+        ff_path / "browser" / "components" / "sanctuary" / "SanctuaryModalStyleChild.sys.mjs",
         ff_path / "browser" / "components" / "sanctuary" / "SanctuaryWindowHost.sys.mjs",
+        ff_path / "browser" / "components" / "sanctuary" / "modals" / "modals.css",
         ff_path / "browser" / "components" / "sanctuary" / "private" / "private.html",
         ff_path / "browser" / "components" / "sanctuary" / "private" / "private.css",
         ff_path / "browser" / "components" / "sanctuary" / "private" / "private.js",
@@ -728,7 +731,10 @@ def verify_desktop_templates(repo_root: Path = REPO_ROOT) -> None:
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "SanctuaryAgentPageParent.sys.mjs",
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "SanctuaryHostChild.sys.mjs",
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "SanctuaryHostParent.sys.mjs",
+        DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "SanctuaryModalStyle.sys.mjs",
+        DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "SanctuaryModalStyleChild.sys.mjs",
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "SanctuaryWindowHost.sys.mjs",
+        DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "modals" / "modals.css",
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "private" / "private.html",
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "private" / "private.css",
         DESKTOP_DIR / "chrome" / "browser" / "components" / "sanctuary" / "private" / "private.js",
@@ -846,6 +852,33 @@ def _apply_patch_file(patch_path: Path, ff_dir: Path) -> None:
         raise RuntimeError(f"Failed to apply patch: {patch_path.name} (exit {res3.returncode})")
 
 
+def _read_omni_jar_entry(jar_path: Path, entry_name: str) -> bytes | None:
+    """Read a single entry from a Gecko omni.ja archive using mozpack.mozjar or zipfile."""
+    if not jar_path.is_file():
+        return None
+    mozbuild_py = BUILD_DIR / "firefox" / "python" / "mozbuild"
+    if mozbuild_py.is_dir():
+        if str(mozbuild_py) not in sys.path:
+            sys.path.insert(0, str(mozbuild_py))
+        try:
+            from mozpack.mozjar import JarReader as _JR  # type: ignore
+
+            reader = _JR(file=str(jar_path))
+            try:
+                if entry_name in reader:
+                    return reader[entry_name].read()
+            finally:
+                reader.close()
+            return None
+        except Exception:
+            pass
+    try:
+        with zipfile.ZipFile(jar_path, "r") as zin:
+            return zin.read(entry_name) if entry_name in zin.namelist() else None
+    except Exception:
+        return None
+
+
 def _rewrite_omni_jar_entries(jar_path: Path, replacements: dict[str, bytes]) -> int:
     """Update entries inside a Gecko omni.ja archive using mozpack.mozjar or zipfile."""
     if not jar_path.is_file():
@@ -933,6 +966,8 @@ def rebrand_packaged_dist(target_dir: Path, repo_root: Path = REPO_ROOT) -> dict
         "SanctuaryHostChild.sys.mjs",
         "SanctuaryAgentPageParent.sys.mjs",
         "SanctuaryAgentPageChild.sys.mjs",
+        "SanctuaryModalStyle.sys.mjs",
+        "SanctuaryModalStyleChild.sys.mjs",
     ):
         src_mod = sanctuary_comp / mod_name
         if src_mod.is_file():
@@ -950,12 +985,61 @@ def rebrand_packaged_dist(target_dir: Path, repo_root: Path = REPO_ROOT) -> dict
         (sanctuary_comp / "private" / "private.css", "chrome/browser/content/browser/sanctuary/private/private.css"),
         (sanctuary_comp / "private" / "private.js", "chrome/browser/content/browser/sanctuary/private/private.js"),
         (sanctuary_comp / "private" / "favicon-private.svg", "chrome/browser/content/browser/sanctuary/private/favicon-private.svg"),
+        (sanctuary_comp / "modals" / "modals.css", "chrome/browser/content/browser/sanctuary/modals/modals.css"),
         (branding_root / "pref" / "00-lm-sanctuary-prefs.js", "defaults/preferences/firefox-branding.js"),
         (branding_root / "pref" / "00-lm-sanctuary-prefs.js", "defaults/preferences/00-lm-sanctuary-prefs.js"),
     )
     for src_path, jar_dest in file_pairs:
         if src_path.is_file():
             browser_replacements[jar_dest] = src_path.read_bytes()
+
+    root_jar = dist_path / "omni.ja"
+    browser_jar = dist_path / "browser" / "omni.ja"
+    subdialog_src = _read_omni_jar_entry(root_jar, "modules/SubDialog.sys.mjs")
+    if subdialog_src is not None:
+        sd_txt = subdialog_src.decode("utf-8", errors="ignore")
+        updated_sd = sd_txt.replace(
+            "moz-src:///browser/components/sval/SvalPageStyle.sys.mjs",
+            "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs",
+        )
+        if "SanctuaryModalStyle.sys.mjs" not in updated_sd and "let lazy = {};" in updated_sd:
+            updated_sd = updated_sd.replace(
+                "let lazy = {};",
+                'let lazy = {};\n\nChromeUtils.defineESModuleGetters(lazy, {\n  styleDialog:\n    "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs",\n});',
+                1,
+            )
+            updated_sd = updated_sd.replace(
+                "    for (let styleSheetURL of this._injectedStyleSheets) {\n      this.injectStylesheet(styleSheetURL);\n    }",
+                "    for (let styleSheetURL of this._injectedStyleSheets) {\n      this.injectStylesheet(styleSheetURL);\n    }\n    lazy.styleDialog(this._frame);",
+                1,
+            )
+        if updated_sd != sd_txt:
+            root_replacements["modules/SubDialog.sys.mjs"] = updated_sd.encode("utf-8")
+
+    glue_src = _read_omni_jar_entry(browser_jar, "modules/BrowserGlue.sys.mjs")
+    if glue_src is not None:
+        glue_txt = glue_src.decode("utf-8", errors="ignore")
+        if "SanctuaryModalStyle.sys.mjs" not in glue_txt and "SanctuaryWindowHost.sys.mjs" in glue_txt:
+            updated_glue = glue_txt.replace(
+                '    ChromeUtils.importESModule(\n      "moz-src:///browser/components/sanctuary/SanctuaryWindowHost.sys.mjs"\n    ).SanctuaryWindowHost.mount(aWindow);',
+                '    try {\n      ChromeUtils.importESModule(\n        "moz-src:///browser/components/sanctuary/SanctuaryModalStyle.sys.mjs"\n      ).SanctuaryModalStyle.registerActor();\n    } catch {}\n    ChromeUtils.importESModule(\n      "moz-src:///browser/components/sanctuary/SanctuaryWindowHost.sys.mjs"\n    ).SanctuaryWindowHost.mount(aWindow);',
+                1,
+            )
+            if updated_glue != glue_txt:
+                browser_replacements["modules/BrowserGlue.sys.mjs"] = updated_glue.encode("utf-8")
+
+    manifest_src = _read_omni_jar_entry(browser_jar, "chrome/chrome.manifest")
+    if manifest_src is not None:
+        mf_txt = manifest_src.decode("utf-8", errors="ignore")
+        updated_mf = mf_txt.replace(
+            "chrome://browser/content/sval/home/private.html",
+            "chrome://browser/content/sanctuary/private/private.html",
+        ).replace(
+            "chrome://browser/content/sval/home/favicon-private.svg",
+            "chrome://browser/content/sanctuary/private/favicon-private.svg",
+        )
+        if updated_mf != mf_txt:
+            browser_replacements["chrome/chrome.manifest"] = updated_mf.encode("utf-8")
 
     omni_changed = _rewrite_omni_jar_entries(dist_path / "omni.ja", root_replacements)
     browser_omni_changed = _rewrite_omni_jar_entries(dist_path / "browser" / "omni.ja", browser_replacements)

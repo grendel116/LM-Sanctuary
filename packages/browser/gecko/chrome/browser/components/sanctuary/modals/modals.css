@@ -1,0 +1,357 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Unified LM-Sanctuary dark glass theme for Gecko SubDialogs, standalone modal windows, and interstitials */
+
+@namespace xul url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+@namespace html url("http://www.w3.org/1999/xhtml");
+
+:root {
+  color-scheme: dark !important;
+  --bg-color: #121214;
+  --sanctuary-modal-bg: #16161a;
+  --sanctuary-modal-elevated: #1e1e24;
+  --sanctuary-modal-field: rgba(10, 10, 14, 0.72);
+  --sanctuary-modal-surface: rgba(255, 255, 255, 0.04);
+  --sanctuary-modal-hover: rgba(255, 255, 255, 0.08);
+  --sanctuary-modal-border: rgba(255, 255, 255, 0.12);
+  --sanctuary-modal-subtle: rgba(255, 255, 255, 0.07);
+  --primary-accent: #9370db;
+  --primary-glow: rgba(147, 112, 219, 0.16);
+  --accent-bg: rgba(147, 112, 219, 0.18);
+  --accent-border: rgba(147, 112, 219, 0.48);
+  --text-main: #f3effa;
+  --text-muted: #9ca3af;
+  --danger-bg: rgba(239, 68, 68, 0.16);
+  --danger-border: rgba(239, 68, 68, 0.45);
+  --danger-text: #fca5a5;
+  --sanctuary-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Map Mozilla / Acorn / in-content tokens to Sanctuary tokens */
+  --in-content-page-background: var(--bg-color) !important;
+  --in-content-page-color: var(--text-main) !important;
+  --in-content-box-background: var(--sanctuary-modal-elevated) !important;
+  --in-content-box-background-odd: rgba(255, 255, 255, 0.025) !important;
+  --in-content-box-border-color: var(--sanctuary-modal-border) !important;
+  --in-content-border-color: var(--sanctuary-modal-border) !important;
+  --in-content-deemphasized-text: var(--text-muted) !important;
+  --in-content-button-background: var(--sanctuary-modal-surface) !important;
+  --in-content-button-background-hover: var(--sanctuary-modal-hover) !important;
+  --in-content-button-background-active: rgba(255, 255, 255, 0.12) !important;
+  --in-content-button-text-color: var(--text-main) !important;
+  --in-content-primary-button-background: var(--accent-bg) !important;
+  --in-content-primary-button-background-hover: color-mix(in srgb, var(--primary-accent) 28%, #16161a) !important;
+  --in-content-primary-button-background-active: color-mix(in srgb, var(--primary-accent) 36%, #16161a) !important;
+  --in-content-primary-button-border-color: var(--accent-border) !important;
+  --in-content-primary-button-text-color: var(--text-main) !important;
+  --in-content-focus-outline-color: var(--primary-accent) !important;
+  --in-content-link-color: color-mix(in srgb, var(--primary-accent) 76%, #ffffff) !important;
+  --in-content-link-color-hover: #ffffff !important;
+
+  --background-color-canvas: var(--sanctuary-modal-bg) !important;
+  --background-color-box: var(--sanctuary-modal-elevated) !important;
+  --text-color: var(--text-main) !important;
+  --text-color-deemphasized: var(--text-muted) !important;
+  --border-color: var(--sanctuary-modal-border) !important;
+  --border-color-card: var(--sanctuary-modal-border) !important;
+  --color-accent-primary: var(--primary-accent) !important;
+  --color-accent-primary-hover: color-mix(in srgb, var(--primary-accent) 82%, #ffffff) !important;
+  --color-accent-primary-active: var(--primary-accent) !important;
+  --focus-outline-color: var(--primary-accent) !important;
+  --link-color: color-mix(in srgb, var(--primary-accent) 76%, #ffffff) !important;
+  --link-color-hover: #ffffff !important;
+
+  --button-background-color: var(--sanctuary-modal-surface) !important;
+  --button-background-color-hover: var(--sanctuary-modal-hover) !important;
+  --button-background-color-active: rgba(255, 255, 255, 0.12) !important;
+  --button-border-color: var(--sanctuary-modal-border) !important;
+  --button-text-color: var(--text-muted) !important;
+  --button-text-color-hover: var(--text-main) !important;
+  --button-background-color-primary: var(--accent-bg) !important;
+  --button-background-color-primary-hover: color-mix(in srgb, var(--primary-accent) 28%, #16161a) !important;
+  --button-background-color-primary-active: color-mix(in srgb, var(--primary-accent) 36%, #16161a) !important;
+  --button-border-color-primary: var(--accent-border) !important;
+  --button-text-color-primary: var(--text-main) !important;
+  --button-border-radius: 8px !important;
+
+  accent-color: var(--primary-accent) !important;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+/* =========================================================
+   XUL & HTML Modal Dialogs (SubDialog + Standalone Windows)
+   ========================================================= */
+
+xul|window,
+:root[dialogroot],
+:root[subdialog] {
+  appearance: none !important;
+  background-color: var(--sanctuary-modal-bg) !important;
+  color: var(--text-main) !important;
+  font-family: var(--sanctuary-font) !important;
+  font-size: 13.5px !important;
+  line-height: 1.48 !important;
+  border: 0 !important;
+}
+
+/* SubDialog title header when title attribute is set on XUL dialog root */
+:root[dialogroot][title]::before {
+  display: block;
+  content: attr(title);
+  padding: 20px 22px 2px;
+  font: 600 16px/1.3 var(--sanctuary-font);
+  color: var(--text-main);
+}
+
+xul|dialog,
+html|dialog {
+  appearance: none !important;
+  background: transparent !important;
+  color: var(--text-main) !important;
+  padding: 18px 20px !important;
+  border: 0 !important;
+}
+
+:root[dialogroot][title] > xul|dialog {
+  padding-top: 8px !important;
+}
+
+/* Headings, descriptions, and emphasized host/app names */
+#infoTitle,
+#titleText,
+#intro,
+xul|label.header {
+  font: 600 15.5px/1.35 var(--sanctuary-font) !important;
+  color: var(--text-main) !important;
+}
+
+#description {
+  font: 600 15px/1.4 var(--sanctuary-font) !important;
+  color: var(--text-main) !important;
+}
+
+#infoBody,
+#description-extra,
+#remember-text,
+#location,
+#source,
+#whichIs,
+#from,
+.checkbox-label,
+#rememberContainer > .toggle-container-with-text {
+  color: var(--text-muted) !important;
+  font-family: var(--sanctuary-font) !important;
+}
+
+html|strong,
+#type {
+  color: var(--text-main) !important;
+  font-weight: 600 !important;
+}
+
+#titleContainer .titleIcon,
+#infoIcon,
+#content-icon,
+#contentTypeImage {
+  fill: var(--primary-accent) !important;
+  color: var(--primary-accent) !important;
+}
+
+/* Links ("Choose a different application", Learn more, etc.) */
+xul|label[is="text-link"],
+.text-link,
+html|a {
+  color: color-mix(in srgb, var(--primary-accent) 78%, #ffffff) !important;
+  text-decoration: underline !important;
+  cursor: pointer !important;
+}
+
+xul|label[is="text-link"]:hover,
+.text-link:hover,
+html|a:hover {
+  color: #ffffff !important;
+}
+
+/* Buttons — pierces XUL <dialog> shadowRoot (::part(dialog-button)) & standalone Win32 buttons */
+xul|dialog::part(dialog-button),
+xul|button,
+html|button {
+  appearance: none !important;
+  -moz-default-appearance: none !important;
+  box-sizing: border-box !important;
+  min-height: 34px !important;
+  padding: 6px 14px !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--sanctuary-modal-border) !important;
+  background: var(--sanctuary-modal-surface) !important;
+  color: var(--text-muted) !important;
+  font: 600 13px/1.2 var(--sanctuary-font) !important;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25) !important;
+  cursor: pointer !important;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease !important;
+}
+
+xul|dialog::part(dialog-button):hover:not([disabled="true"]):not(:disabled),
+xul|button:hover:not([disabled="true"]):not(:disabled),
+html|button:hover:not(:disabled) {
+  background: var(--sanctuary-modal-hover) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  color: var(--text-main) !important;
+}
+
+/* Primary / Accept ("Open Link", "OK", "Save", "Allow") — matches Sanctuary .edit-save-btn */
+xul|dialog::part(dialog-button)[dlgtype="accept"],
+xul|dialog::part(dialog-button)[default="true"],
+xul|button[dlgtype="accept"],
+xul|button[default="true"],
+html|button.primary,
+html|button[ default ],
+#primaryButton,
+#https-only-error-continue-button {
+  background: var(--accent-bg) !important;
+  border-color: var(--accent-border) !important;
+  color: var(--text-main) !important;
+}
+
+xul|dialog::part(dialog-button)[dlgtype="accept"]:hover:not([disabled="true"]):not(:disabled),
+xul|dialog::part(dialog-button)[default="true"]:hover:not([disabled="true"]):not(:disabled),
+xul|button[dlgtype="accept"]:hover:not([disabled="true"]):not(:disabled),
+xul|button[default="true"]:hover:not([disabled="true"]):not(:disabled),
+html|button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary-accent) 28%, #16161a) !important;
+  border-color: var(--primary-accent) !important;
+  color: #ffffff !important;
+}
+
+/* Destructive actions ("Stop Sharing", danger buttons) */
+xul|button.danger-button,
+html|button.danger-button,
+#stop-sharing.stop-button {
+  background: var(--danger-bg) !important;
+  border-color: var(--danger-border) !important;
+  color: var(--danger-text) !important;
+}
+
+xul|dialog::part(dialog-button)[disabled="true"],
+xul|dialog::part(dialog-button):disabled,
+xul|button[disabled="true"],
+html|button:disabled {
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
+}
+
+xul|dialog::part(dialog-button):focus-visible,
+xul|button:focus-visible,
+html|button:focus-visible,
+html|input:focus-visible,
+html|select:focus-visible,
+html|textarea:focus-visible,
+xul|menulist:focus-visible,
+xul|richlistbox:focus-visible {
+  outline: 2px solid var(--primary-accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Text inputs, selects, menulists, and application chooser richlistboxes */
+html|input:is([type="text"], [type="password"], [type="url"], [type="search"], [type="email"], [type="number"]),
+html|textarea,
+html|select,
+xul|menulist {
+  appearance: none !important;
+  background-color: var(--sanctuary-modal-field) !important;
+  border: 1px solid var(--sanctuary-modal-border) !important;
+  border-radius: 9px !important;
+  color: var(--text-main) !important;
+  padding: 7px 11px !important;
+  font: 400 13.5px/1.35 var(--sanctuary-font) !important;
+}
+
+html|input:is([type="text"], [type="password"], [type="url"], [type="search"], [type="email"], [type="number"]):focus,
+html|textarea:focus,
+xul|menulist:focus {
+  border-color: var(--primary-accent) !important;
+}
+
+xul|richlistbox,
+xul|tree,
+.info-box-container {
+  appearance: none !important;
+  background-color: var(--sanctuary-modal-field) !important;
+  border: 1px solid var(--sanctuary-modal-border) !important;
+  border-radius: 10px !important;
+  color: var(--text-main) !important;
+  padding: 6px !important;
+}
+
+xul|richlistitem {
+  border-radius: 7px !important;
+  padding: 6px 8px !important;
+  color: var(--text-main) !important;
+}
+
+xul|richlistitem:hover {
+  background-color: var(--sanctuary-modal-hover) !important;
+}
+
+xul|richlistitem[selected="true"] {
+  background-color: var(--accent-bg) !important;
+  outline: 1px solid var(--accent-border) !important;
+  color: #ffffff !important;
+}
+
+xul|richlistitem .description {
+  color: var(--text-muted) !important;
+}
+
+/* Checkboxes & radios */
+html|input[type="checkbox"],
+html|input[type="radio"] {
+  accent-color: var(--primary-accent) !important;
+}
+
+xul|checkbox > .checkbox-check,
+xul|radio > .radio-check {
+  appearance: none !important;
+  width: 16px !important;
+  height: 16px !important;
+  border-radius: 4px !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  background-color: var(--sanctuary-modal-field) !important;
+}
+
+xul|radio > .radio-check {
+  border-radius: 999px !important;
+}
+
+xul|checkbox[checked="true"] > .checkbox-check,
+xul|radio[selected="true"] > .radio-check {
+  background-color: var(--primary-accent) !important;
+  border-color: var(--primary-accent) !important;
+}
+
+/* WebRTC Global Sharing Indicator floating bar */
+html#webrtcIndicator,
+html#webrtcIndicator > body {
+  background-color: #16161a !important;
+  color: var(--text-main) !important;
+  border-color: var(--sanctuary-modal-border) !important;
+}
+
+/* =========================================================
+   In-Tab Gecko Interstitials (HTTPS-Only, Cert/Net Errors, Crashed)
+   ========================================================= */
+
+html|body:is(.neterror, .certerror, #https-only-error-page),
+html|body:has(> #errorPageContainer, > .container > #text-container, > #tabCrashedContainer) {
+  background-color: var(--bg-color) !important;
+  color: var(--text-main) !important;
+  font-family: var(--sanctuary-font) !important;
+}
+
+#errorPageContainer,
+html|body#https-only-error-page .container,
+#tabCrashedContainer {
+  background: rgba(22, 22, 26, 0.96) !important;
+  border: 1px solid var(--sanctuary-modal-border) !important;
+  border-radius: 18px !important;
+  padding: 28px 32px !important;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65) !important;
+}

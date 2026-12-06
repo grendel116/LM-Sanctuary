@@ -1,0 +1,1078 @@
+# Oasis Animation Forms — fused with MakeHuman CC0-1.0 pose library (makehuman_poses_cc0.json)
+
+# Pose anchors (CC0-1.0): Fight 03, Punkduck Tennis Forehand Volley, Fight 01, Gpedroso Boxing, Fight 03
+- record_type: "Animation"
+  local_id: 0x000740
+  editor_id: "core:anim_attack_rh_swipe_left"
+  keywords: []
+  data:
+    clip_name: "attack_rh_swipe_left"
+    category: "Combat 1H (Right Hand)"
+    duration_s: 0.54
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, 0.0, 0.0] }
+        - { time_s: 0.09, rot_deg: [-5.6, -6.9, -1.1] }
+        - { time_s: 0.18, rot_deg: [-5.5, -4.5, -1.2] }
+        - { time_s: 0.27, rot_deg: [-0.6, -1.8, 1.3] }
+        - { time_s: 0.36, rot_deg: [-1.4, 4.5, 1.7] }
+        - { time_s: 0.45, rot_deg: [-0.4, 7.4, 1.0] }
+        - { time_s: 0.54, rot_deg: [-0.9, 0.0, 0.0] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.6, -1.5, 0.8] }
+        - { time_s: 0.09, rot_deg: [3.9, -9.1, 1.6] }
+        - { time_s: 0.18, rot_deg: [5.5, -5.8, 1.2] }
+        - { time_s: 0.27, rot_deg: [2.4, -1.7, -1.9] }
+        - { time_s: 0.36, rot_deg: [7.3, 8.4, 0.9] }
+        - { time_s: 0.45, rot_deg: [8.5, 10.9, 1.8] }
+        - { time_s: 0.54, rot_deg: [2.6, -1.5, 0.8] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.1, -0.8, 1.1] }
+        - { time_s: 0.09, rot_deg: [-4.7, -8.3, -1.3] }
+        - { time_s: 0.18, rot_deg: [-3.3, -3.2, -1.8] }
+        - { time_s: 0.27, rot_deg: [8.2, 2.0, 2.4] }
+        - { time_s: 0.36, rot_deg: [0.3, 9.7, -1.4] }
+        - { time_s: 0.45, rot_deg: [0.3, 12.4, -1.7] }
+        - { time_s: 0.54, rot_deg: [2.1, -0.8, 1.1] }
+      Clavicle.R:
+        - { time_s: 0.00, rot_deg: [1.4, 5.5, -2.1] }
+        - { time_s: 0.09, rot_deg: [-1.9, -2.4, -3.4] }
+        - { time_s: 0.18, rot_deg: [-2.9, 0.0, -2.1] }
+        - { time_s: 0.27, rot_deg: [0.1, 0.8, -4.7] }
+        - { time_s: 0.36, rot_deg: [-2.0, 13.7, 1.6] }
+        - { time_s: 0.45, rot_deg: [-1.0, 19.3, 3.3] }
+        - { time_s: 0.54, rot_deg: [1.4, 5.5, -2.1] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-27.3, 6.1, -19.0] }
+        - { time_s: 0.09, rot_deg: [-46.4, -28.9, -68.3] }
+        - { time_s: 0.18, rot_deg: [-39.7, -19.3, -74.5] }
+        - { time_s: 0.27, rot_deg: [-40.7, -0.6, -71.0] }
+        - { time_s: 0.36, rot_deg: [-61.1, 14.3, -55.0] }
+        - { time_s: 0.45, rot_deg: [-55.5, 35.4, -42.5] }
+        - { time_s: 0.54, rot_deg: [-27.3, 6.1, -19.0] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-51.1, -3.7, -7.4] }
+        - { time_s: 0.09, rot_deg: [-52.6, -15.7, -1.8] }
+        - { time_s: 0.18, rot_deg: [-44.7, -19.6, -3.6] }
+        - { time_s: 0.27, rot_deg: [-44.2, -8.7, -17.3] }
+        - { time_s: 0.36, rot_deg: [-24.5, 9.0, -4.6] }
+        - { time_s: 0.45, rot_deg: [-25.9, 8.5, -2.5] }
+        - { time_s: 0.54, rot_deg: [-51.1, -3.7, -7.4] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [2.9, -9.2, 3.7] }
+        - { time_s: 0.09, rot_deg: [-10.3, -10.6, 3.0] }
+        - { time_s: 0.18, rot_deg: [-2.6, -13.8, 1.6] }
+        - { time_s: 0.27, rot_deg: [6.6, -22.6, 2.8] }
+        - { time_s: 0.36, rot_deg: [21.9, -6.3, 0.4] }
+        - { time_s: 0.45, rot_deg: [30.4, -3.6, 1.1] }
+        - { time_s: 0.54, rot_deg: [2.9, -9.2, 3.7] }
+
+# Pose anchors (CC0-1.0): Fight 03, Culturalibre Warhammer 01, Culturalibre Cl Fight 01, Punkduck Tennis Forehand Volley, Fight 03
+- record_type: "Animation"
+  local_id: 0x000741
+  editor_id: "core:anim_attack_rh_swipe_right"
+  keywords: []
+  data:
+    clip_name: "attack_rh_swipe_right"
+    category: "Combat 1H (Right Hand)"
+    duration_s: 0.54
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, 0.0, 0.0] }
+        - { time_s: 0.077, rot_deg: [-4.3, 5.5, -0.3] }
+        - { time_s: 0.154, rot_deg: [-5.7, 5.0, -0.1] }
+        - { time_s: 0.231, rot_deg: [-3.7, 5.1, 3.4] }
+        - { time_s: 0.309, rot_deg: [-2.6, 2.1, 4.0] }
+        - { time_s: 0.386, rot_deg: [-2.9, -6.8, -1.1] }
+        - { time_s: 0.463, rot_deg: [-0.9, -6.7, -0.8] }
+        - { time_s: 0.54, rot_deg: [-0.9, 0.0, 0.0] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.6, -1.5, 0.8] }
+        - { time_s: 0.077, rot_deg: [1.6, 5.5, 2.9] }
+        - { time_s: 0.154, rot_deg: [2.6, 6.2, -0.2] }
+        - { time_s: 0.231, rot_deg: [3.9, 0.4, -2.2] }
+        - { time_s: 0.309, rot_deg: [5.9, -4.5, -2.3] }
+        - { time_s: 0.386, rot_deg: [10.0, -8.8, 1.7] }
+        - { time_s: 0.463, rot_deg: [8.1, -9.1, 1.5] }
+        - { time_s: 0.54, rot_deg: [2.6, -1.5, 0.8] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.1, -0.8, 1.1] }
+        - { time_s: 0.077, rot_deg: [-1.4, 8.3, 0.2] }
+        - { time_s: 0.154, rot_deg: [-3.0, 8.7, -1.1] }
+        - { time_s: 0.231, rot_deg: [2.6, 0.9, -0.6] }
+        - { time_s: 0.309, rot_deg: [4.9, -5.2, -1.0] }
+        - { time_s: 0.386, rot_deg: [-0.5, -6.9, -2.2] }
+        - { time_s: 0.463, rot_deg: [2.4, -8.6, -0.4] }
+        - { time_s: 0.54, rot_deg: [2.1, -0.8, 1.1] }
+      Clavicle.R:
+        - { time_s: 0.00, rot_deg: [1.4, 5.5, -2.1] }
+        - { time_s: 0.077, rot_deg: [1.2, 20.7, -5.9] }
+        - { time_s: 0.154, rot_deg: [-0.1, 26.6, -11.6] }
+        - { time_s: 0.231, rot_deg: [-2.3, 25.9, -8.3] }
+        - { time_s: 0.309, rot_deg: [-3.1, 19.6, -6.0] }
+        - { time_s: 0.386, rot_deg: [-3.7, -1.4, -1.0] }
+        - { time_s: 0.463, rot_deg: [-1.1, -3.1, -3.5] }
+        - { time_s: 0.54, rot_deg: [1.4, 5.5, -2.1] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-27.3, 6.1, -19.0] }
+        - { time_s: 0.077, rot_deg: [-50.1, -13.7, -62.2] }
+        - { time_s: 0.154, rot_deg: [-50.5, -39.9, -61.4] }
+        - { time_s: 0.231, rot_deg: [-66.7, -50.1, -13.6] }
+        - { time_s: 0.309, rot_deg: [-73.7, -57.0, 29.0] }
+        - { time_s: 0.386, rot_deg: [-44.3, -62.9, 42.9] }
+        - { time_s: 0.463, rot_deg: [-20.7, -48.8, 7.3] }
+        - { time_s: 0.54, rot_deg: [-27.3, 6.1, -19.0] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-51.1, -3.7, -7.4] }
+        - { time_s: 0.077, rot_deg: [-42.0, -2.1, -11.8] }
+        - { time_s: 0.154, rot_deg: [-23.4, 5.3, -13.0] }
+        - { time_s: 0.231, rot_deg: [-37.5, 9.9, -15.5] }
+        - { time_s: 0.309, rot_deg: [-33.4, 11.6, -14.0] }
+        - { time_s: 0.386, rot_deg: [-17.5, -24.4, 7.3] }
+        - { time_s: 0.463, rot_deg: [-29.7, -27.0, 14.9] }
+        - { time_s: 0.54, rot_deg: [-51.1, -3.7, -7.4] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [2.9, -9.2, 3.7] }
+        - { time_s: 0.077, rot_deg: [-9.2, -15.5, 1.9] }
+        - { time_s: 0.154, rot_deg: [-4.9, -20.3, -2.7] }
+        - { time_s: 0.231, rot_deg: [8.1, -28.1, -1.3] }
+        - { time_s: 0.309, rot_deg: [23.1, -27.9, -3.5] }
+        - { time_s: 0.386, rot_deg: [32.1, -11.3, -2.4] }
+        - { time_s: 0.463, rot_deg: [29.6, -11.2, 0.1] }
+        - { time_s: 0.54, rot_deg: [2.9, -9.2, 3.7] }
+      WeaponHand.R:
+        - { time_s: 0.00, rot_deg: [19.0, 24.0, 0.0] }
+        - { time_s: 0.077, rot_deg: [19.0, -10.8, 0.0] }
+        - { time_s: 0.154, rot_deg: [25.6, -57.7, 8.7] }
+        - { time_s: 0.231, rot_deg: [25.3, -84.3, 54.0], rot_quat: [0.442352, -0.509767, 0.459634, 0.577234] }
+        - { time_s: 0.309, rot_deg: [-103.0, -77.0, -150.0] }
+        - { time_s: 0.386, rot_deg: [-103.0, -77.0, -150.0] }
+        - { time_s: 0.463, rot_deg: [-103.0, -77.0, -150.0] }
+        - { time_s: 0.54, rot_deg: [-103.0, -77.0, -150.0] }
+
+# Pose anchors (CC0-1.0): Fight 01, Joachip Tennis Serve, Culturalibre Warhammer 01, Fight 03, Fight 01
+- record_type: "Animation"
+  local_id: 0x000742
+  editor_id: "core:anim_attack_rh_diag_down"
+  keywords: []
+  data:
+    clip_name: "attack_rh_diag_down"
+    category: "Combat 1H (Right Hand)"
+    duration_s: 0.56
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, -1.6, 0.5] }
+        - { time_s: 0.093, rot_deg: [-6.2, -6.3, 0.5] }
+        - { time_s: 0.187, rot_deg: [-5.9, -3.0, 0.0] }
+        - { time_s: 0.28, rot_deg: [-3.2, 1.8, -0.4] }
+        - { time_s: 0.373, rot_deg: [1.7, 5.1, -0.3] }
+        - { time_s: 0.467, rot_deg: [4.2, 6.0, -0.1] }
+        - { time_s: 0.56, rot_deg: [-0.9, -1.6, 0.5] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [0.5, -1.7, -0.6] }
+        - { time_s: 0.093, rot_deg: [-2.5, -9.3, -0.3] }
+        - { time_s: 0.187, rot_deg: [0.8, -6.1, -0.2] }
+        - { time_s: 0.28, rot_deg: [7.2, 2.4, -0.3] }
+        - { time_s: 0.373, rot_deg: [10.9, 4.2, 1.1] }
+        - { time_s: 0.467, rot_deg: [10.5, 5.1, 1.0] }
+        - { time_s: 0.56, rot_deg: [0.5, -1.7, -0.6] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.1, -0.2, 0.9] }
+        - { time_s: 0.093, rot_deg: [-4.8, -11.0, 1.5] }
+        - { time_s: 0.187, rot_deg: [-4.1, -8.5, 0.9] }
+        - { time_s: 0.28, rot_deg: [1.0, 3.4, -1.8] }
+        - { time_s: 0.373, rot_deg: [9.0, 6.7, 0.9] }
+        - { time_s: 0.467, rot_deg: [12.0, 8.1, 1.9] }
+        - { time_s: 0.56, rot_deg: [2.1, -0.2, 0.9] }
+      Clavicle.R:
+        - { time_s: 0.00, rot_deg: [0.0, 0.2, -1.7] }
+        - { time_s: 0.093, rot_deg: [-10.6, 1.1, -3.1] }
+        - { time_s: 0.187, rot_deg: [-9.3, 11.0, -3.9] }
+        - { time_s: 0.28, rot_deg: [-1.0, 24.4, -17.3] }
+        - { time_s: 0.373, rot_deg: [5.2, 21.6, -6.7] }
+        - { time_s: 0.467, rot_deg: [7.4, 15.7, -0.4] }
+        - { time_s: 0.56, rot_deg: [0.0, 0.2, -1.7] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-19.9, 0.8, -17.3] }
+        - { time_s: 0.093, rot_deg: [-68.3, -32.2, -41.3] }
+        - { time_s: 0.187, rot_deg: [-63.2, -38.9, -50.3] }
+        - { time_s: 0.28, rot_deg: [-47.5, -29.1, -74.4] }
+        - { time_s: 0.373, rot_deg: [-49.0, 5.5, -52.4] }
+        - { time_s: 0.467, rot_deg: [-33.6, 25.6, -33.8] }
+        - { time_s: 0.56, rot_deg: [-19.9, 0.8, -17.3] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-50.2, -3.7, -6.6] }
+        - { time_s: 0.093, rot_deg: [-46.8, -9.9, -4.0] }
+        - { time_s: 0.187, rot_deg: [-29.1, -10.4, -5.3] }
+        - { time_s: 0.28, rot_deg: [-2.0, 4.6, -12.0] }
+        - { time_s: 0.373, rot_deg: [-25.0, -1.8, -17.2] }
+        - { time_s: 0.467, rot_deg: [-40.7, -5.5, -14.0] }
+        - { time_s: 0.56, rot_deg: [-50.2, -3.7, -6.6] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [5.0, -9.1, 1.3] }
+        - { time_s: 0.093, rot_deg: [-12.6, -1.1, 7.9] }
+        - { time_s: 0.187, rot_deg: [-6.2, -1.1, 8.4] }
+        - { time_s: 0.28, rot_deg: [22.1, -21.4, -9.2] }
+        - { time_s: 0.373, rot_deg: [24.1, -22.0, -0.9] }
+        - { time_s: 0.467, rot_deg: [27.1, -18.0, 2.7] }
+        - { time_s: 0.56, rot_deg: [5.0, -9.1, 1.3] }
+
+# Pose anchors (CC0-1.0): Fight 04, Fight 04, Culturalibre Wizard With Sceptre 1, Joachip Tennis Serve, Fight 04
+- record_type: "Animation"
+  local_id: 0x000743
+  editor_id: "core:anim_attack_rh_upward"
+  keywords: []
+  data:
+    clip_name: "attack_rh_upward"
+    category: "Combat 1H (Right Hand)"
+    duration_s: 0.56
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-1.9, 2.8, -0.8] }
+        - { time_s: 0.093, rot_deg: [0.2, -0.3, -1.3] }
+        - { time_s: 0.187, rot_deg: [-2.5, 2.1, -0.9] }
+        - { time_s: 0.28, rot_deg: [-6.8, 2.4, 1.8] }
+        - { time_s: 0.373, rot_deg: [-8.0, 4.9, 0.8] }
+        - { time_s: 0.467, rot_deg: [-7.3, 6.8, -0.3] }
+        - { time_s: 0.56, rot_deg: [-1.9, 2.8, -0.8] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.8, -0.2, 1.0] }
+        - { time_s: 0.093, rot_deg: [9.0, -7.2, 1.6] }
+        - { time_s: 0.187, rot_deg: [8.0, -4.3, 1.8] }
+        - { time_s: 0.28, rot_deg: [3.2, 2.1, 0.1] }
+        - { time_s: 0.373, rot_deg: [-1.1, 4.5, 0.1] }
+        - { time_s: 0.467, rot_deg: [-2.6, 5.8, 0.6] }
+        - { time_s: 0.56, rot_deg: [2.8, -0.2, 1.0] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-0.2, 0.3, 0.3] }
+        - { time_s: 0.093, rot_deg: [4.5, -7.4, 0.7] }
+        - { time_s: 0.187, rot_deg: [1.9, -4.0, 0.5] }
+        - { time_s: 0.28, rot_deg: [-4.1, 3.3, -1.4] }
+        - { time_s: 0.373, rot_deg: [-6.6, 5.0, 0.4] }
+        - { time_s: 0.467, rot_deg: [-6.5, 6.3, 1.5] }
+        - { time_s: 0.56, rot_deg: [-0.2, 0.3, 0.3] }
+      Clavicle.R:
+        - { time_s: 0.00, rot_deg: [-0.8, 8.3, 1.2] }
+        - { time_s: 0.093, rot_deg: [4.1, 8.5, 5.4] }
+        - { time_s: 0.187, rot_deg: [2.3, 13.7, 5.0] }
+        - { time_s: 0.28, rot_deg: [-2.2, 15.3, 2.4] }
+        - { time_s: 0.373, rot_deg: [-7.1, 17.7, 0.5] }
+        - { time_s: 0.467, rot_deg: [-9.7, 17.9, -1.5] }
+        - { time_s: 0.56, rot_deg: [-0.8, 8.3, 1.2] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-22.1, 2.5, -17.2] }
+        - { time_s: 0.093, rot_deg: [-33.0, -15.1, -92.9] }
+        - { time_s: 0.187, rot_deg: [-32.7, -10.1, -111.8] }
+        - { time_s: 0.28, rot_deg: [-29.0, -10.1, -116.7] }
+        - { time_s: 0.373, rot_deg: [-45.0, 16.8, -98.9] }
+        - { time_s: 0.467, rot_deg: [-47.8, 42.4, -68.7] }
+        - { time_s: 0.56, rot_deg: [-22.1, 2.5, -17.2] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-52.4, -0.8, -1.6] }
+        - { time_s: 0.093, rot_deg: [-60.0, -1.5, -3.0] }
+        - { time_s: 0.187, rot_deg: [-50.6, -1.0, -2.1] }
+        - { time_s: 0.28, rot_deg: [-15.7, -0.6, 4.0] }
+        - { time_s: 0.373, rot_deg: [-14.7, -7.6, -1.7] }
+        - { time_s: 0.467, rot_deg: [-25.0, -9.4, -4.2] }
+        - { time_s: 0.56, rot_deg: [-52.4, -0.8, -1.6] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [4.7, -9.2, 2.9] }
+        - { time_s: 0.093, rot_deg: [-11.4, -16.0, 7.4] }
+        - { time_s: 0.187, rot_deg: [-7.2, -15.8, 6.7] }
+        - { time_s: 0.28, rot_deg: [9.9, 0.7, 0.6] }
+        - { time_s: 0.373, rot_deg: [20.2, 1.5, 6.9] }
+        - { time_s: 0.467, rot_deg: [25.5, -2.4, 8.6] }
+        - { time_s: 0.56, rot_deg: [4.7, -9.2, 2.9] }
+
+# Pose anchors (CC0-1.0): Gpedroso Boxing, Fight 04, Gpedroso Hadouken, Fight 03, Gpedroso Boxing
+- record_type: "Animation"
+  local_id: 0x000744
+  editor_id: "core:anim_attack_rh_jab"
+  keywords: []
+  data:
+    clip_name: "attack_rh_jab"
+    category: "Combat 1H (Right Hand)"
+    duration_s: 0.46
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-2.3, 0.0, 0.9] }
+        - { time_s: 0.092, rot_deg: [-2.1, -0.6, -1.5] }
+        - { time_s: 0.184, rot_deg: [-0.7, 14.7, -2.4] }
+        - { time_s: 0.276, rot_deg: [0.7, 13.9, -1.4] }
+        - { time_s: 0.368, rot_deg: [0.5, 3.1, 0.0] }
+        - { time_s: 0.46, rot_deg: [-2.3, 0.0, 0.9] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.8, 1.8, 0.8] }
+        - { time_s: 0.092, rot_deg: [7.0, -8.5, 1.6] }
+        - { time_s: 0.184, rot_deg: [10.0, 11.6, 1.7] }
+        - { time_s: 0.276, rot_deg: [10.7, 12.6, 1.9] }
+        - { time_s: 0.368, rot_deg: [7.7, 1.5, 1.4] }
+        - { time_s: 0.46, rot_deg: [2.8, 1.8, 0.8] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-3.4, 1.0, -1.2] }
+        - { time_s: 0.092, rot_deg: [2.1, -9.1, 0.7] }
+        - { time_s: 0.184, rot_deg: [-1.9, 6.5, -2.7] }
+        - { time_s: 0.276, rot_deg: [2.7, 11.1, -1.0] }
+        - { time_s: 0.368, rot_deg: [7.2, 4.2, 2.0] }
+        - { time_s: 0.46, rot_deg: [-3.4, 1.0, -1.2] }
+      Clavicle.R:
+        - { time_s: 0.00, rot_deg: [-1.3, 4.9, 1.0] }
+        - { time_s: 0.092, rot_deg: [-1.7, 8.4, 2.6] }
+        - { time_s: 0.184, rot_deg: [-2.7, 18.9, 2.5] }
+        - { time_s: 0.276, rot_deg: [-0.5, 22.5, -0.8] }
+        - { time_s: 0.368, rot_deg: [2.4, 16.7, -3.9] }
+        - { time_s: 0.46, rot_deg: [-1.3, 4.9, 1.0] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-33.6, 1.6, -14.2] }
+        - { time_s: 0.092, rot_deg: [-20.4, -19.8, -16.4] }
+        - { time_s: 0.184, rot_deg: [-68.3, -5.7, 2.8] }
+        - { time_s: 0.276, rot_deg: [-74.2, -0.3, -5.8] }
+        - { time_s: 0.368, rot_deg: [-48.4, 0.4, -21.4] }
+        - { time_s: 0.46, rot_deg: [-33.6, 1.6, -14.2] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-40.5, 6.0, -0.7] }
+        - { time_s: 0.092, rot_deg: [-87.3, -2.2, -2.4] }
+        - { time_s: 0.184, rot_deg: [-22.7, -2.4, 4.0] }
+        - { time_s: 0.276, rot_deg: [-13.5, -3.6, -5.5] }
+        - { time_s: 0.368, rot_deg: [-45.0, -5.9, -15.4] }
+        - { time_s: 0.46, rot_deg: [-40.5, 6.0, -0.7] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [6.1, -0.3, 0.4] }
+        - { time_s: 0.092, rot_deg: [8.4, -17.4, 6.0] }
+        - { time_s: 0.184, rot_deg: [70.6, -24.9, -39.4] }
+        - { time_s: 0.276, rot_deg: [76.1, -25.4, -34.1] }
+        - { time_s: 0.368, rot_deg: [24.6, -18.1, 4.9] }
+        - { time_s: 0.46, rot_deg: [6.1, -0.3, 0.4] }
+
+# Pose anchors (CC0-1.0): Fight 03 (mirrored), Punkduck Tennis Forehand Volley (mirrored), Fight 01 (mirrored), Gpedroso Boxing (mirrored), Fight 03 (mirrored)
+- record_type: "Animation"
+  local_id: 0x000745
+  editor_id: "core:anim_attack_lh_swipe_right"
+  keywords: []
+  data:
+    clip_name: "attack_lh_swipe_right"
+    category: "Combat 1H (Left Hand)"
+    duration_s: 0.54
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, 0.0, 0.0] }
+        - { time_s: 0.09, rot_deg: [-5.1, 4.6, 1.1] }
+        - { time_s: 0.18, rot_deg: [-6.6, 7.2, 1.2] }
+        - { time_s: 0.27, rot_deg: [-0.7, 1.8, -1.2] }
+        - { time_s: 0.36, rot_deg: [-0.8, -5.7, -1.6] }
+        - { time_s: 0.45, rot_deg: [-1.6, -4.9, -1.2] }
+        - { time_s: 0.54, rot_deg: [-0.9, 0.0, 0.0] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.6, 1.5, -0.8] }
+        - { time_s: 0.09, rot_deg: [4.6, 6.4, -1.7] }
+        - { time_s: 0.18, rot_deg: [4.9, 9.1, -1.4] }
+        - { time_s: 0.27, rot_deg: [2.6, 1.7, 1.8] }
+        - { time_s: 0.36, rot_deg: [7.6, -9.7, -0.7] }
+        - { time_s: 0.45, rot_deg: [7.3, -8.2, -1.7] }
+        - { time_s: 0.54, rot_deg: [2.6, 1.5, -0.8] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.2, 0.8, -1.1] }
+        - { time_s: 0.09, rot_deg: [-3.7, 4.8, 1.2] }
+        - { time_s: 0.18, rot_deg: [-5.3, 7.3, 1.9] }
+        - { time_s: 0.27, rot_deg: [8.2, -2.1, -2.3] }
+        - { time_s: 0.36, rot_deg: [1.6, -11.8, 1.1] }
+        - { time_s: 0.45, rot_deg: [-1.6, -8.8, 1.9] }
+        - { time_s: 0.54, rot_deg: [2.2, 0.8, -1.1] }
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [1.4, -5.6, 2.1] }
+        - { time_s: 0.09, rot_deg: [-1.6, -1.1, 2.3] }
+        - { time_s: 0.18, rot_deg: [-3.2, 2.8, 2.8] }
+        - { time_s: 0.27, rot_deg: [0.0, -0.9, 4.7] }
+        - { time_s: 0.36, rot_deg: [-1.8, -15.6, -2.0] }
+        - { time_s: 0.45, rot_deg: [-1.3, -15.8, -2.6] }
+        - { time_s: 0.54, rot_deg: [1.4, -5.6, 2.1] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-27.3, -6.0, 19.2] }
+        - { time_s: 0.09, rot_deg: [-37.8, 15.1, 50.0] }
+        - { time_s: 0.18, rot_deg: [-35.8, 30.8, 80.2] }
+        - { time_s: 0.27, rot_deg: [-40.1, 0.7, 71.4] }
+        - { time_s: 0.36, rot_deg: [-54.3, -24.4, 50.3] }
+        - { time_s: 0.45, rot_deg: [-46.1, -23.6, 30.5] }
+        - { time_s: 0.54, rot_deg: [-27.3, -6.0, 19.2] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-51.3, 3.9, 7.5] }
+        - { time_s: 0.09, rot_deg: [-51.6, 15.6, 2.6] }
+        - { time_s: 0.18, rot_deg: [-51.4, 20.8, 1.7] }
+        - { time_s: 0.27, rot_deg: [-44.2, 9.3, 17.4] }
+        - { time_s: 0.36, rot_deg: [-27.5, -7.9, 6.1] }
+        - { time_s: 0.45, rot_deg: [-30.8, -9.1, 2.4] }
+        - { time_s: 0.54, rot_deg: [-51.3, 3.9, 7.5] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [2.8, 9.5, -3.8] }
+        - { time_s: 0.09, rot_deg: [-3.7, 11.2, -2.6] }
+        - { time_s: 0.18, rot_deg: [-11.3, 13.6, -2.5] }
+        - { time_s: 0.27, rot_deg: [6.7, 23.0, -2.8] }
+        - { time_s: 0.36, rot_deg: [25.4, 7.9, -0.1] }
+        - { time_s: 0.45, rot_deg: [21.9, 2.8, -1.3] }
+        - { time_s: 0.54, rot_deg: [2.8, 9.5, -3.8] }
+
+# Pose anchors (CC0-1.0): Fight 03 (mirrored), Culturalibre Warhammer 01 (mirrored), Culturalibre Cl Fight 01 (mirrored), Punkduck Tennis Forehand Volley (mirrored), Fight 03 (mirrored)
+- record_type: "Animation"
+  local_id: 0x000746
+  editor_id: "core:anim_attack_lh_swipe_left"
+  keywords: []
+  data:
+    clip_name: "attack_lh_swipe_left"
+    category: "Combat 1H (Left Hand)"
+    duration_s: 0.54
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, 0.0, 0.0] }
+        - { time_s: 0.09, rot_deg: [-4.5, -4.1, 0.3] }
+        - { time_s: 0.18, rot_deg: [-6.2, -7.1, -0.4] }
+        - { time_s: 0.27, rot_deg: [-2.9, -4.8, -4.8] }
+        - { time_s: 0.36, rot_deg: [-2.6, 5.1, -0.8] }
+        - { time_s: 0.45, rot_deg: [-2.4, 5.4, 1.1] }
+        - { time_s: 0.54, rot_deg: [-0.9, 0.0, 0.0] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.6, 1.5, -0.8] }
+        - { time_s: 0.09, rot_deg: [2.4, -4.4, -0.4] }
+        - { time_s: 0.18, rot_deg: [2.2, -7.6, 0.6] }
+        - { time_s: 0.27, rot_deg: [4.7, 2.2, 2.9] }
+        - { time_s: 0.36, rot_deg: [9.3, 9.1, -0.3] }
+        - { time_s: 0.45, rot_deg: [8.0, 7.2, -1.9] }
+        - { time_s: 0.54, rot_deg: [2.6, 1.5, -0.8] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.2, 0.8, -1.1] }
+        - { time_s: 0.09, rot_deg: [-1.5, -6.4, 0.1] }
+        - { time_s: 0.18, rot_deg: [-3.1, -10.4, 1.2] }
+        - { time_s: 0.27, rot_deg: [5.0, 2.7, 0.7] }
+        - { time_s: 0.36, rot_deg: [1.9, 8.5, 1.8] }
+        - { time_s: 0.45, rot_deg: [-0.1, 5.7, 1.2] }
+        - { time_s: 0.54, rot_deg: [2.2, 0.8, -1.1] }
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [1.4, -5.6, 2.1] }
+        - { time_s: 0.09, rot_deg: [1.2, -20.4, 8.1] }
+        - { time_s: 0.18, rot_deg: [-0.9, -30.1, 11.4] }
+        - { time_s: 0.27, rot_deg: [-3.2, -25.4, 7.1] }
+        - { time_s: 0.36, rot_deg: [-3.6, -4.0, 3.9] }
+        - { time_s: 0.45, rot_deg: [-2.2, 1.4, 1.6] }
+        - { time_s: 0.54, rot_deg: [1.4, -5.6, 2.1] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-27.3, -6.0, 19.2] }
+        - { time_s: 0.09, rot_deg: [-57.6, 10.7, -2.2] }
+        - { time_s: 0.18, rot_deg: [-26.1, -58.3, -153.2] }
+        - { time_s: 0.27, rot_deg: [-46.1, -34.9, -154.2] }
+        - { time_s: 0.36, rot_deg: [-29.5, 70.0, -10.1] }
+        - { time_s: 0.45, rot_deg: [-13.6, 39.7, 1.8] }
+        - { time_s: 0.54, rot_deg: [-27.3, -6.0, 19.2] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-51.3, 3.9, 7.5] }
+        - { time_s: 0.09, rot_deg: [-36.9, 1.0, 12.0] }
+        - { time_s: 0.18, rot_deg: [-31.6, -1.6, 12.7] }
+        - { time_s: 0.27, rot_deg: [-46.6, -0.7, 10.9] }
+        - { time_s: 0.36, rot_deg: [-32.9, 14.3, 5.0] }
+        - { time_s: 0.45, rot_deg: [-36.0, 16.2, 3.6] }
+        - { time_s: 0.54, rot_deg: [-51.3, 3.9, 7.5] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [2.8, 9.5, -3.8] }
+        - { time_s: 0.09, rot_deg: [-3.3, 16.8, -0.1] }
+        - { time_s: 0.18, rot_deg: [-9.4, 23.3, 1.1] }
+        - { time_s: 0.27, rot_deg: [14.9, 31.5, 1.8] }
+        - { time_s: 0.36, rot_deg: [33.3, 17.7, 3.9] }
+        - { time_s: 0.45, rot_deg: [26.4, 10.3, 0.5] }
+        - { time_s: 0.54, rot_deg: [2.8, 9.5, -3.8] }
+
+# Pose anchors (CC0-1.0): Fight 01 (mirrored), Joachip Tennis Serve (mirrored), Culturalibre Warhammer 01 (mirrored), Fight 03 (mirrored), Fight 01 (mirrored)
+- record_type: "Animation"
+  local_id: 0x000747
+  editor_id: "core:anim_attack_lh_diag_down"
+  keywords: []
+  data:
+    clip_name: "attack_lh_diag_down"
+    category: "Combat 1H (Left Hand)"
+    duration_s: 0.56
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, 1.6, -0.5] }
+        - { time_s: 0.093, rot_deg: [-5.2, 4.4, -0.4] }
+        - { time_s: 0.187, rot_deg: [-7.8, 5.4, -0.2] }
+        - { time_s: 0.28, rot_deg: [-3.3, -1.8, 0.4] }
+        - { time_s: 0.373, rot_deg: [2.5, -6.7, 0.4] }
+        - { time_s: 0.467, rot_deg: [2.2, -3.9, 0.1] }
+        - { time_s: 0.56, rot_deg: [-0.9, 1.6, -0.5] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [0.5, 1.7, 0.6] }
+        - { time_s: 0.093, rot_deg: [-1.2, 6.9, 0.3] }
+        - { time_s: 0.187, rot_deg: [-1.4, 9.4, 0.1] }
+        - { time_s: 0.28, rot_deg: [7.3, -2.4, 0.3] }
+        - { time_s: 0.373, rot_deg: [11.9, -6.2, -1.1] }
+        - { time_s: 0.467, rot_deg: [8.5, -2.4, -1.1] }
+        - { time_s: 0.56, rot_deg: [0.5, 1.7, 0.6] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.2, 0.2, -0.9] }
+        - { time_s: 0.093, rot_deg: [-3.0, 8.0, -1.4] }
+        - { time_s: 0.187, rot_deg: [-7.0, 12.6, -1.5] }
+        - { time_s: 0.28, rot_deg: [1.0, -3.4, 1.7] }
+        - { time_s: 0.373, rot_deg: [10.0, -8.9, -0.7] }
+        - { time_s: 0.467, rot_deg: [9.4, -4.9, -1.9] }
+        - { time_s: 0.56, rot_deg: [2.2, 0.2, -0.9] }
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [0.0, -0.2, 1.7] }
+        - { time_s: 0.093, rot_deg: [-7.8, -3.1, 1.5] }
+        - { time_s: 0.187, rot_deg: [-12.2, -8.4, 4.6] }
+        - { time_s: 0.28, rot_deg: [-1.2, -24.8, 17.3] }
+        - { time_s: 0.373, rot_deg: [6.9, -24.4, 6.4] }
+        - { time_s: 0.467, rot_deg: [5.8, -13.7, 1.5] }
+        - { time_s: 0.56, rot_deg: [0.0, -0.2, 1.7] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-19.6, -0.6, 17.4] }
+        - { time_s: 0.093, rot_deg: [-48.3, 20.7, 35.7] }
+        - { time_s: 0.187, rot_deg: [-68.4, 48.0, 51.5] }
+        - { time_s: 0.28, rot_deg: [-46.6, 29.7, 75.1] }
+        - { time_s: 0.373, rot_deg: [-40.1, -13.1, 53.6] }
+        - { time_s: 0.467, rot_deg: [-30.2, -18.9, 29.6] }
+        - { time_s: 0.56, rot_deg: [-19.6, -0.6, 17.4] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-50.4, 3.8, 6.7] }
+        - { time_s: 0.093, rot_deg: [-46.8, 10.0, 4.5] }
+        - { time_s: 0.187, rot_deg: [-36.3, 11.7, 4.3] }
+        - { time_s: 0.28, rot_deg: [-1.8, -4.4, 12.2] }
+        - { time_s: 0.373, rot_deg: [-23.5, 1.2, 17.3] }
+        - { time_s: 0.467, rot_deg: [-47.2, 6.4, 13.9] }
+        - { time_s: 0.56, rot_deg: [-50.4, 3.8, 6.7] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [4.9, 9.4, -1.4] }
+        - { time_s: 0.093, rot_deg: [-7.0, 2.3, -7.8] }
+        - { time_s: 0.187, rot_deg: [-15.6, -0.9, -9.2] }
+        - { time_s: 0.28, rot_deg: [22.0, 21.6, 8.9] }
+        - { time_s: 0.373, rot_deg: [29.4, 22.4, 2.8] }
+        - { time_s: 0.467, rot_deg: [17.6, 17.9, -4.4] }
+        - { time_s: 0.56, rot_deg: [4.9, 9.4, -1.4] }
+
+# Pose anchors (CC0-1.0): Fight 04 (mirrored), Fight 04 (mirrored), Culturalibre Wizard With Sceptre 1 (mirrored), Joachip Tennis Serve (mirrored), Fight 04 (mirrored)
+- record_type: "Animation"
+  local_id: 0x000748
+  editor_id: "core:anim_attack_lh_upward"
+  keywords: []
+  data:
+    clip_name: "attack_lh_upward"
+    category: "Combat 1H (Left Hand)"
+    duration_s: 0.56
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-2.0, -2.9, 0.9] }
+        - { time_s: 0.093, rot_deg: [-1.1, -1.7, 1.4] }
+        - { time_s: 0.187, rot_deg: [-1.0, -0.1, 1.0] }
+        - { time_s: 0.28, rot_deg: [-6.9, -2.6, -1.8] }
+        - { time_s: 0.373, rot_deg: [-8.9, -6.5, -0.9] }
+        - { time_s: 0.467, rot_deg: [-6.2, -4.5, 0.1] }
+        - { time_s: 0.56, rot_deg: [-2.0, -2.9, 0.9] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.9, 0.2, -1.0] }
+        - { time_s: 0.093, rot_deg: [7.7, 4.7, -1.8] }
+        - { time_s: 0.187, rot_deg: [10.2, 7.4, -1.6] }
+        - { time_s: 0.28, rot_deg: [3.4, -2.1, -0.1] }
+        - { time_s: 0.373, rot_deg: [-1.6, -6.5, -0.2] }
+        - { time_s: 0.467, rot_deg: [-1.3, -3.0, -0.5] }
+        - { time_s: 0.56, rot_deg: [2.9, 0.2, -1.0] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-0.2, -0.3, -0.3] }
+        - { time_s: 0.093, rot_deg: [2.8, 4.5, -0.7] }
+        - { time_s: 0.187, rot_deg: [4.4, 7.8, -0.5] }
+        - { time_s: 0.28, rot_deg: [-4.1, -3.4, 1.3] }
+        - { time_s: 0.373, rot_deg: [-7.4, -7.3, -0.2] }
+        - { time_s: 0.467, rot_deg: [-4.9, -2.9, -1.6] }
+        - { time_s: 0.56, rot_deg: [-0.2, -0.3, -0.3] }
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [-0.8, -8.5, -1.2] }
+        - { time_s: 0.093, rot_deg: [2.2, -11.1, -4.3] }
+        - { time_s: 0.187, rot_deg: [3.9, -11.8, -6.2] }
+        - { time_s: 0.28, rot_deg: [-2.3, -15.8, -2.5] }
+        - { time_s: 0.373, rot_deg: [-9.4, -19.8, 1.1] }
+        - { time_s: 0.467, rot_deg: [-7.5, -15.4, -0.2] }
+        - { time_s: 0.56, rot_deg: [-0.8, -8.5, -1.2] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-21.9, -2.4, 17.3] }
+        - { time_s: 0.093, rot_deg: [-30.3, 7.5, 65.7] }
+        - { time_s: 0.187, rot_deg: [-25.6, 18.4, 114.7] }
+        - { time_s: 0.28, rot_deg: [-28.6, 9.7, 117.3] }
+        - { time_s: 0.373, rot_deg: [-47.3, -24.4, 91.3] }
+        - { time_s: 0.467, rot_deg: [-29.1, -27.2, 44.6] }
+        - { time_s: 0.56, rot_deg: [-21.9, -2.4, 17.3] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-52.6, 0.9, 1.7] }
+        - { time_s: 0.093, rot_deg: [-61.1, 1.5, 3.0] }
+        - { time_s: 0.187, rot_deg: [-57.6, 1.3, 2.4] }
+        - { time_s: 0.28, rot_deg: [-16.4, 0.6, -3.9] }
+        - { time_s: 0.373, rot_deg: [-15.1, 7.0, 1.1] }
+        - { time_s: 0.467, rot_deg: [-30.1, 10.1, 3.8] }
+        - { time_s: 0.56, rot_deg: [-52.6, 0.9, 1.7] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [4.6, 9.4, -3.0] }
+        - { time_s: 0.093, rot_deg: [-6.5, 16.7, -6.9] }
+        - { time_s: 0.187, rot_deg: [-15.7, 16.5, -8.4] }
+        - { time_s: 0.28, rot_deg: [9.8, 0.0, -0.7] }
+        - { time_s: 0.373, rot_deg: [23.2, -1.4, -6.4] }
+        - { time_s: 0.467, rot_deg: [18.1, 1.1, -9.1] }
+        - { time_s: 0.56, rot_deg: [4.6, 9.4, -3.0] }
+
+# Pose anchors (CC0-1.0): Gpedroso Boxing (mirrored), Fight 04 (mirrored), Gpedroso Hadouken (mirrored), Fight 03 (mirrored), Gpedroso Boxing (mirrored)
+- record_type: "Animation"
+  local_id: 0x000749
+  editor_id: "core:anim_attack_lh_jab"
+  keywords: []
+  data:
+    clip_name: "attack_lh_jab"
+    category: "Combat 1H (Left Hand)"
+    duration_s: 0.46
+    looping: false
+    full_body: false
+    preview_weapon: "sanctuary:item_short_sword"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-2.4, 0.0, -0.9] }
+        - { time_s: 0.092, rot_deg: [-2.8, -0.5, 1.4] }
+        - { time_s: 0.184, rot_deg: [-1.3, -12.3, 2.4] }
+        - { time_s: 0.276, rot_deg: [0.0, -14.1, 1.6] }
+        - { time_s: 0.368, rot_deg: [-0.2, -1.9, 0.0] }
+        - { time_s: 0.46, rot_deg: [-2.4, 0.0, -0.9] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.8, -1.8, -0.9] }
+        - { time_s: 0.092, rot_deg: [6.5, 6.7, -1.8] }
+        - { time_s: 0.184, rot_deg: [9.5, -8.2, -1.6] }
+        - { time_s: 0.276, rot_deg: [10.2, -12.7, -1.8] }
+        - { time_s: 0.368, rot_deg: [6.9, 0.2, -1.4] }
+        - { time_s: 0.46, rot_deg: [2.8, -1.8, -0.9] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-3.5, -1.1, 1.2] }
+        - { time_s: 0.092, rot_deg: [1.1, 6.5, -0.7] }
+        - { time_s: 0.184, rot_deg: [-2.2, -2.9, 2.3] }
+        - { time_s: 0.276, rot_deg: [1.2, -10.2, 1.4] }
+        - { time_s: 0.368, rot_deg: [6.6, -2.3, -2.1] }
+        - { time_s: 0.46, rot_deg: [-3.5, -1.1, 1.2] }
+      Clavicle.L:
+        - { time_s: 0.00, rot_deg: [-1.3, -5.0, -1.0] }
+        - { time_s: 0.092, rot_deg: [-1.7, -10.2, -2.6] }
+        - { time_s: 0.184, rot_deg: [-2.8, -16.3, -2.6] }
+        - { time_s: 0.276, rot_deg: [-0.8, -21.4, 0.4] }
+        - { time_s: 0.368, rot_deg: [2.7, -15.1, 4.2] }
+        - { time_s: 0.46, rot_deg: [-1.3, -5.0, -1.0] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-33.7, -1.4, 14.2] }
+        - { time_s: 0.092, rot_deg: [-17.2, 15.0, 19.1] }
+        - { time_s: 0.184, rot_deg: [-60.7, 9.5, -1.7] }
+        - { time_s: 0.276, rot_deg: [-71.2, 0.2, 5.4] }
+        - { time_s: 0.368, rot_deg: [-41.0, -1.7, 23.6] }
+        - { time_s: 0.46, rot_deg: [-33.7, -1.4, 14.2] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-40.5, -6.1, 0.7] }
+        - { time_s: 0.092, rot_deg: [-79.5, 1.8, 2.7] }
+        - { time_s: 0.184, rot_deg: [-33.3, 2.1, -3.8] }
+        - { time_s: 0.276, rot_deg: [-13.6, 3.6, 4.0] }
+        - { time_s: 0.368, rot_deg: [-50.3, 7.3, 15.7] }
+        - { time_s: 0.46, rot_deg: [-40.5, -6.1, 0.7] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [6.0, 0.3, -0.4] }
+        - { time_s: 0.092, rot_deg: [4.9, 17.1, -6.6] }
+        - { time_s: 0.184, rot_deg: [61.5, 28.8, 36.4] }
+        - { time_s: 0.276, rot_deg: [74.3, 26.0, 36.5] }
+        - { time_s: 0.368, rot_deg: [15.5, 18.4, -6.6] }
+        - { time_s: 0.46, rot_deg: [6.0, 0.3, -0.4] }
+
+# Pose anchors (CC0-1.0): Punkduck Tennis Two Handed Backhand, Culturalibre Warhammer 01, Punkduck Tennis Two Handed Backhand, Fight 01, Punkduck Tennis Two Handed Backhand
+- record_type: "Animation"
+  local_id: 0x00074A
+  editor_id: "core:anim_attack_2h_swipe_left"
+  keywords: []
+  data:
+    clip_name: "attack_2h_swipe_left"
+    category: "Combat 2H"
+    duration_s: 0.72
+    looping: false
+    full_body: false
+    preview_weapon: "core:item_runed_warhammer"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-3.2, -0.3, -0.8] }
+        - { time_s: 0.12, rot_deg: [-6.9, -8.9, -0.2] }
+        - { time_s: 0.24, rot_deg: [-7.0, -6.8, -0.5] }
+        - { time_s: 0.36, rot_deg: [-6.0, 1.8, -2.5] }
+        - { time_s: 0.48, rot_deg: [0.2, 6.7, -0.3] }
+        - { time_s: 0.60, rot_deg: [2.9, 10.2, 0.3] }
+        - { time_s: 0.72, rot_deg: [-3.2, -0.3, -0.8] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [4.7, 0.7, 1.4] }
+        - { time_s: 0.12, rot_deg: [1.6, -9.6, 0.0] }
+        - { time_s: 0.24, rot_deg: [3.5, -7.5, -0.2] }
+        - { time_s: 0.36, rot_deg: [14.0, 4.5, 3.8] }
+        - { time_s: 0.48, rot_deg: [9.2, 8.9, 0.6] }
+        - { time_s: 0.60, rot_deg: [7.0, 12.1, -0.8] }
+        - { time_s: 0.72, rot_deg: [4.7, 0.7, 1.4] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-2.3, 1.3, -1.2] }
+        - { time_s: 0.12, rot_deg: [-5.2, -11.3, -1.2] }
+        - { time_s: 0.24, rot_deg: [-4.5, -9.3, -1.8] }
+        - { time_s: 0.36, rot_deg: [-3.6, 5.9, -3.8] }
+        - { time_s: 0.48, rot_deg: [6.7, 13.5, 0.4] }
+        - { time_s: 0.60, rot_deg: [9.7, 17.9, 1.5] }
+        - { time_s: 0.72, rot_deg: [-2.3, 1.3, -1.2] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-46.6, -13.7, 11.9] }
+        - { time_s: 0.12, rot_deg: [-50.1, -25.3, -26.7] }
+        - { time_s: 0.24, rot_deg: [-52.2, -13.8, -41.5] }
+        - { time_s: 0.36, rot_deg: [-69.0, 3.1, -35.1] }
+        - { time_s: 0.48, rot_deg: [-61.8, 27.7, -18.7] }
+        - { time_s: 0.60, rot_deg: [-48.2, 44.4, -1.6] }
+        - { time_s: 0.72, rot_deg: [-46.6, -13.7, 11.9] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-44.6, 2.7, 1.0] }
+        - { time_s: 0.12, rot_deg: [-40.7, 5.4, -2.8] }
+        - { time_s: 0.24, rot_deg: [-36.8, 7.0, -3.7] }
+        - { time_s: 0.36, rot_deg: [-45.8, 6.5, 2.3] }
+        - { time_s: 0.48, rot_deg: [-30.8, 3.3, 6.2] }
+        - { time_s: 0.60, rot_deg: [-29.8, 1.8, 5.8] }
+        - { time_s: 0.72, rot_deg: [-44.6, 2.7, 1.0] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [3.1, -0.4, -0.7] }
+        - { time_s: 0.12, rot_deg: [1.1, 13.0, -0.1] }
+        - { time_s: 0.24, rot_deg: [1.1, 17.7, 0.0] }
+        - { time_s: 0.36, rot_deg: [7.8, -1.6, -1.7] }
+        - { time_s: 0.48, rot_deg: [1.1, -1.3, -3.8] }
+        - { time_s: 0.60, rot_deg: [-1.1, -0.8, -3.6] }
+        - { time_s: 0.72, rot_deg: [3.1, -0.4, -0.7] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-45.3, 10.6, -14.5] }
+        - { time_s: 0.12, rot_deg: [-50.5, -37.6, -77.9] }
+        - { time_s: 0.24, rot_deg: [-39.0, -41.4, -104.6] }
+        - { time_s: 0.36, rot_deg: [-67.8, -9.0, -56.1] }
+        - { time_s: 0.48, rot_deg: [-50.2, 15.5, -55.8] }
+        - { time_s: 0.60, rot_deg: [-36.0, 39.5, -40.4] }
+        - { time_s: 0.72, rot_deg: [-45.3, 10.6, -14.5] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-45.4, 5.0, 0.8] }
+        - { time_s: 0.12, rot_deg: [-37.8, 2.1, -7.0] }
+        - { time_s: 0.24, rot_deg: [-29.2, 2.9, -9.2] }
+        - { time_s: 0.36, rot_deg: [-34.1, 12.5, 4.2] }
+        - { time_s: 0.48, rot_deg: [-36.7, 0.3, -8.5] }
+        - { time_s: 0.60, rot_deg: [-39.4, -3.9, -10.6] }
+        - { time_s: 0.72, rot_deg: [-45.4, 5.0, 0.8] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [5.5, -5.0, 0.8] }
+        - { time_s: 0.12, rot_deg: [-3.6, -14.4, -1.3] }
+        - { time_s: 0.24, rot_deg: [-1.0, -18.6, -2.4] }
+        - { time_s: 0.36, rot_deg: [19.6, -11.1, 0.7] }
+        - { time_s: 0.48, rot_deg: [22.0, -16.5, 0.3] }
+        - { time_s: 0.60, rot_deg: [28.3, -15.2, -0.7] }
+        - { time_s: 0.72, rot_deg: [5.5, -5.0, 0.8] }
+
+# Pose anchors (CC0-1.0): Punkduck Tennis Two Handed Backhand, Culturalibre Warhammer 01 (mirrored), Punkduck Tennis Two Handed Backhand (mirrored), Fight 01 (mirrored), Punkduck Tennis Two Handed Backhand
+- record_type: "Animation"
+  local_id: 0x00074B
+  editor_id: "core:anim_attack_2h_swipe_right"
+  keywords: []
+  data:
+    clip_name: "attack_2h_swipe_right"
+    category: "Combat 2H"
+    duration_s: 0.72
+    looping: false
+    full_body: false
+    preview_weapon: "core:item_runed_warhammer"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-3.2, -0.3, -0.8] }
+        - { time_s: 0.12, rot_deg: [-6.1, 5.5, -0.4] }
+        - { time_s: 0.24, rot_deg: [-8.7, 11.6, 0.2] }
+        - { time_s: 0.36, rot_deg: [-5.9, -1.9, 2.6] }
+        - { time_s: 0.48, rot_deg: [0.8, -8.9, 0.6] }
+        - { time_s: 0.60, rot_deg: [1.3, -6.0, -0.7] }
+        - { time_s: 0.72, rot_deg: [-3.2, -0.3, -0.8] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [4.7, 0.7, 1.4] }
+        - { time_s: 0.12, rot_deg: [2.5, 6.7, 1.2] }
+        - { time_s: 0.24, rot_deg: [1.5, 13.0, 0.0] }
+        - { time_s: 0.36, rot_deg: [14.1, -4.7, -4.1] }
+        - { time_s: 0.48, rot_deg: [9.9, -11.3, -0.9] }
+        - { time_s: 0.60, rot_deg: [5.1, -6.9, 1.6] }
+        - { time_s: 0.72, rot_deg: [4.7, 0.7, 1.4] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-2.3, 1.3, -1.2] }
+        - { time_s: 0.12, rot_deg: [-4.1, 8.0, 0.1] }
+        - { time_s: 0.24, rot_deg: [-6.8, 16.0, 1.4] }
+        - { time_s: 0.36, rot_deg: [-3.6, -6.3, 4.0] }
+        - { time_s: 0.48, rot_deg: [7.3, -16.7, -0.2] }
+        - { time_s: 0.60, rot_deg: [7.4, -11.3, -1.7] }
+        - { time_s: 0.72, rot_deg: [-2.3, 1.3, -1.2] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-46.6, -13.7, 11.9] }
+        - { time_s: 0.12, rot_deg: [-45.4, 18.6, 49.4] }
+        - { time_s: 0.24, rot_deg: [-36.2, 43.3, 82.3] }
+        - { time_s: 0.36, rot_deg: [-64.8, 0.4, 34.6] }
+        - { time_s: 0.48, rot_deg: [-43.2, -30.7, 26.3] }
+        - { time_s: 0.60, rot_deg: [-32.3, -31.2, 16.0] }
+        - { time_s: 0.72, rot_deg: [-46.6, -13.7, 11.9] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-44.6, 2.7, 1.0] }
+        - { time_s: 0.12, rot_deg: [-32.1, 1.2, 8.2] }
+        - { time_s: 0.24, rot_deg: [-28.2, -3.6, 9.0] }
+        - { time_s: 0.36, rot_deg: [-33.8, -13.2, -4.5] }
+        - { time_s: 0.48, rot_deg: [-41.1, -0.6, 8.3] }
+        - { time_s: 0.60, rot_deg: [-46.6, 6.5, 10.6] }
+        - { time_s: 0.72, rot_deg: [-44.6, 2.7, 1.0] }
+      Hand.L:
+        - { time_s: 0.00, rot_deg: [3.1, -0.4, -0.7] }
+        - { time_s: 0.12, rot_deg: [5.3, 11.7, 2.4] }
+        - { time_s: 0.24, rot_deg: [8.3, 18.7, 3.9] }
+        - { time_s: 0.36, rot_deg: [14.0, 11.6, -1.2] }
+        - { time_s: 0.48, rot_deg: [2.1, 16.6, -3.2] }
+        - { time_s: 0.60, rot_deg: [-2.5, 13.2, -3.2] }
+        - { time_s: 0.72, rot_deg: [3.1, -0.4, -0.7] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-45.3, 10.6, -14.5] }
+        - { time_s: 0.12, rot_deg: [-50.4, 4.4, 20.7] }
+        - { time_s: 0.24, rot_deg: [-66.6, 4.5, 68.0] }
+        - { time_s: 0.36, rot_deg: [-78.1, -21.2, 61.4] }
+        - { time_s: 0.48, rot_deg: [-55.1, -59.3, 33.8] }
+        - { time_s: 0.60, rot_deg: [-28.6, -38.9, -4.8] }
+        - { time_s: 0.72, rot_deg: [-45.3, 10.6, -14.5] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-45.4, 5.0, 0.8] }
+        - { time_s: 0.12, rot_deg: [-43.5, -1.8, 3.8] }
+        - { time_s: 0.24, rot_deg: [-48.3, -7.3, 4.3] }
+        - { time_s: 0.36, rot_deg: [-45.5, -7.2, -2.4] }
+        - { time_s: 0.48, rot_deg: [-28.7, -3.8, -6.5] }
+        - { time_s: 0.60, rot_deg: [-31.4, -0.1, -5.1] }
+        - { time_s: 0.72, rot_deg: [-45.4, 5.0, 0.8] }
+      Hand.R:
+        - { time_s: 0.00, rot_deg: [5.5, -5.0, 0.8] }
+        - { time_s: 0.12, rot_deg: [-4.1, -15.5, 1.0] }
+        - { time_s: 0.24, rot_deg: [-13.5, -17.2, 2.2] }
+        - { time_s: 0.36, rot_deg: [13.6, 2.0, 1.8] }
+        - { time_s: 0.48, rot_deg: [23.7, 1.0, 4.0] }
+        - { time_s: 0.60, rot_deg: [19.4, -1.2, 3.6] }
+        - { time_s: 0.72, rot_deg: [5.5, -5.0, 0.8] }
+
+# Pose anchors (CC0-1.0): Fight 01, Joachip Tennis Serve, Jjones Sisyphus, Fight 03, Fight 01
+- record_type: "Animation"
+  local_id: 0x00074C
+  editor_id: "core:anim_attack_2h_diag_down"
+  keywords: []
+  data:
+    clip_name: "attack_2h_diag_down"
+    category: "Combat 2H"
+    duration_s: 0.76
+    looping: false
+    full_body: false
+    preview_weapon: "core:item_runed_warhammer"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, -1.6, 0.5] }
+        - { time_s: 0.127, rot_deg: [-7.0, -8.1, 0.5] }
+        - { time_s: 0.253, rot_deg: [-7.1, -6.2, 0.0] }
+        - { time_s: 0.38, rot_deg: [-0.8, 1.7, -0.4] }
+        - { time_s: 0.507, rot_deg: [4.9, 7.2, -0.3] }
+        - { time_s: 0.633, rot_deg: [7.4, 8.9, -0.3] }
+        - { time_s: 0.76, rot_deg: [-0.9, -1.6, 0.5] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [0.4, -1.6, -0.6] }
+        - { time_s: 0.127, rot_deg: [-3.3, -10.8, -0.4] }
+        - { time_s: 0.253, rot_deg: [-1.4, -9.8, -0.4] }
+        - { time_s: 0.38, rot_deg: [6.4, 2.3, -0.4] }
+        - { time_s: 0.507, rot_deg: [13.1, 7.2, 0.9] }
+        - { time_s: 0.633, rot_deg: [14.9, 8.0, 1.1] }
+        - { time_s: 0.76, rot_deg: [0.4, -1.6, -0.6] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.1, -0.2, 0.9] }
+        - { time_s: 0.127, rot_deg: [-5.4, -12.2, 1.4] }
+        - { time_s: 0.253, rot_deg: [-5.7, -11.7, 0.8] }
+        - { time_s: 0.38, rot_deg: [6.0, 10.6, -2.3] }
+        - { time_s: 0.507, rot_deg: [13.7, 13.6, 0.7] }
+        - { time_s: 0.633, rot_deg: [16.1, 10.7, 1.8] }
+        - { time_s: 0.76, rot_deg: [2.1, -0.2, 0.9] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-44.2, -14.1, 20.1] }
+        - { time_s: 0.127, rot_deg: [-74.6, 0.2, 6.2] }
+        - { time_s: 0.253, rot_deg: [80.6, -58.0, 99.5] }
+        - { time_s: 0.38, rot_deg: [-87.7, 31.9, -1.2] }
+        - { time_s: 0.507, rot_deg: [-47.0, 22.6, 10.5] }
+        - { time_s: 0.633, rot_deg: [-21.4, 10.7, 9.1] }
+        - { time_s: 0.76, rot_deg: [-44.2, -14.1, 20.1] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-38.4, 1.2, 3.3] }
+        - { time_s: 0.127, rot_deg: [-40.0, 11.0, 1.2] }
+        - { time_s: 0.253, rot_deg: [-39.2, 15.5, 1.4] }
+        - { time_s: 0.38, rot_deg: [-40.2, -1.8, 13.7] }
+        - { time_s: 0.507, rot_deg: [-36.0, -0.1, 12.3] }
+        - { time_s: 0.633, rot_deg: [-36.0, 2.7, 8.4] }
+        - { time_s: 0.76, rot_deg: [-38.4, 1.2, 3.3] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-36.6, 8.6, -17.1] }
+        - { time_s: 0.127, rot_deg: [-71.4, -24.3, -34.3] }
+        - { time_s: 0.253, rot_deg: [-76.6, -39.7, -39.6] }
+        - { time_s: 0.38, rot_deg: [-69.5, -26.1, -53.5] }
+        - { time_s: 0.507, rot_deg: [-55.6, 1.3, -45.0] }
+        - { time_s: 0.633, rot_deg: [-36.4, 23.4, -31.3] }
+        - { time_s: 0.76, rot_deg: [-36.6, 8.6, -17.1] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-51.7, -3.7, -6.3] }
+        - { time_s: 0.127, rot_deg: [-48.8, -9.2, -3.8] }
+        - { time_s: 0.253, rot_deg: [-39.9, -13.1, -5.4] }
+        - { time_s: 0.38, rot_deg: [-30.8, -11.2, -27.0] }
+        - { time_s: 0.507, rot_deg: [-32.8, -8.2, -22.5] }
+        - { time_s: 0.633, rot_deg: [-41.3, -5.1, -13.4] }
+        - { time_s: 0.76, rot_deg: [-51.7, -3.7, -6.3] }
+
+# Pose anchors (CC0-1.0): Fight 04, Drednicolson Prostrate, Spreadcore Arms Up Pose 001, Culturalibre Warhammer 01, Fight 04
+- record_type: "Animation"
+  local_id: 0x00074D
+  editor_id: "core:anim_attack_2h_upward"
+  keywords: []
+  data:
+    clip_name: "attack_2h_upward"
+    category: "Combat 2H"
+    duration_s: 0.74
+    looping: false
+    full_body: false
+    preview_weapon: "core:item_runed_warhammer"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-1.9, 2.8, -0.8] }
+        - { time_s: 0.123, rot_deg: [16.0, -5.9, -0.7] }
+        - { time_s: 0.247, rot_deg: [19.0, -7.2, -0.6] }
+        - { time_s: 0.37, rot_deg: [-5.1, 0.6, 0.3] }
+        - { time_s: 0.493, rot_deg: [-10.3, 7.2, -0.4] }
+        - { time_s: 0.617, rot_deg: [-10.4, 10.5, -0.5] }
+        - { time_s: 0.74, rot_deg: [-1.9, 2.8, -0.8] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.7, -0.1, 1.0] }
+        - { time_s: 0.123, rot_deg: [15.4, -8.3, -0.1] }
+        - { time_s: 0.247, rot_deg: [17.9, -8.3, -0.6] }
+        - { time_s: 0.37, rot_deg: [4.1, 1.1, 0.4] }
+        - { time_s: 0.493, rot_deg: [-1.8, 9.0, 0.1] }
+        - { time_s: 0.617, rot_deg: [-3.9, 11.9, 0.4] }
+        - { time_s: 0.74, rot_deg: [2.7, -0.1, 1.0] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [-0.2, 0.3, 0.3] }
+        - { time_s: 0.123, rot_deg: [8.9, -8.4, -0.4] }
+        - { time_s: 0.247, rot_deg: [9.8, -8.6, -0.8] }
+        - { time_s: 0.37, rot_deg: [-2.6, 2.2, -0.7] }
+        - { time_s: 0.493, rot_deg: [-8.3, 11.2, -1.4] }
+        - { time_s: 0.617, rot_deg: [-9.1, 14.1, -0.8] }
+        - { time_s: 0.74, rot_deg: [-0.2, 0.3, 0.3] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-35.5, -16.9, 14.2] }
+        - { time_s: 0.123, rot_deg: [-67.2, -10.9, -20.7] }
+        - { time_s: 0.247, rot_deg: [-84.6, 1.4, -38.3] }
+        - { time_s: 0.37, rot_deg: [-7.7, -60.4, 162.9] }
+        - { time_s: 0.493, rot_deg: [-65.8, 55.8, -52.8] }
+        - { time_s: 0.617, rot_deg: [-82.9, 49.4, -56.1] }
+        - { time_s: 0.74, rot_deg: [-35.5, -16.9, 14.2] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-38.4, 0.4, 1.0] }
+        - { time_s: 0.123, rot_deg: [-58.0, 3.4, 8.4] }
+        - { time_s: 0.247, rot_deg: [-57.1, 4.0, 10.7] }
+        - { time_s: 0.37, rot_deg: [-11.7, -0.2, 0.4] }
+        - { time_s: 0.493, rot_deg: [-12.3, 4.2, -2.1] }
+        - { time_s: 0.617, rot_deg: [-24.0, 6.0, -3.1] }
+        - { time_s: 0.74, rot_deg: [-38.4, 0.4, 1.0] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-38.8, 10.3, -17.4] }
+        - { time_s: 0.123, rot_deg: [-47.8, -31.4, -77.6] }
+        - { time_s: 0.247, rot_deg: [-28.1, -36.1, -122.2] }
+        - { time_s: 0.37, rot_deg: [-35.9, 16.5, -136.9] }
+        - { time_s: 0.493, rot_deg: [-54.6, 23.2, -133.3] }
+        - { time_s: 0.617, rot_deg: [-69.8, 32.2, -101.6] }
+        - { time_s: 0.74, rot_deg: [-38.8, 10.3, -17.4] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-53.8, -0.8, -1.6] }
+        - { time_s: 0.123, rot_deg: [-67.2, -3.6, -7.0] }
+        - { time_s: 0.247, rot_deg: [-60.1, -3.8, -8.7] }
+        - { time_s: 0.37, rot_deg: [-10.5, -0.2, 0.3] }
+        - { time_s: 0.493, rot_deg: [-2.0, 1.7, -5.3] }
+        - { time_s: 0.617, rot_deg: [-13.2, 1.9, -9.4] }
+        - { time_s: 0.74, rot_deg: [-53.8, -0.8, -1.6] }
+
+# Pose anchors (CC0-1.0): Fight 03, Punkduck Tennis Two Handed Backhand, Gpedroso Hadouken, Fight 01, Fight 03
+- record_type: "Animation"
+  local_id: 0x00074E
+  editor_id: "core:anim_attack_2h_jab"
+  keywords: []
+  data:
+    clip_name: "attack_2h_jab"
+    category: "Combat 2H"
+    duration_s: 0.56
+    looping: false
+    full_body: false
+    preview_weapon: "core:item_runed_warhammer"
+    tracks:
+      Spine0:
+        - { time_s: 0.00, rot_deg: [-0.9, 0.0, 0.0] }
+        - { time_s: 0.112, rot_deg: [-4.3, -9.2, -1.1] }
+        - { time_s: 0.224, rot_deg: [-0.6, 12.0, -2.4] }
+        - { time_s: 0.336, rot_deg: [2.7, 15.4, -0.8] }
+        - { time_s: 0.448, rot_deg: [1.8, 1.8, 0.8] }
+        - { time_s: 0.56, rot_deg: [-0.9, 0.0, 0.0] }
+      Spine1:
+        - { time_s: 0.00, rot_deg: [2.6, -1.5, 0.8] }
+        - { time_s: 0.112, rot_deg: [11.5, -8.8, 2.4] }
+        - { time_s: 0.224, rot_deg: [11.9, 10.6, 2.1] }
+        - { time_s: 0.336, rot_deg: [10.0, 15.7, 0.2] }
+        - { time_s: 0.448, rot_deg: [4.4, 2.6, -1.5] }
+        - { time_s: 0.56, rot_deg: [2.6, -1.5, 0.8] }
+      Chest:
+        - { time_s: 0.00, rot_deg: [2.2, -0.8, 1.1] }
+        - { time_s: 0.112, rot_deg: [-1.9, -8.7, -1.9] }
+        - { time_s: 0.224, rot_deg: [-2.6, 4.5, -3.6] }
+        - { time_s: 0.336, rot_deg: [4.5, 14.3, -1.4] }
+        - { time_s: 0.448, rot_deg: [8.9, 6.5, 1.9] }
+        - { time_s: 0.56, rot_deg: [2.2, -0.8, 1.1] }
+      UpperArm.L:
+        - { time_s: 0.00, rot_deg: [-39.9, -20.0, 16.7] }
+        - { time_s: 0.112, rot_deg: [-40.4, -10.4, 4.2] }
+        - { time_s: 0.224, rot_deg: [-55.2, 3.6, 24.8] }
+        - { time_s: 0.336, rot_deg: [-62.3, 13.0, 26.4] }
+        - { time_s: 0.448, rot_deg: [-49.8, 1.4, 21.9] }
+        - { time_s: 0.56, rot_deg: [-39.9, -20.0, 16.7] }
+      Forearm.L:
+        - { time_s: 0.00, rot_deg: [-43.6, 2.1, 4.9] }
+        - { time_s: 0.112, rot_deg: [-62.6, 5.7, 1.7] }
+        - { time_s: 0.224, rot_deg: [-46.3, 3.6, -19.7] }
+        - { time_s: 0.336, rot_deg: [-25.0, 5.2, -11.6] }
+        - { time_s: 0.448, rot_deg: [-27.5, 1.6, 7.8] }
+        - { time_s: 0.56, rot_deg: [-43.6, 2.1, 4.9] }
+      UpperArm.R:
+        - { time_s: 0.00, rot_deg: [-44.0, 13.3, -20.3] }
+        - { time_s: 0.112, rot_deg: [-35.7, -20.4, -7.9] }
+        - { time_s: 0.224, rot_deg: [-68.6, -7.0, 5.4] }
+        - { time_s: 0.336, rot_deg: [-72.3, -4.8, 0.1] }
+        - { time_s: 0.448, rot_deg: [-42.9, -5.9, -16.6] }
+        - { time_s: 0.56, rot_deg: [-44.0, 13.3, -20.3] }
+      Forearm.R:
+        - { time_s: 0.00, rot_deg: [-52.9, -4.0, -7.5] }
+        - { time_s: 0.112, rot_deg: [-66.4, 10.8, -0.1] }
+        - { time_s: 0.224, rot_deg: [-23.9, 1.4, 6.5] }
+        - { time_s: 0.336, rot_deg: [-12.9, -3.6, -4.1] }
+        - { time_s: 0.448, rot_deg: [-45.2, -7.3, -14.1] }
+        - { time_s: 0.56, rot_deg: [-52.9, -4.0, -7.5] }

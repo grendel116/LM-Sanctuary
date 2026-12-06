@@ -7,5 +7,7 @@ MOZ_SRC_FILES += [
     "SanctuaryAgentPageParent.sys.mjs",
     "SanctuaryHostChild.sys.mjs",
     "SanctuaryHostParent.sys.mjs",
+    "SanctuaryModalStyle.sys.mjs",
+    "SanctuaryModalStyleChild.sys.mjs",
     "SanctuaryWindowHost.sys.mjs",
 ]

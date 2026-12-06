@@ -28,12 +28,9 @@ data/
 dist/
 packages/oasis/engine/target/
 packages/oasis/plugins/local_bodies.oesp/
-# Local Oasis animation sources and compiled archives
+# Compiled Oasis archives and legacy binary animation clips
 *.opak
-packages/oasis/plugins/**/records/animations/
-packages/oasis/plugins/**/*.anim.*
-packages/oasis/plugins/*/records/objects/*_anim_*.yaml
-packages/oasis/tools/moveset/
+packages/oasis/plugins/**/*.anim.glb
 backups/
 scratch/
 reports/
