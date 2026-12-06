@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -138,6 +139,12 @@ def run_verify(files: list[str] | None = None, cwd: str | None = None, timeout_s
     lines: list[str] = []
     failed = False
     for name, cmd, run_cwd in checks:
+        resolved = shutil.which(cmd[0])
+        if resolved is None:
+            lines.append(f"FAIL [{name}] executable not on PATH: {cmd[0]}; install it or extend PATH")
+            failed = True
+            continue
+        cmd = [resolved, *cmd[1:]]
         try:
             proc = subprocess.run(cmd, cwd=str(run_cwd), capture_output=True, text=True, timeout=timeout_s)
         except subprocess.TimeoutExpired:
