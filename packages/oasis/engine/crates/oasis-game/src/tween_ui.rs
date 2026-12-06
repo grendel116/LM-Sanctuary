@@ -1,7 +1,6 @@
 use crate::game_state::{EquipHand, EquippedWeapon, GameSession, HandItem};
 use crate::hud_font::{push_quad, push_text, HudVertex};
 use oasis_core::records::WeaponClass;
-use oasis_sim::{MonsterAllegiance, MAX_PARTY_SIZE, MAX_SUMMONED_PARTY};
 use winit::keyboard::KeyCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,22 +8,10 @@ pub enum MenuScreen {
     Closed,
     TweenHub,
     Bag,
-    Synthesis,
+    WorldInfo,
     Social,
     WorldMap,
     QuickFavorites,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BagTab {
-    Gear,
-    Elements,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SocialTab {
-    Party,
-    Characters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +22,6 @@ pub enum QuickBinding {
         label: String,
         hand: EquipHand,
     },
-    PartyMonster { party_uid: u32, label: String },
     Consumable { item_id: String, label: String },
 }
 
@@ -52,41 +38,33 @@ pub struct UiClickRegion {
 pub enum UiClickAction {
     CloseMenu,
     OpenScreen(MenuScreen),
-    SelectBagTab(BagTab),
-    SelectSocialTab(SocialTab),
-    SelectIndex(usize),
     BagGearRow(usize),
     EquipGearHand { idx: usize, hand: EquipHand },
     ToggleWearable,
     DropGear(usize),
-    ToggleSummonParty(u32),
-    ReleaseParty(u32),
     BindQuickSlot { slot: usize, binding: QuickBinding },
-    SynthesizeRecipe(String),
     BeckonSebile,
     ActivateQuickSlot(usize),
     UseConsumable(String),
-    GiveConsumableToParty { item_id: String, party_uid: u32 },
+    OpenCodex(String),
+    CloseCodex,
 }
 
 pub struct TweenUiState {
     pub screen: MenuScreen,
-    pub bag_tab: BagTab,
-    pub social_tab: SocialTab,
     pub selected_idx: usize,
     pub quick_slots: [Option<QuickBinding>; 4],
     pub active_quick_slot: Option<usize>,
     pub click_regions: Vec<UiClickRegion>,
     pub hovered_hub_screen: Option<MenuScreen>,
     pub key_selected_hub_screen: Option<MenuScreen>,
+    pub active_codex_id: Option<String>,
 }
 
 impl Default for TweenUiState {
     fn default() -> Self {
         Self {
             screen: MenuScreen::Closed,
-            bag_tab: BagTab::Gear,
-            social_tab: SocialTab::Party,
             selected_idx: 0,
             quick_slots: [
                 Some(QuickBinding::SpellForcePulse {
@@ -100,6 +78,7 @@ impl Default for TweenUiState {
             click_regions: Vec::new(),
             hovered_hub_screen: None,
             key_selected_hub_screen: None,
+            active_codex_id: None,
         }
     }
 }
@@ -112,6 +91,7 @@ impl TweenUiState {
     pub fn open_or_toggle(&mut self, target: MenuScreen) {
         self.hovered_hub_screen = None;
         self.key_selected_hub_screen = None;
+        self.active_codex_id = None;
         if self.screen == target {
             self.screen = MenuScreen::Closed;
         } else {
@@ -123,6 +103,7 @@ impl TweenUiState {
     pub fn close(&mut self) {
         self.hovered_hub_screen = None;
         self.key_selected_hub_screen = None;
+        self.active_codex_id = None;
         self.screen = MenuScreen::Closed;
     }
 
@@ -166,49 +147,14 @@ fn friendly_activity(posture: &str) -> &'static str {
     }
 }
 
-fn format_mass(mg: u64) -> String {
-    if mg >= 1_000_000 {
-        format!("{:.2} kg", mg as f64 / 1_000_000.0)
-    } else if mg >= 1_000 {
-        format!("{:.1} g", mg as f64 / 1_000.0)
-    } else {
-        format!("{mg} mg")
-    }
-}
-
-fn hex_to_rgb(hex: &str) -> [f32; 3] {
-    let h = hex.trim_start_matches('#');
-    if h.len() >= 6 {
-        let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(168) as f32 / 255.0;
-        let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(85) as f32 / 255.0;
-        let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(247) as f32 / 255.0;
-        [r, g, b]
-    } else {
-        [0.66, 0.33, 0.97]
-    }
-}
-
 fn point_in(x: f32, y: f32, r: &UiClickRegion) -> bool {
     x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
 }
 
 fn active_list_len(sess: &GameSession) -> usize {
     match sess.tween_ui.screen {
-        MenuScreen::Bag => match sess.tween_ui.bag_tab {
-            BagTab::Gear => collect_gear_entries(sess).len(),
-            BagTab::Elements => sess
-                .world
-                .player_elements_mg
-                .values()
-                .filter(|&&v| v > 0)
-                .count(),
-        },
-        MenuScreen::Synthesis => sess.world.monster_recipes.len(),
-        MenuScreen::Social => match sess.tween_ui.social_tab {
-            SocialTab::Party => sess.world.party.len(),
-            SocialTab::Characters => 1,
-        },
-        MenuScreen::QuickFavorites => 0,
+        MenuScreen::Bag => collect_gear_entries(sess).len(),
+        MenuScreen::Social => 1,
         _ => 0,
     }
 }
@@ -231,7 +177,7 @@ pub fn handle_menu_scroll(sess: &mut GameSession, delta_y: f32) -> bool {
 
 fn hub_direction_target(kc: KeyCode) -> Option<MenuScreen> {
     match kc {
-        KeyCode::KeyW | KeyCode::ArrowUp => Some(MenuScreen::Synthesis),
+        KeyCode::KeyW | KeyCode::ArrowUp => Some(MenuScreen::WorldInfo),
         KeyCode::KeyA | KeyCode::ArrowLeft => Some(MenuScreen::Bag),
         KeyCode::KeyD | KeyCode::ArrowRight => Some(MenuScreen::Social),
         KeyCode::KeyS | KeyCode::ArrowDown => Some(MenuScreen::WorldMap),
@@ -288,6 +234,11 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
     }
     match kc {
         KeyCode::Escape | KeyCode::Tab => {
+            if sess.tween_ui.active_codex_id.is_some() {
+                sess.tween_ui.active_codex_id = None;
+                play_ui_sfx(sess, "ui_close");
+                return true;
+            }
             sess.tween_ui.close();
             play_ui_sfx(sess, "ui_close");
             true
@@ -300,8 +251,8 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
             toggle_menu_sfx(sess, MenuScreen::Bag);
             true
         }
-        KeyCode::KeyP => {
-            toggle_menu_sfx(sess, MenuScreen::Synthesis);
+        KeyCode::KeyI => {
+            toggle_menu_sfx(sess, MenuScreen::WorldInfo);
             true
         }
         KeyCode::KeyO => {
@@ -317,7 +268,7 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
             true
         }
         KeyCode::KeyW | KeyCode::ArrowUp if sess.tween_ui.screen == MenuScreen::TweenHub => {
-            sess.tween_ui.key_selected_hub_screen = Some(MenuScreen::Synthesis);
+            sess.tween_ui.key_selected_hub_screen = Some(MenuScreen::WorldInfo);
             play_ui_sfx(sess, "ui_select");
             true
         }
@@ -358,92 +309,23 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
             }
             true
         }
-        KeyCode::ArrowLeft | KeyCode::KeyA => {
-            match sess.tween_ui.screen {
-                MenuScreen::Bag => {
-                    sess.tween_ui.bag_tab = match sess.tween_ui.bag_tab {
-                        BagTab::Gear => BagTab::Elements,
-                        BagTab::Elements => BagTab::Gear,
-                    };
-                    sess.tween_ui.selected_idx = 0;
-                    play_ui_sfx(sess, "ui_select");
-                }
-                MenuScreen::Social => {
-                    sess.tween_ui.social_tab = match sess.tween_ui.social_tab {
-                        SocialTab::Party => SocialTab::Characters,
-                        SocialTab::Characters => SocialTab::Party,
-                    };
-                    sess.tween_ui.selected_idx = 0;
-                    play_ui_sfx(sess, "ui_select");
-                }
-                MenuScreen::Synthesis => {
-                    sess.tween_ui.selected_idx = sess.tween_ui.selected_idx.saturating_sub(1);
-                    play_ui_sfx(sess, "ui_select");
-                }
-                _ => {}
-            }
-            true
-        }
-        KeyCode::ArrowRight | KeyCode::KeyD => {
-            match sess.tween_ui.screen {
-                MenuScreen::Bag => {
-                    sess.tween_ui.bag_tab = match sess.tween_ui.bag_tab {
-                        BagTab::Gear => BagTab::Elements,
-                        BagTab::Elements => BagTab::Gear,
-                    };
-                    sess.tween_ui.selected_idx = 0;
-                    play_ui_sfx(sess, "ui_select");
-                }
-                MenuScreen::Social => {
-                    sess.tween_ui.social_tab = match sess.tween_ui.social_tab {
-                        SocialTab::Party => SocialTab::Characters,
-                        SocialTab::Characters => SocialTab::Party,
-                    };
-                    sess.tween_ui.selected_idx = 0;
-                    play_ui_sfx(sess, "ui_select");
-                }
-                MenuScreen::Synthesis => {
-                    let len = active_list_len(sess);
-                    if len > 0 {
-                        sess.tween_ui.selected_idx = (sess.tween_ui.selected_idx + 1).min(len - 1);
-                        play_ui_sfx(sess, "ui_select");
-                    }
-                }
-                _ => {}
-            }
-            true
-        }
         KeyCode::KeyF | KeyCode::Enter | KeyCode::NumpadEnter => {
             match sess.tween_ui.screen {
-                MenuScreen::Bag if sess.tween_ui.bag_tab == BagTab::Gear => {
+                MenuScreen::Bag => {
                     select_gear_with_f_key(sess, sess.tween_ui.selected_idx);
                 }
-                MenuScreen::Synthesis => {
-                    let mut recipes: Vec<_> = sess.world.monster_recipes.values().cloned().collect();
-                    recipes.sort_by(|a, b| a.editor_id.cmp(&b.editor_id));
-                    if let Some(rec) = recipes.get(sess.tween_ui.selected_idx) {
-                        synthesize_recipe_by_id(sess, &rec.editor_id);
-                    }
+                MenuScreen::Social => {
+                    sess.behavior
+                        .beckon_actor(&mut sess.world, "sebile_01", &sess.sanctuary_url);
+                    sess.status_flash = Some(("Called Sebile over".to_string(), 1.6));
+                    sess.tween_ui.close();
                 }
-                MenuScreen::Social => match sess.tween_ui.social_tab {
-                    SocialTab::Party => {
-                        if let Some(pm) = sess.world.party.get(sess.tween_ui.selected_idx) {
-                            toggle_summon_uid(sess, pm.uid);
-                        }
-                    }
-                    SocialTab::Characters => {
-                        sess.behavior
-                            .beckon_actor(&mut sess.world, "sebile_01", &sess.sanctuary_url);
-                        sess.status_flash = Some(("Called Sebile over".to_string(), 1.6));
-                        sess.tween_ui.close();
-                    }
-                },
                 _ => {}
             }
             true
         }
         KeyCode::KeyX | KeyCode::KeyR => {
-            if sess.tween_ui.screen == MenuScreen::Bag && sess.tween_ui.bag_tab == BagTab::Gear {
+            if sess.tween_ui.screen == MenuScreen::Bag {
                 drop_gear_at(sess, sess.tween_ui.selected_idx);
             }
             true
@@ -458,72 +340,16 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
             if sess.tween_ui.screen == MenuScreen::QuickFavorites {
                 activate_quick_slot(sess, slot);
                 sess.tween_ui.close();
-            } else if sess.tween_ui.screen == MenuScreen::Bag
-                && sess.tween_ui.bag_tab == BagTab::Gear
-            {
+            } else if sess.tween_ui.screen == MenuScreen::Bag {
                 if let Some(qb) = selected_gear_quick_binding(sess) {
                     sess.tween_ui.bind_slot(slot, qb);
                     sess.status_flash =
                         Some((format!("Bound to Quick Slot [{}]", slot + 1), 1.4));
                 }
-            } else if sess.tween_ui.screen == MenuScreen::Social
-                && sess.tween_ui.social_tab == SocialTab::Party
-            {
-                if let Some(pm) = sess.world.party.get(sess.tween_ui.selected_idx) {
-                    let qb = QuickBinding::PartyMonster {
-                        party_uid: pm.uid,
-                        label: pm.display_name.clone(),
-                    };
-                    sess.tween_ui.bind_slot(slot, qb);
-                    sess.status_flash =
-                        Some((format!("Bound {} to Quick Slot [{}]", pm.display_name, slot + 1), 1.4));
-                }
             }
             true
         }
         _ => true,
-    }
-}
-
-fn toggle_summon_uid(sess: &mut GameSession, uid: u32) {
-    let p_pos = sess.current_player_pos();
-    match sess.world.toggle_summon_party_monster(uid, p_pos) {
-        Ok(summoned) => {
-            let msg = if summoned {
-                "Summoned companion"
-            } else {
-                "Recalled companion to Party"
-            };
-            sess.status_flash = Some((msg.to_string(), 1.6));
-            sess.spawn_pop_burst(p_pos, summoned, 0.95);
-        }
-        Err(e) => {
-            sess.status_flash = Some((e, 2.0));
-        }
-    }
-}
-
-fn synthesize_recipe_by_id(sess: &mut GameSession, recipe_id: &str) {
-    match sess.world.synthesize_party_monster(recipe_id) {
-        Ok(uid) => {
-            let p_pos = sess.current_player_pos();
-            sess.spawn_pop_burst(p_pos, true, 1.15);
-            if let Some(pm) = sess.world.party.iter().find(|p| p.uid == uid) {
-                let name = pm.display_name.clone();
-                if let Some(empty_slot) =
-                    sess.tween_ui.quick_slots.iter().position(|s| s.is_none())
-                {
-                    sess.tween_ui.quick_slots[empty_slot] = Some(QuickBinding::PartyMonster {
-                        party_uid: uid,
-                        label: name.clone(),
-                    });
-                }
-                sess.status_flash = Some((format!("Conjured {name} into Party"), 2.0));
-            }
-        }
-        Err(e) => {
-            sess.status_flash = Some((e, 2.2));
-        }
     }
 }
 
@@ -549,26 +375,14 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
             play_ui_sfx(sess, "ui_close");
         }
         UiClickAction::OpenScreen(s) => toggle_menu_sfx(sess, s),
-        UiClickAction::SelectBagTab(tab) => {
-            sess.tween_ui.bag_tab = tab;
-            sess.tween_ui.selected_idx = 0;
-            play_ui_sfx(sess, "ui_select");
-        }
-        UiClickAction::SelectSocialTab(tab) => {
-            sess.tween_ui.social_tab = tab;
-            sess.tween_ui.selected_idx = 0;
-            play_ui_sfx(sess, "ui_select");
-        }
-        UiClickAction::SelectIndex(idx) => {
-            sess.tween_ui.selected_idx = idx;
-            play_ui_sfx(sess, "ui_select");
-        }
         UiClickAction::BagGearRow(idx) => {
             // Clicking a consumable or ammo row only selects it; use requires [F] or the Use button.
             sess.tween_ui.selected_idx = idx;
             let is_select_only = matches!(
                 collect_gear_entries(sess).get(idx).map(|e| &e.kind),
-                Some(GearKind::Consumable(_, _)) | Some(GearKind::Ammo(_, _))
+                Some(GearKind::Consumable(_, _))
+                    | Some(GearKind::Ammo(_, _))
+                    | Some(GearKind::CodexBook { .. })
             );
             if is_select_only {
                 play_ui_sfx(sess, "ui_select");
@@ -596,26 +410,10 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
         UiClickAction::DropGear(idx) => {
             drop_gear_at(sess, idx);
         }
-        UiClickAction::ToggleSummonParty(uid) => {
-            toggle_summon_uid(sess, uid);
-        }
-        UiClickAction::ReleaseParty(uid) => match sess.world.release_party_monster(uid) {
-            Ok(_) => {
-                sess.status_flash =
-                    Some(("Released companion back into Elements".to_string(), 1.8));
-                sess.tween_ui.selected_idx = 0;
-            }
-            Err(e) => {
-                sess.status_flash = Some((e, 2.0));
-            }
-        },
         UiClickAction::BindQuickSlot { slot, binding } => {
             sess.tween_ui.bind_slot(slot, binding);
             play_ui_sfx(sess, "ui_select");
             sess.status_flash = Some((format!("Bound to Quick Slot [{}]", slot + 1), 1.4));
-        }
-        UiClickAction::SynthesizeRecipe(recipe_id) => {
-            synthesize_recipe_by_id(sess, &recipe_id);
         }
         UiClickAction::BeckonSebile => {
             sess.behavior
@@ -632,10 +430,13 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
                 Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
             }
         }
-        UiClickAction::GiveConsumableToParty { item_id, party_uid } => {
-            match sess.give_consumable_to_party_monster(&item_id, party_uid) {
-                Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
-            }
+        UiClickAction::OpenCodex(codex_id) => {
+            sess.tween_ui.active_codex_id = Some(codex_id);
+            play_ui_sfx(sess, "ui_select");
+        }
+        UiClickAction::CloseCodex => {
+            sess.tween_ui.active_codex_id = None;
+            play_ui_sfx(sess, "ui_close");
         }
     }
     true
@@ -657,8 +458,8 @@ pub fn handle_menu_right_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> 
             // Right-Click on QuickMenu slot = assign/toggle Left Hand (RMB off-hand)
             activate_quick_slot_with_hand(sess, slot, Some(EquipHand::Left));
         }
-        Some(UiClickAction::BagGearRow(idx)) | Some(UiClickAction::SelectIndex(idx)) => {
-            if (sess.tween_ui.screen == MenuScreen::Bag && sess.tween_ui.bag_tab == BagTab::Gear)
+        Some(UiClickAction::BagGearRow(idx)) => {
+            if sess.tween_ui.screen == MenuScreen::Bag
                 || sess.tween_ui.screen == MenuScreen::QuickFavorites
             {
                 // SkyUI Right-Click on item row = assign/toggle Left Hand (Right-Click offhand / shield)
@@ -739,20 +540,7 @@ pub fn activate_quick_slot_with_hand(
                 let verb = if now_eq { "Equipped" } else { "Unequipped" };
                 sess.status_flash = Some((format!("{verb} {label} [{hl}]"), 1.2));
             } else {
-                sess.status_flash = Some((format!("{label} is not in Bag"), 1.5));
-            }
-        }
-        QuickBinding::PartyMonster { party_uid, label } => {
-            let p_pos = sess.current_player_pos();
-            match sess.world.toggle_summon_party_monster(party_uid, p_pos) {
-                Ok(summoned) => {
-                    let verb = if summoned { "Summoned" } else { "Recalled" };
-                    sess.status_flash = Some((format!("{verb} {label}"), 1.4));
-                    sess.spawn_pop_burst(p_pos, summoned, 0.95);
-                }
-                Err(e) => {
-                    sess.status_flash = Some((e, 1.8));
-                }
+                sess.status_flash = Some((format!("{label} is not in Inventory"), 1.5));
             }
         }
         QuickBinding::Consumable { item_id, .. } => {
@@ -779,6 +567,7 @@ enum GearKind {
     SilkWrap,
     Ammo(String, u32),
     Consumable(String, u32),
+    CodexBook { item_id: String, codex_id: String },
 }
 
 fn hand_tag_for_spell(sess: &GameSession) -> Option<&'static str> {
@@ -887,6 +676,26 @@ fn collect_gear_entries(sess: &GameSession) -> Vec<GearEntry> {
             kind: GearKind::Consumable(item_id.clone(), *count),
         });
     }
+    for ref_id in &sess.picked_up_items {
+        let Some(ent) = sess.world.entities.iter().find(|e| e.ref_id == *ref_id) else {
+            continue;
+        };
+        if sess.consumable_inventory.contains_key(&ent.base_editor_id) {
+            continue;
+        }
+        if let Some(codex_id) = sess.assets.item_codex_ids.get(&ent.base_editor_id) {
+            list.push(GearEntry {
+                label: ent.display_name.clone(),
+                subtitle: "Book · [F] Read Codex".to_string(),
+                slot_tag: Some("READ"),
+                equipped: false,
+                kind: GearKind::CodexBook {
+                    item_id: ent.base_editor_id.clone(),
+                    codex_id: codex_id.clone(),
+                },
+            });
+        }
+    }
     list
 }
 
@@ -923,6 +732,7 @@ fn selected_gear_quick_binding(sess: &GameSession) -> Option<QuickBinding> {
         }
         GearKind::SilkWrap => None,
         GearKind::Ammo(_, _) => None,
+        GearKind::CodexBook { .. } => None,
         GearKind::Consumable(item_id, _) => {
             let label = sess
                 .assets
@@ -994,6 +804,10 @@ fn equip_or_toggle_gear_at(sess: &mut GameSession, idx: usize, requested_hand: E
                 Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
             }
         }
+        GearKind::CodexBook { codex_id, .. } => {
+            sess.tween_ui.active_codex_id = Some(codex_id);
+            play_ui_sfx(sess, "ui_select");
+        }
     }
 }
 
@@ -1046,6 +860,10 @@ fn select_gear_with_f_key(sess: &mut GameSession, idx: usize) {
             match sess.use_consumable_on_player(&item_id) {
                 Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
             }
+        }
+        GearKind::CodexBook { codex_id, .. } => {
+            sess.tween_ui.active_codex_id = Some(codex_id);
+            play_ui_sfx(sess, "ui_select");
         }
     }
 }
@@ -1133,6 +951,9 @@ fn drop_gear_at(sess: &mut GameSession, idx: usize) {
         GearKind::Consumable(_, _) => {
             sess.status_flash = Some(("Use [F] to consume or coat weapon".to_string(), 1.4));
         }
+        GearKind::CodexBook { .. } => {
+            sess.status_flash = Some(("Codex books stay in your journal".to_string(), 1.4));
+        }
     }
 }
 
@@ -1166,7 +987,6 @@ fn quick_binding_matches_target(a: &QuickBinding, b: &QuickBinding) -> bool {
     match (a, b) {
         (QuickBinding::SpellForcePulse { .. }, QuickBinding::SpellForcePulse { .. }) => true,
         (QuickBinding::Weapon { ref_id: r1, .. }, QuickBinding::Weapon { ref_id: r2, .. }) => r1 == r2,
-        (QuickBinding::PartyMonster { party_uid: u1, .. }, QuickBinding::PartyMonster { party_uid: u2, .. }) => u1 == u2,
         (QuickBinding::Consumable { item_id: i1, .. }, QuickBinding::Consumable { item_id: i2, .. }) => i1 == i2,
         _ => false,
     }
@@ -1402,24 +1222,21 @@ pub fn append_sandbox_hud(
             let sy = (0.5 - ny * 0.5) * sh;
             let badge = if mr.dazed_remaining_s > 0.0 {
                 format!(
-                    "DAZED {}s - Hold [E] Siphon",
+                    "{} (DAZED {}s)",
+                    ent.display_name,
                     mr.dazed_remaining_s.ceil() as u32
                 )
             } else {
                 format!("{}  {:.0}/{:.0}", ent.display_name, mr.hp, mr.max_hp)
             };
-            let bw = (badge.len() as f32 * 6.8 + 18.0).clamp(110.0, 280.0);
+            let bw = (badge.len() as f32 * 6.8 + 18.0).clamp(110.0, 260.0);
             let bg = if mr.dazed_remaining_s > 0.0 {
                 [0.24, 0.14, 0.04, 0.92]
-            } else if matches!(mr.allegiance, MonsterAllegiance::Wild) {
-                [0.20, 0.06, 0.10, 0.88]
             } else {
                 [0.06, 0.14, 0.22, 0.86]
             };
             let fg = if mr.dazed_remaining_s > 0.0 {
                 [1.0, 0.82, 0.34, 0.98]
-            } else if matches!(mr.allegiance, MonsterAllegiance::Wild) {
-                [1.0, 0.58, 0.62, 0.98]
             } else {
                 [0.54, 0.92, 1.0, 0.96]
             };
@@ -1431,24 +1248,6 @@ pub fn append_sandbox_hud(
         let qb_x = 20.0;
         let qb_y = sh - 52.0; // original bar anchor kept so the bars do not move
         append_resource_bars(verts, sess, qb_x, qb_y, sw, sh);
-
-        // Top-left active Siphon tooltip
-        if let Some(beam) = &sess.siphon_beam {
-            let msg = format!("Siphoning {} -> Heartspace", beam.label);
-            let mw = (msg.len() as f32 * 7.0 * 1.06 + 24.0).clamp(220.0, 520.0);
-            let my = if sess.status_flash.is_some() { 50.0 } else { 18.0 };
-            draw_card(verts, 20.0, my, mw, 26.0, [0.06, 0.15, 0.24, 0.92], sw, sh);
-            push_text(
-                verts,
-                &msg,
-                32.0,
-                my + 7.0,
-                1.04,
-                [0.48, 0.95, 1.0, 0.98],
-                sw,
-                sh,
-            );
-        }
         return;
     }
 
@@ -1468,7 +1267,7 @@ pub fn append_sandbox_hud(
         return;
     }
 
-    // Pokemon Violet airy translucent slate-indigo backdrop so live 3D Sanctuary stays visible
+    // Airy translucent slate-indigo backdrop so live 3D Sanctuary stays visible
     let backdrop_col = if sess.tween_ui.screen == MenuScreen::TweenHub {
         [0.04, 0.06, 0.14, 0.44]
     } else {
@@ -1480,10 +1279,14 @@ pub fn append_sandbox_hud(
         MenuScreen::Closed => {}
         MenuScreen::TweenHub => render_tween_hub(verts, sess, sw, sh),
         MenuScreen::Bag => render_bag_screen(verts, sess, sw, sh),
-        MenuScreen::Synthesis => render_synthesis_screen(verts, sess, sw, sh),
+        MenuScreen::WorldInfo => render_world_info_screen(verts, sess, sw, sh),
         MenuScreen::Social => render_social_screen(verts, sess, sw, sh),
         MenuScreen::WorldMap => render_world_screen(verts, sess, sw, sh),
         MenuScreen::QuickFavorites => {} // handled above, no backdrop
+    }
+
+    if let Some(codex_id) = sess.tween_ui.active_codex_id.clone() {
+        render_codex_reader_overlay(verts, sess, &codex_id, sw, sh);
     }
 
     // Top-left feedback toast when menu is open
@@ -1525,10 +1328,10 @@ fn render_violet_header_and_nav(
 
     // Top-center category pills (NO Hub button — Hub is [C] key only!)
     let tabs = [
-        (MenuScreen::Bag, "[B] Bag"),
-        (MenuScreen::Synthesis, "[P] Synthesis"),
+        (MenuScreen::Bag, "[B] Inventory"),
+        (MenuScreen::WorldInfo, "[I] World Info"),
         (MenuScreen::Social, "[O] Social"),
-        (MenuScreen::WorldMap, "[M] World"),
+        (MenuScreen::WorldMap, "[M] Map"),
     ];
     let total_w = 4.0 * 136.0 + 3.0 * 10.0;
     let start_x = ((sw - total_w) * 0.5).max(250.0);
@@ -1595,163 +1398,13 @@ fn render_violet_footer(verts: &mut Vec<HudVertex>, legend: &str, sw: f32, sh: f
     );
 }
 
-fn render_violet_party_sidebar(
-    verts: &mut Vec<HudVertex>,
-    regions: &mut Vec<UiClickRegion>,
-    sess: &GameSession,
-    x: f32,
-    y: f32,
-    w: f32,
-    select_mode: bool,
-    sw: f32,
-    sh: f32,
-) {
-    push_text(
-        verts,
-        &format!("PARTY  {}/{MAX_PARTY_SIZE}", sess.world.party.len()),
-        x + 6.0,
-        y,
-        1.04,
-        [0.84, 0.90, 1.0, 0.95],
-        sw,
-        sh,
-    );
-    let party = &sess.world.party;
-    for slot in 0..MAX_PARTY_SIZE {
-        let cy = y + 24.0 + (slot as f32) * 62.0;
-        if let Some(pm) = party.get(slot) {
-            let sel = select_mode && sess.tween_ui.selected_idx == slot;
-            let accent = hex_to_rgb(&pm.accent_hex);
-            let card_bg = if sel {
-                [0.96, 0.94, 0.84, 0.98]
-            } else {
-                [0.06, 0.12, 0.22, 0.88]
-            };
-            let title_fg = if sel {
-                [0.08, 0.11, 0.20, 1.0]
-            } else {
-                [0.97, 0.98, 1.0, 0.98]
-            };
-            let sub_fg = if sel {
-                [0.20, 0.26, 0.38, 0.96]
-            } else {
-                [0.74, 0.82, 0.94, 0.92]
-            };
-            draw_card(verts, x, cy, w, 54.0, card_bg, sw, sh);
-            // Species emblem badge on left
-            draw_card(
-                verts,
-                x + 8.0,
-                cy + 7.0,
-                40.0,
-                40.0,
-                [accent[0], accent[1], accent[2], 0.96],
-                sw,
-                sh,
-            );
-            let init: String = pm.display_name.chars().take(2).collect();
-            push_text(
-                verts,
-                &init,
-                x + 18.0,
-                cy + 21.0,
-                1.08,
-                [1.0, 1.0, 1.0, 0.98],
-                sw,
-                sh,
-            );
-            push_text(verts, &pm.display_name, x + 58.0, cy + 8.0, 1.04, title_fg, sw, sh);
-
-            let out_lbl = if pm.summoned_ref_id.is_some() {
-                "OUT"
-            } else {
-                "STBY"
-            };
-            let badge_col = if pm.summoned_ref_id.is_some() {
-                [0.18, 0.72, 0.52, 0.96]
-            } else {
-                [0.18, 0.24, 0.36, 0.90]
-            };
-            draw_card(verts, x + w - 54.0, cy + 7.0, 46.0, 18.0, badge_col, sw, sh);
-            push_text(
-                verts,
-                out_lbl,
-                x + w - 46.0,
-                cy + 11.0,
-                0.82,
-                [1.0, 1.0, 1.0, 0.98],
-                sw,
-                sh,
-            );
-
-            // Pokemon-Violet green HP bar inside party card
-            let hp_frac = (pm.hp / pm.max_hp.max(1.0)).clamp(0.0, 1.0);
-            let bar_w = w - 134.0;
-            draw_flat(
-                verts,
-                x + 58.0,
-                cy + 30.0,
-                bar_w,
-                7.0,
-                [0.08, 0.14, 0.20, 0.85],
-                sw,
-                sh,
-            );
-            draw_flat(
-                verts,
-                x + 58.0,
-                cy + 30.0,
-                bar_w * hp_frac,
-                7.0,
-                [0.24, 0.86, 0.48, 0.98],
-                sw,
-                sh,
-            );
-            push_text(
-                verts,
-                &format!("{:.0}/{:.0}", pm.hp, pm.max_hp),
-                x + 64.0 + bar_w,
-                cy + 29.0,
-                0.84,
-                sub_fg,
-                sw,
-                sh,
-            );
-
-            regions.push(UiClickRegion {
-                x,
-                y: cy,
-                w,
-                h: 54.0,
-                action: if select_mode {
-                    UiClickAction::SelectIndex(slot)
-                } else {
-                    UiClickAction::ToggleSummonParty(pm.uid)
-                },
-            });
-        } else {
-            draw_card(verts, x, cy, w, 54.0, [0.05, 0.09, 0.18, 0.45], sw, sh);
-            push_text(
-                verts,
-                "Empty Party Slot",
-                x + 20.0,
-                cy + 21.0,
-                0.92,
-                [0.52, 0.60, 0.76, 0.62],
-                sw,
-                sh,
-            );
-        }
-    }
-}
-
 fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
     let cx = sw * 0.5;
     let cy = sh * 0.5 - 10.0;
 
     let gear_count = collect_gear_entries(sess).len();
-    let party_count = sess.world.party.len();
-    let elem_kg: u64 = sess.world.player_elements_mg.values().copied().sum();
+    let cell_name = sess.world.cell.display_name.clone();
+    let plugin_count = sess.world.plugins.len();
 
     let cards = [
         (
@@ -1759,20 +1412,20 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
             cy - 188.0,
             290.0,
             118.0,
-            "[P] SYNTHESIS",
-            "Conjure Companions",
-            format!("{} Elements", format_mass(elem_kg)),
+            "[I] WORLD INFO",
+            "Cell, Sim & Plugins",
+            format!("{plugin_count} Plugins  |  Tick {}", sess.world.tick),
             [0.07, 0.16, 0.28, 0.94],
             [0.38, 0.84, 1.0, 0.98],
-            MenuScreen::Synthesis,
+            MenuScreen::WorldInfo,
         ),
         (
             cx - 388.0,
             cy - 58.0,
             290.0,
             118.0,
-            "[B] BAG",
-            "Gear, Spells & Elements",
+            "[B] INVENTORY",
+            "Gear, Spells & Items",
             format!("{gear_count} Items"),
             [0.14, 0.11, 0.28, 0.94],
             [0.86, 0.68, 1.0, 0.98],
@@ -1784,8 +1437,8 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
             290.0,
             118.0,
             "[O] SOCIAL",
-            "Party & Residents",
-            format!("{party_count}/{MAX_PARTY_SIZE} Party  |  Sebile"),
+            "Residents & Visitors",
+            "Sebile".to_string(),
             [0.07, 0.20, 0.20, 0.94],
             [0.38, 0.94, 0.74, 0.98],
             MenuScreen::Social,
@@ -1795,9 +1448,9 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
             cy + 70.0,
             290.0,
             118.0,
-            "[M] WORLD",
-            "Sanctuary Map",
-            "The Sanctuary".to_string(),
+            "[M] MAP",
+            "Sanctuary Layout",
+            cell_name,
             [0.20, 0.14, 0.08, 0.94],
             [1.0, 0.82, 0.40, 0.98],
             MenuScreen::WorldMap,
@@ -1864,1159 +1517,766 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
 }
 
 fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
-    render_violet_header_and_nav(verts, sess, "BAG", [0.76, 0.56, 1.0, 0.98], sw, sh);
+    render_violet_header_and_nav(verts, sess, "INVENTORY", [0.76, 0.56, 1.0, 0.98], sw, sh);
 
     let mut regions = Vec::new();
-    let party_x = 32.0;
-    let party_w = 276.0;
     let content_y = 78.0;
-    render_violet_party_sidebar(
-        verts,
-        &mut regions,
-        sess,
-        party_x,
-        content_y,
-        party_w,
-        false,
-        sw,
-        sh,
-    );
-
-    let rx = party_x + party_w + 26.0;
-    let rw = (sw - rx - 32.0).max(480.0);
+    let rw = (sw - 72.0).min(1040.0).max(480.0);
+    let rx = (sw - rw) * 0.5;
     let rh = (sh - content_y - 52.0).max(360.0);
 
-    // Pokemon Violet pocket category switcher bar
-    draw_card(verts, rx, content_y, rw, 44.0, [0.05, 0.10, 0.20, 0.88], sw, sh);
-    let sub_tabs = [
-        (BagTab::Gear, "Gear & Spells"),
-        (BagTab::Elements, "Collected Elements"),
-    ];
-    for (i, (tab, lbl)) in sub_tabs.iter().enumerate() {
-        let active = sess.tween_ui.bag_tab == *tab;
-        draw_btn(
+    let gear = collect_gear_entries(sess);
+    if sess.tween_ui.selected_idx >= gear.len() && !gear.is_empty() {
+        sess.tween_ui.selected_idx = 0;
+    }
+    let detail_h = 152.0;
+    let list_y = content_y;
+    let list_h = (rh - detail_h - 14.0).max(160.0);
+    let max_rows = ((list_h / 46.0).floor() as usize).max(3).min(10);
+    let start_row = if sess.tween_ui.selected_idx >= max_rows {
+        sess.tween_ui.selected_idx + 1 - max_rows
+    } else {
+        0
+    };
+
+    for (vis_i, (i, g)) in gear.iter().enumerate().skip(start_row).take(max_rows).enumerate() {
+        let ry = list_y + (vis_i as f32) * 46.0;
+        let sel = i == sess.tween_ui.selected_idx;
+        let row_bg = if sel {
+            [0.96, 0.94, 0.84, 0.98]
+        } else {
+            [0.06, 0.12, 0.22, 0.84]
+        };
+        let name_fg = if sel {
+            [0.07, 0.10, 0.19, 1.0]
+        } else if g.equipped {
+            [0.46, 0.96, 0.82, 0.98]
+        } else {
+            [0.96, 0.97, 1.0, 0.98]
+        };
+        let meta_fg = if sel {
+            [0.24, 0.30, 0.44, 0.95]
+        } else {
+            [0.68, 0.76, 0.90, 0.88]
+        };
+        draw_card(verts, rx, ry, rw, 40.0, row_bg, sw, sh);
+        if sel {
+            draw_flat(
+                verts,
+                rx + 6.0,
+                ry + 5.0,
+                5.0,
+                30.0,
+                [0.96, 0.72, 0.14, 1.0],
+                sw,
+                sh,
+            );
+        }
+        push_text(verts, &g.label, rx + 20.0, ry + 13.0, 1.08, name_fg, sw, sh);
+
+        let sub_x = rx + (rw * 0.42).max(210.0);
+        push_text(
             verts,
-            &mut regions,
-            rx + 12.0 + (i as f32) * 196.0,
-            content_y + 6.0,
-            184.0,
-            32.0,
-            lbl,
-            if active {
-                [0.96, 0.94, 0.84, 0.98]
-            } else {
-                [0.09, 0.15, 0.27, 0.90]
-            },
-            if active {
-                [0.08, 0.11, 0.20, 1.0]
-            } else {
-                [0.82, 0.88, 0.98, 0.92]
-            },
-            UiClickAction::SelectBagTab(*tab),
+            &g.subtitle,
+            sub_x,
+            ry + 14.0,
+            0.90,
+            meta_fg,
             sw,
             sh,
         );
-    }
-    push_text(
-        verts,
-        "< [Left / Right] Pocket >",
-        rx + rw - 196.0,
-        content_y + 16.0,
-        0.92,
-        [0.70, 0.80, 0.96, 0.88],
-        sw,
-        sh,
-    );
 
-    match sess.tween_ui.bag_tab {
-        BagTab::Gear => {
-            let gear = collect_gear_entries(sess);
-            if sess.tween_ui.selected_idx >= gear.len() && !gear.is_empty() {
-                sess.tween_ui.selected_idx = 0;
-            }
-            let detail_h = 152.0;
-            let list_y = content_y + 54.0;
-            let list_h = (rh - 54.0 - detail_h - 12.0).max(160.0);
-            let max_rows = ((list_h / 46.0).floor() as usize).max(3).min(8);
-            let start_row = if sess.tween_ui.selected_idx >= max_rows {
-                sess.tween_ui.selected_idx + 1 - max_rows
-            } else {
-                0
+        if let Some(tag) = g.slot_tag {
+            let badge_w = (tag.len() as f32 * 7.2 + 20.0).max(48.0);
+            let bx = rx + rw - badge_w - 12.0;
+            let b_col = match tag {
+                "LH+RH" | "2H" => [0.52, 0.30, 0.86, 0.98],
+                "LH" => [0.16, 0.56, 0.86, 0.98],
+                "RH" => [0.16, 0.68, 0.52, 0.98],
+                _ => [0.76, 0.52, 0.18, 0.98],
             };
-
-            for (vis_i, (i, g)) in gear.iter().enumerate().skip(start_row).take(max_rows).enumerate()
-            {
-                let ry = list_y + (vis_i as f32) * 46.0;
-                let sel = i == sess.tween_ui.selected_idx;
-                let row_bg = if sel {
-                    [0.96, 0.94, 0.84, 0.98]
-                } else {
-                    [0.06, 0.12, 0.22, 0.84]
-                };
-                let name_fg = if sel {
-                    [0.07, 0.10, 0.19, 1.0]
-                } else if g.equipped {
-                    [0.46, 0.96, 0.82, 0.98]
-                } else {
-                    [0.96, 0.97, 1.0, 0.98]
-                };
-                let meta_fg = if sel {
-                    [0.24, 0.30, 0.44, 0.95]
-                } else {
-                    [0.68, 0.76, 0.90, 0.88]
-                };
-                draw_card(verts, rx, ry, rw, 40.0, row_bg, sw, sh);
-                if sel {
-                    draw_flat(
-                        verts,
-                        rx + 6.0,
-                        ry + 5.0,
-                        5.0,
-                        30.0,
-                        [0.96, 0.72, 0.14, 1.0],
-                        sw,
-                        sh,
-                    );
-                }
-                push_text(verts, &g.label, rx + 20.0, ry + 13.0, 1.08, name_fg, sw, sh);
-
-                // Compact subtitle in middle-right of row
-                let sub_x = rx + (rw * 0.42).max(210.0);
-                push_text(
-                    verts,
-                    &g.subtitle,
-                    sub_x,
-                    ry + 14.0,
-                    0.90,
-                    meta_fg,
-                    sw,
-                    sh,
-                );
-
-                // SkyUI Hand Badge ([RH], [LH], [LH+RH], [2H], [WORN]) on right edge
-                if let Some(tag) = g.slot_tag {
-                    let badge_w = (tag.len() as f32 * 7.2 + 20.0).max(48.0);
-                    let bx = rx + rw - badge_w - 12.0;
-                    let b_col = match tag {
-                        "LH+RH" | "2H" => [0.52, 0.30, 0.86, 0.98],
-                        "LH" => [0.16, 0.56, 0.86, 0.98],
-                        "RH" => [0.16, 0.68, 0.52, 0.98],
-                        _ => [0.76, 0.52, 0.18, 0.98],
-                    };
-                    draw_card(verts, bx, ry + 7.0, badge_w, 26.0, b_col, sw, sh);
-                    push_text(
-                        verts,
-                        tag,
-                        bx + 10.0,
-                        ry + 14.0,
-                        0.94,
-                        [1.0, 1.0, 1.0, 1.0],
-                        sw,
-                        sh,
-                    );
-                }
-
-                regions.push(UiClickRegion {
-                    x: rx,
-                    y: ry,
-                    w: rw,
-                    h: 40.0,
-                    action: UiClickAction::BagGearRow(i),
-                });
-            }
-
-            // Pokemon Violet Bottom Item Detail Card
-            if let Some(sel) = gear.get(sess.tween_ui.selected_idx) {
-                let dy = content_y + rh - detail_h;
-                draw_card(
-                    verts,
-                    rx,
-                    dy,
-                    rw,
-                    detail_h,
-                    [0.05, 0.13, 0.23, 0.93],
-                    sw,
-                    sh,
-                );
-                draw_flat(
-                    verts,
-                    rx,
-                    dy,
-                    rw,
-                    3.0,
-                    [0.34, 0.82, 0.98, 0.88],
-                    sw,
-                    sh,
-                );
-                push_text(
-                    verts,
-                    &sel.label,
-                    rx + 20.0,
-                    dy + 16.0,
-                    1.28,
-                    [0.98, 0.96, 0.86, 1.0],
-                    sw,
-                    sh,
-                );
-                push_text(
-                    verts,
-                    &sel.subtitle,
-                    rx + 20.0,
-                    dy + 44.0,
-                    0.96,
-                    [0.74, 0.86, 0.98, 0.94],
-                    sw,
-                    sh,
-                );
-
-                // Top-right Equipped & Quick-Slot indicator pills
-                let mut pill_x_right = rx + rw - 20.0;
-                if sel.equipped {
-                    if let Some(tag) = sel.slot_tag {
-                        let lbl = if tag == "WORN" {
-                            "WORN".to_string()
-                        } else {
-                            format!("EQUIPPED: {tag}")
-                        };
-                        let pw = (lbl.len() as f32 * 7.0 * 0.86 + 22.0).max(96.0);
-                        pill_x_right -= pw;
-                        let (bg, acc) = if tag == "2H" || tag == "LH+RH" {
-                            ([0.34, 0.22, 0.62, 0.96], [0.76, 0.56, 1.0, 1.0])
-                        } else {
-                            ([0.14, 0.48, 0.36, 0.96], [0.36, 0.96, 0.72, 1.0])
-                        };
-                        draw_status_pill(
-                            verts,
-                            pill_x_right,
-                            dy + 14.0,
-                            pw,
-                            26.0,
-                            &lbl,
-                            bg,
-                            acc,
-                            [0.96, 1.0, 0.98, 1.0],
-                            sw,
-                            sh,
-                        );
-                        pill_x_right -= 8.0;
-                    }
-                }
-                if let Some(qb) = selected_gear_quick_binding(sess) {
-                    let bound_slots: Vec<String> = sess
-                        .tween_ui
-                        .quick_slots
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(s, v)| {
-                            v.as_ref()
-                                .filter(|b| quick_binding_matches_target(b, &qb))
-                                .map(|_| format!("{}", s + 1))
-                        })
-                        .collect();
-                    if !bound_slots.is_empty() {
-                        let lbl = format!("SLOT [{}]", bound_slots.join(","));
-                        let pw = (lbl.len() as f32 * 7.0 * 0.86 + 22.0).max(86.0);
-                        pill_x_right -= pw;
-                        draw_status_pill(
-                            verts,
-                            pill_x_right,
-                            dy + 14.0,
-                            pw,
-                            26.0,
-                            &lbl,
-                            [0.74, 0.50, 0.12, 0.96],
-                            [1.0, 0.92, 0.56, 1.0],
-                            [0.08, 0.08, 0.12, 1.0],
-                            sw,
-                            sh,
-                        );
-                    }
-                }
-
-                let note = match &sel.kind {
-                    GearKind::SpellForcePulse => {
-                        "L-Click Row: Equip RH  |  R-Click Row: Equip LH  |  Press [F] 2x: Equip Both Hands"
-                    }
-                    GearKind::Weapon(w) if w.is_shield() => {
-                        "Shields always equip to Left Hand (Hold Right-Click in combat to Block)"
-                    }
-                    GearKind::Weapon(w) if w.class == WeaponClass::Bow => {
-                        "Two-Handed Bow (Hold Left-Click to draw, release to loose arrow)"
-                    }
-                    GearKind::Weapon(w) if w.requires_two_hands() => {
-                        "Two-Handed Weapon (Left-Click: Directional Slash/Jab  |  Hold Right-Click: Block)"
-                    }
-                    GearKind::Weapon(_) => {
-                        "L-Click Row: Equip RH  |  R-Click Row: Equip LH  |  Press [F] 2x: Swap RH -> LH"
-                    }
-                    GearKind::SilkWrap => "Click or press [F] to wear or store apparel.",
-                    GearKind::Ammo(_, _) => "Ammo stack used automatically when firing a bow.",
-                    GearKind::Consumable(_, _) => "Press [F] or click Use; can also be given/taught to a Party Monster.",
-                };
-                push_text(
-                    verts,
-                    note,
-                    rx + 20.0,
-                    dy + 68.0,
-                    0.90,
-                    [0.64, 0.92, 0.84, 0.92],
-                    sw,
-                    sh,
-                );
-
-                let btn_y = dy + 98.0;
-                match &sel.kind {
-                    GearKind::SpellForcePulse => {
-                        let in_r = !sess.hands.sheathed && matches!(sess.hands.right, Some(HandItem::SpellForcePulse));
-                        let in_l = !sess.hands.sheathed && matches!(sess.hands.left, Some(HandItem::SpellForcePulse));
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 20.0,
-                            btn_y,
-                            132.0,
-                            34.0,
-                            if in_r { "RH: Equipped" } else { "Equip RH (LMB)" },
-                            if in_r { [0.20, 0.72, 0.54, 0.98] } else { [0.16, 0.42, 0.36, 0.92] },
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::EquipGearHand {
-                                idx: sess.tween_ui.selected_idx,
-                                hand: EquipHand::Right,
-                            },
-                            sw,
-                            sh,
-                        );
-                        if in_r {
-                            draw_flat(verts, rx + 20.0, btn_y, 132.0, 3.0, [0.55, 1.0, 0.84, 1.0], sw, sh);
-                        }
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 160.0,
-                            btn_y,
-                            132.0,
-                            34.0,
-                            if in_l { "LH: Equipped" } else { "Equip LH (RMB)" },
-                            if in_l { [0.22, 0.58, 0.88, 0.98] } else { [0.14, 0.34, 0.56, 0.92] },
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::EquipGearHand {
-                                idx: sess.tween_ui.selected_idx,
-                                hand: EquipHand::Left,
-                            },
-                            sw,
-                            sh,
-                        );
-                        if in_l {
-                            draw_flat(verts, rx + 160.0, btn_y, 132.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
-                        }
-                    }
-                    GearKind::Weapon(w) if w.is_shield() => {
-                        let is_eq = hand_tag_for_weapon(sess, &w.ref_id).is_some();
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 20.0,
-                            btn_y,
-                            164.0,
-                            34.0,
-                            if is_eq { "Shield [LH] On" } else { "Equip Shield [LH]" },
-                            if is_eq { [0.22, 0.62, 0.90, 0.98] } else { [0.14, 0.36, 0.58, 0.92] },
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::EquipGearHand {
-                                idx: sess.tween_ui.selected_idx,
-                                hand: EquipHand::Left,
-                            },
-                            sw,
-                            sh,
-                        );
-                        if is_eq {
-                            draw_flat(verts, rx + 20.0, btn_y, 164.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
-                        }
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 194.0,
-                            btn_y,
-                            116.0,
-                            34.0,
-                            "[X] Drop",
-                            [0.42, 0.16, 0.22, 0.94],
-                            [1.0, 0.90, 0.92, 0.98],
-                            UiClickAction::DropGear(sess.tween_ui.selected_idx),
-                            sw,
-                            sh,
-                        );
-                    }
-                    GearKind::Weapon(w) if w.requires_two_hands() => {
-                        let is_eq = hand_tag_for_weapon(sess, &w.ref_id).is_some();
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 20.0,
-                            btn_y,
-                            148.0,
-                            34.0,
-                            if is_eq { "Equipped [2H]" } else { "Equip [2H]" },
-                            if is_eq { [0.52, 0.34, 0.88, 0.98] } else { [0.32, 0.22, 0.58, 0.92] },
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::EquipGearHand {
-                                idx: sess.tween_ui.selected_idx,
-                                hand: EquipHand::TwoHand,
-                            },
-                            sw,
-                            sh,
-                        );
-                        if is_eq {
-                            draw_flat(verts, rx + 20.0, btn_y, 148.0, 3.0, [0.80, 0.64, 1.0, 1.0], sw, sh);
-                        }
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 178.0,
-                            btn_y,
-                            116.0,
-                            34.0,
-                            "[X] Drop",
-                            [0.42, 0.16, 0.22, 0.94],
-                            [1.0, 0.90, 0.92, 0.98],
-                            UiClickAction::DropGear(sess.tween_ui.selected_idx),
-                            sw,
-                            sh,
-                        );
-                    }
-                    GearKind::Weapon(w) => {
-                        let tag = hand_tag_for_weapon(sess, &w.ref_id);
-                        let in_r = matches!(tag, Some("RH" | "LH+RH"));
-                        let in_l = matches!(tag, Some("LH" | "LH+RH"));
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 20.0,
-                            btn_y,
-                            128.0,
-                            34.0,
-                            if in_r { "RH: Equipped" } else { "Equip RH (LMB)" },
-                            if in_r { [0.20, 0.72, 0.54, 0.98] } else { [0.16, 0.42, 0.36, 0.92] },
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::EquipGearHand {
-                                idx: sess.tween_ui.selected_idx,
-                                hand: EquipHand::Right,
-                            },
-                            sw,
-                            sh,
-                        );
-                        if in_r {
-                            draw_flat(verts, rx + 20.0, btn_y, 128.0, 3.0, [0.55, 1.0, 0.84, 1.0], sw, sh);
-                        }
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 156.0,
-                            btn_y,
-                            128.0,
-                            34.0,
-                            if in_l { "LH: Equipped" } else { "Equip LH (RMB)" },
-                            if in_l { [0.22, 0.58, 0.88, 0.98] } else { [0.14, 0.34, 0.56, 0.92] },
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::EquipGearHand {
-                                idx: sess.tween_ui.selected_idx,
-                                hand: EquipHand::Left,
-                            },
-                            sw,
-                            sh,
-                        );
-                        if in_l {
-                            draw_flat(verts, rx + 156.0, btn_y, 128.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
-                        }
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 292.0,
-                            btn_y,
-                            108.0,
-                            34.0,
-                            "[X] Drop",
-                            [0.42, 0.16, 0.22, 0.94],
-                            [1.0, 0.90, 0.92, 0.98],
-                            UiClickAction::DropGear(sess.tween_ui.selected_idx),
-                            sw,
-                            sh,
-                        );
-                    }
-                    GearKind::SilkWrap => {
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 20.0,
-                            btn_y,
-                            150.0,
-                            34.0,
-                            if sess.player_wearing_wrap {
-                                "Store Wrap"
-                            } else {
-                                "Wear Wrap"
-                            },
-                            [0.22, 0.46, 0.74, 0.95],
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::ToggleWearable,
-                            sw,
-                            sh,
-                        );
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 180.0,
-                            btn_y,
-                            116.0,
-                            34.0,
-                            "[X] Drop",
-                            [0.42, 0.16, 0.22, 0.94],
-                            [1.0, 0.90, 0.92, 0.98],
-                            UiClickAction::DropGear(sess.tween_ui.selected_idx),
-                            sw,
-                            sh,
-                        );
-                    }
-                    GearKind::Ammo(_, _) => {}
-                    GearKind::Consumable(item_id, _) => {
-                        draw_btn(
-                            verts,
-                            &mut regions,
-                            rx + 20.0,
-                            btn_y,
-                            150.0,
-                            34.0,
-                            "[F] Use / Apply",
-                            [0.22, 0.54, 0.42, 0.95],
-                            [1.0, 1.0, 1.0, 0.98],
-                            UiClickAction::UseConsumable(item_id.clone()),
-                            sw,
-                            sh,
-                        );
-                        if let Some(pm) = sess.world.party.first() {
-                            draw_btn(
-                                verts,
-                                &mut regions,
-                                rx + 180.0,
-                                btn_y,
-                                180.0,
-                                34.0,
-                                &format!("Give -> {}", pm.display_name.chars().take(10).collect::<String>()),
-                                [0.38, 0.34, 0.72, 0.95],
-                                [1.0, 1.0, 1.0, 0.98],
-                                UiClickAction::GiveConsumableToParty {
-                                    item_id: item_id.clone(),
-                                    party_uid: pm.uid,
-                                },
-                                sw,
-                                sh,
-                            );
-                        }
-                    }
-                }
-
-                if let Some(qb) = selected_gear_quick_binding(sess) {
-                    let qx_base = rx + rw - 284.0;
-                    if qx_base > rx + 412.0 {
-                        draw_quick_slot_indicators(
-                            verts,
-                            &mut regions,
-                            qx_base,
-                            btn_y,
-                            &qb,
-                            &sess.tween_ui.quick_slots,
-                            sw,
-                            sh,
-                        );
-                    }
-                }
-            }
-            render_violet_footer(
-                verts,
-                "[Up/Down] Scroll   [L-Click] Select / Equip RH   [R-Click] Equip LH   [F] Use / Select   [1-4] Quick Slot   [X] Drop   [Esc] Back",
-                sw,
-                sh,
-            );
-        }
-        BagTab::Elements => {
-            let total_mg: u64 = sess.world.player_elements_mg.values().copied().sum();
-            draw_card(
-                verts,
-                rx,
-                content_y + 56.0,
-                rw,
-                rh - 56.0,
-                [0.05, 0.11, 0.21, 0.88],
-                sw,
-                sh,
-            );
+            draw_card(verts, bx, ry + 7.0, badge_w, 26.0, b_col, sw, sh);
             push_text(
                 verts,
-                &format!(
-                    "Collected Elements: {}   (Hold [E] using Magic to Siphon Monsters & Mineral Deposits)",
-                    format_mass(total_mg)
-                ),
-                rx + 22.0,
-                content_y + 74.0,
-                1.0,
-                [0.64, 0.92, 1.0, 0.96],
-                sw,
-                sh,
-            );
-            let mut non_zero: Vec<(String, u64)> = sess
-                .world
-                .player_elements_mg
-                .iter()
-                .filter(|(_, v)| **v > 0)
-                .map(|(k, v)| (k.clone(), *v))
-                .collect();
-            non_zero.sort_by(|a, b| b.1.cmp(&a.1));
-
-            if non_zero.is_empty() {
-                push_text(
-                    verts,
-                    "No elements collected yet.",
-                    rx + 22.0,
-                    content_y + 116.0,
-                    1.05,
-                    [0.82, 0.86, 0.96, 0.88],
-                    sw,
-                    sh,
-                );
-            } else {
-                let cols = if rw > 760.0 { 3 } else { 2 };
-                let cw = (rw - 44.0 - ((cols - 1) as f32) * 14.0) / (cols as f32);
-                for (i, (sym, mg)) in non_zero.iter().enumerate().take(12) {
-                    let col = i % cols;
-                    let row = i / cols;
-                    let cx = rx + 22.0 + (col as f32) * (cw + 14.0);
-                    let cy = content_y + 108.0 + (row as f32) * 74.0;
-                    let (el_name, el_rgb) = sess
-                        .world
-                        .elements
-                        .index_of(sym)
-                        .and_then(|idx| sess.world.elements.get(idx))
-                        .map(|d| (d.name.clone(), d.base_albedo_rgb))
-                        .unwrap_or_else(|| (sym.clone(), [0.6, 0.6, 0.8]));
-                    let sel = i == sess.tween_ui.selected_idx;
-                    draw_card(
-                        verts,
-                        cx,
-                        cy,
-                        cw,
-                        62.0,
-                        if sel {
-                            [0.96, 0.94, 0.84, 0.96]
-                        } else {
-                            [0.08, 0.15, 0.26, 0.92]
-                        },
-                        sw,
-                        sh,
-                    );
-                    draw_card(
-                        verts,
-                        cx + 10.0,
-                        cy + 11.0,
-                        40.0,
-                        40.0,
-                        [el_rgb[0].max(0.20), el_rgb[1].max(0.20), el_rgb[2].max(0.20), 0.96],
-                        sw,
-                        sh,
-                    );
-                    push_text(verts, sym, cx + 16.0, cy + 25.0, 1.04, [1.0, 1.0, 1.0, 0.98], sw, sh);
-                    push_text(
-                        verts,
-                        &el_name,
-                        cx + 60.0,
-                        cy + 12.0,
-                        1.06,
-                        if sel {
-                            [0.08, 0.11, 0.20, 1.0]
-                        } else {
-                            [0.96, 0.97, 1.0, 0.98]
-                        },
-                        sw,
-                        sh,
-                    );
-                    push_text(
-                        verts,
-                        &format_mass(*mg),
-                        cx + 60.0,
-                        cy + 34.0,
-                        1.02,
-                        if sel {
-                            [0.12, 0.48, 0.40, 1.0]
-                        } else {
-                            [0.48, 0.94, 0.84, 0.96]
-                        },
-                        sw,
-                        sh,
-                    );
-                }
-            }
-            render_violet_footer(
-                verts,
-                "[Left/Right] Switch Pocket   [Up/Down] Browse   [Esc] Back",
+                tag,
+                bx + 10.0,
+                ry + 14.0,
+                0.94,
+                [1.0, 1.0, 1.0, 1.0],
                 sw,
                 sh,
             );
         }
+
+        regions.push(UiClickRegion {
+            x: rx,
+            y: ry,
+            w: rw,
+            h: 40.0,
+            action: UiClickAction::BagGearRow(i),
+        });
     }
 
-    sess.tween_ui.click_regions.extend(regions);
-}
-
-fn render_synthesis_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
-    render_violet_header_and_nav(verts, sess, "SYNTHESIS", [0.36, 0.84, 1.0, 0.98], sw, sh);
-
-    let px = (sw - 1040.0).max(36.0) * 0.5;
-    let py = 78.0;
-    let pw = (sw - px * 2.0).min(1040.0);
-    let ph = (sh - py - 54.0).max(380.0);
-
-    let mut recipes: Vec<_> = sess.world.monster_recipes.values().cloned().collect();
-    recipes.sort_by(|a, b| a.editor_id.cmp(&b.editor_id));
-    if sess.tween_ui.selected_idx >= recipes.len() && !recipes.is_empty() {
-        sess.tween_ui.selected_idx = 0;
-    }
-
-    let mut regions = Vec::new();
-    let card_w = ((pw - 28.0) / 3.0).max(240.0);
-    for (i, rec) in recipes.iter().enumerate().take(3) {
-        let cx = px + (i as f32) * (card_w + 14.0);
-        let cy = py;
-        let ch = ph;
-        let sel = i == sess.tween_ui.selected_idx;
-        let accent = hex_to_rgb(&rec.accent_hex);
+    if let Some(sel) = gear.get(sess.tween_ui.selected_idx) {
+        let dy = content_y + rh - detail_h;
         draw_card(
             verts,
-            cx,
-            cy,
-            card_w,
-            ch,
-            if sel {
-                [0.09, 0.18, 0.30, 0.95]
-            } else {
-                [0.06, 0.11, 0.21, 0.88]
-            },
+            rx,
+            dy,
+            rw,
+            detail_h,
+            [0.05, 0.13, 0.23, 0.93],
             sw,
             sh,
         );
         draw_flat(
             verts,
-            cx,
-            cy,
-            card_w,
-            if sel { 6.0 } else { 4.0 },
-            if sel {
-                [0.98, 0.86, 0.36, 1.0]
-            } else {
-                [accent[0], accent[1], accent[2], 0.95]
-            },
+            rx,
+            dy,
+            rw,
+            3.0,
+            [0.34, 0.82, 0.98, 0.88],
             sw,
             sh,
         );
         push_text(
             verts,
-            &rec.display_name,
-            cx + 18.0,
-            cy + 24.0,
-            1.30,
-            [accent[0].max(0.45), accent[1].max(0.45), accent[2].max(0.45), 1.0],
+            &sel.label,
+            rx + 20.0,
+            dy + 16.0,
+            1.28,
+            [0.98, 0.96, 0.86, 1.0],
             sw,
             sh,
         );
         push_text(
             verts,
-            &format!(
-                "HP {:.0}   ATK {:.0}   SPD {:.1}",
-                rec.max_hp, rec.attack_damage, rec.move_speed_mps
-            ),
-            cx + 18.0,
-            cy + 54.0,
+            &sel.subtitle,
+            rx + 20.0,
+            dy + 44.0,
             0.96,
-            [0.90, 0.94, 1.0, 0.95],
+            [0.74, 0.86, 0.98, 0.94],
             sw,
             sh,
         );
+
+        let mut pill_x_right = rx + rw - 20.0;
+        if sel.equipped {
+            if let Some(tag) = sel.slot_tag {
+                let lbl = if tag == "WORN" {
+                    "WORN".to_string()
+                } else {
+                    format!("EQUIPPED: {tag}")
+                };
+                let pw = (lbl.len() as f32 * 7.0 * 0.86 + 22.0).max(96.0);
+                pill_x_right -= pw;
+                let (bg, acc) = if tag == "2H" || tag == "LH+RH" {
+                    ([0.34, 0.22, 0.62, 0.96], [0.76, 0.56, 1.0, 1.0])
+                } else {
+                    ([0.14, 0.48, 0.36, 0.96], [0.36, 0.96, 0.72, 1.0])
+                };
+                draw_status_pill(
+                    verts,
+                    pill_x_right,
+                    dy + 14.0,
+                    pw,
+                    26.0,
+                    &lbl,
+                    bg,
+                    acc,
+                    [0.96, 1.0, 0.98, 1.0],
+                    sw,
+                    sh,
+                );
+                pill_x_right -= 8.0;
+            }
+        }
+        if let Some(qb) = selected_gear_quick_binding(sess) {
+            let bound_slots: Vec<String> = sess
+                .tween_ui
+                .quick_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(s, v)| {
+                    v.as_ref()
+                        .filter(|b| quick_binding_matches_target(b, &qb))
+                        .map(|_| format!("{}", s + 1))
+                })
+                .collect();
+            if !bound_slots.is_empty() {
+                let lbl = format!("SLOT [{}]", bound_slots.join(","));
+                let pw = (lbl.len() as f32 * 7.0 * 0.86 + 22.0).max(86.0);
+                pill_x_right -= pw;
+                draw_status_pill(
+                    verts,
+                    pill_x_right,
+                    dy + 14.0,
+                    pw,
+                    26.0,
+                    &lbl,
+                    [0.74, 0.50, 0.12, 0.96],
+                    [1.0, 0.92, 0.56, 1.0],
+                    [0.08, 0.08, 0.12, 1.0],
+                    sw,
+                    sh,
+                );
+            }
+        }
+
+        let note = match &sel.kind {
+            GearKind::SpellForcePulse => {
+                "L-Click Row: Equip RH  |  R-Click Row: Equip LH  |  Press [F] 2x: Equip Both Hands"
+            }
+            GearKind::Weapon(w) if w.is_shield() => {
+                "Shields always equip to Left Hand (Hold Right-Click in combat to Block)"
+            }
+            GearKind::Weapon(w) if w.class == WeaponClass::Bow => {
+                "Two-Handed Bow (Hold Left-Click to draw, release to loose arrow)"
+            }
+            GearKind::Weapon(w) if w.requires_two_hands() => {
+                "Two-Handed Weapon (Left-Click: Directional Slash/Jab  |  Hold Right-Click: Block)"
+            }
+            GearKind::Weapon(_) => {
+                "L-Click Row: Equip RH  |  R-Click Row: Equip LH  |  Press [F] 2x: Swap RH -> LH"
+            }
+            GearKind::SilkWrap => "Click or press [F] to wear or store apparel.",
+            GearKind::Ammo(_, _) => "Ammo stack used automatically when firing a bow.",
+            GearKind::Consumable(_, _) => "Press [F] or click Use to drink, learn, or coat weapon.",
+            GearKind::CodexBook { .. } => "Press [F] or click Read Codex to open its entry.",
+        };
         push_text(
             verts,
-            rec.description.chars().take(38).collect::<String>().as_str(),
-            cx + 18.0,
-            cy + 78.0,
-            0.88,
-            [0.72, 0.80, 0.94, 0.90],
+            note,
+            rx + 20.0,
+            dy + 68.0,
+            0.90,
+            [0.64, 0.92, 0.84, 0.92],
             sw,
             sh,
         );
 
-        regions.push(UiClickRegion {
-            x: cx,
-            y: cy,
-            w: card_w,
-            h: ch - 60.0,
-            action: UiClickAction::SelectIndex(i),
-        });
-
-        let mut can_afford = sess.world.party.len() < MAX_PARTY_SIZE;
-        let mut ry = cy + 118.0;
-        for (sym, &need_mg) in &rec.cost_mg {
-            let have_mg = sess.world.player_elements_mg.get(sym).copied().unwrap_or(0);
-            let ok = have_mg >= need_mg;
-            if !ok {
-                can_afford = false;
-            }
-            let frac = (have_mg as f32 / need_mg.max(1) as f32).clamp(0.0, 1.0);
-            draw_card(
-                verts,
-                cx + 16.0,
-                ry,
-                card_w - 32.0,
-                34.0,
-                [0.04, 0.08, 0.15, 0.92],
-                sw,
-                sh,
-            );
-            let fill_w = (card_w - 32.0) * frac;
-            if fill_w > 2.0 {
-                draw_flat(
+        let btn_y = dy + 98.0;
+        match &sel.kind {
+            GearKind::SpellForcePulse => {
+                let in_r = !sess.hands.sheathed && matches!(sess.hands.right, Some(HandItem::SpellForcePulse));
+                let in_l = !sess.hands.sheathed && matches!(sess.hands.left, Some(HandItem::SpellForcePulse));
+                draw_btn(
                     verts,
-                    cx + 16.0,
-                    ry + 29.0,
-                    fill_w,
-                    5.0,
-                    if ok {
-                        [0.24, 0.86, 0.56, 0.96]
-                    } else {
-                        [0.94, 0.60, 0.24, 0.96]
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    132.0,
+                    34.0,
+                    if in_r { "RH: Equipped" } else { "Equip RH (LMB)" },
+                    if in_r { [0.20, 0.72, 0.54, 0.98] } else { [0.16, 0.42, 0.36, 0.92] },
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::EquipGearHand {
+                        idx: sess.tween_ui.selected_idx,
+                        hand: EquipHand::Right,
                     },
                     sw,
                     sh,
                 );
-            }
-            push_text(
-                verts,
-                &format!("{sym}: {} / {}", format_mass(have_mg), format_mass(need_mg)),
-                cx + 24.0,
-                ry + 8.0,
-                0.94,
-                if ok {
-                    [0.56, 0.98, 0.80, 0.98]
-                } else {
-                    [0.98, 0.80, 0.48, 0.96]
-                },
-                sw,
-                sh,
-            );
-            ry += 44.0;
-        }
-
-        let btn_lbl = if sess.world.party.len() >= MAX_PARTY_SIZE {
-            "Party Full (6/6)"
-        } else if can_afford {
-            "[F] Conjure -> Party"
-        } else {
-            "Need More Elements"
-        };
-        draw_btn(
-            verts,
-            &mut regions,
-            cx + 16.0,
-            cy + ch - 52.0,
-            card_w - 32.0,
-            38.0,
-            btn_lbl,
-            if can_afford {
-                [0.96, 0.94, 0.84, 0.98]
-            } else {
-                [0.14, 0.18, 0.28, 0.88]
-            },
-            if can_afford {
-                [0.08, 0.12, 0.22, 1.0]
-            } else {
-                [0.72, 0.78, 0.90, 0.88]
-            },
-            UiClickAction::SynthesizeRecipe(rec.editor_id.clone()),
-            sw,
-            sh,
-        );
-    }
-    sess.tween_ui.click_regions.extend(regions);
-    render_violet_footer(
-        verts,
-        "[Left/Right] Select Species   [F / Click] Conjure Companion   [Esc] Back",
-        sw,
-        sh,
-    );
-}
-
-fn render_social_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
-    render_violet_header_and_nav(verts, sess, "SOCIAL", [0.36, 0.94, 0.74, 0.98], sw, sh);
-
-    let mut regions = Vec::new();
-    let party_x = 32.0;
-    let party_w = 276.0;
-    let content_y = 78.0;
-    render_violet_party_sidebar(
-        verts,
-        &mut regions,
-        sess,
-        party_x,
-        content_y,
-        party_w,
-        sess.tween_ui.social_tab == SocialTab::Party,
-        sw,
-        sh,
-    );
-
-    let rx = party_x + party_w + 26.0;
-    let rw = (sw - rx - 32.0).max(480.0);
-    let rh = (sh - content_y - 52.0).max(360.0);
-
-    draw_card(verts, rx, content_y, rw, 44.0, [0.05, 0.10, 0.20, 0.88], sw, sh);
-    let sub_tabs = [
-        (
-            SocialTab::Party,
-            format!("Party Summary ({}/{MAX_PARTY_SIZE})", sess.world.party.len()),
-        ),
-        (SocialTab::Characters, "Sanctuary Residents".to_string()),
-    ];
-    for (i, (tab, lbl)) in sub_tabs.iter().enumerate() {
-        let active = sess.tween_ui.social_tab == *tab;
-        draw_btn(
-            verts,
-            &mut regions,
-            rx + 12.0 + (i as f32) * 214.0,
-            content_y + 6.0,
-            202.0,
-            32.0,
-            lbl,
-            if active {
-                [0.96, 0.94, 0.84, 0.98]
-            } else {
-                [0.09, 0.15, 0.27, 0.90]
-            },
-            if active {
-                [0.08, 0.11, 0.20, 1.0]
-            } else {
-                [0.82, 0.88, 0.98, 0.92]
-            },
-            UiClickAction::SelectSocialTab(*tab),
-            sw,
-            sh,
-        );
-    }
-
-    let panel_y = content_y + 56.0;
-    let panel_h = rh - 56.0;
-    draw_card(verts, rx, panel_y, rw, panel_h, [0.05, 0.12, 0.22, 0.90], sw, sh);
-
-    match sess.tween_ui.social_tab {
-        SocialTab::Party => {
-            let party = sess.world.party.clone();
-            if party.is_empty() {
-                push_text(
+                if in_r {
+                    draw_flat(verts, rx + 20.0, btn_y, 132.0, 3.0, [0.55, 1.0, 0.84, 1.0], sw, sh);
+                }
+                draw_btn(
                     verts,
-                    "No companions in your Party yet. Open Synthesis [P] to conjure one.",
-                    rx + 24.0,
-                    panel_y + 32.0,
-                    1.05,
-                    [0.86, 0.90, 1.0, 0.92],
+                    &mut regions,
+                    rx + 160.0,
+                    btn_y,
+                    132.0,
+                    34.0,
+                    if in_l { "LH: Equipped" } else { "Equip LH (RMB)" },
+                    if in_l { [0.22, 0.58, 0.88, 0.98] } else { [0.14, 0.34, 0.56, 0.92] },
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::EquipGearHand {
+                        idx: sess.tween_ui.selected_idx,
+                        hand: EquipHand::Left,
+                    },
                     sw,
                     sh,
                 );
-            } else {
-                if sess.tween_ui.selected_idx >= party.len() {
-                    sess.tween_ui.selected_idx = 0;
+                if in_l {
+                    draw_flat(verts, rx + 160.0, btn_y, 132.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
                 }
-                if let Some(pm) = party.get(sess.tween_ui.selected_idx) {
-                    let accent = hex_to_rgb(&pm.accent_hex);
-                    draw_flat(
-                        verts,
-                        rx,
-                        panel_y,
-                        rw,
-                        4.0,
-                        [accent[0], accent[1], accent[2], 0.95],
-                        sw,
-                        sh,
-                    );
-                    push_text(
-                        verts,
-                        &pm.display_name,
-                        rx + 24.0,
-                        panel_y + 24.0,
-                        1.42,
-                        [0.98, 0.96, 0.86, 1.0],
-                        sw,
-                        sh,
-                    );
-                    let held_str = pm
-                        .held_item
-                        .as_ref()
-                        .map(|h| format!("{} (x{})", h.display_name, h.count))
-                        .unwrap_or_else(|| "None".to_string());
-                    push_text(
-                        verts,
-                        &format!(
-                            "HP {:.0}/{:.0}   |   ATK {:.0}   |   Active: {}/{MAX_SUMMONED_PARTY}   |   Held: {}   |   Spells: {}",
-                            pm.hp,
-                            pm.max_hp,
-                            pm.attack_damage,
-                            sess.world.summoned_party_count(),
-                            held_str,
-                            pm.known_spells.len(),
-                        ),
-                        rx + 24.0,
-                        panel_y + 60.0,
-                        0.96,
-                        [0.78, 0.88, 0.98, 0.95],
-                        sw,
-                        sh,
-                    );
-
-                    let sum_lbl = if pm.summoned_ref_id.is_some() {
-                        "[F] Recall Companion"
+            }
+            GearKind::Weapon(w) if w.is_shield() => {
+                let is_eq = hand_tag_for_weapon(sess, &w.ref_id).is_some();
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    164.0,
+                    34.0,
+                    if is_eq { "Shield [LH] On" } else { "Equip Shield [LH]" },
+                    if is_eq { [0.22, 0.62, 0.90, 0.98] } else { [0.14, 0.36, 0.58, 0.92] },
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::EquipGearHand {
+                        idx: sess.tween_ui.selected_idx,
+                        hand: EquipHand::Left,
+                    },
+                    sw,
+                    sh,
+                );
+                if is_eq {
+                    draw_flat(verts, rx + 20.0, btn_y, 164.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
+                }
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 194.0,
+                    btn_y,
+                    116.0,
+                    34.0,
+                    "[X] Drop",
+                    [0.42, 0.16, 0.22, 0.94],
+                    [1.0, 0.90, 0.92, 0.98],
+                    UiClickAction::DropGear(sess.tween_ui.selected_idx),
+                    sw,
+                    sh,
+                );
+            }
+            GearKind::Weapon(w) if w.requires_two_hands() => {
+                let is_eq = hand_tag_for_weapon(sess, &w.ref_id).is_some();
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    148.0,
+                    34.0,
+                    if is_eq { "Equipped [2H]" } else { "Equip [2H]" },
+                    if is_eq { [0.52, 0.34, 0.88, 0.98] } else { [0.32, 0.22, 0.58, 0.92] },
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::EquipGearHand {
+                        idx: sess.tween_ui.selected_idx,
+                        hand: EquipHand::TwoHand,
+                    },
+                    sw,
+                    sh,
+                );
+                if is_eq {
+                    draw_flat(verts, rx + 20.0, btn_y, 148.0, 3.0, [0.80, 0.64, 1.0, 1.0], sw, sh);
+                }
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 178.0,
+                    btn_y,
+                    116.0,
+                    34.0,
+                    "[X] Drop",
+                    [0.42, 0.16, 0.22, 0.94],
+                    [1.0, 0.90, 0.92, 0.98],
+                    UiClickAction::DropGear(sess.tween_ui.selected_idx),
+                    sw,
+                    sh,
+                );
+            }
+            GearKind::Weapon(w) => {
+                let tag = hand_tag_for_weapon(sess, &w.ref_id);
+                let in_r = matches!(tag, Some("RH" | "LH+RH"));
+                let in_l = matches!(tag, Some("LH" | "LH+RH"));
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    128.0,
+                    34.0,
+                    if in_r { "RH: Equipped" } else { "Equip RH (LMB)" },
+                    if in_r { [0.20, 0.72, 0.54, 0.98] } else { [0.16, 0.42, 0.36, 0.92] },
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::EquipGearHand {
+                        idx: sess.tween_ui.selected_idx,
+                        hand: EquipHand::Right,
+                    },
+                    sw,
+                    sh,
+                );
+                if in_r {
+                    draw_flat(verts, rx + 20.0, btn_y, 128.0, 3.0, [0.55, 1.0, 0.84, 1.0], sw, sh);
+                }
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 156.0,
+                    btn_y,
+                    128.0,
+                    34.0,
+                    if in_l { "LH: Equipped" } else { "Equip LH (RMB)" },
+                    if in_l { [0.22, 0.58, 0.88, 0.98] } else { [0.14, 0.34, 0.56, 0.92] },
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::EquipGearHand {
+                        idx: sess.tween_ui.selected_idx,
+                        hand: EquipHand::Left,
+                    },
+                    sw,
+                    sh,
+                );
+                if in_l {
+                    draw_flat(verts, rx + 156.0, btn_y, 128.0, 3.0, [0.58, 0.88, 1.0, 1.0], sw, sh);
+                }
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 292.0,
+                    btn_y,
+                    108.0,
+                    34.0,
+                    "[X] Drop",
+                    [0.42, 0.16, 0.22, 0.94],
+                    [1.0, 0.90, 0.92, 0.98],
+                    UiClickAction::DropGear(sess.tween_ui.selected_idx),
+                    sw,
+                    sh,
+                );
+            }
+            GearKind::SilkWrap => {
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    150.0,
+                    34.0,
+                    if sess.player_wearing_wrap {
+                        "Store Wrap"
                     } else {
-                        "[F] Summon Companion"
-                    };
-                    draw_btn(
-                        verts,
-                        &mut regions,
-                        rx + 24.0,
-                        panel_y + 106.0,
-                        204.0,
-                        38.0,
-                        sum_lbl,
-                        [0.96, 0.94, 0.84, 0.98],
-                        [0.08, 0.11, 0.20, 1.0],
-                        UiClickAction::ToggleSummonParty(pm.uid),
-                        sw,
-                        sh,
-                    );
-                    draw_btn(
-                        verts,
-                        &mut regions,
-                        rx + 242.0,
-                        panel_y + 106.0,
-                        196.0,
-                        38.0,
-                        "Release -> Elements",
-                        [0.42, 0.16, 0.22, 0.94],
-                        [1.0, 0.90, 0.92, 0.98],
-                        UiClickAction::ReleaseParty(pm.uid),
-                        sw,
-                        sh,
-                    );
-
-                    let party_binding = QuickBinding::PartyMonster {
-                        party_uid: pm.uid,
-                        label: pm.display_name.clone(),
-                    };
-                    draw_quick_slot_indicators(
-                        verts,
-                        &mut regions,
-                        rx + 24.0,
-                        panel_y + 196.0,
-                        &party_binding,
-                        &sess.tween_ui.quick_slots,
-                        sw,
-                        sh,
-                    );
-                }
-            }
-        }
-        SocialTab::Characters => {
-            push_text(
-                verts,
-                "RESIDENTS",
-                rx + 24.0,
-                panel_y + 24.0,
-                1.12,
-                [0.46, 0.96, 0.80, 0.98],
-                sw,
-                sh,
-            );
-            if let Some(seb) = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01") {
-                draw_card(
-                    verts,
-                    rx + 24.0,
-                    panel_y + 54.0,
-                    rw - 48.0,
-                    118.0,
-                    [0.08, 0.16, 0.28, 0.94],
-                    sw,
-                    sh,
-                );
-                push_text(
-                    verts,
-                    "Sebile",
-                    rx + 42.0,
-                    panel_y + 72.0,
-                    1.32,
-                    [0.98, 0.94, 0.84, 1.0],
-                    sw,
-                    sh,
-                );
-                push_text(
-                    verts,
-                    friendly_activity(&seb.posture),
-                    rx + 42.0,
-                    panel_y + 102.0,
-                    1.0,
-                    [0.82, 0.88, 0.98, 0.94],
+                        "Wear Wrap"
+                    },
+                    [0.22, 0.46, 0.74, 0.95],
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::ToggleWearable,
                     sw,
                     sh,
                 );
                 draw_btn(
                     verts,
                     &mut regions,
-                    rx + rw - 230.0,
-                    panel_y + 92.0,
-                    186.0,
-                    38.0,
-                    "[F] Call Sebile Over",
-                    [0.96, 0.94, 0.84, 0.98],
-                    [0.08, 0.11, 0.20, 1.0],
-                    UiClickAction::BeckonSebile,
+                    rx + 180.0,
+                    btn_y,
+                    116.0,
+                    34.0,
+                    "[X] Drop",
+                    [0.42, 0.16, 0.22, 0.94],
+                    [1.0, 0.90, 0.92, 0.98],
+                    UiClickAction::DropGear(sess.tween_ui.selected_idx),
                     sw,
                     sh,
                 );
             }
-            push_text(
-                verts,
-                "OTHER VISITORS",
-                rx + 24.0,
-                panel_y + 198.0,
-                1.08,
-                [0.98, 0.84, 0.46, 0.98],
-                sw,
-                sh,
-            );
-            push_text(
-                verts,
-                "No other visitors in The Sanctuary right now.",
-                rx + 24.0,
-                panel_y + 228.0,
-                0.98,
-                [0.76, 0.82, 0.94, 0.90],
-                sw,
-                sh,
-            );
+            GearKind::Ammo(_, _) => {}
+            GearKind::Consumable(item_id, _) => {
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    150.0,
+                    34.0,
+                    "[F] Use / Apply",
+                    [0.22, 0.54, 0.42, 0.95],
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::UseConsumable(item_id.clone()),
+                    sw,
+                    sh,
+                );
+                if let Some(codex_id) = sess.assets.item_codex_ids.get(item_id) {
+                    draw_btn(
+                        verts,
+                        &mut regions,
+                        rx + 182.0,
+                        btn_y,
+                        140.0,
+                        34.0,
+                        "Read Codex",
+                        [0.26, 0.34, 0.62, 0.95],
+                        [1.0, 1.0, 1.0, 0.98],
+                        UiClickAction::OpenCodex(codex_id.clone()),
+                        sw,
+                        sh,
+                    );
+                }
+            }
+            GearKind::CodexBook { codex_id, .. } => {
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 20.0,
+                    btn_y,
+                    156.0,
+                    34.0,
+                    "[F] Read Codex",
+                    [0.26, 0.34, 0.62, 0.95],
+                    [1.0, 1.0, 1.0, 0.98],
+                    UiClickAction::OpenCodex(codex_id.clone()),
+                    sw,
+                    sh,
+                );
+            }
+        }
+
+        if let Some(qb) = selected_gear_quick_binding(sess) {
+            let qx_base = rx + rw - 284.0;
+            if qx_base > rx + 412.0 {
+                draw_quick_slot_indicators(
+                    verts,
+                    &mut regions,
+                    qx_base,
+                    btn_y,
+                    &qb,
+                    &sess.tween_ui.quick_slots,
+                    sw,
+                    sh,
+                );
+            }
         }
     }
+
+    render_violet_footer(
+        verts,
+        "[Up/Down] Scroll   [L-Click] Select / Equip RH   [R-Click] Equip LH   [F] Use / Equip   [1-4] Quick Slot   [X] Drop   [Esc] Back",
+        sw,
+        sh,
+    );
+    sess.tween_ui.click_regions.extend(regions);
+}
+
+fn render_world_info_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
+    render_violet_header_and_nav(verts, sess, "WORLD INFO", [0.36, 0.84, 1.0, 0.98], sw, sh);
+
+    let pw = (sw - 72.0).min(1040.0).max(480.0);
+    let px = (sw - pw) * 0.5;
+    let py = 78.0;
+    let ph = (sh - py - 54.0).max(360.0);
+    let gap = 18.0;
+    let col_w = (pw - gap) * 0.5;
+
+    // Left panel: Cell & Simulation diagnostics
+    draw_card(verts, px, py, col_w, ph, [0.05, 0.11, 0.21, 0.90], sw, sh);
+    draw_flat(verts, px, py, col_w, 3.0, [0.36, 0.84, 1.0, 0.95], sw, sh);
+    push_text(
+        verts,
+        "CELL & SIMULATION",
+        px + 22.0,
+        py + 22.0,
+        1.16,
+        [0.46, 0.90, 1.0, 0.98],
+        sw,
+        sh,
+    );
+
+    let cell = &sess.world.cell;
+    let space_kind = if cell.interior { "Interior" } else { "Exterior" };
+    let actors = sess.world.entities.iter().filter(|e| e.kind == "Actor").count();
+    let creatures = sess.world.monsters.len();
+    let audit = sess.world.pools.audit();
+    let conservation = if audit.all_conserved {
+        "Conserved"
+    } else {
+        "Drift Detected"
+    };
+    let left_rows = [
+        format!("Cell: {}", cell.display_name),
+        format!("Editor ID: {}", cell.cell_editor_id),
+        format!("Space: {space_kind}"),
+        format!(
+            "Bounds: {:.1}m x {:.1}m x {:.1}m",
+            cell.bounds_m[0], cell.bounds_m[1], cell.bounds_m[2]
+        ),
+        format!(
+            "Ambient Temp: {:.1} C ({:.1} K)",
+            cell.ambient_temp_k - 273.15,
+            cell.ambient_temp_k
+        ),
+        format!("Simulation Tick: {}", sess.world.tick),
+        format!(
+            "Entities: {}  (Actors: {}, Creatures: {})",
+            sess.world.entities.len(),
+            actors,
+            creatures
+        ),
+        format!("Loaded Plugins: {}", sess.world.plugins.len()),
+        format!("Conservation Audit: {conservation}"),
+    ];
+    for (i, line) in left_rows.iter().enumerate() {
+        push_text(
+            verts,
+            line,
+            px + 22.0,
+            py + 58.0 + (i as f32) * 30.0,
+            0.96,
+            [0.88, 0.93, 1.0, 0.95],
+            sw,
+            sh,
+        );
+    }
+
+    // Right panel: Visitor & Open Sandbox overview
+    let rx = px + col_w + gap;
+    draw_card(verts, rx, py, col_w, ph, [0.05, 0.11, 0.21, 0.90], sw, sh);
+    draw_flat(verts, rx, py, col_w, 3.0, [0.76, 0.56, 1.0, 0.95], sw, sh);
+    push_text(
+        verts,
+        "VISITOR & SANDBOX",
+        rx + 22.0,
+        py + 22.0,
+        1.16,
+        [0.86, 0.72, 1.0, 0.98],
+        sw,
+        sh,
+    );
+
+    let p = sess.current_player_pos();
+    let spells = if sess.known_spells.is_empty() {
+        "None".to_string()
+    } else {
+        sess.known_spells.join(", ")
+    };
+    let consumable_stacks: u32 = sess.consumable_inventory.values().copied().sum();
+    let right_rows = [
+        format!(
+            "Health: {:.0} / {:.0}",
+            sess.world.player_hp, sess.world.player_max_hp
+        ),
+        format!(
+            "Stamina: {:.0} / {:.0}",
+            sess.world.player_sp, sess.world.player_max_sp
+        ),
+        format!(
+            "Magicka: {:.0} / {:.0}",
+            sess.world.player_mp, sess.world.player_max_mp
+        ),
+        format!("Position: ({:.2}, {:.2}, {:.2})", p[0], p[1], p[2]),
+        format!("Weapons Carried: {}", sess.inventory_weapons.len()),
+        format!("Consumables Carried: {consumable_stacks}"),
+        format!("Known Spells: {spells}"),
+        "Sandbox Core: Open Sanctuary Testbed".to_string(),
+        "Add cells, creatures & mechanics via plugins.".to_string(),
+    ];
+    for (i, line) in right_rows.iter().enumerate() {
+        push_text(
+            verts,
+            line,
+            rx + 22.0,
+            py + 58.0 + (i as f32) * 30.0,
+            0.96,
+            if i >= 7 {
+                [0.64, 0.92, 0.84, 0.92]
+            } else {
+                [0.88, 0.93, 1.0, 0.95]
+            },
+            sw,
+            sh,
+        );
+    }
+
+    render_violet_footer(verts, "[B/I/O/M] Switch Menu   [Esc] Back", sw, sh);
+}
+
+fn render_social_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
+    render_violet_header_and_nav(verts, sess, "SOCIAL", [0.36, 0.94, 0.74, 0.98], sw, sh);
+
+    let mut regions = Vec::new();
+    let content_y = 78.0;
+    let rw = (sw - 72.0).min(1040.0).max(480.0);
+    let rx = (sw - rw) * 0.5;
+    let rh = (sh - content_y - 52.0).max(360.0);
+
+    draw_card(verts, rx, content_y, rw, rh, [0.05, 0.12, 0.22, 0.90], sw, sh);
+    draw_flat(verts, rx, content_y, rw, 3.0, [0.36, 0.94, 0.74, 0.95], sw, sh);
+
+    push_text(
+        verts,
+        "RESIDENTS",
+        rx + 24.0,
+        content_y + 24.0,
+        1.12,
+        [0.46, 0.96, 0.80, 0.98],
+        sw,
+        sh,
+    );
+    if let Some(seb) = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01") {
+        draw_card(
+            verts,
+            rx + 24.0,
+            content_y + 54.0,
+            rw - 48.0,
+            118.0,
+            [0.08, 0.16, 0.28, 0.94],
+            sw,
+            sh,
+        );
+        push_text(
+            verts,
+            "Sebile",
+            rx + 42.0,
+            content_y + 72.0,
+            1.32,
+            [0.98, 0.94, 0.84, 1.0],
+            sw,
+            sh,
+        );
+        push_text(
+            verts,
+            friendly_activity(&seb.posture),
+            rx + 42.0,
+            content_y + 102.0,
+            1.0,
+            [0.82, 0.88, 0.98, 0.94],
+            sw,
+            sh,
+        );
+        draw_btn(
+            verts,
+            &mut regions,
+            rx + rw - 230.0,
+            content_y + 92.0,
+            186.0,
+            38.0,
+            "[F] Call Sebile Over",
+            [0.96, 0.94, 0.84, 0.98],
+            [0.08, 0.11, 0.20, 1.0],
+            UiClickAction::BeckonSebile,
+            sw,
+            sh,
+        );
+    }
+    push_text(
+        verts,
+        "OTHER VISITORS",
+        rx + 24.0,
+        content_y + 198.0,
+        1.08,
+        [0.98, 0.84, 0.46, 0.98],
+        sw,
+        sh,
+    );
+    push_text(
+        verts,
+        "No other visitors in The Sanctuary right now.",
+        rx + 24.0,
+        content_y + 228.0,
+        0.98,
+        [0.76, 0.82, 0.94, 0.90],
+        sw,
+        sh,
+    );
 
     sess.tween_ui.click_regions.extend(regions);
     render_violet_footer(
         verts,
-        "[Up/Down] Select Party   [Left/Right] Switch Tab   [F] Summon / Call   [1-4] Quick Slot   [Esc] Back",
+        "[F] Call Sebile Over   [B/I/O/M] Switch Menu   [Esc] Back",
         sw,
         sh,
     );
 }
 
 fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
-    render_violet_header_and_nav(verts, sess, "WORLD", [1.0, 0.82, 0.40, 0.98], sw, sh);
+    render_violet_header_and_nav(verts, sess, "MAP", [1.0, 0.82, 0.40, 0.98], sw, sh);
 
     let px = (sw - 960.0).max(40.0) * 0.5;
     let py = 78.0;
@@ -3029,10 +2289,31 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
     let my = py + 26.0;
     draw_card(verts, mx, my, map_size, map_size, [0.06, 0.09, 0.16, 0.96], sw, sh);
 
+    let active_map = sess
+        .assets
+        .world_maps
+        .iter()
+        .find(|m| m.cell_id.as_deref() == Some(sess.world.cell.cell_editor_id.as_str()))
+        .or_else(|| sess.assets.world_maps.iter().find(|m| m.cell_id.is_none()))
+        .or_else(|| sess.assets.world_maps.first())
+        .cloned();
+
     let half_b = (sess.world.cell.bounds_m[0] * 0.5).max(7.0);
+    let bounds = active_map.as_ref().and_then(|m| m.bounds_world_m);
     let to_map = |wx: f32, wz: f32| -> (f32, f32) {
-        let u = (wx / (half_b * 2.0) + 0.5).clamp(0.04, 0.96);
-        let v = (wz / (half_b * 2.0) + 0.5).clamp(0.04, 0.96);
+        let (u, v) = if let Some([min_x, min_z, max_x, max_z]) = bounds {
+            let span_x = (max_x - min_x).abs().max(0.001);
+            let span_z = (max_z - min_z).abs().max(0.001);
+            (
+                ((wx - min_x) / span_x).clamp(0.04, 0.96),
+                ((wz - min_z) / span_z).clamp(0.04, 0.96),
+            )
+        } else {
+            (
+                (wx / (half_b * 2.0) + 0.5).clamp(0.04, 0.96),
+                (wz / (half_b * 2.0) + 0.5).clamp(0.04, 0.96),
+            )
+        };
         (mx + u * map_size, my + v * map_size)
     };
 
@@ -3062,26 +2343,65 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
         } else if ent.base_editor_id == "core:object_ember_brazier" {
             draw_flat(verts, ex - 4.0, ey - 4.0, 8.0, 8.0, [0.98, 0.48, 0.16, 0.95], sw, sh);
         } else if ent.kind == "Monster" {
-            let is_wild = sess
-                .world
-                .monsters
-                .get(&ent.ref_id)
-                .is_some_and(|m| matches!(m.allegiance, MonsterAllegiance::Wild));
-            let col = if is_wild {
-                [0.98, 0.28, 0.34, 0.98]
+            draw_flat(verts, ex - 4.5, ey - 4.5, 9.0, 9.0, [0.32, 0.88, 0.96, 0.98], sw, sh);
+        }
+    }
+
+    let mut regions = Vec::new();
+    let mut public_pins = Vec::new();
+    if let Some(map_asset) = &active_map {
+        for pin in &map_asset.pins {
+            if pin.visibility.iter().any(|v| v == "gm_only") {
+                continue;
+            }
+            let (px_pin, py_pin) = if let Some([wx, _, wz]) = pin.world_pos_m {
+                to_map(wx, wz)
             } else {
-                [0.28, 0.94, 0.68, 0.98]
+                (
+                    mx + pin.pos_norm[0].clamp(0.04, 0.96) * map_size,
+                    my + pin.pos_norm[1].clamp(0.04, 0.96) * map_size,
+                )
             };
-            draw_flat(verts, ex - 4.5, ey - 4.5, 9.0, 9.0, col, sw, sh);
+            let has_target = pin.target_id.is_some();
+            let pin_col = if has_target {
+                [0.98, 0.86, 0.36, 0.98]
+            } else {
+                [0.64, 0.86, 0.98, 0.94]
+            };
+            draw_flat(verts, px_pin - 6.0, py_pin - 6.0, 12.0, 12.0, pin_col, sw, sh);
+            push_text(
+                verts,
+                &pin.label,
+                (px_pin + 8.0).min(mx + map_size - 60.0),
+                py_pin - 5.0,
+                0.76,
+                [0.98, 0.95, 0.84, 0.96],
+                sw,
+                sh,
+            );
+            if let Some(tid) = &pin.target_id {
+                regions.push(UiClickRegion {
+                    x: px_pin - 10.0,
+                    y: py_pin - 10.0,
+                    w: 20.0,
+                    h: 20.0,
+                    action: UiClickAction::OpenCodex(tid.clone()),
+                });
+            }
+            public_pins.push(pin.clone());
         }
     }
 
     let rx = mx + map_size + 32.0;
     let rw = pw - map_size - 76.0;
     draw_card(verts, rx, py + 26.0, rw, ph - 52.0, [0.07, 0.13, 0.24, 0.92], sw, sh);
+    let map_title = active_map
+        .as_ref()
+        .and_then(|m| m.display_name.clone())
+        .unwrap_or_else(|| "THE SANCTUARY".to_string());
     push_text(
         verts,
-        "THE SANCTUARY",
+        &map_title,
         rx + 22.0,
         py + 48.0,
         1.26,
@@ -3103,12 +2423,11 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
     let legend = [
         ([0.98, 0.98, 1.0, 0.98], "You"),
         ([0.76, 0.42, 0.98, 0.98], "Sebile"),
-        ([0.28, 0.94, 0.68, 0.98], "Party Companions"),
-        ([0.98, 0.28, 0.34, 0.98], "Wild Monsters"),
+        ([0.32, 0.88, 0.96, 0.98], "Pool Slime"),
         ([0.98, 0.72, 0.24, 0.98], "Sealed Gate to the Interior Castle"),
         ([0.98, 0.48, 0.16, 0.95], "Ember Braziers"),
     ];
-    let mut ly = py + 128.0;
+    let mut ly = py + 120.0;
     for (col, label) in legend {
         draw_flat(verts, rx + 22.0, ly + 1.0, 12.0, 12.0, col, sw, sh);
         push_text(
@@ -3116,15 +2435,160 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
             label,
             rx + 44.0,
             ly + 1.0,
-            0.98,
+            0.94,
             [0.88, 0.92, 0.98, 0.95],
             sw,
             sh,
         );
-        ly += 28.0;
+        ly += 25.0;
     }
 
-    render_violet_footer(verts, "[B/P/O/M] Switch Menu   [Esc] Back", sw, sh);
+    if !public_pins.is_empty() {
+        ly += 8.0;
+        push_text(
+            verts,
+            "ATLAS PINS (CLICK TO READ)",
+            rx + 22.0,
+            ly,
+            0.84,
+            [0.98, 0.86, 0.42, 0.96],
+            sw,
+            sh,
+        );
+        ly += 22.0;
+        for pin in public_pins.into_iter().take(5) {
+            if ly + 26.0 > py + ph - 36.0 {
+                break;
+            }
+            if let Some(tid) = pin.target_id {
+                draw_btn(
+                    verts,
+                    &mut regions,
+                    rx + 22.0,
+                    ly,
+                    (rw - 44.0).max(120.0),
+                    24.0,
+                    &pin.label,
+                    [0.14, 0.22, 0.38, 0.94],
+                    [0.98, 0.94, 0.78, 0.98],
+                    UiClickAction::OpenCodex(tid),
+                    sw,
+                    sh,
+                );
+            } else {
+                push_text(
+                    verts,
+                    &pin.label,
+                    rx + 26.0,
+                    ly + 4.0,
+                    0.88,
+                    [0.80, 0.88, 0.96, 0.92],
+                    sw,
+                    sh,
+                );
+            }
+            ly += 28.0;
+        }
+    }
+
+    sess.tween_ui.click_regions.extend(regions);
+    render_violet_footer(verts, "[Click Pin] Open Codex   [B/I/O/M] Switch Menu   [Esc] Back", sw, sh);
+}
+
+fn render_codex_reader_overlay(
+    verts: &mut Vec<HudVertex>,
+    sess: &mut GameSession,
+    codex_id: &str,
+    sw: f32,
+    sh: f32,
+) {
+    draw_flat(verts, 0.0, 0.0, sw, sh, [0.02, 0.04, 0.10, 0.72], sw, sh);
+    let cw = (sw - 120.0).clamp(420.0, 760.0);
+    let ch = (sh - 120.0).clamp(300.0, 540.0);
+    let cx = (sw - cw) * 0.5;
+    let cy = (sh - ch) * 0.5;
+    draw_card(verts, cx, cy, cw, ch, [0.06, 0.11, 0.22, 0.98], sw, sh);
+
+    let mut regions = Vec::new();
+    draw_btn(
+        verts,
+        &mut regions,
+        cx + cw - 96.0,
+        cy + 16.0,
+        80.0,
+        28.0,
+        "[Esc] Close",
+        [0.42, 0.18, 0.26, 0.95],
+        [1.0, 0.92, 0.94, 0.98],
+        UiClickAction::CloseCodex,
+        sw,
+        sh,
+    );
+
+    if let Some(article) = sess.assets.codex_articles.get(codex_id) {
+        push_text(
+            verts,
+            &article.display_name,
+            cx + 24.0,
+            cy + 20.0,
+            1.24,
+            [0.98, 0.90, 0.54, 1.0],
+            sw,
+            sh,
+        );
+        let mut ty = cy + 54.0;
+        if let Some(summary) = &article.summary {
+            push_text(verts, summary, cx + 24.0, ty, 0.90, [0.76, 0.86, 0.98, 0.95], sw, sh);
+            ty += 26.0;
+        }
+        let max_chars = ((cw - 48.0) / 7.2).max(32.0) as usize;
+        for block in &article.blocks {
+            if block.visibility.iter().any(|v| v == "gm_only") {
+                continue;
+            }
+            let mut line = String::new();
+            for word in block.text.split_whitespace() {
+                if !line.is_empty() && line.len() + 1 + word.len() > max_chars {
+                    if ty + 20.0 > cy + ch - 24.0 {
+                        break;
+                    }
+                    push_text(verts, &line, cx + 24.0, ty, 0.88, [0.90, 0.94, 0.98, 0.96], sw, sh);
+                    ty += 20.0;
+                    line.clear();
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+            if !line.is_empty() && ty + 20.0 <= cy + ch - 24.0 {
+                push_text(verts, &line, cx + 24.0, ty, 0.88, [0.90, 0.94, 0.98, 0.96], sw, sh);
+                ty += 24.0;
+            }
+        }
+    } else {
+        push_text(
+            verts,
+            &format!("Codex Entry: {codex_id}"),
+            cx + 24.0,
+            cy + 22.0,
+            1.16,
+            [0.98, 0.90, 0.54, 1.0],
+            sw,
+            sh,
+        );
+        push_text(
+            verts,
+            "No public Article record found in world.opak for this id.",
+            cx + 24.0,
+            cy + 62.0,
+            0.92,
+            [0.86, 0.78, 0.78, 0.94],
+            sw,
+            sh,
+        );
+    }
+    sess.tween_ui.click_regions.extend(regions);
 }
 
 fn append_resource_bars(
@@ -3205,7 +2669,6 @@ fn render_quick_overlay(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
                 let short: String = label.chars().take(9).collect();
                 format!("{short} ({h})")
             }
-            Some(QuickBinding::PartyMonster { label, .. }) => label.chars().take(13).collect(),
             Some(QuickBinding::Consumable { item_id, label }) => {
                 let cnt = sess.consumable_inventory.get(item_id).copied().unwrap_or(0);
                 let short: String = label.chars().take(10).collect();
@@ -3256,8 +2719,8 @@ mod tests {
 
         ui.open_or_toggle(MenuScreen::Bag);
         assert_eq!(ui.screen, MenuScreen::Bag);
-        ui.open_or_toggle(MenuScreen::Synthesis);
-        assert_eq!(ui.screen, MenuScreen::Synthesis);
+        ui.open_or_toggle(MenuScreen::WorldInfo);
+        assert_eq!(ui.screen, MenuScreen::WorldInfo);
         ui.open_or_toggle(MenuScreen::Social);
         assert_eq!(ui.screen, MenuScreen::Social);
         ui.open_or_toggle(MenuScreen::WorldMap);
@@ -3267,14 +2730,14 @@ mod tests {
 
         ui.bind_slot(
             2,
-            QuickBinding::PartyMonster {
-                party_uid: 7,
-                label: "Pool Slime".to_string(),
+            QuickBinding::Consumable {
+                item_id: "core:item_potion_health".to_string(),
+                label: "Health Potion".to_string(),
             },
         );
         assert!(matches!(
             ui.quick_slots[2],
-            Some(QuickBinding::PartyMonster { party_uid: 7, .. })
+            Some(QuickBinding::Consumable { ref item_id, .. }) if item_id == "core:item_potion_health"
         ));
     }
 
@@ -3458,7 +2921,6 @@ mod tests {
             .insert("core:item_potion_health".to_string(), 2);
         sess.world.player_hp = 50.0;
         sess.tween_ui.open_or_toggle(MenuScreen::Bag);
-        sess.tween_ui.bag_tab = BagTab::Gear;
 
         let mut verts = Vec::new();
         let vp = oasis_core::skeleton::mat4_identity();
@@ -3496,6 +2958,90 @@ mod tests {
             Some(1)
         );
         assert!(sess.world.player_hp > 50.0);
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn world_map_pin_opens_codex_reader_overlay() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins_dir.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join("oasis_tween_ui_map_codex_test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        sess.assets.codex_articles.insert(
+            "codex:test_lore".to_string(),
+            crate::game_state::CodexArticleAsset {
+                editor_id: "core:article_test".to_string(),
+                display_name: "Sanctuary Pool".to_string(),
+                codex_id: Some("codex:test_lore".to_string()),
+                summary: Some("A warm refuge.".to_string()),
+                tags: vec!["lore".to_string()],
+                blocks: vec![oasis_core::records::CodexBlock {
+                    id: "b1".to_string(),
+                    kind: "paragraph".to_string(),
+                    text: "Public lore text.".to_string(),
+                    mentions: vec![],
+                    visibility: vec!["player".to_string()],
+                }],
+            },
+        );
+        sess.assets.world_maps.push(crate::game_state::WorldMapAsset {
+            editor_id: "core:map_pool".to_string(),
+            display_name: Some("Pool Atlas".to_string()),
+            cell_id: Some("sanctuary:cell_sanctuary_pool".to_string()),
+            image_path: None,
+            bounds_world_m: Some([-16.0, -16.0, 16.0, 16.0]),
+            pins: vec![oasis_core::records::MapPinSpec {
+                id: "pin_pool".to_string(),
+                label: "Pool".to_string(),
+                pos_norm: [0.5, 0.5],
+                world_pos_m: Some([0.0, 0.0, 0.0]),
+                target_id: Some("codex:test_lore".to_string()),
+                visibility: vec!["player".to_string()],
+            }],
+        });
+
+        sess.tween_ui.open_or_toggle(MenuScreen::WorldMap);
+        let mut verts = Vec::new();
+        let vp = oasis_core::skeleton::mat4_identity();
+        append_sandbox_hud(&mut verts, &mut sess, &vp, 1600, 900);
+
+        let pin_region = sess
+            .tween_ui
+            .click_regions
+            .iter()
+            .find(|r| matches!(&r.action, UiClickAction::OpenCodex(id) if id == "codex:test_lore"))
+            .cloned()
+            .expect("map pin click region");
+        assert!(handle_menu_click(&mut sess, [pin_region.x + 4.0, pin_region.y + 4.0]));
+        assert_eq!(sess.tween_ui.active_codex_id.as_deref(), Some("codex:test_lore"));
+
+        verts.clear();
+        append_sandbox_hud(&mut verts, &mut sess, &vp, 1600, 900);
+        assert!(sess
+            .tween_ui
+            .click_regions
+            .iter()
+            .any(|r| matches!(r.action, UiClickAction::CloseCodex)));
+
+        handle_menu_key(&mut sess, KeyCode::Escape);
+        assert_eq!(sess.tween_ui.active_codex_id, None);
+        assert_eq!(sess.tween_ui.screen, MenuScreen::WorldMap);
         let _ = std::fs::remove_file(&tmp_opak);
     }
 }

@@ -79,7 +79,8 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
         with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.85, "casual": 0.1}):
             ctrl = TransmissionController(utterance="Fix the bug in app.js", routing_policy="eco_flash")
             d_code = ctrl.shift(iteration=1, estimated_tokens=1000, local_budget=4096, has_vision_attachment=False, cloud_available=True)
-            self.assertEqual(d_code.gear, "fast")
+            self.assertEqual(d_code.gear, "deep")
+            self.assertEqual(d_code.reason, "eco_flash_diagnose")
             self.assertEqual(d_code.tool_band, "coding")
             self.assertEqual(d_code.phase, "coding")
             self.assertFalse(d_code.write_disengaged)
@@ -674,6 +675,30 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
 
                 seen_models.clear()
                 mode["name"] = "handoff"
+                out_auto, _ = openhands_harness.run_turn(
+                    "Update VAL to 2",
+                    session_id="baton_auto_stay",
+                    gear="deep",
+                    tool_band="coding",
+                    has_active_plan=False,
+                    settings_path=str(ps),
+                )
+                self.assertIn("Finished on fast executor", out_auto)
+                self.assertEqual(seen_models[:2], ["glm-5.3", "glm-5.3"])
+
+                seen_models.clear()
+                target.write_text("VAL = 1\n", encoding="utf-8")
+                ps.write_text(
+                    json.dumps({
+                        "greenpt_api_key": "sk-baton",
+                        "greenpt_base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+                        "routing_policy": "eco_flash",
+                        "openhands_model": "glm-5.3",
+                        "cloud_fast_model": "glm-5.3-flash",
+                        "security_preset": "auto",
+                    }),
+                    encoding="utf-8",
+                )
                 out2, _ = openhands_harness.run_turn(
                     "Update VAL to 2",
                     session_id="baton_hand",
@@ -1267,6 +1292,211 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         msg = runner.sessions_history["s_upd"][0]
         self.assertEqual(msg["text"], "Done.")
         self.assertEqual([tc["id"] for tc in msg["tool_calls"]], ["c1", "c2"])
+
+    def test_run_coding_turn_reuses_in_memory_conversation_and_evicts_on_clear(self) -> None:
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+        from openhands.sdk.event import ActionEvent
+
+        constructed: list[object] = []
+        sent_per_conv: list[str] = []
+        closed_count = 0
+
+        class _FakeState:
+            def __init__(self) -> None:
+                self.execution_status = ConversationExecutionStatus.FINISHED
+                self.events: list = []
+
+            def walk_back(self):
+                return reversed(self.events)
+
+        class _FakeConv:
+            def __init__(self, **kwargs) -> None:
+                constructed.append(self)
+                self._callbacks = kwargs.get("callbacks") or []
+                self.state = _FakeState()
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 50)
+
+            def set_confirmation_policy(self, policy) -> None:
+                pass
+
+            def switch_llm(self, llm) -> None:
+                pass
+
+            def send_message(self, msg: str) -> None:
+                sent_per_conv.append(msg)
+
+            def close(self) -> None:
+                nonlocal closed_count
+                closed_count += 1
+
+            def run(self) -> None:
+                ev = mock.MagicMock(spec=ActionEvent)
+                ev.action = {"message": "Done."}
+                ev.tool_call_id = f"fin_{len(sent_per_conv)}"
+                ev.id = f"ev_{len(sent_per_conv)}"
+                ev.tool_name = "finish"
+                ev.llm_response_id = f"llm_{len(sent_per_conv)}"
+                self._callbacks[0](ev)
+                self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        openhands_harness.clear_cached_conversations()
+        with (
+            mock.patch.object(
+                openhands_harness,
+                "resolve_v1_config",
+                return_value={
+                    "is_local": False,
+                    "api_key": "sk-test",
+                    "base_url": "https://api.example.com/v1",
+                    "raw_model": "glm-5.3",
+                    "litellm_model": "openai/glm-5.3",
+                    "fast_litellm_model": "openai/glm-5.3-flash",
+                    "routing_policy": "auto",
+                    "security_preset": "auto",
+                },
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConv),
+            mock.patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
+        ):
+            t1, _ = openhands_harness.run_coding_turn(
+                "BIG_INITIAL_PROMPT",
+                session_id="s_reuse",
+                tool_band="coding",
+                followup_instruction="FOLLOWUP_1",
+            )
+            t2, _ = openhands_harness.run_coding_turn(
+                "BIG_SECOND_PROMPT_WITH_DUP_HISTORY",
+                session_id="s_reuse",
+                tool_band="coding",
+                followup_instruction="REVISION_ONLY",
+                is_revision_turn=True,
+            )
+            self.assertEqual(t1, "Done.")
+            self.assertEqual(t2, "Done.")
+            self.assertEqual(len(constructed), 1)
+            self.assertEqual(sent_per_conv, ["BIG_INITIAL_PROMPT", "REVISION_ONLY"])
+            self.assertEqual(closed_count, 0)
+            self.assertEqual(openhands_harness.clear_cached_conversations(), 1)
+            self.assertEqual(closed_count, 1)
+
+    def test_record_last_coding_turn_and_runner_technical_summary_handoff(self) -> None:
+        from sanctuary.core.plan_state import format_last_coding_turn_block, record_last_coding_turn
+
+        meta: dict = {}
+        record_last_coding_turn(
+            meta,
+            technical_summary="Updated sculpt_menorah.py line 135 and compiled world.opak.",
+            edited_files=["data/oasis/dcc_staging/objects/sculpt_menorah.py"],
+            read_files=["packages/oasis/forge3d.py"],
+            oasis_forms=["core:item_candle_menorah"],
+            git_diff_stat=" sculpt_menorah.py | 2 +-",
+        )
+        blk = format_last_coding_turn_block(meta)
+        self.assertIn("[Prior Coding Turn Handoff]", blk)
+        self.assertIn("Edited files: data/oasis/dcc_staging/objects/sculpt_menorah.py", blk)
+        self.assertIn("Oasis forms: core:item_candle_menorah", blk)
+        self.assertIn("Updated sculpt_menorah.py line 135", blk)
+
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = threading.RLock()
+        runner.program_id = "sebile"
+        runner.sessions_history = {
+            "s_tech": [
+                {"id": "usr_1", "role": "user", "text": "Fix the menorah."},
+                {
+                    "id": "prgm_1",
+                    "role": "program",
+                    "text": "*My wings glow amber.* All fixed!",
+                    "technical_summary": "Edited sculpt_menorah.py L135 and ran compile_world.",
+                    "tool_calls": [
+                        {"id": "c1", "type": "call", "name": "file_editor", "args": {"command": "str_replace", "path": "data/oasis/dcc_staging/objects/sculpt_menorah.py"}},
+                        {"id": "c1", "type": "response", "name": "file_editor", "response": "ok"},
+                    ],
+                },
+                {"id": "usr_2", "role": "user", "text": "Make the base slightly wider."},
+            ]
+        }
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {"s_tech": meta}
+        runner._memory_pipeline_sessions = set()
+        runner.trigger_memory_pipeline = lambda **kw: None
+        runner._save_session_to_disk = lambda sid: None
+        runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
+        runner._get_memory_block = lambda sid: ""
+        runner._get_turn_inversion_directive = lambda sid, inv: ""
+        runner._get_coding_voice_instructions = lambda speaker_id=None: "You are Sebile."
+        runner._load_temperature_setting = lambda: 0.2
+        runner._sanitize_thinking_tags = lambda t: t or ""
+        runner._filter_story_mode_matches = lambda m, t, sp: (m, t)
+        runner._ensure_images_are_embedded = lambda t: t
+        runner._voice_handoff_coding_summary = mock.AsyncMock(side_effect=lambda **kw: kw["technical_summary"])
+
+        captured_oh: list[dict] = []
+
+        def _fake_run_turn(instruction: str, **kwargs):
+            captured_oh.append({"instruction": instruction, **kwargs})
+            return "Widened base in sculpt_menorah.py.", []
+
+        class _StubAdapter:
+            matched_skill_records = []
+            has_sensitive_context = False
+
+            def _get_chat_budget(self):
+                return 8192
+
+            def estimate_turn_tokens(self):
+                return 400
+
+            def get_latest_image_data_url(self):
+                return ""
+
+            def append_assistant_message(self, text, tc, inv, intermediate=False, speaker_id=None):
+                return {"id": "prgm_2", "text": text}
+
+        with (
+            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={"routing_policy": "auto", "api_key": "sk-test"}),
+            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
+            mock.patch("sanctuary.core.openhands_harness.run_turn", side_effect=_fake_run_turn),
+        ):
+            asyncio.run(
+                runner._execute_local_llm_loop(
+                    session_id="s_tech",
+                    adapter=_StubAdapter(),
+                    model="",
+                    inversion_directive="",
+                    rag_context="",
+                    new_message_text="Make the base slightly wider.",
+                    invocation_id="inv_tech",
+                )
+            )
+
+        self.assertEqual(len(captured_oh), 1)
+        self.assertTrue(captured_oh[0]["is_revision_turn"])
+        self.assertIn("Edited sculpt_menorah.py L135 and ran compile_world.", captured_oh[0]["instruction"])
+        self.assertIn("[Prior Coding Turn Handoff]", captured_oh[0]["instruction"])
+        self.assertEqual(captured_oh[0]["followup_instruction"].strip().splitlines()[-1], "Make the base slightly wider.")
+
+    def test_sanctuary_grep_returns_ten_snippets_and_searches_dot_agents(self) -> None:
+        from openhands.tools.grep.definition import GrepAction
+
+        tmp = Path(tempfile.mkdtemp(prefix="grep_up_"))
+        try:
+            agents_dir = tmp / ".agents" / "skills" / "demo"
+            agents_dir.mkdir(parents=True)
+            (agents_dir / "SKILL.md").write_text("target_symbol in skill\n", encoding="utf-8")
+            big_file = tmp / "big.py"
+            big_file.write_text("\n".join(f"line_{i} = target_symbol" for i in range(1, 10)), encoding="utf-8")
+
+            executor = openhands_harness.SanctuaryGrepExecutor(str(tmp))
+            obs = executor(GrepAction(pattern="target_symbol"))
+            self.assertFalse(obs.is_error)
+            self.assertIn("SKILL.md", obs.text)
+            for idx in range(1, 9):
+                self.assertIn(f"L{idx}:", obs.text)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

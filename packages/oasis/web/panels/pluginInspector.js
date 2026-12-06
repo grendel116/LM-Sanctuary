@@ -39,7 +39,7 @@ export function renderPluginInspector(hostEl, { catalog, validation, compileProg
   } else if (saveNotice) {
     const pill = doc.createElement('span');
     pill.className = saveNotice.kind === 'error' ? 'oasis-save-pill is-error' : 'oasis-save-pill is-ok';
-    pill.textContent = `${saveNotice.kind === 'error' ? '⚠' : '✓'} ${saveNotice.text}`;
+    pill.textContent = saveNotice.text;
     bar.appendChild(pill);
   } else if (validation) {
     const status = doc.createElement('span');

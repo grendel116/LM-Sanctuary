@@ -19,7 +19,13 @@ pub enum SelectionAction {
         yaw_deg: f32,
         posture: String,
     },
-    WarmHands,
+    /// Generic scripted activator (`kind: "interact"`) — game_state runs each
+    /// attached script's on_interact and consumes light_enabled / emitter_enabled
+    /// / action_warm_hands writes (warm_hands behavior and future scripts).
+    ActionScript {
+        host_ref_id: String,
+        warm_anchor: Option<[f32; 3]>,
+    },
     InspectGate,
     PickupWearable(String),
     PickupAmmo {
@@ -35,6 +41,10 @@ pub enum SelectionAction {
     ToggleCandle {
         light_ref_id: String,
         emitter_ref_id: String,
+    },
+    ToggleBrazier {
+        light_ref_id: String,
+        emitter_ref_ids: Vec<String>,
     },
     LiftOnly,
 }
@@ -847,6 +857,24 @@ fn evaluate_selection_with_ammo(
                                 format!("[F] {verb} {}", ent.display_name),
                                 SelectionAction::InspectGate,
                             )
+                        } else if !ent.scripts.is_empty() {
+                            // Generic scripted interact: dispatch on_interact per
+                            // attached script and let game_state apply the writes
+                            // (warm_hands, future toggles) — no new enum variant.
+                            (
+                                0.50,
+                                0.30,
+                                true,
+                                "Use".to_string(),
+                                "F".to_string(),
+                                act.prompt.clone(),
+                                None,
+                                format!("[F] {}", act.prompt),
+                                SelectionAction::ActionScript {
+                                    host_ref_id: ent.ref_id.clone(),
+                                    warm_anchor: Some(anchor_world),
+                                },
+                            )
                         } else {
                             let clean_title = act
                                 .prompt
@@ -867,9 +895,31 @@ fn evaluate_selection_with_ammo(
                                 clean_title,
                                 None,
                                 format!("[F] {}", act.prompt),
-                                SelectionAction::WarmHands,
+                                SelectionAction::ActionScript {
+                                    host_ref_id: ent.ref_id.clone(),
+                                    warm_anchor: Some(anchor_world),
+                                },
                             )
                         }
+                    }
+                    ActivatorKind::ToggleBrazier => {
+                        let Some(light_ref_id) = act.target_light_ref_id.clone() else {
+                            continue;
+                        };
+                        (
+                            0.50,
+                            0.14,
+                            true,
+                            "Toggle".to_string(),
+                            "F".to_string(),
+                            "Brazier".to_string(),
+                            None,
+                            format!("[F] {}", act.prompt),
+                            SelectionAction::ToggleBrazier {
+                                light_ref_id,
+                                emitter_ref_ids: act.target_emitter_ref_ids.clone(),
+                            },
+                        )
                     }
                     ActivatorKind::LightCandle => {
                         let (Some(light_ref_id), Some(emitter_ref_id)) = (
@@ -1252,6 +1302,7 @@ mod tests {
                     sound_effects: BTreeMap::new(),
                     target_light_ref_id: None,
                     target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                     prompt: "Sit on Pool Ledge".to_string(),
                 }],
             ),
@@ -1277,6 +1328,7 @@ mod tests {
                         sound_effects: BTreeMap::new(),
                         target_light_ref_id: None,
                         target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                         prompt: "Sit on Velvet Lounge".to_string(),
                     },
                     ObjectActivator {
@@ -1293,6 +1345,7 @@ mod tests {
                         sound_effects: BTreeMap::new(),
                         target_light_ref_id: None,
                         target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                         prompt: "Sit on Velvet Lounge".to_string(),
                     },
                 ],
@@ -1318,6 +1371,7 @@ mod tests {
                     sound_effects: BTreeMap::new(),
                     target_light_ref_id: None,
                     target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                     prompt: "Wear Silk Sanctuary Wrap".to_string(),
                 }],
             ),
@@ -1342,6 +1396,7 @@ mod tests {
                     sound_effects: BTreeMap::new(),
                     target_light_ref_id: None,
                     target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                     prompt: "Plush Cushion".to_string(),
                 }],
             ),
@@ -1397,6 +1452,7 @@ mod tests {
                 sound_effects: BTreeMap::new(),
                 target_light_ref_id: None,
                 target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                 prompt: "Hang Equipped Weapon".to_string(),
             }],
         );
@@ -1421,6 +1477,7 @@ mod tests {
                 sound_effects: BTreeMap::new(),
                 target_light_ref_id: None,
                 target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                 prompt: "Short Sword".to_string(),
             }],
         );
@@ -1736,6 +1793,7 @@ mod tests {
                 sound_effects: BTreeMap::new(),
                 target_light_ref_id: None,
                 target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
                 prompt: "Hidden Cushion".to_string(),
             }],
         ));

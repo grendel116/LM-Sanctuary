@@ -32,6 +32,7 @@ import {
   mirrorAnimationLR,
   notifyCkFeedback,
   oasisStore,
+  bakePbrMapsForObject,
   openCreateObjectModal,
   openDeleteObjectModal,
   openFormInspector,
@@ -213,7 +214,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     onClick: () => oasisStore.set((p) => ({ snapGrid: !p.snapGrid })),
   });
   const gridStepSel = doc.createElement('select');
-  gridStepSel.className = 'oasis-toolbar-select';
+  gridStepSel.className = 'glass-select glass-select--sm oasis-toolbar-select';
   gridStepSel.setAttribute('aria-label', 'Grid Snap Step');
   for (const step of [2.0, 1.0, 0.5, 0.25]) {
     const o = doc.createElement('option');
@@ -224,7 +225,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   gridStepSel.addEventListener('change', () => oasisStore.set({ gridStep: Number(gridStepSel.value) || 0.25 }));
 
   const planeSel = doc.createElement('select');
-  planeSel.className = 'oasis-toolbar-select';
+  planeSel.className = 'glass-select glass-select--sm oasis-toolbar-select';
   planeSel.setAttribute('aria-label', 'Active Plane');
   for (let plane = 0; plane <= 3; plane += 1) {
     const o = doc.createElement('option');
@@ -503,7 +504,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
   // Centered Oasis Builder Modal Dialog for Data/Plugins, Resource Pools, Elements, Base Form Inspector, Character & Controls
   const modalDialog = doc.createElement('dialog');
-  modalDialog.className = 'oasis-ck-modal';
+  modalDialog.className = 'classic-modal-dialog oasis-ck-modal';
   modalDialog.addEventListener('cancel', (e) => {
     e.preventDefault();
     closeModal();
@@ -773,7 +774,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     saveNoticeEl.hidden = !notice;
     if (notice) {
       saveNoticeEl.className = notice.kind === 'error' ? 'oasis-save-pill is-error' : 'oasis-save-pill is-ok';
-      saveNoticeEl.textContent = `${notice.kind === 'error' ? '⚠' : '✓'} ${notice.text}`;
+      saveNoticeEl.textContent = notice.text;
     }
 
     renderModeLbl.textContent =
@@ -815,6 +816,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       targetRecord: isoRec,
       onChangeTab: (tab) => oasisStore.set((p) => ({ forge3d: { ...p.forge3d, tab, error: null } })),
       onImportGlb: (payload) => void importExternalGlbObject(payload).catch(() => {}),
+      onBakePbrMaps: (payload) => void bakePbrMapsForObject(payload).catch(() => {}),
       onPreviewEmitOffset: (offset) => oasisStore.set({ liveEmitOffset: offset }),
       onSaveLightEmitter: (payload) => void saveLightEmitterOverride(payload).catch(() => {}),
       onAnimPatch: (patch) => setAnimEditorPatch(patch),

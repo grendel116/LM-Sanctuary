@@ -1873,11 +1873,6 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             });
                         }
                     }
-                    let orb_mesh_key = if self.static_meshes.contains_key("meshes/monsters/ember_wisp.glb") {
-                        Some("meshes/monsters/ember_wisp.glb".to_string())
-                    } else {
-                        None
-                    };
                     for (oi, orb) in session.actor_spell_orbs.iter().enumerate() {
                         let phase = session.time_s * 3.4 + (oi as f32) * 1.57;
                         let s = 0.14 + 0.018 * phase.sin();
@@ -1896,7 +1891,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         inst_floats.extend_from_slice(&[0.0, -1.0, 0.0, 0.04]);
                         inst_floats.extend_from_slice(&[0.0, 0.0, 0.0, 1.0]);
                         draws.push(DrawItem {
-                            mesh_key: orb_mesh_key.clone(),
+                            mesh_key: None,
                             inst_idx: idx,
                             skin_ref_id: None,
                             ref_id: Some(format!("equipped_spell_{:?}", orb.hand)),
@@ -2084,58 +2079,6 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         }
         for arr in &session.flying_arrows {
             push_arrow(arr.pos, arr.dir);
-        }
-
-        // Channeled [E] Siphon beam motes drawn into the Visitor's heartspace
-        if let Some(beam) = &session.siphon_beam {
-            let heart_world = session.last_player_heart_world;
-            for i in 0..12 {
-                let phase = (session.time_s * 2.4 + (i as f32) / 12.0).fract();
-                let spiral_r = (1.0 - phase) * 0.085;
-                let ang = phase * std::f32::consts::TAU * 2.0 + (i as f32) * 0.52;
-                let p = [
-                    beam.source_world[0] + (heart_world[0] - beam.source_world[0]) * phase + ang.cos() * spiral_r,
-                    beam.source_world[1] + (heart_world[1] - beam.source_world[1]) * phase + (phase * std::f32::consts::PI).sin() * 0.10,
-                    beam.source_world[2] + (heart_world[2] - beam.source_world[2]) * phase + ang.sin() * spiral_r,
-                ];
-                let s = 0.044 * (1.0 - phase * 0.35);
-                let rot_q = oasis_core::skeleton::quat_from_euler_xyz_deg([
-                    phase * 360.0,
-                    session.time_s * 180.0 + (i as f32) * 30.0,
-                    25.0,
-                ]);
-                let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                let m = mat4_model_quat(p, rot_q, [s, s, s]);
-                inst_floats.extend_from_slice(&m);
-                inst_floats.extend_from_slice(&[0.36, 0.90, 1.0, 0.0]);
-                inst_floats.extend_from_slice(&[0.18, 0.0, 620.0, 2.8]);
-                inst_floats.extend_from_slice(&[0.0; 16]);
-                draws.push(DrawItem {
-                    mesh_key: None,
-                    inst_idx: idx,
-                    skin_ref_id: None,
-                    ref_id: None,
-                    is_transparent: true,
-                    shadow_only: false,
-                });
-            }
-            // Heartspace absorption glow pulse
-            let hs = 0.065 + 0.015 * (session.time_s * 6.0).sin();
-            let hq = oasis_core::skeleton::quat_from_euler_xyz_deg([45.0, session.time_s * 120.0, 45.0]);
-            let h_idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-            let hm = mat4_model_quat(heart_world, hq, [hs, hs, hs]);
-            inst_floats.extend_from_slice(&hm);
-            inst_floats.extend_from_slice(&[0.72, 0.48, 1.0, 0.0]);
-            inst_floats.extend_from_slice(&[0.15, 0.0, 620.0, 3.2]);
-            inst_floats.extend_from_slice(&[0.0; 16]);
-            draws.push(DrawItem {
-                mesh_key: None,
-                inst_idx: h_idx,
-                skin_ref_id: None,
-                ref_id: None,
-                is_transparent: true,
-                shadow_only: false,
-            });
         }
 
         let capsule_count = (capsule_floats.len() / CAPSULE_FLOATS) as f32;

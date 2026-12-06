@@ -779,6 +779,14 @@ button, input, select, textarea {
     letter-spacing: 0.5px;
 }
 
+#user-input:placeholder-shown,
+.sanctuary-user-input:placeholder-shown {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-height: 24px;
+}
+
 .input-controls {
     display: flex;
     align-items: center;
@@ -1595,6 +1603,33 @@ details.antigravity-log-entry[open] > summary .ag-item-chevron {
     overflow-wrap: anywhere;
     word-break: break-word;
     display: block;
+}
+
+.antigravity-log-detail pre.ag-diff-block {
+    border-block-end: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 6px 10px;
+}
+
+.ag-diff-line {
+    display: block;
+    padding: 0 6px;
+    margin: 0 -6px;
+    border-radius: 3px;
+}
+
+.ag-diff-line.ag-diff-add {
+    color: #3fb950;
+    background: rgba(63, 185, 80, 0.14);
+}
+
+.ag-diff-line.ag-diff-del {
+    color: #f85149;
+    background: rgba(248, 81, 73, 0.14);
+}
+
+.ag-diff-line.ag-diff-hunk {
+    color: #8fa5c5;
+    opacity: 0.85;
 }
 
 .tool-running {

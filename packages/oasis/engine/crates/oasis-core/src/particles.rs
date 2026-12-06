@@ -167,6 +167,15 @@ impl ParticleSimulation {
         Ok(self.emitters[index].enabled)
     }
 
+    /// Every live emitter ref_id (templates excluded).
+    pub fn emitter_ref_ids(&self) -> Vec<String> {
+        self.emitters
+            .iter()
+            .filter(|e| !e.ref_id.starts_with("__template::"))
+            .map(|e| e.ref_id.clone())
+            .collect()
+    }
+
     pub fn set_emitter_enabled(&mut self, ref_id: &str, enabled: bool) -> Result<(), String> {
         let index = self.emitter_index(ref_id)?;
         self.emitters[index].enabled = enabled;

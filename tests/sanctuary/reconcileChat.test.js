@@ -895,3 +895,42 @@ test('highlightSanctuaryUris turns sanctuary:// links into clickable gate anchor
     dom.restore();
   }
 });
+
+test('renderLiveToolLogs renders red and green diff lines for file_editor edits', () => {
+  const dom = installMockDom();
+  try {
+    const bubble = dom.document.createElement('div');
+    renderLiveToolLogs(bubble, [
+      {
+        id: 'edit_diff_1',
+        name: 'openhands:file_editor',
+        phase: 'Implementing',
+        args: {
+          command: 'str_replace',
+          path: 'packages/oasis/engine/crates/oasis-game/src/selection.rs',
+          old_lines: 1,
+          new_lines: 1,
+          diff: '@@ -10,2 +10,2 @@\n-let old_val = 1;\n+let new_val = 2;',
+        },
+        status: 'done',
+        response: 'Edited selection.rs',
+        duration: 0.2,
+      },
+    ]);
+
+    const diffBlock = bubble.querySelector('.antigravity-log-detail pre.ag-diff-block');
+    assert.ok(diffBlock, 'Expected .ag-diff-block inside log detail');
+    const delLines = [...diffBlock.querySelectorAll('.ag-diff-line.ag-diff-del')].map((el) => el.textContent);
+    const addLines = [...diffBlock.querySelectorAll('.ag-diff-line.ag-diff-add')].map((el) => el.textContent);
+    const hunkLines = [...diffBlock.querySelectorAll('.ag-diff-line.ag-diff-hunk')].map((el) => el.textContent);
+    assert.deepEqual(delLines, ['-let old_val = 1;']);
+    assert.deepEqual(addLines, ['+let new_val = 2;']);
+    assert.deepEqual(hunkLines, ['@@ -10,2 +10,2 @@']);
+
+    const rawPre = bubble.querySelector('.antigravity-log-detail pre:not(.ag-diff-block) code');
+    assert.ok(rawPre);
+    assert.equal(rawPre.textContent.includes('"diff"'), false);
+  } finally {
+    dom.restore();
+  }
+});

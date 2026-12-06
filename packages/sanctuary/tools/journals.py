@@ -72,13 +72,52 @@ def delete_journal_entry(entry_id: str, program_id: str = None) -> bool:
         return True
     return False
 
+def _codex_article_entries(program_id: str) -> list:
+    try:
+        from shell.codex import vault_store
+        from shell.codex.schema import filter_for_principal
+
+        principal = f"program:{program_id}"
+        out = []
+        for raw in vault_store.list_entries():
+            if raw.get("kind") != "article":
+                continue
+            kps = [str(k).strip().lower() for k in (raw.get("keyphrases") or ()) if str(k).strip()]
+            if not kps:
+                continue
+            filtered = filter_for_principal(raw, principal)
+            if filtered is None:
+                continue
+            text_parts = [
+                str(b.get("text") or "").strip()
+                for b in (filtered.get("blocks") or ())
+                if isinstance(b, dict) and b.get("text")
+            ]
+            content = "\n".join(text_parts).strip() or str(filtered.get("subtitle") or filtered.get("title") or "").strip()
+            if not content:
+                continue
+            out.append({
+                "id": filtered["id"],
+                "keyphrases": kps,
+                "content": content[:300],
+                "timestamp": float(filtered.get("updated_at") or 0) / 1000.0,
+                "source": "codex",
+            })
+        return out
+    except Exception:
+        return []
+
+
 def match_journals(user_message: str, program_id: str = None, query_vector=None) -> list:
     """Finds top 3 matching journal entries using keyword matching and semantic similarity."""
     if not user_message:
         return []
-        
-    entries = get_journal_entries(program_id)
-    if not entries:
+
+    pid = program_id or get_active_program()
+    entries = get_journal_entries(pid)
+    codex_entries = _codex_article_entries(pid)
+    all_candidates = list(entries) + codex_entries
+    if not all_candidates:
         return []
         
     msg_clean = user_message.lower()
@@ -90,7 +129,7 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
     # Fast path: keyword matching
     matched = []
     
-    for entry in entries:
+    for entry in all_candidates:
         kps = entry.get("keyphrases", [])
         content = entry.get("content", "")
         if not content:

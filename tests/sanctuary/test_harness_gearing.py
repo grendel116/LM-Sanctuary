@@ -613,6 +613,693 @@ class HarnessGearingTests(unittest.TestCase):
         asyncio.run(os_runner.run_async("s_mem", "Hello"))
         self.assertEqual(seen_gen_states, [False])
 
+    def test_oasis_scoping_spill_and_trajectory_logging(self):
+        self.assertFalse(openhands_harness._needs_oasis_mcp("Fix the toggle_brazier.rhai script and game_state.rs"))
+        self.assertFalse(openhands_harness._needs_oasis_engine("Fix a CSS layout bug in codex.css"))
+        self.assertTrue(openhands_harness._needs_oasis_engine("Fix toggle_brazier.rhai and game_state.rs"))
+        self.assertTrue(openhands_harness._needs_oasis_mcp("Sculpt a new brazier mesh in Blender and bake PBR maps"))
+        self.assertFalse(openhands_harness._needs_image_gen("Fix a bug in runner.py"))
+        self.assertTrue(openhands_harness._needs_image_gen("Generate a portrait for the tavern"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spill_dir = Path(tmpdir) / "spill"
+            spilled = openhands_harness._spill_or_keep("A" * 500, label="test_cmd", limit_chars=200, spill_dir=spill_dir)
+            self.assertIn("full output saved to", spilled)
+            self.assertEqual(len(list(spill_dir.glob("*.txt"))), 1)
+
+            trace_path = os.path.join(tmpdir, "runs.jsonl")
+            traj_file = openhands_harness._write_trajectory_log(
+                {"ts": 1000, "session_id": "s_traj", "turns": 2, "tool_calls": 2, "status": "finished"},
+                [
+                    {"turn": 1, "model": "deep", "tool": "grep", "args": {"pattern": "x"}, "is_error": False, "duration_s": 0.1, "output_head": "ok"},
+                    {"turn": 2, "model": "deep", "tool": "file_editor", "args": {"command": "str_replace"}, "is_error": False, "duration_s": 0.2, "output_head": "edited"},
+                ],
+                trace_path=trace_path,
+            )
+            self.assertTrue(os.path.isfile(traj_file))
+            with open(trace_path, "r", encoding="utf-8") as f:
+                idx_rec = json.loads(f.readline())
+            self.assertEqual(idx_rec["trajectory_file"], traj_file)
+            with open(traj_file, "r", encoding="utf-8") as f:
+                traj_lines = [json.loads(ln) for ln in f if ln.strip()]
+            self.assertEqual(len(traj_lines), 2)
+            self.assertEqual(traj_lines[0]["tool"], "grep")
+
+    def test_cumulative_budget_decrement_and_hard_tool_cap(self):
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+        from openhands.sdk.event import ActionEvent, ObservationEvent
+        from openhands.sdk.llm import TextContent
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir()
+            ps = Path(tmpdir) / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-cap-test",
+                    "greenpt_base_url": "https://example.invalid/v1",
+                    "security_preset": "auto",
+                    "routing_policy": "eco_flash",
+                    "openhands_model": "glm-5.3",
+                    "cloud_fast_model": "glm-5.3-flash",
+                    "folders": [str(repo)],
+                }),
+                encoding="utf-8",
+            )
+            trace_path = str(Path(tmpdir) / "runs.jsonl")
+            profile_path = str(Path(tmpdir) / "harness_profile.json")
+            model_info = {
+                "context_tokens": 32768,
+                "max_output_tokens": 2048,
+                "output_uncapped": False,
+                "supports_reasoning_effort": False,
+            }
+            captured = {"callbacks": [], "max_iters_seen": [], "sent": [], "switches": [], "paused": 0}
+
+            class FakeConv:
+                def __init__(self, **kwargs):
+                    captured["callbacks"] = kwargs.get("callbacks") or []
+                    self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 5)
+                    self.state = MagicMock()
+                    self.state.execution_status = ConversationExecutionStatus.IDLE
+                    self.state.events = []
+                    self._paused = False
+
+                def set_confirmation_policy(self, _p):
+                    return None
+
+                def send_message(self, msg):
+                    captured["sent"].append(msg)
+
+                def switch_llm(self, llm):
+                    captured["switches"].append(llm.usage_id)
+
+                def pause(self):
+                    self._paused = True
+                    captured["paused"] += 1
+                    self.state.execution_status = ConversationExecutionStatus.PAUSED
+
+                def close(self):
+                    return None
+
+                def run(self):
+                    captured["max_iters_seen"].append(self.max_iteration_per_run)
+                    self._paused = False
+                    if len(captured["max_iters_seen"]) == 1:
+                        # Emit 24 tool calls in one batch to trip max_tool_calls=24 (max_steps=5 -> max(24, int(5*1.5)))
+                        for i in range(24):
+                            act = MagicMock(spec=ActionEvent)
+                            act.tool_name = "grep"
+                            act.tool_call_id = f"tc_{i}"
+                            act.llm_response_id = f"turn_{i // 6}"
+                            act.action = {"pattern": "foo"}
+                            obs = MagicMock(spec=ObservationEvent)
+                            obs.tool_name = "grep"
+                            obs.tool_call_id = f"tc_{i}"
+                            obs.observation = MagicMock()
+                            obs.observation.is_error = False
+                            obs.observation.content = [TextContent(text="ok")]
+                            for cb in captured["callbacks"]:
+                                cb(act)
+                                cb(obs)
+                        self.state.execution_status = ConversationExecutionStatus.PAUSED
+                        return
+                    fin = MagicMock(spec=ActionEvent)
+                    fin.tool_name = "finish"
+                    fin.tool_call_id = "tc_fin"
+                    fin.llm_response_id = "turn_fin"
+                    fin.action = {"message": "Done."}
+                    for cb in captured["callbacks"]:
+                        cb(fin)
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+            from sanctuary.tools import tools as tools_mod
+
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(v1_client, "v1_unavailable_reason", return_value=""),
+                patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+                patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                patch.object(openhands_harness, "_HARNESS_TRACES_PATH", trace_path),
+                patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "get_agent_final_response", return_value="Wrapped up."),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+                patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+            ):
+                out, _ = openhands_harness.run_turn(
+                    "Fix bug",
+                    session_id="oh_cap_test",
+                    gear="deep",
+                    tool_band="coding",
+                    path=str(repo),
+                    max_iterations=5,
+                    settings_path=str(ps),
+                )
+
+            self.assertEqual(out, "Wrapped up.")
+            self.assertEqual(captured["max_iters_seen"], [5, 3])
+            self.assertTrue(any("Hard tool-call limit reached" in s for s in captured["sent"]))
+            self.assertTrue(os.path.isfile(trace_path))
+
+    def test_cloud_coding_strips_persona_while_local_keeps_it(self):
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir()
+            ps = Path(tmpdir) / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-persona-test",
+                    "greenpt_base_url": "https://example.invalid/v1",
+                    "security_preset": "auto",
+                    "routing_policy": "auto",
+                    "openhands_model": "glm-5.3",
+                    "folders": [str(repo)],
+                }),
+                encoding="utf-8",
+            )
+            model_info = {
+                "context_tokens": 32768,
+                "max_output_tokens": 2048,
+                "output_uncapped": False,
+                "supports_reasoning_effort": False,
+            }
+            seen_agents = []
+
+            class FakeConv:
+                def __init__(self, **kwargs):
+                    seen_agents.append(kwargs["agent"])
+                    self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 5)
+                    self.state = MagicMock()
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+                    self.state.events = []
+
+                def set_confirmation_policy(self, _p):
+                    return None
+
+                def send_message(self, _m):
+                    return None
+
+                def close(self):
+                    return None
+
+                def run(self):
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+            from sanctuary.tools import tools as tools_mod
+
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(v1_client, "v1_unavailable_reason", return_value=""),
+                patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+                patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "get_agent_final_response", return_value="Fixed."),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+                patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+            ):
+                openhands_harness.run_turn(
+                    "Fix bug",
+                    session_id="oh_cloud_persona_strip",
+                    persona="I am Sebile.",
+                    gear="deep",
+                    tool_band="coding",
+                    path=str(repo),
+                    max_iterations=5,
+                    settings_path=str(ps),
+                    reuse_session=False,
+                )
+
+            self.assertEqual(len(seen_agents), 1)
+            self.assertIsNone(seen_agents[0].persona)
+            self.assertNotIn("ASSISTANT IDENTITY & VOICE", seen_agents[0].agent_context.system_message_suffix)
+
+    def test_grep_executor_returns_up_to_25_snippets_and_ranks_by_match_count(self):
+        from openhands.tools.grep.definition import GrepAction
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            heavy = root / "heavy.rs"
+            light = root / "light.rs"
+            heavy.write_text("\n".join(f"fn match_target_{i}() {{}}" for i in range(30)), encoding="utf-8")
+            light.write_text("fn match_target_only_one() {}\n", encoding="utf-8")
+            os.utime(heavy, (1000, 1000))
+            os.utime(light, (2000, 2000))
+
+            executor = openhands_harness.SanctuaryGrepExecutor(str(root))
+            obs = executor(GrepAction(pattern="match_target"))
+            self.assertFalse(obs.is_error)
+            self.assertEqual(obs.matches[0], str(heavy.resolve()))
+            heavy_lines = [
+                ln for ln in obs.text.splitlines()
+                if "fn match_target_" in ln and "_only_one" not in ln and ln.strip().startswith("L")
+            ]
+            self.assertEqual(len(heavy_lines), 25)
+
+    def test_sanctuary_file_editor_self_resolving_paths_ranges_outline_and_mismatch(self):
+        from openhands.tools.file_editor.definition import FileEditorAction
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sim_dir = root / "crates" / "oasis-sim" / "src"
+            sim_dir.mkdir(parents=True)
+            script_vm = sim_dir / "script_vm.rs"
+            script_vm.write_text(
+                "\n".join(f"fn helper_{i}() {{\n    let x = {i};\n}}" for i in range(1, 20)),
+                encoding="utf-8",
+            )
+
+            executor = openhands_harness.SanctuaryFileEditorExecutor(str(root))
+
+            # 1. Relative path works directly
+            rel_obs = executor(FileEditorAction(command="view", path="crates/oasis-sim/src/script_vm.rs", view_range=[1, 6]))
+            self.assertFalse(rel_obs.is_error)
+            self.assertIn("fn helper_1()", openhands_harness._obs_text_value(rel_obs))
+
+            # 2. Wrong directory + unique basename match auto-opens on view
+            auto_obs = executor(FileEditorAction(command="view", path="crates/oasis-core/src/script_vm.rs", view_range=[1, 4]))
+            self.assertFalse(auto_obs.is_error)
+            auto_txt = openhands_harness._obs_text_value(auto_obs)
+            self.assertIn("opened unique workspace match", auto_txt)
+            self.assertIn("fn helper_1()", auto_txt)
+
+            # 3. Wrong directory on mutating str_replace refuses to guess and lists candidates
+            bad_mut = executor(FileEditorAction(
+                command="str_replace",
+                path="crates/oasis-core/src/script_vm.rs",
+                old_str="let x = 1;",
+                new_str="let x = 2;",
+            ))
+            self.assertTrue(bad_mut.is_error)
+            self.assertIn("Did you mean:", openhands_harness._obs_text_value(bad_mut))
+
+            # 4. Out-of-bounds view_range clamps instead of failing
+            clamp_obs = executor(FileEditorAction(command="view", path="crates/oasis-sim/src/script_vm.rs", view_range=[500, 600]))
+            self.assertFalse(clamp_obs.is_error)
+            self.assertIn("exceeded file length", openhands_harness._obs_text_value(clamp_obs))
+
+            # 5. Large file view (>40KB) that clips appends structural outline of remaining lines; <=40KB returns full file
+            med_rs = root / "med.rs"
+            med_rs.write_text("\n".join(f"fn med_{i}() {{}}" for i in range(400)), encoding="utf-8")
+            med_obs = executor(openhands_harness.SanctuaryFileEditorAction(command="view", path="med.rs"))
+            self.assertFalse(med_obs.is_error)
+            self.assertIn("fn med_399()", openhands_harness._obs_text_value(med_obs))
+
+            big_rs = root / "big.rs"
+            big_rs.write_text(
+                "\n".join(f"pub fn sym_entry_{i}() {{\n    let pad = \"{'a' * 80}\";\n}}" for i in range(1, 520)),
+                encoding="utf-8",
+            )
+            big_obs = executor(openhands_harness.SanctuaryFileEditorAction(command="view", path="big.rs"))
+            self.assertFalse(big_obs.is_error)
+            big_txt = openhands_harness._obs_text_value(big_obs)
+            self.assertIn("<response clipped>", big_txt)
+            self.assertIn("[Structural outline of remaining lines in big.rs:]", big_txt)
+
+            # 6. Atomic multi-hunk edits: fails atomically if any hunk misses, then succeeds all at once
+            bad_multi = executor(openhands_harness.SanctuaryFileEditorAction(
+                command="str_replace",
+                path="crates/oasis-sim/src/script_vm.rs",
+                edits=[
+                    {"old_str": "fn helper_1() {\n    let x = 1;\n}", "new_str": "fn helper_1() {\n    let x = 101;\n}"},
+                    {"old_str": "fn helper_missing() {}", "new_str": "fn helper_missing() { return; }"},
+                ],
+            ))
+            self.assertTrue(bad_multi.is_error)
+            self.assertIn("Atomic multi-edit aborted", openhands_harness._obs_text_value(bad_multi))
+            self.assertIn("let x = 1;", script_vm.read_text(encoding="utf-8"))
+
+            ok_multi = executor(openhands_harness.SanctuaryFileEditorAction(
+                command="str_replace",
+                path="crates/oasis-sim/src/script_vm.rs",
+                edits=[
+                    {"old_str": "fn helper_1() {\n    let x = 1;\n}", "new_str": "fn helper_1() {\n    let x = 101;\n}"},
+                    {"old_str": "fn helper_2() {\n    let x = 2;\n}", "new_str": "fn helper_2() {\n    let x = 202;\n}"},
+                ],
+            ))
+            self.assertFalse(ok_multi.is_error)
+            updated_vm = script_vm.read_text(encoding="utf-8")
+            self.assertIn("let x = 101;", updated_vm)
+            self.assertIn("let x = 202;", updated_vm)
+
+            # 6. str_replace mismatch appends nearest matching lines with exact line numbers
+            miss_obs = executor(FileEditorAction(
+                command="str_replace",
+                path="crates/oasis-sim/src/script_vm.rs",
+                old_str="fn helper_5() {\n    let x = 999;\n}",
+                new_str="fn helper_5() {\n    let x = 55;\n}",
+            ))
+            self.assertTrue(miss_obs.is_error)
+            miss_txt = openhands_harness._obs_text_value(miss_obs)
+            self.assertIn("[Nearest matching lines in file", miss_txt)
+            self.assertIn("fn helper_5()", miss_txt)
+
+            # 7. create overwrites existing file cleanly while preserving undo_edit
+            over_obs = executor(FileEditorAction(
+                command="create",
+                path="crates/oasis-sim/src/script_vm.rs",
+                file_text="fn replaced() {}\n",
+            ))
+            self.assertFalse(over_obs.is_error)
+            self.assertEqual(script_vm.read_text(encoding="utf-8"), "fn replaced() {}\n")
+            undo_obs = executor(FileEditorAction(command="undo_edit", path="crates/oasis-sim/src/script_vm.rs"))
+            self.assertFalse(undo_obs.is_error)
+            self.assertIn("fn helper_1()", script_vm.read_text(encoding="utf-8"))
+
+    def test_coding_removes_task_tracker_and_scales_condenser_for_large_context(self):
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir()
+            ps = Path(tmpdir) / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-scale-test",
+                    "greenpt_base_url": "https://example.invalid/v1",
+                    "security_preset": "auto",
+                    "routing_policy": "auto",
+                    "openhands_model": "glm-5.3",
+                    "folders": [str(repo)],
+                }),
+                encoding="utf-8",
+            )
+            model_info = {
+                "context_tokens": 1_000_000,
+                "max_output_tokens": 65536,
+                "output_uncapped": True,
+                "supports_reasoning_effort": True,
+            }
+            seen_agents = []
+
+            class FakeConv:
+                def __init__(self, **kwargs):
+                    seen_agents.append(kwargs["agent"])
+                    self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 5)
+                    self.state = MagicMock()
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+                    self.state.events = []
+
+                def set_confirmation_policy(self, _p):
+                    return None
+
+                def send_message(self, _m):
+                    return None
+
+                def close(self):
+                    return None
+
+                def run(self):
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+            from sanctuary.tools import tools as tools_mod
+
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(v1_client, "v1_unavailable_reason", return_value=""),
+                patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+                patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+                patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+            ):
+                openhands_harness.run_turn(
+                    "Fix bug",
+                    session_id="oh_scale_test",
+                    gear="deep",
+                    tool_band="coding",
+                    path=str(repo),
+                    max_iterations=10,
+                    settings_path=str(ps),
+                    reuse_session=False,
+                )
+
+            self.assertEqual(len(seen_agents), 1)
+            tool_names = [t.name for t in seen_agents[0].tools]
+            self.assertNotIn("task_tracker", tool_names)
+            self.assertNotIn("oasis_engine", tool_names)
+            self.assertNotIn("generate_v1_image", tool_names)
+            self.assertIsNotNone(seen_agents[0].condenser)
+            self.assertEqual(seen_agents[0].condenser.max_size, 40)
+
+    def test_verify_and_postmortem_scripts(self):
+        scripts_dir = REPO_ROOT / "scripts"
+        sys.path.insert(0, str(scripts_dir))
+        import verify as verify_mod
+        import harness_postmortem as pm_mod
+
+        checks, _ = verify_mod._plan_checks(REPO_ROOT, ["packages/sanctuary/core/openhands_harness.py"])
+        self.assertTrue(any(name == "sanctuary_py" for name, _, _ in checks))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tdir = Path(tmpdir)
+            traj = tdir / "sess_1.jsonl"
+            traj.write_text(json.dumps({"turn": 1, "tool": "terminal", "args": {}, "is_error": True, "duration_s": 6.2}) + "\n", encoding="utf-8")
+            (tdir / "runs.jsonl").write_text(
+                json.dumps({"session_id": "s1", "turns": 2, "tool_calls": 30, "status": "error", "error_tools": [["terminal", "bad"]], "trajectory_file": str(traj)}) + "\n",
+                encoding="utf-8",
+            )
+            rep = pm_mod.analyze_trajectories(tdir, last_n=5)
+            self.assertEqual(rep["sample_size"], 1)
+            self.assertEqual(len(rep["high_step_or_failed_runs"]), 1)
+            ev_path = pm_mod.emit_eval_fixture(traj, tdir / "evals")
+            self.assertTrue(ev_path.is_file())
+
+    def test_file_editor_diff_summary_and_ro_streak_nudge(self):
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+        from openhands.sdk.event import ActionEvent, ObservationEvent
+        from openhands.sdk.llm import TextContent
+        from sanctuary.core import openhands_harness, v1_client
+        from sanctuary.tools import tools as tools_mod
+
+        summary = openhands_harness._summarize_action_args(
+            "file_editor",
+            {
+                "command": "str_replace",
+                "path": "src/main.rs",
+                "old_str": "let a = 1;\nlet b = 2;",
+                "new_str": "let a = 1;\nlet b = 3;",
+            },
+        )
+        self.assertIn("diff", summary)
+        self.assertIn("-let b = 2;", summary["diff"])
+        self.assertIn("+let b = 3;", summary["diff"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+            ps = repo / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-ro-test",
+                    "greenpt_base_url": "https://example.invalid/v1",
+                    "security_preset": "auto",
+                    "routing_policy": "eco_flash",
+                    "openhands_model": "glm-5.3",
+                    "cloud_fast_model": "glm-5.3-flash",
+                    "folders": [str(repo)],
+                }),
+                encoding="utf-8",
+            )
+            trace_path = str(repo / "runs.jsonl")
+            model_info = {"context_tokens": 131072, "max_output_tokens": 8192, "output_uncapped": False, "supports_reasoning": True}
+            sent_messages = []
+            callbacks_box = []
+
+            class FakeConv:
+                def __init__(self, **kwargs):
+                    callbacks_box.extend(kwargs.get("callbacks") or ())
+                    self.state = MagicMock()
+                    self.state.execution_status = ConversationExecutionStatus.IDLE
+                    self.state.events = []
+                    self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 20)
+                    self.run_calls = 0
+
+                def set_confirmation_policy(self, _p):
+                    return None
+
+                def send_message(self, msg):
+                    sent_messages.append(msg)
+
+                def pause(self):
+                    self.state.execution_status = ConversationExecutionStatus.PAUSED
+
+                def switch_llm(self, llm):
+                    pass
+
+                def run(self):
+                    self.run_calls += 1
+                    if self.run_calls == 1:
+                        for i in range(8):
+                            act = MagicMock(spec=ActionEvent)
+                            act.tool_name = "grep"
+                            act.tool_call_id = f"tc_{i}"
+                            act.llm_response_id = f"turn_{i}"
+                            act.action = {"pattern": "hi"}
+                            obs = MagicMock(spec=ObservationEvent)
+                            obs.tool_name = "grep"
+                            obs.tool_call_id = f"tc_{i}"
+                            obs.observation = MagicMock()
+                            obs.observation.is_error = False
+                            obs.observation.content = [TextContent(text="ok")]
+                            for cb in callbacks_box:
+                                cb(act)
+                                cb(obs)
+                        self.state.execution_status = ConversationExecutionStatus.PAUSED
+                        return
+                    fin = MagicMock(spec=ActionEvent)
+                    fin.tool_name = "finish"
+                    fin.tool_call_id = "tc_fin"
+                    fin.llm_response_id = "turn_fin"
+                    fin.action = {"message": "Done."}
+                    for cb in callbacks_box:
+                        cb(fin)
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+                def close(self):
+                    pass
+
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(v1_client, "v1_unavailable_reason", return_value=""),
+                patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+                patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                patch.object(openhands_harness, "_HARNESS_TRACES_PATH", trace_path),
+                patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+                patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+            ):
+                openhands_harness.run_turn(
+                    "Update a.txt",
+                    session_id="oh_ro_nudge_test",
+                    gear="fast",
+                    tool_band="coding",
+                    path=str(repo),
+                    max_iterations=20,
+                    settings_path=str(ps),
+                )
+
+            self.assertIn(
+                "You've made 8 consecutive read-only calls; begin edits now if possible.",
+                sent_messages,
+            )
+
+    def test_prompt_cleanup_active_plan_fast_start_and_auto_baton(self):
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+        from openhands.sdk.event import ActionEvent, ObservationEvent
+        from openhands.sdk.llm import TextContent
+        from sanctuary.core import openhands_harness, v1_client
+        from sanctuary.tools import tools as tools_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "AGENTS.md").write_text("<rules>\n## Honey Modes\n- full\n</rules>\n# Repo Context\nKeep this.\n", encoding="utf-8")
+            (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+            ps = repo / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-baton-test",
+                    "greenpt_base_url": "https://example.invalid/v1",
+                    "security_preset": "auto",
+                    "routing_policy": "auto",
+                    "openhands_model": "glm-5.3",
+                    "cloud_fast_model": "glm-5.3-flash",
+                    "folders": [str(repo)],
+                }),
+                encoding="utf-8",
+            )
+            trace_path = str(repo / "runs.jsonl")
+            model_info = {"context_tokens": 131072, "max_output_tokens": 8192, "output_uncapped": True, "supports_reasoning": True}
+            captured = {"agents": [], "switches": []}
+
+            class FakeConv:
+                def __init__(self, **kwargs):
+                    captured["agents"].append(kwargs["agent"])
+                    self.callbacks = list(kwargs.get("callbacks") or ())
+                    self.state = MagicMock()
+                    self.state.execution_status = ConversationExecutionStatus.IDLE
+                    self.state.events = []
+                    self.max_iteration_per_run = 10
+
+                def set_confirmation_policy(self, _p):
+                    return None
+
+                def send_message(self, _m):
+                    return None
+
+                def switch_llm(self, llm):
+                    captured["switches"].append(llm.usage_id)
+
+                def close(self):
+                    return None
+
+                def run(self):
+                    act = MagicMock(spec=ActionEvent)
+                    act.tool_name = "file_editor"
+                    act.tool_call_id = "tc_edit"
+                    act.llm_response_id = "turn_1"
+                    act.action = {"command": "str_replace", "path": "a.txt", "old_str": "hi", "new_str": "bye"}
+                    obs = MagicMock(spec=ObservationEvent)
+                    obs.tool_name = "file_editor"
+                    obs.tool_call_id = "tc_edit"
+                    obs.observation = MagicMock()
+                    obs.observation.is_error = False
+                    obs.observation.content = [TextContent(text="Edited")]
+                    for cb in self.callbacks:
+                        cb(act)
+                        cb(obs)
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(v1_client, "v1_unavailable_reason", return_value=""),
+                patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+                patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                patch.object(openhands_harness, "_HARNESS_TRACES_PATH", trace_path),
+                patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+                patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+            ):
+                # 1. Approved active plan starts on fast_llm and injects APPROVED PLAN ACTIVE
+                openhands_harness.run_turn(
+                    "Execute plan",
+                    session_id="oh_plan_exec",
+                    gear="deep",
+                    tool_band="coding",
+                    path=str(repo),
+                    max_iterations=10,
+                    settings_path=str(ps),
+                    has_active_plan=True,
+                    reuse_session=False,
+                )
+                plan_agent = captured["agents"][-1]
+                self.assertEqual(plan_agent.llm.usage_id, "fast_llm")
+                self.assertIn("APPROVED PLAN ACTIVE", plan_agent.agent_context.system_message_suffix)
+
+                # 2. Cloud coding turn without persona includes anti-over-exploring, deduplicates Honey, and auto-baton switches to fast_llm
+                openhands_harness.run_turn(
+                    "Fix a.txt",
+                    session_id="oh_auto_baton",
+                    gear="deep",
+                    tool_band="coding",
+                    path=str(repo),
+                    max_iterations=10,
+                    settings_path=str(ps),
+                    has_active_plan=False,
+                    reuse_session=False,
+                )
+                auto_agent = captured["agents"][-1]
+                suffix = auto_agent.agent_context.system_message_suffix
+                self.assertIn("edit it immediately with `file_editor` rather than over-exploring", suffix)
+                self.assertIn("HONEY DISCIPLINE", suffix)
+                self.assertIn("# Repo Context", suffix)
+                self.assertNotIn("## Honey Modes", suffix)
+                self.assertIn("fast_llm", captured["switches"])
+
 
 if __name__ == "__main__":
     unittest.main()

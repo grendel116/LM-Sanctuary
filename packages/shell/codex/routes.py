@@ -1,0 +1,604 @@
+"""Flask Blueprint and optional WebSocket handler for the Shell-level Codex API."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+import threading
+import time
+from typing import Any
+
+from flask import Blueprint, jsonify, request, send_file
+
+from shell.codex import crdt_sync, tiler, vault_store
+from shell.codex.graph import codex_graph
+from shell.codex.schema import InvalidCodexEntry, filter_for_principal
+from shell.paths import OASIS_DIR
+from shell.vault import social_vault
+from shell.vault.social_vault import VaultLockedError
+
+codex_bp = Blueprint("codex", __name__, url_prefix="/api/codex")
+
+_ADAPTER_LOCK = threading.RLock()
+_ADAPTER_PROVIDERS: dict[str, Any] = {}
+
+_CACHE_LOCK = threading.RLock()
+_CACHED_BY_ID: dict[str, dict[str, Any]] | None = None
+_CACHE_TS: float = 0.0
+_CACHE_TTL_S: float = 15.0
+
+
+def invalidate_codex_cache() -> None:
+    """Drop the in-memory Codex index cache (never persisted to disk)."""
+    global _CACHED_BY_ID, _CACHE_TS
+    with _CACHE_LOCK:
+        _CACHED_BY_ID = None
+        _CACHE_TS = 0.0
+
+
+def register_adapter_provider(name: str, provider: Any) -> None:
+    """Register a domain adapter provider for Codex live projection & write-through."""
+    key = str(name or "").strip()
+    if not key:
+        raise ValueError("Adapter provider name must be non-empty")
+    with _ADAPTER_LOCK:
+        _ADAPTER_PROVIDERS[key] = provider
+    invalidate_codex_cache()
+
+
+def unregister_adapter_provider(name: str) -> None:
+    """Remove a registered domain adapter provider."""
+    with _ADAPTER_LOCK:
+        _ADAPTER_PROVIDERS.pop(str(name or "").strip(), None)
+    invalidate_codex_cache()
+
+
+def _get_providers() -> list[tuple[str, Any]]:
+    with _ADAPTER_LOCK:
+        return list(_ADAPTER_PROVIDERS.items())
+
+
+def _merge_adapter_and_vault(adapter_entry: dict[str, Any], vault_entry: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(adapter_entry)
+    merged.update(vault_entry)
+    a_payload = adapter_entry.get("payload") if isinstance(adapter_entry.get("payload"), dict) else {}
+    v_payload = vault_entry.get("payload") if isinstance(vault_entry.get("payload"), dict) else {}
+    if a_payload or v_payload:
+        merged["payload"] = {**a_payload, **v_payload}
+    if adapter_entry.get("source_ref") and not vault_entry.get("source_ref"):
+        merged["source_ref"] = adapter_entry["source_ref"]
+    a_blocks = adapter_entry.get("blocks") if isinstance(adapter_entry.get("blocks"), list) else []
+    v_blocks = vault_entry.get("blocks") if isinstance(vault_entry.get("blocks"), list) else []
+    if a_blocks and v_blocks:
+        a_by_id = {b["id"]: b for b in a_blocks if isinstance(b, dict) and b.get("id")}
+        merged_blocks = []
+        seen_ids: set[str] = set()
+        for blk in v_blocks:
+            if not isinstance(blk, dict):
+                continue
+            bid = blk.get("id")
+            if bid:
+                seen_ids.add(bid)
+            tmpl = a_by_id.get(bid) if bid else None
+            if tmpl:
+                next_blk = dict(blk)
+                for flag in ("locked", "editable", "placeholder"):
+                    if flag in tmpl:
+                        next_blk[flag] = tmpl[flag]
+                merged_blocks.append(next_blk)
+            else:
+                merged_blocks.append(blk)
+        missing_locked = [
+            dict(b)
+            for b in a_blocks
+            if isinstance(b, dict) and b.get("locked") and b.get("id") and b["id"] not in seen_ids
+        ]
+        if missing_locked:
+            merged_blocks = missing_locked + merged_blocks
+        merged["blocks"] = merged_blocks
+    return merged
+
+
+def _collect_all_entries(force: bool = False) -> list[dict[str, Any]]:
+    """Load vault entries + live adapter projections, respecting deletion tombstones."""
+    global _CACHED_BY_ID, _CACHE_TS
+    try:
+        vault_store.require_unlocked()
+    except VaultLockedError:
+        invalidate_codex_cache()
+        codex_graph.clear()
+        raise
+
+    with _CACHE_LOCK:
+        if not force and _CACHED_BY_ID is not None and (time.monotonic() - _CACHE_TS) < _CACHE_TTL_S:
+            return list(_CACHED_BY_ID.values())
+
+    deleted_ids = {d["id"] for d in vault_store.list_deletions()}
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in vault_store.list_entries():
+        by_id[entry["id"]] = entry
+
+    for _name, provider in _get_providers():
+        list_fn = getattr(provider, "list_entries", None)
+        if not callable(list_fn):
+            continue
+        for raw in list_fn() or ():
+            if not isinstance(raw, dict) or not raw.get("id"):
+                continue
+            eid = str(raw["id"])
+            if eid in deleted_ids:
+                continue
+            if eid in by_id:
+                by_id[eid] = _merge_adapter_and_vault(raw, by_id[eid])
+            else:
+                by_id[eid] = raw
+
+    entries = list(by_id.values())
+    codex_graph.rebuild(entries)
+    with _CACHE_LOCK:
+        _CACHED_BY_ID = by_id
+        _CACHE_TS = time.monotonic()
+    return entries
+
+
+def _find_entry(entry_id: str) -> dict[str, Any] | None:
+    _collect_all_entries()
+    with _CACHE_LOCK:
+        if _CACHED_BY_ID and entry_id in _CACHED_BY_ID:
+            return _CACHED_BY_ID[entry_id]
+
+    vault_entry = vault_store.get_entry(entry_id)
+    if vault_entry is not None:
+        for _name, provider in _get_providers():
+            get_fn = getattr(provider, "get_entry", None)
+            if callable(get_fn):
+                adapter_entry = get_fn(entry_id)
+                if isinstance(adapter_entry, dict):
+                    return _merge_adapter_and_vault(adapter_entry, vault_entry)
+        return vault_entry
+
+    if vault_store.is_deleted(entry_id):
+        return None
+
+    for _name, provider in _get_providers():
+        get_fn = getattr(provider, "get_entry", None)
+        if callable(get_fn):
+            adapter_entry = get_fn(entry_id)
+            if isinstance(adapter_entry, dict):
+                return adapter_entry
+    return None
+
+
+def _build_tree(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    nodes: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        node = dict(entry)
+        node["children"] = []
+        nodes[entry["id"]] = node
+
+    roots: list[dict[str, Any]] = []
+    for node in nodes.values():
+        pid = node.get("parent_id")
+        if pid and pid in nodes and pid != node["id"]:
+            nodes[pid]["children"].append(node)
+        else:
+            roots.append(node)
+
+    def _sort_recursive(items: list[dict[str, Any]]) -> None:
+        items.sort(key=lambda item: (item.get("sort_order", 0), str(item.get("title") or "").lower(), item["id"]))
+        for child in items:
+            _sort_recursive(child["children"])
+
+    _sort_recursive(roots)
+    return roots
+
+
+def _resolve_mentions(entry: dict[str, Any], principal: str | None) -> list[dict[str, Any]]:
+    mention_ids: list[str] = []
+    seen: set[str] = set()
+    for block in entry.get("blocks") or ():
+        if not isinstance(block, dict):
+            continue
+        for mid in block.get("mentions") or ():
+            if mid not in seen:
+                seen.add(mid)
+                mention_ids.append(mid)
+
+    resolved: list[dict[str, Any]] = []
+    for mid in mention_ids:
+        target = codex_graph.entries.get(mid) or _find_entry(mid)
+        if target is None:
+            resolved.append({"id": mid, "exists": False})
+            continue
+        filtered = filter_for_principal(target, principal)
+        if filtered is None:
+            continue
+        resolved.append({
+            "id": filtered["id"],
+            "exists": True,
+            "title": filtered.get("title", filtered["id"]),
+            "kind": filtered.get("kind", "article"),
+            "domain": filtered.get("domain", "codex"),
+        })
+    return resolved
+
+
+def _safe_map_roots(slug: str) -> list[Path]:
+    clean = tiler.slugify_map_id(slug)
+    return [
+        OASIS_DIR / "plugins" / "staging.oesl" / "maps" / clean,
+        social_vault.DATA_DIR / "codex_maps" / clean,
+    ]
+
+
+@codex_bp.errorhandler(VaultLockedError)
+def _handle_vault_locked(exc: VaultLockedError):
+    return jsonify({"error": str(exc), "locked": True}), 503
+
+
+@codex_bp.errorhandler(InvalidCodexEntry)
+def _handle_invalid_entry(exc: InvalidCodexEntry):
+    return jsonify({"error": str(exc)}), 400
+
+
+@codex_bp.get("/entries")
+def get_entries():
+    domain = request.args.get("domain") or None
+    kind = request.args.get("kind") or None
+    tag = request.args.get("tag") or None
+    parent_id = request.args.get("parent_id")
+    q = (request.args.get("q") or "").strip().lower()
+    principal = request.args.get("principal") or None
+    want_tree = request.args.get("tree") in ("1", "true", "yes")
+
+    all_entries = _collect_all_entries()
+    items: list[dict[str, Any]] = []
+    for raw in all_entries:
+        if domain and raw.get("domain") != domain:
+            continue
+        if kind and raw.get("kind") != kind:
+            continue
+        if tag and tag not in (raw.get("tags") or ()):
+            continue
+        if parent_id is not None:
+            if parent_id == "" and raw.get("parent_id") is not None:
+                continue
+            if parent_id != "" and raw.get("parent_id") != parent_id:
+                continue
+        filtered = filter_for_principal(raw, principal)
+        if filtered is None:
+            continue
+        if q:
+            haystack = " ".join([
+                filtered["id"],
+                str(filtered.get("title") or ""),
+                str(filtered.get("subtitle") or ""),
+                " ".join(filtered.get("tags") or ()),
+                " ".join(filtered.get("keyphrases") or ()),
+            ]).lower()
+            if q not in haystack:
+                continue
+        items.append(filtered)
+
+    items.sort(key=lambda item: (item.get("sort_order", 0), str(item.get("title") or "").lower(), item["id"]))
+    resp: dict[str, Any] = {"ok": True, "entries": items}
+    if want_tree:
+        resp["tree"] = _build_tree(items)
+    return jsonify(resp)
+
+
+@codex_bp.get("/entries/<path:entry_id>")
+def get_entry(entry_id: str):
+    principal = request.args.get("principal") or None
+    _collect_all_entries()
+    entry = _find_entry(entry_id)
+    if entry is None:
+        return jsonify({"error": f"Codex entry not found: {entry_id}"}), 404
+    filtered = filter_for_principal(entry, principal)
+    if filtered is None:
+        return jsonify({"error": "Forbidden"}), 403
+    return jsonify({
+        "ok": True,
+        "entry": filtered,
+        "backlinks": codex_graph.get_backlinks(entry_id, principal=principal),
+        "mentions": _resolve_mentions(filtered, principal),
+    })
+
+
+@codex_bp.put("/entries/<path:entry_id>")
+def put_entry(entry_id: str):
+    body = request.get_json(silent=True) or {}
+    raw = body.get("entry") if isinstance(body.get("entry"), dict) else body
+    if not isinstance(raw, dict):
+        return jsonify({"error": "JSON body must be an object"}), 400
+    payload = dict(raw)
+    payload["id"] = entry_id
+
+    saved = vault_store.put_entry(payload)
+    for _name, provider in _get_providers():
+        put_fn = getattr(provider, "put_entry", None)
+        if callable(put_fn):
+            put_fn(saved)
+
+    codex_graph.upsert_entry(saved)
+    invalidate_codex_cache()
+    return jsonify({"ok": True, "entry": saved})
+
+
+@codex_bp.delete("/entries/<path:entry_id>")
+def delete_entry(entry_id: str):
+    existed = vault_store.delete_entry(entry_id)
+    for _name, provider in _get_providers():
+        del_fn = getattr(provider, "delete_entry", None)
+        if callable(del_fn):
+            if del_fn(entry_id):
+                existed = True
+    codex_graph.remove_entry(entry_id)
+    invalidate_codex_cache()
+    return jsonify({"ok": True, "deleted": existed, "id": entry_id})
+
+
+@codex_bp.get("/graph")
+def get_graph():
+    principal = request.args.get("principal") or None
+    target_id = (request.args.get("target_id") or "").strip()
+    hops = request.args.get("hops", default=1, type=int)
+    _collect_all_entries()
+    if target_id:
+        data = codex_graph.neighbors(target_id, hops=hops, principal=principal)
+    else:
+        data = codex_graph.full_graph(principal=principal)
+    return jsonify({"ok": True, **data})
+
+
+@codex_bp.get("/search")
+def search_entries():
+    q = request.args.get("q") or ""
+    domain = request.args.get("domain") or None
+    kind = request.args.get("kind") or None
+    tag = request.args.get("tag") or None
+    principal = request.args.get("principal") or None
+    semantic = request.args.get("semantic") in ("1", "true", "yes")
+    limit = request.args.get("limit", default=25, type=int)
+    _collect_all_entries()
+    results = codex_graph.search_targets(
+        q,
+        domain=domain,
+        kind=kind,
+        tag=tag,
+        principal=principal,
+        semantic=semantic,
+        limit=limit,
+    )
+    return jsonify({"ok": True, "results": results})
+
+
+@codex_bp.post("/maps/upload_and_slice")
+def upload_and_slice_map():
+    vault_store.require_unlocked()
+    if "file" in request.files:
+        f = request.files["file"]
+        image_bytes = f.read()
+        slug = tiler.slugify_map_id(request.form.get("slug") or Path(f.filename or "map").stem)
+        tile_size = int(request.form.get("tile_size") or 256)
+        entry_id = (request.form.get("entry_id") or "").strip()
+        title = (request.form.get("title") or slug).strip()
+    else:
+        body = request.get_json(silent=True) or {}
+        b64 = body.get("image_b64") or ""
+        if not b64:
+            return jsonify({"error": "Missing file upload or image_b64"}), 400
+        try:
+            image_bytes = base64.b64decode(b64, validate=True)
+        except Exception as exc:
+            return jsonify({"error": f"Invalid base64 image: {exc}"}), 400
+        slug = tiler.slugify_map_id(body.get("slug") or body.get("entry_id") or "map")
+        tile_size = int(body.get("tile_size") or 256)
+        entry_id = str(body.get("entry_id") or "").strip()
+        title = str(body.get("title") or slug).strip()
+
+    out_dir = social_vault.DATA_DIR / "codex_maps" / slug
+    info = tiler.slice_image_to_xyz_tiles(image_bytes, out_dir, tile_size=tile_size)
+    tile_tpl = f"/api/codex/maps/{slug}/tiles/{{z}}/{{x}}/{{y}}.png"
+
+    saved_entry = None
+    if entry_id:
+        existing = vault_store.get_entry(entry_id) or {}
+        payload = dict(existing.get("payload") or {})
+        payload.update({
+            "slug": slug,
+            "tile_url_template": tile_tpl,
+            "width": info["width"],
+            "height": info["height"],
+            "max_zoom": info["max_zoom"],
+            "tile_size": info["tile_size"],
+        })
+        saved_entry = vault_store.put_entry({
+            **existing,
+            "id": entry_id,
+            "kind": "map",
+            "domain": existing.get("domain") or "codex",
+            "title": existing.get("title") or title,
+            "payload": payload,
+        })
+        codex_graph.upsert_entry(saved_entry)
+        invalidate_codex_cache()
+
+    return jsonify({
+        "ok": True,
+        "slug": slug,
+        "tile_url_template": tile_tpl,
+        "entry": saved_entry,
+        **info,
+    })
+
+
+@codex_bp.post("/maps/bake_cell")
+def bake_cell_map():
+    vault_store.require_unlocked()
+    body = request.get_json(silent=True) or {}
+    cell_id = str(body.get("cell_id") or "").strip()
+    if not cell_id:
+        return jsonify({"error": "cell_id is required"}), 400
+    tile_size = int(body.get("tile_size") or 256)
+    try:
+        info = tiler.bake_cell_orthomap(cell_id, tile_size=tile_size)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 404
+
+    slug = info["slug"]
+    tile_tpl = f"/api/codex/maps/{slug}/tiles/{{z}}/{{x}}/{{y}}.png"
+    entry_id = str(body.get("entry_id") or "").strip()
+    saved_entry = None
+    if entry_id or body.get("create_entry"):
+        eid = entry_id or f"codex:map:{slug}"
+        existing = vault_store.get_entry(eid) or {}
+        payload = dict(existing.get("payload") or {})
+        payload.update({
+            "slug": slug,
+            "cell_id": cell_id,
+            "tile_url_template": tile_tpl,
+            "bounds_world_m": info["bounds_world_m"],
+            "width": info["width"],
+            "height": info["height"],
+            "max_zoom": info["max_zoom"],
+            "tile_size": info["tile_size"],
+        })
+        saved_entry = vault_store.put_entry({
+            **existing,
+            "id": eid,
+            "kind": "map",
+            "domain": existing.get("domain") or "oasis",
+            "title": existing.get("title") or str(body.get("title") or cell_id),
+            "payload": payload,
+        })
+        codex_graph.upsert_entry(saved_entry)
+        invalidate_codex_cache()
+
+    return jsonify({
+        "ok": True,
+        "tile_url_template": tile_tpl,
+        "entry": saved_entry,
+        **info,
+    })
+
+
+@codex_bp.get("/maps/<slug>/tiles/<int:z>/<int:x>/<int:y>.png")
+def get_map_tile(slug: str, z: int, x: int, y: int):
+    if z < 0 or x < 0 or y < 0:
+        return jsonify({"error": "Invalid tile coordinates"}), 400
+    for root in _safe_map_roots(slug):
+        candidate = root / str(z) / str(x) / f"{y}.png"
+        if candidate.is_file():
+            return send_file(candidate, mimetype="image/png")
+    return jsonify({"error": "Tile not found"}), 404
+
+
+@codex_bp.post("/discover")
+def discover_codex():
+    body = request.get_json(silent=True) or {}
+    entry_id = str(body.get("entry_id") or "").strip()
+    if not entry_id:
+        entries = _collect_all_entries()
+        return jsonify({"ok": True, "count": len(entries)})
+
+    entry = _find_entry(entry_id)
+    if entry is None:
+        return jsonify({"error": f"Codex entry not found: {entry_id}"}), 404
+
+    principal = str(body.get("principal") or "").strip()
+    pin_id = str(body.get("pin_id") or "").strip()
+    discovered = body.get("discovered", True)
+
+    updated = dict(entry)
+    if pin_id:
+        payload = dict(updated.get("payload") or {})
+        pins = [dict(p) for p in (payload.get("pins") or ())]
+        for pin in pins:
+            if str(pin.get("id") or "") == pin_id and principal:
+                vis = list(pin.get("visibility") or [])
+                if discovered and principal not in vis:
+                    vis.append(principal)
+                elif not discovered and principal in vis:
+                    vis.remove(principal)
+                pin["visibility"] = vis
+        payload["pins"] = pins
+        updated["payload"] = payload
+    elif principal:
+        vis = list(updated.get("visibility") or ["private"])
+        if discovered and principal not in vis:
+            vis.append(principal)
+        elif not discovered and principal in vis:
+            vis.remove(principal)
+        updated["visibility"] = vis or ["private"]
+
+    saved = vault_store.put_entry(updated)
+    codex_graph.upsert_entry(saved)
+    invalidate_codex_cache()
+    return jsonify({"ok": True, "entry": saved})
+
+
+@codex_bp.post("/sync/<path:entry_id>/<channel>")
+def sync_entry_channel(entry_id: str, channel: str):
+    body = request.get_json(silent=True) or {}
+    principal = body.get("principal") or request.args.get("principal") or None
+    try:
+        result = crdt_sync.sync_channel(
+            entry_id,
+            channel,
+            update_b64=body.get("update"),
+            state_vector_b64=body.get("state_vector"),
+            ops=body.get("ops"),
+            principal=principal,
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    invalidate_codex_cache()
+    return jsonify(result)
+
+
+def register_codex_ws(app) -> bool:
+    """Register optional WebSocket CRDT sync endpoint if flask-sock is installed."""
+    try:
+        from flask_sock import Sock
+    except ImportError:
+        return False
+
+    import json
+
+    sock = Sock(app)
+
+    @sock.route("/api/codex/ws/<path:entry_id>/<channel>")
+    def codex_ws(ws, entry_id: str, channel: str):
+        while True:
+            raw = ws.receive()
+            if raw is None:
+                break
+            try:
+                msg = json.loads(raw) if isinstance(raw, str) else {}
+                res = crdt_sync.sync_channel(
+                    entry_id,
+                    channel,
+                    update_b64=msg.get("update"),
+                    state_vector_b64=msg.get("state_vector"),
+                    ops=msg.get("ops"),
+                    principal=msg.get("principal"),
+                )
+                ws.send(json.dumps(res))
+            except VaultLockedError as exc:
+                ws.send(json.dumps({"error": str(exc), "locked": True}))
+            except (PermissionError, ValueError) as exc:
+                ws.send(json.dumps({"error": str(exc)}))
+
+    return True
+
+
+__all__ = [
+    "codex_bp",
+    "invalidate_codex_cache",
+    "register_adapter_provider",
+    "register_codex_ws",
+    "unregister_adapter_provider",
+]

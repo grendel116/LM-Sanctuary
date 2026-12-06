@@ -46,6 +46,7 @@ impl SculptBuf {
 
     fn build(self) -> GlbMesh {
         let mut mesh = GlbMesh {
+            parts: Vec::new(),
             vertices: self.vertices,
             indices: self.indices,
             morph_targets: Vec::new(),

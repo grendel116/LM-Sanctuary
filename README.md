@@ -1,6 +1,6 @@
 # LM-Sanctuary
 
-**A private browser, open social client, 3D world engine, and local-first AI assistant on your own computer.**
+**A private browser, open social client, encrypted Codex, 3D world engine, and local-first AI assistant on your own computer.**
 
 Chats, memories, bookmarks, and credentials stay on your hardware.
 
@@ -15,10 +15,11 @@ Chats, memories, bookmarks, and credentials stay on your hardware.
 ## What's Inside
 
 * **Social Feeds & Direct Messages** — Read and post on Mastodon/Fediverse, with optional cross-posting to Bluesky and Threads. **Following** stays in time order; **Feed** lets you tune what you see with custom lists, `#hashtags`, and local filters. **Messages → Direct** brings Fediverse DMs, Bluesky chat, Matrix rooms, and AI chats together.
+* **Universal Codex** — Encrypted, vault-backed wiki and worldbuilding workspace unifying articles, drag-and-drop folders, interactive 2D tile maps and node boards, Program cards (lorebooks, databanks, journals, quests), bookmarks with inline webpage/reader previews, social drafts/posts, and Oasis forms/scripts — with `/commands`, `[[wiki]]` / `@mention` backlinks, collapsible code blocks, per-article `Page` / `Tab` / `Map` / `Board` sub-tabs, and per-entry/block visibility.
 * **Local AI Chat, Voice & Portraits** — Chat or voice-call AI characters right on your own computer using local GGUF models (`llama.cpp`). Create character portraits locally with ComfyUI, track quests and journals, and import SillyTavern character cards and lorebooks.
-* **AI Coding Helper & Cloud `/v1`** — Ask your AI to plan (`/plan`), edit files, search the web, and run commands using our built-in OpenHands coding harness. Runs offline on local models by default, or connects to any OpenAI-compatible `/v1` server (like [Inference Cooperative](https://inference.coop)) and switches back to local automatically if you go offline or run out of credits.
-* **Oasis 3D World & AI Modeling** — Explore a fast Rust + `wgpu` 3D world (`oasis-game`) and edit it in **Oasis Builder** (`packages/oasis/`). Build rooms, outdoor landscapes, props, and characters just by talking to your AI — no fighting Blender menus! Connects `3D New Era AI` (rooms), offline `Terrain Studio` (outdoor worlds), `Blender MCP`, and `TRELLIS` (`snowzurfer/blender-tools`) directly into Oasis (`staging.oesl` → `world.opak`).
-* **Private Browser & One-Password Vault** — Includes a built-in Gecko web browser with split view, reader mode, ad/tracker blocking, and encrypted bookmarks. Everything sensitive — logins, social tokens, chats, journals, quests, and API keys — stays locked behind one master password in a KeePassXC-compatible `.kdbx` vault.
+* **AI Coding Helper & Cloud `/v1`** — Ask your AI to plan (`/plan`), edit files, search the web, and run commands using our built-in OpenHands coding harness with plan-deep → implement-fast routing and inline red/green diff logs. Runs offline on local models by default, or connects to any OpenAI-compatible `/v1` server (like [Inference Cooperative](https://inference.coop)) and switches back to local automatically if you go offline or run out of credits.
+* **Oasis 3D World & AI Modeling** — Explore a fast Rust + `wgpu` 3D world (`oasis-game`) and edit it in **Oasis Builder** (`packages/oasis/`) with open **Rhai scripting** (`scripts/*.rhai`, dedicated Scripts dock). Build rooms, outdoor landscapes, props, and characters just by talking to your AI — no fighting Blender menus! Connects `3D New Era AI` (rooms), offline `Terrain Studio` (outdoor worlds), `Blender MCP`, and `TRELLIS` (`snowzurfer/blender-tools`) directly into Oasis (`staging.oesl` → `world.opak`).
+* **Private Browser & One-Password Vault** — Includes a built-in Gecko web browser with split view, reader mode, ad/tracker blocking, and encrypted bookmarks. Everything sensitive — logins, social tokens, chats, journals, quests, Codex entries, and API keys — stays locked behind one master password in a KeePassXC-compatible `.kdbx` vault.
 
 ---
 

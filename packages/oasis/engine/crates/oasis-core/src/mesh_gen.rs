@@ -1,4 +1,4 @@
-use crate::glb_mesh::{GlbMesh, GlbVertex};
+use crate::glb_mesh::{GlbMesh, GlbMeshPart, GlbVertex};
 use crate::skeleton::CompiledSkeleton;
 use crate::texture_gen::ensure_default_skin_textures;
 use std::f32::consts::TAU;
@@ -8,6 +8,8 @@ use std::path::Path;
 struct GlbBuilder {
     vertices: Vec<GlbVertex>,
     indices: Vec<u32>,
+    /// Named material parts as `(name, index_start, index_count)`.
+    parts: Vec<(String, u32, u32)>,
     current_joint: u16,
 }
 
@@ -16,6 +18,7 @@ impl GlbBuilder {
         Self {
             vertices: Vec::new(),
             indices: Vec::new(),
+            parts: Vec::new(),
             current_joint: 0,
         }
     }
@@ -53,6 +56,18 @@ impl GlbBuilder {
         self.indices.push(a);
         self.indices.push(b);
         self.indices.push(c);
+    }
+
+    /// Begin a named material part: all triangles pushed until `end_part` are
+    /// recorded as one index range the renderer can shade separately.
+    fn begin_part(&mut self, name: &str) {
+        self.parts.push((name.to_string(), self.indices.len() as u32, 0));
+    }
+
+    fn end_part(&mut self) {
+        if let Some(p) = self.parts.last_mut() {
+            p.2 = self.indices.len() as u32 - p.1;
+        }
     }
 
     fn push_quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
@@ -292,6 +307,15 @@ impl GlbBuilder {
             vertices: self.vertices,
             indices: self.indices,
             morph_targets: Vec::new(),
+            parts: self
+                .parts
+                .into_iter()
+                .map(|(name, index_start, index_count)| GlbMeshPart {
+                    name,
+                    index_start,
+                    index_count,
+                })
+                .collect(),
         };
         mesh.compute_smooth_normals_and_tangents();
         mesh
@@ -723,6 +747,8 @@ pub fn gen_side_table_glb() -> GlbMesh {
 
 pub fn gen_candle_menorah_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
+    // Gold frame: base, trunk, arms, cups.
+    b.begin_part("gilded_frame");
     b.add_lathe_rings(
         &[
             ([0.0, 0.01, 0.0], 0.14, 0.12),
@@ -767,11 +793,12 @@ pub fn gen_candle_menorah_glb() -> GlbMesh {
         ],
         12,
     );
-    b.build()
-}
-
-pub fn gen_menorah_candles_glb() -> GlbMesh {
-    let mut b = GlbBuilder::new();
+    // Beeswax candles merged from the retired menorah_candles companion
+    // object: one on the center cup, one per arm, wick tops at 0.56/0.64 m
+    // meeting their flame emitters and lights.
+    // End the gold frame part before the wax begins.
+    b.end_part();
+    b.begin_part("wax");
     for (x, base_y) in [
         (0.0f32, 0.51),
         (-0.08, 0.43),
@@ -790,6 +817,7 @@ pub fn gen_menorah_candles_glb() -> GlbMesh {
             12,
         );
     }
+    b.end_part();
     b.build()
 }
 
@@ -1179,59 +1207,6 @@ pub fn gen_pool_slime_glb() -> GlbMesh {
     b.build()
 }
 
-pub fn gen_ember_wisp_glb() -> GlbMesh {
-    let mut b = GlbBuilder::new();
-    // Glowing diamond-faceted core + 4 swept flame-fin blades
-    b.add_lathe_rings(
-        &[
-            ([0.0, 0.12, 0.0], 0.02, 0.02),
-            ([0.0, 0.24, 0.0], 0.14, 0.14),
-            ([0.0, 0.38, 0.0], 0.18, 0.18),
-            ([0.0, 0.54, 0.0], 0.10, 0.10),
-            ([0.0, 0.66, 0.0], 0.02, 0.02),
-        ],
-        8,
-    );
-    for i in 0..4 {
-        let ang = (i as f32) * std::f32::consts::FRAC_PI_2;
-        let (sa, ca) = ang.sin_cos();
-        let r = 0.22;
-        b.add_swept_tube(
-            &[
-                [ca * 0.12, 0.22, sa * 0.12],
-                [ca * r, 0.34, sa * r],
-                [ca * (r * 0.85), 0.52, sa * (r * 0.85)],
-                [ca * 0.06, 0.64, sa * 0.06],
-            ],
-            &[0.026, 0.036, 0.024, 0.008],
-            6,
-        );
-    }
-    b.build()
-}
-
-pub fn gen_basalt_construct_glb() -> GlbMesh {
-    let mut b = GlbBuilder::new();
-    // Sturdy hexagonal stone golem: legs, broad basalt torso, pauldrons, visor head, heavy forearms
-    b.add_box([-0.15, 0.22, 0.0], [0.18, 0.44, 0.22]);
-    b.add_box([0.15, 0.22, 0.0], [0.18, 0.44, 0.22]);
-    b.add_lathe_rings(
-        &[
-            ([0.0, 0.42, 0.0], 0.22, 0.17),
-            ([0.0, 0.66, 0.0], 0.30, 0.22),
-            ([0.0, 0.90, 0.0], 0.32, 0.24),
-            ([0.0, 0.98, 0.0], 0.22, 0.18),
-        ],
-        6,
-    );
-    b.add_box([0.0, 1.09, 0.02], [0.28, 0.22, 0.28]);
-    b.add_box([-0.37, 0.86, 0.0], [0.22, 0.22, 0.26]);
-    b.add_box([0.37, 0.86, 0.0], [0.22, 0.22, 0.26]);
-    b.add_box([-0.39, 0.56, 0.04], [0.18, 0.42, 0.20]);
-    b.add_box([0.39, 0.56, 0.04], [0.18, 0.42, 0.20]);
-    b.build()
-}
-
 pub fn gen_basalt_cairn_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
     // Clustered mineral stones (AlSi + Fe + Ex) for harvesting
@@ -1370,8 +1345,8 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
         (core_m.join("furniture/ember_brazier.glb"), gen_ember_brazier_glb().to_glb_bytes()),
         (core_m.join("furniture/lounge.glb"), gen_lounge_glb().to_glb_bytes()),
         (core_m.join("furniture/side_table.glb"), gen_side_table_glb().to_glb_bytes()),
-        (core_m.join("furniture/candle_menorah.glb"), gen_candle_menorah_glb().to_glb_bytes()),
-        (core_m.join("furniture/menorah_candles.glb"), gen_menorah_candles_glb().to_glb_bytes()),
+        // Sculpted menorah (data/oasis/dcc_staging/objects/sculpt_menorah.py + escritor_menorah.py) —
+        // no longer generated here so init_assets cannot overwrite it.
         (core_m.join("furniture/wall_sconce.glb"), gen_wall_sconce_glb().to_glb_bytes()),
         (core_m.join("furniture/display_mount.glb"), gen_display_mount_glb().to_glb_bytes()),
         (core_m.join("weapons/runed_warhammer.glb"), gen_warhammer_glb(skel.as_ref()).to_glb_bytes()),
@@ -1382,8 +1357,6 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
         (core_m.join("armor/silk_sanctuary_wrap.glb"), crate::actor_sculpt::gen_silk_wrap_glb(false, skel.as_ref()).to_glb_bytes()),
         (core_m.join("armor/silk_wrap_folded.glb"), gen_folded_silk_wrap_glb().to_glb_bytes()),
         (core_m.join("monsters/pool_slime.glb"), gen_pool_slime_glb().to_glb_bytes()),
-        (core_m.join("monsters/ember_wisp.glb"), gen_ember_wisp_glb().to_glb_bytes()),
-        (core_m.join("monsters/basalt_construct.glb"), gen_basalt_construct_glb().to_glb_bytes()),
         (core_m.join("props/basalt_cairn.glb"), gen_basalt_cairn_glb().to_glb_bytes()),
         (core_m.join("architecture/stone_door.glb"), gen_stone_door_glb().to_glb_bytes()),
         (core_m.join("actors/humanoid/female_body.glb"), crate::actor_sculpt::gen_stylized_humanoid_body_glb(true, skel.as_ref()).to_glb_bytes()),
@@ -1465,7 +1438,6 @@ mod tests {
             gen_lounge_glb(),
             gen_side_table_glb(),
             gen_candle_menorah_glb(),
-            gen_menorah_candles_glb(),
             gen_wall_sconce_glb(),
             gen_display_mount_glb(),
             gen_warhammer_glb(None),
@@ -1474,8 +1446,6 @@ mod tests {
             gen_sebile_wings_glb(None),
             gen_folded_silk_wrap_glb(),
             gen_pool_slime_glb(),
-            gen_ember_wisp_glb(),
-            gen_basalt_construct_glb(),
             gen_basalt_cairn_glb(),
             gen_stone_door_glb(),
         ] {
@@ -1487,6 +1457,19 @@ mod tests {
                 assert!(v.tangent.iter().all(|x| x.is_finite()));
             }
         }
+
+        // Merged menorah: the seven beeswax candles now ride in the frame
+        // mesh itself; the center wick tops out just above 0.63 m local.
+        let menorah = gen_candle_menorah_glb();
+        let menorah_max_y = menorah
+            .vertices
+            .iter()
+            .map(|v| v.pos[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            menorah_max_y > 0.63,
+            "merged candle menorah lost its candle tops, max_y={menorah_max_y}"
+        );
 
         let sword = gen_short_sword_glb();
         let min_y = sword.vertices.iter().map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);

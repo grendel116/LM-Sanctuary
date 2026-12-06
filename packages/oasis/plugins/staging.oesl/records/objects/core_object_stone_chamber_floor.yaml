@@ -1,0 +1,37 @@
+record_type: Prefab
+override: core:object_stone_chamber_floor
+data:
+  mesh_path: meshes/forged/object_stone_chamber_floor_cf33d302.glb
+  dimensions_m:
+  - 17.22
+  - 7.48
+  - 16.03
+  parts:
+    slab:
+      material_mg:
+        AlSi: 120000000
+        Si: 40000000
+        Ca: 20000000
+      pigment_rgb:
+      - 0.24
+      - 0.25
+      - 0.31
+      diffuse_map: textures/forged/stone_chamber_diffuse.png
+      normal_map: textures/forged/stone_chamber_normal.png
+      pbr_map: textures/forged/stone_chamber_pbr.png
+    walls_and_vault:
+      material_mg:
+        AlSi: 180000000
+        Ca: 45000000
+      pigment_rgb:
+      - 0.2
+      - 0.21
+      - 0.27
+    stone_rim:
+      material_mg:
+        Ca: 35000000
+        Si: 15000000
+      pigment_rgb:
+      - 0.28
+      - 0.3
+      - 0.36

@@ -1284,9 +1284,11 @@ def oasis_ck_forge3d_import_glb():
         from oasis.forge3d import (
             _decode_b64,
             apply_forged_assets_to_record,
+            extract_glb_textures,
             normalize_rgba_png_bytes,
             short_content_hash,
             validate_glb_bytes,
+            write_texture_maps_to_staging,
         )
 
         body = request.get_json(silent=True) or {}
@@ -1300,12 +1302,13 @@ def oasis_ck_forge3d_import_glb():
 
         glb_raw: bytes | None = None
         auto_dims: list[float] | None = None
+        maps: dict[str, bytes] = {}
         if body.get("glb_base64"):
             glb_raw = _decode_b64(str(body.get("glb_base64") or ""))
             _nv, auto_dims = validate_glb_bytes(glb_raw)
+            maps.update(extract_glb_textures(glb_raw))
 
         maps_dict = body.get("maps") if isinstance(body.get("maps"), dict) else {}
-        maps: dict[str, bytes] = {}
         for dict_key, b64_key, suffix in (
             ("diffuse", "diffuse_png_base64", "d"),
             ("normal", "normal_png_base64", "n"),
@@ -1341,14 +1344,7 @@ def oasis_ck_forge3d_import_glb():
                 mesh_disk.parent.mkdir(parents=True, exist_ok=True)
                 mesh_disk.write_bytes(glb_raw)
 
-            vpaths: dict[str, str | None] = {"d": None, "n": None, "pbr": None, "e": None}
-            for suffix, raw_png in maps.items():
-                th = short_content_hash(raw_png)
-                vp = f"textures/forged/{slug}_{th}_{suffix}.png"
-                tp = staging_dir / vp
-                tp.parent.mkdir(parents=True, exist_ok=True)
-                tp.write_bytes(raw_png)
-                vpaths[suffix] = vp
+            vpaths = write_texture_maps_to_staging(staging_dir, slug, maps)
 
             apply_forged_assets_to_record(
                 editor_id=editor_id,
@@ -1376,6 +1372,127 @@ def oasis_ck_forge3d_import_glb():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/ck/forge3d/bake_pbr", methods=["POST"])
+def oasis_ck_forge3d_bake_pbr():
+    """Headless Cycles PBR atlas bake for an existing Form's mesh (or staged .blend/.glb)."""
+    try:
+        import tempfile
+        from oasis.forge3d import (
+            _slug,
+            apply_forged_assets_to_record,
+            bake_pbr_maps_headless,
+            prepare_oasis_glb_bytes,
+            short_content_hash,
+            write_texture_maps_to_staging,
+        )
+        from shell.paths import REPO_ROOT
+
+        body = request.get_json(silent=True) or {}
+        editor_id = str(body.get("editor_id") or "").strip()
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        if not editor_id:
+            raise ValueError("editor_id is required")
+
+        payload = _read_opak_payload()
+        all_records = payload.get("records", [])
+        existing = next((r for r in all_records if r.get("editor_id") == editor_id and not r.get("deleted")), None)
+        if not existing:
+            raise ValueError(f"Record '{editor_id}' not found")
+
+        resolution = int(body.get("resolution") or 1024)
+        ao_distance = float(body.get("ao_distance") or 0.45)
+        samples = int(body.get("samples") or 32)
+        repack_uvs = bool(body.get("repack_uvs", False))
+
+        src_path_raw = str(body.get("input_path") or "").strip()
+        if src_path_raw:
+            cand = Path(src_path_raw).expanduser()
+            src_path = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
+        else:
+            mesh_rel = str((existing.get("data") or {}).get("mesh_path") or "").replace("\\", "/").lstrip("/")
+            if not mesh_rel:
+                raise ValueError(f"Record '{editor_id}' has no mesh_path to bake")
+            src_path = next(
+                (
+                    p
+                    for p in (
+                        PLUGINS_DIR / "staging.oesl" / mesh_rel,
+                        PLUGINS_DIR / "sanctuary.oesp" / mesh_rel,
+                        PLUGINS_DIR / "core.oesm" / mesh_rel,
+                    )
+                    if p.is_file()
+                ),
+                PLUGINS_DIR / "core.oesm" / mesh_rel,
+            )
+        if not src_path.is_file():
+            raise ValueError(f"Mesh/blend source not found: {src_path}")
+
+        slug = _slug(editor_id)
+        with tempfile.TemporaryDirectory(prefix="oasis_bake_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            out_glb = tmp_root / f"{slug}_baked.glb"
+            bake_info = bake_pbr_maps_headless(
+                input_path=src_path,
+                out_dir=tmp_root,
+                slug=slug,
+                resolution=resolution,
+                ao_distance=ao_distance,
+                samples=samples,
+                repack_uvs=repack_uvs,
+                export_glb_path=out_glb,
+            )
+            maps = {
+                "d": Path(bake_info["diffuse_path"]).read_bytes(),
+                "n": Path(bake_info["normal_path"]).read_bytes(),
+                "pbr": Path(bake_info["pbr_path"]).read_bytes(),
+            }
+            baked_glb_bytes, _vc, dims, _parts = prepare_oasis_glb_bytes(
+                out_glb.read_bytes(), ground_y=bool(body.get("ground_y", True))
+            )
+
+        def _do_stage_bake() -> dict[str, Any]:
+            staging_dir = _ensure_staging_plugin()
+            mesh_vpath: str | None = None
+            if bake_info.get("uvs_generated") or repack_uvs or src_path_raw:
+                mh = short_content_hash(baked_glb_bytes)
+                mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
+                mp = staging_dir / mesh_vpath
+                mp.parent.mkdir(parents=True, exist_ok=True)
+                mp.write_bytes(baked_glb_bytes)
+            vpaths = write_texture_maps_to_staging(staging_dir, slug, maps)
+            apply_forged_assets_to_record(
+                editor_id=editor_id,
+                item_class=str((existing.get("data") or {}).get("item_class") or "Furniture"),
+                primary_element="AlSi",
+                mass_mg=2500000,
+                dimensions_m=dims if mesh_vpath else None,
+                mesh_vpath=mesh_vpath,
+                diffuse_vpath=vpaths["d"],
+                normal_vpath=vpaths["n"],
+                pbr_vpath=vpaths["pbr"],
+                existing_records=all_records,
+                ensure_staging_fn=_ensure_staging_plugin,
+                next_local_id_fn=_next_staging_local_id,
+                safe_stem_fn=_safe_file_stem,
+            )
+            return {"mesh_vpath": mesh_vpath, "texture_vpaths": {k: v for k, v in vpaths.items() if v}}
+
+        staged = _run_staging_tx(_do_stage_bake)
+        return jsonify({
+            "ok": True,
+            "editor_id": editor_id,
+            "backend": bake_info.get("backend"),
+            "resolution": bake_info.get("resolution"),
+            "uvs_generated": bake_info.get("uvs_generated"),
+            **staged,
+            **build_ck_catalog(cell_id=cell_id),
+        })
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/ck/forge3d/import_cell_glb", methods=["POST"])
 def oasis_ck_forge3d_import_cell_glb():
     try:
@@ -1385,7 +1502,7 @@ def oasis_ck_forge3d_import_cell_glb():
             raw_eid = str(request.form.get("cell_editor_id") or request.form.get("editor_id") or "").strip()
             display_name = str(request.form.get("display_name") or "").strip()
             interior = str(request.form.get("interior") or "true").strip().lower() not in ("false", "0", "no")
-            primary_el = str(request.form.get("primary_element") or "SiO2").strip() or "SiO2"
+            primary_el = str(request.form.get("primary_element") or "AlSi").strip() or "AlSi"
             upload = request.files.get("file") or request.files.get("glb")
             if upload is None:
                 raise ValueError("Missing multipart 'file' (.glb)")
@@ -1396,12 +1513,15 @@ def oasis_ck_forge3d_import_cell_glb():
             raw_eid = str(body.get("cell_editor_id") or body.get("editor_id") or "").strip()
             display_name = str(body.get("display_name") or "").strip()
             interior = bool(body.get("interior", True))
-            primary_el = str(body.get("primary_element") or "SiO2").strip() or "SiO2"
+            primary_el = str(body.get("primary_element") or "AlSi").strip() or "AlSi"
             water_pool = body.get("water_pool") if isinstance(body.get("water_pool"), dict) else None
             if body.get("glb_base64"):
                 glb_raw = _decode_b64(str(body.get("glb_base64") or ""))
             elif body.get("glb_path"):
-                p = Path(str(body["glb_path"])).expanduser().resolve()
+                from shell.paths import REPO_ROOT
+
+                cand = Path(str(body["glb_path"])).expanduser()
+                p = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
                 if not p.is_file():
                     raise ValueError(f"GLB file not found: {p}")
                 glb_raw = p.read_bytes()

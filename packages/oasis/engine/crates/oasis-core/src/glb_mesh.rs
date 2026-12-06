@@ -36,6 +36,17 @@ pub struct GlbMesh {
     pub vertices: Vec<GlbVertex>,
     pub indices: Vec<u32>,
     pub morph_targets: Vec<MorphTarget>,
+    /// Named material parts as `(name, index_start, index_count)`. Empty means
+    /// the whole mesh is one part; the renderer falls back to the aggregate
+    /// composition material.
+    pub parts: Vec<GlbMeshPart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlbMeshPart {
+    pub name: String,
+    pub index_start: u32,
+    pub index_count: u32,
 }
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
@@ -90,6 +101,9 @@ struct GltfPrimitive {
     indices: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     targets: Vec<BTreeMap<String, usize>>,
+    /// Oasis material-part name, carries through GLB round-trips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -471,6 +485,14 @@ impl GlbMesh {
                     attributes,
                     indices: idx_acc,
                     targets,
+                    name: if self.parts.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            serde_json::to_string(&self.parts)
+                                .expect("serialize oasis mesh parts"),
+                        )
+                    },
                 }],
                 extras: if target_names.is_empty() {
                     None
@@ -671,10 +693,16 @@ impl GlbMesh {
         }
 
         let needs_frame = !prim.attributes.contains_key("NORMAL") || !prim.attributes.contains_key("TANGENT");
+        let parts = prim
+            .name
+            .as_ref()
+            .and_then(|n| serde_json::from_str::<Vec<GlbMeshPart>>(n).ok())
+            .unwrap_or_default();
         let mut out = Self {
             vertices,
             indices,
             morph_targets,
+            parts,
         };
         if needs_frame {
             out.compute_smooth_normals_and_tangents();
@@ -700,6 +728,11 @@ mod tests {
                 name: "Athletic".to_string(),
                 pos_deltas: vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.1, 0.0]],
             }],
+            parts: vec![GlbMeshPart {
+                name: "test_part".to_string(),
+                index_start: 0,
+                index_count: 3,
+            }],
         };
         mesh.compute_smooth_normals_and_tangents();
         let bytes = mesh.to_glb_bytes();
@@ -709,6 +742,9 @@ mod tests {
         assert_eq!(parsed.vertices[0].joints, [1, 2, 0, 0]);
         assert_eq!(parsed.morph_targets.len(), 1);
         assert_eq!(parsed.morph_targets[0].name, "Athletic");
+        assert_eq!(parsed.parts.len(), 1);
+        assert_eq!(parsed.parts[0].name, "test_part");
+        assert_eq!((parsed.parts[0].index_start, parsed.parts[0].index_count), (0, 3));
         let morphed = parsed.evaluate_morph_weights(&BTreeMap::from([("Athletic".to_string(), 1.0)]));
         assert!((morphed[1].pos[0] - 1.2).abs() < 1e-5);
     }
@@ -716,6 +752,7 @@ mod tests {
     #[test]
     fn morph_weight_map_composes_independent_targets_and_clamps_weights() {
         let mesh = GlbMesh {
+            parts: Vec::new(),
             vertices: vec![GlbVertex::default()],
             indices: vec![],
             morph_targets: vec![

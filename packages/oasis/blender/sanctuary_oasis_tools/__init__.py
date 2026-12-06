@@ -6,7 +6,7 @@ from pathlib import Path
 import bpy  # type: ignore[import-not-found]
 from bpy.app.handlers import persistent  # type: ignore[import-not-found]
 
-from . import anim_ops, mesh_ops, oasis_io, rig_ops
+from . import anim_ops, mesh_ops, oasis_io, rig_ops, tex_ops
 
 
 _SAVING_YAML_GUARD = False
@@ -92,9 +92,13 @@ class SANCTUARY_PT_main_panel(bpy.types.Panel):
         box_anim.prop(scene, "sanctuary_sample_step", text="Sample Step (frames)")
 
         box_mesh = layout.box()
-        box_mesh.label(text="3. Character Models & Textures", icon="MESH_CUBE")
+        box_mesh.label(text="3. Meshes & PBR Textures", icon="MESH_CUBE")
         box_mesh.prop(scene, "sanctuary_mesh_export_relpath", text="Staging Path")
         box_mesh.operator("sanctuary.export_glb", icon="EXPORT")
+        row_b = box_mesh.row(align=True)
+        row_b.prop(scene, "sanctuary_bake_resolution", text="Size")
+        row_b.prop(scene, "sanctuary_bake_ao_distance", text="AO (m)")
+        box_mesh.operator("sanctuary.bake_pbr_maps", icon="RENDER_STILL")
 
         box_pack = layout.box()
         box_pack.label(text="4. Build & Test in Game", icon="PACKAGE")
@@ -109,6 +113,7 @@ _CLASSES = (
     anim_ops.SANCTUARY_OT_export_clip,
     anim_ops.SANCTUARY_OT_offset_bone_keys,
     mesh_ops.SANCTUARY_OT_export_glb,
+    tex_ops.SANCTUARY_OT_bake_pbr_maps,
     mesh_ops.SANCTUARY_OT_pack_world,
     mesh_ops.SANCTUARY_OT_sculpt_grab_stroke,
     SANCTUARY_PT_main_panel,
@@ -147,6 +152,23 @@ def register() -> None:
         description="Relative path inside packages/oasis/plugins/staging.oesl/",
         default="meshes/actors/humanoid/female_body.glb",
     )
+    bpy.types.Scene.sanctuary_bake_resolution = bpy.props.EnumProperty(
+        name="Bake Resolution",
+        description="Pixel size of baked Oasis Diffuse, Normal, and PBR (R=SSS, G=Roughness, B=AO) PNGs",
+        items=[
+            ("512", "512", "Fast prop atlas (512x512)"),
+            ("1024", "1024", "Standard prop atlas (1024x1024)"),
+            ("2048", "2048", "Hero / room atlas (2048x2048)"),
+        ],
+        default="1024",
+    )
+    bpy.types.Scene.sanctuary_bake_ao_distance = bpy.props.FloatProperty(
+        name="AO Distance (m)",
+        description="Crevice ambient occlusion ray distance in meters (0.45 props, 0.95 rooms)",
+        default=0.45,
+        min=0.05,
+        max=5.0,
+    )
     if _on_blend_saved not in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.append(_on_blend_saved)
 
@@ -155,6 +177,8 @@ def unregister() -> None:
     if _on_blend_saved in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.remove(_on_blend_saved)
     for prop in (
+        "sanctuary_bake_ao_distance",
+        "sanctuary_bake_resolution",
         "sanctuary_mesh_export_relpath",
         "sanctuary_sample_step",
         "sanctuary_clip_name",

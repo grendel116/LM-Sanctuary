@@ -3,6 +3,8 @@ import { createEmbedCard } from '#fediverse/components/EmbedCard.js';
 import { createComposerMediaEditor } from '#fediverse/components/MediaAttachment.js';
 import { createReplyContextBlock } from '#fediverse/components/PostCard.js';
 import { createClassicModalDialog, showAlert } from '#shell/components/SanctuaryDialog.js';
+import { mountCodexBlockEditor } from '#shell/components/CodexBlockEditor.js';
+import { isVaultLockedError, saveEntry } from '#shell/queries/codexClient.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import { BLUESKY_MAX_GRAPHEMES, MASTODON_MAX_CHARS } from '#shell/constants/endpoints.js';
 import { shrinkImageBlobForCrosspost } from '#fediverse/app/crosspostImageResize.js';
@@ -395,9 +397,13 @@ export async function publishOrganicPost({
  * Mount the unified New Post dialog (<dialog class="classic-modal-dialog">).
  * Single organic Post button publishes across all signed-in networks without per-post toggles.
  */
-export function mountComposeModal(hostEl, { onPublished } = {}) {
+export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}) {
   const doc = globalThis.document;
   let viewingDrafts = false;
+  let composeMode = 'post';
+  let articleTitle = '';
+  let articleBlocks = [];
+  let articleEditorHandle = null;
   let draftsList = [];
   let lastPreviewTargetUrl = '';
   let lastRenderedLinkCardSig = '';
@@ -443,6 +449,7 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
     closedBy: 'any',
     onClose: () => {
       viewingDrafts = false;
+      composeMode = 'post';
       dismissCompose();
     },
   });
@@ -475,6 +482,31 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
   countsEl.setAttribute('aria-live', 'polite');
 
   header.append(cancelBtn, titleEl, countsEl);
+
+  const modeTabsBar = doc.createElement('div');
+  modeTabsBar.className = 'codex-underline-tabs compose-mode-tabs';
+  const postModeTab = doc.createElement('button');
+  postModeTab.type = 'button';
+  postModeTab.className = 'codex-underline-tab compose-mode-tab is-active';
+  postModeTab.dataset.composeMode = 'post';
+  postModeTab.textContent = 'Post';
+  const articleModeTab = doc.createElement('button');
+  articleModeTab.type = 'button';
+  articleModeTab.className = 'codex-underline-tab compose-mode-tab';
+  articleModeTab.dataset.composeMode = 'article';
+  articleModeTab.textContent = 'Article';
+  modeTabsBar.append(postModeTab, articleModeTab);
+
+  postModeTab.addEventListener('click', () => {
+    composeMode = 'post';
+    syncUi(composeStore.get(), authStore.get());
+  });
+  articleModeTab.addEventListener('click', () => {
+    composeMode = 'article';
+    viewingDrafts = false;
+    syncUi(composeStore.get(), authStore.get());
+    articleTitleInput.focus?.();
+  });
 
   const body = doc.createElement('div');
   body.className = 'compose-sheet-body';
@@ -869,6 +901,44 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
   draftsBody.className = 'compose-drafts-view';
   draftsBody.hidden = true;
 
+  const articleBody = doc.createElement('div');
+  articleBody.className = 'compose-article-body';
+  articleBody.hidden = true;
+
+  const articleTitleInput = doc.createElement('input');
+  articleTitleInput.type = 'text';
+  articleTitleInput.className = 'codex-inline-title compose-article-title';
+  articleTitleInput.placeholder = 'Article title...';
+  articleTitleInput.setAttribute('aria-label', 'Article title');
+  articleTitleInput.addEventListener('input', () => {
+    articleTitle = articleTitleInput.value;
+    syncUi(composeStore.get(), authStore.get());
+  });
+
+  const articleEditorHost = doc.createElement('div');
+  articleEditorHost.className = 'compose-article-editor';
+  articleBody.append(articleTitleInput, articleEditorHost);
+
+  function resetArticleComposer() {
+    articleTitle = '';
+    articleTitleInput.value = '';
+    articleBlocks = [];
+    articleEditorHandle?.destroy?.();
+    articleEditorHandle = null;
+  }
+
+  function ensureArticleEditor() {
+    if (articleEditorHandle) return;
+    articleEditorHandle = mountCodexBlockEditor(articleEditorHost, {
+      blocks: articleBlocks,
+      onChange: (next) => {
+        articleBlocks = next;
+        const ready = Boolean(articleTitle.trim() || articleBlocks.some((b) => String(b.text || '').trim()));
+        publishBtn.classList.toggle('is-ready', ready);
+      },
+    });
+  }
+
   const footer = doc.createElement('footer');
   footer.className = 'compose-sheet-footer';
 
@@ -898,7 +968,7 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
   publishBtn.textContent = 'Post';
 
   footer.append(footerLeft, statusLine, publishBtn);
-  modal.card.append(header, body, draftsBody, footer);
+  modal.card.append(header, modeTabsBar, body, draftsBody, articleBody, footer);
   hostEl.appendChild(modal.dialog);
 
   const renderedThreadRows = new Map();
@@ -1153,7 +1223,49 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
     }, 180);
   }
 
+  async function publishArticle() {
+    const cleanTitle = articleTitle.trim() || 'Untitled Article';
+    const cleanBlocks = articleBlocks.filter((b) => b.kind === 'divider' || String(b.text || '').trim());
+    if (!articleTitle.trim() && cleanBlocks.length === 0) {
+      statusLine.textContent = 'Write a title or content first.';
+      return;
+    }
+    publishBtn.disabled = true;
+    statusLine.textContent = '';
+    const slug = `article_${Date.now().toString(36)}`;
+    const id = `codex:article:${slug}`;
+    try {
+      const saved = await saveEntry(id, {
+        id,
+        kind: 'article',
+        domain: 'codex',
+        parent_id: null,
+        title: cleanTitle,
+        tags: [],
+        properties: {},
+        visibility: ['private'],
+        blocks: cleanBlocks,
+        payload: {},
+      });
+      resetArticleComposer();
+      composeMode = 'post';
+      closeCompose();
+      modal.close();
+      await onArticleCreated?.(saved?.entry?.id || id);
+    } catch (err) {
+      statusLine.textContent = isVaultLockedError(err)
+        ? 'Vault is locked — unlock your .kdbx vault to create an article.'
+        : (err?.message || 'Failed to create article.');
+    } finally {
+      publishBtn.disabled = false;
+    }
+  }
+
   async function publishAll() {
+    if (composeMode === 'article') {
+      await publishArticle();
+      return;
+    }
     if (composeStore.get().submitting) return;
     clearPendingLinkPreview();
     const s = composeStore.get();
@@ -1261,18 +1373,31 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
 
     const extraItems = Array.isArray(s.threadItems) ? s.threadItems : [];
     const wasBodyHidden = Boolean(body.hidden);
-    titleEl.textContent = viewingDrafts ? 'Drafts' : (s.replyTo ? 'Reply' : 'New post');
-    publishBtn.textContent = s.replyTo ? 'Reply' : 'Post';
+    const isArticle = composeMode === 'article' && !s.replyTo && !viewingDrafts;
+    modeTabsBar.hidden = Boolean(s.replyTo || viewingDrafts);
+    postModeTab.classList.toggle('is-active', !isArticle);
+    articleModeTab.classList.toggle('is-active', isArticle);
+    if (isArticle) {
+      ensureArticleEditor();
+    }
+    titleEl.textContent = viewingDrafts ? 'Drafts' : (isArticle ? 'New article' : (s.replyTo ? 'Reply' : 'New post'));
+    publishBtn.textContent = isArticle ? 'Create Article' : (s.replyTo ? 'Reply' : 'Post');
     textarea.placeholder = s.replyTo ? 'Write your reply...' : "What's new?";
     cancelBtn.textContent = viewingDrafts ? '← Back' : 'Cancel';
-    countsEl.hidden = viewingDrafts;
-    body.hidden = viewingDrafts;
+    countsEl.hidden = viewingDrafts || isArticle;
+    body.hidden = viewingDrafts || isArticle;
     draftsBody.hidden = !viewingDrafts;
+    articleBody.hidden = !isArticle;
     publishBtn.hidden = viewingDrafts;
-    saveDraftBtn.hidden = viewingDrafts;
+    saveDraftBtn.hidden = viewingDrafts || isArticle;
+    viewDraftsBtn.hidden = isArticle;
     viewDraftsBtn.classList.toggle('is-active', viewingDrafts);
     if (viewingDrafts) {
       renderDraftsView();
+    }
+    if (isArticle) {
+      const artReady = Boolean(articleTitle.trim() || articleBlocks.some((b) => String(b.text || '').trim()));
+      publishBtn.classList.toggle('is-ready', artReady);
     }
 
     if (s.replyTo) {
@@ -1387,7 +1512,9 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
     );
     saveDraftBtn.disabled = !hasAnyContent || Boolean(s.submitting);
 
-    const ready = (s.text.trim().length > 0 || s.mediaAttachments.length > 0) && !overMastodonLimit && !s.submitting;
+    const ready = composeMode === 'article'
+      ? Boolean(articleTitle.trim() || articleBlocks.some((b) => String(b.text || '').trim()))
+      : ((s.text.trim().length > 0 || s.mediaAttachments.length > 0) && !overMastodonLimit && !s.submitting);
     publishBtn.classList.toggle('is-ready', ready);
 
     const hasMedia = s.mediaAttachments.length > 0;
@@ -1494,6 +1621,7 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
     }
     if (!s.isOpen && modal.dialog.open) {
       viewingDrafts = false;
+      composeMode = 'post';
       clearPendingLinkPreview();
       emojiPicker.close();
       modal.close();
@@ -1509,6 +1637,7 @@ export function mountComposeModal(hostEl, { onPublished } = {}) {
     open: () => modal.open(),
     close: () => closeCompose(),
     destroy: () => {
+      articleEditorHandle?.destroy?.();
       clearPendingLinkPreview();
       unsubCompose();
       unsubAuth();

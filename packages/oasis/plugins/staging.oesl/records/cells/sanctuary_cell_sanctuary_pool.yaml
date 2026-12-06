@@ -472,12 +472,8 @@ data:
     initial_temp_k: null
     posture: sitting_poolside
     body_morphs:
-      Petite: 0.4
-      Regular: 0.0
-      Athletic: 0.0
-      Chubby: 0.0
-      Lusty: 0.0
-      Luscious: 0.7
+      Luscious: 0.42
+      Regular: 1.0
     disabled: false
     plane: 0
     is_roof: false

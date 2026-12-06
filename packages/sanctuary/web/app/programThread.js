@@ -383,7 +383,7 @@ export function mountProgramThread(containerEl, {
 
   function syncPlaceholder() {
     if (connectionStore.get().mode === 'online' && sessionStore.get().vaultLocked) {
-      textarea.placeholder = 'Unlock .kdbx vault to continue…';
+      textarea.placeholder = '';
       return;
     }
     if (impersonating) {

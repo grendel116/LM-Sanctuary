@@ -49,6 +49,125 @@ function buildGoogleCalendarUrl(quest) {
 }
 
 /**
+ * Render a single Quest card with Complete, Delete, Google Calendar, and Export .ics actions.
+ */
+export function createQuestCardElement(
+  doc,
+  q,
+  { sessionId = 'default', onCompleted, onDeleted } = {}
+) {
+  const card = doc.createElement('div');
+  card.className = 'list-entry-row quest-card';
+
+  const top = doc.createElement('div');
+  top.className = 'list-entry-header';
+
+  const qTitle = doc.createElement('h4');
+  qTitle.className = 'quest-card-title';
+  qTitle.textContent = q.title || 'Quest';
+
+  const acts = doc.createElement('div');
+  acts.className = 'row-icon-actions';
+
+  const doneBtn = doc.createElement('button');
+  doneBtn.type = 'button';
+  doneBtn.className = 'row-icon-btn success';
+  doneBtn.title = 'Complete Quest';
+  doneBtn.setAttribute('aria-label', `Complete ${q.title || 'quest'}`);
+  doneBtn.innerHTML = CHECK_SVG;
+  doneBtn.addEventListener('click', async () => {
+    try {
+      await completeQuest(q.id, sessionId);
+      await onCompleted?.(q);
+    } catch (err) {
+      showAlert('Error', `Error completing quest: ${err?.message || 'unknown error'}`);
+    }
+  });
+
+  const delBtn = doc.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'row-icon-btn danger';
+  delBtn.title = 'Delete Quest';
+  delBtn.setAttribute('aria-label', `Delete ${q.title || 'quest'}`);
+  delBtn.innerHTML = TRASH_SVG;
+  delBtn.addEventListener('click', () => {
+    showConfirm(
+      'Delete Quest',
+      'Permanently delete this quest? Your program will not be notified.',
+      async () => {
+        await deleteQuest(q.id);
+        await onDeleted?.(q);
+      }
+    );
+  });
+
+  acts.append(doneBtn, delBtn);
+  top.append(qTitle, acts);
+  card.appendChild(top);
+
+  const metaRow = doc.createElement('div');
+  metaRow.className = 'quest-meta-row';
+
+  if (q.location) {
+    const locPill = doc.createElement('span');
+    locPill.className = 'quest-meta-pill';
+    const locText = doc.createElement('span');
+    locText.textContent = q.location;
+    locPill.innerHTML = PIN_SVG;
+    locPill.appendChild(locText);
+    metaRow.appendChild(locPill);
+  }
+
+  const duePill = doc.createElement('span');
+  duePill.className = 'quest-meta-pill';
+  const dueText = doc.createElement('span');
+  dueText.textContent = formatQuestTargetDate(q.due);
+  duePill.innerHTML = CLOCK_SVG;
+  duePill.appendChild(dueText);
+  metaRow.appendChild(duePill);
+  card.appendChild(metaRow);
+
+  const objs = Array.isArray(q.objectives) ? q.objectives.filter(Boolean) : [];
+  if (objs.length === 1) {
+    const p = doc.createElement('p');
+    p.className = 'quest-objective-single';
+    p.textContent = objs[0];
+    card.appendChild(p);
+  } else if (objs.length > 1) {
+    const ul = doc.createElement('ul');
+    ul.className = 'classic-quest-objectives';
+    for (const obj of objs) {
+      const li = doc.createElement('li');
+      li.textContent = obj;
+      ul.appendChild(li);
+    }
+    card.appendChild(ul);
+  }
+
+  const calFooter = doc.createElement('div');
+  calFooter.className = 'quest-card-footer';
+
+  const gcalLink = doc.createElement('a');
+  gcalLink.href = buildGoogleCalendarUrl(q);
+  gcalLink.target = '_blank';
+  gcalLink.rel = 'noopener noreferrer';
+  gcalLink.className = 'edit-btn edit-cancel-btn';
+  gcalLink.innerHTML = `${CAL_SVG}<span>Google Calendar</span>`;
+
+  const icsBtn = doc.createElement('button');
+  icsBtn.type = 'button';
+  icsBtn.className = 'edit-btn edit-cancel-btn';
+  icsBtn.innerHTML = `${ICS_SVG}<span>Export .ics</span>`;
+  icsBtn.addEventListener('click', () => {
+    void downloadNodeFile(`/api/quests/${encodeURIComponent(q.id)}/download`, `${q.id}.ics`);
+  });
+
+  calFooter.append(gcalLink, icsBtn);
+  card.appendChild(calFooter);
+  return card;
+}
+
+/**
  * Classic Quest Log modal with Google Calendar link, VALARM .ics export, Complete, and Delete actions.
  */
 export function openQuestModal({ sessionId = 'default', onQuestCompleted } = {}) {
@@ -88,118 +207,16 @@ export function openQuestModal({ sessionId = 'default', onQuestCompleted } = {})
       }
 
       listEl.replaceChildren(
-        ...quests.map((q) => {
-          const card = doc.createElement('div');
-          card.className = 'list-entry-row quest-card';
-
-          const top = doc.createElement('div');
-          top.className = 'list-entry-header';
-
-          const qTitle = doc.createElement('h4');
-          qTitle.className = 'quest-card-title';
-          qTitle.textContent = q.title || 'Quest';
-
-          const acts = doc.createElement('div');
-          acts.className = 'row-icon-actions';
-
-          const doneBtn = doc.createElement('button');
-          doneBtn.type = 'button';
-          doneBtn.className = 'row-icon-btn success';
-          doneBtn.title = 'Complete Quest';
-          doneBtn.setAttribute('aria-label', `Complete ${q.title || 'quest'}`);
-          doneBtn.innerHTML = CHECK_SVG;
-          doneBtn.addEventListener('click', async () => {
-            try {
-              await completeQuest(q.id, sessionId);
-              await onQuestCompleted?.(q);
+        ...quests.map((q) =>
+          createQuestCardElement(doc, q, {
+            sessionId,
+            onCompleted: async (completed) => {
+              await onQuestCompleted?.(completed);
               await refresh();
-            } catch (err) {
-              showAlert('Error', `Error completing quest: ${err?.message || 'unknown error'}`);
-            }
-          });
-
-          const delBtn = doc.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'row-icon-btn danger';
-          delBtn.title = 'Delete Quest';
-          delBtn.setAttribute('aria-label', `Delete ${q.title || 'quest'}`);
-          delBtn.innerHTML = TRASH_SVG;
-          delBtn.addEventListener('click', () => {
-            showConfirm(
-              'Delete Quest',
-              'Permanently delete this quest? Your program will not be notified.',
-              async () => {
-                await deleteQuest(q.id);
-                await refresh();
-              }
-            );
-          });
-
-          acts.append(doneBtn, delBtn);
-          top.append(qTitle, acts);
-          card.appendChild(top);
-
-          const metaRow = doc.createElement('div');
-          metaRow.className = 'quest-meta-row';
-
-          if (q.location) {
-            const locPill = doc.createElement('span');
-            locPill.className = 'quest-meta-pill';
-            const locText = doc.createElement('span');
-            locText.textContent = q.location;
-            locPill.innerHTML = PIN_SVG;
-            locPill.appendChild(locText);
-            metaRow.appendChild(locPill);
-          }
-
-          const duePill = doc.createElement('span');
-          duePill.className = 'quest-meta-pill';
-          const dueText = doc.createElement('span');
-          dueText.textContent = formatQuestTargetDate(q.due);
-          duePill.innerHTML = CLOCK_SVG;
-          duePill.appendChild(dueText);
-          metaRow.appendChild(duePill);
-          card.appendChild(metaRow);
-
-          const objs = Array.isArray(q.objectives) ? q.objectives.filter(Boolean) : [];
-          if (objs.length === 1) {
-            const p = doc.createElement('p');
-            p.className = 'quest-objective-single';
-            p.textContent = objs[0];
-            card.appendChild(p);
-          } else if (objs.length > 1) {
-            const ul = doc.createElement('ul');
-            ul.className = 'classic-quest-objectives';
-            for (const obj of objs) {
-              const li = doc.createElement('li');
-              li.textContent = obj;
-              ul.appendChild(li);
-            }
-            card.appendChild(ul);
-          }
-
-          const calFooter = doc.createElement('div');
-          calFooter.className = 'quest-card-footer';
-
-          const gcalLink = doc.createElement('a');
-          gcalLink.href = buildGoogleCalendarUrl(q);
-          gcalLink.target = '_blank';
-          gcalLink.rel = 'noopener noreferrer';
-          gcalLink.className = 'edit-btn edit-cancel-btn';
-          gcalLink.innerHTML = `${CAL_SVG}<span>Google Calendar</span>`;
-
-          const icsBtn = doc.createElement('button');
-          icsBtn.type = 'button';
-          icsBtn.className = 'edit-btn edit-cancel-btn';
-          icsBtn.innerHTML = `${ICS_SVG}<span>Export .ics</span>`;
-          icsBtn.addEventListener('click', () => {
-            void downloadNodeFile(`/api/quests/${encodeURIComponent(q.id)}/download`, `${q.id}.ics`);
-          });
-
-          calFooter.append(gcalLink, icsBtn);
-          card.appendChild(calFooter);
-          return card;
-        })
+            },
+            onDeleted: () => refresh(),
+          })
+        )
       );
     } catch (err) {
       if (closed) return;

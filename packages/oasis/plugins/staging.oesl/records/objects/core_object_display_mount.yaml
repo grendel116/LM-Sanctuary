@@ -1,0 +1,44 @@
+record_type: Object
+override: core:object_display_mount
+disabled: false
+data:
+  activators: []
+  colliders: []
+  collision_flags: 0
+  dimensions_m:
+  - 0.8
+  - 1.2
+  - 0.35
+  display_name: Weapon Display
+  lights: []
+  mesh_archetype: display_mount
+  mesh_path: meshes/furniture/display_mount.glb
+  particles: []
+  parts:
+    backing:
+      finish_roughness: 0.72
+      material_mg:
+        Bio: 3600000
+      pigment_rgb:
+      - 0.28
+      - 0.2
+      - 0.15
+      surface_coat_mg: {}
+    brackets:
+      finish_roughness: 0.38
+      material_mg:
+        Fe: 900000
+      pigment_rgb:
+      - 0.46
+      - 0.42
+      - 0.35
+      surface_coat_mg: {}
+  scripts:
+  - id: core:display_mount
+    params:
+      id: display_slot
+      offset:
+      - 0
+      - 0
+      - 0
+      prompt: Hang Equipped Weapon

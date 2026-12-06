@@ -984,6 +984,12 @@ def rename_program():
                 if was_active and st.runner is not None:
                     st.runner.program_id = new_id
             st.broadcast_status()
+            try:
+                from shell.codex.adapters import sync_program_card_to_codex
+
+                sync_program_card_to_codex(new_id)
+            except Exception:
+                pass
             
             return jsonify({
                 'status': 'success',
@@ -1007,6 +1013,12 @@ def rename_program():
                     print(f"Error updating JSON name: {e}")
                     
             st._update_program_references(program_id, program_id, new_name)
+            try:
+                from shell.codex.adapters import sync_program_card_to_codex
+
+                sync_program_card_to_codex(program_id)
+            except Exception:
+                pass
             active_program = get_active_program() or os.getenv("ACTIVE_PROGRAM", "sebile")
             return jsonify({
                 'status': 'success',
@@ -1130,6 +1142,12 @@ def save_program_profile():
         theme = st.load_theme(program_id)
         mood_meta = get_program_mood_metadata(program_id)
         st.broadcast_status()
+        try:
+            from shell.codex.adapters import sync_program_card_to_codex
+
+            sync_program_card_to_codex(program_id)
+        except Exception:
+            pass
 
         return jsonify({
             'status': 'success',

@@ -45,25 +45,30 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
     & (Join-Path $McpVenv "Scripts\pip.exe") install -e $McpSubdir
 }
 
-# Install sanctuary_oasis_tools + blender_mcp addon into Blender 5.x user addons
+# Install sanctuary_oasis_tools + blender_mcp_addon as Blender 5.x user extensions (extensions\user_default)
 $BlenderUserScripts = Get-ChildItem (Join-Path $env:APPDATA "Blender Foundation\Blender") -Directory -ErrorAction SilentlyContinue |
     Sort-Object Name -Descending | Select-Object -First 1
 if ($BlenderUserScripts) {
-    $AddonsDir = Join-Path $BlenderUserScripts.FullName "scripts\addons"
-    New-Item -ItemType Directory -Force -Path $AddonsDir | Out-Null
+    $ExtDir = Join-Path $BlenderUserScripts.FullName "extensions\user_default"
+    New-Item -ItemType Directory -Force -Path $ExtDir | Out-Null
+    $LegacyAddonsDir = Join-Path $BlenderUserScripts.FullName "scripts\addons"
 
     $SanctuarySrc = Join-Path $PSScriptRoot "sanctuary_oasis_tools"
-    $SanctuaryDst = Join-Path $AddonsDir "sanctuary_oasis_tools"
+    $SanctuaryDst = Join-Path $ExtDir "sanctuary_oasis_tools"
     if (Test-Path $SanctuaryDst) { Remove-Item $SanctuaryDst -Recurse -Force }
     Copy-Item $SanctuarySrc $SanctuaryDst -Recurse -Force
+    $LegacySanctuary = Join-Path $LegacyAddonsDir "sanctuary_oasis_tools"
+    if (Test-Path $LegacySanctuary) { Remove-Item $LegacySanctuary -Recurse -Force }
     Write-Host "[oasis-modeling] Installed sanctuary_oasis_tools -> $SanctuaryDst"
 
     $BlenderMcpAddonSrc = Join-Path $BlenderMcpDir "addon\blender_mcp_addon"
     if (Test-Path $BlenderMcpAddonSrc) {
-        $BlenderMcpAddonDst = Join-Path $AddonsDir "blender_mcp_addon"
+        $BlenderMcpAddonDst = Join-Path $ExtDir "mcp"
         if (Test-Path $BlenderMcpAddonDst) { Remove-Item $BlenderMcpAddonDst -Recurse -Force }
         Copy-Item $BlenderMcpAddonSrc $BlenderMcpAddonDst -Recurse -Force
-        Write-Host "[oasis-modeling] Installed blender_mcp_addon -> $BlenderMcpAddonDst"
+        $LegacyMcp = Join-Path $LegacyAddonsDir "blender_mcp_addon"
+        if (Test-Path $LegacyMcp) { Remove-Item $LegacyMcp -Recurse -Force }
+        Write-Host "[oasis-modeling] Installed blender_mcp extension (id=mcp) -> $BlenderMcpAddonDst"
     }
 }
 

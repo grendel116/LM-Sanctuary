@@ -2572,6 +2572,27 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
         headers: { 'content-type': 'application/json' },
       });
     }
+    if (u.includes('/api/codex/entries/codex%3Aprogram_card%3A')) {
+      if (opts?.method === 'PUT') {
+        return new Response(JSON.stringify({ ok: true, entry: JSON.parse(opts.body) }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          entry: {
+            id: 'codex:program_card:sebile',
+            kind: 'program_card',
+            title: 'Sebile',
+            blocks: [{ id: 'desc', kind: 'paragraph', text: 'Direct assistant' }],
+            payload: { program_id: 'sebile', personality: 'direct', tts_voice: 'af_heart' },
+          },
+          backlinks: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
     if (u.includes('/api/programs/rename')) {
       return new Response(JSON.stringify({ status: 'success', new_id: 'sebile_free', was_active: true }), {
         status: 200,
@@ -2620,12 +2641,13 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
     });
     assert.ok(cardModal && cardModal.dialog.open);
     await new Promise((r) => setTimeout(r, 20));
-    dom.document.getElementById('comp-name').value = 'Sebile Free';
-    const saveCardBtn = Array.from(cardModal.dialog.querySelectorAll('button')).find((b) => b.textContent === 'Save Program Card');
-    saveCardBtn.click();
-    await new Promise((r) => setTimeout(r, 25));
+    const nameInput = dom.document.getElementById('comp-name');
+    nameInput.value = 'Sebile Free';
+    nameInput.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
     assert.ok(apiCalls.some((c) => c.url.includes('/api/programs/rename') && c.body.includes('"Sebile Free"')));
-    assert.ok(apiCalls.some((c) => c.url.includes('/api/programs/profile/save') && c.body.includes('"sebile_free"')));
+    assert.ok(apiCalls.some((c) => c.url.includes('/api/codex/entries/codex%3Aprogram_card%3Asebile_free') && c.body.includes('"Sebile Free"')));
+    cardModal.close();
 
     const palModal = openPaletteModal({
       programId: 'sebile',

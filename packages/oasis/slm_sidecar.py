@@ -448,6 +448,41 @@ def _strip_think_prefix(text: str) -> str:
     return s
 
 
+def _codex_world_lore_snippet(cell_id: str, principal: str, max_chars: int = 300) -> str:
+    if not cell_id:
+        return ""
+    try:
+        from shell.codex.graph import codex_graph
+        from shell.codex.routes import _collect_all_entries
+
+        if not codex_graph.entries:
+            _collect_all_entries()
+
+        candidates = (f"cell:{cell_id}", f"codex:oasis_form:{cell_id}", f"oasis_form:{cell_id}")
+        seen: set[str] = set()
+        parts: list[str] = []
+        for target in candidates:
+            res = codex_graph.neighbors(target, hops=1, principal=principal)
+            for node in res.get("nodes") or ():
+                nid = str(node.get("id") or "")
+                if not nid or nid in seen or nid == target:
+                    continue
+                seen.add(nid)
+                title = str(node.get("title") or nid).strip()
+                summary = str(node.get("summary") or "").replace("\n", " ").strip()
+                snippet = f"{title}: {summary}" if summary and summary != title else title
+                if snippet:
+                    parts.append(snippet)
+        if not parts:
+            return ""
+        joined = "[World Lore] " + " | ".join(parts)
+        if len(joined) > max_chars:
+            joined = joined[: max_chars - 1].rstrip() + "…"
+        return joined
+    except Exception:
+        return ""
+
+
 def build_slm_messages(
     *,
     card: dict[str, Any] | None,
@@ -462,6 +497,7 @@ def build_slm_messages(
     player_message: str | None,
     history: list[dict[str, str]],
     trigger: str = "periodic",
+    world_lore: str = "",
 ) -> list[dict[str, str]]:
     name = (card or {}).get("name") or actor_name or "NPC"
     sys_parts = [f"You are {name} inside a 3D interactive world."]
@@ -498,6 +534,8 @@ def build_slm_messages(
         messages.append(turn)
 
     user_ctx = f"Perception: {json.dumps(perception, separators=(',', ':'))}"
+    if world_lore:
+        user_ctx += f"\n{world_lore}"
     recent_speech = [
         str(turn.get("content") or "").strip()
         for turn in history
@@ -665,6 +703,9 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
         hist_buf = _ACTOR_TURNS.setdefault(actor_id, deque(maxlen=MAX_ACTOR_TURNS))
         history = list(hist_buf)
 
+    cell_id = str(perception.get("cell_id") or payload.get("cell_id") or "").strip()
+    world_lore = _codex_world_lore_snippet(cell_id, f"program:{card_id or actor_id}")
+
     messages = build_slm_messages(
         card=card,
         inline_persona=inline_persona,
@@ -678,6 +719,7 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
         player_message=player_message,
         history=history,
         trigger=trigger,
+        world_lore=world_lore,
     )
 
     body: dict[str, Any] = {

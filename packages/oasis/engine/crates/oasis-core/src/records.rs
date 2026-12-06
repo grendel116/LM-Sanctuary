@@ -320,6 +320,9 @@ pub enum RecordType {
     Grade,
     Wind,
     Shader,
+    Article,
+    Map,
+    Board,
 }
 
 /// Authoring YAML record (either a new definition or a subrecord-level override).
@@ -366,6 +369,7 @@ pub enum ActivatorKind {
     Interact,
     DisplayMount,
     LightCandle,
+    ToggleBrazier,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -411,6 +415,8 @@ pub struct ObjectActivator {
     pub target_light_ref_id: Option<String>,
     #[serde(default)]
     pub target_emitter_ref_id: Option<String>,
+    #[serde(default)]
+    pub target_emitter_ref_ids: Vec<String>,
     pub prompt: String,
 }
 
@@ -824,6 +830,60 @@ pub struct InlineParticle {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexBlock {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub visibility: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MapPinSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub pos_norm: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_pos_m: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub visibility: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BoardNodeSpec {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub pos: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub visibility: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BoardEdgeSpec {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub visibility: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResolvedRecordData {
     Object {
@@ -849,6 +909,8 @@ pub enum ResolvedRecordData {
         colliders: Vec<ColliderDef>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_id: Option<String>,
     },
     Item {
         item_class: String,
@@ -878,6 +940,8 @@ pub enum ResolvedRecordData {
         particles: Vec<InlineParticle>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_id: Option<String>,
     },
     Prefab {
         #[serde(default)]
@@ -929,6 +993,8 @@ pub enum ResolvedRecordData {
         accent_hex: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_id: Option<String>,
     },
     Skeleton {
         #[serde(default)]
@@ -936,6 +1002,8 @@ pub enum ResolvedRecordData {
         skeleton_path: String,
     },
     Physics {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         schema_version: u32,
         clothed_multipliers: ClothedMultipliers,
         regions: BTreeMap<String, RegionPresetPair>,
@@ -945,6 +1013,8 @@ pub enum ResolvedRecordData {
         cloth: ClothLatticeSpec,
     },
     Animation {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         clip_name: String,
         #[serde(default)]
         category: String,
@@ -993,12 +1063,18 @@ pub enum ResolvedRecordData {
         heat_temp_k: Option<f32>,
     },
     Particle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         definition: ParticleEmitterDef,
     },
     Substance {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         definition: SubstanceDef,
     },
     Soundscape {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         #[serde(default)]
         ambient_clip_path: Option<String>,
         #[serde(default)]
@@ -1009,6 +1085,8 @@ pub enum ResolvedRecordData {
         crossfade_s: f32,
     },
     Sound {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         clip_path: String,
         #[serde(default)]
         pitch_jitter: f32,
@@ -1040,8 +1118,12 @@ pub enum ResolvedRecordData {
         /// Neighbor Cell editor_ids that stream into the same SimWorld.
         #[serde(default)]
         linked_cells: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_id: Option<String>,
     },
     Weather {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         sky_rayleigh: f32,
         sky_mie: f32,
         #[serde(default)]
@@ -1053,6 +1135,8 @@ pub enum ResolvedRecordData {
         gust_variance: f32,
     },
     Grade {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         exposure: f32,
         bloom_threshold: f32,
         bloom_intensity: f32,
@@ -1066,6 +1150,8 @@ pub enum ResolvedRecordData {
         contrast: f32,
     },
     Wind {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         mesh_archetype: String,
         bend_sensitivity: f32,
         trunk_gust_influence: f32,
@@ -1073,10 +1159,44 @@ pub enum ResolvedRecordData {
         leaf_transient_flutter_max: f32,
     },
     Shader {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         feature: String,
         enabled: bool,
         #[serde(default)]
         settings: BTreeMap<String, serde_json::Value>,
+    },
+    Article {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        blocks: Vec<CodexBlock>,
+    },
+    Map {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounds_world_m: Option<[f32; 4]>,
+        #[serde(default)]
+        pins: Vec<MapPinSpec>,
+    },
+    Board {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default)]
+        nodes: Vec<BoardNodeSpec>,
+        #[serde(default)]
+        edges: Vec<BoardEdgeSpec>,
     },
 }
 
@@ -1287,6 +1407,37 @@ mod tests {
             object_roundtrip["activators"][0]["activator"],
             "core:activator_sit_lounge"
         );
+    }
+
+    #[test]
+    fn codex_article_map_board_and_item_codex_id_parse() {
+        let article: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "article",
+            "display_name": "Sanctuary Lore",
+            "codex_id": "codex:oasis_article:lore",
+            "blocks": [{ "id": "b1", "kind": "paragraph", "text": "Hello", "mentions": [], "visibility": ["player"] }]
+        }))
+        .unwrap();
+        assert!(matches!(article, ResolvedRecordData::Article { .. }));
+
+        let map: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "map",
+            "display_name": "Pool Atlas",
+            "cell_id": "sanctuary:cell_sanctuary_pool",
+            "bounds_world_m": [-16.0, -16.0, 16.0, 16.0],
+            "pins": [{ "id": "p1", "label": "Gate", "pos_norm": [0.5, 0.2], "target_id": "codex:oasis_article:lore", "visibility": ["player"] }]
+        }))
+        .unwrap();
+        assert!(matches!(map, ResolvedRecordData::Map { .. }));
+
+        let board: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "board",
+            "display_name": "Clues",
+            "nodes": [{ "id": "n1", "label": "Node 1", "pos": [10.0, 20.0], "visibility": ["player"] }],
+            "edges": [{ "from": "n1", "to": "n1", "visibility": ["player"] }]
+        }))
+        .unwrap();
+        assert!(matches!(board, ResolvedRecordData::Board { .. }));
     }
 }
 

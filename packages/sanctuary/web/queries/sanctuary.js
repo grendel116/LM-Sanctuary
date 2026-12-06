@@ -396,19 +396,6 @@ export function updateProgramPalette(programId, color, opts = {}) {
   });
 }
 
-export function fetchProgramProfile(programId = '', opts = {}) {
-  const qs = programId ? `?${new URLSearchParams({ program_id: programId }).toString()}` : '';
-  return requestNode(`/api/programs/profile${qs}`, opts);
-}
-
-export function saveProgramProfile(payload, opts = {}) {
-  return requestNode('/api/programs/profile/save', {
-    method: 'POST',
-    json: payload,
-    ...opts,
-  });
-}
-
 export function deleteProgram(programId, opts = {}) {
   return requestNode('/api/programs/delete', {
     method: 'POST',

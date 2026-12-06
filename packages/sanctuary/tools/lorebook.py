@@ -69,6 +69,7 @@ def _normalise_entry(raw: dict) -> dict | None:
     scan_depth = raw.get("scan_depth") if raw.get("scan_depth") is not None else raw.get("depth")
 
     return {
+        "name":          str(raw.get("name") or raw.get("comment") or "").strip(),
         "keys":          [k.lower().strip() for k in keys if str(k).strip()],
         "secondary_keys":[k.lower().strip() for k in sec_keys if str(k).strip()],
         "content":       content,
@@ -222,6 +223,46 @@ DEFAULT_LORE_MAX_CHARS = 2400
 DEFAULT_LORE_MAX_ENTRIES = 3
 
 
+def _codex_lore_entries(program_id: str) -> list[dict]:
+    try:
+        from shell.codex import vault_store
+        from shell.codex.schema import filter_for_principal
+
+        principal = f"program:{program_id}"
+        out: list[dict] = []
+        for raw in vault_store.list_entries():
+            if raw.get("kind") != "article":
+                continue
+            kps = [str(k).strip().lower() for k in (raw.get("keyphrases") or ()) if str(k).strip()]
+            if not kps:
+                continue
+            filtered = filter_for_principal(raw, principal)
+            if filtered is None:
+                continue
+            text_parts = [
+                str(b.get("text") or "").strip()
+                for b in (filtered.get("blocks") or ())
+                if isinstance(b, dict) and b.get("text")
+            ]
+            content = "\n".join(text_parts).strip() or str(filtered.get("subtitle") or filtered.get("title") or "").strip()
+            if not content:
+                continue
+            out.append({
+                "keys": kps,
+                "secondary_keys": [],
+                "content": content,
+                "constant": False,
+                "selective": False,
+                "position": "before",
+                "order": 100,
+                "scan_depth": None,
+                "probability": 100,
+            })
+        return out
+    except Exception:
+        return []
+
+
 def get_active_lore(
     program_id: str,
     recent_messages: list[dict],
@@ -263,6 +304,8 @@ def get_active_lore(
                     all_entries.extend(_parse_lorebook(json.load(f)))
             except Exception as e:
                 print(f"[lorebook] Error reading {fname}: {e}")
+
+    all_entries.extend(_codex_lore_entries(program_id))
 
     if not all_entries:
         return [], []

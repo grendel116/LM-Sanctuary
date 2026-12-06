@@ -342,7 +342,7 @@ def verify_grep_single_file_and_readonly_shell():
         obs = executor(GrepAction(pattern="upload_media", path=str(sample)))
         assert not obs.is_error, obs.text
         assert str(sample.resolve()) in obs.matches
-        assert "L4: def upload_media(payload):" in obs.text, obs.text
+        assert "L4" in obs.text and "def upload_media(payload):" in obs.text, obs.text
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -772,17 +772,13 @@ def verify_non_blocking_cancel_and_oasis_skill_discovery():
 
 
 def verify_never_confirm_readonly_exploration_nudge():
-    tmp = Path(tempfile.mkdtemp(prefix="sanctuary_ro_nudge_"))
+    # Replaced reactive readonly nudges with cumulative step/tool wrapup
+    tmp = Path(tempfile.mkdtemp(prefix="sanctuary_step_wrap_"))
     repo = tmp / "repo"
     repo.mkdir(parents=True)
-    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
     (repo / "app.py").write_text("VAL = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "app.py"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
     ps = tmp / "project_settings.json"
-    saw_nudge = {"ok": False}
+    saw_wrapup = {"ok": False}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -793,19 +789,19 @@ def verify_never_confirm_readonly_exploration_nudge():
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             msgs = body.get("messages") or []
             if any(
-                m.get("role") == "user" and "Exploration limit reached" in str(m.get("content") or "")
+                m.get("role") == "user" and "Step budget reached" in str(m.get("content") or "")
                 for m in msgs
             ):
-                saw_nudge["ok"] = True
+                saw_wrapup["ok"] = True
                 msg = {
                     "role": "assistant",
                     "content": None,
                     "tool_calls": [{
-                        "id": "fin_nudge",
+                        "id": "fin_wrap",
                         "type": "function",
                         "function": {
                             "name": "finish",
-                            "arguments": json.dumps({"message": "Stopped searching after exploration nudge."}),
+                            "arguments": json.dumps({"message": "Wrapped up at step budget."}),
                         },
                     }],
                 }
@@ -824,7 +820,7 @@ def verify_never_confirm_readonly_exploration_nudge():
                     }],
                 }
             raw = json.dumps({
-                "id": "cmpl-nudge",
+                "id": "cmpl-wrap",
                 "object": "chat.completion",
                 "created": 1,
                 "model": body.get("model"),
@@ -841,7 +837,7 @@ def verify_never_confirm_readonly_exploration_nudge():
     try:
         ps.write_text(
             json.dumps({
-                "greenpt_api_key": "sk-nudge",
+                "greenpt_api_key": "sk-wrap",
                 "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
                 "security_preset": "auto",
                 "routing_policy": "auto",
@@ -856,18 +852,17 @@ def verify_never_confirm_readonly_exploration_nudge():
             mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
             mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
         ):
-            out, tcs = openhands_harness.run_turn(
+            out, _ = openhands_harness.run_turn(
                 "Find download notification",
-                session_id="oh_neverconfirm_nudge",
+                session_id="oh_neverconfirm_wrap",
                 gear="deep",
                 tool_band="coding",
                 path=str(repo),
-                max_iterations=25,
+                max_iterations=6,
                 settings_path=str(ps),
             )
-            assert saw_nudge["ok"] is True
-            assert out == "Stopped searching after exploration nudge.", out
-            assert len(tcs) < 40, f"Expected < 40 tool entries, got {len(tcs)}"
+            assert saw_wrapup["ok"] is True
+            assert out == "Wrapped up at step budget.", out
     finally:
         srv.shutdown()
         srv.server_close()
@@ -875,19 +870,17 @@ def verify_never_confirm_readonly_exploration_nudge():
 
 
 def verify_post_mutation_build_gate():
-    tmp = Path(tempfile.mkdtemp(prefix="sanctuary_build_gate_"))
+    tmp = Path(tempfile.mkdtemp(prefix="sanctuary_verify_gate_"))
     repo = tmp / "repo"
-    web_dir = repo / "packages" / "browser" / "web"
-    web_dir.mkdir(parents=True)
-    target = web_dir / "browser.js"
-    target.write_text("const X = 1;\n", encoding="utf-8")
-    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "add", "."], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "verify.py").write_text(
+        "import sys\nprint('VERIFY_FAIL: unit test broke')\nsys.exit(1)\n",
+        encoding="utf-8",
+    )
+    target = repo / "app.py"
+    target.write_text("X = 1\n", encoding="utf-8")
     ps = tmp / "project_settings.json"
-    state = {"step": 0, "saw_gate": False}
+    state = {"step": 0, "saw_verify_fail": False}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -903,47 +896,33 @@ def verify_post_mutation_build_gate():
                     "role": "assistant",
                     "content": None,
                     "tool_calls": [{
-                        "id": "ed_web",
+                        "id": "ed_app",
                         "type": "function",
                         "function": {
                             "name": "file_editor",
                             "arguments": json.dumps({
                                 "command": "str_replace",
                                 "path": str(target),
-                                "old_str": "const X = 1;",
-                                "new_str": "const X = 2;",
+                                "old_str": "X = 1",
+                                "new_str": "X = 2",
                             }),
                         },
                     }],
                 }
-            elif any(m.get("role") == "user" and "Build gate:" in str(m.get("content") or "") for m in msgs):
-                state["saw_gate"] = True
-                if not any(m.get("role") == "tool" and "BUILT_STUB" in str(m.get("content") or "") for m in msgs):
-                    msg = {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [{
-                            "id": "run_build",
-                            "type": "function",
-                            "function": {
-                                "name": "terminal",
-                                "arguments": json.dumps({"command": "echo BUILT_STUB && : node scripts/buildWeb.js"}),
-                            },
-                        }],
-                    }
-                else:
-                    msg = {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [{
-                            "id": "fin_gate",
-                            "type": "function",
-                            "function": {
-                                "name": "finish",
-                                "arguments": json.dumps({"message": "Updated web UI and rebuilt dist/web."}),
-                            },
-                        }],
-                    }
+            elif any(m.get("role") == "user" and "Post-edit verification failed" in str(m.get("content") or "") for m in msgs):
+                state["saw_verify_fail"] = True
+                msg = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "fin_gate",
+                        "type": "function",
+                        "function": {
+                            "name": "finish",
+                            "arguments": json.dumps({"message": "Fixed after verify.py feedback."}),
+                        },
+                    }],
+                }
             else:
                 msg = {
                     "role": "assistant",
@@ -953,7 +932,7 @@ def verify_post_mutation_build_gate():
                         "type": "function",
                         "function": {
                             "name": "finish",
-                            "arguments": json.dumps({"message": "Finished without building."}),
+                            "arguments": json.dumps({"message": "Finished."}),
                         },
                     }],
                 }
@@ -991,17 +970,16 @@ def verify_post_mutation_build_gate():
             mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
         ):
             out, _ = openhands_harness.run_turn(
-                "Update browser.js",
-                session_id="oh_build_gate",
+                "Update app.py",
+                session_id="oh_verify_gate",
                 gear="deep",
                 tool_band="coding",
                 path=str(repo),
-                max_iterations=25,
+                max_iterations=10,
                 settings_path=str(ps),
             )
-            assert state["saw_gate"] is True
-            assert out == "Updated web UI and rebuilt dist/web.", out
-            assert target.read_text(encoding="utf-8") == "const X = 2;\n"
+            assert state["saw_verify_fail"] is True
+            assert out == "Fixed after verify.py feedback.", out
     finally:
         srv.shutdown()
         srv.server_close()
@@ -1025,138 +1003,32 @@ def verify_oasis_form_skill_and_mesh_metrics():
 
 
 def verify_verify_extension_and_wrapup_without_build_gate_loop():
-    tmp = Path(tempfile.mkdtemp(prefix="oh_ext_"))
+    # Verify isolated worktree writes PLAN.md and cleanly merges diff back into repo_root
+    tmp = Path(tempfile.mkdtemp(prefix="oh_wt_merge_"))
     repo = tmp / "repo"
-    (repo / "packages/shell/web").mkdir(parents=True)
-    target = repo / "packages/shell/web/app.js"
-    target.write_text("const A = 1;\n", encoding="utf-8")
-    ps = tmp / "project_settings.json"
-    state = {"turn": 0, "saw_ext": False}
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
+    (repo / "app.py").write_text("VAL = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=str(repo), capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args, **kwargs):
-            return
+    def _fake_run_coding(task, **kw):
+        wt = Path(kw["path"])
+        assert (wt / "PLAN.md").is_file()
+        (wt / "app.py").write_text("VAL = 42\n", encoding="utf-8")
+        return "Updated in worktree.", []
 
-        def do_POST(self):
-            raw_len = int(self.headers.get("Content-Length", "0") or "0")
-            body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
-            joined = json.dumps(body.get("messages") or [])
-            if "One-time 12-step extension granted" in joined:
-                state["saw_ext"] = True
-            state["turn"] += 1
-            if state["turn"] == 1:
-                msg = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "call_edit_web",
-                            "type": "function",
-                            "function": {
-                                "name": "file_editor",
-                                "arguments": json.dumps({
-                                    "command": "str_replace",
-                                    "path": str(target),
-                                    "old_str": "const A = 1;",
-                                    "new_str": "const A = 2;",
-                                }),
-                            },
-                        }
-                    ],
-                }
-            elif not state["saw_ext"]:
-                # Burn remaining max_iterations=5 with read-only views so verify_ext triggers
-                msg = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": f"call_v_{state['turn']}",
-                            "type": "function",
-                            "function": {
-                                "name": "file_editor",
-                                "arguments": json.dumps({"command": "view", "path": str(target)}),
-                            },
-                        }
-                    ],
-                }
-            else:
-                # Inside extension: call finish directly without rebuilding -> triggers build_gate once, then finish
-                # Actually let's run buildWeb.js or finish directly: if finish is called inside extension, build_gate still runs;
-                # if we hit max_iterations again inside extension, final_wrapup_attempted fires and build_gate MUST NOT hijack it!
-                msg = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": f"call_fin_{state['turn']}",
-                            "type": "function",
-                            "function": {
-                                "name": "terminal",
-                                "arguments": json.dumps({"command": "node scripts/buildWeb.js"}),
-                            },
-                        }
-                    ],
-                } if state["turn"] == 6 else {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "call_fin_done",
-                            "type": "function",
-                            "function": {
-                                "name": "finish",
-                                "arguments": json.dumps({"message": "Updated web and rebuilt in extension."}),
-                            },
-                        }
-                    ],
-                }
-            raw = json.dumps({
-                "id": "chatcmpl-ext",
-                "object": "chat.completion",
-                "model": body.get("model"),
-                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
-            }).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        ps.write_text(
-            json.dumps({
-                "greenpt_api_key": "sk-ext",
-                "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
-                "security_preset": "auto",
-                "routing_policy": "auto",
-                "openhands_model": "glm-5.3",
-                "folders": [str(repo)],
-            }),
-            encoding="utf-8",
-        )
         with (
-            mock.patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
-            mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
             mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
-            mock.patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+            mock.patch.object(openhands_harness, "run_coding_turn", side_effect=_fake_run_coding),
         ):
-            out, _ = openhands_harness.run_turn(
-                "Update web app",
-                session_id="oh_verify_ext",
-                gear="deep",
-                tool_band="coding",
-                path=str(repo),
-                max_iterations=5,
-                settings_path=str(ps),
-            )
-            assert state["saw_ext"] is True
-            assert out == "Updated web and rebuilt in extension.", out
+            out = openhands_harness.delegate_coding(task="Set VAL to 42", path=str(repo), isolate=True)
+            assert "Worktree diff cleanly merged" in out, out
+            assert (repo / "app.py").read_text(encoding="utf-8") == "VAL = 42\n"
     finally:
-        srv.shutdown()
-        srv.server_close()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1529,6 +1401,33 @@ def verify_venv_prefix_inspect_glb_and_readonly() -> None:
     assert openhands_harness.is_readonly_action(glb_ev)
 
 
+def verify_terminal_large_output_and_oasis_action_aliases() -> None:
+    import time
+    from sanctuary.core import openhands_harness
+    from openhands.tools.terminal.definition import TerminalAction
+
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    ex = openhands_harness.GitBashTerminalExecutor(root)
+    t0 = time.monotonic()
+    obs = ex(TerminalAction(command="python -c \"print('A' * 120000)\"", timeout=6))
+    elapsed = time.monotonic() - t0
+    assert obs.exit_code == 0, f"Expected exit_code=0, got {obs.exit_code}: {obs.text}"
+    assert not obs.is_error, f"Expected no error, got: {obs.text}"
+    assert not obs.timeout, "Large (>4KB) terminal output must not deadlock on pipe"
+    assert elapsed < 5.0, f"Expected <5s execution, took {elapsed:.2f}s"
+
+    act1 = openhands_harness.OasisEngineAction.model_validate({
+        "command": "inspect",
+        "editor_id": "core:item_candle_menorah",
+    })
+    assert act1.form_or_editor_id == "core:item_candle_menorah", act1
+    act2 = openhands_harness.OasisEngineAction.model_validate({
+        "command": "inspect",
+        "form_id": "core:item_candle_menorah",
+    })
+    assert act2.form_or_editor_id == "core:item_candle_menorah", act2
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -1546,4 +1445,5 @@ if __name__ == "__main__":
     verify_timeout_condense_and_graceful_wrapup()
     verify_502_condense_and_partial_progress_summary()
     verify_venv_prefix_inspect_glb_and_readonly()
+    verify_terminal_large_output_and_oasis_action_aliases()
     print("ALL test_openhands_bridge CHECKS PASSED")

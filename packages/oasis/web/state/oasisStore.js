@@ -1141,6 +1141,42 @@ export async function importExternalGlbObject(payload) {
   }
 }
 
+export async function bakePbrMapsForObject(payload) {
+  const st = oasisStore.get();
+  const targetId = payload?.editor_id || st.selectedObjectId;
+  oasisStore.set({
+    forge3d: { ...st.forge3d, busy: true, error: null, info: 'Baking PBR maps via Blender Cycles…' },
+  });
+  try {
+    const res = await apiJson('/api/oasis/ck/forge3d/bake_pbr', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, editor_id: targetId, cell_id: st.activeCellId }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set({
+      catalog,
+      selectedObjectId: res.editor_id || targetId,
+      previewMode: 'object',
+      assetRev: (st.assetRev || 0) + 1,
+      forge3d: {
+        ...oasisStore.get().forge3d,
+        busy: false,
+        info: `Baked ${res.resolution || 1024}px PBR maps (${res.backend || 'Cycles'})`,
+        error: null,
+      },
+      error: null,
+    });
+    notifyCkFeedback('ok', `Baked PBR maps · ${res.editor_id || targetId}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
+    });
+    notifyCkFeedback('error', `PBR bake failed: ${err.message}`);
+    throw err;
+  }
+}
+
 export async function importActorMeshSlot({ editor_id, slot, file }) {
   const st = oasisStore.get();
   oasisStore.set({

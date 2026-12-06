@@ -14,6 +14,8 @@ import { createContentWarning } from '#fediverse/components/ContentWarning.js';
 import { createEmbedCard, resolvePostEmbedCard } from '#fediverse/components/EmbedCard.js';
 import { createPostMediaGrid } from '#fediverse/components/MediaAttachment.js';
 import { openMediaLightbox } from '#sanctuary/components/PortraitGrid.js';
+import { openCodexModal } from '#shell/components/CodexModal.js';
+import { saveEntry as saveCodexEntry } from '#shell/queries/codexClient.js';
 
 const REPLY_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>`;
 const REPLY_ACTIVE_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path><path d="m9 12 2 2 4-4"></path></svg>`;
@@ -24,6 +26,7 @@ const HEART_FILLED_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="
 const SANCTUARY_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"></path><path d="m22 2-7 20-4-9-9-4Z"></path></svg>`;
 const SHARE_LINK_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>`;
 const CHECK_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+const CODEX_BOOK_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>`;
 const MORE_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg>`;
 const TRANSLATE_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></svg>`;
 const EYE_OPEN_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
@@ -1642,6 +1645,38 @@ export function createPostCard(rawPost, {
     copyWrap.append(copyBtn, tipEl);
     actions.appendChild(copyWrap);
   }
+
+  const codexPostId = String(unified.id || rawPost?.id || mMeta.uri || shareUrl || 'post').replace(/[^a-zA-Z0-9_:-]+/g, '_');
+  const codexBtn = doc.createElement('button');
+  codexBtn.type = 'button';
+  codexBtn.className = 'post-action-btn post-action-codex';
+  codexBtn.setAttribute('aria-label', 'Save Post');
+  codexBtn.title = 'Save Post';
+  const codexIcon = doc.createElement('span');
+  codexIcon.className = 'post-action-icon';
+  codexIcon.setAttribute('aria-hidden', 'true');
+  codexIcon.innerHTML = CODEX_BOOK_SVG;
+  codexBtn.appendChild(codexIcon);
+  codexBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const entryId = `codex:saved_post:${codexPostId}`;
+    const authorName = unified.author?.name || unified.author?.handle || 'Post';
+    void saveCodexEntry(entryId, {
+      id: entryId,
+      kind: 'saved_post',
+      domain: 'fediverse',
+      title: `${authorName}: ${(unified.content_text || '').slice(0, 60) || 'Saved Post'}`,
+      payload: {
+        url: shareUrl,
+        author: unified.author?.handle || authorName,
+        text: unified.content_text || '',
+        protocol: unified.protocol || '',
+      },
+    }).catch(() => {}).finally(() => {
+      void openCodexModal({ entryId, kind: 'saved_post', initialTab: 'details' });
+    });
+  });
+  actions.appendChild(codexBtn);
 
   const mountContentBlock = () => (
     spoiler

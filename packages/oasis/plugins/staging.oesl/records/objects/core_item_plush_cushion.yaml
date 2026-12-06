@@ -1,0 +1,43 @@
+record_type: Item
+override: core:item_plush_cushion
+disabled: false
+data:
+  activators: []
+  colliders: []
+  collision_flags: 0
+  dimensions_m:
+  - 0.66
+  - 0.22
+  - 0.66
+  display_name: Plush Cushion
+  item_class: Furniture
+  lights: []
+  mesh_archetype: cushion_round
+  mesh_path: meshes/furniture/plush_cushion.glb
+  particles: []
+  parts:
+    cover:
+      finish_roughness: 0.84
+      material_mg:
+        Bio: 160000
+        HC: 80000
+      pigment_rgb:
+      - 0.42
+      - 0.2
+      - 0.58
+      surface_coat_mg:
+        Ex: 3500
+    filling:
+      material_mg:
+        Bio: 180000
+        O2: 10000
+      surface_coat_mg: {}
+  scripts:
+  - id: core:pickup
+    params:
+      id: grab_pillow
+      offset:
+      - 0
+      - 0
+      - 0
+      prompt: Plush Cushion

@@ -1918,6 +1918,7 @@ mod tests {
             sound_effects: BTreeMap::new(),
             target_light_ref_id: None,
             target_emitter_ref_id: None,
+target_emitter_ref_ids: Vec::new(),
             prompt: "Inspect sealed portal".to_string(),
         }];
 

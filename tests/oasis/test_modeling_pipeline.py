@@ -92,11 +92,47 @@ class TestModelingPipeline(unittest.TestCase):
     def test_modeling_bridge_probes_and_filters_reachable_mcp(self):
         with mock.patch.object(modeling_bridge, "_tcp_reachable", side_effect=lambda h, p, timeout_s=0.15: p == 9191):
             mcp = modeling_bridge.get_active_mcp_servers()
-            self.assertEqual(mcp, {"blender_mcp": {"url": "http://127.0.0.1:9191/mcp"}})
+            self.assertEqual(mcp, {"blender_mcp": {"url": "http://127.0.0.1:9191/"}})
             status = modeling_bridge.probe_modeling_services()
             self.assertTrue(status["ok"])
             self.assertTrue(status["services"]["blender_mcp"]["reachable"])
             self.assertFalse(status["services"]["newera_3d"]["reachable"])
+
+    def test_apply_forged_assets_supports_prefab_and_object_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "staging.oesl"
+            staging.mkdir(parents=True)
+            for rec_type, eid in (("Prefab", "core:object_stone_chamber_floor"), ("Object", "core:object_lounge")):
+                forge3d.apply_forged_assets_to_record(
+                    editor_id=eid,
+                    item_class="Prefab",
+                    primary_element="AlSi",
+                    mass_mg=5000000,
+                    dimensions_m=[14.0, 6.2, 14.0],
+                    mesh_vpath=f"meshes/forged/{forge3d._slug(eid)}.glb",
+                    existing_records=[{"editor_id": eid, "record_type": rec_type, "defining_plugin": "core", "data": {}}],
+                    ensure_staging_fn=lambda: staging,
+                    next_local_id_fn=lambda _d: 0x3000,
+                    safe_stem_fn=lambda s: s.replace(":", "_"),
+                )
+                out = staging / "records" / "objects" / f"{eid.replace(':', '_')}.yaml"
+                self.assertTrue(out.is_file())
+                self.assertIn(f"record_type: {rec_type}", out.read_text(encoding="utf-8"))
+
+    def test_launch_dcc_with_mcp_emits_valid_python_and_online_mode(self):
+        captured: list[tuple[str, list[str] | None, list[str] | None]] = []
+
+        def _fake_launch(expr: str, *, extra_args=None, post_args=None):
+            compile(expr, "<dcc_expr>", "exec")
+            captured.append((expr, extra_args, post_args))
+            return Path("blender.exe"), 1234
+
+        with mock.patch.object(forge3d, "_launch_dcc_expression", side_effect=_fake_launch):
+            forge3d.launch_dcc_with_mcp(background=True)
+            forge3d.launch_dcc_for_glb(Path("test.glb"))
+        self.assertEqual(captured[0][1], ["--background", "--online-mode"])
+        self.assertEqual(captured[0][2], ["--command", "blender_mcp"])
+        self.assertEqual(len(captured), 2)
 
     def test_normalize_glb_bytes_adds_missing_byte_offset(self):
         raw = _make_minimal_glb(omit_byte_offset=True)
@@ -131,7 +167,9 @@ class TestModelingPipeline(unittest.TestCase):
             self.assertEqual(res["shell_editor_id"], "staging:arch_cell_study")
             self.assertTrue((staging / res["mesh_vpath"]).is_file())
             self.assertTrue((staging / "records" / "cells" / "staging_cell_study.yaml").is_file())
-            self.assertTrue((staging / "records" / "objects" / "staging_arch_cell_study.yaml").is_file())
+            arch_yaml = staging / "records" / "objects" / "staging_arch_cell_study.yaml"
+            self.assertTrue(arch_yaml.is_file())
+            self.assertIn("AlSi:", arch_yaml.read_text(encoding="utf-8"))
 
     def test_routes_modeling_status_and_import_cell_glb(self):
         app = Flask(__name__)
@@ -178,6 +216,168 @@ class TestModelingPipeline(unittest.TestCase):
             )
         with mock.patch("oasis.modeling_bridge.get_active_mcp_servers", side_effect=RuntimeError("boom")):
             self.assertEqual(openhands_harness._resolve_oasis_mcp_config(), {})
+
+    def test_inspect_and_prepare_oasis_glb_merges_parts_and_grounds_y(self):
+        raw_single = _make_minimal_glb()
+        info_single = forge3d.inspect_glb_bytes(raw_single)
+        self.assertEqual(info_single["bounds_min"], [0.0, 0.0, 0.0])
+        self.assertEqual(info_single["bounds_max"], [4.0, 3.0, 5.0])
+        self.assertTrue(info_single["grounded_y"])
+        self.assertEqual(info_single["mesh_count"], 1)
+        self.assertEqual(info_single["primitive_count"], 1)
+        self.assertEqual(info_single["parts"], [])
+
+        # Build a 2-mesh / 2-material GLB with negative Y (-0.5..0.5)
+        pos_a = struct.pack("<9f", 0.0, -0.5, 0.0, 0.2, -0.5, 0.0, 0.0, 0.0, 0.2)
+        pos_b = struct.pack("<9f", 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.5, 0.2)
+        idx_ab = struct.pack("<3H", 0, 1, 2)
+        buf = pos_a + pos_b + idx_ab
+        bvs = [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_a)},
+            {"buffer": 0, "byteOffset": len(pos_a), "byteLength": len(pos_b)},
+            {"buffer": 0, "byteOffset": len(pos_a) + len(pos_b), "byteLength": len(idx_ab)},
+        ]
+        gltf = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": len(buf)}],
+            "bufferViews": bvs,
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            ],
+            "materials": [{"name": "gilded_frame.001"}, {"name": "wax"}],
+            "nodes": [{"mesh": 0}, {"mesh": 1}],
+            "scenes": [{"nodes": [0, 1]}],
+            "scene": 0,
+            "meshes": [
+                {"name": "Frame", "primitives": [{"attributes": {"POSITION": 0}, "indices": 2, "material": 0}]},
+                {"name": "Candles", "primitives": [{"attributes": {"POSITION": 1}, "indices": 2, "material": 1}]},
+            ],
+        }
+        multi_raw = forge3d._pack_glb(gltf, buf)
+        pre_info = forge3d.inspect_glb_bytes(multi_raw)
+        self.assertFalse(pre_info["grounded_y"])
+        self.assertEqual(pre_info["mesh_count"], 2)
+
+        merged_bytes, vcnt, dims, parts = forge3d.prepare_oasis_glb_bytes(multi_raw, ground_y=True)
+        self.assertEqual(vcnt, 6)
+        self.assertEqual(dims, [0.2, 1.0, 0.2])
+        self.assertEqual(
+            parts,
+            [
+                {"name": "gilded_frame", "index_start": 0, "index_count": 3},
+                {"name": "wax", "index_start": 3, "index_count": 3},
+            ],
+        )
+        post_info = forge3d.inspect_glb_bytes(merged_bytes)
+        self.assertTrue(post_info["grounded_y"])
+        self.assertEqual(post_info["bounds_min"][1], 0.0)
+        self.assertEqual(post_info["bounds_max"][1], 1.0)
+        self.assertEqual(post_info["mesh_count"], 1)
+        self.assertEqual(post_info["primitive_count"], 1)
+        self.assertEqual(post_info["parts"], parts)
+
+    def test_extract_glb_textures_packs_oasis_pbr_channels_and_propagates_all_parts(self):
+        import io
+        from PIL import Image
+
+        def _png_bytes(rgba: tuple[int, int, int, int]) -> bytes:
+            im = Image.new("RGBA", (4, 4), rgba)
+            b = io.BytesIO()
+            im.save(b, format="PNG")
+            return b.getvalue()
+
+        diff_png = _png_bytes((220, 170, 60, 255))
+        norm_png = _png_bytes((128, 128, 255, 255))
+        # glTF MR: R=unused, G=roughness(90), B=metallic(255)
+        mr_png = _png_bytes((0, 90, 255, 255))
+        # glTF AO: R=occlusion(180)
+        ao_png = _png_bytes((180, 180, 180, 255))
+
+        pos = struct.pack("<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+        uv = struct.pack("<6f", 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+        chunks = [pos, uv, diff_png, norm_png, mr_png, ao_png]
+        buf = bytearray()
+        bvs: list[dict[str, int]] = []
+        for ch in chunks:
+            while len(buf) % 4 != 0:
+                buf.append(0)
+            bvs.append({"buffer": 0, "byteOffset": len(buf), "byteLength": len(ch)})
+            buf.extend(ch)
+
+        gltf = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": len(buf)}],
+            "bufferViews": bvs,
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+            ],
+            "images": [
+                {"bufferView": 2, "mimeType": "image/png"},
+                {"bufferView": 3, "mimeType": "image/png"},
+                {"bufferView": 4, "mimeType": "image/png"},
+                {"bufferView": 5, "mimeType": "image/png"},
+            ],
+            "textures": [{"source": 0}, {"source": 1}, {"source": 2}, {"source": 3}],
+            "materials": [
+                {
+                    "name": "gilded_frame",
+                    "pbrMetallicRoughness": {
+                        "baseColorTexture": {"index": 0},
+                        "metallicRoughnessTexture": {"index": 2},
+                    },
+                    "normalTexture": {"index": 1},
+                    "occlusionTexture": {"index": 3},
+                }
+            ],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
+        }
+        glb = forge3d._pack_glb(gltf, bytes(buf))
+        info = forge3d.inspect_glb_bytes(glb)
+        self.assertTrue(info["has_uvs"])
+        self.assertEqual(info["embedded_textures"], ["d", "n", "pbr"])
+
+        maps = forge3d.extract_glb_textures(glb)
+        self.assertEqual(set(maps.keys()), {"d", "n", "pbr"})
+        with Image.open(io.BytesIO(maps["pbr"])) as pbr_im:
+            self.assertEqual(pbr_im.getpixel((0, 0)), (162, 90, 180, 255))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "staging.oesl"
+            staging.mkdir(parents=True)
+            vpaths = forge3d.write_texture_maps_to_staging(staging, "candle_menorah", maps)
+            forge3d.apply_forged_assets_to_record(
+                editor_id="core:item_candle_menorah",
+                item_class="Clutter",
+                primary_element="Au",
+                mass_mg=1000000,
+                dimensions_m=None,
+                mesh_vpath=None,
+                diffuse_vpath=vpaths["d"],
+                normal_vpath=vpaths["n"],
+                pbr_vpath=vpaths["pbr"],
+                existing_records=[
+                    {
+                        "editor_id": "core:item_candle_menorah",
+                        "record_type": "Item",
+                        "defining_plugin": "core",
+                        "data": {
+                            "parts": {
+                                "gilded_frame": {"material_mg": {"Au": 850000}},
+                                "wax": {"material_mg": {"Bio": 85000}},
+                            }
+                        },
+                    }
+                ],
+                ensure_staging_fn=lambda: staging,
+                next_local_id_fn=lambda _d: 0x3001,
+                safe_stem_fn=lambda s: s.replace(":", "_"),
+            )
+            doc_txt = (staging / "records" / "objects" / "core_item_candle_menorah.yaml").read_text(encoding="utf-8")
+            self.assertEqual(doc_txt.count("diffuse_map:"), 2)
+            self.assertEqual(doc_txt.count("pbr_map:"), 2)
 
 
 if __name__ == "__main__":

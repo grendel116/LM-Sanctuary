@@ -12,6 +12,10 @@ from bs4 import BeautifulSoup
 from flask import Blueprint, jsonify, request
 from markdownify import markdownify as md
 
+from shell.codex.adapters import (
+    delete_browser_bookmark_from_codex,
+    sync_browser_bookmark_to_codex,
+)
 from shell.vault import social_vault
 from shell.utils.link_preview import assert_safe_public_https_url
 from shell.utils.url_privacy import strip_tracking_params
@@ -210,6 +214,7 @@ def bookmark_item(bookmark_id: str):
     if request.method == "DELETE":
         try:
             social_vault.delete_browser_bookmark(bookmark_id)
+            delete_browser_bookmark_from_codex(bookmark_id)
         except social_vault.InvalidBrowserBookmark as exc:
             return jsonify({"error": str(exc)}), 400
         return "", 204
@@ -217,6 +222,7 @@ def bookmark_item(bookmark_id: str):
     data = request.get_json(silent=True) or {}
     try:
         saved = social_vault.save_browser_bookmark(bookmark_id, data.get("bookmark"))
+        sync_browser_bookmark_to_codex(saved)
     except social_vault.DeletedBrowserBookmark as exc:
         return jsonify({"error": str(exc)}), 409
     except social_vault.InvalidBrowserBookmark as exc:

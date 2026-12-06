@@ -1106,6 +1106,23 @@ function parseToolResultCount(toolName, responseText) {
   return null;
 }
 
+function buildInlineDiffText(args) {
+  if (!args || typeof args !== 'object') return '';
+  if (typeof args.diff === 'string' && args.diff.trim()) return args.diff;
+  const oldText = args.old_str ?? args.target ?? args.TargetContent;
+  const newText = args.new_str ?? args.replacement ?? args.ReplacementContent;
+  if (oldText !== undefined || newText !== undefined) {
+    const delLines = oldText ? String(oldText).split('\n').map((l) => `-${l}`) : [];
+    const addLines = newText ? String(newText).split('\n').map((l) => `+${l}`) : [];
+    return [...delLines, ...addLines].join('\n');
+  }
+  const created = args.file_text ?? args.content ?? args.CodeContent;
+  if (typeof created === 'string' && created) {
+    return created.split('\n').map((l) => `+${l}`).join('\n');
+  }
+  return '';
+}
+
 function formatToolLogDescriptor(tool, { live = false } = {}) {
   const rawName = String(tool?.name || 'tool');
   const name = rawName.replace(/^(?:openhands|antigravity):/i, '');
@@ -1351,9 +1368,15 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     suffix = `${suffix} (${tool.duration}s)`.trimStart();
   }
 
+  const diffText = category === 'edit' ? buildInlineDiffText(args) : '';
+  const displayArgs = args && typeof args === 'object' ? { ...args } : args;
+  if (displayArgs && typeof displayArgs === 'object' && 'diff' in displayArgs) {
+    delete displayArgs.diff;
+  }
+
   let argsBlock = '';
-  if (args && Object.keys(args).length > 0) {
-    argsBlock = `Parameters:\n${JSON.stringify(args, null, 2)}\n\n`;
+  if (displayArgs && Object.keys(displayArgs).length > 0) {
+    argsBlock = `Parameters:\n${JSON.stringify(displayArgs, null, 2)}\n\n`;
   } else if (tool.rawArgs) {
     argsBlock = `Parameters:\n${tool.rawArgs}\n\n`;
   }
@@ -1371,6 +1394,7 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     lineChanges,
     isMutation,
     isRunning,
+    diff: diffText,
     detail: `${argsBlock}Response:\n${responseBody}`,
   };
 }
@@ -1442,6 +1466,26 @@ function createToolEntryDetails(doc, descriptor) {
 
   const detailWrap = doc.createElement('div');
   detailWrap.className = 'antigravity-log-detail';
+  if (descriptor.diff) {
+    const diffPre = doc.createElement('pre');
+    diffPre.className = 'ag-diff-block';
+    const diffCode = doc.createElement('code');
+    for (const line of descriptor.diff.split('\n')) {
+      const span = doc.createElement('span');
+      const cls = line.startsWith('+') && !line.startsWith('+++')
+        ? 'ag-diff-add'
+        : line.startsWith('-') && !line.startsWith('---')
+          ? 'ag-diff-del'
+          : line.startsWith('@@')
+            ? 'ag-diff-hunk'
+            : 'ag-diff-ctx';
+      span.className = `ag-diff-line ${cls}`;
+      span.textContent = line || ' ';
+      diffCode.appendChild(span);
+    }
+    diffPre.appendChild(diffCode);
+    detailWrap.appendChild(diffPre);
+  }
   const pre = doc.createElement('pre');
   const code = doc.createElement('code');
   code.textContent = descriptor.detail;

@@ -212,7 +212,7 @@ export function openKeyBoxModal({
 
     const groupSelect = doc.createElement('select');
     groupSelect.id = 'keybox-group-filter';
-    groupSelect.className = 'onboarding-input';
+    groupSelect.className = 'onboarding-input glass-select';
     groupSelect.style.width = 'auto';
     groupSelect.style.minWidth = '130px';
     groupSelect.setAttribute('aria-label', 'Filter by group');
@@ -483,7 +483,7 @@ export function openKeyBoxModal({
       const kindSel = doc.createElement('select');
       kindSel.id = 'keybox-field-kind';
       kindSel.name = 'kind';
-      kindSel.className = 'onboarding-input';
+      kindSel.className = 'onboarding-input glass-select';
       const optLogin = doc.createElement('option');
       optLogin.value = 'login';
       optLogin.textContent = 'Login / Password';

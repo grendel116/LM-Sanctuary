@@ -52,7 +52,7 @@ export function renderCellView(
   ctrlBar.className = 'oasis-obj-filter-bar';
 
   const cellSel = doc.createElement('select');
-  cellSel.className = 'oasis-toolbar-select';
+  cellSel.className = 'glass-select glass-select--sm oasis-toolbar-select';
   cellSel.setAttribute('aria-label', 'Active Cell');
   for (const c of allCells) {
     const opt = doc.createElement('option');
@@ -208,7 +208,7 @@ export function renderCellView(
       const slotSpan = doc.createElement('span');
       slotSpan.textContent = 'Import Slot';
       slotSel = doc.createElement('select');
-      slotSel.className = 'oasis-shader-input';
+      slotSel.className = 'glass-select glass-select--sm oasis-shader-input';
       slotSel.setAttribute('aria-label', 'Actor Import Slot');
       for (const slot of slots) {
         const opt = doc.createElement('option');

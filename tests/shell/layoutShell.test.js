@@ -104,12 +104,16 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     const mobileTabs = host.querySelectorAll('.primary-tab-btn:not(.desktop-only-tab)');
     assert.deepEqual(
       Array.from(desktopTabs).map((b) => b.dataset.tab),
-      ['browser', 'home', 'search', 'messages', 'activity', 'oasis']
+      ['browser', 'home', 'search', 'messages', 'activity']
     );
     assert.deepEqual(
       Array.from(mobileTabs).map((b) => b.dataset.tab),
       ['browser', 'messages', 'home', 'activity', 'profile']
     );
+    const utilityOrder = Array.from(host.querySelector('.rail-utility-group').children).map(
+      (el) => el.dataset.tab || el.dataset.modal
+    );
+    assert.deepEqual(utilityOrder, ['user', 'codex', 'oasis', 'settings']);
     assert.equal(host.querySelector('[data-tab="sanctuary"]'), null);
     assert.equal(desktopTabs[1].getAttribute('aria-current'), 'page');
     assert.equal(doc.title, 'Home');
@@ -120,10 +124,11 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
       assert.ok(navBtn.getAttribute('aria-label'));
     }
 
-    // Mobile top utility bar holds Search (replacing Profile) and Settings
+    // Mobile top utility bar holds Search, Codex, and Settings (keeping Home centered in bottom bar)
     const mobileActions = host.querySelector('.mobile-utility-actions');
     const mobileSearchBtn = mobileActions?.querySelector('.mobile-search-btn');
     assert.ok(mobileSearchBtn);
+    assert.ok(mobileActions?.querySelector('.mobile-codex-btn[data-tab="codex"]'));
     assert.ok(mobileActions?.querySelector('[aria-label="Settings"]'));
     assert.equal(mobileActions?.querySelector('[aria-label="User & Accounts"]'), null);
 
@@ -229,7 +234,7 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.equal(mobileBar.hidden, true);
     assert.match(
       shellCss,
-      /\.app-shell-frame\.is-browser-stage-active\s+\.mobile-utility-bar\s*\{[^}]*display:\s*none/
+      /\.app-shell-frame\.is-browser-stage-active\s+\.mobile-utility-bar/
     );
     assert.match(
       shellCss,
@@ -239,8 +244,22 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.equal(desktopTabs[0].getAttribute('aria-current'), 'page');
     assert.equal(mobileTabs[0].getAttribute('aria-current'), 'page');
     assert.ok(host.querySelector('.stage-browser-host .browser-screen'));
+
+    // Codex utility button between Profile and Oasis activates full-bleed Codex stage
+    const codexRailBtn = host.querySelector('.rail-utility-btn[data-tab="codex"]');
+    assert.ok(codexRailBtn);
+    const oasisRailBtn = host.querySelector('.rail-utility-btn[data-tab="oasis"]');
+    assert.ok(oasisRailBtn);
+    assert.equal(codexRailBtn.nextElementSibling, oasisRailBtn);
+    codexRailBtn.click();
+    assert.equal(doc.title, 'Codex');
+    assert.equal(codexRailBtn.getAttribute('aria-current'), 'page');
+    assert.equal(shellFrame.classList.contains('is-codex-stage-active'), true);
+    assert.equal(mobileBar.hidden, true);
+
     app.navigateToTab('home');
     assert.equal(shellFrame.classList.contains('is-browser-stage-active'), false);
+    assert.equal(shellFrame.classList.contains('is-codex-stage-active'), false);
     assert.equal(mobileBar.hidden, false);
 
     // Explicit refresh button next to Following triggers a manual refresh
@@ -251,12 +270,19 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.match(shellCss, /\.feed-refresh-btn\.is-spinning\s+svg\s*\{[^}]*animation:\s*classicSpin/);
     assert.ok(feedTrendCalls > fetchesBeforeThread);
 
-    // Left-rail circular + Compose FAB opens native <dialog> via showModal()
+    // Left-rail circular + Compose FAB opens native <dialog> via showModal() and supports Post | Article
     const composeFab = host.querySelector('.rail-compose-fab');
     assert.ok(composeFab);
     composeFab.click();
     assert.equal(composeStore.get().isOpen, true);
     assert.equal(app.composeCtrl.dialog.open, true);
+    const articleModeBtn = app.composeCtrl.dialog.querySelector('[data-compose-mode="article"]');
+    assert.ok(articleModeBtn);
+    articleModeBtn.click();
+    assert.equal(app.composeCtrl.dialog.querySelector('.compose-sheet-title').textContent, 'New article');
+    assert.equal(app.composeCtrl.dialog.querySelector('.compose-publish-btn').textContent, 'Create Article');
+    app.composeCtrl.dialog.querySelector('[data-compose-mode="post"]').click();
+    assert.equal(app.composeCtrl.dialog.querySelector('.compose-sheet-title').textContent, 'New post');
     app.composeCtrl.close();
 
     // Messages separates Direct vs Programs cleanly

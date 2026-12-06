@@ -3,39 +3,21 @@ import { bumpProgramAvatarVersion, connectionStore } from '#sanctuary/state/conn
 import { sessionStore } from '#sanctuary/state/sessionModel.js';
 import {
   createProgramFromDescription,
-  fetchProgramProfile,
   fetchProgramTheme,
   importTavernCard,
   renameProgram,
-  saveProgramProfile,
   selectProgram,
   updateProgramPalette,
 } from '#sanctuary/queries/sanctuary.js';
+import { createCodexEntryModal } from '#shell/components/CodexModal.js';
+import { invalidateCodexClientCache } from '#shell/queries/codexClient.js';
 import {
   createClassicModalDialog,
-  downloadNodeFile,
   showAlert,
 } from '#shell/components/SanctuaryDialog.js';
 
-const EDIT_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
 const PALETTE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 14.7255 3.09032 17.1962 4.85857 19C5.34776 19.4929 6.09675 19.3881 6.55163 18.88C7.11822 18.2467 7.90993 17.8462 8.79374 17.8462C10.5645 17.8462 12 19.2816 12 21.0524C12 21.5794 12 22 12 22Z"/><circle cx="7.5" cy="10.5" r="1.2" fill="currentColor"/><circle cx="11.5" cy="7.5" r="1.2" fill="currentColor"/><circle cx="16.5" cy="9.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="14.5" r="1.2" fill="currentColor"/></svg>`;
 const CREATE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>`;
-
-const KOKORO_VOICES = [
-  ['af_heart', 'af_heart (Default Female)'],
-  ['af_bella', 'af_bella (Bella - Female)'],
-  ['af_sarah', 'af_sarah (Sarah - Female)'],
-  ['af_nicole', 'af_nicole (Nicole - Female)'],
-  ['af_sky', 'af_sky (Sky - Female)'],
-  ['am_adam', 'am_adam (Adam - Male)'],
-  ['am_michael', 'am_michael (Michael - Male)'],
-  ['am_fenrir', 'am_fenrir (Fenrir - Male)'],
-  ['am_puck', 'am_puck (Puck - Male)'],
-  ['bf_emma', 'bf_emma (Emma - Female UK)'],
-  ['bf_isabella', 'bf_isabella (Isabella - Female UK)'],
-  ['bm_george', 'bm_george (George - Male UK)'],
-  ['bm_lewis', 'bm_lewis (Lewis - Male UK)'],
-];
 
 const PALETTE_PRESETS = [
   { name: 'Amethyst', hex: '#a855f7' },
@@ -49,302 +31,32 @@ const PALETTE_PRESETS = [
 ];
 
 /**
- * Classic Program Card Settings modal (chara_card_v3 fields + ComfyUI Image Prompts).
+ * Unified Program Card modal backed by /api/codex/entries/codex:program_card:<id>.
  */
 export function openProgramCardModal({
   programId,
-  activeUser = '',
-  activeProgramId = '',
   onSaved,
 } = {}) {
-  const doc = globalThis.document;
   let currentProgramId = programId;
-  let originalName = '';
-  let activeTab = 'core';
-
-  const modal = createClassicModalDialog({
-    id: 'program-profile-dialog',
-    maxWidth: '650px',
-    onClose: () => modal.dialog.remove(),
-  });
-
-  const heading = doc.createElement('h3');
-  heading.id = modal.titleId;
-  heading.className = 'classic-modal-title';
-  heading.innerHTML = `${EDIT_SVG}<span>Program Card Settings</span>`;
-
-  const tabBar = doc.createElement('div');
-  tabBar.className = 'classic-modal-tabs';
-  const coreBtn = doc.createElement('button');
-  coreBtn.type = 'button';
-  coreBtn.className = 'modal-tab-btn active';
-  coreBtn.textContent = 'Character';
-  const physBtn = doc.createElement('button');
-  physBtn.type = 'button';
-  physBtn.className = 'modal-tab-btn';
-  physBtn.textContent = 'Image Prompts';
-  tabBar.append(coreBtn, physBtn);
-
-  const corePanel = doc.createElement('div');
-  corePanel.className = 'classic-modal-scroll-body';
-
-  const physPanel = doc.createElement('div');
-  physPanel.className = 'classic-modal-scroll-body';
-  physPanel.hidden = true;
-
-  // Row 1: Name + TTS Voice
-  const row1 = doc.createElement('div');
-  row1.className = 'classic-two-col';
-
-  const nameGroup = doc.createElement('div');
-  nameGroup.className = 'input-group';
-  const nameLbl = doc.createElement('label');
-  nameLbl.setAttribute('for', 'comp-name');
-  nameLbl.textContent = 'Program Name';
-  const nameInput = doc.createElement('input');
-  nameInput.type = 'text';
-  nameInput.id = 'comp-name';
-  nameInput.className = 'onboarding-input';
-  nameInput.placeholder = 'e.g. Sebile';
-  nameGroup.append(nameLbl, nameInput);
-
-  const voiceGroup = doc.createElement('div');
-  voiceGroup.className = 'input-group';
-  const voiceLbl = doc.createElement('label');
-  voiceLbl.setAttribute('for', 'comp-tts-voice');
-  voiceLbl.textContent = 'TTS Audio Voice';
-  const voiceSelect = doc.createElement('select');
-  voiceSelect.id = 'comp-tts-voice';
-  voiceSelect.className = 'onboarding-input glass-select';
-  for (const [val, lbl] of KOKORO_VOICES) {
-    const opt = doc.createElement('option');
-    opt.value = val;
-    opt.textContent = lbl;
-    voiceSelect.appendChild(opt);
-  }
-  voiceGroup.append(voiceLbl, voiceSelect);
-  row1.append(nameGroup, voiceGroup);
-
-  function addField(parent, { id, label, type = 'textarea', height = '60px', placeholder = '' }) {
-    const grp = doc.createElement('div');
-    grp.className = 'input-group';
-    const lbl = doc.createElement('label');
-    lbl.setAttribute('for', id);
-    lbl.textContent = label;
-    const ctrl = doc.createElement(type === 'input' ? 'input' : 'textarea');
-    if (type === 'input') ctrl.type = 'text';
-    ctrl.id = id;
-    ctrl.className = 'onboarding-input';
-    if (type === 'textarea') ctrl.style.height = height;
-    if (placeholder) ctrl.placeholder = placeholder;
-    grp.append(lbl, ctrl);
-    parent.appendChild(grp);
-    return ctrl;
-  }
-
-  corePanel.appendChild(row1);
-  const persInput = addField(corePanel, {
-    id: 'comp-personality-type',
-    label: 'Personality',
-    type: 'input',
-    placeholder: 'e.g. Stoic, Loyal, Guarded',
-  });
-  const descTa = addField(corePanel, {
-    id: 'comp-backstory',
-    label: 'Description',
-    height: '120px',
-    placeholder: 'Who they are, their appearance, backstory, beliefs — written as prose. Use {{user}} and {{char}} as placeholders.',
-  });
-  const scenTa = addField(corePanel, {
-    id: 'comp-scenario',
-    label: 'Scenario',
-    placeholder: 'A dark interior castle of the mind...',
-  });
-  const firstTa = addField(corePanel, {
-    id: 'comp-example-msg',
-    label: 'First Message',
-    placeholder: '*I look up and smile.* Hello.',
-  });
-  const dirTa = addField(corePanel, {
-    id: 'comp-directives',
-    label: 'Response Instructions',
-    placeholder: 'Speak naturally (use contractions). Be concise and direct.',
-  });
-  const postTa = addField(corePanel, {
-    id: 'comp-post-history-instructions',
-    label: 'Post-History Instructions',
-    placeholder: 'Injected verbatim after the chat history on every turn. e.g. [Write concisely. Stay in character.]',
-  });
-
-  // Classic Story Mode switch
-  const switchLbl = doc.createElement('label');
-  switchLbl.className = 'switch-container';
-  switchLbl.setAttribute('for', 'comp-story-mode');
-  const switchTxt = doc.createElement('div');
-  switchTxt.className = 'switch-label-group';
-  const swTitle = doc.createElement('span');
-  swTitle.className = 'switch-title';
-  swTitle.textContent = 'Story Mode';
-  const swSub = doc.createElement('span');
-  swSub.className = 'switch-subtitle';
-  swSub.textContent = 'Describe story around character instead of first-person chat';
-  switchTxt.append(swTitle, swSub);
-
-  const swTrackWrap = doc.createElement('div');
-  swTrackWrap.style.position = 'relative';
-  swTrackWrap.style.width = '36px';
-  swTrackWrap.style.height = '20px';
-  const storyCb = doc.createElement('input');
-  storyCb.type = 'checkbox';
-  storyCb.id = 'comp-story-mode';
-  storyCb.className = 'switch-input';
-  const swTrack = doc.createElement('div');
-  swTrack.className = 'switch-track';
-  const swThumb = doc.createElement('span');
-  swThumb.className = 'switch-thumb';
-  swTrack.appendChild(swThumb);
-  swTrackWrap.append(storyCb, swTrack);
-  switchLbl.append(switchTxt, swTrackWrap);
-  corePanel.appendChild(switchLbl);
-
-  // Image Prompts tab
-  const physNote = doc.createElement('p');
-  physNote.style.margin = '0 0 12px 0';
-  physNote.textContent = 'These tags are used for image generation. They are not part of the character card.';
-  physPanel.appendChild(physNote);
-  const posTa = addField(physPanel, {
-    id: 'comp-image-details',
-    label: 'Positive Prompt Tags',
-    height: '80px',
-    placeholder: 'silver hair, purple eyes, fair skin, black robe...',
-  });
-  const negTa = addField(physPanel, {
-    id: 'comp-negative-details',
-    label: 'Negative Prompt Tags',
-    height: '60px',
-    placeholder: 'extra limbs, bad anatomy, deformed, mutated hands...',
-  });
-
-  const footer = doc.createElement('div');
-  footer.className = 'classic-modal-footer-split';
-
-  const exportBtn = doc.createElement('button');
-  exportBtn.type = 'button';
-  exportBtn.className = 'edit-btn edit-cancel-btn';
-  exportBtn.textContent = 'Export Card';
-  exportBtn.addEventListener('click', () => {
-    const safeName = (nameInput.value.trim() || currentProgramId)
-      .replace(/[^\w\- ]/g, '')
-      .replace(/ /g, '_') || currentProgramId;
-    void downloadNodeFile(`/api/programs/${encodeURIComponent(currentProgramId)}/export/card`, `${safeName}.json`);
-  });
-
-  const rightBtns = doc.createElement('div');
-  rightBtns.className = 'classic-card-actions';
-
-  const cancelBtn = doc.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'onboarding-btn';
-  cancelBtn.textContent = 'Cancel';
-  cancelBtn.addEventListener('click', () => modal.close());
-
-  const saveBtn = doc.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'onboarding-btn';
-  saveBtn.textContent = 'Save Program Card';
-
-  rightBtns.append(cancelBtn, saveBtn);
-  footer.append(exportBtn, rightBtns);
-
-  function switchTab(next) {
-    activeTab = next;
-    coreBtn.classList.toggle('active', next === 'core');
-    physBtn.classList.toggle('active', next === 'phys');
-    corePanel.hidden = next !== 'core';
-    physPanel.hidden = next !== 'phys';
-  }
-  coreBtn.addEventListener('click', () => switchTab('core'));
-  physBtn.addEventListener('click', () => switchTab('phys'));
-
-  saveBtn.addEventListener('click', async () => {
-    const newName = nameInput.value.trim();
-    if (!newName) {
-      showAlert('Error', 'Program Name cannot be empty.');
-      return;
-    }
-    saveBtn.disabled = true;
-    saveBtn.textContent = 'Saving...';
-    try {
-      let targetId = currentProgramId;
-      let wasActive = false;
-      if (newName !== originalName) {
-        const ren = await renameProgram(currentProgramId, newName);
-        if (ren?.new_id) targetId = ren.new_id;
-        wasActive = Boolean(ren?.was_active);
-      }
-
-      const saved = await saveProgramProfile({
-        program_id: targetId,
-        name: newName,
-        story_mode: storyCb.checked,
-        tts_voice: voiceSelect.value,
-        description: descTa.value.trim(),
-        personality: persInput.value.trim(),
-        scenario: scenTa.value.trim(),
-        first_mes: firstTa.value.trim(),
-        system_prompt: dirTa.value.trim(),
-        post_history_instructions: postTa.value.trim(),
-        extensions: {
-          sanctuary: {
-            program_id: targetId,
-            image_details: {
-              positive: posTa.value.trim(),
-              negative: negTa.value.trim(),
-            },
-          },
-        },
+  return createCodexEntryModal({
+    entryId: `codex:program_card:${programId}`,
+    kind: 'program_card',
+    initialTab: 'page',
+    titleInputId: 'comp-name',
+    onRenameTitle: async (newName) => {
+      const ren = await renameProgram(currentProgramId, newName);
+      if (ren?.new_id) currentProgramId = ren.new_id;
+      invalidateCodexClientCache();
+      return `codex:program_card:${currentProgramId}`;
+    },
+    onSaved: (savedEntry) => {
+      invalidateCodexClientCache();
+      void onSaved?.({
+        program_id: currentProgramId,
+        character_name: savedEntry?.title || currentProgramId,
       });
-
-      if (saved?.theme && (wasActive || currentProgramId === activeProgramId || targetId === activeProgramId)) {
-        applyRootProgramTheme(saved.theme);
-      }
-      const prevId = currentProgramId;
-      currentProgramId = targetId;
-      originalName = newName;
-      modal.close();
-      await onSaved?.({ ...saved, previousProgramId: prevId, program_id: targetId, was_active: wasActive });
-    } catch (err) {
-      showAlert('Error', `Could not save program profile: ${err?.message || 'unknown error'}`);
-    } finally {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Program Card';
-    }
+    },
   });
-
-  modal.card.append(heading, tabBar, corePanel, physPanel, footer);
-  modal.open();
-
-  void fetchProgramProfile(programId)
-    .then((data) => {
-      originalName = data?.name || programId;
-      nameInput.value = originalName;
-      persInput.value = data?.personality || '';
-      descTa.value = data?.description || '';
-      scenTa.value = data?.scenario || '';
-      firstTa.value = data?.first_mes || '';
-      dirTa.value = data?.system_prompt || '';
-      postTa.value = data?.post_history_instructions || '';
-      voiceSelect.value = data?.tts_voice || 'af_heart';
-      storyCb.checked = Boolean(data?.story_mode);
-      const imgDetails = data?.extensions?.sanctuary?.image_details || {};
-      posTa.value = imgDetails.positive || '';
-      negTa.value = imgDetails.negative || '';
-    })
-    .catch((err) => {
-      showAlert('Error', `Could not load program profile: ${err?.message || 'unknown error'}`);
-    });
-
-  return modal;
 }
 
 /**

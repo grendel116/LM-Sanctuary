@@ -88,6 +88,9 @@ pub struct LoadedAssets {
     pub magic_effects: BTreeMap<String, oasis_core::records::MagicEffectArchetype>,
     pub ammo_items: BTreeMap<String, oasis_core::records::AmmoSpec>,
     pub consumables: BTreeMap<String, ConsumableAsset>,
+    pub codex_articles: BTreeMap<String, CodexArticleAsset>,
+    pub world_maps: Vec<WorldMapAsset>,
+    pub item_codex_ids: BTreeMap<String, String>,
     pub physics_rig: PhysicsRigDef,
     pub softbody_presets: SoftbodyPresetsDef,
     pub reactions: ReactionsDef,
@@ -107,6 +110,26 @@ pub struct ConsumableAsset {
     pub display_name: String,
     pub spec: oasis_core::records::ConsumableSpec,
     pub scripts: Vec<oasis_core::scripts::ScriptAttachment>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodexArticleAsset {
+    pub editor_id: String,
+    pub display_name: String,
+    pub codex_id: Option<String>,
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+    pub blocks: Vec<oasis_core::records::CodexBlock>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorldMapAsset {
+    pub editor_id: String,
+    pub display_name: Option<String>,
+    pub cell_id: Option<String>,
+    pub image_path: Option<String>,
+    pub bounds_world_m: Option<[f32; 4]>,
+    pub pins: Vec<oasis_core::records::MapPinSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -588,12 +611,6 @@ pub struct FlyingArrow {
     pub recovery_chance: f32,
 }
 
-#[derive(Debug, Clone)]
-pub struct SiphonBeamVfx {
-    pub source_world: [f32; 3],
-    pub label: String,
-}
-
 pub struct GameSession {
     pub world: SimWorld,
     pub assets: LoadedAssets,
@@ -669,7 +686,6 @@ pub struct GameSession {
     pub spell_cooldown_s: f32,
     pub left_cast_pulse_s: f32,
     pub right_cast_pulse_s: f32,
-    pub siphon_beam: Option<SiphonBeamVfx>,
     foot_contact_states: BTreeMap<String, [Option<bool>; 2]>,
     object_open_audio_states: BTreeMap<String, bool>,
 }
@@ -696,6 +712,9 @@ impl LoadedAssets {
         let mut magic_effects = BTreeMap::new();
         let mut ammo_items = BTreeMap::new();
         let mut consumables = BTreeMap::new();
+        let mut codex_articles = BTreeMap::new();
+        let mut world_maps = Vec::new();
+        let mut item_codex_ids = BTreeMap::new();
         for rec in records.iter().filter(|r| !r.deleted) {
             match &rec.data {
                 ResolvedRecordData::Physics {
@@ -706,6 +725,7 @@ impl LoadedAssets {
                     anatomy_chain,
                     wings,
                     cloth,
+                    ..
                 } => {
                     body_physics_count += 1;
                     softbody_presets = Some(SoftbodyPresetsDef {
@@ -723,8 +743,12 @@ impl LoadedAssets {
                     ammo,
                     consumable,
                     scripts,
+                    codex_id,
                     ..
                 } => {
+                    if let Some(cid) = codex_id {
+                        item_codex_ids.insert(rec.editor_id.clone(), cid.clone());
+                    }
                     if let Some(ammo_spec) = ammo {
                         ammo_items.insert(rec.editor_id.clone(), ammo_spec.clone());
                     }
@@ -740,6 +764,44 @@ impl LoadedAssets {
                             },
                         );
                     }
+                }
+                ResolvedRecordData::Article {
+                    display_name,
+                    codex_id,
+                    summary,
+                    tags,
+                    blocks,
+                } => {
+                    let asset = CodexArticleAsset {
+                        editor_id: rec.editor_id.clone(),
+                        display_name: display_name
+                            .clone()
+                            .unwrap_or_else(|| rec.editor_id.clone()),
+                        codex_id: codex_id.clone(),
+                        summary: summary.clone(),
+                        tags: tags.clone(),
+                        blocks: blocks.clone(),
+                    };
+                    if let Some(cid) = codex_id {
+                        codex_articles.entry(cid.clone()).or_insert_with(|| asset.clone());
+                    }
+                    codex_articles.insert(rec.editor_id.clone(), asset);
+                }
+                ResolvedRecordData::Map {
+                    display_name,
+                    cell_id,
+                    image_path,
+                    bounds_world_m,
+                    pins,
+                } => {
+                    world_maps.push(WorldMapAsset {
+                        editor_id: rec.editor_id.clone(),
+                        display_name: display_name.clone(),
+                        cell_id: cell_id.clone(),
+                        image_path: image_path.clone(),
+                        bounds_world_m: *bounds_world_m,
+                        pins: pins.clone(),
+                    });
                 }
                 _ => {}
             }
@@ -869,6 +931,9 @@ impl LoadedAssets {
             magic_effects,
             ammo_items,
             consumables,
+            codex_articles,
+            world_maps,
+            item_codex_ids,
             physics_rig,
             softbody_presets,
             reactions,
@@ -1323,7 +1388,6 @@ impl GameSession {
             spell_cooldown_s: 0.0,
             left_cast_pulse_s: 0.0,
             right_cast_pulse_s: 0.0,
-            siphon_beam: None,
             foot_contact_states: BTreeMap::new(),
             object_open_audio_states,
         })
@@ -1532,58 +1596,6 @@ impl GameSession {
         Ok(msg)
     }
 
-    pub fn give_consumable_to_party_monster(
-        &mut self,
-        item_id: &str,
-        party_uid: u32,
-    ) -> Result<String, String> {
-        let have = self.consumable_inventory.get(item_id).copied().unwrap_or(0);
-        if have == 0 {
-            return Err(format!("No '{item_id}' in inventory"));
-        }
-        let asset = self
-            .assets
-            .consumables
-            .get(item_id)
-            .ok_or_else(|| format!("Unknown consumable '{item_id}'"))?
-            .clone();
-
-        let msg = match asset.spec.kind {
-            oasis_core::records::ConsumableKind::SpellBook => {
-                let spell_id = asset
-                    .spec
-                    .teaches_spell_id
-                    .as_deref()
-                    .ok_or_else(|| format!("SpellBook '{item_id}' has no teaches_spell_id"))?;
-                self.world.teach_party_monster_spell(party_uid, spell_id)?;
-                format!("Taught {spell_id} to party #{party_uid} (tome destroyed)")
-            }
-            oasis_core::records::ConsumableKind::Potion
-            | oasis_core::records::ConsumableKind::Poison => {
-                let mag = asset.spec.effects.first().map(|e| e.magnitude).unwrap_or(20.0);
-                let new_count = self.world.give_party_monster_item(
-                    party_uid,
-                    oasis_sim::monsters::HeldConsumableStack {
-                        item_id: item_id.to_string(),
-                        display_name: asset.display_name.clone(),
-                        kind: asset.spec.kind,
-                        count: 1,
-                        max_stack: asset.spec.max_hold_stack.max(1),
-                        magnitude: mag,
-                    },
-                )?;
-                format!("Gave {} to party #{party_uid} (x{new_count})", asset.display_name)
-            }
-        };
-
-        if have <= 1 {
-            self.consumable_inventory.remove(item_id);
-        } else {
-            self.consumable_inventory.insert(item_id.to_string(), have - 1);
-        }
-        Ok(msg)
-    }
-
     pub fn spawn_hand_pop(&mut self, hand: EquipHand, is_pickup: bool, scale: f32) {
         match hand {
             EquipHand::Left => {
@@ -1788,6 +1800,154 @@ impl GameSession {
         Ok(enabled)
     }
 
+    pub(crate) fn toggle_brazier(
+        &mut self,
+        light_ref_id: &str,
+        emitter_ref_ids: &[String],
+    ) -> Result<bool, String> {
+        let enabled = self.toggle_candle_emitter(light_ref_id, emitter_ref_ids.first().ok_or(
+            "Brazier toggle needs at least one target emitter ref",
+        )?)?;
+        for emitter_ref_id in &emitter_ref_ids[1..] {
+            self.world
+                .particles
+                .set_emitter_enabled(emitter_ref_id, enabled)?;
+        }
+        Ok(enabled)
+    }
+
+    /// Run every interact-script attached to an entity and consume writes:
+    /// light_enabled / emitter_enabled route through the light+emitter toggles,
+    /// action_warm_hands warms the player only when facing the heat anchor.
+    pub(crate) fn run_activator_scripts(&mut self, host_ref_id: &str, warm_anchor: Option<[f32; 3]>) {
+        let Some(host) = self.world.entities.iter().find(|e| e.ref_id == host_ref_id) else {
+            return;
+        };
+        let atts = host.scripts.clone();
+        for att in atts {
+            if !self.world.script_runtime.has_fn(&att.id, "on_interact") {
+                continue;
+            }
+            let Ok(writes) = self
+                .world
+                .script_runtime
+                .call_event(&att.id, "on_interact", att.params.clone(), BTreeMap::new())
+            else {
+                continue;
+            };
+            for w in &writes {
+                self.apply_activator_write(w, warm_anchor);
+            }
+        }
+    }
+
+    /// Apply script writes: `emitter_enabled`/`light_enabled` (target ref)
+    /// toggles lights + bound ::flame emitters, `action_warm_hands` warms the
+    /// player only when they face the lit heat anchor.
+    pub(crate) fn apply_activator_write(
+        &mut self,
+        w: &oasis_sim::script_vm::ScriptWrite,
+        warm_anchor: Option<[f32; 3]>,
+    ) {
+        match (w.field.as_str(), w.target.as_deref(), w.value.as_bool()) {
+            ("action_warm_hands", _, _) => self.warm_hands_at(warm_anchor),
+            ("light_enabled" | "emitter_enabled", Some(ref_id), _) => {
+                // Both script fields carry a ref on the same fixture root; the
+                // lone toggle drives light + every ::flame / ::flames emitter.
+                let root = if w.field == "emitter_enabled" {
+                    ref_id
+                        .strip_suffix("::flame")
+                        .or_else(|| ref_id.strip_suffix("::flames"))
+                        .unwrap_or(ref_id)
+                } else {
+                    ref_id
+                };
+                if let Err(error) = self.toggle_light_and_emitters(root) {
+                    eprintln!("[oasis-activator] {error}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Toggle the light + every ::flame / ::flames emitter bound to the same
+    /// root ref by one of the existing light toggles.
+    fn toggle_light_and_emitters(&mut self, root_ref_id: &str) -> Result<bool, String> {
+        let emitter_ids = self
+            .world
+            .particles
+            .emitter_ref_ids()
+            .into_iter()
+            .filter(|e| {
+                e.strip_suffix("::flame")
+                    .or_else(|| e.strip_suffix("::flames"))
+                    .map(|root| root == root_ref_id)
+                    .unwrap_or(false)
+            })
+            .collect::<Vec<_>>();
+        if emitter_ids.len() > 1 {
+            self.toggle_brazier(root_ref_id, &emitter_ids)
+        } else {
+            self.toggle_candle_emitter(
+                root_ref_id,
+                emitter_ids.first().map(|s| s.as_str()).unwrap_or(root_ref_id),
+            )
+        }
+    }
+
+    fn warm_hands_at(&mut self, warm_anchor: Option<[f32; 3]>) {
+        // Truthful warmth: require a lit heat light near the anchor AND the
+        // player facing it (dot of forward vs anchor direction). Facing away
+        // from braziers and unlit fixtures gives no warmth.
+        let player_pos = self.current_player_pos();
+        let player_yaw = self
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .map(|e| e.rotation_deg[1].to_radians())
+            .unwrap_or(0.0);
+        let facing = warm_anchor.is_some_and(|a| {
+            let dx = a[0] - player_pos[0];
+            let dz = a[2] - player_pos[2];
+            let dist = (dx * dx + dz * dz).sqrt();
+            if dist < 1e-4 {
+                true
+            } else {
+                // Player forward is (sin yaw, cos yaw) matching placement code.
+                let fx = player_yaw.sin();
+                let fz = player_yaw.cos();
+                let dot = (fx * dx + fz * dz) / dist;
+                dot > 0.35
+            }
+        });
+        let heat_lit = warm_anchor
+            .and_then(|a| crate::behavior::find_nearest_heat_light(&self.world.lights, a, 2.5))
+            .is_some();
+        if !facing || !heat_lit {
+            self.status_flash =
+                Some(("The embers are cold unless you face the fire.".to_string(), 1.6));
+            return;
+        }
+        if let Some(player) = self
+            .world
+            .entities
+            .iter_mut()
+            .find(|e| e.ref_id == "visitor_01")
+        {
+            if let Some(a) = warm_anchor {
+                let dx = a[0] - player.position[0];
+                let dz = a[2] - player.position[2];
+                if dx * dx + dz * dz > 1e-4 {
+                    player.rotation_deg[1] = dx.atan2(dz).to_degrees();
+                }
+            }
+            player.posture = "warming_hands".to_string();
+            player.material.temperature_k =
+                (player.material.temperature_k + 0.6).min(311.0);
+        }
+    }
+
     fn update_object_audio(&mut self) {
         let listener_pos = self.current_player_pos();
         let mut transitions = Vec::new();
@@ -1914,14 +2074,13 @@ impl GameSession {
         self.spell_cooldown_s = (self.spell_cooldown_s - dt).max(0.0);
         self.left_cast_pulse_s = (self.left_cast_pulse_s - dt * 3.8).max(0.0);
         self.right_cast_pulse_s = (self.right_cast_pulse_s - dt * 3.8).max(0.0);
-        self.siphon_beam = None;
         let dialogue_locked = self.camera.is_gameplay_input_locked();
 
         if !dialogue_locked {
             for (act, screen) in [
                 (GameAction::TweenMenu, crate::tween_ui::MenuScreen::TweenHub),
                 (GameAction::Bag, crate::tween_ui::MenuScreen::Bag),
-                (GameAction::Synthesis, crate::tween_ui::MenuScreen::Synthesis),
+                (GameAction::WorldInfo, crate::tween_ui::MenuScreen::WorldInfo),
                 (GameAction::Social, crate::tween_ui::MenuScreen::Social),
                 (GameAction::WorldMap, crate::tween_ui::MenuScreen::WorldMap),
                 (GameAction::Favorites, crate::tween_ui::MenuScreen::QuickFavorites),
@@ -1995,12 +2154,11 @@ impl GameSession {
             .iter()
             .find(|a| a.is_player)
             .is_some_and(|a| a.is_ragdolled());
-        let siphoning = !ui_locked && !player_ragdolled && self.input.is_held(GameAction::Siphon);
 
-        // Player movement relative to camera yaw (holding [E] Siphon roots Visitor in place!)
+        // Player movement relative to camera yaw
         let mut fwd = 0.0f32;
         let mut strafe = 0.0f32;
-        if !ui_locked && !siphoning {
+        if !ui_locked {
             if self.input.is_held(GameAction::Forward) || self.input.auto_move {
                 fwd += 1.0;
             }
@@ -2020,14 +2178,13 @@ impl GameSession {
             bonus.remaining_s -= dt;
         }
         self.active_stat_bonuses.retain(|b| b.remaining_s > 0.0);
-        self.player_moving = !siphoning && mag > 0.01;
+        self.player_moving = mag > 0.01;
         let walking = (!self.input.always_run) ^ self.input.is_held(GameAction::WalkHold);
         self.tdm.player_walking = walking;
         self.player_sprinting =
             self.player_moving && self.input.is_held(GameAction::Sprint) && !self.input.sneaking;
 
         if !ui_locked
-            && !siphoning
             && !player_ragdolled
             && self.input.take_pressed(GameAction::Jump)
             && self.player_grounded
@@ -2497,36 +2654,11 @@ impl GameSession {
                                 self.tdm.yaw_vel_rad_s = 0.0;
                             }
                         }
-                        SelectionAction::WarmHands => {
-                            self.active_seat_y.remove("visitor_01");
-                            self.active_seat_yaw_deg.remove("visitor_01");
-                            let warm_anchor = self.selection.focused.as_ref().map(|f| f.anchor_world);
-                            // Truthful warmth: require a lit heat light
-                            // (SimLight heat_temp_k) near the object; an unlit
-                            // brazier pedestal offers no warmth.
-                            if warm_anchor.is_some_and(|a| {
-                                crate::behavior::find_nearest_heat_light(&self.world.lights, a, 2.5)
-                                    .is_none()
-                            }) {
-                                self.status_flash =
-                                    Some(("The embers are dark. No warmth here.".to_string(), 1.6));
-                            } else if let Some(player) =
-                                self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01")
-                            {
-                                if let Some(bpos) = warm_anchor {
-                                    let dx = bpos[0] - player.position[0];
-                                    let dz = bpos[2] - player.position[2];
-                                    if dx * dx + dz * dz > 1e-4 {
-                                        let yaw_deg = dx.atan2(dz).to_degrees();
-                                        player.rotation_deg[1] = yaw_deg;
-                                        self.tdm.smooth_yaw_rad = yaw_deg.to_radians();
-                                        self.tdm.last_written_yaw_deg = yaw_deg;
-                                    }
-                                }
-                                player.posture = "warming_hands".to_string();
-                                player.material.temperature_k =
-                                    (player.material.temperature_k + 0.6).min(311.0);
-                            }
+                        SelectionAction::ActionScript {
+                            host_ref_id,
+                            warm_anchor,
+                        } => {
+                            self.run_activator_scripts(&host_ref_id, warm_anchor);
                         }
                         SelectionAction::PickupWearable(ref_id) => {
                             self.picked_up_items.insert(ref_id.clone());
@@ -2591,6 +2723,23 @@ impl GameSession {
                                     Some((format!("Candle toggle failed: {error}"), 2.0));
                             }
                         },
+                        SelectionAction::ToggleBrazier {
+                            light_ref_id,
+                            emitter_ref_ids,
+                        } => match self.toggle_brazier(&light_ref_id, &emitter_ref_ids) {
+                            Ok(true) => {
+                                self.status_flash = Some(("The brazier blazes to life".to_string(), 1.4));
+                            }
+                            Ok(false) => {
+                                self.status_flash =
+                                    Some(("The brazier settles to embers".to_string(), 1.4));
+                            }
+                            Err(error) => {
+                                eprintln!("[oasis-brazier] {error}");
+                                self.status_flash =
+                                    Some((format!("Brazier toggle failed: {error}"), 2.0));
+                            }
+                        },
                         SelectionAction::InspectGate => {
                             self.status_flash = Some((
                                 "The heavy stone gate to the Interior Castle is sealed shut.".to_string(),
@@ -2606,105 +2755,6 @@ impl GameSession {
             }
             self.activate_hold_s = 0.0;
             self.activate_consumed_grab = false;
-        }
-
-        // [E] Channeled Deconstruct / Siphon ONLY (Dazed Monsters & Mineral Deposits -> Heartspace)
-        if siphoning {
-            let (cam_sy, cam_cy) = self.camera.yaw.sin_cos();
-            let mut siphon_cand: Option<(oasis_sim::SiphonSource, [f32; 3])> = None;
-
-            if let Some(f) = &self.selection.focused {
-                let d = ((f.anchor_world[0] - player_pos[0]).powi(2)
-                    + (f.anchor_world[2] - player_pos[2]).powi(2))
-                .sqrt();
-                let is_siphonable = self
-                    .world
-                    .entities
-                    .iter()
-                    .find(|e| e.ref_id == f.host_ref_id)
-                    .is_some_and(|e| e.kind == "Monster" || e.kind == "MineralDeposit");
-                if d <= 4.5 && is_siphonable {
-                    siphon_cand = Some((
-                        oasis_sim::SiphonSource::Entity(f.host_ref_id.clone()),
-                        f.anchor_world,
-                    ));
-                }
-            }
-
-            if siphon_cand.is_none() {
-                // Generous 3rd-person lock onto nearby Dazed Monsters or Mineral Deposits
-                let best_ent = self
-                    .world
-                    .entities
-                    .iter()
-                    .filter(|e| {
-                        (e.kind == "Monster" || e.kind == "MineralDeposit")
-                            && !self.picked_up_items.contains(&e.ref_id)
-                    })
-                    .filter_map(|e| {
-                        let dx = e.position[0] - player_pos[0];
-                        let dz = e.position[2] - player_pos[2];
-                        let dist_xz = (dx * dx + dz * dz).sqrt();
-                        if dist_xz > 4.5 {
-                            return None;
-                        }
-                        let horiz_dot = if dist_xz > 0.05 {
-                            (dx * cam_sy + dz * cam_cy) / dist_xz
-                        } else {
-                            1.0
-                        };
-                        if dist_xz <= 1.8 || horiz_dot >= 0.25 {
-                            let is_dazed_wild = self
-                                .world
-                                .monsters
-                                .get(&e.ref_id)
-                                .is_some_and(|m| m.dazed_remaining_s > 0.0);
-                            let prio = if is_dazed_wild { 0.0 } else { 2.0 } + dist_xz;
-                            Some((
-                                prio,
-                                e.ref_id.clone(),
-                                [e.position[0], e.position[1] + e.dimensions_m[1] * 0.45, e.position[2]],
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0));
-
-                if let Some((_, rid, anc)) = best_ent {
-                    siphon_cand = Some((oasis_sim::SiphonSource::Entity(rid), anc));
-                }
-            }
-
-            if let Some((src, anchor)) = siphon_cand {
-                let mp_cost = 16.0 * dt;
-                if self.world.player_mp < mp_cost {
-                    self.status_flash = Some(("Not enough Magic to Siphon".to_string(), 0.85));
-                } else {
-                    match self.world.siphon_target(src, dt) {
-                        Ok(out) => {
-                            let _ = self.world.try_spend_magic(mp_cost);
-                            self.siphon_beam = Some(SiphonBeamVfx {
-                                source_world: anchor,
-                                label: out.source_label,
-                            });
-                            if let Some(dep_id) = out.depleted_ref_id {
-                                self.xpbd.set_prop_active(&dep_id, false);
-                                self.inventory_weapons.retain(|w| w.ref_id != dep_id);
-                                self.spawn_pop_burst(anchor, true, 1.05);
-                            }
-                        }
-                        Err(msg) => {
-                            self.status_flash = Some((msg, 0.85));
-                        }
-                    }
-                }
-            } else {
-                self.status_flash = Some((
-                    "Hold [E] near a Dazed Monster or Mineral Deposit".to_string(),
-                    0.9,
-                ));
-            }
         }
 
         // Pure Camera Crosshair Ray (strictly distinct from `self.selection.focused`!)
@@ -2782,7 +2832,6 @@ impl GameSession {
         // - Left Click (LMB) = Right Hand (RH) or 2H Weapon / Bow
         // - Right Click (RMB) = Left Hand (LH) Spell/1H Weapon, OR Block (Shield in LH, 2H Weapon, or single RH 1H)
         let blocking_now = !ui_locked
-            && !siphoning
             && !player_ragdolled
             && self.input.rmb_held
             && self.swing_timer_s <= 0.0
@@ -2849,7 +2898,7 @@ impl GameSession {
         };
 
         self.nocked_arrow = None;
-        if ui_locked || siphoning || !self.hands.has_anything_drawn() {
+        if ui_locked || !self.hands.has_anything_drawn() {
             self.lmb_hold_s = 0.0;
             self.rmb_hold_s = 0.0;
             self.swing_timer_s = 0.0;
@@ -3140,7 +3189,7 @@ impl GameSession {
                     for h in hits {
                         self.spawn_pop_burst(h.pos, true, spell.burst_scale * 1.2);
                         if h.became_dazed {
-                            self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", h.display_name), 2.0));
+                            self.status_flash = Some((format!("{} is Dazed!", h.display_name), 2.0));
                         }
                     }
                     let origin = if hand == EquipHand::Left {
@@ -3276,7 +3325,7 @@ impl GameSession {
                 for h in hits {
                     self.spawn_pop_burst(h.pos, false, 0.85);
                     if h.became_dazed {
-                        self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", h.display_name), 2.0));
+                        self.status_flash = Some((format!("{} is Dazed!", h.display_name), 2.0));
                     }
                 }
             }
@@ -3327,7 +3376,7 @@ impl GameSession {
                         arrow_impacts.push((hit.pos, 0.42));
                     }
                     if hit.became_dazed {
-                        self.status_flash = Some((format!("{} is Dazed! Hold [E] to Siphon", hit.display_name), 2.0));
+                        self.status_flash = Some((format!("{} is Dazed!", hit.display_name), 2.0));
                     }
                     continue;
                 }
@@ -3716,7 +3765,16 @@ impl GameSession {
             } else if player.posture == "grooving" {
                 player.posture = "standing".to_string();
             } else if player.posture == "warming_hands" {
-                if !self.player_grounded || self.swing_timer_s > 0.0 {
+                let heat_near = crate::behavior::find_nearest_heat_light(
+                    &self.world.lights,
+                    player.position,
+                    2.5,
+                )
+                .is_some();
+                if !self.player_grounded
+                    || self.swing_timer_s > 0.0
+                    || !heat_near
+                {
                     player.posture = "standing".to_string();
                 } else {
                     player.material.temperature_k =
@@ -3724,6 +3782,18 @@ impl GameSession {
                     player.material.wetness_ratio =
                         (player.material.wetness_ratio - 0.08 * dt).max(0.0);
                 }
+            } else if player.posture == "standing"
+                && self.player_grounded
+                && self.swing_timer_s <= 0.0
+                && crate::behavior::find_nearest_heat_light(&self.world.lights, player.position, 2.5)
+                    .is_some()
+            {
+                // Stand near a lit brazier or sconce and warmth comes to you.
+                player.posture = "warming_hands".to_string();
+                player.material.temperature_k =
+                    (player.material.temperature_k + 0.35 * dt).min(311.0);
+                player.material.wetness_ratio =
+                    (player.material.wetness_ratio - 0.08 * dt).max(0.0);
             }
 
             let max_lean = 10.0f32.to_radians();
@@ -5375,26 +5445,6 @@ mod tests {
         assert!(sess.use_consumable_on_player("core:item_spellbook_mend").is_ok());
         assert!(sess.known_spells.iter().any(|s| s == "core:sanctuary_mend"));
         assert!(!sess.consumable_inventory.contains_key("core:item_spellbook_mend"));
-
-        // 4. Party monster single-item held stack cap & spell teaching
-        sess.world.party.push(oasis_sim::PartyMonster {
-            uid: 99,
-            recipe_id: "core:monster_pool_slime".into(),
-            display_name: "Slime".into(),
-            species_kind: "slime".into(),
-            accent_hex: "#44AAFF".into(),
-            hp: 40.0,
-            max_hp: 40.0,
-            attack_damage: 6.0,
-            bound_mg: BTreeMap::new(),
-            summoned_ref_id: None,
-            held_item: None,
-            known_spells: Vec::new(),
-        });
-        assert!(sess.give_consumable_to_party_monster("core:item_poison_venom", 99).is_ok());
-        assert!(sess.give_consumable_to_party_monster("core:item_potion_health", 99).is_err(), "cannot hold 2 different items");
-        assert!(sess.give_consumable_to_party_monster("core:item_poison_venom", 99).is_ok());
-        assert_eq!(sess.world.party[0].held_item.as_ref().map(|h| h.count), Some(2));
         let _ = std::fs::remove_file(tmp_opak);
     }
 
@@ -6487,8 +6537,16 @@ mod tests {
         assert!(sess.hands.primary_drawn_weapon().is_none());
         assert_eq!(sess.pop_bursts.len(), 2, "Drop should spawn PopBurst");
 
-        // 4. Warm hands posture selects warm_hands clip
+        // 4. Warm hands posture selects warm_hands clip (only near a lit heat light)
+        let heat_pos = sess
+            .world
+            .lights
+            .iter()
+            .find(|l| l.enabled && l.heat_temp_k.is_some_and(|t| t > 420.0))
+            .expect("cell should have a lit heat light")
+            .position;
         if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [heat_pos[0], 0.0, heat_pos[2] + 1.0];
             p.posture = "warming_hands".to_string();
         }
         sess.step_frame(FIXED_DT);
@@ -6529,71 +6587,6 @@ mod tests {
         sess.step_frame(FIXED_DT);
         assert_eq!(sess.flying_arrows.len(), 1, "Releasing LMB should fire a flying arrow");
         assert!(sess.nocked_arrow.is_none());
-    }
-
-    #[test]
-    fn holding_siphon_roots_player_and_draws_dazed_monster_into_heartspace() {
-        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
-        let loadorder = plugins_dir.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join("oasis_game_siphon_test.opak");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // Condense and daze a wild Pool Slime right in front of Visitor
-        let wild_id = sess.world.condense_wild_pool_slime().unwrap();
-        if let Some(m) = sess.world.entities.iter_mut().find(|e| e.ref_id == wild_id) {
-            m.position = [0.0, 0.0, 2.2];
-        }
-        let hit = sess
-            .world
-            .apply_damage_to_monster(&wild_id, 120.0, [0.0, 0.0, -1.0])
-            .unwrap();
-        assert!(hit.became_dazed);
-
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 0.0, 3.6];
-        }
-        sess.camera.yaw = std::f32::consts::PI;
-        sess.camera.pitch = -0.30;
-        let start_pos = sess.current_player_pos();
-
-        sess.input.on_key(KeyCode::KeyE, true);
-        sess.input.on_key(KeyCode::KeyW, true);
-        for _ in 0..20 {
-            sess.step_frame(FIXED_DT);
-        }
-        let end_pos = sess.current_player_pos();
-        let moved = ((end_pos[0] - start_pos[0]).powi(2) + (end_pos[2] - start_pos[2]).powi(2)).sqrt();
-        assert!(moved < 0.01, "Holding [E] must root Visitor in place, moved {moved:.4}m");
-        assert!(!sess.player_moving);
-        assert!(
-            sess.world.player_elements_mg.get("H2O").copied().unwrap_or(0) > 0,
-            "Siphoning dazed slime should collect H2O into Elements"
-        );
-        assert!(
-            sess.world.player_mp < sess.world.player_max_mp,
-            "Siphoning should consume Magic (MP)"
-        );
-        assert!(sess.siphon_beam.is_some());
-        let audit = sess.world.pools.audit();
-        assert!(audit.all_conserved);
-        assert_eq!(audit.total_delta_mg, 0);
-        let _ = std::fs::remove_file(&tmp_opak);
     }
 
     #[test]

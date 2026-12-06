@@ -20,7 +20,7 @@ _LOCK = threading.RLock()
 _MANAGED_PROCS: dict[str, subprocess.Popen[Any]] = {}
 
 _SERVICE_SPECS: dict[str, dict[str, str]] = {
-    "blender_mcp": {"env": "BLENDER_MCP_URL", "default_url": "http://127.0.0.1:9191/mcp", "subdir": "blender_mcp"},
+    "blender_mcp": {"env": "BLENDER_MCP_URL", "default_url": "http://127.0.0.1:9191/", "subdir": "blender_mcp"},
     "newera_3d": {"env": "NEWERA_MCP_URL", "default_url": "http://127.0.0.1:7878/mcp", "subdir": "3d-new-era-ai"},
     "terrain_studio": {"env": "TERRAIN_STUDIO_URL", "default_url": "http://127.0.0.1:5179", "subdir": "terrain-studio"},
     "trellis": {"env": "TRELLIS_SERVER_URL", "default_url": "http://127.0.0.1:8090", "subdir": "blender-tools"},
@@ -163,7 +163,7 @@ def start_service(name: str, *, with_blender: bool = False) -> dict[str, Any]:
             else:
                 venv_py = mcp_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
                 py_exe = str(venv_py) if venv_py.is_file() else sys.executable
-                cmd = [py_exe, "-m", "blender_mcp", "--transport", "http", "--port", str(port)]
+                cmd = [py_exe, "-m", "blmcp", "--transport", "http", "--port", str(port)]
             pid = _spawn_managed(name, cmd, cwd=mcp_dir)
             extra = forge3d.launch_dcc_with_mcp() if with_blender else None
             return {"ok": True, "service": name, "url": url, "pid": pid, "dcc": extra}

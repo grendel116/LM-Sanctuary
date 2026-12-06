@@ -98,7 +98,7 @@
     item_class: "Clutter"
     mesh_archetype: "candle_menorah"
     mesh_path: "meshes/furniture/candle_menorah.glb"
-    dimensions_m: [0.55, 0.51, 0.30]
+    dimensions_m: [0.55, 0.64, 0.30]
     lights:
       - id: "candle_middle_light"
         base: "core:light_candle_flame"
@@ -174,9 +174,13 @@
         params: { id: "light_far_right_candle", prompt: "Toggle Menorah Candle", offset: [0.24, 0.60, 0.0], target_light_ref_id: "candle_far_right_light", target_emitter_ref_id: "candle_far_right_emitter" }
     parts:
       gilded_frame:
-        material_mg: { Au: 85000, Cu: 15000 }
+        material_mg: { Au: 850000, Cu: 150000 }
         pigment_rgb: [0.88, 0.66, 0.24]
         finish_roughness: 0.22
+      wax:
+        material_mg: { Bio: 85000, HC: 15000 }
+        pigment_rgb: [0.91, 0.84, 0.67]
+        finish_roughness: 0.76
 - record_type: "Item"
   local_id: 0x000C10
   editor_id: "core:item_wooden_arrow_quiver"

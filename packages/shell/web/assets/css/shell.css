@@ -1,4 +1,5 @@
 /* Unified obsidian-and-glass LM-Sanctuary layout, social stage, and modal tokens */
+@import "./codex.css";
 
 :root {
   color-scheme: dark;
@@ -515,7 +516,8 @@ dialog.classic-modal-dialog {
 
 .app-shell-frame.is-mobile-sanctuary-active .mobile-compose-fab,
 .app-shell-frame.is-browser-stage-active .mobile-compose-fab,
-.app-shell-frame.is-browser-stage-active .mobile-utility-bar {
+.app-shell-frame.is-browser-stage-active .mobile-utility-bar,
+.app-shell-frame.is-codex-stage-active .mobile-utility-bar {
   display: none;
 }
 
@@ -1873,6 +1875,13 @@ dialog.classic-modal-dialog .empty-state {
   color: var(--text-color, #ececf1);
   border-color: var(--primary-accent, #9370db);
   background: var(--accent-bg, rgba(147, 112, 219, 0.16));
+}
+
+.activity-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
 }
 
 .activity-row {
@@ -5457,6 +5466,14 @@ select.glass-select option {
   padding: 0 26px 0 11px;
 }
 
+select.glass-select.glass-select--sm {
+  min-block-size: 28px;
+  block-size: 28px;
+  padding: 2px 26px 2px 10px;
+  font-size: 0.76rem;
+  border-radius: 8px;
+}
+
 @supports (appearance: base-select) {
   select.glass-select,
   select.glass-select::picker(select) {
@@ -6793,19 +6810,22 @@ progress.threads-import-progress::-moz-progress-bar {
    ========================================================= */
 
 .app-shell-frame.is-browser-stage-active,
-.app-shell-frame.is-oasis-stage-active {
+.app-shell-frame.is-oasis-stage-active,
+.app-shell-frame.is-codex-stage-active {
   --mobile-top-h: 0px;
 }
 
 .app-shell-frame.is-browser-stage-active .center-column-wrap,
-.app-shell-frame.is-oasis-stage-active .center-column-wrap {
+.app-shell-frame.is-oasis-stage-active .center-column-wrap,
+.app-shell-frame.is-codex-stage-active .center-column-wrap {
   scroll-padding-block-end: 0;
   overflow: hidden;
   block-size: 100%;
 }
 
 .app-shell-frame.is-browser-stage-active .app-main-stage,
-.app-shell-frame.is-oasis-stage-active .app-main-stage {
+.app-shell-frame.is-oasis-stage-active .app-main-stage,
+.app-shell-frame.is-codex-stage-active .app-main-stage {
   max-inline-size: none;
   display: flex;
   flex-direction: column;
@@ -6818,6 +6838,8 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .app-shell-frame.is-browser-stage-active .stage-screen-host,
 .app-shell-frame.is-oasis-stage-active .stage-screen-host,
+.app-shell-frame.is-codex-stage-active .stage-screen-host,
+.app-shell-frame.is-codex-stage-active .stage-subscreen-host,
 .stage-browser-host,
 .stage-oasis-host,
 .browser-screen,
@@ -6829,11 +6851,18 @@ progress.threads-import-progress::-moz-progress-bar {
   min-block-size: 0;
 }
 
+.app-shell-frame.is-codex-stage-active .stage-subscreen-host {
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
+  container: codex-stage / inline-size;
+}
+
 .oasis-builder-chrome {
   display: flex;
   flex-direction: column;
-  background: rgba(16, 14, 24, 0.96);
-  border-block-end: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-color, #121214);
+  border-block-end: 1px solid var(--shell-hairline);
 }
 
 .oasis-menubar-host {
@@ -6848,8 +6877,8 @@ progress.threads-import-progress::-moz-progress-bar {
   justify-content: space-between;
   gap: 8px;
   padding: 4px 10px;
-  border-block-end: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(12, 10, 18, 0.98);
+  border-block-end: 1px solid var(--shell-hairline);
+  background: rgba(14, 14, 18, 0.96);
 }
 
 .oasis-menu-items,
@@ -6877,8 +6906,8 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .oasis-menu-btn:hover,
 .oasis-menu-btn.is-open {
-  background: rgba(147, 112, 219, 0.22);
-  border-color: rgba(168, 85, 247, 0.45);
+  background: var(--accent-bg, rgba(147, 112, 219, 0.18));
+  border-color: var(--accent-border, rgba(147, 112, 219, 0.42));
   color: #ffffff;
 }
 
@@ -6888,9 +6917,9 @@ progress.threads-import-progress::-moz-progress-bar {
   inset-inline-start: 0;
   min-inline-size: 240px;
   padding: 4px;
-  border: 1px solid rgba(168, 85, 247, 0.4);
-  border-radius: 5px;
-  background: #161420;
+  border: 1px solid var(--accent-border, rgba(147, 112, 219, 0.38));
+  border-radius: 8px;
+  background: var(--bg-color, #121214);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
   z-index: 40;
 }
@@ -6902,23 +6931,23 @@ progress.threads-import-progress::-moz-progress-bar {
   inline-size: 100%;
   padding: 5px 8px;
   border: none;
-  border-radius: 3px;
+  border-radius: 6px;
   background: transparent;
-  color: rgba(236, 236, 241, 0.92);
+  color: var(--text-main, #f3effa);
   font-size: 11.5px;
   text-align: start;
   cursor: pointer;
 }
 
 .oasis-menu-item:hover {
-  background: rgba(168, 85, 247, 0.25);
+  background: var(--accent-bg, rgba(147, 112, 219, 0.22));
   color: #ffffff;
 }
 
 .oasis-menu-check {
   inline-size: 14px;
   flex-shrink: 0;
-  color: #c084fc;
+  color: var(--primary-accent, #9370db);
   font-weight: 700;
 }
 
@@ -6963,10 +6992,10 @@ progress.threads-import-progress::-moz-progress-bar {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 7px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(28, 25, 40, 0.85);
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--shell-hairline);
+  background: rgba(255, 255, 255, 0.04);
   color: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -6980,29 +7009,24 @@ progress.threads-import-progress::-moz-progress-bar {
 }
 
 .oasis-tool-btn:hover {
-  border-color: rgba(168, 85, 247, 0.6);
-  background: rgba(147, 112, 219, 0.16);
+  border-color: var(--accent-border, rgba(147, 112, 219, 0.45));
+  background: var(--accent-bg, rgba(147, 112, 219, 0.14));
 }
 
 .oasis-tool-btn.is-active {
-  border-color: #a855f7;
-  background: rgba(168, 85, 247, 0.28);
+  border-color: var(--primary-accent, #9370db);
+  background: var(--accent-bg, rgba(147, 112, 219, 0.22));
   color: #ffffff;
 }
 
 .oasis-toolbar-select {
-  padding: 3px 5px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(12, 10, 18, 0.9);
   color: inherit;
-  font-size: 11px;
 }
 
 .oasis-subtitle,
 .oasis-muted {
   font-size: 11.5px;
-  color: rgba(226, 232, 240, 0.72);
+  color: var(--text-muted, #8a95a5);
 }
 
 .oasis-mono {
@@ -7011,10 +7035,10 @@ progress.threads-import-progress::-moz-progress-bar {
 }
 
 .oasis-btn {
-  padding: 4px 10px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(30, 27, 42, 0.85);
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--shell-hairline);
+  background: rgba(255, 255, 255, 0.04);
   color: inherit;
   font-size: 11.5px;
   cursor: pointer;
@@ -7022,8 +7046,8 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .oasis-btn.is-active,
 .oasis-btn-accent {
-  border-color: #a855f7;
-  background: rgba(168, 85, 247, 0.24);
+  border-color: var(--primary-accent, #9370db);
+  background: var(--accent-bg, rgba(147, 112, 219, 0.2));
 }
 
 /* Oasis Builder 3-Window Docked Workspace */
@@ -7035,7 +7059,7 @@ progress.threads-import-progress::-moz-progress-bar {
   min-inline-size: 0;
   padding: 6px;
   gap: 0;
-  background: #0d0c12;
+  background: var(--bg-color, #121214);
   overflow: hidden;
 }
 
@@ -7044,9 +7068,9 @@ progress.threads-import-progress::-moz-progress-bar {
   flex-direction: column;
   min-inline-size: 0;
   min-block-size: 0;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 4px;
-  background: #14131c;
+  border: 1px solid var(--shell-hairline);
+  border-radius: 8px;
+  background: var(--panel-bg, rgba(22, 22, 26, 0.85));
   overflow: hidden;
 }
 
@@ -7055,11 +7079,11 @@ progress.threads-import-progress::-moz-progress-bar {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 6px 10px;
   font-size: 12px;
   font-weight: 600;
-  background: linear-gradient(180deg, rgba(44, 38, 64, 0.7), rgba(24, 22, 34, 0.95));
-  border-block-end: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  border-block-end: 1px solid var(--shell-hairline);
   flex-shrink: 0;
 }
 
@@ -7806,40 +7830,26 @@ progress.threads-import-progress::-moz-progress-bar {
   padding: 10px;
 }
 
-/* Centered Oasis Builder Modal Dialog */
-.oasis-ck-modal {
-  inline-size: min(760px, 92vw);
-  max-block-size: 82vh;
-  margin: auto;
-  padding: 0;
-  border: 1px solid rgba(168, 85, 247, 0.45);
-  border-radius: 6px;
-  background: #14131c;
-  color: inherit;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.75);
-}
-
-.oasis-ck-modal[open] {
-  display: flex;
-  flex-direction: column;
-}
-
-.oasis-ck-modal::backdrop {
-  background: rgba(8, 7, 12, 0.68);
+/* Centered Oasis Builder Modal Dialog (Sanctuary Classic Card) */
+dialog.classic-modal-dialog.oasis-ck-modal .modal-card.oasis-modal-card {
+  max-inline-size: min(760px, 92vw);
+  inline-size: 100%;
+  text-align: start;
+  align-items: stretch;
 }
 
 .oasis-modal-body {
   flex: 1 1 auto;
   overflow: auto;
-  padding: 12px;
+  padding: 4px 2px;
 }
 
 .oasis-code-block {
   margin: 8px 0;
   padding: 10px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(10, 9, 15, 0.9);
+  border-radius: 8px;
+  border: 1px solid var(--shell-hairline);
+  background: rgba(0, 0, 0, 0.35);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   line-height: 1.45;
@@ -7854,10 +7864,10 @@ progress.threads-import-progress::-moz-progress-bar {
   max-block-size: 42vh;
   margin: 8px 0 2px;
   padding: 10px;
-  border-radius: 4px;
-  border: 1px solid rgba(168, 85, 247, 0.36);
-  background: rgba(10, 9, 15, 0.95);
-  color: #f3f0ff;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border, rgba(147, 112, 219, 0.38));
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text-main, #f3effa);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   line-height: 1.45;
@@ -7866,8 +7876,8 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .oasis-code-editor:focus {
   outline: none;
-  border-color: rgba(168, 85, 247, 0.85);
-  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.2);
+  border-color: var(--primary-accent, #9370db);
+  box-shadow: 0 0 0 2px var(--accent-bg, rgba(147, 112, 219, 0.18));
 }
 
 .oasis-form-header {
@@ -8142,13 +8152,13 @@ progress.threads-import-progress::-moz-progress-bar {
 }
 
 .browser-tab-item.is-private {
-  border-color: rgba(168, 85, 247, 0.28);
-  background: rgba(124, 92, 230, 0.12);
+  border-color: var(--accent-border, rgba(147, 112, 219, 0.32));
+  background: var(--accent-bg, rgba(147, 112, 219, 0.12));
 }
 
 .browser-tab-item.is-private.is-selected {
-  border-color: rgba(168, 85, 247, 0.56);
-  background: rgba(124, 92, 230, 0.22);
+  border-color: var(--primary-accent, #9370db);
+  background: color-mix(in srgb, var(--primary-accent, #9370db) 22%, transparent);
 }
 
 .browser-tab-btn {
@@ -8166,7 +8176,7 @@ progress.threads-import-progress::-moz-progress-bar {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  color: #c4b5fd;
+  color: var(--quote-color, #d6c2ef);
 }
 
 .browser-tab-btn:focus-visible {
@@ -8269,21 +8279,21 @@ progress.threads-import-progress::-moz-progress-bar {
 }
 
 .browser-private-window-btn {
-  color: #c4b5fd;
+  color: var(--quote-color, #d6c2ef);
   border-color: var(--accent-border, rgba(147, 112, 219, 0.28));
   background: var(--accent-bg, rgba(147, 112, 219, 0.08));
 }
 
 .browser-private-window-btn.is-private-window-active {
   color: #ffffff;
-  border-color: var(--primary-accent, #a855f7);
+  border-color: var(--primary-accent, #9370db);
   background: color-mix(in srgb, var(--primary-accent, #9370db) 28%, rgba(147, 112, 219, 0.14));
 }
 
 @media (hover: hover) {
   .browser-private-window-btn:hover {
     color: #ffffff;
-    border-color: var(--primary-accent, rgba(168, 85, 247, 0.58));
+    border-color: var(--primary-accent, #9370db);
     background: color-mix(in srgb, var(--primary-accent, #9370db) 24%, transparent);
   }
 }
@@ -8642,7 +8652,7 @@ progress.threads-import-progress::-moz-progress-bar {
   border-radius: 9px;
   border: 1px solid var(--accent-border, rgba(147, 112, 219, 0.32));
   background: var(--accent-bg, rgba(147, 112, 219, 0.14));
-  color: #e9d5ff;
+  color: var(--quote-color, #d6c2ef);
   font-size: 0.86rem;
   font-weight: 700;
 }

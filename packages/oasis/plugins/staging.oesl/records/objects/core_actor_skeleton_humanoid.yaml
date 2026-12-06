@@ -1,0 +1,6 @@
+record_type: Skeleton
+override: core:actor_skeleton_humanoid
+disabled: false
+data:
+  display_name: Humanoid Skeleton
+  skeleton_path: meshes/actors/humanoid/skeleton.yaml

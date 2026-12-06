@@ -5,7 +5,6 @@ bindings:
   strafe_left: "KeyA"
   strafe_right: "KeyD"
   activate: "KeyF"
-  siphon: "KeyE"
   ready_weapon: "KeyZ"
   tween_menu: "KeyC"
   toggle_pov: "KeyV"

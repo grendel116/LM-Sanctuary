@@ -61,6 +61,7 @@ import { mountProfileScreen, openEditPostDialog } from '#fediverse/app/profile.j
 import { mountProgramThread } from '#sanctuary/app/programThread.js';
 import { mountSearchScreen } from '#fediverse/app/search.js';
 import { mountOasisScreen } from '#oasis/app/oasis.js';
+import { mountCodexScreen } from '#shell/app/codex.js';
 
 const GLOBE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>`;
 
@@ -104,12 +105,6 @@ const NAV_ITEMS = [
     mobileOnly: true,
     iconSvg: createUserIconSvg({ size: 22, strokeWidth: 2 }),
   },
-  {
-    id: 'oasis',
-    label: 'Oasis',
-    desktopOnly: true,
-    iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`,
-  },
 ];
 
 const PANEL_COLLAPSE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="15" y1="3" x2="15" y2="21"></line><polyline points="10 9 13 12 10 15"></polyline></svg>`;
@@ -117,6 +112,8 @@ const PANEL_EXPAND_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="
 
 const SEARCH_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
 const USER_SVG = createUserIconSvg({ size: 20, strokeWidth: 2 });
+const BOOK_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>`;
+const OASIS_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`;
 const SETTINGS_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`;
 const PLUS_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`;
 
@@ -129,6 +126,7 @@ const TAB_TITLES = {
   profile: 'Profile',
   sanctuary: 'Sanctuary',
   oasis: 'Oasis Builder',
+  codex: 'Codex',
 };
 
 function dismissSplashOverlay(doc) {
@@ -243,6 +241,7 @@ export function createAppShell(
   let savedHomeScrollTop = 0;
   let savedScreenScrollTop = 0;
   let msgNavPayload = {};
+  let codexNavPayload = {};
   let resolveStartupReady = null;
   let startupCapTimer = null;
   const startupReadyPromise = skipBackgroundInit
@@ -323,6 +322,24 @@ export function createAppShell(
   railUserBtn.title = 'User & Accounts';
   railUserBtn.innerHTML = USER_SVG;
 
+  const railCodexBtn = doc.createElement('button');
+  railCodexBtn.type = 'button';
+  railCodexBtn.className = 'rail-utility-btn';
+  railCodexBtn.dataset.tab = 'codex';
+  railCodexBtn.setAttribute('aria-label', 'Codex');
+  railCodexBtn.title = 'Codex';
+  railCodexBtn.innerHTML = BOOK_UTILITY_SVG;
+  railCodexBtn.addEventListener('click', () => navigateToTab('codex'));
+
+  const railOasisBtn = doc.createElement('button');
+  railOasisBtn.type = 'button';
+  railOasisBtn.className = 'rail-utility-btn';
+  railOasisBtn.dataset.tab = 'oasis';
+  railOasisBtn.setAttribute('aria-label', 'Oasis');
+  railOasisBtn.title = 'Oasis';
+  railOasisBtn.innerHTML = OASIS_UTILITY_SVG;
+  railOasisBtn.addEventListener('click', () => navigateToTab('oasis'));
+
   const railSettingsBtn = doc.createElement('button');
   railSettingsBtn.type = 'button';
   railSettingsBtn.className = 'rail-utility-btn';
@@ -331,7 +348,7 @@ export function createAppShell(
   railSettingsBtn.title = 'Settings';
   railSettingsBtn.innerHTML = SETTINGS_SVG;
 
-  railUtilityGroup.append(railUserBtn, railSettingsBtn);
+  railUtilityGroup.append(railUserBtn, railCodexBtn, railOasisBtn, railSettingsBtn);
   railCenterStack.append(navList, railDivider, railUtilityGroup);
 
   const railComposeFab = doc.createElement('button');
@@ -364,6 +381,14 @@ export function createAppShell(
   mobileSearchBtn.title = 'Search';
   mobileSearchBtn.innerHTML = SEARCH_UTILITY_SVG;
 
+  const mobileCodexBtn = doc.createElement('button');
+  mobileCodexBtn.type = 'button';
+  mobileCodexBtn.className = 'rail-utility-btn mobile-codex-btn';
+  mobileCodexBtn.dataset.tab = 'codex';
+  mobileCodexBtn.setAttribute('aria-label', 'Codex');
+  mobileCodexBtn.title = 'Codex';
+  mobileCodexBtn.innerHTML = BOOK_UTILITY_SVG;
+
   const mobileSettingsBtn = doc.createElement('button');
   mobileSettingsBtn.type = 'button';
   mobileSettingsBtn.className = 'rail-utility-btn';
@@ -378,7 +403,7 @@ export function createAppShell(
   mobileComposeBtn.innerHTML = PLUS_SVG;
   mobileComposeBtn.addEventListener('click', () => openCompose({}));
 
-  mobileActions.append(mobileSearchBtn, mobileSettingsBtn);
+  mobileActions.append(mobileSearchBtn, mobileCodexBtn, mobileSettingsBtn);
   mobileBar.append(mobileTitle, mobileActions);
 
   const mainEl = doc.createElement('main');
@@ -674,6 +699,17 @@ export function createAppShell(
         void activeScreenHandle.refresh();
       }
     },
+    onArticleCreated(entryId) {
+      if (!entryId) return;
+      if (activeTab === 'codex' && typeof activeScreenHandle?.selectEntry === 'function') {
+        void Promise.resolve(activeScreenHandle.refreshList?.({ force: true })).then(() =>
+          activeScreenHandle.selectEntry(entryId)
+        );
+        return;
+      }
+      codexNavPayload = { initialEntryId: entryId };
+      navigateToTab('codex');
+    },
   });
 
   function openUserAccountsModal() {
@@ -780,6 +816,7 @@ export function createAppShell(
 
   railUserBtn.addEventListener('click', () => navigateToTab('profile'));
   mobileSearchBtn.addEventListener('click', () => navigateToTab('search'));
+  mobileCodexBtn.addEventListener('click', () => navigateToTab('codex'));
   railSettingsBtn.addEventListener('click', openGlobalSettingsModal);
   mobileSettingsBtn.addEventListener('click', openGlobalSettingsModal);
 
@@ -797,6 +834,14 @@ export function createAppShell(
     if (isProfile) railUserBtn.setAttribute('aria-current', 'page');
     else railUserBtn.removeAttribute('aria-current');
 
+    const isCodex = activeTab === 'codex';
+    railCodexBtn.classList.toggle('is-active', isCodex);
+    if (isCodex) railCodexBtn.setAttribute('aria-current', 'page');
+    else railCodexBtn.removeAttribute('aria-current');
+    mobileCodexBtn.classList.toggle('is-active', isCodex);
+    if (isCodex) mobileCodexBtn.setAttribute('aria-current', 'page');
+    else mobileCodexBtn.removeAttribute('aria-current');
+
     const isSearch = activeTab === 'search';
     mobileSearchBtn.classList.toggle('is-active', isSearch);
     if (isSearch) mobileSearchBtn.setAttribute('aria-current', 'page');
@@ -804,10 +849,14 @@ export function createAppShell(
 
     const isBrowser = activeTab === 'browser';
     const isOasis = activeTab === 'oasis';
+    railOasisBtn.classList.toggle('is-active', isOasis);
+    if (isOasis) railOasisBtn.setAttribute('aria-current', 'page');
+    else railOasisBtn.removeAttribute('aria-current');
     shell.classList.toggle('is-mobile-sanctuary-active', activeTab === 'sanctuary');
     shell.classList.toggle('is-browser-stage-active', isBrowser);
     shell.classList.toggle('is-oasis-stage-active', isOasis);
-    mobileBar.hidden = isBrowser || isOasis;
+    shell.classList.toggle('is-codex-stage-active', isCodex);
+    mobileBar.hidden = isBrowser || isOasis || isCodex;
     doc.title = isPrivateWindow ? 'Private Browsing — Sanctuary Browser' : (TAB_TITLES[activeTab] || 'Sanctuary Browser');
     syncActivityUnreadBadge();
   }
@@ -827,13 +876,17 @@ export function createAppShell(
   const onShareToProgram = (e) => {
     if (e?.detail) askSanctuaryAboutPost(e.detail);
   };
+  const onNavigateTab = (e) => {
+    if (e?.detail?.tab) navigateToTab(e.detail.tab);
+  };
   globalThis.addEventListener?.('sanctuary:request-unlock', onRequestUnlock);
   globalThis.addEventListener?.('sanctuary:share-to-program', onShareToProgram);
+  globalThis.addEventListener?.('sanctuary:navigate-tab', onNavigateTab);
 
   function askSanctuaryAboutPost(post) {
     closeDirectConvoInDock();
     if (isSanctuaryCollapsed) setSanctuaryCollapsed(false);
-    const directCard = post?.network === 'web' || post?.network === 'oasis';
+    const directCard = post?.network === 'web' || post?.network === 'oasis' || post?.network === 'codex';
     sanctuaryCtrl.attachSharedPost(directCard ? post : toUnifiedItem(post));
     if (Number(globalThis.innerWidth || 1280) < 1024) {
       navigateToTab('sanctuary');
@@ -998,6 +1051,12 @@ export function createAppShell(
         onAskSanctuary: askSanctuaryAboutPost,
         onOpenAccounts: () => openUserAccountsModal(),
         onSelectAuthor: handleSelectAuthor,
+      });
+    } else if (activeTab === 'codex') {
+      const payload = { ...codexNavPayload };
+      codexNavPayload = {};
+      activeScreenHandle = mountCodexScreen(subScreenHostEl, {
+        initialEntryId: payload.entryId || undefined,
       });
     }
   }
@@ -1401,8 +1460,18 @@ export function createAppShell(
   const handleOpenPostEvent = (e) => {
     if (e?.detail) openPostThread(e.detail);
   };
+  const handleOpenCodexEvent = (e) => {
+    const entryId = e?.detail?.entryId || (typeof e?.detail === 'string' ? e.detail : null);
+    if (activeTab === 'codex' && typeof activeScreenHandle?.selectEntry === 'function') {
+      if (entryId) void activeScreenHandle.selectEntry(entryId);
+      return;
+    }
+    codexNavPayload = entryId ? { entryId } : {};
+    navigateToTab('codex');
+  };
   doc.addEventListener('sanctuary:open-dm', handleOpenDmEvent);
   doc.addEventListener('sanctuary:open-post', handleOpenPostEvent);
+  doc.addEventListener('sanctuary:open-codex', handleOpenCodexEvent);
   const hostOpenInBrowser = (url, opts) => openExternalInBrowser(url, { activate: true, ...opts });
   globalThis.__sanctuaryOpenInBrowser = hostOpenInBrowser;
   const unsubBrowserHostNav = subscribeBrowserHostEvents((evt) => {
@@ -1488,12 +1557,14 @@ export function createAppShell(
       doc.removeEventListener('click', handleExternalLinkClick, true);
       doc.removeEventListener('sanctuary:open-dm', handleOpenDmEvent);
       doc.removeEventListener('sanctuary:open-post', handleOpenPostEvent);
+      doc.removeEventListener('sanctuary:open-codex', handleOpenCodexEvent);
       if (onVisibilityActivityCheck) doc.removeEventListener?.('visibilitychange', onVisibilityActivityCheck);
       if (activityPollTimer) clearInterval(activityPollTimer);
       unsubAuthActivity();
       unsubActivityBadge();
       globalThis.removeEventListener?.('sanctuary:request-unlock', onRequestUnlock);
       globalThis.removeEventListener?.('sanctuary:share-to-program', onShareToProgram);
+      globalThis.removeEventListener?.('sanctuary:navigate-tab', onNavigateTab);
       unsubComposeVaultLock();
       closePostThread({ restoreScroll: false });
       feedScreenHandle?.destroy?.();

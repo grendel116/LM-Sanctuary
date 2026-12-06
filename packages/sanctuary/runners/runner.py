@@ -422,11 +422,69 @@ def _has_prior_coding_turn(history: list) -> bool:
     return False
 
 
+def _looks_like_file_path(raw_path: str) -> bool:
+    p = str(raw_path or "").strip()
+    if not p or p in (".", "./", ".\\", ".."):
+        return False
+    if os.path.isdir(p):
+        return False
+    base = p.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return "." in base and not base.startswith(".")
+
+
+def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], list[str], list[str]]:
+    """Return `(edited_files, read_files, oasis_forms)` extracted from OpenHands tool call pairs."""
+    edited: list[str] = []
+    read: list[str] = []
+    forms: list[str] = []
+    seen_ed: set[str] = set()
+    seen_rd: set[str] = set()
+    seen_fm: set[str] = set()
+
+    def _add(target: list[str], seen: set[str], val: str) -> None:
+        s = str(val or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            target.append(s)
+
+    for tc in tool_calls or ():
+        if not isinstance(tc, dict) or tc.get("type") == "response":
+            continue
+        raw_name = str(tc.get("name") or "")
+        clean_name = raw_name.removeprefix("openhands:").removeprefix("antigravity:")
+        args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+        if clean_name == "file_editor":
+            cmd = str(args.get("command") or "").strip().lower()
+            p = str(args.get("path") or "").strip()
+            if _looks_like_file_path(p):
+                if cmd in ("create", "str_replace", "insert"):
+                    _add(edited, seen_ed, p)
+                elif cmd == "view":
+                    _add(read, seen_rd, p)
+        elif clean_name == "oasis_engine":
+            cmd = str(args.get("command") or "").strip().lower()
+            eid = str(args.get("form_or_editor_id") or "").strip()
+            glb = str(args.get("glb_path") or "").strip()
+            scp = str(args.get("script_path") or "").strip()
+            if eid:
+                _add(forms, seen_fm, eid)
+            if cmd in ("save_form", "revert_form", "override_mesh", "import_forged_glb", "import_cell_glb"):
+                if _looks_like_file_path(glb):
+                    _add(edited, seen_ed, glb)
+            elif cmd in ("inspect", "inspect_glb"):
+                if _looks_like_file_path(glb):
+                    _add(read, seen_rd, glb)
+            if cmd == "run_blender_script" and _looks_like_file_path(scp):
+                _add(read, seen_rd, scp)
+    return edited, read, forms
+
+
 def _collect_prior_coding_files(history: list) -> list[str]:
-    """Collect up to 12 unique file/search paths from the last 4 program turns' coding tool calls."""
+    """Collect up to 12 unique edited/inspected file paths from the last 4 program turns."""
     if not history or len(history) < 2:
         return []
-    paths: list[str] = []
+    edited: list[str] = []
+    inspected_files: list[str] = []
     seen: set[str] = set()
     inspected = 0
     for msg in reversed(history[:-1]):
@@ -438,33 +496,25 @@ def _collect_prior_coding_files(history: list) -> list[str]:
             if isinstance(ofm, dict):
                 for key in ("winning_file", "staging_file"):
                     p = str(ofm.get(key) or "").strip()
-                    if p and p not in seen:
+                    if _looks_like_file_path(p) and p not in seen:
                         seen.add(p)
-                        paths.append(p)
-                        if len(paths) >= 12:
-                            return paths
+                        edited.append(p)
             continue
         if msg.get("role") != "program":
             continue
         inspected += 1
-        for tc in msg.get("tool_calls") or []:
-            if not isinstance(tc, dict) or tc.get("type") == "response":
-                continue
-            raw_name = str(tc.get("name") or "")
-            clean_name = raw_name.removeprefix("openhands:").removeprefix("antigravity:")
-            if clean_name not in ("file_editor", "grep", "glob"):
-                continue
-            args = tc.get("args")
-            if isinstance(args, dict):
-                p = str(args.get("path") or "").strip()
-                if p and p not in seen:
-                    seen.add(p)
-                    paths.append(p)
-                    if len(paths) >= 12:
-                        return paths
+        ed, rd, _ = _extract_turn_coding_artifacts(msg.get("tool_calls") or [])
+        for p in ed:
+            if p not in seen:
+                seen.add(p)
+                edited.append(p)
+        for p in rd:
+            if p not in seen:
+                seen.add(p)
+                inspected_files.append(p)
         if inspected >= 4:
             break
-    return paths
+    return (edited + inspected_files)[:12]
 
 
 def _extract_fenced_sanctuary_plan(text: str) -> str:
@@ -538,6 +588,12 @@ class BaseProgramRunner:
             loaded = getattr(self, "_loaded_sessions", None)
             if isinstance(loaded, set):
                 loaded.intersection_update(active_gen)
+        try:
+            from sanctuary.core import openhands_harness
+
+            openhands_harness.clear_cached_conversations()
+        except Exception:
+            pass
 
     def flush_loaded_sessions(self):
         with self._lock:
@@ -1145,7 +1201,11 @@ class BaseProgramRunner:
 
         if shift.tool_band in ("assistant", "coding"):
             from sanctuary.core import openhands_harness
-            from sanctuary.core.plan_state import format_coding_state_block
+            from sanctuary.core.plan_state import (
+                format_coding_state_block,
+                format_last_coding_turn_block,
+                record_last_coding_turn,
+            )
             from sanctuary.core.program_config import load_dynamic_runtime_context, replace_placeholders
 
             # Keep persona_text strictly static-first (identity + slow-changing memory chronicle)
@@ -1199,7 +1259,12 @@ class BaseProgramRunner:
                     and not _is_hidden_turn_artifact(m)
                     and not str(m.get("id") or "").startswith(("sys_", "port_", "quest_"))
                 ):
-                    clean_m = replace_placeholders(str(m.get("text") or "").strip())
+                    raw_hist_text = (
+                        (m.get("technical_summary") or m.get("text") or "")
+                        if (m.get("role") == "program" and shift.tool_band == "coding")
+                        else (m.get("text") or "")
+                    )
+                    clean_m = replace_placeholders(str(raw_hist_text).strip())
                     if m.get("role") == "program" and "[list_" in clean_m:
                         clean_m = "\n".join(
                             ln for ln in clean_m.splitlines() if not ln.lstrip().startswith("[list_")
@@ -1249,7 +1314,7 @@ class BaseProgramRunner:
                         role_label = "user" if m.get("role") == "user" else "assistant"
                         turn_cap = 8000 if p_idx == last_prior_prog_idx else 2400
                         prior_turns.append(f"{role_label}: {clean_m[:turn_cap]}")
-            prior_turns = prior_turns[-10:]
+            prior_turns = prior_turns[-4:] if shift.tool_band == "coding" else prior_turns[-10:]
 
             prefix_blocks: list[str] = []
             if prior_turns:
@@ -1257,12 +1322,16 @@ class BaseProgramRunner:
             if shift.tool_band == "coding":
                 prior_files = _collect_prior_coding_files(history_now)
                 if prior_files:
-                    prefix_blocks.append("Previously inspected/edited paths: " + ", ".join(prior_files))
+                    prefix_blocks.append("Previously edited/inspected files: " + ", ".join(prior_files))
+                if transmission.prior_coding_turn:
+                    lct_blk = format_last_coding_turn_block(mem_meta)
+                    if lct_blk:
+                        prefix_blocks.append(lct_blk)
                 if has_active_plan(mem_meta) or is_proceed_turn:
                     coding_state_blk = format_coding_state_block(mem_meta)
                     if coding_state_blk:
                         prefix_blocks.append(coding_state_blk)
-            if rag_context and rag_context.strip():
+            if rag_context and rag_context.strip() and shift.tool_band != "coding":
                 prefix_blocks.append(f"<knowledge_base>\n{rag_context.strip()}\n</knowledge_base>")
             if shift.tool_band == "assistant" and getattr(adapter, "matched_skill_records", None):
                 from sanctuary.core.skill_retriever import format_skill_records
@@ -1270,6 +1339,7 @@ class BaseProgramRunner:
                 formatted_skills = format_skill_records(adapter.matched_skill_records)
                 if formatted_skills:
                     prefix_blocks.append(formatted_skills)
+            vis_block = ""
             if (
                 has_vision_attachment
                 and shift.tool_band == "coding"
@@ -1301,9 +1371,11 @@ class BaseProgramRunner:
                     )
                     vis_txt = str((vision_summary or {}).get("content") or "").strip()
                     if vis_txt:
-                        prefix_blocks.append(f"[Attached image visual inspection]\n{vis_txt}")
+                        vis_block = f"[Attached image visual inspection]\n{vis_txt}"
+                        prefix_blocks.append(vis_block)
                 except Exception as vis_err:
                     print(f"[Transmission] Coding vision summary skipped: {vis_err}", flush=True)
+            pre_txt = ""
             if prefetched_results:
                 pre_txt = "\n\n".join(
                     f"[Prefetched {t_name} ({t_args.get('url', '')})]\n{t_out[:3000]}"
@@ -1347,6 +1419,10 @@ class BaseProgramRunner:
                 oh_parts.append("\n\n".join(tail_blocks))
             oh_instruction = "\n\n".join(p for p in oh_parts if p)
 
+            followup_parts = [p for p in (vis_block, pre_txt, clean_req, "\n\n".join(tail_blocks)) if p]
+            oh_followup = "\n\n".join(followup_parts)
+            is_rev_turn = bool(transmission.prior_coding_turn and not is_plan_turn and shift.tool_band == "coding")
+
             oh_max_iters = 50 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
 
             recent_turn_queries = "\n".join(
@@ -1385,6 +1461,8 @@ class BaseProgramRunner:
                         max_iterations=oh_max_iters,
                         on_progress=_on_oh_progress,
                         task_query=recent_turn_queries or utterance,
+                        followup_instruction=oh_followup,
+                        is_revision_turn=is_rev_turn,
                     ),
                 )
                 if (
@@ -1422,6 +1500,8 @@ class BaseProgramRunner:
                             max_iterations=oh_max_iters,
                             on_progress=_on_oh_progress,
                             task_query=recent_turn_queries or utterance,
+                            followup_instruction=oh_followup,
+                            is_revision_turn=is_rev_turn,
                         ),
                     )
             except InterruptedError as cancel_exc:
@@ -1448,6 +1528,7 @@ class BaseProgramRunner:
                     group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
+            raw_technical_summary = final_response_text
             if (
                 shift.tool_band == "coding"
                 and not used_local_oh
@@ -1492,6 +1573,40 @@ class BaseProgramRunner:
             if bot_msg and isinstance(bot_msg, dict) and "text" in bot_msg:
                 final_response_text = bot_msg["text"]
             created_bot_msg_id = bot_msg.get("id") if isinstance(bot_msg, dict) else None
+            if (
+                shift.tool_band == "coding"
+                and raw_technical_summary
+                and not raw_technical_summary.startswith("Error:")
+            ):
+                if isinstance(bot_msg, dict) and raw_technical_summary != final_response_text:
+                    bot_msg["technical_summary"] = raw_technical_summary[:2400]
+                edited_files, read_files, oasis_forms = _extract_turn_coding_artifacts(oh_tool_calls)
+                diff_stat = ""
+                if edited_files:
+                    try:
+                        import subprocess
+
+                        proc = subprocess.run(
+                            ["git", "diff", "--stat"],
+                            capture_output=True,
+                            text=True,
+                            timeout=2,
+                        )
+                        if proc.returncode == 0 and proc.stdout.strip():
+                            diff_stat = "\n".join(proc.stdout.strip().splitlines()[:12])
+                    except Exception:
+                        diff_stat = ""
+                record_last_coding_turn(
+                    mem_meta,
+                    technical_summary=raw_technical_summary,
+                    edited_files=edited_files,
+                    read_files=read_files,
+                    oasis_forms=oasis_forms,
+                    git_diff_stat=diff_stat,
+                )
+                saver = getattr(self, "_save_session_to_disk", None)
+                if callable(saver):
+                    saver(session_id)
             final_response_text = self._ensure_images_are_embedded(final_response_text)
             if isinstance(session_id, str) and session_id.endswith("_voice"):
                 final_response_text = strip_story(final_response_text)
@@ -3128,6 +3243,12 @@ class OpenSourceRunner(BaseProgramRunner):
                 loaded_set = getattr(self, "_loaded_sessions", None)
                 if isinstance(loaded_set, set):
                     loaded_set.discard(session_id)
+            try:
+                from sanctuary.core import openhands_harness
+
+                openhands_harness.evict_cached_conversation(session_id)
+            except Exception:
+                pass
 
         async def reset_session(self, session_id: str):
             with self._lock:

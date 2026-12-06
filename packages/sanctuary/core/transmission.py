@@ -407,12 +407,12 @@ class TransmissionController:
             elif self.is_plan_turn:
                 gear = "deep"
                 reason = "plan_architect"
-            elif self.routing_policy == "eco_flash":
-                gear = "fast"
-                reason = "eco_flash"
             elif (self.is_proceed_turn or self.has_active_plan) and not self.prior_tool_error:
                 gear = "fast"
                 reason = "plan_executor"
+            elif self.routing_policy == "eco_flash":
+                gear = "deep"
+                reason = "eco_flash_diagnose"
             else:
                 gear = "deep"
                 reason = "kickdown" if self.prior_tool_error else "coding_architect"

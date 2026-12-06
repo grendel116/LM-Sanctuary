@@ -116,8 +116,13 @@
     mesh_path: "meshes/furniture/ember_brazier.glb"
     dimensions_m: [0.65, 1.05, 0.65]
     scripts:
-      - id: "core:warm_hands"
-        params: { id: "warm_hands", prompt: "Warm Hands at Flame", offset: [0.0, 0.40, 0.0] }
+      - id: "core:toggle_brazier"
+        params:
+          id: "brazier_toggle"
+          prompt: "Toggle Brazier Flame"
+          offset: [0.0, 0.40, 0.0]
+          target_light_ref_id: "light"
+          target_emitter_refs: ["flame_center", "flame_left", "flame_right", "flame_front", "flame_back"]
     lights:
       - id: "light"
         base: "core:light_ember_brazier"

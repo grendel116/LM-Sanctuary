@@ -29,6 +29,8 @@ import { authStore, getAuthenticatedAccount } from '#fediverse/state/authStore.j
 import { prefillReply } from '#fediverse/state/composeStore.js';
 import { removePostAcrossStreams } from '#fediverse/state/feedStore.js';
 
+const COMMENT_MINI_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>`;
+
 const BADGE_ICONS = {
   like: `<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`,
   repost: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>`,
@@ -267,7 +269,7 @@ export function mountActivityScreen(containerEl, {
     const totals = computeActivityTotals(state.items);
     const filters = [
       { id: 'all', label: `All (${groups.length})`, title: 'Show all notifications' },
-      { id: 'comment', label: `💬 ${totals.comments}`, aria: `${totals.comments} total comments`, title: formatPlatformTotalTitle(totals, 'comments') || 'Conversations' },
+      { id: 'comment', iconSvg: COMMENT_MINI_SVG, label: String(totals.comments), aria: `${totals.comments} total comments`, title: formatPlatformTotalTitle(totals, 'comments') || 'Conversations' },
       { id: 'like', label: `♥ ${totals.likes}`, aria: `${totals.likes} total likes`, title: formatPlatformTotalTitle(totals, 'likes') || 'Likes' },
       { id: 'repost', label: `↻ ${totals.reposts}`, aria: `${totals.reposts} total reposts`, title: formatPlatformTotalTitle(totals, 'reposts') || 'Reposts' },
     ];
@@ -282,7 +284,15 @@ export function mountActivityScreen(containerEl, {
         pill.type = 'button';
         pill.className = `activity-filter-pill${activeFilter === f.id ? ' is-active' : ''}`;
         pill.dataset.filter = f.id;
-        pill.textContent = f.label;
+        if (f.iconSvg) {
+          const ico = doc.createElement('span');
+          ico.className = 'activity-pill-icon';
+          ico.setAttribute('aria-hidden', 'true');
+          ico.innerHTML = f.iconSvg;
+          pill.append(ico, doc.createTextNode(f.label));
+        } else {
+          pill.textContent = f.label;
+        }
         if (f.aria) pill.setAttribute('aria-label', f.aria);
         if (f.title) pill.title = f.title;
         pill.addEventListener('click', () => {
@@ -533,7 +543,15 @@ export function mountActivityScreen(containerEl, {
     if (group.kind !== 'follow' && (group.postMetrics.likes + group.postMetrics.reposts + group.postMetrics.replies > 0 || group.metricsBreakdown)) {
       const metricsRow = doc.createElement('span');
       metricsRow.className = 'activity-post-metrics';
-      metricsRow.textContent = `♥ ${group.postMetrics.likes}  ↻ ${group.postMetrics.reposts}  💬 ${group.postMetrics.replies}`;
+      const replyIco = doc.createElement('span');
+      replyIco.className = 'activity-pill-icon';
+      replyIco.setAttribute('aria-hidden', 'true');
+      replyIco.innerHTML = COMMENT_MINI_SVG;
+      metricsRow.append(
+        doc.createTextNode(`♥ ${group.postMetrics.likes}  ↻ ${group.postMetrics.reposts}  `),
+        replyIco,
+        doc.createTextNode(` ${group.postMetrics.replies}`)
+      );
       const bdTitle = formatBreakdownTitle(group.metricsBreakdown);
       if (bdTitle) metricsRow.title = bdTitle;
       subFooter.appendChild(metricsRow);

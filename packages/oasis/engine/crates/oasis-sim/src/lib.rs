@@ -2,10 +2,7 @@ pub mod monsters;
 pub mod navigation;
 pub mod script_vm;
 
-pub use monsters::{
-    MonsterAllegiance, MonsterHitResult, MonsterRecipeDef, MonsterRuntime, PartyMonster,
-    SiphonSource, SiphonTickOutcome, MAX_PARTY_SIZE, MAX_SUMMONED_PARTY,
-};
+pub use monsters::{MonsterHitResult, MonsterRecipeDef, MonsterRuntime};
 pub use navigation::{
     has_line_of_sight, pick_roam_point, plan_foot_route, CollisionMap, MoveGait,
 };
@@ -76,7 +73,7 @@ where
         let Some(prec) = archive.lookup(&ip.base) else {
             return Err(format!("Inline particle '{}' on '{}' references missing '{}'", ip.id, pr.ref_id, ip.base));
         };
-        let ResolvedRecordData::Particle { definition } = &prec.data else {
+        let ResolvedRecordData::Particle { definition, .. } = &prec.data else {
             return Err(format!("Inline particle '{}' on '{}' references non-Particle '{}'", ip.id, pr.ref_id, ip.base));
         };
         let scaled = [ip.offset_m[0] * pr.scale, ip.offset_m[1] * pr.scale, ip.offset_m[2] * pr.scale];
@@ -130,6 +127,18 @@ fn resolve_entity_scripts(
                 );
             }
         }
+        if let Some(serde_json::Value::Array(targets)) = params.get("target_emitter_refs").cloned() {
+            let remapped: Vec<serde_json::Value> = targets
+                .into_iter()
+                .map(|t| match t {
+                    serde_json::Value::String(id) if inline_particles.iter().any(|p| p.id == id) => {
+                        serde_json::Value::String(format!("{owner_ref_id}::{id}"))
+                    }
+                    other => other,
+                })
+                .collect();
+            params.insert("target_emitter_refs".to_string(), serde_json::Value::Array(remapped));
+        }
         out.push(ResolvedScriptAttachment {
             id: fs.id.clone(),
             params,
@@ -179,6 +188,7 @@ fn script_attachments_to_activators(
                 "pickup" => ActivatorKind::Pickup,
                 "display_mount" => ActivatorKind::DisplayMount,
                 "light_candle" => ActivatorKind::LightCandle,
+                "toggle_brazier" => ActivatorKind::ToggleBrazier,
                 _ => ActivatorKind::Interact,
             };
             let equip_slot = match obj.get("equip_slot").and_then(|v| v.as_str()) {
@@ -227,6 +237,17 @@ fn script_attachments_to_activators(
                     .and_then(|v| v.as_str())
                     .filter(|x| !x.is_empty())
                     .map(str::to_string),
+                target_emitter_ref_ids: obj
+                    .get("target_emitter_refs")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str().filter(|x| !x.is_empty()))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
     }
@@ -246,6 +267,11 @@ fn remap_inline_activator_targets(
             }
         }
         if let Some(target) = activator.target_emitter_ref_id.as_mut() {
+            if inline_particles.iter().any(|p| p.id == *target) {
+                *target = format!("{owner_ref_id}::{target}");
+            }
+        }
+        for target in &mut activator.target_emitter_ref_ids {
             if inline_particles.iter().any(|p| p.id == *target) {
                 *target = format!("{owner_ref_id}::{target}");
             }
@@ -652,10 +678,7 @@ pub struct SimWorld {
     pub events: Vec<SimEvent>,
     pub player_trail: VecDeque<[f32; 3]>,
     pub monster_recipes: BTreeMap<String, MonsterRecipeDef>,
-    pub player_elements_mg: BTreeMap<String, u64>,
-    pub party: Vec<PartyMonster>,
     pub monsters: BTreeMap<String, MonsterRuntime>,
-    pub prop_initial_mg: BTreeMap<String, u64>,
     pub wild_spawn_timer_s: f32,
     pub next_monster_uid: u32,
     pub player_hp: f32,
@@ -869,6 +892,7 @@ impl SimWorld {
                     placed_refs,
                     world_origin_m,
                     linked_cells,
+                    ..
                 } => (
                     display_name.clone(),
                     *interior,
@@ -960,6 +984,7 @@ impl SimWorld {
                 feature,
                 enabled,
                 settings,
+                ..
             } = &rec.data
             {
                 shader_features.push(ShaderFeatureState {
@@ -1042,7 +1067,7 @@ impl SimWorld {
             }
 
             match &base_rec.data {
-                ResolvedRecordData::Particle { definition } => {
+                ResolvedRecordData::Particle { definition, .. } => {
                     particle_emitters.push(ParticleEmitterInstance {
                         ref_id: pr.ref_id.clone(),
                         definition: definition.clone(),
@@ -1116,6 +1141,7 @@ impl SimWorld {
                     collision_flags,
                     colliders: _,
                     scripts: form_scripts,
+                    ..
                 } => {
                     let light_record = light
                         .as_deref()
@@ -1564,6 +1590,7 @@ impl SimWorld {
                     wing_span_m,
                     accent_hex,
                     scripts: form_scripts,
+                    ..
                 } => {
                     let actor_scripts = resolve_entity_scripts(
                         form_scripts,
@@ -1676,7 +1703,7 @@ impl SimWorld {
             if rec.deleted || rec.disabled {
                 continue;
             }
-            if let ResolvedRecordData::Substance { definition } = &rec.data {
+            if let ResolvedRecordData::Substance { definition, .. } = &rec.data {
                 substances.insert(rec.editor_id.clone(), definition.clone());
             }
             if let ResolvedRecordData::Monster {
@@ -1713,12 +1740,6 @@ impl SimWorld {
                 );
             }
         }
-
-        let prop_initial_mg = entities
-            .iter()
-            .filter(|e| e.kind != "Actor")
-            .map(|e| (e.ref_id.clone(), e.composition_mg.values().copied().sum()))
-            .collect();
 
         for entity in &entities {
             for activator in &entity.activators {
@@ -1778,7 +1799,7 @@ impl SimWorld {
             if rec.deleted || rec.disabled {
                 continue;
             }
-            if let ResolvedRecordData::Particle { definition } = &rec.data {
+            if let ResolvedRecordData::Particle { definition, .. } = &rec.data {
                 particles.register_template(rec.editor_id.clone(), definition.clone());
             }
         }
@@ -1805,10 +1826,7 @@ impl SimWorld {
             events: Vec::new(),
             player_trail: VecDeque::with_capacity(32),
             monster_recipes,
-            player_elements_mg: BTreeMap::new(),
-            party: Vec::new(),
             monsters: BTreeMap::new(),
-            prop_initial_mg,
             wild_spawn_timer_s: 300.0,
             next_monster_uid: 0,
             player_hp: 100.0,

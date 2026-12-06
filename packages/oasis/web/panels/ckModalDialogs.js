@@ -4,6 +4,8 @@ import { CREATE_CATEGORIES, getFormSchema, validateFormData } from '#oasis/state
 import { formatFormIdHex } from '#oasis/state/oasisStore.js';
 import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
+const OASIS_CUBE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`;
+
 const MODAL_TITLES = {
   plugins: 'Data — Plugins & OasisVfs Load Order',
   pools: 'Resource Pools (Exact Milligram Conservation)',
@@ -62,23 +64,49 @@ function renderElementsTable(doc, bodyEl, elements = []) {
   bodyEl.appendChild(wrap);
 }
 
-function renderFormInspector(
+function fallbackOasisSourcePath(rec) {
+  if (rec?.winning_file) return rec.winning_file;
+  if (rec?.defining_file) return rec.defining_file;
+  if (rec?.winning_plugin === 'staging' && rec?.staging_file) return rec.staging_file;
+  if (rec?.winning_plugin) {
+    const folder = rec.winning_plugin === 'core'
+      ? 'core.oesm'
+      : rec.winning_plugin === 'sanctuary'
+        ? 'sanctuary.oesp'
+        : `${rec.winning_plugin}.oesl`;
+    return `packages/oasis/plugins/${folder}`;
+  }
+  return '—';
+}
+
+export function renderOasisFormSurface(
   doc,
   bodyEl,
-  state,
-  { onIsolateMesh, onPlaceInCell, onSaveForm, onRevertForm, onSendToProgram, onRenameObject, onInspectScript, onClose }
+  {
+    record,
+    records = [],
+    scripts = [],
+    busy = false,
+    error = '',
+    onIsolateMesh,
+    onPlaceInCell,
+    onSaveForm,
+    onRevertForm,
+    onSendToProgram,
+    onRenameObject,
+    onInspectScript,
+    onClose,
+  } = {}
 ) {
-  const records = state.catalog?.records || [];
-  const rec = records.find((r) => r.editor_id === state.inspectedFormId) || null;
+  const rec = record || null;
   if (!rec) {
     const empty = doc.createElement('p');
     empty.className = 'oasis-muted';
-    empty.textContent = `Form '${state.inspectedFormId || 'None'}' not found in loaded catalog.`;
+    empty.textContent = 'Form not found in loaded catalog.';
     bodyEl.appendChild(empty);
     return;
   }
 
-  const fe = state.formEditor || {};
   const isEditable = true;
   const canRevert = rec.winning_plugin === 'staging' && rec.defining_plugin !== 'staging';
   const cleanData = { ...(rec.data || {}) };
@@ -87,7 +115,7 @@ function renderFormInspector(
   const wrap = doc.createElement('section');
   wrap.className = 'oasis-panel-section oasis-modal-stack';
   const hexFormId = formatFormIdHex(rec.form_id);
-  const srcPath = rec.winning_file || rec.defining_file || '—';
+  const srcPath = fallbackOasisSourcePath(rec);
   const chainText = (rec.override_chain || []).join(' -> ') || '—';
 
   const header = doc.createElement('div');
@@ -108,7 +136,7 @@ function renderFormInspector(
       editBtn.type = 'button';
       editBtn.className = 'oasis-btn oasis-btn-xs';
       editBtn.dataset.formAction = 'edit-editor-id';
-      editBtn.disabled = Boolean(fe.busy);
+      editBtn.disabled = Boolean(busy);
       editBtn.textContent = 'Edit';
       editBtn.addEventListener('click', () => {
         idHost.replaceChildren();
@@ -117,18 +145,18 @@ function renderFormInspector(
         inp.className = 'oasis-shader-input oasis-mono';
         inp.dataset.formField = 'editor-id-edit';
         inp.value = rec.editor_id;
-        inp.disabled = Boolean(fe.busy);
+        inp.disabled = Boolean(busy);
         const saveBtn = doc.createElement('button');
         saveBtn.type = 'button';
         saveBtn.className = 'oasis-btn oasis-btn-xs oasis-btn-accent';
         saveBtn.dataset.formAction = 'save-editor-id';
-        saveBtn.disabled = Boolean(fe.busy);
+        saveBtn.disabled = Boolean(busy);
         saveBtn.textContent = 'Save';
         const cancelBtn = doc.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'oasis-btn oasis-btn-xs';
         cancelBtn.dataset.formAction = 'cancel-editor-id';
-        cancelBtn.disabled = Boolean(fe.busy);
+        cancelBtn.disabled = Boolean(busy);
         cancelBtn.textContent = 'Cancel';
         const submit = () => {
           const next = inp.value.trim();
@@ -186,7 +214,7 @@ function renderFormInspector(
   if (isPlaceableRecord(rec) || rec.record_type === 'Animation') {
     const isoBtn = doc.createElement('button');
     isoBtn.type = 'button';
-    isoBtn.className = 'oasis-btn oasis-btn-accent';
+    isoBtn.className = 'oasis-btn oasis-btn-accent edit-btn edit-save-btn';
     isoBtn.dataset.ckAction = 'isolate-form-3d';
     isoBtn.textContent = rec.record_type === 'Animation' ? 'Edit in 3D Studio' : 'Open in 3D Preview';
     isoBtn.addEventListener('click', () => {
@@ -198,7 +226,7 @@ function renderFormInspector(
     if (rec.record_type !== 'Animation') {
       const placeBtn = doc.createElement('button');
       placeBtn.type = 'button';
-      placeBtn.className = 'oasis-btn';
+      placeBtn.className = 'oasis-btn edit-btn edit-cancel-btn';
       placeBtn.dataset.ckAction = 'place-form-cell';
       placeBtn.textContent = '+ Place in Cell';
       placeBtn.addEventListener('click', () => {
@@ -211,14 +239,14 @@ function renderFormInspector(
 
   const localErrEl = doc.createElement('div');
   localErrEl.className = 'oasis-form-error';
-  localErrEl.hidden = !fe.error;
-  localErrEl.textContent = fe.error || '';
+  localErrEl.hidden = !error;
+  localErrEl.textContent = error || '';
 
   const editor = doc.createElement('textarea');
   editor.className = 'oasis-code-editor';
   editor.dataset.formField = 'data-json';
   editor.spellcheck = false;
-  editor.readOnly = !isEditable || Boolean(fe.busy);
+  editor.readOnly = !isEditable || Boolean(busy);
   editor.rows = 14;
   editor.value = JSON.stringify(cleanData, null, 2);
 
@@ -252,20 +280,20 @@ function renderFormInspector(
 
     const saveBtn = doc.createElement('button');
     saveBtn.type = 'button';
-    saveBtn.className = 'oasis-btn oasis-btn-accent';
+    saveBtn.className = 'oasis-btn oasis-btn-accent edit-btn edit-save-btn';
     saveBtn.dataset.ckAction = 'save-form-override';
-    saveBtn.disabled = Boolean(fe.busy);
+    saveBtn.disabled = Boolean(busy);
     saveBtn.title = 'Save manual Form edits to staging.oesl and recompile world.opak (Ctrl+S)';
-    saveBtn.textContent = fe.busy ? 'Saving…' : 'Save Form';
+    saveBtn.textContent = busy ? 'Saving…' : 'Save Form';
     saveBtn.addEventListener('click', () => void commitSave());
     actions.appendChild(saveBtn);
 
     if (canRevert) {
       const revBtn = doc.createElement('button');
       revBtn.type = 'button';
-      revBtn.className = 'oasis-btn';
+      revBtn.className = 'oasis-btn edit-btn edit-cancel-btn';
       revBtn.dataset.ckAction = 'revert-form-override';
-      revBtn.disabled = Boolean(fe.busy);
+      revBtn.disabled = Boolean(busy);
       revBtn.textContent = 'Revert Override';
       revBtn.addEventListener('click', () => onRevertForm?.(rec.editor_id));
       actions.appendChild(revBtn);
@@ -273,7 +301,7 @@ function renderFormInspector(
 
     const progBtn = doc.createElement('button');
     progBtn.type = 'button';
-    progBtn.className = 'oasis-btn';
+    progBtn.className = 'oasis-btn edit-btn edit-cancel-btn';
     progBtn.dataset.ckAction = 'send-form-to-program';
     progBtn.textContent = 'Send to Program';
     progBtn.addEventListener('click', () => onSendToProgram?.(rec));
@@ -292,12 +320,11 @@ function renderFormInspector(
     recordType: rec.record_type,
     textarea: editor,
     records,
-    readOnly: !isEditable || Boolean(fe.busy),
+    readOnly: !isEditable || Boolean(busy),
   });
 
   wrap.append(actions, localErrEl, teachingBar.hintEl, editor, teachingBar.helperEl);
 
-  const scriptCatalog = state.catalog?.scripts || [];
   const attachedScripts = Array.isArray(cleanData.scripts) ? cleanData.scripts : [];
   if (attachedScripts.length > 0) {
     const scriptsRow = doc.createElement('div');
@@ -308,7 +335,7 @@ function renderFormInspector(
     scriptsRow.appendChild(scriptsLbl);
     for (const att of attachedScripts) {
       if (!att?.id) continue;
-      const scAsset = scriptCatalog.find((s) => s.header?.id === att.id);
+      const scAsset = scripts.find((s) => s.header?.id === att.id);
       const linkBtn = doc.createElement('button');
       linkBtn.type = 'button';
       linkBtn.className = 'oasis-btn oasis-btn-xs oasis-script-link';
@@ -325,19 +352,47 @@ function renderFormInspector(
   bodyEl.appendChild(wrap);
 }
 
-function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptToProgram }) {
-  const scripts = state.catalog?.scripts || [];
-  const sc = scripts.find((s) => s.header?.id === state.inspectedScriptId) || null;
+function renderFormInspector(
+  doc,
+  bodyEl,
+  state,
+  handlers
+) {
+  const records = state.catalog?.records || [];
+  const rec = records.find((r) => r.editor_id === state.inspectedFormId) || null;
+  if (!rec) {
+    const empty = doc.createElement('p');
+    empty.className = 'oasis-muted';
+    empty.textContent = `Form '${state.inspectedFormId || 'None'}' not found in loaded catalog.`;
+    bodyEl.appendChild(empty);
+    return;
+  }
+  const fe = state.formEditor || {};
+  renderOasisFormSurface(doc, bodyEl, {
+    record: rec,
+    records,
+    scripts: state.catalog?.scripts || [],
+    busy: Boolean(fe.busy),
+    error: fe.error || '',
+    ...handlers,
+  });
+}
+
+export function renderOasisScriptSurface(
+  doc,
+  bodyEl,
+  { script, busy = false, error = '', onSaveScript, onSendScriptToProgram } = {}
+) {
+  const sc = script || null;
   if (!sc) {
     const empty = doc.createElement('p');
     empty.className = 'oasis-muted';
-    empty.textContent = `Script '${state.inspectedScriptId || 'None'}' not found in loaded catalog.`;
+    empty.textContent = 'Script not found in loaded catalog.';
     bodyEl.appendChild(empty);
     return;
   }
 
   const h = sc.header || {};
-  const se = state.scriptEditor || {};
   const wrap = doc.createElement('section');
   wrap.className = 'oasis-panel-section oasis-modal-stack';
 
@@ -377,22 +432,22 @@ function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptT
   editor.dataset.scriptField = 'source';
   editor.spellcheck = false;
   editor.rows = 18;
-  editor.readOnly = Boolean(se.busy);
+  editor.readOnly = Boolean(busy);
   editor.value = (sc.source || '').replace(/\r\n/g, '\n');
 
   const saveBtn = doc.createElement('button');
   saveBtn.type = 'button';
-  saveBtn.className = 'oasis-btn oasis-btn-accent';
+  saveBtn.className = 'oasis-btn oasis-btn-accent edit-btn edit-save-btn';
   saveBtn.dataset.scriptAction = 'save-script';
-  saveBtn.disabled = Boolean(se.busy);
-  saveBtn.textContent = se.busy ? 'Saving & Reloading…' : 'Save & Reload';
+  saveBtn.disabled = Boolean(busy);
+  saveBtn.textContent = busy ? 'Saving & Reloading…' : 'Save & Reload';
   saveBtn.addEventListener('click', () => {
     void onSaveScript?.({ script_id: h.id, source: editor.value });
   });
 
   const sendBtn = doc.createElement('button');
   sendBtn.type = 'button';
-  sendBtn.className = 'oasis-btn';
+  sendBtn.className = 'oasis-btn edit-btn edit-cancel-btn';
   sendBtn.dataset.scriptAction = 'send-script-to-program';
   sendBtn.textContent = 'Send to Program';
   sendBtn.addEventListener('click', () => onSendScriptToProgram?.(sc));
@@ -403,17 +458,37 @@ function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptT
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
       ev.preventDefault();
       ev.stopPropagation();
-      if (!se.busy) void onSaveScript?.({ script_id: h.id, source: editor.value });
+      if (!busy) void onSaveScript?.({ script_id: h.id, source: editor.value });
     }
   });
 
   const errEl = doc.createElement('div');
   errEl.className = 'oasis-form-error';
-  errEl.hidden = !se.error;
-  errEl.textContent = se.error || '';
+  errEl.hidden = !error;
+  errEl.textContent = error || '';
 
   wrap.append(header, actions, errEl, editor);
   bodyEl.appendChild(wrap);
+}
+
+function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptToProgram }) {
+  const scripts = state.catalog?.scripts || [];
+  const sc = scripts.find((s) => s.header?.id === state.inspectedScriptId) || null;
+  if (!sc) {
+    const empty = doc.createElement('p');
+    empty.className = 'oasis-muted';
+    empty.textContent = `Script '${state.inspectedScriptId || 'None'}' not found in loaded catalog.`;
+    bodyEl.appendChild(empty);
+    return;
+  }
+  const se = state.scriptEditor || {};
+  renderOasisScriptSurface(doc, bodyEl, {
+    script: sc,
+    busy: Boolean(se.busy),
+    error: se.error || '',
+    onSaveScript,
+    onSendScriptToProgram,
+  });
 }
 
 function attachCodeTeachingBar(doc, { recordType, textarea, records = [], readOnly = false }) {
@@ -465,7 +540,7 @@ function attachCodeTeachingBar(doc, { recordType, textarea, records = [], readOn
     refBar.className = 'oasis-panel-toolbar';
     refBar.style.marginBottom = '6px';
     const refSel = doc.createElement('select');
-    refSel.className = 'oasis-shader-input';
+    refSel.className = 'onboarding-input glass-select glass-select--sm oasis-shader-input';
     refSel.dataset.schemaRefPicker = recordType;
     const matching = records.filter((r) => !r.deleted && refTypes.includes(r.record_type));
     for (const r of matching) {
@@ -739,7 +814,7 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   const catSpan = doc.createElement('span');
   catSpan.textContent = 'Type';
   const catSel = doc.createElement('select');
-  catSel.className = 'oasis-shader-input';
+  catSel.className = 'onboarding-input glass-select oasis-shader-input';
   catSel.dataset.field = 'create-category';
   for (const c of CREATE_CATEGORIES) {
     const opt = doc.createElement('option');
@@ -936,7 +1011,7 @@ function renderSlmSidecar(
 
   const models = st.available_models || [];
   const modelSel = doc.createElement('select');
-  modelSel.className = 'oasis-shader-input';
+  modelSel.className = 'onboarding-input glass-select oasis-shader-input';
   modelSel.dataset.field = 'slm-model-select';
   if (models.length === 0) {
     const opt = doc.createElement('option');
@@ -1106,6 +1181,7 @@ function renderModelingPipelineModal(
   nameInput.placeholder = 'Display Name (e.g. Study Room)';
 
   const kindSel = doc.createElement('select');
+  kindSel.className = 'onboarding-input glass-select';
   for (const [val, txt] of [
     ['true', 'Interior Room (3D New Era AI)'],
     ['false', 'Outdoor Landscape (Terrain Studio)'],
@@ -1183,20 +1259,31 @@ export function syncCkModalDialog(
 
   dialogEl.replaceChildren();
 
-  const titlebar = doc.createElement('div');
-  titlebar.className = 'oasis-window-titlebar';
-  const titleSpan = doc.createElement('span');
-  titleSpan.textContent = MODAL_TITLES[active] || 'Inspector';
+  const card = doc.createElement('div');
+  card.className = 'modal-card oasis-modal-card';
+
   const closeBtn = doc.createElement('button');
   closeBtn.type = 'button';
-  closeBtn.className = 'oasis-btn-xs';
+  closeBtn.className = 'close-modal-btn';
   closeBtn.dataset.ckAction = 'close-modal';
-  closeBtn.textContent = 'Close';
+  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.textContent = '×';
   closeBtn.addEventListener('click', () => onClose?.());
-  titlebar.append(titleSpan, closeBtn);
+  card.appendChild(closeBtn);
+
+  const heading = doc.createElement('h3');
+  heading.className = 'classic-modal-title';
+  const iconWrap = doc.createElement('span');
+  iconWrap.className = 'codex-svg-icon';
+  iconWrap.setAttribute('aria-hidden', 'true');
+  iconWrap.innerHTML = OASIS_CUBE_SVG;
+  const titleText = doc.createElement('span');
+  titleText.textContent = MODAL_TITLES[active] || 'Inspector';
+  heading.append(iconWrap, titleText);
+  card.appendChild(heading);
 
   const body = doc.createElement('div');
-  body.className = 'oasis-modal-body';
+  body.className = 'classic-modal-scroll-body oasis-modal-body';
 
   if (active === 'plugins') {
     renderPluginInspector(body, {
@@ -1247,7 +1334,8 @@ export function syncCkModalDialog(
     renderObjectDelete(doc, body, state, { onConfirmDeleteObject, onClose });
   }
 
-  dialogEl.append(titlebar, body);
+  card.appendChild(body);
+  dialogEl.appendChild(card);
   if (!dialogEl.open) {
     dialogEl.showModal();
   }

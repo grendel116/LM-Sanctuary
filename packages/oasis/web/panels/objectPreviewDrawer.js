@@ -181,7 +181,7 @@ function renderAnimationStudioDrawer(
   const speedSpan = doc.createElement('span');
   speedSpan.textContent = 'Speed';
   const speedSel = doc.createElement('select');
-  speedSel.className = 'oasis-shader-input';
+  speedSel.className = 'glass-select glass-select--sm oasis-shader-input';
   speedSel.dataset.animField = 'speed';
   for (const sp of [0.25, 0.5, 1.0]) {
     const o = doc.createElement('option');
@@ -226,7 +226,7 @@ function renderAnimationStudioDrawer(
   const weapSpan = doc.createElement('span');
   weapSpan.textContent = 'Weapon';
   const weapSel = doc.createElement('select');
-  weapSel.className = 'oasis-shader-input';
+  weapSel.className = 'glass-select glass-select--sm oasis-shader-input';
   weapSel.dataset.animField = 'preview-weapon';
   const weaponChoices = [
     ['', '(Unarmed)'],
@@ -259,13 +259,13 @@ function renderAnimationStudioDrawer(
   const boneSpan = doc.createElement('span');
   boneSpan.textContent = 'Bone';
   const boneSel = doc.createElement('select');
-  boneSel.className = 'oasis-shader-input oasis-mono';
+  boneSel.className = 'glass-select glass-select--sm oasis-shader-input oasis-mono';
   boneSel.dataset.animField = 'bone';
   for (const bName of bonePool) {
     const o = doc.createElement('option');
     o.value = bName;
     const hasKeys = Array.isArray(tracks[bName]) && tracks[bName].length > 0;
-    o.textContent = hasKeys ? `★ ${bName} (${tracks[bName].length})` : bName;
+    o.textContent = hasKeys ? `${bName} (${tracks[bName].length})` : bName;
     o.selected = bName === bone;
     boneSel.appendChild(o);
   }
@@ -316,7 +316,7 @@ function renderAnimationStudioDrawer(
   const keyframeSpan = doc.createElement('span');
   keyframeSpan.textContent = `Keyframe (${boneKeys.length})`;
   const keyframeSel = doc.createElement('select');
-  keyframeSel.className = 'oasis-shader-input oasis-mono';
+  keyframeSel.className = 'glass-select glass-select--sm oasis-shader-input oasis-mono';
   keyframeSel.dataset.animField = 'keyframe';
   const placeholder = doc.createElement('option');
   placeholder.value = '';
@@ -406,6 +406,7 @@ export function renderObjectPreviewDrawer(
     targetRecord,
     onChangeTab,
     onImportGlb,
+    onBakePbrMaps,
     onPreviewEmitOffset,
     onSaveLightEmitter,
     onAnimPatch,
@@ -532,11 +533,25 @@ function classifyImportFiles(files) {
   impBtn.className = 'oasis-btn-xs oasis-btn-accent';
   impBtn.dataset.ckAction = 'forge-import-glb';
   impBtn.disabled = Boolean(f3d.busy);
-  impBtn.title = 'Select .glb mesh and/or _d, _n, _pbr, _e .png maps to import and apply';
-  impBtn.textContent = f3d.busy ? 'Importing…' : 'Import .glb + Maps';
+  impBtn.title = 'Import .glb (auto-extracts embedded textures) and/or custom _d, _n, _pbr, _e .png maps';
+  impBtn.textContent = f3d.busy ? 'Working…' : 'Import .glb + Maps';
   impBtn.addEventListener('click', () => importInp.click());
 
   actionsWrap.append(importInp, impBtn);
+
+  if (!isLight && onBakePbrMaps) {
+    const bakeBtn = doc.createElement('button');
+    bakeBtn.type = 'button';
+    bakeBtn.className = 'oasis-btn-xs';
+    bakeBtn.dataset.ckAction = 'forge-bake-pbr';
+    bakeBtn.disabled = Boolean(f3d.busy);
+    bakeBtn.title = 'Auto-UV unwrap if missing and bake Diffuse, Normal & PBR (R=SSS, G=Roughness, B=AO) PNGs via Blender Cycles';
+    bakeBtn.textContent = f3d.busy ? 'Baking…' : 'Bake PBR Maps';
+    bakeBtn.addEventListener('click', () => {
+      onBakePbrMaps({ editor_id: targetRecord.editor_id, resolution: 1024 });
+    });
+    actionsWrap.append(bakeBtn);
+  }
   header.append(summary, actionsWrap);
   drawer.appendChild(header);
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { createClassicModalDialog, showAlert } from '#shell/components/SanctuaryDialog.js';
+import { openCodexModal } from '#shell/components/CodexModal.js';
 import { openKeyBoxModal, openSettingsModal, promptUnlockVault } from '#shell/components/SettingsModal.js';
 import { attachSearchSuggestions } from '#fediverse/components/SearchSuggestions.js';
 import {
@@ -70,6 +71,7 @@ const SHARE_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" s
 const REFUSAL_SVG = `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
 const PLUS_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`;
 const CLOSE_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
+const EDIT_BOOKMARK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
 const PRIVATE_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11c-1.5 0-2.5.5-3 2"></path><path d="M4 6a2 2 0 0 0-2 2v4a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V8a2 2 0 0 0-2-2h-3a8 8 0 0 0-5 2 8 8 0 0 0-5-2z"></path><path d="M6 11c1.5 0 2.5.5 3 2"></path></svg>`;
 
 function installRovingFallback(container, getItems, { orientation = 'horizontal' } = {}) {
@@ -1252,6 +1254,17 @@ export function mountBrowserScreen(
           void loadTabIntoStore(newId, bm.url);
         });
 
+        const codexBtn = doc.createElement('button');
+        codexBtn.type = 'button';
+        codexBtn.className = 'row-icon-btn browser-bookmark-codex-btn';
+        codexBtn.setAttribute('aria-label', `Edit bookmark ${bm.title || bm.url}`);
+        codexBtn.title = 'Edit bookmark';
+        codexBtn.innerHTML = EDIT_BOOKMARK_SVG;
+        codexBtn.addEventListener('click', () => {
+          modal.close();
+          void openCodexModal({ entryId: `codex:bookmark:${bm.id}`, kind: 'bookmark', initialTab: 'details' });
+        });
+
         const delBtn = doc.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'action-icon-btn browser-bookmark-delete-btn';
@@ -1263,7 +1276,7 @@ export function mountBrowserScreen(
           renderList();
         });
 
-        row.append(badgeEl, openBtn, delBtn);
+        row.append(badgeEl, openBtn, codexBtn, delBtn);
         listEl.appendChild(row);
       }
     };

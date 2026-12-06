@@ -63,8 +63,8 @@ def validate_png_bytes(raw: bytes, label: str = "image") -> None:
         raise ValueError(f"Invalid PNG '{label}': missing PNG signature")
 
 
-def validate_glb_bytes(raw: bytes) -> tuple[int, list[float]]:
-    """Validates binary glTF 2.0 header + POSITION/indices and returns (vertex_count, [dx, dy, dz])."""
+def _parse_glb_chunks(raw: bytes) -> tuple[dict[str, Any], bytes]:
+    """Validate glTF 2.0 binary header and return `(gltf_dict, bin_bytes)`."""
     if len(raw) < 28:
         raise ValueError("Invalid .glb: file too short")
     magic, version, total_len = struct.unpack_from("<3I", raw, 0)
@@ -73,95 +73,6 @@ def validate_glb_bytes(raw: bytes) -> tuple[int, list[float]]:
     if total_len > len(raw):
         raise ValueError("Truncated .glb binary")
 
-    offset = 12
-    gltf = None
-    bin_bytes = b""
-    while offset + 8 <= len(raw):
-        clen, ctype = struct.unpack_from("<2I", raw, offset)
-        offset += 8
-        chunk = raw[offset : offset + clen]
-        offset += clen
-        if ctype == 0x4E4F534A:
-            gltf = json.loads(chunk.decode("utf-8"))
-        elif ctype == 0x004E4942:
-            bin_bytes = chunk
-
-    if not gltf or not bin_bytes:
-        raise ValueError(".glb missing JSON or BIN chunk")
-    meshes = gltf.get("meshes") or []
-    if not meshes or not meshes[0].get("primitives"):
-        raise ValueError(".glb contains no mesh primitives")
-    prim = meshes[0]["primitives"][0]
-    pos_idx = (prim.get("attributes") or {}).get("POSITION")
-    if pos_idx is None:
-        raise ValueError(".glb primitive missing POSITION attribute")
-
-    acc = gltf["accessors"][pos_idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    b_off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    stride = bv.get("byteStride") or 12
-    count = int(acc["count"])
-    if count <= 0:
-        raise ValueError(".glb has 0 vertices")
-
-    xs, ys, zs = [], [], []
-    for i in range(count):
-        x, y, z = struct.unpack_from("<3f", bin_bytes, b_off + i * stride)
-        xs.append(x)
-        ys.append(y)
-        zs.append(z)
-    dims = [
-        round(max(0.05, max(xs) - min(xs)), 3),
-        round(max(0.05, max(ys) - min(ys)), 3),
-        round(max(0.05, max(zs) - min(zs)), 3),
-    ]
-    return count, dims
-
-
-def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
-    """Return compact structural metadata (counts, bounds, nodes, meshes, materials, animations) for a .glb."""
-    count, dims = validate_glb_bytes(raw)
-    offset = 12
-    gltf: dict[str, Any] = {}
-    while offset + 8 <= len(raw):
-        clen, ctype = struct.unpack_from("<2I", raw, offset)
-        offset += 8
-        chunk = raw[offset : offset + clen]
-        offset += clen
-        if ctype == 0x4E4F534A:
-            gltf = json.loads(chunk.decode("utf-8").rstrip(" \0"))
-            break
-    return {
-        "size_bytes": len(raw),
-        "vertex_count": count,
-        "dimensions_m": dims,
-        "nodes": [
-            {
-                "name": n.get("name"),
-                "mesh": n.get("mesh"),
-                "translation": n.get("translation"),
-                "scale": n.get("scale"),
-            }
-            for n in (gltf.get("nodes") or [])[:64]
-        ],
-        "meshes": [
-            {"name": m.get("name"), "primitives": len(m.get("primitives") or [])}
-            for m in (gltf.get("meshes") or [])[:64]
-        ],
-        "materials": [
-            {
-                "name": mat.get("name"),
-                "base_color": (mat.get("pbrMetallicRoughness") or {}).get("baseColorFactor"),
-            }
-            for mat in (gltf.get("materials") or [])[:64]
-        ],
-        "animations": [a.get("name") for a in (gltf.get("animations") or [])],
-    }
-
-
-def normalize_glb_bytes(raw: bytes) -> tuple[bytes, int, list[float]]:
-    """Validate GLB and ensure every bufferView has an explicit byteOffset."""
-    count, dims = validate_glb_bytes(raw)
     offset = 12
     gltf: dict[str, Any] | None = None
     bin_bytes = b""
@@ -175,16 +86,13 @@ def normalize_glb_bytes(raw: bytes) -> tuple[bytes, int, list[float]]:
         elif ctype == 0x004E4942:
             bin_bytes = chunk
 
-    assert gltf is not None
-    changed = False
-    for bv in gltf.get("bufferViews") or []:
-        if "byteOffset" not in bv:
-            bv["byteOffset"] = 0
-            changed = True
+    if not gltf or not bin_bytes:
+        raise ValueError(".glb missing JSON or BIN chunk")
+    return gltf, bin_bytes
 
-    if not changed:
-        return raw, count, dims
 
+def _pack_glb(gltf: dict[str, Any], bin_bytes: bytes) -> bytes:
+    """Serialize glTF dict + BIN payload into a 4-byte-aligned GLB 2.0 byte buffer."""
     json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     json_pad = (-len(json_bytes)) % 4
     if json_pad:
@@ -201,7 +109,489 @@ def normalize_glb_bytes(raw: bytes) -> tuple[bytes, int, list[float]]:
     out += json_bytes
     out += struct.pack("<2I", len(bin_bytes), 0x004E4942)
     out += bin_bytes
-    return bytes(out), count, dims
+    return bytes(out)
+
+
+def _mat4_mul(a: list[float], b: list[float]) -> list[float]:
+    """Multiply two column-major 4x4 matrices."""
+    out = [0.0] * 16
+    for col in range(4):
+        for row in range(4):
+            out[col * 4 + row] = sum(a[k * 4 + row] * b[col * 4 + k] for k in range(4))
+    return out
+
+
+def _node_local_mat4(node: dict[str, Any]) -> list[float]:
+    """Return column-major 4x4 local transform for a glTF node."""
+    mat = node.get("matrix")
+    if isinstance(mat, list) and len(mat) == 16:
+        return [float(v) for v in mat]
+    tx, ty, tz = [float(v) for v in (node.get("translation") or (0.0, 0.0, 0.0))[:3]]
+    qx, qy, qz, qw = [float(v) for v in (node.get("rotation") or (0.0, 0.0, 0.0, 1.0))[:4]]
+    sx, sy, sz = [float(v) for v in (node.get("scale") or (1.0, 1.0, 1.0))[:3]]
+
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    return [
+        (1.0 - 2.0 * (yy + zz)) * sx, (2.0 * (xy + wz)) * sx, (2.0 * (xz - wy)) * sx, 0.0,
+        (2.0 * (xy - wz)) * sy, (1.0 - 2.0 * (xx + zz)) * sy, (2.0 * (yz + wx)) * sy, 0.0,
+        (2.0 * (xz + wy)) * sz, (2.0 * (yz - wx)) * sz, (1.0 - 2.0 * (xx + yy)) * sz, 0.0,
+        tx, ty, tz, 1.0,
+    ]
+
+
+def _transform_point(m: list[float], p: tuple[float, float, float]) -> tuple[float, float, float]:
+    x, y, z = p
+    return (
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    )
+
+
+def _transform_dir(m: list[float], d: tuple[float, float, float]) -> tuple[float, float, float]:
+    import math
+
+    x, y, z = d
+    nx = m[0] * x + m[4] * y + m[8] * z
+    ny = m[1] * x + m[5] * y + m[9] * z
+    nz = m[2] * x + m[6] * y + m[10] * z
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if length <= 1e-12:
+        return (0.0, 1.0, 0.0)
+    return (nx / length, ny / length, nz / length)
+
+
+def _collect_mesh_instances(gltf: dict[str, Any]) -> list[tuple[int, list[float]]]:
+    """Return `[(mesh_idx, world_mat4), ...]` walking scenes/nodes, or identity if unreferenced."""
+    identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    nodes = gltf.get("nodes") or []
+    meshes = gltf.get("meshes") or []
+    if not nodes:
+        return [(idx, identity) for idx in range(len(meshes))]
+
+    child_set = {c for n in nodes for c in (n.get("children") or []) if isinstance(c, int)}
+    roots: list[int] = []
+    scenes = gltf.get("scenes") or []
+    scene_idx = int(gltf.get("scene") or 0)
+    if scenes and 0 <= scene_idx < len(scenes):
+        roots = [r for r in (scenes[scene_idx].get("nodes") or []) if isinstance(r, int)]
+    if not roots:
+        roots = [i for i in range(len(nodes)) if i not in child_set] or list(range(len(nodes)))
+
+    instances: list[tuple[int, list[float]]] = []
+    seen_meshes: set[int] = set()
+
+    def _walk(node_idx: int, parent_m: list[float]) -> None:
+        if not (0 <= node_idx < len(nodes)):
+            return
+        node = nodes[node_idx]
+        world_m = _mat4_mul(parent_m, _node_local_mat4(node))
+        mesh_idx = node.get("mesh")
+        if isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes):
+            instances.append((mesh_idx, world_m))
+            seen_meshes.add(mesh_idx)
+        for child in node.get("children") or []:
+            if isinstance(child, int):
+                _walk(child, world_m)
+
+    for r in roots:
+        _walk(r, identity)
+    for idx in range(len(meshes)):
+        if idx not in seen_meshes:
+            instances.append((idx, identity))
+    return instances
+
+
+def _strip_blender_suffix(name: str) -> str:
+    cleaned = str(name or "").strip()
+    if "." in cleaned:
+        stem, suffix = cleaned.rsplit(".", 1)
+        if stem and len(suffix) == 3 and suffix.isdigit():
+            return stem
+    return cleaned
+
+
+def _read_accessor_slice(
+    gltf: dict[str, Any], bin_bytes: bytes, acc_idx: int
+) -> tuple[dict[str, Any], memoryview, int]:
+    acc = gltf["accessors"][acc_idx]
+    bv = gltf["bufferViews"][acc["bufferView"]]
+    b_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+    comp_sizes = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
+    type_counts = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+    elem_size = comp_sizes[int(acc["componentType"])] * type_counts[str(acc["type"])]
+    stride = int(bv.get("byteStride") or elem_size)
+    return acc, memoryview(bin_bytes)[b_off:], stride
+
+
+def validate_glb_bytes(raw: bytes) -> tuple[int, list[float]]:
+    """Validates binary glTF 2.0 header + POSITION/indices and returns (vertex_count, [dx, dy, dz])."""
+    gltf, bin_bytes = _parse_glb_chunks(raw)
+    meshes = gltf.get("meshes") or []
+    if not meshes or not meshes[0].get("primitives"):
+        raise ValueError(".glb contains no mesh primitives")
+    prim = meshes[0]["primitives"][0]
+    pos_idx = (prim.get("attributes") or {}).get("POSITION")
+    if pos_idx is None:
+        raise ValueError(".glb primitive missing POSITION attribute")
+
+    acc, view, stride = _read_accessor_slice(gltf, bin_bytes, pos_idx)
+    count = int(acc["count"])
+    if count <= 0:
+        raise ValueError(".glb has 0 vertices")
+
+    xs, ys, zs = [], [], []
+    for i in range(count):
+        x, y, z = struct.unpack_from("<3f", view, i * stride)
+        xs.append(x)
+        ys.append(y)
+        zs.append(z)
+    dims = [
+        round(max(0.05, max(xs) - min(xs)), 3),
+        round(max(0.05, max(ys) - min(ys)), 3),
+        round(max(0.05, max(zs) - min(zs)), 3),
+    ]
+    return count, dims
+
+
+def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
+    """Return compact structural metadata (counts, bounds, parts, nodes, meshes, materials) for a .glb."""
+    gltf, bin_bytes = _parse_glb_chunks(raw)
+    meshes = gltf.get("meshes") or []
+    if not meshes or not meshes[0].get("primitives"):
+        raise ValueError(".glb contains no mesh primitives")
+
+    total_verts = 0
+    has_uvs = False
+    min_pt = [float("inf"), float("inf"), float("inf")]
+    max_pt = [float("-inf"), float("-inf"), float("-inf")]
+    for mesh_idx, world_m in _collect_mesh_instances(gltf):
+        for prim in meshes[mesh_idx].get("primitives") or []:
+            attrs = prim.get("attributes") or {}
+            if "TEXCOORD_0" in attrs:
+                has_uvs = True
+            pos_idx = attrs.get("POSITION")
+            if pos_idx is None:
+                continue
+            acc, view, stride = _read_accessor_slice(gltf, bin_bytes, pos_idx)
+            nv = int(acc["count"])
+            total_verts += nv
+            for i in range(nv):
+                px, py, pz = _transform_point(world_m, struct.unpack_from("<3f", view, i * stride))
+                if px < min_pt[0]:
+                    min_pt[0] = px
+                if py < min_pt[1]:
+                    min_pt[1] = py
+                if pz < min_pt[2]:
+                    min_pt[2] = pz
+                if px > max_pt[0]:
+                    max_pt[0] = px
+                if py > max_pt[1]:
+                    max_pt[1] = py
+                if pz > max_pt[2]:
+                    max_pt[2] = pz
+
+    if total_verts <= 0:
+        raise ValueError(".glb has 0 vertices")
+
+    bounds_min = [round(v, 4) for v in min_pt]
+    bounds_max = [round(v, 4) for v in max_pt]
+    dims = [
+        round(max(0.05, max_pt[0] - min_pt[0]), 3),
+        round(max(0.05, max_pt[1] - min_pt[1]), 3),
+        round(max(0.05, max_pt[2] - min_pt[2]), 3),
+    ]
+    raw_part_name = meshes[0]["primitives"][0].get("name")
+    parsed_parts: list[Any] = []
+    if isinstance(raw_part_name, str) and raw_part_name.strip().startswith("["):
+        try:
+            cand_parts = json.loads(raw_part_name)
+            if isinstance(cand_parts, list):
+                parsed_parts = cand_parts
+        except Exception:
+            parsed_parts = []
+
+    embedded_slots = _detect_glb_texture_slots(gltf)
+    return {
+        "size_bytes": len(raw),
+        "vertex_count": total_verts,
+        "dimensions_m": dims,
+        "bounds_min": bounds_min,
+        "bounds_max": bounds_max,
+        "grounded_y": abs(bounds_min[1]) <= 0.015,
+        "has_uvs": has_uvs,
+        "embedded_textures": embedded_slots,
+        "mesh_count": len(meshes),
+        "primitive_count": sum(len(m.get("primitives") or []) for m in meshes),
+        "parts": parsed_parts,
+        "nodes": [
+            {
+                "name": n.get("name"),
+                "mesh": n.get("mesh"),
+                "translation": n.get("translation"),
+                "scale": n.get("scale"),
+            }
+            for n in (gltf.get("nodes") or [])[:64]
+        ],
+        "meshes": [
+            {"name": m.get("name"), "primitives": len(m.get("primitives") or [])}
+            for m in meshes[:64]
+        ],
+        "materials": [
+            {
+                "name": mat.get("name"),
+                "base_color": (mat.get("pbrMetallicRoughness") or {}).get("baseColorFactor"),
+            }
+            for mat in (gltf.get("materials") or [])[:64]
+        ],
+        "animations": [a.get("name") for a in (gltf.get("animations") or [])],
+    }
+
+
+def prepare_oasis_glb_bytes(
+    raw: bytes,
+    *,
+    ground_y: bool = True,
+) -> tuple[bytes, int, list[float], list[dict[str, Any]]]:
+    """Merge multi-mesh/material GLB into one Oasis primitive with `GlbMeshPart` JSON and optional Y-grounding."""
+    gltf, bin_bytes = _parse_glb_chunks(raw)
+    meshes = gltf.get("meshes") or []
+    if not meshes or not meshes[0].get("primitives"):
+        raise ValueError(".glb contains no mesh primitives")
+
+    # Preserve single-mesh single-primitive assets with morph targets (e.g. sculpted bodies)
+    if len(meshes) == 1 and len(meshes[0]["primitives"]) == 1 and meshes[0]["primitives"][0].get("targets"):
+        norm_bytes, count, dims = normalize_glb_bytes(raw)
+        if ground_y:
+            g_doc, g_bin = _parse_glb_chunks(norm_bytes)
+            prim = g_doc["meshes"][0]["primitives"][0]
+            pos_idx = prim["attributes"]["POSITION"]
+            acc, view, stride = _read_accessor_slice(g_doc, g_bin, pos_idx)
+            min_y = min(struct.unpack_from("<3f", view, i * stride)[1] for i in range(int(acc["count"])))
+            if abs(min_y) > 1e-4:
+                buf = bytearray(g_bin)
+                bv = g_doc["bufferViews"][acc["bufferView"]]
+                base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+                for i in range(int(acc["count"])):
+                    off = base + i * stride + 4
+                    y_val = struct.unpack_from("<f", buf, off)[0] - min_y
+                    struct.pack_into("<f", buf, off, y_val)
+                if isinstance(acc.get("min"), list) and len(acc["min"]) == 3:
+                    acc["min"][1] = round(float(acc["min"][1]) - min_y, 6)
+                if isinstance(acc.get("max"), list) and len(acc["max"]) == 3:
+                    acc["max"][1] = round(float(acc["max"][1]) - min_y, 6)
+                norm_bytes = _pack_glb(g_doc, bytes(buf))
+        info = inspect_glb_bytes(norm_bytes)
+        return norm_bytes, count, dims, list(info.get("parts") or [])
+
+    materials = gltf.get("materials") or []
+    instances = _collect_mesh_instances(gltf)
+
+    all_pos: list[tuple[float, float, float]] = []
+    all_norm: list[tuple[float, float, float]] = []
+    all_tan: list[tuple[float, float, float, float]] = []
+    all_uv: list[tuple[float, float]] = []
+    all_joints: list[tuple[int, int, int, int]] = []
+    all_weights: list[tuple[float, float, float, float]] = []
+    all_indices: list[int] = []
+    parts: list[dict[str, Any]] = []
+
+    has_any_norm = False
+    has_all_tan = True
+    has_any_uv = False
+    has_any_skin = False
+    prim_records: list[tuple[str, int, int, int, int]] = []
+
+    for mesh_idx, world_m in instances:
+        mesh = meshes[mesh_idx]
+        mesh_name = _strip_blender_suffix(str(mesh.get("name") or ""))
+        for prim in mesh.get("primitives") or []:
+            attrs = prim.get("attributes") or {}
+            pos_idx = attrs.get("POSITION")
+            if pos_idx is None:
+                continue
+            pos_acc, pos_view, pos_stride = _read_accessor_slice(gltf, bin_bytes, pos_idx)
+            nv = int(pos_acc["count"])
+            if nv <= 0:
+                continue
+
+            vert_base = len(all_pos)
+            for i in range(nv):
+                all_pos.append(_transform_point(world_m, struct.unpack_from("<3f", pos_view, i * pos_stride)))
+
+            if "NORMAL" in attrs:
+                has_any_norm = True
+                _, n_view, n_stride = _read_accessor_slice(gltf, bin_bytes, attrs["NORMAL"])
+                for i in range(nv):
+                    all_norm.append(_transform_dir(world_m, struct.unpack_from("<3f", n_view, i * n_stride)))
+            else:
+                all_norm.extend([(0.0, 1.0, 0.0)] * nv)
+
+            if "TANGENT" in attrs:
+                _, t_view, t_stride = _read_accessor_slice(gltf, bin_bytes, attrs["TANGENT"])
+                for i in range(nv):
+                    tx, ty, tz, tw = struct.unpack_from("<4f", t_view, i * t_stride)
+                    rx, ry, rz = _transform_dir(world_m, (tx, ty, tz))
+                    all_tan.append((rx, ry, rz, tw))
+            else:
+                has_all_tan = False
+
+            if "TEXCOORD_0" in attrs:
+                has_any_uv = True
+                _, u_view, u_stride = _read_accessor_slice(gltf, bin_bytes, attrs["TEXCOORD_0"])
+                for i in range(nv):
+                    all_uv.append(struct.unpack_from("<2f", u_view, i * u_stride))
+            else:
+                all_uv.extend([(0.0, 0.0)] * nv)
+
+            if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs:
+                has_any_skin = True
+                j_acc, j_view, j_stride = _read_accessor_slice(gltf, bin_bytes, attrs["JOINTS_0"])
+                _, w_view, w_stride = _read_accessor_slice(gltf, bin_bytes, attrs["WEIGHTS_0"])
+                j_ct = int(j_acc["componentType"])
+                for i in range(nv):
+                    if j_ct == 5123:
+                        all_joints.append(struct.unpack_from("<4H", j_view, i * j_stride))
+                    else:
+                        all_joints.append(struct.unpack_from("<4B", j_view, i * j_stride))
+                    all_weights.append(struct.unpack_from("<4f", w_view, i * w_stride))
+            else:
+                all_joints.extend([(0, 0, 0, 0)] * nv)
+                all_weights.extend([(1.0, 0.0, 0.0, 0.0)] * nv)
+
+            idx_start = len(all_indices)
+            if "indices" in prim and prim["indices"] is not None:
+                i_acc, i_view, i_stride = _read_accessor_slice(gltf, bin_bytes, prim["indices"])
+                i_ct = int(i_acc["componentType"])
+                i_cnt = int(i_acc["count"])
+                for i in range(i_cnt):
+                    if i_ct == 5125:
+                        val = struct.unpack_from("<I", i_view, i * i_stride)[0]
+                    elif i_ct == 5123:
+                        val = struct.unpack_from("<H", i_view, i * i_stride)[0]
+                    else:
+                        val = struct.unpack_from("<B", i_view, i * i_stride)[0]
+                    all_indices.append(vert_base + val)
+            else:
+                all_indices.extend(vert_base + i for i in range(nv))
+            idx_count = len(all_indices) - idx_start
+
+            mat_idx = prim.get("material")
+            mat_name = ""
+            if isinstance(mat_idx, int) and 0 <= mat_idx < len(materials):
+                mat_name = _strip_blender_suffix(str(materials[mat_idx].get("name") or ""))
+            part_name = mat_name or mesh_name or "default"
+            prim_records.append((part_name, idx_start, idx_count, vert_base, nv))
+
+    if not all_pos or not all_indices:
+        raise ValueError(".glb contains no geometry")
+
+    min_y = min(p[1] for p in all_pos)
+    if ground_y and abs(min_y) > 1e-4:
+        all_pos = [(x, y - min_y, z) for (x, y, z) in all_pos]
+
+    for p_name, idx_start, idx_count, _, _ in prim_records:
+        if parts and parts[-1]["name"] == p_name and parts[-1]["index_start"] + parts[-1]["index_count"] == idx_start:
+            parts[-1]["index_count"] += idx_count
+        else:
+            parts.append({"name": p_name, "index_start": idx_start, "index_count": idx_count})
+
+    xs = [p[0] for p in all_pos]
+    ys = [p[1] for p in all_pos]
+    zs = [p[2] for p in all_pos]
+    pos_min = [min(xs), min(ys), min(zs)]
+    pos_max = [max(xs), max(ys), max(zs)]
+    dims = [
+        round(max(0.05, pos_max[0] - pos_min[0]), 3),
+        round(max(0.05, pos_max[1] - pos_min[1]), 3),
+        round(max(0.05, pos_max[2] - pos_min[2]), 3),
+    ]
+
+    buf = bytearray()
+    buffer_views: list[dict[str, Any]] = []
+    accessors: list[dict[str, Any]] = []
+    out_attrs: dict[str, int] = {}
+
+    def _push_chunk(chunk_bytes: bytes, comp_type: int, acc_type: str, count: int, target: int, **extra: Any) -> int:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        b_off = len(buf)
+        buf.extend(chunk_bytes)
+        bv_idx = len(buffer_views)
+        buffer_views.append({"buffer": 0, "byteOffset": b_off, "byteLength": len(chunk_bytes), "target": target})
+        acc_idx = len(accessors)
+        acc_entry: dict[str, Any] = {
+            "bufferView": bv_idx,
+            "componentType": comp_type,
+            "count": count,
+            "type": acc_type,
+            **extra,
+        }
+        accessors.append(acc_entry)
+        return acc_idx
+
+    nv_total = len(all_pos)
+    pos_bytes = b"".join(struct.pack("<3f", *p) for p in all_pos)
+    out_attrs["POSITION"] = _push_chunk(pos_bytes, 5126, "VEC3", nv_total, 34962, min=pos_min, max=pos_max)
+
+    if has_any_norm:
+        norm_bytes = b"".join(struct.pack("<3f", *n) for n in all_norm)
+        out_attrs["NORMAL"] = _push_chunk(norm_bytes, 5126, "VEC3", nv_total, 34962)
+    if has_all_tan and len(all_tan) == nv_total:
+        tan_bytes = b"".join(struct.pack("<4f", *t) for t in all_tan)
+        out_attrs["TANGENT"] = _push_chunk(tan_bytes, 5126, "VEC4", nv_total, 34962)
+    if has_any_uv:
+        uv_bytes = b"".join(struct.pack("<2f", *u) for u in all_uv)
+        out_attrs["TEXCOORD_0"] = _push_chunk(uv_bytes, 5126, "VEC2", nv_total, 34962)
+    if has_any_skin:
+        j_bytes = b"".join(struct.pack("<4H", *j) for j in all_joints)
+        w_bytes = b"".join(struct.pack("<4f", *w) for w in all_weights)
+        out_attrs["JOINTS_0"] = _push_chunk(j_bytes, 5123, "VEC4", nv_total, 34962)
+        out_attrs["WEIGHTS_0"] = _push_chunk(w_bytes, 5126, "VEC4", nv_total, 34962)
+
+    idx_bytes = b"".join(struct.pack("<I", idx) for idx in all_indices)
+    idx_acc = _push_chunk(idx_bytes, 5125, "SCALAR", len(all_indices), 34963)
+
+    prim_dict: dict[str, Any] = {
+        "attributes": out_attrs,
+        "indices": idx_acc,
+        "name": json.dumps(parts, separators=(",", ":")),
+    }
+    if materials:
+        prim_dict["material"] = 0
+
+    out_gltf: dict[str, Any] = {
+        "asset": {"version": "2.0", "generator": "sanctuary-forge3d"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "OasisMerged"}],
+        "meshes": [{"name": "OasisMerged", "primitives": [prim_dict]}],
+        "buffers": [{"byteLength": len(buf)}],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    }
+    if materials:
+        out_gltf["materials"] = [materials[0]]
+
+    return _pack_glb(out_gltf, bytes(buf)), nv_total, dims, parts
+
+
+def normalize_glb_bytes(raw: bytes) -> tuple[bytes, int, list[float]]:
+    """Validate GLB and ensure every bufferView has an explicit byteOffset."""
+    count, dims = validate_glb_bytes(raw)
+    gltf, bin_bytes = _parse_glb_chunks(raw)
+
+    changed = False
+    for bv in gltf.get("bufferViews") or []:
+        if "byteOffset" not in bv:
+            bv["byteOffset"] = 0
+            changed = True
+
+    if not changed:
+        return raw, count, dims
+    return _pack_glb(gltf, bin_bytes), count, dims
 
 
 def _decode_b64(data_str: str) -> bytes:
@@ -209,6 +599,158 @@ def _decode_b64(data_str: str) -> bytes:
     if "," in cleaned and cleaned.startswith("data:"):
         cleaned = cleaned.split(",", 1)[1]
     return base64.b64decode(cleaned)
+
+
+_OASIS_NEUTRAL_SSS_BYTE = 162  # 0.65 + (162/255)*0.55 ~= 1.0 identity in elemental_pbr.wgsl
+
+
+def _primary_textured_material(gltf: dict[str, Any]) -> dict[str, Any] | None:
+    for mat in gltf.get("materials") or []:
+        if not isinstance(mat, dict):
+            continue
+        pbr = mat.get("pbrMetallicRoughness") or {}
+        if any(
+            (
+                pbr.get("baseColorTexture"),
+                mat.get("normalTexture"),
+                pbr.get("metallicRoughnessTexture"),
+                mat.get("occlusionTexture"),
+                mat.get("emissiveTexture"),
+            )
+        ):
+            return mat
+    return None
+
+
+def _detect_glb_texture_slots(gltf: dict[str, Any]) -> list[str]:
+    mat = _primary_textured_material(gltf)
+    if not mat:
+        return []
+    pbr = mat.get("pbrMetallicRoughness") or {}
+    slots: list[str] = []
+    if pbr.get("baseColorTexture"):
+        slots.append("d")
+    if mat.get("normalTexture"):
+        slots.append("n")
+    if pbr.get("metallicRoughnessTexture") or mat.get("occlusionTexture"):
+        slots.append("pbr")
+    if mat.get("emissiveTexture"):
+        slots.append("e")
+    return slots
+
+
+def _read_gltf_texture_image_bytes(
+    gltf: dict[str, Any],
+    bin_bytes: bytes,
+    tex_info: dict[str, Any] | None,
+) -> bytes | None:
+    if not isinstance(tex_info, dict) or tex_info.get("index") is None:
+        return None
+    textures = gltf.get("textures") or []
+    images = gltf.get("images") or []
+    t_idx = int(tex_info["index"])
+    if not (0 <= t_idx < len(textures)):
+        return None
+    src_idx = textures[t_idx].get("source")
+    if src_idx is None or not (0 <= int(src_idx) < len(images)):
+        return None
+    img = images[int(src_idx)]
+    if img.get("bufferView") is not None:
+        bvs = gltf.get("bufferViews") or []
+        bv = bvs[int(img["bufferView"])]
+        off = int(bv.get("byteOffset", 0))
+        length = int(bv["byteLength"])
+        return bin_bytes[off : off + length]
+    uri = str(img.get("uri") or "")
+    if uri.startswith("data:") and "," in uri:
+        return _decode_b64(uri)
+    return None
+
+
+def _image_to_rgba_png(raw: bytes) -> bytes:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(raw)) as im:
+        buf = io.BytesIO()
+        im.convert("RGBA").save(buf, format="PNG")
+        return buf.getvalue()
+
+
+def extract_glb_textures(raw: bytes) -> dict[str, bytes]:
+    """Extract embedded glTF 2.0 material textures into Oasis RGBA8 PNG slots (`d`, `n`, `pbr`, `e`).
+
+    Oasis `elemental_pbr.wgsl` PBR map channel packing:
+      R = Subsurface weight (162 = neutral 1.0x multiplier)
+      G = Roughness (from glTF metallicRoughnessTexture.G or roughnessFactor)
+      B = Ambient Occlusion (from glTF occlusionTexture.R or 255)
+      A = 255
+    """
+    gltf, bin_bytes = _parse_glb_chunks(raw)
+    mat = _primary_textured_material(gltf)
+    if not mat:
+        return {}
+
+    pbr = mat.get("pbrMetallicRoughness") or {}
+    out: dict[str, bytes] = {}
+
+    diff_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, pbr.get("baseColorTexture"))
+    if diff_raw:
+        out["d"] = _image_to_rgba_png(diff_raw)
+
+    norm_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, mat.get("normalTexture"))
+    if norm_raw:
+        out["n"] = _image_to_rgba_png(norm_raw)
+
+    mr_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, pbr.get("metallicRoughnessTexture"))
+    ao_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, mat.get("occlusionTexture"))
+    if mr_raw or ao_raw:
+        from PIL import Image
+
+        mr_im = Image.open(io.BytesIO(mr_raw)).convert("RGBA") if mr_raw else None
+        ao_im = Image.open(io.BytesIO(ao_raw)).convert("RGBA") if ao_raw else None
+        size = mr_im.size if mr_im is not None else ao_im.size  # type: ignore[union-attr]
+        r_ch = Image.new("L", size, _OASIS_NEUTRAL_SSS_BYTE)
+        if mr_im is not None:
+            g_ch = mr_im.split()[1]
+        else:
+            rf = max(0.0, min(1.0, float(pbr.get("roughnessFactor", 0.5))))
+            g_ch = Image.new("L", size, int(round(rf * 255.0)))
+        if ao_im is not None:
+            if ao_im.size != size:
+                ao_im = ao_im.resize(size, Image.Resampling.BILINEAR)
+            b_ch = ao_im.split()[0]
+        else:
+            b_ch = Image.new("L", size, 255)
+        a_ch = Image.new("L", size, 255)
+        buf = io.BytesIO()
+        Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch)).save(buf, format="PNG")
+        out["pbr"] = buf.getvalue()
+
+    emit_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, mat.get("emissiveTexture"))
+    if emit_raw:
+        out["e"] = _image_to_rgba_png(emit_raw)
+
+    return out
+
+
+def write_texture_maps_to_staging(
+    staging_dir: Path,
+    slug: str,
+    maps: dict[str, bytes],
+) -> dict[str, str | None]:
+    """Write normalized PNG maps (`d`, `n`, `pbr`, `e`) into `staging_dir/textures/forged/`."""
+    vpaths: dict[str, str | None] = {"d": None, "n": None, "pbr": None, "e": None}
+    for suffix in ("d", "n", "pbr", "e"):
+        raw_png = maps.get(suffix)
+        if not raw_png:
+            continue
+        th = short_content_hash(raw_png)
+        vp = f"textures/forged/{slug}_{th}_{suffix}.png"
+        tp = staging_dir / vp
+        tp.parent.mkdir(parents=True, exist_ok=True)
+        tp.write_bytes(raw_png)
+        vpaths[suffix] = vp
+    return vpaths
 
 
 def normalize_rgba_png_bytes(raw: bytes, label: str = "image") -> bytes:
@@ -272,8 +814,8 @@ def apply_forged_assets_to_record(
 
     if existing:
         rec_type = existing.get("record_type")
-        if rec_type not in ("Item", "Light"):
-            raise ValueError(f"Forge 3D only supports Item or Light records (got '{rec_type}')")
+        if rec_type not in ("Item", "Object", "Prefab", "Light"):
+            raise ValueError(f"Forge 3D only supports Item, Object, Prefab, or Light records (got '{rec_type}')")
 
         prev_doc = _load_existing_yaml_doc(obj_path)
         prev_data = dict(prev_doc.get("data") or {}) if prev_doc else {}
@@ -286,13 +828,14 @@ def apply_forged_assets_to_record(
         if map_updates:
             ex_parts = (existing.get("data") or {}).get("parts") or {}
             prev_parts = dict(prev_data.get("parts") or {})
-            target_part = next(iter(ex_parts.keys()), None) or next(iter(prev_parts.keys()), None) or "primary"
-            base_part = dict(ex_parts.get(target_part) or {})
-            merged_part = {**base_part, **dict(prev_parts.get(target_part) or {})}
-            if "material_mg" not in merged_part:
-                merged_part["material_mg"] = {}
-            merged_part.update(map_updates)
-            prev_parts[target_part] = merged_part
+            target_keys = list(ex_parts.keys()) or list(prev_parts.keys()) or ["primary"]
+            for target_part in target_keys:
+                base_part = dict(ex_parts.get(target_part) or {})
+                merged_part = {**base_part, **dict(prev_parts.get(target_part) or {})}
+                if "material_mg" not in merged_part:
+                    merged_part["material_mg"] = {}
+                merged_part.update(map_updates)
+                prev_parts[target_part] = merged_part
             prev_data["parts"] = prev_parts
 
         if existing.get("defining_plugin") != "staging":
@@ -349,7 +892,7 @@ def import_cell_glb(
     ensure_staging_fn,
     next_local_id_fn,
     safe_stem_fn,
-    primary_element: str = "SiO2",
+    primary_element: str = "AlSi",
     mass_mg: int = 250_000_000,
     water_pool: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -359,6 +902,7 @@ def import_cell_glb(
         raise ValueError("cell_editor_id must be a namespaced id like 'staging:cell_study'")
     clean_name = str(display_name or "").strip() or clean_cell_id.split(":", 1)[-1]
 
+    extracted_maps = extract_glb_textures(glb_bytes)
     norm_bytes, vert_count, dims = normalize_glb_bytes(glb_bytes)
     staging_dir = ensure_staging_fn()
     slug = _slug(clean_cell_id)
@@ -367,6 +911,7 @@ def import_cell_glb(
     mesh_abs = staging_dir / mesh_vpath
     mesh_abs.parent.mkdir(parents=True, exist_ok=True)
     mesh_abs.write_bytes(norm_bytes)
+    tex_vpaths = write_texture_maps_to_staging(staging_dir, slug, extracted_maps)
 
     shell_editor_id = f"staging:arch_{slug}"
     apply_forged_assets_to_record(
@@ -376,6 +921,10 @@ def import_cell_glb(
         mass_mg=mass_mg,
         dimensions_m=dims,
         mesh_vpath=mesh_vpath,
+        diffuse_vpath=tex_vpaths["d"],
+        normal_vpath=tex_vpaths["n"],
+        pbr_vpath=tex_vpaths["pbr"],
+        emissive_vpath=tex_vpaths["e"],
         existing_records=existing_records,
         ensure_staging_fn=ensure_staging_fn,
         next_local_id_fn=next_local_id_fn,
@@ -428,6 +977,7 @@ def import_cell_glb(
         "cell_editor_id": clean_cell_id,
         "shell_editor_id": shell_editor_id,
         "mesh_vpath": mesh_vpath,
+        "texture_vpaths": {k: v for k, v in tex_vpaths.items() if v},
         "vertex_count": vert_count,
         "dimensions_m": dims,
         "interior": bool(interior),
@@ -444,14 +994,20 @@ def _dcc_popen_kwargs() -> dict[str, Any]:
     return popen_kwargs
 
 
-def _launch_dcc_expression(py_expr: str) -> tuple[Path, int]:
+def _launch_dcc_expression(
+    py_expr: str,
+    *,
+    extra_args: list[str] | None = None,
+    post_args: list[str] | None = None,
+) -> tuple[Path, int]:
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
             "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
         )
     popen_kwargs = _dcc_popen_kwargs()
-    proc = subprocess.Popen([str(dcc_exe), "--python-expr", py_expr], stdin=subprocess.DEVNULL, **popen_kwargs)
+    cmd = [str(dcc_exe), *(extra_args or []), "--python-expr", py_expr, *(post_args or [])]
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, **popen_kwargs)
     return dcc_exe, proc.pid
 
 
@@ -472,27 +1028,34 @@ def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
     repo_root = Path(__file__).resolve().parents[2]
     lines = [
         "import bpy",
-        "bpy.ops.wm.read_factory_settings(use_empty=True)",
+        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(abs_glb_path))})",
     ]
-    dcc_exe, pid = _launch_dcc_expression("; ".join(lines))
+    dcc_exe, pid = _launch_dcc_expression("\n".join(lines))
     return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe), "glb_path": str(abs_glb_path)}
 
 
-def launch_dcc_with_mcp(blend_path: Path | None = None) -> dict[str, Any]:
-    """Launch Blender with sanctuary_oasis_tools and blender_mcp_addon enabled."""
+def launch_dcc_with_mcp(blend_path: Path | None = None, *, background: bool = False) -> dict[str, Any]:
+    """Launch Blender with sanctuary_oasis_tools and blender_mcp extension enabled."""
     repo_root = Path(__file__).resolve().parents[2]
     lines = [
         "import bpy",
         f"bpy.ops.wm.open_mainfile(filepath={json.dumps(str(blend_path))})"
         if blend_path and blend_path.is_file()
-        else "bpy.ops.wm.read_factory_settings(use_empty=True)",
+        else "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         "import addon_utils",
-        "addon_utils.enable('blender_mcp_addon', default_set=True, persistent=True)",
+        "for _mod in ('bl_ext.user_default.mcp', 'blender_mcp_addon'):",
+        "    try:",
+        "        addon_utils.enable(_mod, default_set=True, persistent=True)",
+        "        break",
+        "    except Exception:",
+        "        pass",
     ]
-    dcc_exe, pid = _launch_dcc_expression("; ".join(lines))
+    extra_args = ["--background", "--online-mode"] if background else ["--online-mode"]
+    post_args = ["--command", "blender_mcp"] if background else None
+    dcc_exe, pid = _launch_dcc_expression("\n".join(lines), extra_args=extra_args, post_args=post_args)
     return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe)}
 
 
@@ -812,3 +1375,76 @@ def launch_dcc_for_actor_assembly(
         "mesh_parts": [part["name"] for part in parts],
         "shared_rig": "OasisHumanoid",
     }
+
+
+def bake_pbr_maps_headless(
+    *,
+    input_path: Path,
+    out_dir: Path,
+    slug: str,
+    resolution: int = 1024,
+    ao_distance: float = 0.45,
+    samples: int = 32,
+    repack_uvs: bool = False,
+    export_glb_path: Path | None = None,
+    timeout_s: int = 240,
+) -> dict[str, Any]:
+    """Run headless Blender Cycles to bake Oasis Diffuse, Normal, and PBR (R=SSS, G=Roughness, B=AO) PNGs."""
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
+        )
+    src = Path(input_path).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Bake input file not found: {src}")
+    baker_script = Path(__file__).resolve().parent / "blender" / "sanctuary_oasis_tools" / "tex_ops.py"
+    if not baker_script.is_file():
+        raise FileNotFoundError(f"Oasis Cycles baker script missing: {baker_script}")
+
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(dcc_exe),
+        "--background",
+        "--factory-startup",
+        "--python-exit-code",
+        "1",
+        "--python",
+        str(baker_script),
+        "--",
+        "--input",
+        str(src),
+        "--out-dir",
+        str(out_dir),
+        "--slug",
+        slug,
+        "--resolution",
+        str(max(128, min(4096, int(resolution)))),
+        "--ao-distance",
+        str(max(0.05, float(ao_distance))),
+        "--samples",
+        str(max(4, int(samples))),
+    ]
+    if repack_uvs:
+        cmd.append("--repack-uvs")
+    if export_glb_path is not None:
+        cmd.extend(["--export-glb", str(Path(export_glb_path).resolve())])
+
+    proc = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+    )
+    marker = "OASIS_BAKE_RESULT:"
+    parsed: dict[str, Any] | None = None
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith(marker):
+            parsed = json.loads(line[len(marker) :])
+            break
+    if proc.returncode != 0 or not parsed or not parsed.get("ok"):
+        detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-2000:]
+        raise RuntimeError(f"Blender PBR bake failed (exit {proc.returncode}): {detail}")
+    return parsed

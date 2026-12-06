@@ -116,6 +116,7 @@ impl AudioEngine {
                     music_clip_path,
                     volume,
                     crossfade_s,
+                    ..
                 } => {
                     let ambient_path = ambient_clip_path
                         .as_deref()
@@ -141,6 +142,7 @@ impl AudioEngine {
                     max_distance_m,
                     volume,
                     category,
+                    ..
                 } => {
                     let asset = SoundEffectAsset {
                         path: resolve_clip(vfs, clip_path, &record.editor_id)?,

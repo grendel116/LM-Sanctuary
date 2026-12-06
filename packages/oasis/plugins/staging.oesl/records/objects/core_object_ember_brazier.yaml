@@ -3,11 +3,18 @@ override: core:object_ember_brazier
 disabled: false
 data:
   scripts:
-    - id: core:warm_hands
+    - id: core:toggle_brazier
       params:
-        id: warm_hands
-        prompt: Warm Hands at Flame
+        id: brazier_toggle
+        prompt: Toggle Brazier Flame
         offset: [0.0, 0.4, 0.0]
+        target_light_ref_id: light
+        target_emitter_refs:
+        - flame_center
+        - flame_left
+        - flame_right
+        - flame_front
+        - flame_back
   collision_flags: 0
   dimensions_m:
   - 0.65

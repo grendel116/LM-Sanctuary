@@ -178,6 +178,9 @@ fn parse_resolved_data(
         RecordType::Grade => "grade",
         RecordType::Wind => "wind",
         RecordType::Shader => "shader",
+        RecordType::Article => "article",
+        RecordType::Map => "map",
+        RecordType::Board => "board",
     };
 
     let mut tagged = match raw {
@@ -1243,7 +1246,7 @@ pub fn compile_plugins(
                 }
             }
             ResolvedRecordData::Light { .. } => {}
-            ResolvedRecordData::Particle { definition } => {
+            ResolvedRecordData::Particle { definition, .. } => {
                 check_particle_emitter(
                     definition,
                     &rec.winning_plugin,
@@ -1257,7 +1260,7 @@ pub fn compile_plugins(
                     check_typed_ref(impact_id, RecordType::Particle, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
             }
-            ResolvedRecordData::Substance { definition } => {
+            ResolvedRecordData::Substance { definition, .. } => {
                 check_substance(
                     definition,
                     &element_table,
@@ -1271,6 +1274,7 @@ pub fn compile_plugins(
                 music_clip_path,
                 volume,
                 crossfade_s,
+                ..
             } => {
                 for clip_path in [ambient_clip_path, music_clip_path].into_iter().flatten() {
                     check_vfs_asset(clip_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
@@ -1300,6 +1304,7 @@ pub fn compile_plugins(
                 max_distance_m,
                 volume,
                 category,
+                ..
             } => {
                 check_vfs_asset(clip_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 if !pitch_jitter.is_finite() || !(0.0..=1.0).contains(pitch_jitter) {
@@ -1429,6 +1434,68 @@ pub fn compile_plugins(
                             &rec.winning_plugin,
                             Path::new(&rec.editor_id),
                             format!("Grade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::Article { blocks, .. } => {
+                for block in blocks {
+                    if block.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Article '{}' block '{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, block.id
+                            ),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::Map { pins, .. } => {
+                for pin in pins {
+                    if pin.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Map '{}' pin '{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, pin.id
+                            ),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::Board { nodes, edges, .. } => {
+                for node in nodes {
+                    if node.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Board '{}' node '{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, node.id
+                            ),
+                        );
+                    }
+                }
+                for edge in edges {
+                    if edge.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Board '{}' edge '{}->{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, edge.from, edge.to
+                            ),
                         );
                     }
                 }
@@ -1620,6 +1687,68 @@ pub fn compile_plugins(
                             &mut errors,
                             att,
                             &format!("PlacedRef '{}' ({})", pr.ref_id, rec.editor_id),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::Article { blocks, .. } => {
+                for block in blocks {
+                    if block.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Article '{}' block '{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, block.id
+                            ),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::Map { pins, .. } => {
+                for pin in pins {
+                    if pin.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Map '{}' pin '{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, pin.id
+                            ),
+                        );
+                    }
+                }
+            }
+            ResolvedRecordData::Board { nodes, edges, .. } => {
+                for node in nodes {
+                    if node.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Board '{}' node '{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, node.id
+                            ),
+                        );
+                    }
+                }
+                for edge in edges {
+                    if edge.visibility.iter().any(|v| v == "gm_only") {
+                        push_err(
+                            &mut errors,
+                            "E_GM_ONLY_LEAK",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Board '{}' edge '{}->{}' carries 'gm_only' visibility and cannot be packed into world.opak",
+                                rec.editor_id, edge.from, edge.to
+                            ),
                         );
                     }
                 }
@@ -2127,6 +2256,50 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "E_SCHEMA_INVALID" && e.message.contains("dup_01")),
             "expected E_SCHEMA_INVALID naming dup_01, got: {:?}",
+            rep.errors
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_gm_only_article_block_and_map_pin() {
+        let root = temp_workspace("gm_only_leak");
+        write_minimal_core(&root);
+        let core_dir = root.join("core.oesm");
+        fs::write(
+            core_dir.join("article_secret.yaml"),
+            "record_type: Article\nlocal_id: 0x000401\neditor_id: core:article_secret\ndata:\n  display_name: Secret\n  blocks:\n    - id: b_gm\n      kind: paragraph\n      text: GM secret\n      visibility: [\"gm_only\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            core_dir.join("map_secret.yaml"),
+            "record_type: Map\nlocal_id: 0x000402\neditor_id: core:map_secret\ndata:\n  display_name: Secret Map\n  pins:\n    - id: p_gm\n      label: Hidden Trap\n      pos_norm: [0.5, 0.5]\n      visibility: [\"gm_only\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            core_dir.join("board_secret.yaml"),
+            "record_type: Board\nlocal_id: 0x000403\neditor_id: core:board_secret\ndata:\n  display_name: Secret Board\n  nodes:\n    - id: n_gm\n      label: Secret Node\n      pos: [0.0, 0.0]\n      visibility: [\"gm_only\"]\n  edges:\n    - from: n_gm\n      to: n_gm\n      visibility: [\"gm_only\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let (rep, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(!rep.ok);
+        let gm_errs: Vec<_> = rep
+            .errors
+            .iter()
+            .filter(|e| e.code == "E_GM_ONLY_LEAK")
+            .collect();
+        assert!(
+            gm_errs.iter().any(|e| e.file == "core:article_secret")
+                && gm_errs.iter().any(|e| e.file == "core:map_secret")
+                && gm_errs.iter().any(|e| e.file == "core:board_secret" && e.message.contains("node 'n_gm'"))
+                && gm_errs.iter().any(|e| e.file == "core:board_secret" && e.message.contains("edge 'n_gm->n_gm'")),
+            "expected E_GM_ONLY_LEAK for article_secret, map_secret, and board_secret node/edge, got: {:?}",
             rep.errors
         );
         let _ = fs::remove_dir_all(root);
