@@ -632,6 +632,10 @@ class OsHistoryAdapter:
                 scan_info = _safe_image_scan(hist_media_local)
                 if scan_info:
                     content_text = f"{content_text}\n\n{scan_info}".strip()
+            if role == "assistant" and "[list_" in content_text:
+                content_text = "\n".join(
+                    ln for ln in content_text.splitlines() if not ln.lstrip().startswith("[list_")
+                ).strip()
             raw_messages.append({"role": role, "content": content_text})
             turn_msg_ids.append(msg_id)
 
@@ -776,16 +780,6 @@ class OsHistoryAdapter:
             except Exception as se:
                 print(f"[skills] Retrieval error: {se}")
 
-        stripped_user = (last_user_msg or "").lstrip()
-        if stripped_user.lower().startswith("/plan"):
-            post_blocks.append(
-                "# IMPLEMENTATION PLAN MODE\n"
-                "The user invoked `/plan`. Do NOT mutate files or run destructive commands yet. "
-                "Inspect files read-only (`list_dir`, `grep_search`, `read_file`) or research (`web_search`, `read_webpage`), then present a concise, "
-                "concrete plan wrapped inside a fenced ```sanctuary-plan block with sections for Goal, "
-                "Planned Changes, and Verification so the user can review and click Proceed."
-            )
-
         has_web_tool_in_loop = any(
             (m.get("id", "").startswith("tool_") or "[Tool Response from " in str(m.get("text") or ""))
             and any(t in str(m.get("text") or "") for t in ("read_webpage", "web_search", "browser_action"))
@@ -795,8 +789,7 @@ class OsHistoryAdapter:
             post_blocks.append(
                 "# WEB & RESEARCH GROUNDING DIRECTIVE\n"
                 "Ground your answer in concrete facts, commands, structure, and technical specifics from the retrieved webpage(s) or search results. "
-                "Do not speculate before tools run or rely on vague card previews. "
-                "If an overview/index page lacks the requested detail and lists relevant subpage links, call `[read_webpage(url=\"...\")]` to read them before answering."
+                "Do not speculate before tools run or rely on vague card previews."
             )
 
         # 3. Volatile per-minute / per-iteration blocks (dead last)

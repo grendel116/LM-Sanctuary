@@ -1,96 +1,118 @@
-# Fused with MakeHuman CC0-1.0 poses (Sweetan 008 Sitting Pose, Sweetan 008 Sitting Pose (mirrored))
+# Poolside ledge sitting pose (FK-verified stone-coping clearance; informed by Sweetan 008 Sitting Pose)
 schema_version: 1
 name: "sit_poolside"
 duration_s: 3.0
 looping: true
 tracks:
   Pelvis:
-    - { time_s: 0.00, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 0.375, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 0.75, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 1.125, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 1.50, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 1.875, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 2.25, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 2.625, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
-    - { time_s: 3.00, rot_deg: [0.0, 0.0, 0.0], pos_offset: [0.000, -0.620, 0.000] }
+    - { time_s: 0.00, rot_deg: [-1.5, 0.0, 0.0], pos_offset: [0.000, -0.615, 0.000] }
+    - { time_s: 0.75, rot_deg: [-1.7, 0.0, 0.0], pos_offset: [0.000, -0.615, 0.000] }
+    - { time_s: 1.50, rot_deg: [-2.0, 0.0, 0.0], pos_offset: [0.000, -0.615, 0.000] }
+    - { time_s: 2.25, rot_deg: [-1.7, 0.0, 0.0], pos_offset: [0.000, -0.615, 0.000] }
+    - { time_s: 3.00, rot_deg: [-1.5, 0.0, 0.0], pos_offset: [0.000, -0.615, 0.000] }
+  Spine0:
+    - { time_s: 0.00, rot_deg: [3.0, 0.6, 0.0] }
+    - { time_s: 0.75, rot_deg: [2.8, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [2.5, -0.6, 0.0] }
+    - { time_s: 2.25, rot_deg: [2.8, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [3.0, 0.6, 0.0] }
+  Spine1:
+    - { time_s: 0.00, rot_deg: [2.0, 0.8, -0.5] }
+    - { time_s: 0.75, rot_deg: [1.8, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [1.6, -0.8, 0.5] }
+    - { time_s: 2.25, rot_deg: [1.8, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [2.0, 0.8, -0.5] }
+  Chest:
+    - { time_s: 0.00, rot_deg: [1.5, 1.0, -0.8] }
+    - { time_s: 0.75, rot_deg: [2.8, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [1.0, -1.0, 0.8] }
+    - { time_s: 2.25, rot_deg: [2.4, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [1.5, 1.0, -0.8] }
+  Neck:
+    - { time_s: 0.00, rot_deg: [-1.5, -0.8, 0.4] }
+    - { time_s: 0.75, rot_deg: [-1.8, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [-2.0, 0.8, -0.4] }
+    - { time_s: 2.25, rot_deg: [-1.8, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [-1.5, -0.8, 0.4] }
+  Head:
+    - { time_s: 0.00, rot_deg: [2.0, -2.0, 0.6] }
+    - { time_s: 0.75, rot_deg: [1.2, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [2.0, 2.0, -0.6] }
+    - { time_s: 2.25, rot_deg: [1.4, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [2.0, -2.0, 0.6] }
+  Clavicle.L:
+    - { time_s: 0.00, rot_deg: [0.0, 2.0, -2.0] }
+    - { time_s: 1.50, rot_deg: [0.0, 2.0, -2.0] }
+    - { time_s: 3.00, rot_deg: [0.0, 2.0, -2.0] }
   UpperArm.L:
-    - { time_s: 0.00, rot_deg: [8.2, -9.2, 15.9] }
-    - { time_s: 0.375, rot_deg: [9.2, -9.9, 15.1] }
-    - { time_s: 0.75, rot_deg: [11.4, -11.4, 13.2] }
-    - { time_s: 1.125, rot_deg: [13.7, -12.8, 11.3] }
-    - { time_s: 1.50, rot_deg: [14.8, -13.4, 10.4] }
-    - { time_s: 1.875, rot_deg: [13.7, -12.8, 11.3] }
-    - { time_s: 2.25, rot_deg: [11.4, -11.4, 13.2] }
-    - { time_s: 2.625, rot_deg: [9.2, -9.9, 15.1] }
-    - { time_s: 3.00, rot_deg: [8.2, -9.2, 15.9] }
+    - { time_s: 0.00, rot_deg: [13.5, -6.0, 9.5] }
+    - { time_s: 0.75, rot_deg: [13.9, -5.8, 9.7] }
+    - { time_s: 1.50, rot_deg: [14.2, -5.5, 9.8] }
+    - { time_s: 2.25, rot_deg: [13.9, -5.8, 9.7] }
+    - { time_s: 3.00, rot_deg: [13.5, -6.0, 9.5] }
   Forearm.L:
-    - { time_s: 0.00, rot_deg: [-23.8, -8.4, -4.7] }
-    - { time_s: 0.375, rot_deg: [-24.3, -7.0, -3.5] }
-    - { time_s: 0.75, rot_deg: [-25.4, -3.7, -1.1] }
-    - { time_s: 1.125, rot_deg: [-26.2, -0.3, 1.2] }
-    - { time_s: 1.50, rot_deg: [-26.6, 1.2, 2.2] }
-    - { time_s: 1.875, rot_deg: [-26.2, -0.3, 1.2] }
-    - { time_s: 2.25, rot_deg: [-25.4, -3.7, -1.1] }
-    - { time_s: 2.625, rot_deg: [-24.3, -7.0, -3.5] }
-    - { time_s: 3.00, rot_deg: [-23.8, -8.4, -4.7] }
+    - { time_s: 0.00, rot_deg: [-11.5, -4.0, -3.0] }
+    - { time_s: 0.75, rot_deg: [-12.0, -4.0, -3.0] }
+    - { time_s: 1.50, rot_deg: [-12.5, -4.0, -3.0] }
+    - { time_s: 2.25, rot_deg: [-12.0, -4.0, -3.0] }
+    - { time_s: 3.00, rot_deg: [-11.5, -4.0, -3.0] }
+  Hand.L:
+    - { time_s: 0.00, rot_deg: [28.0, 0.0, -6.0] }
+    - { time_s: 1.50, rot_deg: [28.0, 0.0, -6.0] }
+    - { time_s: 3.00, rot_deg: [28.0, 0.0, -6.0] }
+  Clavicle.R:
+    - { time_s: 0.00, rot_deg: [0.0, -2.0, 2.0] }
+    - { time_s: 1.50, rot_deg: [0.0, -2.0, 2.0] }
+    - { time_s: 3.00, rot_deg: [0.0, -2.0, 2.0] }
   UpperArm.R:
-    - { time_s: 0.00, rot_deg: [14.8, 13.4, -10.4] }
-    - { time_s: 0.375, rot_deg: [13.7, 12.8, -11.3] }
-    - { time_s: 0.75, rot_deg: [11.4, 11.4, -13.2] }
-    - { time_s: 1.125, rot_deg: [9.2, 9.9, -15.1] }
-    - { time_s: 1.50, rot_deg: [8.2, 9.2, -15.9] }
-    - { time_s: 1.875, rot_deg: [9.2, 9.9, -15.1] }
-    - { time_s: 2.25, rot_deg: [11.4, 11.4, -13.2] }
-    - { time_s: 2.625, rot_deg: [13.7, 12.8, -11.3] }
-    - { time_s: 3.00, rot_deg: [14.8, 13.4, -10.4] }
+    - { time_s: 0.00, rot_deg: [12.8, 6.0, -9.5] }
+    - { time_s: 0.75, rot_deg: [13.2, 5.8, -9.7] }
+    - { time_s: 1.50, rot_deg: [13.6, 5.5, -9.8] }
+    - { time_s: 2.25, rot_deg: [13.2, 5.8, -9.7] }
+    - { time_s: 3.00, rot_deg: [12.8, 6.0, -9.5] }
   Forearm.R:
-    - { time_s: 0.00, rot_deg: [-26.6, -1.2, -2.2] }
-    - { time_s: 0.375, rot_deg: [-26.2, 0.3, -1.2] }
-    - { time_s: 0.75, rot_deg: [-25.4, 3.7, 1.1] }
-    - { time_s: 1.125, rot_deg: [-24.3, 7.0, 3.5] }
-    - { time_s: 1.50, rot_deg: [-23.8, 8.4, 4.7] }
-    - { time_s: 1.875, rot_deg: [-24.3, 7.0, 3.5] }
-    - { time_s: 2.25, rot_deg: [-25.4, 3.7, 1.1] }
-    - { time_s: 2.625, rot_deg: [-26.2, 0.3, -1.2] }
-    - { time_s: 3.00, rot_deg: [-26.6, -1.2, -2.2] }
+    - { time_s: 0.00, rot_deg: [-12.5, 4.0, 3.0] }
+    - { time_s: 0.75, rot_deg: [-12.0, 4.0, 3.0] }
+    - { time_s: 1.50, rot_deg: [-11.5, 4.0, 3.0] }
+    - { time_s: 2.25, rot_deg: [-12.0, 4.0, 3.0] }
+    - { time_s: 3.00, rot_deg: [-12.5, 4.0, 3.0] }
+  Hand.R:
+    - { time_s: 0.00, rot_deg: [28.0, 0.0, 6.0] }
+    - { time_s: 1.50, rot_deg: [28.0, 0.0, 6.0] }
+    - { time_s: 3.00, rot_deg: [28.0, 0.0, 6.0] }
   Thigh.L:
-    - { time_s: 0.00, rot_deg: [-75.1, 2.3, 3.2] }
-    - { time_s: 0.375, rot_deg: [-75.0, 2.3, 3.2] }
-    - { time_s: 0.75, rot_deg: [-74.7, 2.3, 3.2] }
-    - { time_s: 1.125, rot_deg: [-74.4, 2.3, 3.2] }
-    - { time_s: 1.50, rot_deg: [-74.3, 2.3, 3.2] }
-    - { time_s: 1.875, rot_deg: [-74.4, 2.3, 3.2] }
-    - { time_s: 2.25, rot_deg: [-74.7, 2.3, 3.2] }
-    - { time_s: 2.625, rot_deg: [-75.0, 2.3, 3.2] }
-    - { time_s: 3.00, rot_deg: [-75.1, 2.3, 3.2] }
+    - { time_s: 0.00, rot_deg: [-87.5, -2.5, 3.5] }
+    - { time_s: 0.75, rot_deg: [-86.8, -2.5, 3.5] }
+    - { time_s: 1.50, rot_deg: [-86.0, -2.5, 3.5] }
+    - { time_s: 2.25, rot_deg: [-86.8, -2.5, 3.5] }
+    - { time_s: 3.00, rot_deg: [-87.5, -2.5, 3.5] }
   Calf.L:
-    - { time_s: 0.00, rot_deg: [89.5, -2.5, -2.9] }
-    - { time_s: 0.375, rot_deg: [86.7, -2.6, -2.8] }
-    - { time_s: 0.75, rot_deg: [83.0, -2.6, -2.7] }
-    - { time_s: 1.125, rot_deg: [79.7, -2.6, -2.5] }
-    - { time_s: 1.50, rot_deg: [77.2, -2.6, -2.5] }
-    - { time_s: 1.875, rot_deg: [79.2, -2.6, -2.5] }
-    - { time_s: 2.25, rot_deg: [82.6, -2.6, -2.7] }
-    - { time_s: 2.625, rot_deg: [86.3, -2.6, -2.8] }
-    - { time_s: 3.00, rot_deg: [89.5, -2.5, -2.9] }
+    - { time_s: 0.00, rot_deg: [86.0, -2.0, -2.0] }
+    - { time_s: 0.75, rot_deg: [80.0, -2.0, -1.8] }
+    - { time_s: 1.50, rot_deg: [74.0, -2.0, -1.5] }
+    - { time_s: 2.25, rot_deg: [80.0, -2.0, -1.8] }
+    - { time_s: 3.00, rot_deg: [86.0, -2.0, -2.0] }
+  Foot.L:
+    - { time_s: 0.00, rot_deg: [12.0, 0.0, 0.0] }
+    - { time_s: 0.75, rot_deg: [14.0, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [16.0, 0.0, 0.0] }
+    - { time_s: 2.25, rot_deg: [14.0, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [12.0, 0.0, 0.0] }
   Thigh.R:
-    - { time_s: 0.00, rot_deg: [-74.3, -2.3, -3.2] }
-    - { time_s: 0.375, rot_deg: [-74.4, -2.3, -3.2] }
-    - { time_s: 0.75, rot_deg: [-74.7, -2.3, -3.2] }
-    - { time_s: 1.125, rot_deg: [-75.0, -2.3, -3.2] }
-    - { time_s: 1.50, rot_deg: [-75.1, -2.3, -3.2] }
-    - { time_s: 1.875, rot_deg: [-75.0, -2.3, -3.2] }
-    - { time_s: 2.25, rot_deg: [-74.7, -2.3, -3.2] }
-    - { time_s: 2.625, rot_deg: [-74.4, -2.3, -3.2] }
-    - { time_s: 3.00, rot_deg: [-74.3, -2.3, -3.2] }
+    - { time_s: 0.00, rot_deg: [-86.0, 2.5, -3.5] }
+    - { time_s: 0.75, rot_deg: [-86.8, 2.5, -3.5] }
+    - { time_s: 1.50, rot_deg: [-87.5, 2.5, -3.5] }
+    - { time_s: 2.25, rot_deg: [-86.8, 2.5, -3.5] }
+    - { time_s: 3.00, rot_deg: [-86.0, 2.5, -3.5] }
   Calf.R:
-    - { time_s: 0.00, rot_deg: [77.1, 2.6, 2.5] }
-    - { time_s: 0.375, rot_deg: [79.9, 2.6, 2.5] }
-    - { time_s: 0.75, rot_deg: [83.6, 2.6, 2.7] }
-    - { time_s: 1.125, rot_deg: [87.0, 2.6, 2.8] }
-    - { time_s: 1.50, rot_deg: [89.4, 2.5, 2.9] }
-    - { time_s: 1.875, rot_deg: [87.4, 2.6, 2.8] }
-    - { time_s: 2.25, rot_deg: [84.0, 2.6, 2.7] }
-    - { time_s: 2.625, rot_deg: [80.3, 2.6, 2.5] }
-    - { time_s: 3.00, rot_deg: [77.1, 2.6, 2.5] }
+    - { time_s: 0.00, rot_deg: [74.0, 2.0, 1.5] }
+    - { time_s: 0.75, rot_deg: [80.0, 2.0, 1.8] }
+    - { time_s: 1.50, rot_deg: [86.0, 2.0, 2.0] }
+    - { time_s: 2.25, rot_deg: [80.0, 2.0, 1.8] }
+    - { time_s: 3.00, rot_deg: [74.0, 2.0, 1.5] }
+  Foot.R:
+    - { time_s: 0.00, rot_deg: [16.0, 0.0, 0.0] }
+    - { time_s: 0.75, rot_deg: [14.0, 0.0, 0.0] }
+    - { time_s: 1.50, rot_deg: [12.0, 0.0, 0.0] }
+    - { time_s: 2.25, rot_deg: [14.0, 0.0, 0.0] }
+    - { time_s: 3.00, rot_deg: [16.0, 0.0, 0.0] }

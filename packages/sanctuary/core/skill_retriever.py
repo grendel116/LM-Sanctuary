@@ -157,28 +157,6 @@ def _get_skill_registry() -> list:
         return _skill_cache
 
 
-def get_toolbelt_block(story_active: bool = False) -> str:
-    """Builds the compact core toolbelt string for system prompt injection.
-
-    Domain-specific skills attach dynamically per turn or via `[list_tools(topic="...")]`
-    to avoid bloating the static system prompt with unused tool schemas.
-    """
-    if story_active:
-        return (
-            "# TOOLBELT\n"
-            "- Portrait Generation: `[generate_program_portrait(prompt=\"...\")]`\n"
-            "- Log Journaling: `[add_journal_entry(keyphrases=\"...\", content=\"...\")]`"
-        )
-
-    return (
-        "# TOOLBELT\n"
-        "Active core tags (matched domain skill protocols attach automatically when relevant):\n"
-        "- Cloud Upscale Baton: `[consult_cloud(prompt=\"...\", tier=\"fast|deep\", context=\"...\")]` for complex/high-stakes topics, urgency/corrections, or verified accuracy.\n"
-        "- Memory Journal: `[add_journal_entry(keyphrases=\"...\", content=\"...\")]` only for permanent biographical facts.\n"
-        "- Tool Discovery: `[list_tools(topic=\"...\")]` to load exact `[tool_name(...)]` tags for in-process coding (`read_file`, `edit_file`, `grep_search`, `run_command`), web/browser, quests/cron, feed tuning, portraits, music, or widgets."
-    )
-
-
 def _keyword_match(query: str, record: dict) -> bool:
     """Checks if the query contains any of the skill's trigger keywords on word boundaries."""
     query_lower = query.lower()

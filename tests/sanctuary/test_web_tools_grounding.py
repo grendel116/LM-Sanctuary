@@ -115,7 +115,6 @@ class TestWebToolsGrounding(unittest.TestCase):
 
     def test_cloud_gear_escalation_for_urgency_upset_complexity_and_accuracy(self):
         from sanctuary.runners.runner import _assess_cloud_gear_escalation
-        from sanctuary.core.skill_retriever import get_toolbelt_block
 
         # Upset / urgency / error correction -> deep
         self.assertEqual(
@@ -169,19 +168,11 @@ class TestWebToolsGrounding(unittest.TestCase):
             (None, ""),
         )
 
-        # Toolbelt exposes Cloud Upscale Baton in normal mode, omits it in story mode
-        normal_toolbelt = get_toolbelt_block(story_active=False)
-        story_toolbelt = get_toolbelt_block(story_active=True)
-        self.assertIn("Cloud Upscale Baton", normal_toolbelt)
-        self.assertIn("consult_cloud", normal_toolbelt)
-        self.assertNotIn("Cloud Upscale Baton", story_toolbelt)
-
     def test_open_cloud_router_and_context_streamlining(self):
         import json
         import os
         import tempfile
-        from sanctuary.core import v1_client
-        from sanctuary.core.skill_retriever import get_toolbelt_block
+        from sanctuary.core import program_config, v1_client
         from sanctuary.tools.tools import list_tools
         from sanctuary.core.openhands_harness import compute_disabled_project_skills as _compute_disabled_project_skills
         from sanctuary.adapters.history_adapters import _extract_retrieval_query
@@ -338,10 +329,10 @@ class TestWebToolsGrounding(unittest.TestCase):
         finally:
             os.unlink(tmp_path)
 
-        # 2. Streamlined toolbelt + list_tools discovery
-        tb = get_toolbelt_block(False)
-        self.assertLess(len(tb), 650)
-        self.assertIn("list_tools", tb)
+        # 2. Static instructions omit dead # TOOLBELT / [list_tools] bracket prompts
+        static_inst = program_config.load_static_instructions()
+        self.assertNotIn("# TOOLBELT", static_inst)
+        self.assertNotIn("[list_tools", static_inst)
         discovered = list_tools("web")
         self.assertIn("read_webpage", discovered)
 

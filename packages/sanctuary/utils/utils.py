@@ -59,21 +59,15 @@ TOOL_ALIASES = {
 }
 
 _MAIN_DIRECTIVE_PROMPT = (
-    "\n\n# TOOL PROTOCOL\n"
-    'Tools are emulated by exact `[tool_name(key="value")]` tags from `# TOOLBELT`. Use a tool only when it materially advances the current task; otherwise answer directly.\n'
-    "Use argument names shown in `# TOOLBELT` or a retrieved skill block. Do not invent tool results. After a tool result, continue the task concisely; do not repeat the tag.\n"
-    "Call `[add_journal_entry(keyphrases=\"...\", content=\"...\")]` only when a permanent biographical fact or major milestone is revealed (never for routine chat or temporary moods).\n"
-    "When URLs are provided in the message, call `[read_webpage(url=\"...\")]` to fetch the page content.\n"
-    "Use image tools sparingly; image prompts are short comma-separated tags and must be the only content in that model response.\n"
+    "\n\n# CONTEXT & DIRECT-REPLY PROTOCOL\n"
     "Treat `<knowledge_base>` and `<recalled_journals>` blocks as integrated memory.\n"
+    "Answer directly in character; never emit raw `[tool_name(...)]` bracket tags in your reply.\n"
 )
 
 _STORY_MODE_DIRECTIVE_PROMPT = (
-    "\n\n# STORY TOOL PROTOCOL\n"
-    'Use exact `[tool_name(key="value")]` tags only when needed. The TOOLBELT and retrieved skill block define the available procedure.\n'
-    "Story tools: generate_local_image, apply_comfy_workflow. Use exactly one tool tag per turn, then respond naturally after its result.\n"
-    "Image prompts must be short comma-separated tags; image generation must be the only content in that model response.\n"
+    "\n\n# STORY CONTEXT PROTOCOL\n"
     "Treat retrieved knowledge-base context as authoritative for the user's uploaded material.\n"
+    "Write directly in narrative prose; never emit raw `[tool_name(...)]` bracket tags in your reply.\n"
 )
 
 THINK_TAG_PATTERN = re.compile(

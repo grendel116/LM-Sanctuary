@@ -190,13 +190,14 @@ class ProgramGenerationAndStoryModeTests(unittest.TestCase):
                 patch("sanctuary.core.program_config._load_card_data", side_effect=lambda pid: cards[pid]),
                 patch("sanctuary.core.program_config.is_story_mode", return_value=False),
                 patch("sanctuary.core.program_config.load_user_instructions", return_value=""),
-                patch("sanctuary.core.skill_retriever.get_toolbelt_block", return_value=""),
                 patch("sanctuary.core.mood_inversion.get_mood_declaration_prompt", side_effect=lambda pid: f"MOOD FOR {pid}: {{{{char}}}}"),
             ):
                 prompt = runner._get_system_instructions("default")
             self.assertIn("# IDENTITY: Yuki", prompt)
             self.assertIn("Yuki's identity", prompt)
             self.assertNotIn("Sebile", prompt)
+            self.assertNotIn("# TOOLBELT", prompt)
+            self.assertNotIn("[list_tools", prompt)
             self.assertIn("Dialogue: Use plain text without quotation marks", prompt)
             self.assertIn("MOOD FOR yuki: Yuki", prompt)
 

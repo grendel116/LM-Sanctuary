@@ -25,6 +25,8 @@ TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
         "Add a new feature to the frontend or backend code and verify it builds.",
         "Add documentation, a link, or a new section to README.md or update a local project file.",
         "Edit this Oasis Form, plugin YAML, animation track, WGSL shader, or Rust engine crate and compile world.opak.",
+        "Can you take a look at the code and see where that logic is handled?",
+        "Let's go with Option 2 and implement that change in the code.",
     ),
     "webpage_followup": (
         "Look at the webpage please.",

@@ -91,6 +91,34 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
             self.assertEqual(d_plan.phase, "planning")
             self.assertTrue(d_plan.write_disengaged)
 
+        from sanctuary.core.skill_retriever import retrieve_matched_skill_records
+        from sanctuary.adapters.history_adapters import OsHistoryAdapter
+
+        conv_q = "Option 2 then. Can you take a look at the code?"
+        matched = [r["name"] for r in retrieve_matched_skill_records(conv_q, story_active=False)]
+        self.assertIn("auto_programming", matched)
+        conv_ctrl = TransmissionController(utterance=conv_q, matched_skills=matched)
+        d_conv = conv_ctrl.shift(iteration=1, estimated_tokens=1000, local_budget=4096, has_vision_attachment=False, cloud_available=True)
+        self.assertEqual(d_conv.tool_band, "coding")
+
+        dummy_runner = type(
+            "R",
+            (),
+            {
+                "sessions_history": {
+                    "s_clean": [
+                        {"id": "p1", "role": "program", "text": "Let me check.\n[list_tools(topic=\"in-process coding\")]"},
+                        {"id": "u1", "role": "user", "text": conv_q},
+                    ]
+                },
+                "sessions_group_meta": {},
+                "_get_memory_meta": lambda _self, _sid: {},
+            },
+        )()
+        msgs = OsHistoryAdapter(dummy_runner, "s_clean", None, None, None).get_openai_messages("SYS", "")
+        joined = "\n".join(str(m.get("content") or "") for m in msgs)
+        self.assertNotIn("[list_tools", joined)
+
     def test_gears_are_strictly_models_and_vault_locked_fails_closed(self) -> None:
         valid_gears = {"local", "fast", "deep", "vision"}
         with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.85, "casual": 0.1}):

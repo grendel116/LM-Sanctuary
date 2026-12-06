@@ -163,15 +163,6 @@ def compile_speaker_instructions(speaker_id: str, host_id: str = None, guest_ids
         if host_scenario:
             base_inst += f"## SCENARIO\n{host_scenario}\n"
 
-    # Add toolbelt
-    try:
-        from sanctuary.core.skill_retriever import get_toolbelt_block
-        story_active = is_story_mode(speaker_id)
-        toolbelt = get_toolbelt_block(story_active)
-        if toolbelt:
-            base_inst += "\n\n" + toolbelt
-    except Exception as e:
-        print(f"[program_config] Error loading toolbelt for speaker {speaker_id}: {e}")
 
     # Build Room Participants Context
     room_members = []
@@ -232,17 +223,6 @@ def load_static_instructions(program_id: str = None) -> str:
         instruction_content = compile_instructions_from_card(card, program_id=active_program)
     else:
         instruction_content = f"# NAME: {active_program.title()}\n"
-            
-    # Append compact toolbelt listing available capabilities
-    # Full skill instructions are vector-retrieved per turn in utils.py
-    try:
-        from sanctuary.core.skill_retriever import get_toolbelt_block
-        story_active = is_story_mode(active_program)
-        toolbelt = get_toolbelt_block(story_active)
-        if toolbelt:
-            instruction_content += "\n\n" + toolbelt
-    except Exception as e:
-        print(f"[program_config] Error loading toolbelt: {e}")
             
     return instruction_content
 
