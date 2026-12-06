@@ -28,7 +28,12 @@ data/
 dist/
 packages/oasis/engine/target/
 packages/oasis/plugins/local_bodies.oesp/
-packages/oasis/plugins/core.oesm/meshes/actors/humanoid/animations/*.anim.glb
+# Local Oasis animation sources and compiled archives
+*.opak
+packages/oasis/plugins/**/records/animations/
+packages/oasis/plugins/**/*.anim.*
+packages/oasis/plugins/*/records/objects/*_anim_*.yaml
+packages/oasis/tools/moveset/
 backups/
 scratch/
 reports/
