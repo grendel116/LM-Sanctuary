@@ -185,6 +185,20 @@ def workspace_python(root: str) -> str:
     return "python3" if shutil.which("python3") else "python"
 
 
+def _normalize_bash_venv_prefix(cmd: str, root: str = "") -> str:
+    """Rewrite unescaped Windows `.venv\\...` leading tokens so Git Bash never eats backslashes."""
+    stripped = str(cmd or "").lstrip()
+    if not stripped.lower().startswith(".venv\\"):
+        return cmd
+    parts = stripped.split(None, 1)
+    head = parts[0].replace("\\", "/")
+    tail = f" {parts[1]}" if len(parts) > 1 else ""
+    low = head.lower()
+    if low in (".venv/python", ".venv/python.exe", ".venv/scripts/python", ".venv/scripts/python.exe"):
+        head = workspace_python(root)
+    return f"{head}{tail}"
+
+
 def _truncate_cmd_output(text: str) -> str:
     if len(text) <= _MAX_CMD_OUTPUT_CHARS:
         return text
@@ -260,6 +274,7 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
         eff_timeout = max(5.0, min(300.0, float(action.timeout or 60.0)))
         shell_kind, shell_argv, _ = resolve_shell()
         if shell_kind in ("bash", "sh"):
+            clean_cmd = _normalize_bash_venv_prefix(clean_cmd, self._initial_cwd)
             wrapped = (
                 f"{clean_cmd}\n"
                 "__sanctuary_ec=$?\n"
@@ -270,7 +285,12 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
             wrapped = clean_cmd
 
         proc_env = os.environ.copy()
+        venv_root = os.path.join(self._initial_cwd, ".venv")
+        if os.path.isdir(venv_root):
+            proc_env["VIRTUAL_ENV"] = venv_root
         extra_bin_dirs = [
+            os.path.join(venv_root, "Scripts"),
+            os.path.join(venv_root, "bin"),
             os.path.join(os.path.expanduser("~"), ".cargo", "bin"),
             os.path.join(self._cwd, "packages", "oasis", "engine", "target", "release"),
             os.path.join(str(OASIS_DIR), "engine", "target", "release"),
@@ -363,7 +383,8 @@ def _build_bash_tool_description(working_dir: str) -> str:
         f"Execute a headless {_SHELL_LABEL} command in the workspace.\n"
         "- Pipes (`|`), `&&`, and `cd` (persisted across calls) work normally; pass `reset=true` to reset cwd.\n"
         "- Prefer `file_editor`, `grep`, and `glob` for reading, searching, and editing files.\n"
-        f"- Python venv: `{py_path}`; JS tests: `node --test tests/<pkg>/<file>.test.js`; Web build: `node scripts/buildWeb.js`."
+        f"- `python` on `PATH` points to the workspace venv (`{py_path}`); never use Windows backslashes in Git Bash.\n"
+        "- JS tests: `node --test tests/<pkg>/<file>.test.js`; Web build: `node scripts/buildWeb.js`."
     )
 
 
@@ -1408,6 +1429,7 @@ _OASIS_READONLY_COMMANDS = frozenset({
     "perceive",
     "validate",
     "inspect",
+    "inspect_glb",
     "list_forms",
     "simulate",
     "headless_smoke",
@@ -1429,7 +1451,7 @@ class OasisEngineAction(Action):
     command: str = Field(
         default="perceive",
         description=(
-            "One of: perceive, act, inspect, list_forms, save_form, revert_form, "
+            "One of: perceive, act, inspect, inspect_glb, list_forms, save_form, revert_form, "
             "update_cell_ref, validate, compile, init_assets, simulate, headless_smoke, audit_pools, "
             "modeling_status, import_forged_glb, import_cell_glb"
         ),
@@ -1721,6 +1743,43 @@ class _OasisEngineExecutor(ToolExecutor[OasisEngineAction, OasisEngineObservatio
                     )
 
                 data = oasis_routes._run_staging_tx(_do_cell_import)
+            elif cmd == "inspect_glb":
+                from oasis import forge3d
+                src: Path | None = None
+                if action.glb_path:
+                    cand = Path(action.glb_path).expanduser()
+                    if not cand.is_absolute():
+                        cand = (Path(SANCTUARY_DIR) / cand).resolve()
+                    if cand.is_file():
+                        src = cand
+                elif action.form_or_editor_id:
+                    rec = inspect_form_detailed(action.form_or_editor_id)
+                    mesh_rel = str((rec.get("data") or {}).get("mesh_path") or "").lstrip("/\\")
+                    if not mesh_rel:
+                        return OasisEngineObservation.from_text(
+                            f"Error: Form '{action.form_or_editor_id}' has no data.mesh_path",
+                            is_error=True,
+                        )
+                    plugin_dirs = [
+                        PLUGINS_DIR / "staging.oesl",
+                        PLUGINS_DIR / "sanctuary.oesm",
+                        PLUGINS_DIR / "core.oesm",
+                        *sorted(PLUGINS_DIR.glob("*.oes*")),
+                    ]
+                    for pdir in plugin_dirs:
+                        cand = (pdir / mesh_rel).resolve()
+                        if cand.is_file():
+                            src = cand
+                            break
+                else:
+                    return OasisEngineObservation.from_text(
+                        "Error: glb_path or form_or_editor_id required for inspect_glb",
+                        is_error=True,
+                    )
+                if src is None or not src.is_file():
+                    return OasisEngineObservation.from_text("Error: GLB file not found", is_error=True)
+                info = forge3d.inspect_glb_bytes(src.read_bytes())
+                data = {"ok": True, "path": str(src), **info}
             else:
                 return OasisEngineObservation.from_text(f"Error: Unknown oasis_engine command '{cmd}'", is_error=True)
             return OasisEngineObservation.from_text(json.dumps(data, separators=(",", ":")), is_error=False)
@@ -2946,6 +3005,8 @@ def run_coding_turn(
     current_llm_role = "fast" if active_llm is fast_llm else "deep"
     kicked_down = False
     consecutive_errors = 0
+    consecutive_agent_errors = 0
+    agent_err_nudge_pending = False
     readonly_action_streak = 0
     assistant_media_output = ""
     conversation: Any = None
@@ -2999,7 +3060,7 @@ def run_coding_turn(
         return False
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro, agent_action_turns, soft_budget_nudged, soft_budget_nudge_pending
+        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, consecutive_agent_errors, agent_err_nudge_pending, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro, agent_action_turns, soft_budget_nudged, soft_budget_nudge_pending
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
             return
@@ -3092,6 +3153,28 @@ def run_coding_turn(
             args = pending_args.pop(call_id, {})
 
             if t_name != "finish":
+                if is_agent_err:
+                    agent_action_turns += 1
+                    consecutive_agent_errors += 1
+                    if (
+                        eff_band == "coding"
+                        and not is_plan_turn
+                        and not final_wrapup_attempted
+                        and consecutive_agent_errors >= 4
+                        and conversation is not None
+                    ):
+                        consecutive_agent_errors = 0
+                        agent_err_nudge_pending = True
+                        if baton_enabled and current_llm_role == "fast" and not kicked_down:
+                            conversation.switch_llm(deep_llm)
+                            current_llm_role = "deep"
+                            kicked_down = True
+                        try:
+                            conversation.pause()
+                        except Exception:
+                            pass
+                elif not is_err:
+                    consecutive_agent_errors = 0
                 if is_err:
                     consecutive_errors += 1
                     should_kick = consecutive_errors >= 2
@@ -3356,6 +3439,15 @@ def run_coding_turn(
                 )
                 continue
 
+            if agent_err_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                agent_err_nudge_pending = False
+                conversation.send_message(
+                    "Repeated tool call errors detected. Check tool arguments/schema, use "
+                    "`oasis_engine(command='inspect_glb', ...)` for GLB inspection, and `python` directly in `terminal`. "
+                    "Continue or call `finish` explaining what blocked you."
+                )
+                continue
+
             if soft_budget_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
                 soft_budget_nudge_pending = False
                 conversation.send_message(
@@ -3387,7 +3479,7 @@ def run_coding_turn(
                     is_max_iters
                     and not final_wrapup_attempted
                     and eff_band == "coding"
-                    and (has_mutated_files or is_plan_turn)
+                    and (len(recorded_pairs) > 0 or has_mutated_files or is_plan_turn)
                 ):
                     final_wrapup_attempted = True
                     conversation_error_detail = ""

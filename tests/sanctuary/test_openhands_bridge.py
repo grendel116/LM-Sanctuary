@@ -1508,6 +1508,27 @@ def verify_502_condense_and_partial_progress_summary():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def verify_venv_prefix_inspect_glb_and_readonly() -> None:
+    from sanctuary.core import openhands_harness
+    from oasis import forge3d
+
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    expected_py = openhands_harness.workspace_python(root)
+    assert openhands_harness._normalize_bash_venv_prefix('.venv\\Scripts\\python.exe -c "print(1)"', root) == '.venv/Scripts/python.exe -c "print(1)"'
+    assert openhands_harness._normalize_bash_venv_prefix('.venv\\python -c "print(1)"', root) == f'{expected_py} -c "print(1)"'
+    assert openhands_harness._normalize_bash_venv_prefix('.venv/Scripts/python.exe -c "print(1)"', root) == '.venv/Scripts/python.exe -c "print(1)"'
+
+    glb_candidates = sorted((Path(root) / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes").rglob("*.glb"))
+    assert glb_candidates, "Expected at least one core .glb mesh"
+    info = forge3d.inspect_glb_bytes(glb_candidates[0].read_bytes())
+    assert info["vertex_count"] > 0
+    assert len(info["dimensions_m"]) == 3
+    assert isinstance(info["nodes"], list) and isinstance(info["meshes"], list)
+
+    glb_ev = type("ActionEv", (), {"tool_name": "oasis_engine", "action": type("Act", (), {"command": "inspect_glb"})()})()
+    assert openhands_harness.is_readonly_action(glb_ev)
+
+
 if __name__ == "__main__":
     verify_in_process_architecture_and_cleanup()
     verify_readonly_action_and_skills_filtering()
@@ -1524,4 +1545,5 @@ if __name__ == "__main__":
     verify_transient_502_recovery_and_llm_turn_budget()
     verify_timeout_condense_and_graceful_wrapup()
     verify_502_condense_and_partial_progress_summary()
+    verify_venv_prefix_inspect_glb_and_readonly()
     print("ALL test_openhands_bridge CHECKS PASSED")
