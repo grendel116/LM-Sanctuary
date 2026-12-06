@@ -14,11 +14,11 @@ Chats, memories, bookmarks, and credentials stay on your hardware.
 
 ## What's Inside
 
-* **Social feeds & Direct Messages** — Read and post on Mastodon/Fediverse with optional Bluesky and Threads cross-posting. **Following** stays chronological; **Feed** ranks locally (custom feeds, `#hashtags`, trusted servers, Interested/Not Interested, JSON export). **Messages → Direct** unifies Fediverse DMs, Bluesky chat, **Matrix** (`@user:server`, MSC2965 OIDC SSO, rooms & spaces), and Program chats.
-* **Local AI chat, voice & portraits** — Chat or voice-call AI Programs on your PC using local GGUF models (`llama.cpp`), generate character portraits locally via ComfyUI, keep quests and journals, and import SillyTavern character cards and lorebooks.
-* **Coding harness & endpoint-agnostic `/v1`** — Plan (`/plan`), edit files, search the web, and run commands via the in-process OpenHands + Git Bash harness with **Honey** token discipline (`off`/`lite`/`full`/`ultra`, repo map, compact subagent handoffs). Works offline on local GGUF by default, or connects to any OpenAI-compatible `/v1` endpoint (e.g. [Inference Cooperative](https://inference.coop)) with **Auto Baton**, **Confidential TEE**, **Sovereign Open / ZDR**, Metis `/v1/systemone` calibration, and `/v1/images/generations`—shifting cleanly back to local models when offline or out of credits.
-* **Oasis 3D Engine & Oasis Builder** — Native Rust + `wgpu` 3D world (`oasis-game`) paired with the in-app **Oasis Builder** (`packages/oasis/`). Inspect, manually edit, or **Send to Program** any Form (`Item`, `Actor`, `Animation`, `BehaviorPackage`, `Light`, `Cell`, `ShaderFeatureOverride`), sculpt keyframes in the 3D Animation Studio or round-trip rigged `.glb` assets with Blender, and save non-destructive overrides via YAML plugins (`core.oesm` → `sanctuary.oesp` → `staging.oesl` → `world.opak`) with conserved periodic-table resource pools (`Δmass = 0 mg`) and live AI embodiment (`oasis_engine`).
-* **Private browser & `.kdbx` vault** — Embedded Gecko browser with split view, reader mode, ad/tracker blocking, and encrypted bookmarks. Lock logins, social/Matrix tokens, chats, journals, quests, and API keys behind one master password in a KeePassXC/KeePassDX-compatible `.kdbx` vault (fails closed until unlocked).
+* **Social Feeds & Direct Messages** — Read and post on Mastodon/Fediverse, with optional cross-posting to Bluesky and Threads. **Following** stays in time order; **Feed** lets you tune what you see with custom lists, `#hashtags`, and local filters. **Messages → Direct** brings Fediverse DMs, Bluesky chat, Matrix rooms, and AI chats together.
+* **Local AI Chat, Voice & Portraits** — Chat or voice-call AI characters right on your own computer using local GGUF models (`llama.cpp`). Create character portraits locally with ComfyUI, track quests and journals, and import SillyTavern character cards and lorebooks.
+* **AI Coding Helper & Cloud `/v1`** — Ask your AI to plan (`/plan`), edit files, search the web, and run commands using our built-in OpenHands coding harness. Runs offline on local models by default, or connects to any OpenAI-compatible `/v1` server (like [Inference Cooperative](https://inference.coop)) and switches back to local automatically if you go offline or run out of credits.
+* **Oasis 3D World & AI Modeling** — Explore a fast Rust + `wgpu` 3D world (`oasis-game`) and edit it in **Oasis Builder** (`packages/oasis/`). Build rooms, outdoor landscapes, props, and characters just by talking to your AI — no fighting Blender menus! Connects `3D New Era AI` (rooms), offline `Terrain Studio` (outdoor worlds), `Blender MCP`, and `TRELLIS` (`snowzurfer/blender-tools`) directly into Oasis (`staging.oesl` → `world.opak`).
+* **Private Browser & One-Password Vault** — Includes a built-in Gecko web browser with split view, reader mode, ad/tracker blocking, and encrypted bookmarks. Everything sensitive — logins, social tokens, chats, journals, quests, and API keys — stays locked behind one master password in a KeePassXC-compatible `.kdbx` vault.
 
 ---
 
@@ -39,6 +39,12 @@ python packages/shell/desktop.py   # Desktop app
 # or:
 python packages/shell/app.py       # Web server at http://localhost:5000
 ```
+
+**Oasis AI 3D Modeling Pipeline (optional, Windows)**
+```powershell
+powershell -ExecutionPolicy Bypass -File packages/oasis/blender/setup_modeling_stack.ps1
+```
+Installs `blender_mcp`, offline `Terrain Studio`, and `snowzurfer/blender-tools` into `data/oasis/tools/` (add `-WithTrellis` for local PyTorch/CUDA text-to-3D).
 
 **Oasis Rust engine & procedural VFS assets (optional)**
 ```bash
@@ -84,5 +90,6 @@ cargo build --release --workspace
 * **Combined Distribution (`AGPL-3.0-or-later`)**: When distributed as a combined work carrying upstream copyleft components, the combined distribution is licensed under **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** ([LICENSE](./LICENSE)) with no additional restrictions beyond the upstream licenses:
   * **Copyleft & Weak-Copyleft Components**: Combines Mozilla Gecko / Firefox ESR (`MPL-2.0`, [LICENSES/MPL-2.0.txt](./LICENSES/MPL-2.0.txt), per MPL-2.0 Section 3.3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (`GPL-3.0`, [LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt), combined via GNU AGPLv3 Section 13), [Ultralytics](https://github.com/ultralytics/ultralytics) (`AGPL-3.0`), and [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0` / `MIT` Character Card V2/V3 spec).
   * **Permissive & Ecosystem Libraries**: Uses `wgpu`, `winit`, `blake3`, `serde`, `llama.cpp`, `OpenHands` (`openhands-sdk` / `openhands-tools`), `PyTorch`, `Hugging Face Transformers / Diffusers / Safetensors`, `Kokoro ONNX`, `faster-whisper`, `Flask`, `marked`, `Cropper.js`, `Highlight.js`, and `@capacitor/*` under their respective `MIT`, `Apache-2.0`, `BSD-3-Clause`, and `CC0-1.0` licenses ([LICENSES/](./LICENSES/)).
+  * **Optional User-Installed 3D Modeling Tools**: `blender_mcp` (`GPL-3.0-or-later`), `3d-new-era-ai` (`MIT OR Apache-2.0`), `Terrain Studio` (`MIT`), and `snowzurfer/blender-tools` (non-commercial unless licensed by its author) are installed locally on demand into `data/oasis/tools/` and are not redistributed.
 
 Distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**. See [LICENSING.md](./LICENSING.md) for the complete multi-license breakdown and attribution notices.

@@ -118,6 +118,51 @@ def validate_glb_bytes(raw: bytes) -> tuple[int, list[float]]:
     return count, dims
 
 
+def normalize_glb_bytes(raw: bytes) -> tuple[bytes, int, list[float]]:
+    """Validate GLB and ensure every bufferView has an explicit byteOffset."""
+    count, dims = validate_glb_bytes(raw)
+    offset = 12
+    gltf: dict[str, Any] | None = None
+    bin_bytes = b""
+    while offset + 8 <= len(raw):
+        clen, ctype = struct.unpack_from("<2I", raw, offset)
+        offset += 8
+        chunk = raw[offset : offset + clen]
+        offset += clen
+        if ctype == 0x4E4F534A:
+            gltf = json.loads(chunk.decode("utf-8").rstrip(" \0"))
+        elif ctype == 0x004E4942:
+            bin_bytes = chunk
+
+    assert gltf is not None
+    changed = False
+    for bv in gltf.get("bufferViews") or []:
+        if "byteOffset" not in bv:
+            bv["byteOffset"] = 0
+            changed = True
+
+    if not changed:
+        return raw, count, dims
+
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_pad = (-len(json_bytes)) % 4
+    if json_pad:
+        json_bytes += b" " * json_pad
+
+    bin_pad = (-len(bin_bytes)) % 4
+    if bin_pad:
+        bin_bytes += b"\x00" * bin_pad
+
+    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
+    out = bytearray()
+    out += struct.pack("<3I", _GLB_MAGIC, 2, total_len)
+    out += struct.pack("<2I", len(json_bytes), 0x4E4F534A)
+    out += json_bytes
+    out += struct.pack("<2I", len(bin_bytes), 0x004E4942)
+    out += bin_bytes
+    return bytes(out), count, dims
+
+
 def _decode_b64(data_str: str) -> bytes:
     cleaned = str(data_str or "").strip()
     if "," in cleaned and cleaned.startswith("data:"):
@@ -255,6 +300,102 @@ def apply_forged_assets_to_record(
     obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
+def import_cell_glb(
+    *,
+    cell_editor_id: str,
+    display_name: str,
+    interior: bool,
+    glb_bytes: bytes,
+    existing_records: list[dict[str, Any]],
+    ensure_staging_fn,
+    next_local_id_fn,
+    safe_stem_fn,
+    primary_element: str = "SiO2",
+    mass_mg: int = 250_000_000,
+    water_pool: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Normalize a room/terrain GLB and stage an Architecture Item + Cell record."""
+    clean_cell_id = str(cell_editor_id or "").strip()
+    if not clean_cell_id or ":" not in clean_cell_id:
+        raise ValueError("cell_editor_id must be a namespaced id like 'staging:cell_study'")
+    clean_name = str(display_name or "").strip() or clean_cell_id.split(":", 1)[-1]
+
+    norm_bytes, vert_count, dims = normalize_glb_bytes(glb_bytes)
+    staging_dir = ensure_staging_fn()
+    slug = _slug(clean_cell_id)
+    mesh_name = f"{slug}_{short_content_hash(norm_bytes)}.glb"
+    mesh_vpath = f"meshes/cells/{mesh_name}"
+    mesh_abs = staging_dir / mesh_vpath
+    mesh_abs.parent.mkdir(parents=True, exist_ok=True)
+    mesh_abs.write_bytes(norm_bytes)
+
+    shell_editor_id = f"staging:arch_{slug}"
+    apply_forged_assets_to_record(
+        editor_id=shell_editor_id,
+        item_class="Architecture",
+        primary_element=primary_element,
+        mass_mg=mass_mg,
+        dimensions_m=dims,
+        mesh_vpath=mesh_vpath,
+        existing_records=existing_records,
+        ensure_staging_fn=ensure_staging_fn,
+        next_local_id_fn=next_local_id_fn,
+        safe_stem_fn=safe_stem_fn,
+    )
+
+    cell_file = staging_dir / "records" / "cells" / f"{safe_stem_fn(clean_cell_id)}.yaml"
+    cell_file.parent.mkdir(parents=True, exist_ok=True)
+    prev_doc = _load_existing_yaml_doc(cell_file)
+    existing_cell = next(
+        (r for r in existing_records if r.get("editor_id") == clean_cell_id and not r.get("deleted")),
+        None,
+    )
+    local_id = (
+        (prev_doc or {}).get("local_id")
+        or (existing_cell or {}).get("form_id")
+        or next_local_id_fn(staging_dir)
+    )
+
+    dx, dy, dz = [float(x) for x in dims[:3]]
+    cell_data: dict[str, Any] = {
+        "display_name": clean_name,
+        "interior": bool(interior),
+        "ambient_temp_k": 294.15,
+        "weather": "core:weather_still_sanctuary",
+        "location_grade": "sanctuary:grade_sanctuary_serenity",
+        "soundscape": "core:soundscape_sanctuary_pool",
+        "world_origin_m": [0.0, 0.0, 0.0],
+        "bounds_m": [round(max(8.0, dx), 3), round(max(4.5, dy + 1.5), 3), round(max(8.0, dz), 3)],
+        "placed_refs": [
+            {
+                "ref_id": "cell_shell_01",
+                "base": shell_editor_id,
+                "position": [0.0, 0.0, 0.0],
+                "rotation_deg": [0.0, 0.0, 0.0],
+            }
+        ],
+    }
+    if isinstance(water_pool, dict) and water_pool:
+        cell_data["water_pool"] = water_pool
+
+    cell_doc = {
+        "record_type": "Cell",
+        "local_id": local_id,
+        "editor_id": clean_cell_id,
+        "keywords": ["core:kw_architecture"] if interior else ["core:kw_luminous"],
+        "data": cell_data,
+    }
+    cell_file.write_text(yaml.safe_dump(cell_doc, sort_keys=False), encoding="utf-8")
+    return {
+        "cell_editor_id": clean_cell_id,
+        "shell_editor_id": shell_editor_id,
+        "mesh_vpath": mesh_vpath,
+        "vertex_count": vert_count,
+        "dimensions_m": dims,
+        "interior": bool(interior),
+    }
+
+
 def _dcc_popen_kwargs() -> dict[str, Any]:
     popen_kwargs: dict[str, Any] = {}
     if os.name == "nt":
@@ -299,6 +440,22 @@ def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
     ]
     dcc_exe, pid = _launch_dcc_expression("; ".join(lines))
     return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe), "glb_path": str(abs_glb_path)}
+
+
+def launch_dcc_with_mcp(blend_path: Path | None = None) -> dict[str, Any]:
+    """Launch Blender with sanctuary_oasis_tools and blender_mcp_addon enabled."""
+    repo_root = Path(__file__).resolve().parents[2]
+    lines = [
+        "import bpy",
+        f"bpy.ops.wm.open_mainfile(filepath={json.dumps(str(blend_path))})"
+        if blend_path and blend_path.is_file()
+        else "bpy.ops.wm.read_factory_settings(use_empty=True)",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        "import addon_utils",
+        "addon_utils.enable('blender_mcp_addon', default_set=True, persistent=True)",
+    ]
+    dcc_exe, pid = _launch_dcc_expression("; ".join(lines))
+    return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe)}
 
 
 def staged_animation_blend_path(editor_id: str, staging_dir: Path) -> Path:

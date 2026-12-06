@@ -858,6 +858,66 @@ def oasis_scripts_reload():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/scripts/save", methods=["POST"])
+def oasis_scripts_save():
+    try:
+        body = request.get_json(silent=True) or {}
+        script_id = str(body.get("script_id") or "").strip()
+        source = body.get("source")
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        if not script_id or not isinstance(source, str):
+            return jsonify({"ok": False, "error": "script_id and source are required"}), 400
+
+        payload = _read_opak_payload()
+        match = next(
+            (s for s in payload.get("scripts", []) if (s.get("header") or {}).get("id") == script_id),
+            None,
+        )
+        if not match:
+            return jsonify({"ok": False, "error": f"Unknown script '{script_id}'"}), 404
+
+        plugin_id = str(match.get("plugin_id") or "").strip()
+        rel_path = str(match.get("rel_path") or "").strip()
+        loadorder = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+        plugin_dir = None
+        for entry in loadorder.get("plugins") or []:
+            p = PLUGINS_DIR / str(entry.get("path") or "")
+            manifest_path = p / "plugin.yaml"
+            if manifest_path.is_file():
+                mf = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+                if mf.get("id") == plugin_id:
+                    plugin_dir = p.resolve()
+                    break
+        if plugin_dir is None:
+            return jsonify({"ok": False, "error": f"Plugin directory for '{plugin_id}' not found"}), 404
+
+        target = (plugin_dir / rel_path).resolve()
+        plugins_root = PLUGINS_DIR.resolve()
+        if not target.is_relative_to(plugins_root) or target.suffix.lower() != ".rhai":
+            return jsonify({"ok": False, "error": "Invalid script path"}), 400
+
+        prev_text = target.read_text(encoding="utf-8") if target.is_file() else None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        normalized = source.replace("\r\n", "\n")
+        target.write_text(normalized, encoding="utf-8", newline="\n")
+        try:
+            rep = compile_world()
+        except Exception as compile_exc:
+            if prev_text is not None:
+                target.write_text(prev_text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+            return jsonify({"ok": False, "error": str(compile_exc)}), 400
+        if not rep.get("ok"):
+            if prev_text is not None:
+                target.write_text(prev_text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+            errs = ((rep.get("validation") or {}).get("errors") or [])
+            msg = "; ".join(str(e.get("message") or e) for e in errs[:3]) or "Script compilation failed"
+            return jsonify({"ok": False, "error": msg, "report": rep}), 400
+
+        return jsonify({"ok": True, "script_id": script_id, **build_ck_catalog(cell_id=cell_id)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/ck/catalog", methods=["GET"])
 def oasis_ck_catalog():
     try:
@@ -1289,6 +1349,110 @@ def oasis_ck_forge3d_import_glb():
 
         created_id = _run_staging_tx(_do_import)
         return jsonify({"editor_id": created_id, "created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/ck/forge3d/import_cell_glb", methods=["POST"])
+def oasis_ck_forge3d_import_cell_glb():
+    try:
+        from oasis.forge3d import _decode_b64, import_cell_glb
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            raw_eid = str(request.form.get("cell_editor_id") or request.form.get("editor_id") or "").strip()
+            display_name = str(request.form.get("display_name") or "").strip()
+            interior = str(request.form.get("interior") or "true").strip().lower() not in ("false", "0", "no")
+            primary_el = str(request.form.get("primary_element") or "SiO2").strip() or "SiO2"
+            upload = request.files.get("file") or request.files.get("glb")
+            if upload is None:
+                raise ValueError("Missing multipart 'file' (.glb)")
+            glb_raw = upload.read()
+            water_pool = None
+        else:
+            body = request.get_json(silent=True) or {}
+            raw_eid = str(body.get("cell_editor_id") or body.get("editor_id") or "").strip()
+            display_name = str(body.get("display_name") or "").strip()
+            interior = bool(body.get("interior", True))
+            primary_el = str(body.get("primary_element") or "SiO2").strip() or "SiO2"
+            water_pool = body.get("water_pool") if isinstance(body.get("water_pool"), dict) else None
+            if body.get("glb_base64"):
+                glb_raw = _decode_b64(str(body.get("glb_base64") or ""))
+            elif body.get("glb_path"):
+                p = Path(str(body["glb_path"])).expanduser().resolve()
+                if not p.is_file():
+                    raise ValueError(f"GLB file not found: {p}")
+                glb_raw = p.read_bytes()
+            else:
+                raise ValueError("Provide 'glb_base64', 'glb_path', or multipart 'file'")
+
+        payload = _read_opak_payload()
+        all_records = payload.get("records", [])
+        existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
+        cell_editor_id = raw_eid if existing else _normalize_new_editor_id(raw_eid or "staging:cell_custom")
+
+        def _do_cell_import() -> dict[str, Any]:
+            return import_cell_glb(
+                cell_editor_id=cell_editor_id,
+                display_name=display_name or cell_editor_id.split(":", 1)[-1],
+                interior=interior,
+                glb_bytes=glb_raw,
+                existing_records=all_records,
+                ensure_staging_fn=_ensure_staging_plugin,
+                next_local_id_fn=_next_staging_local_id,
+                safe_stem_fn=_safe_file_stem,
+                primary_element=primary_el,
+                water_pool=water_pool,
+            )
+
+        res = _run_staging_tx(_do_cell_import)
+        return jsonify({"ok": True, **res, **build_ck_catalog(cell_id=res["cell_editor_id"])})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/modeling/status", methods=["GET"])
+def oasis_modeling_status():
+    try:
+        from oasis.modeling_bridge import probe_modeling_services
+
+        return jsonify(probe_modeling_services())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/modeling/start", methods=["POST"])
+def oasis_modeling_start():
+    try:
+        from oasis.modeling_bridge import start_service
+
+        body = request.get_json(silent=True) or {}
+        service = str(body.get("service") or "").strip()
+        if not service:
+            raise ValueError("Missing 'service'")
+        with_blender = bool(body.get("with_blender", False))
+        return jsonify(start_service(service, with_blender=with_blender))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@oasis_bp.route("/modeling/stop", methods=["POST"])
+def oasis_modeling_stop():
+    try:
+        from oasis.modeling_bridge import stop_service
+
+        body = request.get_json(silent=True) or {}
+        service = str(body.get("service") or "").strip()
+        if not service:
+            raise ValueError("Missing 'service'")
+        return jsonify(stop_service(service))
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:

@@ -891,6 +891,9 @@ def start_local_server(model_key=None):
     if no_mmap:
         cmd.append("--no-mmap")
 
+    if os.getenv("LOCAL_UI_MCP_PROXY", "false").lower() == "true":
+        cmd.append("--ui-mcp-proxy")
+
     from sanctuary.variables.settings import is_thinking_enabled
     if not is_thinking_enabled():
         cmd.extend(["--reasoning", "off", "--reasoning-budget", "0"])

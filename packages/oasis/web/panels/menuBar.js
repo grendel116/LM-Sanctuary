@@ -64,6 +64,7 @@ function buildMenus(state, actions) {
         { label: 'Element Table (18 Primitives)...', onSelect: actions.openElements },
         { type: 'sep' },
         { label: 'Active Cell Properties...', onSelect: actions.inspectActiveCell },
+        { label: '3D Modeling Pipeline (MCP / Terrain / TRELLIS)...', onSelect: actions.openModelingPipeline },
         { label: 'Weather Profiles', onSelect: () => actions.filterCategory('WeatherProfile') },
         { label: 'Location Grades', onSelect: () => actions.filterCategory('LocationGrade') },
       ],

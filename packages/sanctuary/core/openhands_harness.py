@@ -1415,12 +1415,23 @@ _OASIS_READONLY_COMMANDS = frozenset({
 })
 
 
+def _resolve_oasis_mcp_config() -> dict[str, dict[str, Any]]:
+    """Return reachable Oasis 3D HTTP MCP servers for both Local and /v1 OpenHands coding runs."""
+    try:
+        from oasis.modeling_bridge import get_active_mcp_servers
+
+        return get_active_mcp_servers(timeout_s=0.15)
+    except Exception:
+        return {}
+
+
 class OasisEngineAction(Action):
     command: str = Field(
         default="perceive",
         description=(
             "One of: perceive, act, inspect, list_forms, save_form, revert_form, "
-            "update_cell_ref, validate, compile, init_assets, simulate, headless_smoke, audit_pools"
+            "update_cell_ref, validate, compile, init_assets, simulate, headless_smoke, audit_pools, "
+            "modeling_status, import_forged_glb, import_cell_glb"
         ),
     )
     actor_id: str = Field(default="sebile_01", description="Actor ref_id or program_id (e.g. sebile_01)")
@@ -1454,6 +1465,12 @@ class OasisEngineAction(Action):
     base_editor_id: str | None = Field(default=None, description="Base Form EditorID when placing a new ref via update_cell_ref")
     rotation_deg: list[float] | None = Field(default=None, description="[rx, ry, rz] degrees for update_cell_ref")
     scale: float | None = Field(default=None, description="Uniform scale for update_cell_ref")
+    glb_path: str | None = Field(default=None, description="Path to staged .glb file for import_forged_glb or import_cell_glb")
+    display_name: str | None = Field(default=None, description="Display name for import_cell_glb")
+    interior: bool = Field(default=True, description="True for indoor room cells, False for outdoor cells in import_cell_glb")
+    item_class: str = Field(default="Furniture", description="Item class for import_forged_glb (Furniture, Architecture, Weapon, Armor, Activator)")
+    primary_element: str = Field(default="SiO2", description="Primary element symbol for material_mg conservation")
+    mass_mg: int = Field(default=5000000, description="Total mass in milligrams for import_forged_glb")
 
 
 class OasisEngineObservation(Observation):
@@ -1630,6 +1647,80 @@ class _OasisEngineExecutor(ToolExecutor[OasisEngineAction, OasisEngineObservatio
                     "oasis-mcp",
                     ["call", "audit_resource_pools", json.dumps({"pools_state_path": str(POOLS_STATE_PATH)})],
                 )
+            elif cmd == "modeling_status":
+                from oasis.modeling_bridge import probe_modeling_services
+
+                data = probe_modeling_services()
+            elif cmd == "import_forged_glb":
+                if not action.glb_path:
+                    return OasisEngineObservation.from_text("Error: glb_path required for import_forged_glb", is_error=True)
+                if not action.form_or_editor_id:
+                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for import_forged_glb", is_error=True)
+                from oasis import forge3d
+                from oasis.routes import oasis as oasis_routes
+
+                src = Path(action.glb_path).expanduser().resolve()
+                if not src.is_file():
+                    return OasisEngineObservation.from_text(f"Error: GLB file not found: {src}", is_error=True)
+                norm_bytes, vert_count, dims = forge3d.normalize_glb_bytes(src.read_bytes())
+                payload = oasis_routes._read_opak_payload()
+                all_records = payload.get("records", [])
+                raw_eid = action.form_or_editor_id.strip()
+                existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
+                editor_id = raw_eid if existing else oasis_routes._normalize_new_editor_id(raw_eid)
+
+                def _do_forged_import() -> dict[str, Any]:
+                    staging_dir = oasis_routes._ensure_staging_plugin()
+                    slug = forge3d._slug(editor_id)
+                    mesh_vpath = f"meshes/forged/{slug}_{forge3d.short_content_hash(norm_bytes)}.glb"
+                    mesh_abs = staging_dir / mesh_vpath
+                    mesh_abs.parent.mkdir(parents=True, exist_ok=True)
+                    mesh_abs.write_bytes(norm_bytes)
+                    forge3d.apply_forged_assets_to_record(
+                        editor_id=editor_id,
+                        item_class=action.item_class,
+                        primary_element=action.primary_element,
+                        mass_mg=action.mass_mg,
+                        dimensions_m=dims,
+                        mesh_vpath=mesh_vpath,
+                        existing_records=all_records,
+                        ensure_staging_fn=oasis_routes._ensure_staging_plugin,
+                        next_local_id_fn=oasis_routes._next_staging_local_id,
+                        safe_stem_fn=oasis_routes._safe_file_stem,
+                    )
+                    return {"editor_id": editor_id, "mesh_vpath": mesh_vpath, "vertex_count": vert_count, "dimensions_m": dims}
+
+                data = oasis_routes._run_staging_tx(_do_forged_import)
+            elif cmd == "import_cell_glb":
+                if not action.glb_path:
+                    return OasisEngineObservation.from_text("Error: glb_path required for import_cell_glb", is_error=True)
+                from oasis import forge3d
+                from oasis.routes import oasis as oasis_routes
+
+                src = Path(action.glb_path).expanduser().resolve()
+                if not src.is_file():
+                    return OasisEngineObservation.from_text(f"Error: GLB file not found: {src}", is_error=True)
+                payload = oasis_routes._read_opak_payload()
+                all_records = payload.get("records", [])
+                raw_eid = (action.form_or_editor_id or action.cell_id or "staging:cell_custom").strip()
+                existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
+                cell_eid = raw_eid if existing else oasis_routes._normalize_new_editor_id(raw_eid)
+                glb_raw = src.read_bytes()
+
+                def _do_cell_import() -> dict[str, Any]:
+                    return forge3d.import_cell_glb(
+                        cell_editor_id=cell_eid,
+                        display_name=(action.display_name or cell_eid.split(":", 1)[-1]),
+                        interior=bool(action.interior),
+                        glb_bytes=glb_raw,
+                        existing_records=all_records,
+                        ensure_staging_fn=oasis_routes._ensure_staging_plugin,
+                        next_local_id_fn=oasis_routes._next_staging_local_id,
+                        safe_stem_fn=oasis_routes._safe_file_stem,
+                        primary_element=action.primary_element,
+                    )
+
+                data = oasis_routes._run_staging_tx(_do_cell_import)
             else:
                 return OasisEngineObservation.from_text(f"Error: Unknown oasis_engine command '{cmd}'", is_error=True)
             return OasisEngineObservation.from_text(json.dumps(data, separators=(",", ":")), is_error=False)
@@ -2830,16 +2921,20 @@ def run_coding_turn(
         if cfg.get("is_local")
         else LLMSummarizingCondenser(llm=fast_llm, max_size=_CLOUD_CONDENSER_MAX_SIZE, keep_first=4)
     )
-    agent = Agent(
-        llm=active_llm,
-        persona=persona.strip() or None,
-        include_default_tools=["FinishTool"],
-        security_policy_filename="",
-        system_prompt_kwargs={"llm_security_analyzer": False},
-        tools=agent_tools,
-        agent_context=agent_context,
-        condenser=condenser,
-    )
+    active_mcp_servers = _resolve_oasis_mcp_config() if (eff_band == "coding" and not is_plan_turn) else {}
+    agent_kwargs: dict[str, Any] = {
+        "llm": active_llm,
+        "persona": persona.strip() or None,
+        "include_default_tools": ["FinishTool"],
+        "security_policy_filename": "",
+        "system_prompt_kwargs": {"llm_security_analyzer": False},
+        "tools": agent_tools,
+        "agent_context": agent_context,
+        "condenser": condenser,
+    }
+    if active_mcp_servers:
+        agent_kwargs["mcp_config"] = active_mcp_servers
+    agent = Agent(**agent_kwargs)
 
     baton_enabled = bool(
         not cfg.get("is_local")

@@ -8,6 +8,7 @@ import { renderShaderDock } from '#oasis/panels/shaderDock.js';
 import { mountWebGpuViewport } from '#oasis/renderer/webgpuViewport.js';
 import {
   buildOasisFormShareCard,
+  buildOasisScriptShareCard,
   closeModal,
   closeObjectContextMenu,
   copyBaseObject,
@@ -21,6 +22,7 @@ import {
   getEffectivePlacedRefs,
   importAnimationGlbFile,
   importActorMeshSlot,
+  importCellGlb,
   importExternalGlbObject,
   isolateObjectForForge,
   issueCameraCommand,
@@ -32,6 +34,7 @@ import {
   openCreateObjectModal,
   openDeleteObjectModal,
   openFormInspector,
+  openScriptInspector,
   openModal,
   openObjectContextMenu,
   openObjectInDcc,
@@ -39,17 +42,21 @@ import {
   refreshCkCatalog,
   refreshForge3dStatus,
   refreshGameStatus,
+  refreshModelingStatus,
   refreshSlmStatus,
   renameBaseObject,
   revertObjectOverride,
   saveAnimationFormOverride,
   saveBaseFormOverride,
+  saveScriptSource,
   saveCellRefEdit,
   saveLightEmitterOverride,
   saveSelectedRefCurrentTransform,
   saveSparseShaderOverride,
   setAnimEditorPatch,
   stageCellRefPatch,
+  startModelingService,
+  stopModelingService,
   startSlmSidecar,
   stopOasisGame,
   stopSlmSidecar,
@@ -92,6 +99,17 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       globalThis.dispatchEvent?.(new globalThis.CustomEvent('sanctuary:share-to-program', { detail: card }));
     }
     notifyCkFeedback('ok', `Sent ${rec.editor_id} to Program`);
+  };
+
+  const sendScriptToProgram = (sc) => {
+    const card = buildOasisScriptShareCard(sc);
+    if (!card) return;
+    if (typeof onSendToProgram === 'function') {
+      onSendToProgram(card);
+    } else if (typeof globalThis.CustomEvent === 'function') {
+      globalThis.dispatchEvent?.(new globalThis.CustomEvent('sanctuary:share-to-program', { detail: card }));
+    }
+    notifyCkFeedback('ok', `Sent ${sc.header?.id || 'script'} to Program`);
   };
 
   const root = doc.createElement('div');
@@ -700,6 +718,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       })),
     openPools: () => void openModal('pools'),
     openElements: () => void openModal('elements'),
+    openModelingPipeline: () => void openModal('modeling_pipeline'),
     inspectActiveCell: () => openFormInspector(oasisStore.get().activeCellId),
     filterCategory: (cat) => oasisStore.set({ showObjectWindow: true, selectedCategory: cat }),
     openCharacterRig: () => void openModal('character_rig'),
@@ -846,6 +865,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         searchQuery: st.objectSearch,
         activeOnly: st.objectActiveOnly,
         selectedObjectId: st.selectedObjectId,
+        selectedScriptId: st.selectedScriptId,
         onSelectCategory: (cat) => oasisStore.set({ selectedCategory: cat }),
         onToggleTreeGroup: (grpId) => toggleTreeGroup(grpId),
         onSearch: (val) => oasisStore.set({ objectSearch: val }),
@@ -864,6 +884,9 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
           }
         },
         onInspectObject: (rec) => openFormInspector(rec.editor_id),
+        onSelectScript: (sc) => oasisStore.set({ selectedScriptId: sc.header?.id || null }),
+        onInspectScript: (sc) => openScriptInspector(sc.header?.id || null),
+        onSendScriptToProgram: (sc) => sendScriptToProgram(sc),
         onEditAnimation: (rec) => void loadAnimationForPreview(rec.editor_id),
         onPlaceInCell: (rec) => void placeObjectInActiveCell(rec.editor_id, [0.0, 0.0, 2.2]),
         onSendToProgram: (rec) => sendRecordToProgram(rec),
@@ -953,6 +976,9 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onSaveForm: (payload) => saveBaseFormOverride(payload),
       onRevertForm: (edId) => revertObjectOverride(edId),
       onSendToProgram: (rec) => sendRecordToProgram(rec),
+      onInspectScript: (scriptId) => openScriptInspector(scriptId),
+      onSaveScript: (payload) => saveScriptSource(payload),
+      onSendScriptToProgram: (sc) => sendScriptToProgram(sc),
       onCreateObject: (payload) => createBaseObject(payload).catch(() => {}),
       onConfirmDeleteObject: (edId) => deleteBaseObject(edId, true).catch(() => {}),
       onRenameObject: (oldId, nextId) => renameBaseObject(oldId, nextId).catch(() => {}),
@@ -960,6 +986,10 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onStartSlm: (opts) => startSlmSidecar(opts),
       onStopSlm: () => stopSlmSidecar(),
       onDownloadSlm: (modelId) => downloadSlmModel(modelId),
+      onRefreshModeling: () => refreshModelingStatus(),
+      onStartModeling: (svc, withBlender) => startModelingService(svc, withBlender),
+      onStopModeling: (svc) => stopModelingService(svc),
+      onImportCellGlb: (payload) => importCellGlb(payload).catch(() => {}),
     });
 
     const cm = st.contextMenu;

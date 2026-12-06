@@ -445,7 +445,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     sebileRow.dispatchEvent(new Event('dblclick', { bubbles: true }));
     assert.equal(modal.open, true);
     assert.ok(modal.textContent.includes('Base Form Properties'));
-    assert.ok(modal.textContent.includes('Isolate Mesh in 3D'));
+    assert.ok(modal.textContent.includes('3D View'));
     modal.querySelector('[data-ck-action="close-modal"]').click();
 
     // 4. Double-clicking Cell View placed ref row centers 3D camera
@@ -1765,15 +1765,13 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
     assert.equal(parsedBack?.sharedPost?.authorName, 'sanctuary:item_short_sword');
     assert.equal(parsedBack?.userNote, 'Tune grip_euler_deg');
 
-    // Open Base Form Properties modal and edit JSON + keywords manually
+    // Open Base Form Properties modal and edit JSON manually
     row.dispatchEvent(new Event('dblclick', { bubbles: true }));
     const modal = host.querySelector('dialog.oasis-ck-modal');
     assert.equal(modal.open, true);
 
-    const kwInp = modal.querySelector('[data-form-field="keywords"]');
     const jsonTa = modal.querySelector('[data-form-field="data-json"]');
-    assert.ok(kwInp && jsonTa, 'Expected editable keywords input and JSON textarea');
-    kwInp.value = 'core:kw_conductive, core:kw_keen';
+    assert.ok(jsonTa, 'Expected editable JSON textarea');
     jsonTa.value = JSON.stringify({ ...swordRecord.data, display_name: 'Sanctuary Starblade' }, null, 2);
 
     modal.querySelector('[data-ck-action="save-form-override"]').click();
@@ -1781,7 +1779,7 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
 
     const updCall = calls.find((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'update');
     assert.ok(updCall, 'Expected POST /api/oasis/ck/object with action=update');
-    assert.deepEqual(updCall.body.keywords, ['core:kw_conductive', 'core:kw_keen']);
+    assert.deepEqual(updCall.body.keywords, ['core:kw_conductive']);
     assert.equal(updCall.body.data.display_name, 'Sanctuary Starblade');
 
     // Inline Editor ID rename inside Base Form Properties
@@ -1797,9 +1795,6 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
     assert.equal(renCall.body.editor_id, 'sanctuary:item_short_sword');
     assert.equal(renCall.body.new_editor_id, 'sanctuary:item_starblade');
     assert.equal(oasisStore.get().inspectedFormId, 'sanctuary:item_starblade');
-
-    modal.querySelector('[data-ck-action="send-form-to-program"]').click();
-    assert.equal(sharedCards.length, 2);
   } finally {
     resetOasisStoreForTests();
     globalThis.fetch = prevFetch;
@@ -1918,14 +1913,150 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     assert.equal(scriptRows[0].dataset.scriptId, 'core:script_warm_hands');
 
     oasisStore.set({ activeModal: 'form_inspector', inspectedFormId: 'core:object_ember_brazier' });
-    const paramInput = host.querySelector('[data-script-param="core:script_warm_hands:prompt"]');
-    assert.ok(paramInput);
-    assert.equal(paramInput.value, 'Warm Hands at Flame');
-    paramInput.value = 'Bask by Embers';
-    paramInput.dispatchEvent(new Event('input', { bubbles: true }));
-    const jsonVal = JSON.parse(host.querySelector('[data-form-field="data-json"]').value);
-    assert.equal(jsonVal.scripts[0].params.prompt, 'Bask by Embers');
+    assert.ok(host.querySelector('[data-form-field="data-json"]'));
+    assert.equal(host.querySelector('[data-script-param]'), null);
+
+    const openFromFormBtn = host.querySelector('[data-script-action="open-script"]');
+    assert.ok(openFromFormBtn);
+    assert.equal(openFromFormBtn.textContent, 'Warm Hands at Flame');
+    const modalStack = host.querySelector('.oasis-modal-stack');
+    assert.ok(modalStack?.children[modalStack.children.length - 1]?.classList.contains('oasis-form-script-links'));
+    openFromFormBtn.click();
+    assert.equal(oasisStore.get().activeModal, 'script_inspector');
+    assert.equal(oasisStore.get().inspectedScriptId, 'core:script_warm_hands');
   } finally {
+    resetOasisStoreForTests();
+    handle.destroy();
+  }
+});
+
+test('Scripts Browser opens script_inspector and Save & Reload posts to /api/oasis/scripts/save', async () => {
+  const dom = installMockDom();
+  resetOasisStoreForTests();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  const sampleSource = '/*---\nid: core:script_warm_hands\nattaches_to: [Object]\nevents: [on_interact]\nparams: []\nreads: []\nwrites: []\n---*/\nfn on_interact(ctx) {}\n';
+  globalThis.fetch = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    const payload = {
+      ok: true,
+      script_id: 'core:script_warm_hands',
+      records: [],
+      scripts: [
+        {
+          plugin_id: 'core',
+          rel_path: 'scripts/objects/warm_hands.rhai',
+          source: JSON.parse(opts.body).source,
+          header: { id: 'core:script_warm_hands', display_name: 'Warm Hands', attaches_to: ['Object'], events: ['on_interact'], reads: [], writes: [], params: [] },
+        },
+      ],
+      plugins: [],
+      elements: [],
+      body_morphs: {},
+    };
+    return {
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify(payload);
+      },
+      async json() {
+        return payload;
+      },
+    };
+  };
+  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+  try {
+    oasisStore.set({
+      catalog: {
+        records: [],
+        scripts: [
+          {
+            plugin_id: 'core',
+            rel_path: 'scripts/objects/warm_hands.rhai',
+            source: sampleSource,
+            header: { id: 'core:script_warm_hands', display_name: 'Warm Hands', attaches_to: ['Object'], events: ['on_interact'], reads: [], writes: [], params: [] },
+          },
+        ],
+        plugins: [],
+        elements: [],
+        body_morphs: {},
+      },
+      selectedCategory: 'Script:Object',
+    });
+
+    const openBtn = host.querySelector('[data-ck-action="open-script"]');
+    assert.ok(openBtn);
+    openBtn.click();
+    assert.equal(oasisStore.get().activeModal, 'script_inspector');
+
+    const srcArea = host.querySelector('[data-script-field="source"]');
+    assert.ok(srcArea);
+    assert.equal(srcArea.value, sampleSource);
+    srcArea.value = `${sampleSource}// edited\n`;
+
+    const saveBtn = host.querySelector('[data-script-action="save-script"]');
+    assert.ok(saveBtn);
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, '/api/oasis/scripts/save');
+    assert.equal(JSON.parse(fetchCalls[0].opts.body).script_id, 'core:script_warm_hands');
+    assert.ok(JSON.parse(fetchCalls[0].opts.body).source.endsWith('// edited\n'));
+  } finally {
+    globalThis.fetch = origFetch;
+    resetOasisStoreForTests();
+    handle.destroy();
+  }
+});
+
+test('Oasis Builder World menu opens Modeling Pipeline modal', async () => {
+  const dom = installMockDom();
+  resetOasisStoreForTests();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/oasis/modeling/status')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            ok: true,
+            dcc_ready: true,
+            dcc_exe_path: 'C:/Blender/blender.exe',
+            services: {
+              blender_mcp: { url: 'http://127.0.0.1:9191/mcp', reachable: false, installed: true },
+              newera_3d: { url: 'http://127.0.0.1:7878/mcp', reachable: false, installed: false },
+              terrain_studio: { url: 'http://127.0.0.1:5179', reachable: false, installed: true },
+              trellis: { url: 'http://127.0.0.1:8090', reachable: false, installed: false },
+            },
+          }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+
+  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+  try {
+    host.querySelector('[data-oasis-menu="world"]').click();
+    const mpItem = Array.from(host.querySelectorAll('.oasis-menu-item')).find((b) =>
+      b.textContent.includes('3D Modeling Pipeline')
+    );
+    assert.ok(mpItem);
+    mpItem.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(oasisStore.get().activeModal, 'modeling_pipeline');
+    const dialog = host.querySelector('dialog');
+    assert.ok(dialog);
+    assert.ok(dialog.textContent.includes('Blender Lab MCP'));
+    assert.ok(dialog.textContent.includes('Import Room / Outdoor Cell'));
+  } finally {
+    globalThis.fetch = origFetch;
     resetOasisStoreForTests();
     handle.destroy();
   }

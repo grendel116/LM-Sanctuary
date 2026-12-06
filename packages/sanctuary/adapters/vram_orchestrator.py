@@ -11,7 +11,15 @@ import threading
 from typing import Optional
 
 _orchestrator_lock = threading.RLock()
-_current_mode: Optional[str] = None  # "LLM" | "IMG" | None
+_current_mode: Optional[str] = None  # "LLM" | "IMG" | "3D" | None
+
+
+def _stop_trellis_if_active() -> None:
+    try:
+        from oasis import modeling_bridge
+        modeling_bridge.stop_trellis_server()
+    except Exception as exc:
+        print(f"[VRAM Orchestrator] Warning: could not stop TRELLIS 3D server: {exc}", flush=True)
 
 
 def serialized_gpu_operation(func):
@@ -46,6 +54,8 @@ def start_img(cancel_event: Optional[threading.Event] = None) -> bool:
             return True
 
         print("[VRAM Orchestrator] Switching to Image Mode: Stopping local LLM and activating diffusion engine...", flush=True)
+        if _current_mode == "3D":
+            _stop_trellis_if_active()
         if llm_online or llm_process_running or _current_mode != "IMG":
             stopped, message = local_server.stop_local_server()
             if not stopped:
@@ -73,6 +83,8 @@ def start_llm(model_key: Optional[str] = None, timeout: float = 120.0, _cancelle
             return True
 
         print(f"[VRAM Orchestrator] Switching to Text Mode (model: {model_key or 'default'})...", flush=True)
+        if _current_mode == "3D":
+            _stop_trellis_if_active()
 
         # 1. Clear diffusion caches so GPU memory is 100% available for LLM
         try:
@@ -99,6 +111,33 @@ async def start_llm_async(model_key: Optional[str] = None, timeout: float = 120.
         raise
 
 
+def start_3d(cancel_event: Optional[threading.Event] = None) -> bool:
+    """Activates 3D Modeling Mode by stopping local LLM and unloading diffusion models."""
+    global _current_mode
+    with _orchestrator_lock:
+        from sanctuary.runners import local_server
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("3D mode activation cancelled.")
+
+        llm_process_running = local_server._proc is not None and local_server._proc.poll() is None
+        llm_online = local_server.check_local_server_status()
+        if llm_online or llm_process_running:
+            print("[VRAM Orchestrator] Switching to 3D Mode: Stopping local LLM...", flush=True)
+            stopped, message = local_server.stop_local_server()
+            if not stopped:
+                raise RuntimeError(f"Could not stop local LLM before 3D generation: {message}")
+
+        try:
+            from sanctuary.core import engine_diffusion
+            engine_diffusion.unload_diffusion_models()
+        except Exception as exc:
+            print(f"[VRAM Orchestrator] Warning: could not unload diffusion models before 3D mode: {exc}", flush=True)
+
+        _current_mode = "3D"
+        return True
+
+
 def get_current_mode() -> Optional[str]:
-    """Returns current active VRAM mode: 'LLM', 'IMG', or None."""
+    """Returns current active VRAM mode: 'LLM', 'IMG', '3D', or None."""
     return _current_mode

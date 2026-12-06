@@ -42,6 +42,12 @@ Original LM-Sanctuary code and clean-room assets are dedicated to the public dom
   - `Hugging Face Transformers`, `Diffusers`, `Safetensors`, `Accelerate`, `Sentence-Transformers`, `Kornia`, `OpenCV`, `Segment Anything`: `Apache-2.0` ([LICENSES/Apache-2.0.txt](./LICENSES/Apache-2.0.txt)).
   - `Cryptography` & `pyOpenSSL` (`Apache-2.0 OR BSD-3-Clause`), `Pillow` (`MIT-CMU`), `BeautifulSoup4` & `PyYAML` (`MIT`), `MusicBrainzNGS` (`BSD-2-Clause`), `@capacitor/*` (`MIT`, Ionic / Drifty Co.).
   - Workspace engineering skill `.agents/skills/modern-web-guidance`: `Apache-2.0` / `CC-BY-4.0`.
+- **Optional Local 3D Modeling Toolchain (User-Installed, Not Redistributed)**:
+  - Installed on demand by `packages/oasis/blender/setup_modeling_stack.ps1` into gitignored `data/oasis/tools/` and never vendored or redistributed in LM-Sanctuary:
+  - [Blender Lab `blender_mcp`](https://projects.blender.org/lab/blender_mcp): `GPL-3.0-or-later` ([LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt)).
+  - [3D New Era AI (`leandrodaf/3d-new-era-ai`)](https://github.com/leandrodaf/3d-new-era-ai): `MIT OR Apache-2.0` ([LICENSES/MIT.txt](./LICENSES/MIT.txt), [LICENSES/Apache-2.0.txt](./LICENSES/Apache-2.0.txt)).
+  - [Terrain Studio (`ZyFou/ProceduralTerrains`)](https://github.com/ZyFou/ProceduralTerrains): `MIT` (core web app; optional Blender extension `GPL-3.0-or-later`).
+  - [`snowzurfer/blender-tools`](https://github.com/snowzurfer/blender-tools): custom non-commercial license by Alberto Taiuti (commercial use requires a commercial license from the author; model weights such as TRELLIS or FLUX remain subject to their respective upstream licenses).
 
 ---
 
@@ -64,6 +70,7 @@ LM-Sanctuary, Sanctuary Browser, Oasis Engine, and **Oasis Builder** are indepen
 - SillyTavern or ComfyUI
 - All Hands AI (*OpenHands*) or Ultralytics Inc.
 - Blender Foundation (*Blender*)
+- Blender Lab (`blender_mcp`), `leandrodaf/3d-new-era-ai`, `ZyFou/ProceduralTerrains` (*Terrain Studio*), or `snowzurfer/blender-tools` (*TRELLIS* integration)
 - The Matrix.org Foundation (*Matrix*), Mastodon gGmbH (*Mastodon*), Bluesky Social PBC (*Bluesky*, *AT Protocol*), or Meta Platforms, Inc. (*Threads*)
 
 All Firefox brand artwork, product names, and logos are excluded from user-facing surfaces and replaced with **Sanctuary Browser** / **LM-Sanctuary** branding, and Oasis's world authoring suite is named **Oasis Builder**. Any third-party product, protocol, or file-format names mentioned in documentation or interoperability tooling are trademarks of their respective owners and are used strictly for descriptive interoperability identification.

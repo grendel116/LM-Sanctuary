@@ -7,8 +7,9 @@ function createInitialState() {
   return {
     status: 'idle',
     error: null,
-    activeModal: null, // null | 'plugins' | 'pools' | 'elements' | 'form_inspector' | 'character_rig' | 'actor_perceive' | 'controls_map' | 'object_create' | 'object_delete'
+    activeModal: null, // null | 'plugins' | 'pools' | 'elements' | 'form_inspector' | 'script_inspector' | 'character_rig' | 'actor_perceive' | 'controls_map' | 'object_create' | 'object_delete'
     inspectedFormId: null,
+    inspectedScriptId: null,
     createObjectCategory: 'Object',
     deleteTargetEditorId: null,
     contextMenu: null,
@@ -23,6 +24,10 @@ function createInitialState() {
       info: null,
     },
     formEditor: {
+      busy: false,
+      error: null,
+    },
+    scriptEditor: {
       busy: false,
       error: null,
     },
@@ -59,6 +64,7 @@ function createInitialState() {
     previewMode: 'cell', // 'cell' | 'object'
     activeCellId: 'sanctuary:cell_sanctuary_pool',
     selectedObjectId: null,
+    selectedScriptId: null,
     selectedRefId: null,
     selectedCategory: 'All',
     objectSearch: '',
@@ -229,6 +235,69 @@ export function buildOasisFormShareCard(rec) {
   };
 }
 
+export function buildOasisScriptShareCard(sc) {
+  if (!sc || typeof sc !== 'object') return null;
+  const hdr = sc.header || {};
+  const id = String(hdr.id || '');
+  const attaches = (hdr.attaches_to || []).join(', ');
+  const events = (hdr.events || []).join(', ');
+  const reads = (hdr.reads || []).join(', ') || 'none';
+  const writes = (hdr.writes || []).join(', ') || 'none';
+  return {
+    type: 'oasis_form',
+    title: `${hdr.display_name || id} (Script)`,
+    summary: `Attaches: ${attaches} · Events: ${events} · Reads: ${reads} · Writes: ${writes}`,
+    oasisForm: {
+      editor_id: id,
+      record_type: 'Script',
+      plugin_id: String(sc.plugin_id || ''),
+      rel_path: String(sc.rel_path || ''),
+      header: hdr,
+      source: String(sc.source || '').slice(0, 12000),
+    },
+  };
+}
+
+export function openScriptInspector(scriptId) {
+  if (!scriptId) return;
+  oasisStore.set({
+    selectedScriptId: scriptId,
+    inspectedScriptId: scriptId,
+    activeModal: 'script_inspector',
+    openMenuId: null,
+    scriptEditor: { busy: false, error: null },
+  });
+}
+
+export async function saveScriptSource({ script_id, source }) {
+  if (!script_id) return null;
+  const st = oasisStore.get();
+  oasisStore.set({ scriptEditor: { busy: true, error: null } });
+  try {
+    const res = await apiJson('/api/oasis/scripts/save', {
+      method: 'POST',
+      body: JSON.stringify({
+        script_id,
+        source,
+        cell_id: st.activeCellId,
+      }),
+    });
+    const catalog = res.records ? res : (res.catalog || st.catalog);
+    oasisStore.set((prev) => ({
+      catalog,
+      assetRev: (prev.assetRev || 0) + 1,
+      scriptEditor: { busy: false, error: null },
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Saved & reloaded · ${script_id}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({ scriptEditor: { busy: false, error: err.message } });
+    notifyCkFeedback('error', `Script save failed: ${err.message}`);
+    throw err;
+  }
+}
+
 export async function saveBaseFormOverride({ editor_id, data, keywords, disabled }) {
   if (!editor_id) return null;
   const st = oasisStore.get();
@@ -331,6 +400,85 @@ export async function openModal(modalId) {
     }
   } else if (modalId === 'slm_sidecar') {
     await refreshSlmStatus();
+  } else if (modalId === 'modeling_pipeline') {
+    await refreshModelingStatus();
+  }
+}
+
+export async function refreshModelingStatus() {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    const modelingStatus = await apiJson('/api/oasis/modeling/status');
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: null, modelingStatus },
+    });
+    return modelingStatus;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function startModelingService(service, withBlender = false) {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    await apiJson('/api/oasis/modeling/start', {
+      method: 'POST',
+      body: JSON.stringify({ service, with_blender: Boolean(withBlender) }),
+    });
+    return await refreshModelingStatus();
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function stopModelingService(service) {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    await apiJson('/api/oasis/modeling/stop', {
+      method: 'POST',
+      body: JSON.stringify({ service }),
+    });
+    return await refreshModelingStatus();
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    return null;
+  }
+}
+
+export async function importCellGlb({ cellEditorId, displayName, interior, glbBase64 }) {
+  oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+  try {
+    const res = await apiJson('/api/oasis/ck/forge3d/import_cell_glb', {
+      method: 'POST',
+      body: JSON.stringify({
+        cell_editor_id: cellEditorId,
+        display_name: displayName,
+        interior: Boolean(interior),
+        glb_base64: glbBase64,
+      }),
+    });
+    const catalog = res.records ? res : oasisStore.get().catalog;
+    oasisStore.set((prev) => ({
+      catalog,
+      activeCellId: res.cell_editor_id || prev.activeCellId,
+      modalData: { ...prev.modalData, loading: false, error: null, lastCellImport: res },
+    }));
+    notifyCkFeedback('ok', `Imported Cell · ${res.cell_editor_id}`);
+    return res;
+  } catch (err) {
+    oasisStore.set({
+      modalData: { ...oasisStore.get().modalData, loading: false, error: err.message },
+    });
+    notifyCkFeedback('error', `Cell import failed: ${err.message}`);
+    throw err;
   }
 }
 
