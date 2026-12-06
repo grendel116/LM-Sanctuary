@@ -7,7 +7,7 @@ Chats, memories, bookmarks, and credentials stay on your hardware.
 > **The Sanctuary Ethos**: AI and public communication are means of production. Seize them from the hyperscale data centers and walled gardens, and return them to the people. The code, the models, and the social graph belong to users and workers—not shareholders.
 
 <p align="center">
-  <img src="./packages/shell/web/assets/img/samplechat.jpg" alt="LM-Sanctuary Workspace Preview" width="100%">
+  <img src="./docs/assets/samplechat.jpg" alt="LM-Sanctuary Workspace Preview" width="100%">
 </p>
 
 ---
