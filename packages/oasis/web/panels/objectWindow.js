@@ -26,16 +26,20 @@ export function renderObjectWindow(
     records = [],
     scripts = [],
     selectedCategory = 'All',
-    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'WorldObjects', 'WorldData', 'SpecialEffect', 'WorldSystems', 'Scripts'],
+    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'WorldObjects', 'WorldData', 'SpecialEffect', 'Scripts'],
     searchQuery = '',
     activeOnly = false,
     selectedObjectId = null,
+    selectedScriptId = null,
     onSelectCategory,
     onToggleTreeGroup,
     onSearch,
     onToggleActiveOnly,
     onSelectObject,
     onInspectObject,
+    onSelectScript,
+    onInspectScript,
+    onSendScriptToProgram,
     onEditAnimation,
     onPlaceInCell,
     onSendToProgram,
@@ -197,7 +201,7 @@ export function renderObjectWindow(
   table.className = 'oasis-grid-table';
   const thead = doc.createElement('thead');
   const hrow = doc.createElement('tr');
-  const cols = isScriptsMode ? ['Script ID', 'Attaches To', 'Events', 'Source'] : ['Editor ID', 'Form ID', 'Type', 'Actions'];
+  const cols = isScriptsMode ? ['Script ID', 'Attaches To', 'Events', 'Source', 'Actions'] : ['Editor ID', 'Form ID', 'Type', 'Actions'];
   for (const col of cols) {
     const th = doc.createElement('th');
     th.textContent = col;
@@ -223,12 +227,15 @@ export function renderObjectWindow(
       const hay = `${hdr.id || ''} ${hdr.display_name || ''} ${attaches.join(' ')} ${sc.rel_path || ''}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
 
+      const scId = hdr.id || '';
       const tr = doc.createElement('tr');
-      tr.className = 'oasis-object-item oasis-script-item';
-      tr.dataset.scriptId = hdr.id || '';
+      tr.className = selectedScriptId === scId ? 'oasis-object-item oasis-script-item is-selected' : 'oasis-object-item oasis-script-item';
+      tr.dataset.scriptId = scId;
+      tr.addEventListener('click', () => onSelectScript?.(sc));
+      tr.addEventListener('dblclick', () => onInspectScript?.(sc));
       const idTd = doc.createElement('td');
       idTd.className = 'oasis-mono';
-      idTd.textContent = hdr.id || '';
+      idTd.textContent = scId;
       if (hdr.display_name) idTd.title = hdr.display_name;
       const attTd = doc.createElement('td');
       attTd.textContent = attaches.join(', ');
@@ -238,7 +245,30 @@ export function renderObjectWindow(
       const srcTd = doc.createElement('td');
       srcTd.className = 'oasis-mono';
       srcTd.textContent = `${sc.plugin_id || ''}/${sc.rel_path || ''}`;
-      tr.append(idTd, attTd, evTd, srcTd);
+      const actTd = doc.createElement('td');
+      const actWrap = doc.createElement('div');
+      actWrap.className = 'oasis-row-actions';
+      const openBtn = doc.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'oasis-btn-xs';
+      openBtn.dataset.ckAction = 'open-script';
+      openBtn.textContent = 'Open';
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onInspectScript?.(sc);
+      });
+      const progBtn = doc.createElement('button');
+      progBtn.type = 'button';
+      progBtn.className = 'oasis-btn-xs';
+      progBtn.dataset.ckAction = 'send-script-to-program';
+      progBtn.textContent = '→ Program';
+      progBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSendScriptToProgram?.(sc);
+      });
+      actWrap.append(openBtn, progBtn);
+      actTd.appendChild(actWrap);
+      tr.append(idTd, attTd, evTd, srcTd, actTd);
       tbody.appendChild(tr);
     }
   } else {

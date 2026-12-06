@@ -76,8 +76,8 @@ where
         let Some(prec) = archive.lookup(&ip.base) else {
             return Err(format!("Inline particle '{}' on '{}' references missing '{}'", ip.id, pr.ref_id, ip.base));
         };
-        let ResolvedRecordData::ParticleEmitter { definition } = &prec.data else {
-            return Err(format!("Inline particle '{}' on '{}' references non-ParticleEmitter '{}'", ip.id, pr.ref_id, ip.base));
+        let ResolvedRecordData::Particle { definition } = &prec.data else {
+            return Err(format!("Inline particle '{}' on '{}' references non-Particle '{}'", ip.id, pr.ref_id, ip.base));
         };
         let scaled = [ip.offset_m[0] * pr.scale, ip.offset_m[1] * pr.scale, ip.offset_m[2] * pr.scale];
         let rotated = oasis_core::skeleton::quat_rotate_vec3(rot, scaled);
@@ -1039,7 +1039,7 @@ impl SimWorld {
                 "override_chain": rec.override_chain,
                 "disabled": rec.disabled,
             }));
-            if let ResolvedRecordData::ShaderFeatureOverride {
+            if let ResolvedRecordData::Shader {
                 feature,
                 enabled,
                 settings,
@@ -1124,7 +1124,7 @@ impl SimWorld {
             }
 
             match &base_rec.data {
-                ResolvedRecordData::ParticleEmitter { definition } => {
+                ResolvedRecordData::Particle { definition } => {
                     particle_emitters.push(ParticleEmitterInstance {
                         ref_id: pr.ref_id.clone(),
                         definition: definition.clone(),
@@ -1860,7 +1860,7 @@ impl SimWorld {
             if rec.deleted || rec.disabled {
                 continue;
             }
-            if let ResolvedRecordData::ParticleEmitter { definition } = &rec.data {
+            if let ResolvedRecordData::Particle { definition } = &rec.data {
                 particles.register_template(rec.editor_id.clone(), definition.clone());
             }
         }
@@ -2653,12 +2653,12 @@ mod tests {
         .unwrap();
         fs::write(
             core.join("actor.yaml"),
-            "record_type: Actor\nlocal_id: 0x000100\neditor_id: core:actor_sebile\nkeywords: []\ndata:\n  display_name: Sebile\n  archetype: winged_program\n  height_m: 1.65\n  wing_span_m: 1.45\n  accent_hex: '#A855F7'\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: sitting_poolside\n  body_parts:\n    body:\n      material_mg: { Bio: 45000000, H2O: 10000000 }\n    wings:\n      material_mg: { Bio: 200000 }\n      surface_coat_mg: { Ex: 15000 }\n",
+            "record_type: Actor\nlocal_id: 0x000100\neditor_id: core:actor_sebile\ndata:\n  display_name: Sebile\n  archetype: winged_program\n  height_m: 1.65\n  wing_span_m: 1.45\n  accent_hex: '#A855F7'\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: sitting_poolside\n  body_parts:\n    body:\n      material_mg: { Bio: 45000000, H2O: 10000000 }\n    wings:\n      material_mg: { Bio: 200000 }\n      surface_coat_mg: { Ex: 15000 }\n",
         )
         .unwrap();
         fs::write(
             core.join("cells/pool.yaml"),
-            "record_type: Cell\nlocal_id: 0x000200\neditor_id: core:cell_pool\nkeywords: []\ndata:\n  display_name: Sanctuary\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [14.0, 6.0, 14.0]\n  water_pool:\n    center: [0.0, -0.6, 0.0]\n    size: [6.0, 1.2, 6.0]\n    temp_k: 301.15\n    clarity: 0.9\n  placed_refs:\n    - ref_id: sebile_01\n      base: core:actor_sebile\n      position: [0.0, 0.0, -3.35]\n      rotation_deg: [0.0, 0.0, 0.0]\n",
+            "record_type: Cell\nlocal_id: 0x000200\neditor_id: core:cell_pool\ndata:\n  display_name: Sanctuary\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [14.0, 6.0, 14.0]\n  water_pool:\n    center: [0.0, -0.6, 0.0]\n    size: [6.0, 1.2, 6.0]\n    temp_k: 301.15\n    clarity: 0.9\n  placed_refs:\n    - ref_id: sebile_01\n      base: core:actor_sebile\n      position: [0.0, 0.0, -3.35]\n      rotation_deg: [0.0, 0.0, 0.0]\n",
         )
         .unwrap();
         fs::write(
@@ -2771,22 +2771,22 @@ mod tests {
         .unwrap();
         fs::write(
             core.join("floor.yaml"),
-            "record_type: Item\nlocal_id: 0x000102\neditor_id: core:item_floor\nkeywords: []\ndata:\n  item_class: Architecture\n  mesh_archetype: floor\n  dimensions_m: [10.0, 0.4, 10.0]\n  parts:\n    slab:\n      material_mg: { Fe: 10000000 }\n",
+            "record_type: Item\nlocal_id: 0x000102\neditor_id: core:item_floor\ndata:\n  item_class: Architecture\n  mesh_archetype: floor\n  dimensions_m: [10.0, 0.4, 10.0]\n  parts:\n    slab:\n      material_mg: { Fe: 10000000 }\n",
         )
         .unwrap();
         fs::write(
             core.join("light.yaml"),
-            "record_type: Light\nlocal_id: 0x000103\neditor_id: core:light_brazier\nkeywords: []\ndata:\n  display_name: Brazier\n  color_rgb: [226, 140, 63]\n  lumen_fade: 2.2\n  radius_m: 8.0\n  emit_offset: [0.0, 0.6, 0.0]\n  heat_temp_k: 950.0\n  dimensions_m: [0.8, 1.0, 0.8]\n  parts:\n    bowl:\n      material_mg: { Fe: 4000000 }\n  flags: [inverse_square, shadow_caster]\n",
+            "record_type: Light\nlocal_id: 0x000103\neditor_id: core:light_brazier\ndata:\n  display_name: Brazier\n  color_rgb: [226, 140, 63]\n  lumen_fade: 2.2\n  radius_m: 8.0\n  emit_offset: [0.0, 0.6, 0.0]\n  heat_temp_k: 950.0\n  dimensions_m: [0.8, 1.0, 0.8]\n  parts:\n    bowl:\n      material_mg: { Fe: 4000000 }\n  flags: [inverse_square, shadow_caster]\n",
         )
         .unwrap();
         fs::write(
             core.join("cells/room.yaml"),
-            "record_type: Cell\nlocal_id: 0x000200\neditor_id: core:cell_room\nkeywords: []\ndata:\n  display_name: Room\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 5.0, 10.0]\n  placed_refs:\n    - ref_id: floor_01\n      base: core:item_floor\n      position: [0.0, 0.0, 0.0]\n    - ref_id: brazier_01\n      base: core:light_brazier\n      position: [0.5, 0.0, 0.5]\n",
+            "record_type: Cell\nlocal_id: 0x000200\neditor_id: core:cell_room\ndata:\n  display_name: Room\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 5.0, 10.0]\n  placed_refs:\n    - ref_id: floor_01\n      base: core:item_floor\n      position: [0.0, 0.0, 0.0]\n    - ref_id: brazier_01\n      base: core:light_brazier\n      position: [0.5, 0.0, 0.5]\n",
         )
         .unwrap();
         fs::write(
             core.join("cells/other.yaml"),
-            "record_type: Cell\nlocal_id: 0x000201\neditor_id: core:cell_other\nkeywords: []\ndata:\n  display_name: Other\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 5.0, 10.0]\n  placed_refs:\n    - ref_id: other_brazier\n      base: core:light_brazier\n      position: [0.0, 0.0, 0.0]\n",
+            "record_type: Cell\nlocal_id: 0x000201\neditor_id: core:cell_other\ndata:\n  display_name: Other\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 5.0, 10.0]\n  placed_refs:\n    - ref_id: other_brazier\n      base: core:light_brazier\n      position: [0.0, 0.0, 0.0]\n",
         )
         .unwrap();
         fs::write(

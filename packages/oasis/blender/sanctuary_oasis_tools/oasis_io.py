@@ -567,7 +567,6 @@ def write_animation_override_yaml(
         lines.append('- record_type: "Animation"')
         lines.append(f'  local_id: 0x000790')
         lines.append(f'  editor_id: "{target_id}"')
-        lines.append('  keywords: []')
     prefix = "  " if is_override else "    "
     lines.append("data:" if is_override else "  data:")
     lines.append(f'{prefix}clip_name: "{clip_meta["clip_name"]}"')

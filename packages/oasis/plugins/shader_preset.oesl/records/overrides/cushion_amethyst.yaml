@@ -1,8 +1,5 @@
 record_type: "Item"
 override: "core:item_plush_cushion"
-keywords:
-  add: ["core:kw_luminous"]
-  remove: []
 data:
   parts:
     cover:

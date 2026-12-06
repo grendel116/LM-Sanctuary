@@ -1,7 +1,6 @@
 - record_type: "Item"
   local_id: 0x000104
   editor_id: "core:item_plush_cushion"
-  keywords: ["core:kw_furniture"]
   data:
     item_class: "Furniture"
     mesh_archetype: "cushion_round"
@@ -20,7 +19,6 @@
 - record_type: "Item"
   local_id: 0x000106
   editor_id: "core:item_runed_warhammer"
-  keywords: ["core:kw_conductive", "core:kw_luminous"]
   data:
     item_class: "Weapon"
     mesh_archetype: "warhammer_heavy_01"
@@ -42,7 +40,6 @@
 - record_type: "Item"
   local_id: 0x000108
   editor_id: "core:item_silk_sanctuary_wrap"
-  keywords: ["core:kw_furniture"]
   data:
     item_class: "Armor"
     mesh_archetype: "silk_wrap_folded"
@@ -59,7 +56,6 @@
 - record_type: "Item"
   local_id: 0x000109
   editor_id: "core:item_basalt_cairn"
-  keywords: ["core:kw_furniture"]
   data:
     item_class: "MineralDeposit"
     display_name: "Basalt Mineral Deposit"
@@ -78,7 +74,6 @@
 - record_type: "Object"
   local_id: 0x00010F
   editor_id: "core:object_side_table"
-  keywords: ["core:kw_furniture"]
   data:
     display_name: "Small Walnut Side Table"
     mesh_archetype: "side_table"
@@ -98,7 +93,6 @@
 - record_type: "Item"
   local_id: 0x00010E
   editor_id: "core:item_candle_menorah"
-  keywords: ["core:kw_furniture", "core:kw_luminous"]
   data:
     display_name: "Candle Menorah"
     item_class: "Clutter"
@@ -186,7 +180,6 @@
 - record_type: "Item"
   local_id: 0x000C10
   editor_id: "core:item_wooden_arrow_quiver"
-  keywords: []
   data:
     display_name: "Quiver of Wooden Arrows"
     item_class: "Ammo"

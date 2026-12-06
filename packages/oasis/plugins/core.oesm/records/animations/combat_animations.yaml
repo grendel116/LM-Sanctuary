@@ -4,7 +4,6 @@
 - record_type: "Animation"
   local_id: 0x000740
   editor_id: "core:anim_attack_rh_swipe_left"
-  keywords: []
   data:
     clip_name: "attack_rh_swipe_left"
     category: "Combat 1H (Right Hand)"
@@ -74,7 +73,6 @@
 - record_type: "Animation"
   local_id: 0x000741
   editor_id: "core:anim_attack_rh_swipe_right"
-  keywords: []
   data:
     clip_name: "attack_rh_swipe_right"
     category: "Combat 1H (Right Hand)"
@@ -160,7 +158,6 @@
 - record_type: "Animation"
   local_id: 0x000742
   editor_id: "core:anim_attack_rh_diag_down"
-  keywords: []
   data:
     clip_name: "attack_rh_diag_down"
     category: "Combat 1H (Right Hand)"
@@ -230,7 +227,6 @@
 - record_type: "Animation"
   local_id: 0x000743
   editor_id: "core:anim_attack_rh_upward"
-  keywords: []
   data:
     clip_name: "attack_rh_upward"
     category: "Combat 1H (Right Hand)"
@@ -300,7 +296,6 @@
 - record_type: "Animation"
   local_id: 0x000744
   editor_id: "core:anim_attack_rh_jab"
-  keywords: []
   data:
     clip_name: "attack_rh_jab"
     category: "Combat 1H (Right Hand)"
@@ -363,7 +358,6 @@
 - record_type: "Animation"
   local_id: 0x000745
   editor_id: "core:anim_attack_lh_swipe_right"
-  keywords: []
   data:
     clip_name: "attack_lh_swipe_right"
     category: "Combat 1H (Left Hand)"
@@ -433,7 +427,6 @@
 - record_type: "Animation"
   local_id: 0x000746
   editor_id: "core:anim_attack_lh_swipe_left"
-  keywords: []
   data:
     clip_name: "attack_lh_swipe_left"
     category: "Combat 1H (Left Hand)"
@@ -503,7 +496,6 @@
 - record_type: "Animation"
   local_id: 0x000747
   editor_id: "core:anim_attack_lh_diag_down"
-  keywords: []
   data:
     clip_name: "attack_lh_diag_down"
     category: "Combat 1H (Left Hand)"
@@ -573,7 +565,6 @@
 - record_type: "Animation"
   local_id: 0x000748
   editor_id: "core:anim_attack_lh_upward"
-  keywords: []
   data:
     clip_name: "attack_lh_upward"
     category: "Combat 1H (Left Hand)"
@@ -643,7 +634,6 @@
 - record_type: "Animation"
   local_id: 0x000749
   editor_id: "core:anim_attack_lh_jab"
-  keywords: []
   data:
     clip_name: "attack_lh_jab"
     category: "Combat 1H (Left Hand)"
@@ -706,7 +696,6 @@
 - record_type: "Animation"
   local_id: 0x00074A
   editor_id: "core:anim_attack_2h_swipe_left"
-  keywords: []
   data:
     clip_name: "attack_2h_swipe_left"
     category: "Combat 2H"
@@ -792,7 +781,6 @@
 - record_type: "Animation"
   local_id: 0x00074B
   editor_id: "core:anim_attack_2h_swipe_right"
-  keywords: []
   data:
     clip_name: "attack_2h_swipe_right"
     category: "Combat 2H"
@@ -878,7 +866,6 @@
 - record_type: "Animation"
   local_id: 0x00074C
   editor_id: "core:anim_attack_2h_diag_down"
-  keywords: []
   data:
     clip_name: "attack_2h_diag_down"
     category: "Combat 2H"
@@ -948,7 +935,6 @@
 - record_type: "Animation"
   local_id: 0x00074D
   editor_id: "core:anim_attack_2h_upward"
-  keywords: []
   data:
     clip_name: "attack_2h_upward"
     category: "Combat 2H"
@@ -1018,7 +1004,6 @@
 - record_type: "Animation"
   local_id: 0x00074E
   editor_id: "core:anim_attack_2h_jab"
-  keywords: []
   data:
     clip_name: "attack_2h_jab"
     category: "Combat 2H"

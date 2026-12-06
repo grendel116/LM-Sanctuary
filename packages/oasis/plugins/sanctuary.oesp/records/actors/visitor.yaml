@@ -1,7 +1,6 @@
 record_type: "Actor"
 local_id: 0x000101
 editor_id: "sanctuary:actor_visitor"
-keywords: []
 data:
   display_name: "Visitor"
   archetype: "humanoid_visitor"

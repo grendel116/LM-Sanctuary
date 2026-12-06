@@ -4,7 +4,6 @@
 - record_type: "Animation"
   local_id: 0x000701
   editor_id: "core:anim_idle_breathe"
-  keywords: []
   data:
     clip_name: "idle_breathe"
     category: "Posture & Idle"
@@ -311,7 +310,6 @@
 - record_type: "Animation"
   local_id: 0x000702
   editor_id: "core:anim_warm_hands"
-  keywords: []
   data:
     clip_name: "warm_hands"
     category: "Posture & Idle"
@@ -524,7 +522,6 @@
 - record_type: "Animation"
   local_id: 0x000703
   editor_id: "core:anim_sit_poolside"
-  keywords: []
   data:
     clip_name: "sit_poolside"
     category: "Posture & Idle"
@@ -537,7 +534,6 @@
 - record_type: "Animation"
   local_id: 0x000704
   editor_id: "core:anim_sit_lounge"
-  keywords: []
   data:
     clip_name: "sit_lounge"
     category: "Posture & Idle"
@@ -550,7 +546,6 @@
 - record_type: "Animation"
   local_id: 0x000705
   editor_id: "core:anim_halt_settle"
-  keywords: []
   data:
     clip_name: "halt_settle"
     category: "Locomotion"
@@ -773,7 +768,6 @@
 - record_type: "Animation"
   local_id: 0x000706
   editor_id: "core:anim_stroll_fwd"
-  keywords: []
   data:
     clip_name: "stroll_fwd"
     category: "Locomotion"
@@ -1080,7 +1074,6 @@
 - record_type: "Animation"
   local_id: 0x000707
   editor_id: "core:anim_stroll_bwd"
-  keywords: []
   data:
     clip_name: "stroll_bwd"
     category: "Locomotion"
@@ -1387,7 +1380,6 @@
 - record_type: "Animation"
   local_id: 0x000708
   editor_id: "core:anim_stroll_left"
-  keywords: []
   data:
     clip_name: "stroll_left"
     category: "Locomotion"
@@ -1694,7 +1686,6 @@
 - record_type: "Animation"
   local_id: 0x000709
   editor_id: "core:anim_stroll_right"
-  keywords: []
   data:
     clip_name: "stroll_right"
     category: "Locomotion"
@@ -2001,7 +1992,6 @@
 - record_type: "Animation"
   local_id: 0x00070A
   editor_id: "core:anim_jog_fwd"
-  keywords: []
   data:
     clip_name: "jog_fwd"
     category: "Locomotion"
@@ -2308,7 +2298,6 @@
 - record_type: "Animation"
   local_id: 0x00070B
   editor_id: "core:anim_jog_bwd"
-  keywords: []
   data:
     clip_name: "jog_bwd"
     category: "Locomotion"
@@ -2615,7 +2604,6 @@
 - record_type: "Animation"
   local_id: 0x00070C
   editor_id: "core:anim_jog_left"
-  keywords: []
   data:
     clip_name: "jog_left"
     category: "Locomotion"
@@ -2922,7 +2910,6 @@
 - record_type: "Animation"
   local_id: 0x00070D
   editor_id: "core:anim_jog_right"
-  keywords: []
   data:
     clip_name: "jog_right"
     category: "Locomotion"
@@ -3229,7 +3216,6 @@
 - record_type: "Animation"
   local_id: 0x00070E
   editor_id: "core:anim_dash_fwd"
-  keywords: []
   data:
     clip_name: "dash_fwd"
     category: "Locomotion"
@@ -3536,7 +3522,6 @@
 - record_type: "Animation"
   local_id: 0x00070F
   editor_id: "core:anim_prowl_idle"
-  keywords: []
   data:
     clip_name: "prowl_idle"
     category: "Locomotion"
@@ -3843,7 +3828,6 @@
 - record_type: "Animation"
   local_id: 0x000710
   editor_id: "core:anim_prowl_fwd"
-  keywords: []
   data:
     clip_name: "prowl_fwd"
     category: "Locomotion"
@@ -4150,7 +4134,6 @@
 - record_type: "Animation"
   local_id: 0x000711
   editor_id: "core:anim_wade_fwd"
-  keywords: []
   data:
     clip_name: "wade_fwd"
     category: "Locomotion"
@@ -4457,7 +4440,6 @@
 - record_type: "Animation"
   local_id: 0x000712
   editor_id: "core:anim_hop_launch"
-  keywords: []
   data:
     clip_name: "hop_launch"
     category: "Locomotion"
@@ -4638,7 +4620,6 @@
 - record_type: "Animation"
   local_id: 0x000713
   editor_id: "core:anim_hop_airborne"
-  keywords: []
   data:
     clip_name: "hop_airborne"
     category: "Locomotion"
@@ -4861,7 +4842,6 @@
 - record_type: "Animation"
   local_id: 0x000714
   editor_id: "core:anim_hop_land"
-  keywords: []
   data:
     clip_name: "hop_land"
     category: "Locomotion"
@@ -5084,7 +5064,6 @@
 - record_type: "Animation"
   local_id: 0x000715
   editor_id: "core:anim_short_carry"
-  keywords: []
   data:
     clip_name: "short_carry"
     category: "Combat Carry"
@@ -5298,7 +5277,6 @@
 - record_type: "Animation"
   local_id: 0x000716
   editor_id: "core:anim_long_carry"
-  keywords: []
   data:
     clip_name: "long_carry"
     category: "Combat Carry"
@@ -5512,7 +5490,6 @@
 - record_type: "Animation"
   local_id: 0x000717
   editor_id: "core:anim_bow_carry"
-  keywords: []
   data:
     clip_name: "bow_carry"
     category: "Archery"
@@ -5726,7 +5703,6 @@
 - record_type: "Animation"
   local_id: 0x000718
   editor_id: "core:anim_bow_draw"
-  keywords: []
   data:
     clip_name: "bow_draw"
     category: "Archery"
@@ -5880,7 +5856,6 @@
 - record_type: "Animation"
   local_id: 0x000719
   editor_id: "core:anim_bow_loose"
-  keywords: []
   data:
     clip_name: "bow_loose"
     category: "Archery"
@@ -6034,7 +6009,6 @@
 - record_type: "Animation"
   local_id: 0x00071A
   editor_id: "core:anim_shield_carry"
-  keywords: []
   data:
     clip_name: "shield_carry"
     category: "Combat Carry"
@@ -6088,7 +6062,6 @@
 - record_type: "Animation"
   local_id: 0x00071B
   editor_id: "core:anim_shield_block"
-  keywords: []
   data:
     clip_name: "shield_block"
     category: "Combat Carry"
@@ -6162,7 +6135,6 @@
 - record_type: "Animation"
   local_id: 0x00071C
   editor_id: "core:anim_groove_dance"
-  keywords: []
   data:
     clip_name: "groove_dance"
     category: "Emote"
@@ -6325,7 +6297,6 @@
 - record_type: "Animation"
   local_id: 0x000760
   editor_id: "core:anim_paddle_fwd"
-  keywords: []
   data:
     clip_name: "paddle_fwd"
     category: "Swimming"
@@ -6632,7 +6603,6 @@
 - record_type: "Animation"
   local_id: 0x000761
   editor_id: "core:anim_paddle_bwd"
-  keywords: []
   data:
     clip_name: "paddle_bwd"
     category: "Swimming"
@@ -6939,7 +6909,6 @@
 - record_type: "Animation"
   local_id: 0x000762
   editor_id: "core:anim_paddle_left"
-  keywords: []
   data:
     clip_name: "paddle_left"
     category: "Swimming"
@@ -7246,7 +7215,6 @@
 - record_type: "Animation"
   local_id: 0x000763
   editor_id: "core:anim_paddle_right"
-  keywords: []
   data:
     clip_name: "paddle_right"
     category: "Swimming"
@@ -7553,7 +7521,6 @@
 - record_type: "Animation"
   local_id: 0x000764
   editor_id: "core:anim_paddle_tread"
-  keywords: []
   data:
     clip_name: "paddle_tread"
     category: "Swimming"
@@ -7860,7 +7827,6 @@
 - record_type: "Animation"
   local_id: 0x000765
   editor_id: "core:anim_rise_front"
-  keywords: []
   data:
     clip_name: "rise_front"
     category: "Locomotion"
@@ -8083,7 +8049,6 @@
 - record_type: "Animation"
   local_id: 0x000766
   editor_id: "core:anim_rise_back"
-  keywords: []
   data:
     clip_name: "rise_back"
     category: "Locomotion"

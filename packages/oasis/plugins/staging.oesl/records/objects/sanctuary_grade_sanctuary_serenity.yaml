@@ -1,7 +1,6 @@
-record_type: LocationGrade
+record_type: ColorGrade
 override: sanctuary:grade_sanctuary_serenity
 disabled: false
-keywords: []
 data:
   accent_rgb:
   - 0.66

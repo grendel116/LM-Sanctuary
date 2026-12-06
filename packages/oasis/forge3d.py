@@ -118,6 +118,47 @@ def validate_glb_bytes(raw: bytes) -> tuple[int, list[float]]:
     return count, dims
 
 
+def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
+    """Return compact structural metadata (counts, bounds, nodes, meshes, materials, animations) for a .glb."""
+    count, dims = validate_glb_bytes(raw)
+    offset = 12
+    gltf: dict[str, Any] = {}
+    while offset + 8 <= len(raw):
+        clen, ctype = struct.unpack_from("<2I", raw, offset)
+        offset += 8
+        chunk = raw[offset : offset + clen]
+        offset += clen
+        if ctype == 0x4E4F534A:
+            gltf = json.loads(chunk.decode("utf-8").rstrip(" \0"))
+            break
+    return {
+        "size_bytes": len(raw),
+        "vertex_count": count,
+        "dimensions_m": dims,
+        "nodes": [
+            {
+                "name": n.get("name"),
+                "mesh": n.get("mesh"),
+                "translation": n.get("translation"),
+                "scale": n.get("scale"),
+            }
+            for n in (gltf.get("nodes") or [])[:64]
+        ],
+        "meshes": [
+            {"name": m.get("name"), "primitives": len(m.get("primitives") or [])}
+            for m in (gltf.get("meshes") or [])[:64]
+        ],
+        "materials": [
+            {
+                "name": mat.get("name"),
+                "base_color": (mat.get("pbrMetallicRoughness") or {}).get("baseColorFactor"),
+            }
+            for mat in (gltf.get("materials") or [])[:64]
+        ],
+        "animations": [a.get("name") for a in (gltf.get("animations") or [])],
+    }
+
+
 def normalize_glb_bytes(raw: bytes) -> tuple[bytes, int, list[float]]:
     """Validate GLB and ensure every bufferView has an explicit byteOffset."""
     count, dims = validate_glb_bytes(raw)
@@ -269,7 +310,6 @@ def apply_forged_assets_to_record(
                 "record_type": rec_type,
                 "local_id": local_id,
                 "editor_id": editor_id,
-                "keywords": list(existing.get("keywords") or []),
                 "data": full_data,
             }
         obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -294,7 +334,6 @@ def apply_forged_assets_to_record(
         "record_type": "Item",
         "local_id": local_id,
         "editor_id": editor_id,
-        "keywords": [],
         "data": data,
     }
     obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -382,7 +421,6 @@ def import_cell_glb(
         "record_type": "Cell",
         "local_id": local_id,
         "editor_id": clean_cell_id,
-        "keywords": ["core:kw_architecture"] if interior else ["core:kw_luminous"],
         "data": cell_data,
     }
     cell_file.write_text(yaml.safe_dump(cell_doc, sort_keys=False), encoding="utf-8")

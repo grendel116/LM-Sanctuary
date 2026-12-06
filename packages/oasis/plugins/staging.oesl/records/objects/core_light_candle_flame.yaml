@@ -1,8 +1,6 @@
 record_type: Light
 override: core:light_candle_flame
 disabled: false
-keywords:
-- core:kw_luminous
 data:
   color_rgb:
   - 255

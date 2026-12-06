@@ -308,7 +308,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.ok(host.querySelector('select[aria-label="Grid Snap Step"]'));
     assert.ok(host.querySelector('select[aria-label="Active Plane"]'));
     assert.ok(host.querySelector('input[aria-label="Hide Above Plane"]'));
-    assert.ok(host.textContent.includes('ParticleEmitter'));
+    assert.ok(host.textContent.includes('Particle'));
     assert.ok(host.textContent.includes('Monster'));
     oasisStore.set({
       status: 'ready',
@@ -350,7 +350,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
           {
             form_id: '0x00000102',
             editor_id: 'core:particle_pool_water',
-            record_type: 'ParticleEmitter',
+            record_type: 'Particle',
             override_chain: ['core'],
             data: {
               emission_rate_hz: 120,
@@ -1061,9 +1061,9 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
     assert.equal(modal.open, true);
     const categorySel = modal.querySelector('[data-field="create-category"]');
     assert.ok(Array.from(categorySel.children).some((o) => o.value === 'Object'));
-    assert.ok(Array.from(categorySel.children).some((o) => o.value === 'SoundEffect'));
+    assert.ok(Array.from(categorySel.children).some((o) => o.value === 'Sound'));
     assert.ok(!Array.from(categorySel.children).some((o) => o.value === 'Activator'));
-    categorySel.value = 'SoundEffect';
+    categorySel.value = 'Sound';
     categorySel.dispatchEvent(new Event('change', { bubbles: true }));
     assert.equal(JSON.parse(modal.querySelector('textarea').value).max_distance_m, 14.0);
     categorySel.value = 'Object';
@@ -1646,7 +1646,7 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
   }
 });
 
-test('Base Form Properties supports manual JSON/keyword editing, Revert Override, and Send to Program card formatting', async () => {
+test('Base Form Properties supports manual JSON editing, Revert Override, and Send to Program card formatting', async () => {
   const dom = installMockDom();
   resetOasisStoreForTests();
   const prevFetch = globalThis.fetch;
@@ -1668,7 +1668,6 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
     defining_file: 'packages/oasis/plugins/sanctuary.oesp/records/items.yaml',
     winning_file: 'packages/oasis/plugins/sanctuary.oesp/records/items.yaml',
     staging_file: 'packages/oasis/plugins/staging.oesl/records/objects/sanctuary__item_short_sword.yaml',
-    keywords: ['core:kw_conductive'],
     disabled: false,
     data: {
       display_name: 'Sanctuary Short Sword',
@@ -1687,7 +1686,6 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
         winning_plugin: 'staging',
         override_chain: ['sanctuary', 'staging'],
         winning_file: swordRecord.staging_file,
-        keywords: body.keywords,
         disabled: body.disabled,
         data: body.data,
       };
@@ -1779,7 +1777,6 @@ test('Base Form Properties supports manual JSON/keyword editing, Revert Override
 
     const updCall = calls.find((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'update');
     assert.ok(updCall, 'Expected POST /api/oasis/ck/object with action=update');
-    assert.deepEqual(updCall.body.keywords, ['core:kw_conductive']);
     assert.equal(updCall.body.data.display_name, 'Sanctuary Starblade');
 
     // Inline Editor ID rename inside Base Form Properties

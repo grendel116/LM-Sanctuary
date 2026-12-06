@@ -698,7 +698,7 @@ impl LoadedAssets {
         let mut consumables = BTreeMap::new();
         for rec in records.iter().filter(|r| !r.deleted) {
             match &rec.data {
-                ResolvedRecordData::BodyPhysics {
+                ResolvedRecordData::Physics {
                     schema_version,
                     clothed_multipliers,
                     regions,
@@ -782,11 +782,11 @@ impl LoadedAssets {
         }
         if body_physics_count > 1 {
             return Err(format!(
-                "Multiple BodyPhysics forms found ({body_physics_count}); exactly one must exist"
+                "Multiple Physics forms found ({body_physics_count}); exactly one must exist"
             ));
         }
         let softbody_presets = softbody_presets
-            .ok_or_else(|| "No BodyPhysics form found in compiled world pack".to_string())?;
+            .ok_or_else(|| "No Physics form found in compiled world pack".to_string())?;
 
         let react_raw =
             vfs.read_to_string("meshes/actors/humanoid/physics/reactions.yaml")?;

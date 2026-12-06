@@ -141,6 +141,38 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(act, "core:act_dance")
         self.assertIn("dance", spk)
 
+    def test_scripts_save_validates_and_rolls_back(self):
+        from pathlib import Path
+        res = self.client.get("/api/oasis/scripts")
+        self.assertEqual(res.status_code, 200)
+        scripts = res.get_json()["scripts"]
+        target = next(s for s in scripts if s["header"]["id"] == "core:script_light_candle")
+        orig_source = target["source"]
+        disk_path = next(Path("packages/oasis/plugins").glob(f"{target['plugin_id']}.oes*/{target['rel_path']}"))
+
+        bad = self.client.post(
+            "/api/oasis/scripts/save",
+            json={"script_id": "core:script_light_candle", "source": "bad {{{ syntax"},
+        )
+        self.assertEqual(bad.status_code, 400, msg=bad.get_data(as_text=True))
+        self.assertEqual(
+            disk_path.read_text(encoding="utf-8").replace("\r\n", "\n"),
+            orig_source.replace("\r\n", "\n"),
+        )
+
+        try:
+            good = self.client.post(
+                "/api/oasis/scripts/save",
+                json={"script_id": "core:script_light_candle", "source": f"{orig_source}\n// test_scripts_save\n"},
+            )
+            self.assertEqual(good.status_code, 200, msg=good.get_data(as_text=True))
+            self.assertTrue(good.get_json()["ok"])
+        finally:
+            self.client.post(
+                "/api/oasis/scripts/save",
+                json={"script_id": "core:script_light_candle", "source": orig_source},
+            )
+
     @classmethod
     def setUpClass(cls):
         cls.app = Flask(__name__)
@@ -369,18 +401,19 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         )
         self.assertEqual(bad_create.status_code, 400)
 
-        # Manual Form update + rollback on dangling keyword + revert via /api/oasis/ck/object
+        # Manual Form update + rollback on invalid VFS ref + revert via /api/oasis/ck/object
         sword_rec = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:item_short_sword")
         patched_sword_data = dict(sword_rec["data"])
         patched_sword_data["dimensions_m"] = [0.16, 0.78, 0.05]
+        bad_sword_data = dict(patched_sword_data)
+        bad_sword_data["mesh_path"] = "meshes/missing/dangling.glb"
 
         bad_upd = self.client.post(
             "/api/oasis/ck/object",
             json={
                 "action": "update",
                 "editor_id": "sanctuary:item_short_sword",
-                "keywords": ["core:kw_missing_dangling"],
-                "data": patched_sword_data,
+                "data": bad_sword_data,
             },
         )
         self.assertEqual(bad_upd.status_code, 400)
@@ -390,14 +423,12 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             json={
                 "action": "update",
                 "editor_id": "sanctuary:item_short_sword",
-                "keywords": ["core:kw_conductive"],
                 "data": patched_sword_data,
             },
         )
         self.assertEqual(upd_form.status_code, 200, msg=upd_form.get_data(as_text=True))
         upd_sword = next(r for r in upd_form.get_json()["records"] if r["editor_id"] == "sanctuary:item_short_sword")
         self.assertEqual(upd_sword["data"]["dimensions_m"], [0.16, 0.78, 0.05])
-        self.assertIn("core:kw_conductive", upd_sword["keywords"])
         self.assertEqual(upd_sword["winning_plugin"], "staging")
 
         rev_form = self.client.post(

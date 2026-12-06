@@ -1,7 +1,6 @@
 - record_type: "Item"
   local_id: 0x000400
   editor_id: "sanctuary:item_short_sword"
-  keywords: ["core:kw_conductive"]
   data:
     item_class: "Weapon"
     mesh_archetype: "short_sword_01"
@@ -23,7 +22,6 @@
 - record_type: "Item"
   local_id: 0x000401
   editor_id: "sanctuary:item_recurve_bow"
-  keywords: []
   data:
     item_class: "Weapon"
     mesh_archetype: "recurve_bow_01"
@@ -45,7 +43,6 @@
 - record_type: "Item"
   local_id: 0x000402
   editor_id: "sanctuary:item_aegis_shield"
-  keywords: ["core:kw_conductive"]
   data:
     item_class: "Weapon"
     mesh_archetype: "aegis_shield_01"

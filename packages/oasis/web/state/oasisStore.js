@@ -206,9 +206,6 @@ export function buildOasisFormShareCard(rec) {
   const stgFile = rec.staging_file || '';
   const summaryParts = [`Chain: ${chain}`];
   if (srcFile) summaryParts.push(`File: ${srcFile}`);
-  if (Array.isArray(rec.keywords) && rec.keywords.length > 0) {
-    summaryParts.push(`Keywords: ${rec.keywords.join(', ')}`);
-  }
   return {
     authorName: String(rec.editor_id || 'oasis:form'),
     authorHandle: `${rec.record_type || 'Form'} · ${hexId}`,
@@ -228,7 +225,6 @@ export function buildOasisFormShareCard(rec) {
       defining_file: String(rec.defining_file || ''),
       winning_file: String(rec.winning_file || ''),
       staging_file: stgFile,
-      keywords: Array.isArray(rec.keywords) ? rec.keywords : [],
       disabled: Boolean(rec.disabled),
       data_json: JSON.stringify(cleanData, null, 2).slice(0, 12000),
     },
@@ -298,7 +294,7 @@ export async function saveScriptSource({ script_id, source }) {
   }
 }
 
-export async function saveBaseFormOverride({ editor_id, data, keywords, disabled }) {
+export async function saveBaseFormOverride({ editor_id, data, disabled }) {
   if (!editor_id) return null;
   const st = oasisStore.get();
   oasisStore.set({ formEditor: { busy: true, error: null } });
@@ -310,7 +306,6 @@ export async function saveBaseFormOverride({ editor_id, data, keywords, disabled
         cell_id: st.activeCellId,
         editor_id,
         data,
-        keywords,
         disabled,
       }),
     });

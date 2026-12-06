@@ -1,7 +1,6 @@
-record_type: "LocationGrade"
+record_type: "ColorGrade"
 local_id: 0x000200
 editor_id: "sanctuary:grade_sanctuary_serenity"
-keywords: []
 data:
   exposure: 1.0
   bloom_threshold: 0.95

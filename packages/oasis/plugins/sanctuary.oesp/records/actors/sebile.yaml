@@ -1,7 +1,6 @@
 record_type: "Actor"
 local_id: 0x000100
 editor_id: "sanctuary:actor_sebile"
-keywords: ["core:kw_embodied_program", "core:kw_luminous"]
 data:
   display_name: "Sebile"
   archetype: "winged_program"

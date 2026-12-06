@@ -1,7 +1,6 @@
 record_type: "Cell"
 local_id: 0x000300
 editor_id: "sanctuary:cell_sanctuary_pool"
-keywords: ["core:kw_architecture", "core:kw_luminous"]
 data:
   display_name: "The Sanctuary"
   interior: true

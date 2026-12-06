@@ -1,9 +1,6 @@
 record_type: Actor
 override: sanctuary:actor_sebile
 disabled: false
-keywords:
-- core:kw_embodied_program
-- core:kw_luminous
 data:
   accent_hex: '#A855F7'
   anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml

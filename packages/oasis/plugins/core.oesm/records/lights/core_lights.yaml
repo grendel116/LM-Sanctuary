@@ -1,7 +1,6 @@
 - record_type: "Light"
   local_id: 0x000501
   editor_id: "core:light_ember_brazier"
-  keywords: ["core:kw_heat_source", "core:kw_luminous"]
   data:
     display_name: "Ember Pedestal Brazier"
     light_kind:
@@ -29,7 +28,6 @@
 - record_type: "Light"
   local_id: 0x000502
   editor_id: "core:light_sanctuary_lantern"
-  keywords: ["core:kw_luminous"]
   data:
     display_name: "Sanctuary Lantern Light"
     light_kind:
@@ -41,7 +39,6 @@
 - record_type: "Light"
   local_id: 0x000503
   editor_id: "core:light_aperture_shaft_spot"
-  keywords: ["core:kw_luminous"]
   data:
     display_name: "Aperture Shaft Spot"
     light_kind:
@@ -56,7 +53,6 @@
 - record_type: "Light"
   local_id: 0x000504
   editor_id: "core:light_pool_glow"
-  keywords: ["core:kw_luminous"]
   data:
     display_name: "Pool Bioluminescent Glow"
     light_kind:
@@ -80,7 +76,6 @@
 - record_type: "Light"
   local_id: 0x000505
   editor_id: "core:light_wall_sconce"
-  keywords: ["core:kw_heat_source", "core:kw_luminous"]
   data:
     display_name: "Alcove Wall Sconce"
     light_kind:
@@ -104,7 +99,6 @@
 - record_type: "Light"
   local_id: 0x000508
   editor_id: "core:light_candle_flame"
-  keywords: ["core:kw_luminous"]
   data:
     display_name: "Menorah Candle Flame"
     light_kind:

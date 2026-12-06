@@ -4,4 +4,4 @@ kind: "master"
 version: "0.1.0"
 author: "LM-Sanctuary"
 masters: []
-description: "World-agnostic core periodic table, base keywords, architectural props, and atmospheric defaults."
+description: "World-agnostic core periodic table, architectural props, and atmospheric defaults."

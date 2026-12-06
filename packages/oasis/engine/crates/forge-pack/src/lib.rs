@@ -2,7 +2,7 @@ use oasis_core::elements::{ElementTable, ElementsFile};
 use oasis_core::form_id::FormId;
 use oasis_core::opak::{OpakArchive, OpakPayload};
 use oasis_core::records::{
-    AuthoringRecord, CompiledPluginInfo, KeywordsAuthoring, LoadOrderFile, LightPlacerFile,
+    AuthoringRecord, CompiledPluginInfo, LoadOrderFile, LightPlacerFile,
     LightPlacerRule, ActivatorAttachment, PluginKind, PluginManifest, RecordType, ResolvedRecord,
     ResolvedRecordData,
 };
@@ -48,7 +48,6 @@ struct WorkingRecord {
     record_type: RecordType,
     disabled: bool,
     deleted: bool,
-    keywords: Vec<String>,
     defining_plugin: String,
     winning_plugin: String,
     override_chain: Vec<String>,
@@ -161,26 +160,24 @@ fn parse_resolved_data(
     raw: &serde_json::Value,
 ) -> Result<ResolvedRecordData, String> {
     let tag = match record_type {
-        RecordType::Keyword => "keyword",
-        RecordType::ResourcePoolDef => "resource_pool_def",
         RecordType::Object => "object",
         RecordType::Item => "item",
         RecordType::Actor => "actor",
         RecordType::Skeleton => "skeleton",
-        RecordType::BodyPhysics => "body_physics",
+        RecordType::Physics => "physics",
         RecordType::Animation => "animation",
         RecordType::Monster => "monster",
         RecordType::Light => "light",
-        RecordType::ParticleEmitter => "particle_emitter",
+        RecordType::Particle => "particle",
         RecordType::Substance => "substance",
         RecordType::Soundscape => "soundscape",
-        RecordType::SoundEffect => "sound_effect",
+        RecordType::Sound => "sound",
         RecordType::BuildingPiece => "building_piece",
         RecordType::Cell => "cell",
-        RecordType::WeatherProfile => "weather_profile",
-        RecordType::LocationGrade => "location_grade",
-        RecordType::WindProfile => "wind_profile",
-        RecordType::ShaderFeatureOverride => "shader_feature_override",
+        RecordType::Weather => "weather",
+        RecordType::ColorGrade => "color_grade",
+        RecordType::Wind => "wind",
+        RecordType::Shader => "shader",
     };
 
     let mut tagged = match raw {
@@ -299,10 +296,10 @@ fn check_particle_emitter(
     {
         push_err(
             errors,
-            "E_PARTICLE_EMITTER_INVALID",
+            "E_PARTICLE_INVALID",
             plugin,
             Path::new(editor_id),
-            format!("ParticleEmitter '{editor_id}' has invalid values or exceeds the per-emitter capacity of {MAX_PARTICLE_CAPACITY}"),
+            format!("Particle '{editor_id}' has invalid values or exceeds the per-emitter capacity of {MAX_PARTICLE_CAPACITY}"),
         );
     }
 }
@@ -728,7 +725,6 @@ pub fn compile_plugins(
                     }
 
                     let prev_data = existing.raw_data.clone();
-                    let prev_keywords = existing.keywords.clone();
                     let prev_disabled = existing.disabled;
                     let prev_deleted = existing.deleted;
 
@@ -739,22 +735,8 @@ pub fn compile_plugins(
                     if let Some(del) = rec.deleted {
                         existing.deleted = del;
                     }
-                    if let Some(kw) = &rec.keywords {
-                        match kw {
-                            KeywordsAuthoring::List(list) => existing.keywords = list.clone(),
-                            KeywordsAuthoring::Patch(patch) => {
-                                existing.keywords.retain(|k| !patch.remove.contains(k));
-                                for add_k in &patch.add {
-                                    if !existing.keywords.contains(add_k) {
-                                        existing.keywords.push(add_k.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
 
                     if existing.raw_data == prev_data
-                        && existing.keywords == prev_keywords
                         && existing.disabled == prev_disabled
                         && existing.deleted == prev_deleted
                     {
@@ -833,12 +815,6 @@ pub fn compile_plugins(
                     _ => continue,
                 };
 
-                let keywords = match rec.keywords {
-                    Some(KeywordsAuthoring::List(l)) => l,
-                    Some(KeywordsAuthoring::Patch(p)) => p.add,
-                    None => Vec::new(),
-                };
-
                 let idx = working_records.len();
                 editor_to_idx.insert(editor_id.clone(), idx);
                 working_records.push(WorkingRecord {
@@ -847,7 +823,6 @@ pub fn compile_plugins(
                     record_type: rec.record_type,
                     disabled: rec.disabled.unwrap_or(false),
                     deleted: rec.deleted.unwrap_or(false),
-                    keywords,
                     defining_plugin: lp.manifest.id.clone(),
                     winning_plugin: lp.manifest.id.clone(),
                     override_chain: vec![lp.manifest.id.clone()],
@@ -868,7 +843,6 @@ pub fn compile_plugins(
                 record_type: wr.record_type,
                 disabled: wr.disabled,
                 deleted: wr.deleted,
-                keywords: wr.keywords.clone(),
                 defining_plugin: wr.defining_plugin.clone(),
                 winning_plugin: wr.winning_plugin.clone(),
                 override_chain: wr.override_chain.clone(),
@@ -976,9 +950,6 @@ pub fn compile_plugins(
     for rec in &resolved_records {
         if rec.deleted {
             continue;
-        }
-        for kw in &rec.keywords {
-            check_ref(kw, &rec.winning_plugin, &rec.editor_id, &mut errors);
         }
         match &rec.data {
             ResolvedRecordData::Item {
@@ -1272,7 +1243,7 @@ pub fn compile_plugins(
                 }
             }
             ResolvedRecordData::Light { .. } => {}
-            ResolvedRecordData::ParticleEmitter { definition } => {
+            ResolvedRecordData::Particle { definition } => {
                 check_particle_emitter(
                     definition,
                     &rec.winning_plugin,
@@ -1283,7 +1254,7 @@ pub fn compile_plugins(
                     check_typed_ref(sub_id, RecordType::Substance, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
                 if let Some(impact_id) = definition.impact_emitter.as_deref() {
-                    check_typed_ref(impact_id, RecordType::ParticleEmitter, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    check_typed_ref(impact_id, RecordType::Particle, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
             }
             ResolvedRecordData::Substance { definition } => {
@@ -1323,7 +1294,7 @@ pub fn compile_plugins(
                     );
                 }
             }
-            ResolvedRecordData::SoundEffect {
+            ResolvedRecordData::Sound {
                 clip_path,
                 pitch_jitter,
                 max_distance_m,
@@ -1337,7 +1308,7 @@ pub fn compile_plugins(
                         "E_SCHEMA_INVALID",
                         &rec.winning_plugin,
                         Path::new(&rec.editor_id),
-                        format!("SoundEffect '{}' pitch_jitter must be between 0 and 1", rec.editor_id),
+                        format!("Sound '{}' pitch_jitter must be between 0 and 1", rec.editor_id),
                     );
                 }
                 if !max_distance_m.is_finite() || *max_distance_m <= 0.0 {
@@ -1346,7 +1317,7 @@ pub fn compile_plugins(
                         "E_SCHEMA_INVALID",
                         &rec.winning_plugin,
                         Path::new(&rec.editor_id),
-                        format!("SoundEffect '{}' max_distance_m must be > 0", rec.editor_id),
+                        format!("Sound '{}' max_distance_m must be > 0", rec.editor_id),
                     );
                 }
                 if !volume.is_finite() || !(0.0..=1.0).contains(volume) {
@@ -1355,7 +1326,7 @@ pub fn compile_plugins(
                         "E_SCHEMA_INVALID",
                         &rec.winning_plugin,
                         Path::new(&rec.editor_id),
-                        format!("SoundEffect '{}' volume must be between 0 and 1", rec.editor_id),
+                        format!("Sound '{}' volume must be between 0 and 1", rec.editor_id),
                     );
                 }
                 if category.trim().is_empty() {
@@ -1364,7 +1335,7 @@ pub fn compile_plugins(
                         "E_SCHEMA_INVALID",
                         &rec.winning_plugin,
                         Path::new(&rec.editor_id),
-                        format!("SoundEffect '{}' category must not be empty", rec.editor_id),
+                        format!("Sound '{}' category must not be empty", rec.editor_id),
                     );
                 }
             }
@@ -1431,7 +1402,7 @@ pub fn compile_plugins(
                     );
                 }
             }
-            ResolvedRecordData::WeatherProfile {
+            ResolvedRecordData::Weather {
                 precipitation_element: Some(sym),
                 ..
             } => {
@@ -1445,7 +1416,7 @@ pub fn compile_plugins(
                     );
                 }
             }
-            ResolvedRecordData::LocationGrade {
+            ResolvedRecordData::ColorGrade {
                 ambient_rgb,
                 accent_rgb,
                 ..
@@ -1457,7 +1428,7 @@ pub fn compile_plugins(
                             "E_PBR_BOUNDS",
                             &rec.winning_plugin,
                             Path::new(&rec.editor_id),
-                            format!("LocationGrade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
+                            format!("ColorGrade RGB channel {c} outside 0..=1 in '{}'", rec.editor_id),
                         );
                     }
                 }
@@ -1935,7 +1906,7 @@ mod tests {
         .unwrap();
         fs::write(
             core.join("items/blade.yaml"),
-            "record_type: Item\nlocal_id: 0x000100\neditor_id: core:item_blade\nkeywords: []\ndata:\n  item_class: Weapon\n  mesh_archetype: blade_01\n  dimensions_m: [0.1, 0.9, 0.04]\n  parts:\n    edge:\n      material_mg: { Fe: 1200000 }\n    grip:\n      material_mg: { Cu: 200000 }\n",
+            "record_type: Item\nlocal_id: 0x000100\neditor_id: core:item_blade\ndata:\n  item_class: Weapon\n  mesh_archetype: blade_01\n  dimensions_m: [0.1, 0.9, 0.04]\n  parts:\n    edge:\n      material_mg: { Fe: 1200000 }\n    grip:\n      material_mg: { Cu: 200000 }\n",
         )
         .unwrap();
     }
@@ -1993,7 +1964,7 @@ mod tests {
         check_particle_emitter(&definition, "core", "core:particle_test", &mut errors);
 
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].code, "E_PARTICLE_EMITTER_INVALID");
+        assert_eq!(errors[0].code, "E_PARTICLE_INVALID");
     }
 
     #[test]
@@ -2130,7 +2101,7 @@ mod tests {
         .unwrap();
         fs::write(
             bad_light.join("overflow.yaml"),
-            "record_type: Keyword\nlocal_id: 0x1000\neditor_id: bad:kw_overflow\ndata:\n  label: Overflow\n",
+            "record_type: Shader\nlocal_id: 0x1000\neditor_id: bad:fx_overflow\ndata:\n  feature: Overflow\n  enabled: true\n",
         )
         .unwrap();
         fs::write(
@@ -2160,7 +2131,7 @@ mod tests {
         .unwrap();
         fs::write(
             core_dir.join("actor.yaml"),
-            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_sandbox\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_sandbox\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
         )
         .unwrap();
         fs::write(
@@ -2175,7 +2146,7 @@ mod tests {
 
         fs::write(
             core_dir.join("actor.yaml"),
-            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\nkeywords: []\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_missing\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
+            "record_type: Actor\nlocal_id: 0x000301\neditor_id: core:actor_good\ndata:\n  display_name: Good\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: program\n    program_id: sebile\n    default_posture: standing\n  scripts:\n    - id: core:script_missing\n      params: {}\n  body_parts:\n    body:\n      material_mg: { Fe: 1000000 }\n",
         )
         .unwrap();
         let (bad_rep, _) = compile_plugins(&root.join("loadorder.yaml"));
@@ -2191,7 +2162,7 @@ mod tests {
         let core_dir = root.join("core.oesm");
         fs::write(
             core_dir.join("cell_dup.yaml"),
-            "record_type: Cell\nlocal_id: 0x000310\neditor_id: core:cell_dup\nkeywords: []\ndata:\n  display_name: Dup\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 4.0, 10.0]\n  placed_refs:\n    - ref_id: \"dup_01\"\n      base: \"core:object_wall\"\n      position: [0.0, 0.0, 0.0]\n      rotation_deg: [0.0, 0.0, 0.0]\n    - ref_id: \"dup_01\"\n      base: \"core:object_wall\"\n      position: [2.0, 0.0, 0.0]\n      rotation_deg: [0.0, 0.0, 0.0]\n",
+            "record_type: Cell\nlocal_id: 0x000310\neditor_id: core:cell_dup\ndata:\n  display_name: Dup\n  interior: true\n  ambient_temp_k: 294.15\n  bounds_m: [10.0, 4.0, 10.0]\n  placed_refs:\n    - ref_id: \"dup_01\"\n      base: \"core:object_wall\"\n      position: [0.0, 0.0, 0.0]\n      rotation_deg: [0.0, 0.0, 0.0]\n    - ref_id: \"dup_01\"\n      base: \"core:object_wall\"\n      position: [2.0, 0.0, 0.0]\n      rotation_deg: [0.0, 0.0, 0.0]\n",
         )
         .unwrap();
         fs::write(

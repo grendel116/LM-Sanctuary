@@ -638,11 +638,6 @@ def _rename_editor_id_everywhere(old_id: str, new_id: str) -> int:
                 if renamed_data != doc["data"]:
                     doc["data"] = renamed_data
                     touched = True
-            if doc.get("keywords") is not None:
-                renamed_kw = _rename_scalar(doc["keywords"], old_id, new_id)
-                if renamed_kw != doc["keywords"]:
-                    doc["keywords"] = renamed_kw
-                    touched = True
         if touched:
             ypath.write_text(yaml.safe_dump(docs, sort_keys=False), encoding="utf-8")
             rewritten += 1
@@ -810,10 +805,9 @@ def _save_sparse_shader_override(feature: str, enabled: bool, settings: dict[str
 
     safe_name = "".join(ch.lower() for ch in feature if ch.isalnum() or ch in ("_", "-")) or "feature"
     override_doc = {
-        "record_type": "ShaderFeatureOverride",
+        "record_type": "Shader",
         "local_id": 0x000100 + (sum(ord(c) for c in safe_name) % 0xE00),
         "editor_id": f"user_shader_overrides:fx_{safe_name}",
-        "keywords": [],
         "data": {
             "feature": feature,
             "enabled": bool(enabled),
@@ -949,19 +943,18 @@ _ALLOWED_CREATE_TYPES = {
     "Actor",
     "Monster",
     "Skeleton",
-    "BodyPhysics",
+    "Physics",
     "Animation",
     "Light",
     "BuildingPiece",
-    "ParticleEmitter",
+    "Particle",
     "Substance",
     "Soundscape",
-    "SoundEffect",
-    "WeatherProfile",
-    "LocationGrade",
-    "WindProfile",
-    "ShaderFeatureOverride",
-    "Keyword",
+    "Sound",
+    "Weather",
+    "ColorGrade",
+    "Wind",
+    "Shader",
 }
 
 
@@ -982,7 +975,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         raw_data = body.get("data")
         if not isinstance(raw_data, dict):
             raise ValueError("'data' must be an object")
-        keywords = [str(k) for k in (body.get("keywords") or []) if str(k).strip()]
         clean_data = _clean_record_data_for_yaml(raw_data)
 
         def _do_create() -> str:
@@ -997,7 +989,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                 "record_type": record_type,
                 "local_id": local_id,
                 "editor_id": editor_id,
-                "keywords": keywords,
                 "data": clean_data,
             }
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -1011,7 +1002,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         src = by_id.get(source_id)
         if not src or src.get("deleted"):
             raise ValueError(f"Source record '{source_id}' not found")
-        if src.get("record_type") in ("ResourcePoolDef", "Cell"):
+        if src.get("record_type") == "Cell":
             raise ValueError(f"Cannot copy '{src.get('record_type')}' record from Object Window")
 
         raw_new = body.get("new_editor_id")
@@ -1029,7 +1020,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             new_editor_id = candidate
 
         clean_data = _clean_record_data_for_yaml(src.get("data") or {})
-        keywords = list(src.get("keywords") or [])
         rec_type = src["record_type"]
 
         def _do_copy() -> str:
@@ -1041,7 +1031,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                 "record_type": rec_type,
                 "local_id": local_id,
                 "editor_id": new_editor_id,
-                "keywords": keywords,
                 "data": clean_data,
             }
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -1055,7 +1044,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         target = by_id.get(editor_id)
         if not target or target.get("deleted"):
             raise ValueError(f"Record '{editor_id}' not found")
-        if target.get("record_type") in ("ResourcePoolDef", "Cell"):
+        if target.get("record_type") == "Cell":
             raise ValueError(f"Cannot delete '{target.get('record_type')}' record from Object Window")
         remove_placed_refs = bool(body.get("remove_placed_refs", True))
 
@@ -1118,8 +1107,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         if not target or target.get("deleted"):
             raise ValueError(f"Record '{editor_id}' not found")
         rec_type = str(target.get("record_type") or "")
-        if rec_type == "ResourcePoolDef":
-            raise ValueError("ResourcePoolDef records are governed by elements.yaml conservation rules")
 
         raw_data = body.get("data")
         if isinstance(raw_data, str):
@@ -1130,12 +1117,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw_data, dict):
             raise ValueError("'data' must be a JSON object")
 
-        has_keywords = "keywords" in body and body.get("keywords") is not None
-        keywords = (
-            [str(k).strip() for k in (body.get("keywords") or []) if str(k).strip()]
-            if has_keywords
-            else list(target.get("keywords") or [])
-        )
         has_disabled = "disabled" in body and body.get("disabled") is not None
         disabled_val = bool(body["disabled"]) if has_disabled else bool(target.get("disabled", False))
 
@@ -1159,7 +1140,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                     "record_type": rec_type,
                     "override": editor_id,
                     "disabled": disabled_val,
-                    "keywords": keywords,
                     "data": clean_patch,
                 }
             else:
@@ -1170,7 +1150,6 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                     "local_id": local_id,
                     "editor_id": editor_id,
                     "disabled": disabled_val,
-                    "keywords": keywords,
                     "data": clean_full,
                 }
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -1189,7 +1168,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("New Editor ID is identical to the current one")
         if new_id in by_id:
             raise ValueError(f"Editor ID '{new_id}' already exists; choose a unique Editor ID")
-        if target.get("record_type") in ("ResourcePoolDef", "Cell"):
+        if target.get("record_type") == "Cell":
             raise ValueError(f"Cannot rename '{target.get('record_type')}' record from Object Window")
         if target.get("defining_plugin") == "staging":
             defining_file = PLUGINS_DIR / "staging.oesl" / "records" / "objects" / f"{_safe_file_stem(old_id)}.yaml"
@@ -1505,7 +1484,6 @@ def oasis_ck_forge3d_update_light():
                     "record_type": "Light",
                     "local_id": local_id,
                     "editor_id": editor_id,
-                    "keywords": list(rec.get("keywords") or []),
                     "data": full_data,
                 }
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -1768,7 +1746,6 @@ def _write_animation_override_or_record(
             "record_type": "Animation",
             "local_id": local_id,
             "editor_id": editor_id,
-            "keywords": list(rec.get("keywords") or []),
             "data": data_out,
         }
     obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")

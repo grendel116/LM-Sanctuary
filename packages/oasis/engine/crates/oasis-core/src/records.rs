@@ -1,5 +1,4 @@
 use crate::form_id::FormId;
-use crate::pools::PoolBucket;
 use crate::xpbd::{AnatomyChainSpec, ClothLatticeSpec, ClothedMultipliers, RegionPresetPair, WingChainSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -303,42 +302,24 @@ pub struct AnimKeyframeRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordType {
-    Keyword,
-    ResourcePoolDef,
     Object,
     Item,
     Actor,
     Skeleton,
-    BodyPhysics,
+    Physics,
     Animation,
     Monster,
     Light,
-    ParticleEmitter,
+    Particle,
     Substance,
     Soundscape,
-    SoundEffect,
+    Sound,
     BuildingPiece,
     Cell,
-    WeatherProfile,
-    LocationGrade,
-    WindProfile,
-    ShaderFeatureOverride,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KeywordPatch {
-    #[serde(default)]
-    pub add: Vec<String>,
-    #[serde(default)]
-    pub remove: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum KeywordsAuthoring {
-    List(Vec<String>),
-    Patch(KeywordPatch),
+    Weather,
+    ColorGrade,
+    Wind,
+    Shader,
 }
 
 /// Authoring YAML record (either a new definition or a subrecord-level override).
@@ -354,7 +335,6 @@ pub struct AuthoringRecord {
     pub disabled: Option<bool>,
     #[serde(default)]
     pub deleted: Option<bool>,
-    pub keywords: Option<KeywordsAuthoring>,
     pub data: serde_json::Value,
 }
 
@@ -846,15 +826,6 @@ pub struct InlineParticle {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResolvedRecordData {
-    Keyword {
-        label: String,
-        #[serde(default)]
-        color_hex: Option<String>,
-    },
-    ResourcePoolDef {
-        bucket: PoolBucket,
-        label: String,
-    },
     Object {
         #[serde(default)]
         display_name: Option<String>,
@@ -964,7 +935,7 @@ pub enum ResolvedRecordData {
         display_name: Option<String>,
         skeleton_path: String,
     },
-    BodyPhysics {
+    Physics {
         schema_version: u32,
         clothed_multipliers: ClothedMultipliers,
         regions: BTreeMap<String, RegionPresetPair>,
@@ -1021,7 +992,7 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         heat_temp_k: Option<f32>,
     },
-    ParticleEmitter {
+    Particle {
         definition: ParticleEmitterDef,
     },
     Substance {
@@ -1037,7 +1008,7 @@ pub enum ResolvedRecordData {
         #[serde(default = "default_crossfade_s")]
         crossfade_s: f32,
     },
-    SoundEffect {
+    Sound {
         clip_path: String,
         #[serde(default)]
         pitch_jitter: f32,
@@ -1070,7 +1041,7 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         linked_cells: Vec<String>,
     },
-    WeatherProfile {
+    Weather {
         sky_rayleigh: f32,
         sky_mie: f32,
         #[serde(default)]
@@ -1081,7 +1052,7 @@ pub enum ResolvedRecordData {
         wind_speed_mps: f32,
         gust_variance: f32,
     },
-    LocationGrade {
+    ColorGrade {
         exposure: f32,
         bloom_threshold: f32,
         bloom_intensity: f32,
@@ -1094,14 +1065,14 @@ pub enum ResolvedRecordData {
         accent_rgb: [f32; 3],
         contrast: f32,
     },
-    WindProfile {
+    Wind {
         mesh_archetype: String,
         bend_sensitivity: f32,
         trunk_gust_influence: f32,
         transient_wind_influence: f32,
         leaf_transient_flutter_max: f32,
     },
-    ShaderFeatureOverride {
+    Shader {
         feature: String,
         enabled: bool,
         #[serde(default)]
@@ -1116,7 +1087,6 @@ pub struct ResolvedRecord {
     pub record_type: RecordType,
     pub disabled: bool,
     pub deleted: bool,
-    pub keywords: Vec<String>,
     pub defining_plugin: String,
     pub winning_plugin: String,
     pub override_chain: Vec<String>,
@@ -1249,7 +1219,7 @@ mod tests {
         );
 
         let effect: ResolvedRecordData = serde_json::from_value(serde_json::json!({
-            "kind": "sound_effect",
+            "kind": "sound",
             "clip_path": "sound/effects/barefoot_slap.wav",
             "pitch_jitter": 0.04,
             "max_distance_m": 18.0,
@@ -1259,7 +1229,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             &effect,
-            ResolvedRecordData::SoundEffect { category, .. } if category == "footstep"
+            ResolvedRecordData::Sound { category, .. } if category == "footstep"
         ));
 
         let cell: ResolvedRecordData = serde_json::from_value(serde_json::json!({

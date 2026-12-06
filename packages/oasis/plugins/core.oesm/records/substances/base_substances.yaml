@@ -1,7 +1,6 @@
 - record_type: "Substance"
   local_id: 0x000801
   editor_id: "core:substance_water"
-  keywords: []
   data:
     definition:
       state: fluid
@@ -14,7 +13,6 @@
 - record_type: "Substance"
   local_id: 0x000802
   editor_id: "core:substance_sand"
-  keywords: []
   data:
     definition:
       state: granular

@@ -943,7 +943,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     shaderDockPane.hidden = !st.shaderDockOpen;
     if (st.shaderDockOpen) {
       const shaderFeatures = records
-        .filter((r) => r.record_type === 'ShaderFeatureOverride')
+        .filter((r) => r.record_type === 'Shader')
         .map((r) => ({
           editor_id: r.editor_id,
           feature: r.data?.feature || r.editor_id,
@@ -1001,7 +1001,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       contextMenuEl.style.left = `${Math.max(8, cm.x || 120)}px`;
       contextMenuEl.style.top = `${Math.max(8, cm.y || 120)}px`;
       const targetRec = cm.editorId ? records.find((r) => r.editor_id === cm.editorId) || null : null;
-      const mutable = Boolean(targetRec && targetRec.record_type !== 'Cell' && targetRec.record_type !== 'ResourcePoolDef');
+      const mutable = Boolean(targetRec && targetRec.record_type !== 'Cell');
       const placeable = isPlaceableRecord(targetRec);
       const addCtxItem = (label, actionId, disabled, onClick) => {
         const b = doc.createElement('button');

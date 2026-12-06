@@ -65,8 +65,8 @@ function buildMenus(state, actions) {
         { type: 'sep' },
         { label: 'Active Cell Properties...', onSelect: actions.inspectActiveCell },
         { label: '3D Modeling Pipeline (MCP / Terrain / TRELLIS)...', onSelect: actions.openModelingPipeline },
-        { label: 'Weather Profiles', onSelect: () => actions.filterCategory('WeatherProfile') },
-        { label: 'Location Grades', onSelect: () => actions.filterCategory('LocationGrade') },
+        { label: 'Weather', onSelect: () => actions.filterCategory('Weather') },
+        { label: 'Color Grades', onSelect: () => actions.filterCategory('ColorGrade') },
       ],
     },
     {
@@ -99,7 +99,7 @@ function buildMenus(state, actions) {
         { label: 'Shaders Dock', checked: Boolean(state.shaderDockOpen), onSelect: actions.toggleShaderDock },
         { label: 'A/B Shader Bypass', shortcut: 'Num *', checked: Boolean(state.abBypass), onSelect: actions.toggleBypass },
         { label: 'Spells', onSelect: () => actions.filterCategory('Spell') },
-        { label: 'Shader Feature Overrides', onSelect: () => actions.filterCategory('ShaderFeatureOverride') },
+        { label: 'Shaders', onSelect: () => actions.filterCategory('Shader') },
       ],
     },
   ];

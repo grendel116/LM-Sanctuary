@@ -1,7 +1,6 @@
 - record_type: "BuildingPiece"
   local_id: 0x000101
   editor_id: "core:object_stone_chamber_floor"
-  keywords: ["core:kw_architecture"]
   data:
     display_name: "Sanctuary Stone Chamber"
     building_role: "floor"
@@ -40,7 +39,6 @@
 - record_type: "Object"
   local_id: 0x000102
   editor_id: "core:object_basalt_pillar"
-  keywords: ["core:kw_architecture"]
   data:
     display_name: "Basalt Pillar"
     mesh_archetype: "pillar_octagonal"
@@ -53,7 +51,6 @@
 - record_type: "Object"
   local_id: 0x000107
   editor_id: "core:object_lounge"
-  keywords: ["core:kw_furniture"]
   data:
     display_name: "Velvet Lounge"
     mesh_archetype: "lounge"
@@ -96,7 +93,6 @@
 - record_type: "Object"
   local_id: 0x00010A
   editor_id: "core:object_stone_door"
-  keywords: ["core:kw_architecture"]
   data:
     display_name: "Sealed Stone Door"
     mesh_archetype: "stone_door"
@@ -114,7 +110,6 @@
 - record_type: "Object"
   local_id: 0x000506
   editor_id: "core:object_ember_brazier"
-  keywords: ["core:kw_heat_source", "core:kw_luminous"]
   data:
     display_name: "Iron Brazier"
     mesh_archetype: "brazier_pedestal"
@@ -154,7 +149,6 @@
 - record_type: "Object"
   local_id: 0x000507
   editor_id: "core:object_wall_sconce"
-  keywords: ["core:kw_furniture"]
   data:
     display_name: "Wall Sconce"
     mesh_archetype: "wall_sconce"
@@ -175,7 +169,6 @@
 - record_type: "Object"
   local_id: 0x00010B
   editor_id: "core:object_display_mount"
-  keywords: ["core:kw_furniture"]
   data:
     display_name: "Weapon Display Mount"
     mesh_archetype: "display_mount"

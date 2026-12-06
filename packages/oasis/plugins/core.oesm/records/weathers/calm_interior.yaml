@@ -1,7 +1,6 @@
-- record_type: "WeatherProfile"
+- record_type: "Weather"
   local_id: 0x000301
   editor_id: "core:weather_still_sanctuary"
-  keywords: []
   data:
     sky_rayleigh: 0.45
     sky_mie: 0.35
@@ -10,10 +9,9 @@
     precipitation_rate: 0.0
     wind_speed_mps: 0.35
     gust_variance: 0.08
-- record_type: "WindProfile"
+- record_type: "Wind"
   local_id: 0x000302
   editor_id: "core:wind_calm_indoor"
-  keywords: []
   data:
     mesh_archetype: "cushion_tassel"
     bend_sensitivity: 0.4

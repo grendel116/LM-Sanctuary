@@ -1,4 +1,4 @@
-record_type: BodyPhysics
+record_type: Physics
 local_id: 0x00090B
 editor_id: core:body_physics_humanoid
 data:

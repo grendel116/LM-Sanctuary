@@ -18,7 +18,6 @@ const monsterRec = {
   editor_id: 'core:monster_pool_slime',
   form_id: 12345,
   record_type: 'Monster',
-  keywords: [],
   data: { mesh_path: 'meshes/monsters/pool_slime.glb' },
 };
 

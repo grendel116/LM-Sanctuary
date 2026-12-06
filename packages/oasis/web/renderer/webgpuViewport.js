@@ -434,7 +434,7 @@ function buildGridAndPlacementWireframe(state, placementEditorId, placementRecor
       pushSeg(x1, y + 0.012, z0, x1, y + 0.012, z1, color);
       pushSeg(x1, y + 0.012, z1, x0, y + 0.012, z1, color);
       pushSeg(x0, y + 0.012, z1, x0, y + 0.012, z0, color);
-    } else if (placementRecord.recordType === 'ParticleEmitter') {
+    } else if (placementRecord.recordType === 'Particle') {
       const color = [0.22, 0.62, 1.0];
       pushSeg(pos[0] - 0.12, y + 0.012, pos[2], pos[0] + 0.12, y + 0.012, pos[2], color);
       pushSeg(pos[0], y + 0.012, pos[2] - 0.12, pos[0], y + 0.012, pos[2] + 0.12, color);

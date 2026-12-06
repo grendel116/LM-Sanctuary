@@ -135,7 +135,7 @@ impl AudioEngine {
                         },
                     );
                 }
-                ResolvedRecordData::SoundEffect {
+                ResolvedRecordData::Sound {
                     clip_path,
                     pitch_jitter,
                     max_distance_m,

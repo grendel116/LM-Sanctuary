@@ -1,7 +1,6 @@
 - record_type: "Item"
   local_id: 0x000C17
   editor_id: "core:item_potion_health"
-  keywords: []
   data:
     display_name: "Potion of Health"
     item_class: "Consumable"
@@ -21,7 +20,6 @@
 - record_type: "Item"
   local_id: 0x000C18
   editor_id: "core:item_potion_magic"
-  keywords: []
   data:
     display_name: "Potion of Magic"
     item_class: "Consumable"
@@ -41,7 +39,6 @@
 - record_type: "Item"
   local_id: 0x000C19
   editor_id: "core:item_potion_stamina"
-  keywords: []
   data:
     display_name: "Potion of Stamina"
     item_class: "Consumable"
@@ -61,7 +58,6 @@
 - record_type: "Item"
   local_id: 0x000C1A
   editor_id: "core:item_potion_eagle_eye"
-  keywords: []
   data:
     display_name: "Elixir of Arrow Recovery"
     item_class: "Consumable"
@@ -82,7 +78,6 @@
 - record_type: "Item"
   local_id: 0x000C1B
   editor_id: "core:item_spellbook_mend"
-  keywords: []
   data:
     display_name: "Spell Tome: Sanctuary Mend"
     item_class: "Consumable"
@@ -103,7 +98,6 @@
 - record_type: "Item"
   local_id: 0x000C1C
   editor_id: "core:item_poison_venom"
-  keywords: []
   data:
     display_name: "Sanctuary Venom"
     item_class: "Consumable"

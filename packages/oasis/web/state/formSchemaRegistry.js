@@ -6,7 +6,7 @@ export const TREE_GROUPS = [
   {
     id: 'Actors',
     label: 'Actors',
-    children: ['Actor', 'Monster', 'Skeleton', 'BodyPhysics', 'Animation'],
+    children: ['Actor', 'Monster', 'Skeleton', 'Physics', 'Animation'],
   },
   {
     id: 'Items',
@@ -16,7 +16,7 @@ export const TREE_GROUPS = [
   {
     id: 'Audio',
     label: 'Audio',
-    children: ['Soundscape', 'SoundEffect'],
+    children: ['Soundscape', 'Sound'],
   },
   {
     id: 'WorldObjects',
@@ -26,17 +26,12 @@ export const TREE_GROUPS = [
   {
     id: 'WorldData',
     label: 'WorldData',
-    children: ['Cell', 'WeatherProfile', 'LocationGrade', 'WindProfile'],
+    children: ['Cell', 'Weather', 'ColorGrade', 'Wind'],
   },
   {
     id: 'SpecialEffect',
     label: 'SpecialEffect',
-    children: ['ParticleEmitter', 'Substance', 'ShaderFeatureOverride'],
-  },
-  {
-    id: 'WorldSystems',
-    label: 'WorldSystems',
-    children: ['Keyword'],
+    children: ['Particle', 'Substance', 'Shader'],
   },
   {
     id: 'Scripts',
@@ -52,7 +47,7 @@ export const PLACEABLE_RECORD_TYPES = new Set([
   'Monster',
   'Light',
   'BuildingPiece',
-  'ParticleEmitter',
+  'Particle',
 ]);
 
 export const CREATE_CATEGORIES = [
@@ -66,23 +61,22 @@ export const CREATE_CATEGORIES = [
   'Actor',
   'Monster',
   'Skeleton',
-  'BodyPhysics',
+  'Physics',
   'Animation',
-  'ParticleEmitter',
+  'Particle',
   'Substance',
   'Soundscape',
-  'SoundEffect',
-  'WeatherProfile',
-  'LocationGrade',
-  'WindProfile',
-  'ShaderFeatureOverride',
-  'Keyword',
+  'Sound',
+  'Weather',
+  'ColorGrade',
+  'Wind',
+  'Shader',
 ];
 
 const f = (key, type, doc, opts = {}) => ({ key, type, doc, ...opts });
 
 export const FORM_SCHEMAS = {
-  ParticleEmitter: {
+  Particle: {
     summary: 'Unified gravity- and collision-aware particle/fluid emitter (no Basins needed).',
     template: {
       definition: {
@@ -115,10 +109,10 @@ export const FORM_SCHEMAS = {
       f('definition.restitution', 'number', 'Bounce elasticity (0..1)'),
       f('definition.friction', 'number', 'Surface slide damping (0..1)'),
       f('definition.substance', 'form_ref', 'Optional Substance form', { refType: 'Substance' }),
-      f('definition.impact_emitter', 'form_ref', 'Sub-emitter on KillOnHit', { refType: 'ParticleEmitter' }),
+      f('definition.impact_emitter', 'form_ref', 'Sub-emitter on KillOnHit', { refType: 'Particle' }),
     ],
   },
-  SoundEffect: {
+  Sound: {
     summary: 'One-shot 3D attenuated WAV sound effect grouped by category.',
     template: {
       clip_path: 'sound/effects/barefoot_slap.wav',
@@ -151,7 +145,7 @@ export const FORM_SCHEMAS = {
     ],
   },
   Substance: {
-    summary: 'Element-conserving physical material (fluid or granular) referenced by ParticleEmitters.',
+    summary: 'Element-conserving physical material (fluid or granular) referenced by Particles.',
     template: {
       definition: {
         state: 'fluid',
@@ -167,7 +161,7 @@ export const FORM_SCHEMAS = {
       f('definition', 'object', 'Substance physical properties', { required: true }),
     ],
   },
-  WindProfile: {
+  Wind: {
     summary: 'Foliage and cloth wind gust parameters.',
     template: {
       mesh_archetype: 'foliage',
@@ -181,12 +175,7 @@ export const FORM_SCHEMAS = {
       f('bend_sensitivity', 'number', 'Primary sway sensitivity', { required: true }),
     ],
   },
-  Keyword: {
-    summary: 'Tag token (KYWD) shared across Items and Objects.',
-    template: { label: 'Custom Keyword' },
-    fields: [f('label', 'string', 'Human-readable tag label', { required: true })],
-  },
-  WeatherProfile: {
+  Weather: {
     summary: 'Atmosphere scattering, precipitation, and wind speed settings.',
     template: { sky_rayleigh: 0.45, sky_mie: 0.18, precipitation_rate: 0.0, wind_speed_mps: 1.2, gust_variance: 0.25 },
     fields: [
@@ -195,7 +184,7 @@ export const FORM_SCHEMAS = {
       f('wind_speed_mps', 'number', 'Wind speed m/s', { required: true }),
     ],
   },
-  LocationGrade: {
+  ColorGrade: {
     summary: 'Color grading, bloom, fog, and ambient light profile.',
     template: { exposure: 1.0, bloom_threshold: 0.95, bloom_intensity: 0.42, fog_density: 0.014, ambient_rgb: [0.02, 0.024, 0.04], accent_rgb: [0.66, 0.33, 0.97], contrast: 1.06 },
     fields: [
@@ -203,7 +192,7 @@ export const FORM_SCHEMAS = {
       f('contrast', 'number', 'Post contrast', { required: true }),
     ],
   },
-  ShaderFeatureOverride: {
+  Shader: {
     summary: 'Toggle and tune a WGSL shader feature.',
     template: { feature: 'custom_feature', enabled: true, settings: {} },
     fields: [
@@ -221,7 +210,7 @@ export const FORM_SCHEMAS = {
     template: { display_name: 'Custom Skeleton', skeleton_path: 'meshes/actors/humanoid/skeleton.yaml' },
     fields: [f('skeleton_path', 'string', 'VFS path to skeleton.yaml', { required: true })],
   },
-  BodyPhysics: {
+  Physics: {
     summary: 'XPBD softbody, wing, and cloth simulation parameters.',
     template: {
       schema_version: 1,

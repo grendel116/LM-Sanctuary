@@ -1,7 +1,6 @@
-- record_type: "ParticleEmitter"
+- record_type: "Particle"
   local_id: 0x00010D
   editor_id: "core:particle_candle_flame"
-  keywords: ["core:kw_luminous"]
   data:
     definition:
       emission_rate_hz: 32.0
@@ -17,10 +16,9 @@
       temperature_k: 760.0
       collision_policy: none
       max_particles: 24
-- record_type: "ParticleEmitter"
+- record_type: "Particle"
   local_id: 0x00011C
   editor_id: "core:particle_brazier_flame"
-  keywords: ["core:kw_luminous", "core:kw_heat_source"]
   data:
     definition:
       emission_rate_hz: 9.0
@@ -36,10 +34,9 @@
       temperature_k: 850.0
       collision_policy: none
       max_particles: 16
-- record_type: "ParticleEmitter"
+- record_type: "Particle"
   local_id: 0x000810
   editor_id: "core:particle_water_splash"
-  keywords: []
   data:
     definition:
       emission_rate_hz: 0.0
@@ -61,10 +58,9 @@
       particle_radius_m: 0.016
       substance: "core:substance_water"
       max_particles: 64
-- record_type: "ParticleEmitter"
+- record_type: "Particle"
   local_id: 0x000811
   editor_id: "core:particle_water_spout"
-  keywords: []
   data:
     definition:
       emission_rate_hz: 28.0
@@ -86,10 +82,9 @@
       particle_radius_m: 0.018
       substance: "core:substance_water"
       max_particles: 64
-- record_type: "ParticleEmitter"
+- record_type: "Particle"
   local_id: 0x000812
   editor_id: "core:particle_arrow_poof"
-  keywords: ["core:kw_luminous"]
   data:
     definition:
       emission_rate_hz: 0.0

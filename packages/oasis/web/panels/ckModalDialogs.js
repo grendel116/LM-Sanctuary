@@ -79,7 +79,7 @@ function renderFormInspector(
   }
 
   const fe = state.formEditor || {};
-  const isEditable = rec.record_type !== 'ResourcePoolDef';
+  const isEditable = true;
   const canRevert = rec.winning_plugin === 'staging' && rec.defining_plugin !== 'staging';
   const cleanData = { ...(rec.data || {}) };
   delete cleanData.kind;
@@ -103,7 +103,7 @@ function renderFormInspector(
     const valSpan = doc.createElement('span');
     valSpan.textContent = rec.editor_id;
     idHost.appendChild(valSpan);
-    if (rec.record_type !== 'ResourcePoolDef' && rec.record_type !== 'Cell') {
+    if (rec.record_type !== 'Cell') {
       const editBtn = doc.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'oasis-btn oasis-btn-xs';
@@ -242,7 +242,6 @@ function renderFormInspector(
         await onSaveForm?.({
           editor_id: rec.editor_id,
           data: parsedData,
-          keywords: rec.keywords || [],
           disabled: Boolean(rec.disabled),
         });
       } catch (err) {
@@ -622,10 +621,9 @@ function normalizeCreateCategory(cat) {
   if (CREATE_CATEGORIES.includes(cat)) return cat;
   if (cat === 'Actors') return 'Actor';
   if (cat === 'Magic') return 'Spell';
-  if (cat === 'Audio') return 'SoundEffect';
-  if (cat === 'WorldData') return 'WeatherProfile';
-  if (cat === 'SpecialEffect') return 'ParticleEmitter';
-  if (cat === 'WorldSystems') return 'Keyword';
+  if (cat === 'Audio') return 'Sound';
+  if (cat === 'WorldData') return 'Weather';
+  if (cat === 'SpecialEffect') return 'Particle';
   if (cat === 'Items') return 'Weapon';
   return 'Object';
 }
