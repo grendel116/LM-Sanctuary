@@ -418,7 +418,7 @@ function buildGridAndPlacementWireframe(state, placementEditorId, placementRecor
   if (placementEditorId && placementRecord) {
     const pos = placementRecord.position || [0, 0, 0];
     const y = (Number(state.activePlane) || 0) * 3.0;
-    if (placementRecord.recordType === 'BuildingPiece') {
+    if (placementRecord.recordType === 'Prefab') {
       const span = Array.isArray(placementRecord.tileSpan) ? placementRecord.tileSpan : [1, 1];
       const flags = Number(placementRecord.collisionFlags) || 0;
       const solid = (flags & 1) !== 0 || (flags & (1 << 7)) !== 0;
@@ -549,7 +549,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     if (
       rec?.record_type === 'Item' ||
       rec?.record_type === 'Object' ||
-      rec?.record_type === 'BuildingPiece' ||
+      rec?.record_type === 'Prefab' ||
       rec?.record_type === 'Monster'
     ) {
       const hints = computePartMaterialHints(rec.data?.parts);
@@ -1109,7 +1109,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     } else if (
       base.record_type === 'Item' ||
       base.record_type === 'Object' ||
-      base.record_type === 'BuildingPiece'
+      base.record_type === 'Prefab'
     ) {
       const isItem = base.record_type === 'Item';
       const hints = computePartMaterialHints(base.data?.parts);

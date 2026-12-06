@@ -1,6 +1,6 @@
 record_type: Physics
 local_id: 0x00090B
-editor_id: core:body_physics_humanoid
+editor_id: core:physics_humanoid
 data:
   schema_version: 1
   clothed_multipliers:

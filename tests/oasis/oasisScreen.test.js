@@ -367,7 +367,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
           {
             form_id: '0x00000103',
             editor_id: 'core:building_piece_window',
-            record_type: 'BuildingPiece',
+            record_type: 'Prefab',
             override_chain: ['core'],
             data: {
               building_role: 'Wall',
@@ -394,13 +394,13 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     });
 
     // 1. Object Window tree collapse/expand works even when group is already selected;
-    //    Furniture/BuildingPiece leaves are consolidated into Object and Architecture.
+    //    Furniture/BuildingPiece leaves are consolidated into Object and Prefab.
     host.querySelector('[data-oasis-category="WorldObjects"]').click();
     assert.ok(host.querySelector('[data-oasis-category="Object"]'));
-    assert.ok(host.querySelector('[data-oasis-category="Architecture"]'));
+    assert.ok(host.querySelector('[data-oasis-category="Prefab"]'));
     assert.equal(host.querySelector('[data-oasis-category="Furniture"]'), null);
     assert.equal(host.querySelector('[data-oasis-category="BuildingPiece"]'), null);
-    host.querySelector('[data-oasis-category="Architecture"]').click();
+    host.querySelector('[data-oasis-category="Prefab"]').click();
     assert.ok(host.textContent.includes('core:building_piece_window'));
     host.querySelector('[data-oasis-category="Object"]').click();
     assert.ok(host.textContent.includes('core:item_plush_cushion'));

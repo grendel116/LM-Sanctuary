@@ -818,7 +818,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       isoRec &&
         (isoRec.record_type === 'Item' ||
           isoRec.record_type === 'Object' ||
-          isoRec.record_type === 'BuildingPiece' ||
+          isoRec.record_type === 'Prefab' ||
           isoRec.record_type === 'Light' ||
           isoRec.record_type === 'Animation')
     );
@@ -1025,7 +1025,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         targetRec &&
           (targetRec.record_type === 'Item' ||
             targetRec.record_type === 'Object' ||
-            targetRec.record_type === 'BuildingPiece' ||
+            targetRec.record_type === 'Prefab' ||
             targetRec.record_type === 'Light' ||
             targetRec.record_type === 'Animation')
       );

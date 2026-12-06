@@ -314,7 +314,7 @@ pub enum RecordType {
     Substance,
     Soundscape,
     Sound,
-    BuildingPiece,
+    Prefab,
     Cell,
     Weather,
     ColorGrade,
@@ -879,7 +879,7 @@ pub enum ResolvedRecordData {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
     },
-    BuildingPiece {
+    Prefab {
         #[serde(default)]
         display_name: Option<String>,
         building_role: BuildingRole,
@@ -1150,9 +1150,9 @@ mod tests {
     }
 
     #[test]
-    fn building_piece_roundtrip() {
+    fn prefab_roundtrip() {
         let data = serde_json::json!({
-            "kind": "building_piece",
+            "kind": "prefab",
             "display_name": "Wall Segment",
             "building_role": "wall",
             "collision_flags": SOLID_OBJECT | BLOCKS_PROJECTILE | WALL_NORTH,
@@ -1164,7 +1164,7 @@ mod tests {
         });
         let parsed: ResolvedRecordData = serde_json::from_value(data.clone()).unwrap();
         match &parsed {
-            ResolvedRecordData::BuildingPiece {
+            ResolvedRecordData::Prefab {
                 building_role,
                 collision_flags,
                 walk_surface,
@@ -1178,7 +1178,7 @@ mod tests {
         }
         // Round-trip through JSON keeps the shape (defaults always serialize).
         let back: serde_json::Value = serde_json::to_value(&parsed).unwrap();
-        assert_eq!(back["kind"], "building_piece");
+        assert_eq!(back["kind"], "prefab");
         assert_eq!(back["collision_flags"], 7);
         assert_eq!(back["tile_span"], serde_json::json!([1, 1]));
         assert_eq!(back["walk_surface"], serde_json::Value::Null);

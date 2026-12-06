@@ -668,7 +668,7 @@ mod tests {
             base_editor_id: "core:bldg_wall_segment_2m".to_string(),
             form_id: oasis_core::form_id::FormId(0x01010100),
             display_name: ref_id.to_string(),
-            kind: "BuildingPiece:Wall".to_string(),
+            kind: "Prefab:Wall".to_string(),
             mesh_archetype: "wall".to_string(),
             mesh_path: None,
             skeleton_path: None,

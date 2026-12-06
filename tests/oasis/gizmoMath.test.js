@@ -51,7 +51,7 @@ test('screenPointToWorldRay unprojects Reverse-Z NDC center to camera forward di
 
 test('pickPlacedRef selects props over chamber floor and skips disabled refs', () => {
   const recordsById = new Map([
-    ['core:arch_floor', { record_type: 'Item', data: { item_class: 'Architecture', mesh_path: 'meshes/arch/chamber_floor.obj' } }],
+    ['core:arch_floor', { record_type: 'Item', data: { item_class: 'Prefab', mesh_path: 'meshes/arch/chamber_floor.obj' } }],
     ['core:item_plush_cushion', { record_type: 'Item', data: { item_class: 'Furniture', mesh_path: 'meshes/furniture/plush_cushion.obj' } }],
   ]);
   const refs = [

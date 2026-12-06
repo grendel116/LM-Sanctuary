@@ -946,7 +946,7 @@ _ALLOWED_CREATE_TYPES = {
     "Physics",
     "Animation",
     "Light",
-    "BuildingPiece",
+    "Prefab",
     "Particle",
     "Substance",
     "Soundscape",

@@ -1,4 +1,4 @@
-- record_type: "BuildingPiece"
+- record_type: "Prefab"
   local_id: 0x000101
   editor_id: "core:object_stone_chamber_floor"
   data:

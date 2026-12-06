@@ -16,7 +16,7 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
   - When `winning_file` points to a user-imported `.glb` override (e.g. `staging.oesl/meshes/forged/*.glb`) and the user asks to fix its proportions, scale, or orientation, normalize/repair the imported `.glb` in place (merge multi-mesh primitives, apply scale/rotation, ensure every `bufferView` has `byteOffset`) rather than deleting/reverting the user's import back to the procedural fallback unless the user explicitly asks to revert.
 - **Edit or Create Non-Destructively (`staging.oesl`)**:
   - `oasis_engine(command="save_form", form_or_editor_id="<ns:id>", data={...}, keywords=[...], disabled=False)` writes a clean override into `packages/oasis/plugins/staging.oesl/records/{objects,cells}/`, validates & compiles `data/oasis/world.opak` atomically (rolling back on schema or conservation errors), and refreshes the Oasis Builder UI automatically when your turn finishes.
-  - Pass `create=True, record_type="Item"|"Actor"|"Animation"|"Light"|"BehaviorPackage"|"Keyword"|"ShaderFeatureOverride"` to mint a new Form (`staging:<id>`).
+  - Pass `create=True, record_type="Item"|"Object"|"Prefab"|"Actor"|"Monster"|"Skeleton"|"Physics"|"Animation"|"Light"|"Particle"|"Substance"|"Soundscape"|"Sound"|"Weather"|"ColorGrade"|"Wind"|"Shader"` to mint a new Form (`staging:<id>`).
   - `oasis_engine(command="revert_form", form_or_editor_id="<ns:id>")` removes any `staging.oesl` override and restores master values.
   - `oasis_engine(command="update_cell_ref", cell_id="sanctuary:cell_sanctuary_pool", ref_id="...", base_editor_id="...", target_pos=[x,y,z], rotation_deg=[rx,ry,rz], scale=1.0)` places or moves cell references.
 - **Direct Master Edits (`file_editor`)**:

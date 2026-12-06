@@ -162,7 +162,7 @@ impl AudioEngine {
             let activators = match &record.data {
                 ResolvedRecordData::Object { activators, .. }
                 | ResolvedRecordData::Item { activators, .. }
-                | ResolvedRecordData::BuildingPiece { activators, .. } => activators,
+                | ResolvedRecordData::Prefab { activators, .. } => activators,
                 _ => continue,
             };
             for activator in resolve_activator_attachments(activators, records)? {

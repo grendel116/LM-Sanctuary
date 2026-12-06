@@ -39,7 +39,7 @@ params:
     default: 0.45
   - key: cast_particle_emitter
     type: form_ref
-    ref_type: ParticleEmitter
+    ref_type: Particle
     doc: Particle emitter spawned on cast
     default: "core:particle_candle_flame"
 ---*/

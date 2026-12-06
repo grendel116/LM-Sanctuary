@@ -76,8 +76,6 @@ function buildMenus(state, actions) {
         { label: 'Actor Forms', onSelect: () => actions.filterCategory('Actor') },
         { label: 'Monsters (Slimes, Wisps)', onSelect: () => actions.filterCategory('Monster') },
         { label: 'Animation Forms (3D Studio)', onSelect: () => actions.filterCategory('Animation') },
-        { label: 'Behavior Packages', onSelect: () => actions.filterCategory('BehaviorPackage') },
-        { label: 'Behavior Actions', onSelect: () => actions.filterCategory('BehaviorAction') },
         { label: 'Actor SLM Sidecar (:8082)...', onSelect: actions.openSlmSidecar },
         { label: 'Humanoid Skeleton & Animations...', onSelect: actions.openCharacterRig },
         { label: 'Inspect Embodied Actor (Sebile)...', onSelect: actions.openActorPerceive },
@@ -98,7 +96,7 @@ function buildMenus(state, actions) {
       items: [
         { label: 'Shaders Dock', checked: Boolean(state.shaderDockOpen), onSelect: actions.toggleShaderDock },
         { label: 'A/B Shader Bypass', shortcut: 'Num *', checked: Boolean(state.abBypass), onSelect: actions.toggleBypass },
-        { label: 'Spells', onSelect: () => actions.filterCategory('Spell') },
+        { label: 'Spells', onSelect: () => actions.filterCategory('Script:Spell') },
         { label: 'Shaders', onSelect: () => actions.filterCategory('Shader') },
       ],
     },

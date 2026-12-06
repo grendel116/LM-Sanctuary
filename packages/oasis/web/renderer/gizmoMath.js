@@ -257,11 +257,11 @@ export function estimateRecordLocalBounds(baseRecord) {
     }
     return { min: [-0.18, -0.18, -0.18], max: [0.18, 0.18, 0.18], isEnvironmentShell: false };
   }
-  if (baseRecord.record_type === 'Item' || baseRecord.record_type === 'Object') {
+  if (baseRecord.record_type === 'Item' || baseRecord.record_type === 'Object' || baseRecord.record_type === 'Prefab') {
     const cls = baseRecord.data?.item_class;
     const mpath = String(baseRecord.data?.mesh_path || '').toLowerCase();
     const isFloor =
-      (baseRecord.record_type === 'Object' || cls === 'Architecture') &&
+      (baseRecord.record_type === 'Object' || baseRecord.record_type === 'Prefab' || cls === 'Prefab') &&
       (mpath.includes('floor') || String(baseRecord.editor_id || '').includes('floor'));
     const dims = baseRecord.data?.dimensions_m;
     if (Array.isArray(dims) && dims.length >= 3) {
@@ -279,7 +279,7 @@ export function estimateRecordLocalBounds(baseRecord) {
     if (cls === 'Weapon') {
       return { min: [-0.18, -0.68, -0.12], max: [0.18, 0.68, 0.12], isEnvironmentShell: false };
     }
-    if (cls === 'Architecture') {
+    if (cls === 'Prefab' || baseRecord.record_type === 'Prefab') {
       if (mpath.includes('pillar')) {
         return { min: [-0.55, -2.6, -0.55], max: [0.55, 2.6, 0.55], isEnvironmentShell: false };
       }

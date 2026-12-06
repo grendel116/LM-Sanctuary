@@ -11,7 +11,7 @@ export const TREE_GROUPS = [
   {
     id: 'Items',
     label: 'Items',
-    children: ['Weapon', 'Armor', 'Consumable', 'Ammo'],
+    children: ['Weapon', 'Armor', 'Potion', 'Book', 'Ammo'],
   },
   {
     id: 'Audio',
@@ -21,7 +21,7 @@ export const TREE_GROUPS = [
   {
     id: 'WorldObjects',
     label: 'WorldObjects',
-    children: ['Object', 'Architecture', 'Light'],
+    children: ['Object', 'Prefab', 'Light'],
   },
   {
     id: 'WorldData',
@@ -46,16 +46,17 @@ export const PLACEABLE_RECORD_TYPES = new Set([
   'Actor',
   'Monster',
   'Light',
-  'BuildingPiece',
+  'Prefab',
   'Particle',
 ]);
 
 export const CREATE_CATEGORIES = [
   'Object',
-  'Architecture',
+  'Prefab',
   'Weapon',
   'Armor',
-  'Consumable',
+  'Potion',
+  'Book',
   'Ammo',
   'Light',
   'Actor',

@@ -616,11 +616,9 @@ function renderControlsMap(doc, bodyEl, state) {
 }
 
 function normalizeCreateCategory(cat) {
-  if (cat === 'BuildingPiece') return 'Architecture';
   if (cat === 'Furniture') return 'Object';
   if (CREATE_CATEGORIES.includes(cat)) return cat;
   if (cat === 'Actors') return 'Actor';
-  if (cat === 'Magic') return 'Spell';
   if (cat === 'Audio') return 'Sound';
   if (cat === 'WorldData') return 'Weather';
   if (cat === 'SpecialEffect') return 'Particle';
@@ -763,9 +761,9 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       return;
     }
 
-    if (cat === 'Architecture') {
+    if (cat === 'Prefab') {
       const defaults = {
-        display_name: 'Custom Building Piece',
+        display_name: 'Custom Prefab',
         building_role: 'wall',
         collision_flags: 135,
         tile_span: [1, 1],
@@ -785,28 +783,21 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       ta.value = JSON.stringify(defaults, null, 2);
       fieldsHost.appendChild(ta);
       activeCollector = () => ({
-        record_type: 'BuildingPiece',
+        record_type: 'Prefab',
         data: JSON.parse(ta.value || '{}'),
       });
       return;
     }
 
-    if (cat === 'Object' || cat === 'Activator') {
-      const defaults =
-        cat === 'Object'
-          ? {
-              display_name: 'Custom Object',
-              mesh_archetype: 'box',
-              dimensions_m: [1.0, 1.0, 1.0],
-              collision_flags: 3,
-              parts: {},
-              activators: [],
-            }
-          : {
-              activator_kind: 'sit',
-              posture: 'sitting_lounge',
-              prompt: 'Sit',
-            };
+    if (cat === 'Object') {
+      const defaults = {
+        display_name: 'Custom Object',
+        mesh_archetype: 'box',
+        dimensions_m: [1.0, 1.0, 1.0],
+        collision_flags: 3,
+        parts: {},
+        activators: [],
+      };
       const ta = doc.createElement('textarea');
       ta.className = 'oasis-code-block';
       ta.style.minBlockSize = '140px';
@@ -1001,7 +992,7 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
       return;
     }
 
-    // Item categories: Furniture, Architecture, Weapon, Armor
+    // Item categories: Weapon, Armor, Potion, Book, Ammo
     const meshSel = doc.createElement('select');
     meshSel.className = 'oasis-shader-input';
     meshSel.dataset.field = 'create-mesh';

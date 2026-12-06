@@ -2,10 +2,9 @@ import { formatFormIdHex } from '#oasis/state/oasisStore.js';
 import { TREE_GROUPS } from '#oasis/state/formSchemaRegistry.js';
 import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
-const OBJECT_ITEM_CLASSES = new Set(['Furniture', 'Clutter', 'MineralDeposit', 'Architecture']);
+const OBJECT_ITEM_CLASSES = new Set(['Furniture', 'Clutter', 'MineralDeposit']);
 
 function recordCategory(rec) {
-  if (rec.record_type === 'BuildingPiece') return 'Architecture';
   if (rec.record_type === 'Object') return 'Object';
   if (rec.record_type === 'Item') {
     const cls = rec.data?.item_class || '';

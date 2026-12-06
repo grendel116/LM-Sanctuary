@@ -172,7 +172,7 @@ fn parse_resolved_data(
         RecordType::Substance => "substance",
         RecordType::Soundscape => "soundscape",
         RecordType::Sound => "sound",
-        RecordType::BuildingPiece => "building_piece",
+        RecordType::Prefab => "prefab",
         RecordType::Cell => "cell",
         RecordType::Weather => "weather",
         RecordType::ColorGrade => "color_grade",
@@ -1084,7 +1084,7 @@ pub fn compile_plugins(
                     }
                 }
             }
-            ResolvedRecordData::BuildingPiece {
+            ResolvedRecordData::Prefab {
                 mesh_path,
                 parts,
                 activators: _,
@@ -1109,7 +1109,7 @@ pub fn compile_plugins(
                             &rec.winning_plugin,
                             Path::new(&rec.editor_id),
                             format!(
-                                "BuildingPiece '{}' walk_surface end_y_m ({}) is below start_y_m ({})",
+                                "Prefab '{}' walk_surface end_y_m ({}) is below start_y_m ({})",
                                 rec.editor_id, ws.end_y_m, ws.start_y_m
                             ),
                         );
@@ -1608,7 +1608,7 @@ pub fn compile_plugins(
         };
         match &rec.data {
             ResolvedRecordData::Object { scripts, .. }
-            | ResolvedRecordData::BuildingPiece { scripts, .. } => {
+            | ResolvedRecordData::Prefab { scripts, .. } => {
                 for att in scripts {
                     validate_att(
                         &mut errors,
@@ -2013,7 +2013,8 @@ mod tests {
         assert!(report.ok, "{:?}", report.validation);
         assert_eq!(report.record_counts.get("Basin"), None);
         assert_eq!(report.record_counts.get("FluidEmitter"), None);
-        assert_eq!(report.record_counts.get("Prefab"), None);
+        assert_eq!(report.record_counts.get("BuildingPiece"), None);
+        assert_eq!(report.record_counts.get("Prefab").copied(), Some(1));
         assert_eq!(report.record_counts.get("Activator"), None);
         assert_eq!(report.record_counts.get("BehaviorPackage"), None);
         assert_eq!(report.record_counts.get("BehaviorAction"), None);

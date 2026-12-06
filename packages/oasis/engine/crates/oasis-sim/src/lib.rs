@@ -517,14 +517,14 @@ pub struct SimEntity {
     pub composition_mg: BTreeMap<String, u64>,
     #[serde(default)]
     pub actor_parts: BTreeMap<String, PartComposition>,
-    /// Multi-plane walk surface (BuildingPiece stairs/ramps/bridges/floors/roof
+    /// Multi-plane walk surface (Prefab stairs/ramps/bridges/floors/roof
     /// decks). Consumed by `oasis_game::roof_visibility::sample_surface_height`.
     #[serde(default)]
     pub walk_surface: Option<oasis_core::records::WalkSurfaceDef>,
     pub material: MaterialGpuState,
 }
 
-/// Read-only probe of one BuildingPiece walk surface, snapshotted per tick
+/// Read-only probe of one Prefab walk surface, snapshotted per tick
 /// (Phase 2) so actor Y settling never borrows the entity list.
 #[derive(Debug, Clone)]
 pub struct WalkSurfaceProbe {
@@ -1529,7 +1529,7 @@ impl SimWorld {
                         material: mat,
                     }
                 }
-                ResolvedRecordData::BuildingPiece {
+                ResolvedRecordData::Prefab {
                     display_name,
                     building_role,
                     collision_flags,
@@ -1576,7 +1576,7 @@ impl SimWorld {
                         base_editor_id: base_rec.editor_id.clone(),
                         form_id: base_rec.form_id,
                         display_name: display_name.clone().unwrap_or_else(|| pr.ref_id.clone()),
-                        kind: format!("BuildingPiece:{:?}", building_role),
+                        kind: format!("Prefab:{:?}", building_role),
                         mesh_archetype: mesh_archetype.clone(),
                         mesh_path: mesh_path.clone(),
                         skeleton_path: None,
@@ -1730,7 +1730,7 @@ impl SimWorld {
                 }
                 _ => {
                     return Err(format!(
-                        "Placed ref '{}' base '{}' is not an Item, BuildingPiece, Actor, or Light",
+                        "Placed ref '{}' base '{}' is not an Item, Prefab, Actor, or Light",
                         pr.ref_id, pr.base
                     ))
                 }
@@ -1990,7 +1990,7 @@ impl SimWorld {
         let mut pending_pyrolysis: Vec<(usize, u64, String)> = Vec::new();
         let mut pending_replans: Vec<(usize, [f32; 3], MoveGait)> = Vec::new();
 
-        // Phase 2: snapshot walk surfaces (BuildingPiece floors/stairs/ramps/
+        // Phase 2: snapshot walk surfaces (Prefab floors/stairs/ramps/
         // bridges) once per tick so actor arrival can settle Y without
         // borrowing the entity list mutably.
         let walk_surfaces: Vec<WalkSurfaceProbe> = self

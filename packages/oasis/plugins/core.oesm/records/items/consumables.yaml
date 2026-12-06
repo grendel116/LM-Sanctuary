@@ -3,7 +3,7 @@
   editor_id: "core:item_potion_health"
   data:
     display_name: "Potion of Health"
-    item_class: "Consumable"
+    item_class: "Potion"
     mesh_archetype: "potion_health"
     dimensions_m: [0.09, 0.18, 0.09]
     parts:
@@ -22,7 +22,7 @@
   editor_id: "core:item_potion_magic"
   data:
     display_name: "Potion of Magic"
-    item_class: "Consumable"
+    item_class: "Potion"
     mesh_archetype: "potion_magic"
     dimensions_m: [0.09, 0.18, 0.09]
     parts:
@@ -41,7 +41,7 @@
   editor_id: "core:item_potion_stamina"
   data:
     display_name: "Potion of Stamina"
-    item_class: "Consumable"
+    item_class: "Potion"
     mesh_archetype: "potion_stamina"
     dimensions_m: [0.09, 0.18, 0.09]
     parts:
@@ -60,7 +60,7 @@
   editor_id: "core:item_potion_eagle_eye"
   data:
     display_name: "Elixir of Arrow Recovery"
-    item_class: "Consumable"
+    item_class: "Potion"
     mesh_archetype: "potion_stat"
     dimensions_m: [0.09, 0.18, 0.09]
     parts:
@@ -80,7 +80,7 @@
   editor_id: "core:item_spellbook_mend"
   data:
     display_name: "Spell Tome: Sanctuary Mend"
-    item_class: "Consumable"
+    item_class: "Book"
     mesh_archetype: "spell_tome"
     dimensions_m: [0.22, 0.05, 0.28]
     parts:
@@ -100,7 +100,7 @@
   editor_id: "core:item_poison_venom"
   data:
     display_name: "Sanctuary Venom"
-    item_class: "Consumable"
+    item_class: "Potion"
     mesh_archetype: "poison_vial"
     dimensions_m: [0.07, 0.15, 0.07]
     parts:

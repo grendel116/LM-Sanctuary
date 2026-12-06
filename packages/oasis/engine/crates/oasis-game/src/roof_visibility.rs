@@ -58,7 +58,7 @@ pub fn camera_segment_hits_roof(
     }
     let dir = [dx / len, dy / len, dz / len];
     for ent in entities {
-        if ent.kind != "BuildingPiece:Roof" {
+        if ent.kind != "Prefab:Roof" {
             continue;
         }
         let Some(_) = ent.walk_surface else { continue };
@@ -129,12 +129,12 @@ fn point_in_footprint(x: f32, z: f32, ent: &SimEntity) -> bool {
 pub fn is_under_roof(x: f32, z: f32, entities: &[SimEntity]) -> bool {
     entities
         .iter()
-        .any(|e| e.kind == "BuildingPiece:Roof" && point_in_footprint(x, z, e))
+        .any(|e| e.kind == "Prefab:Roof" && point_in_footprint(x, z, e))
 }
 
 /// Height of the walkable surface at (x, z) for an actor based at `base_plane`.
 ///
-/// Walk-surface BuildingPieces (floors, stairs, ramps, bridges, roof decks)
+/// Walk-surface Prefabs (floors, stairs, ramps, bridges, roof decks)
 /// contribute their local surface height; the highest surface wins, matching
 /// how actors settle onto the top of stacked platforms. Surfaces belonging to
 /// planes the actor cannot stand on (other than its base plane and the plane
@@ -311,7 +311,7 @@ mod tests {
     fn flat_floor_sets_height_for_base_plane() {
         let ents = vec![piece(
             "floor1",
-            "BuildingPiece:Floor",
+            "Prefab:Floor",
             [0.0, 0.0, 0.0],
             [2.0, 0.2, 2.0],
             0.0,
@@ -330,7 +330,7 @@ mod tests {
     fn stair_lerps_end_to_end() {
         let ents = vec![piece(
             "stair1",
-            "BuildingPiece:Stair",
+            "Prefab:Stair",
             [0.0, 0.0, 0.0],
             [3.35, 3.0, 2.0],
             0.0,
@@ -353,7 +353,7 @@ mod tests {
     fn stair_from_upper_plane_descends() {
         let ents = vec![piece(
             "stair1",
-            "BuildingPiece:Stair",
+            "Prefab:Stair",
             [0.0, 3.0, 0.0],
             [3.35, 3.0, 2.0],
             0.0,
@@ -371,7 +371,7 @@ mod tests {
     fn upper_floor_does_not_sink_ground_actor() {
         let ents = vec![piece(
             "floor2",
-            "BuildingPiece:Floor",
+            "Prefab:Floor",
             [0.0, 3.0, 0.0],
             [2.0, 0.2, 2.0],
             0.0,
@@ -406,7 +406,7 @@ mod tests {
     fn camera_los_through_roof_slab() {
         let roof = piece(
             "roof1",
-            "BuildingPiece:Roof",
+            "Prefab:Roof",
             [0.0, 3.0, 0.0],
             [2.0, 0.24, 2.0],
             0.0,
@@ -434,7 +434,7 @@ mod tests {
     fn under_roof_footprint_test() {
         let roof = piece(
             "roof1",
-            "BuildingPiece:Roof",
+            "Prefab:Roof",
             [0.0, 3.0, 0.0],
             [2.0, 0.24, 2.0],
             0.0,
@@ -448,7 +448,7 @@ mod tests {
     fn yaw_swapped_footprint() {
         let mut wall = piece(
             "wall1",
-            "BuildingPiece:Wall",
+            "Prefab:Wall",
             [0.0, 0.0, 0.0],
             [2.0, 3.0, 0.28],
             90.0,

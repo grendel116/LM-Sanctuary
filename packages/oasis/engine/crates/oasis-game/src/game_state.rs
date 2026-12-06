@@ -3771,7 +3771,7 @@ impl GameSession {
         }
         }
 
-        // Phase 2: BuildingPiece walk surfaces (stairs/ramps/bridges/floor
+        // Phase 2: Prefab walk surfaces (stairs/ramps/bridges/floor
         // tiles) raise the support height above the chamber floor. The
         // chamber keeps XZ clamping; the highest standable surface wins.
         // The sampler reads all entities immutably, so it runs on a position

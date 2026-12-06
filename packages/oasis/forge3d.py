@@ -20,7 +20,7 @@ from shell.paths import OASIS_DATA_DIR
 
 _GLB_MAGIC = 0x46546C67
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n"
-_ALLOWED_IMPORT_CLASSES = {"Furniture", "Architecture", "Weapon", "Armor", "Activator"}
+_ALLOWED_IMPORT_CLASSES = {"Furniture", "Prefab", "Weapon", "Armor", "Activator"}
 
 
 def detect_dcc_executable() -> Path | None:
@@ -353,7 +353,7 @@ def import_cell_glb(
     mass_mg: int = 250_000_000,
     water_pool: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Normalize a room/terrain GLB and stage an Architecture Item + Cell record."""
+    """Normalize a room/terrain GLB and stage a Prefab Item + Cell record."""
     clean_cell_id = str(cell_editor_id or "").strip()
     if not clean_cell_id or ":" not in clean_cell_id:
         raise ValueError("cell_editor_id must be a namespaced id like 'staging:cell_study'")
@@ -371,7 +371,7 @@ def import_cell_glb(
     shell_editor_id = f"staging:arch_{slug}"
     apply_forged_assets_to_record(
         editor_id=shell_editor_id,
-        item_class="Architecture",
+        item_class="Prefab",
         primary_element=primary_element,
         mass_mg=mass_mg,
         dimensions_m=dims,
