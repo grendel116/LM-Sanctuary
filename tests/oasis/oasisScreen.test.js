@@ -392,9 +392,10 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
       },
     });
 
-    // 1. Object Window tree collapse/expand works even when group is already selected;
+    // 1. Object Window pure expandable tree: collapse/expand works for both groups and categories;
     //    Furniture/BuildingPiece leaves are consolidated into Object and Prefab.
-    host.querySelector('[data-oasis-category="Objects"]').click();
+    assert.equal(host.querySelector('.oasis-obj-split'), null);
+    assert.equal(host.querySelector('.oasis-object-window table'), null);
     assert.ok(host.querySelector('[data-oasis-category="Object"]'));
     assert.ok(host.querySelector('[data-oasis-category="Prefab"]'));
     assert.equal(host.querySelector('[data-oasis-category="Furniture"]'), null);
@@ -409,7 +410,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     host.querySelector('[data-tree-toggle="Objects"]').click();
     assert.ok(host.querySelector('[data-oasis-category="Object"]'));
     assert.equal(host.querySelector('[data-tree-toggle="Objects"]').textContent, '[-]');
-    host.querySelector('[data-oasis-category="All"]').click();
+    host.querySelector('[data-oasis-category="Actor"]').click();
 
     // 2. Traditional Dropdown Menu Bar: clicking Edit opens dropdown without duplicating any ref
     const prevCallCount = calls.length;
@@ -440,11 +441,12 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     modal.querySelector('[data-ck-action="close-modal"]').click();
 
     // 3. Double-clicking Object Window row opens Base Form Inspector modal
-    const sebileRow = host.querySelector('tr[data-editor-id="sanctuary:actor_sebile"]');
+    const sebileRow = host.querySelector('[data-editor-id="sanctuary:actor_sebile"]');
     sebileRow.dispatchEvent(new Event('dblclick', { bubbles: true }));
     assert.equal(modal.open, true);
     assert.ok(modal.textContent.includes('Base Form Properties'));
-    assert.ok(modal.textContent.includes('3D View'));
+    assert.ok(modal.textContent.includes('Open in 3D Preview'));
+    assert.ok(modal.querySelector('[data-ck-action="send-form-to-program"]'));
     modal.querySelector('[data-ck-action="close-modal"]').click();
 
     // 4. Double-clicking Cell View placed ref row centers 3D camera
@@ -1038,7 +1040,8 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
       },
     });
 
-    const row = host.querySelector('tr[data-editor-id="core:item_plush_cushion"]');
+    host.querySelector('[data-oasis-category="Object"]').click();
+    const row = host.querySelector('[data-editor-id="core:item_plush_cushion"]');
     assert.ok(row);
     row.dispatchEvent(Object.assign(new Event('contextmenu', { bubbles: true, cancelable: true }), { clientX: 160, clientY: 220 }));
     const ctx = host.querySelector('.oasis-context-menu');
@@ -1075,7 +1078,7 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
     assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'create' && c.body?.record_type === 'Object' && c.body?.editor_id === 'staging:object_custom'));
 
     // Delete...
-    const delRow = host.querySelector('tr[data-editor-id="staging:object_custom"]');
+    const delRow = host.querySelector('[data-editor-id="staging:object_custom"]');
     assert.ok(delRow);
     delRow.dispatchEvent(Object.assign(new Event('contextmenu', { bubbles: true, cancelable: true }), { clientX: 160, clientY: 220 }));
     ctx.querySelector('[data-ctx-action="delete"]').click();
@@ -1208,13 +1211,16 @@ test('Object Forge drawer supports physical Objects and separate Light+Heat Form
     assert.equal(host.querySelector('[data-ck-action="open-forge-3d"]'), null);
     assert.equal(host.querySelector('.oasis-object-forge-drawer'), null);
 
-    // Context menu "Forge in 3D Preview" isolates core:item_runed_warhammer and opens attached drawer
-    const hammerRow = host.querySelector('tr[data-editor-id="core:item_runed_warhammer"]');
+    // Context menu "Open in 3D Preview" isolates core:item_runed_warhammer and opens attached drawer
+    host.querySelector('[data-oasis-category="Weapon"]').click();
+    const hammerRow = host.querySelector('[data-editor-id="core:item_runed_warhammer"]');
     assert.ok(hammerRow);
     hammerRow.dispatchEvent(Object.assign(new Event('contextmenu', { bubbles: true, cancelable: true }), { clientX: 140, clientY: 200 }));
-    const ctxForge = host.querySelector('.oasis-context-menu [data-ctx-action="forge3d"]');
-    assert.ok(ctxForge);
-    ctxForge.click();
+    const ctxOpen3d = host.querySelector('.oasis-context-menu [data-ctx-action="open-3d"]');
+    assert.ok(ctxOpen3d);
+    assert.equal(ctxOpen3d.textContent, 'Open in 3D Preview');
+    assert.equal(host.querySelector('.oasis-context-menu [data-ctx-action="isolate"]'), null);
+    ctxOpen3d.click();
     await new Promise((r) => setTimeout(r, 15));
 
     assert.equal(host.querySelector('dialog.oasis-ck-modal').open, false);
@@ -1588,7 +1594,7 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
     const animLeaf = host.querySelector('[data-oasis-category="Animation"]');
     assert.ok(animLeaf, 'Expected Animation leaf category in Object Window');
     animLeaf.click();
-    const animRow = host.querySelector('tr[data-editor-id="core:anim_attack_rh_swipe_left"]');
+    const animRow = host.querySelector('[data-editor-id="core:anim_attack_rh_swipe_left"]');
     assert.ok(animRow, 'Expected core:anim_attack_rh_swipe_left row');
 
     // 2. Clicking Animation Form opens 3D Preview Animation Studio drawer and evaluates skinning palette
@@ -1742,8 +1748,10 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
       },
     });
 
-    const row = host.querySelector('tr[data-editor-id="sanctuary:item_short_sword"]');
-    assert.ok(row.textContent.includes('0x01000400'), 'Form ID column should display hex FormID');
+    host.querySelector('[data-oasis-category="Weapon"]').click();
+    const row = host.querySelector('[data-editor-id="sanctuary:item_short_sword"]');
+    assert.ok(row.textContent.includes('Sanctuary Short Sword'), 'Object list should prefer object display name');
+    assert.ok(row.querySelector('.oasis-tree-form-main').title.includes('0x01000400'), 'Tooltip should preserve hex FormID');
 
     // Row Send to Program button
     row.querySelector('[data-ck-action="send-row-to-program"]').click();
@@ -1762,10 +1770,13 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
     assert.equal(parsedBack?.sharedPost?.authorName, 'sanctuary:item_short_sword');
     assert.equal(parsedBack?.userNote, 'Tune grip_euler_deg');
 
-    // Open Base Form Properties modal and edit JSON manually
+    // Open Base Form Properties modal and edit JSON manually + verify modal Send to Program
     row.dispatchEvent(new Event('dblclick', { bubbles: true }));
     const modal = host.querySelector('dialog.oasis-ck-modal');
     assert.equal(modal.open, true);
+    modal.querySelector('[data-ck-action="send-form-to-program"]').click();
+    assert.equal(sharedCards.length, 2);
+    assert.equal(sharedCards[1].oasisForm.editor_id, 'sanctuary:item_short_sword');
 
     const jsonTa = modal.querySelector('[data-form-field="data-json"]');
     assert.ok(jsonTa, 'Expected editable JSON textarea');
@@ -1888,9 +1899,12 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     });
 
     const mainStack = host.querySelector('.oasis-main-stack');
+    const topRow = host.querySelector('.oasis-top-row');
     const bottomRow = host.querySelector('.oasis-bottom-row');
-    assert.ok(mainStack && bottomRow);
-    assert.equal(mainStack.children[0].classList.contains('oasis-render-pane'), true);
+    assert.ok(mainStack && topRow && bottomRow);
+    assert.equal(mainStack.children[0], topRow);
+    assert.equal(topRow.children[0].classList.contains('oasis-render-pane'), true);
+    assert.equal(topRow.children[1].classList.contains('oasis-script-browser-pane'), true);
     assert.equal(mainStack.children[2], bottomRow);
     assert.equal(bottomRow.children[0].classList.contains('oasis-object-dock'), true);
     assert.equal(bottomRow.children[2].classList.contains('oasis-cell-pane'), true);
@@ -1906,13 +1920,17 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     const modalStack = host.querySelector('.oasis-modal-stack');
     assert.ok(modalStack?.children[modalStack.children.length - 1]?.classList.contains('oasis-form-script-links'));
     openFromFormBtn.click();
-    assert.equal(oasisStore.get().activeModal, null);
-    assert.equal(oasisStore.get().scriptBrowserOpen, true);
-    assert.equal(oasisStore.get().selectedScriptId, 'core:warm_hands');
+    assert.equal(oasisStore.get().activeModal, 'script_inspector');
+    assert.equal(oasisStore.get().inspectedScriptId, 'core:warm_hands');
 
+    oasisStore.set({ scriptBrowserOpen: true, activeModal: null });
+    assert.equal(host.querySelector('.oasis-script-browser-pane [data-script-field="source"]'), null);
     const scriptRows = host.querySelectorAll('.oasis-script-item');
     assert.equal(scriptRows.length, 2);
     assert.equal(scriptRows[0].dataset.scriptId, 'core:warm_hands');
+    scriptRows[0].dispatchEvent(new Event('dblclick', { bubbles: true }));
+    assert.equal(oasisStore.get().activeModal, 'script_inspector');
+    assert.ok(host.querySelector('dialog.oasis-ck-modal [data-script-field="source"]'));
   } finally {
     resetOasisStoreForTests();
     handle.destroy();
@@ -1957,7 +1975,11 @@ test('Scripts Browser Save & Reload and + New post to /api/oasis/scripts/save an
       },
     };
   };
-  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+  const sharedCards = [];
+  const handle = mountOasisScreen(host, {
+    skipInitialFetch: true,
+    onSendToProgram: (card) => sharedCards.push(card),
+  });
   try {
     oasisStore.set({
       catalog: {
@@ -1978,12 +2000,32 @@ test('Scripts Browser Save & Reload and + New post to /api/oasis/scripts/save an
       selectedScriptId: 'core:warm_hands',
     });
 
-    const srcArea = host.querySelector('[data-script-field="source"]');
+    const row = host.querySelector('.oasis-script-item[data-script-id="core:warm_hands"]');
+    assert.ok(row);
+    assert.equal(row.querySelector('[data-ck-action="send-script-row-to-program"]').textContent, '');
+    row.querySelector('[data-ck-action="send-script-row-to-program"]').click();
+    assert.equal(sharedCards.length, 1);
+    assert.equal(sharedCards[0].network, 'oasis');
+    assert.equal(sharedCards[0].oasisForm.editor_id, 'core:warm_hands');
+
+    // Selecting an unselected script row must NOT destroy the DOM node before dblclick lands
+    oasisStore.set({ selectedScriptId: null });
+    row.click();
+    assert.equal(
+      host.querySelector('.oasis-script-item[data-script-id="core:warm_hands"]'),
+      row,
+      'Selecting a script row must preserve DOM identity so native dblclick fires'
+    );
+    row.dispatchEvent(new Event('dblclick', { bubbles: true }));
+    const modal = host.querySelector('dialog.oasis-ck-modal');
+    assert.equal(modal.open, true);
+
+    const srcArea = modal.querySelector('[data-script-field="source"]');
     assert.ok(srcArea);
     assert.equal(srcArea.value, sampleSource);
     srcArea.value = `${sampleSource}// edited\n`;
 
-    const saveBtn = host.querySelector('[data-script-action="save-script"]');
+    const saveBtn = modal.querySelector('[data-script-action="save-script"]');
     assert.ok(saveBtn);
     saveBtn.click();
     await new Promise((r) => setTimeout(r, 10));
@@ -1992,6 +2034,9 @@ test('Scripts Browser Save & Reload and + New post to /api/oasis/scripts/save an
     assert.equal(fetchCalls[0].url, '/api/oasis/scripts/save');
     assert.equal(JSON.parse(fetchCalls[0].opts.body).script_id, 'core:warm_hands');
     assert.ok(JSON.parse(fetchCalls[0].opts.body).source.endsWith('// edited\n'));
+
+    modal.querySelector('[data-script-action="send-script-to-program"]').click();
+    assert.equal(sharedCards.length, 2);
 
     const newBtn = host.querySelector('[data-ck-action="new-script"]');
     const newName = host.querySelector('[data-script-field="new-name"]');

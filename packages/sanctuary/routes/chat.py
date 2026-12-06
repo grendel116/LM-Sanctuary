@@ -900,7 +900,9 @@ def continue_generation():
             duration = round(time.time() - start_time, 1)
             
             # Merge continuation text dynamically
-            if last_program_text.endswith('\n') or response_text.startswith('\n'):
+            if tool_calls and last_program_text.rstrip().endswith(("—", "--", ":", ",", ";", "...", "…")):
+                merged_text = response_text
+            elif last_program_text.endswith('\n') or response_text.startswith('\n'):
                 merged_text = last_program_text + response_text
             else:
                 last_char = last_program_text.rstrip()[-1:] if last_program_text.strip() else ""
@@ -913,7 +915,14 @@ def continue_generation():
             # Update the original program message
             last_program_msg_id = last_msg.get('id')
             if last_program_msg_id:
-                st.run_async(st.runner.update_message_text(session_id, last_program_msg_id, merged_text))
+                st.run_async(
+                    st.runner.update_message_text(
+                        session_id,
+                        last_program_msg_id,
+                        merged_text,
+                        append_tool_calls=tool_calls,
+                    )
+                )
             
             return jsonify({
                 'status': 'success',

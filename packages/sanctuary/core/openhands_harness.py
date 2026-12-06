@@ -2781,6 +2781,14 @@ def cancel_all_coding_sessions() -> int:
 # --- In-Process OpenHands Execution ---
 
 
+def _looks_cut_off_text(text: str) -> bool:
+    """Return True if assistant text appears truncated mid-thought or ends with dangling punctuation."""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return True
+    return stripped.endswith(("—", "--", "-", ":", ",", ";", "...", "…"))
+
+
 def run_coding_turn(
     instruction: str,
     *,
@@ -3031,6 +3039,8 @@ def run_coding_turn(
     soft_budget_nudge_pending = False
     verify_ext_used = False
     final_wrapup_attempted = False
+    finish_called = False
+    unfinished_exit_nudges = 0
 
     metis_baton_checked_err = False
     metis_baton_checked_ro = False
@@ -3060,7 +3070,7 @@ def run_coding_turn(
         return False
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, consecutive_agent_errors, agent_err_nudge_pending, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro, agent_action_turns, soft_budget_nudged, soft_budget_nudge_pending
+        nonlocal last_error, conversation_error_detail, has_mutated_files, needs_web_build, needs_gecko_repack, needs_oasis_rust_build, readonly_obs_streak, readonly_nudges, readonly_nudge_pending, current_llm_role, kicked_down, consecutive_errors, consecutive_agent_errors, agent_err_nudge_pending, readonly_action_streak, assistant_media_output, metis_baton_checked_err, metis_baton_checked_ro, agent_action_turns, soft_budget_nudged, soft_budget_nudge_pending, finish_called
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
             return
@@ -3075,6 +3085,8 @@ def run_coding_turn(
                 return
             seen_calls.add(call_id)
             t_name = str(event.tool_name or "tool")
+            if t_name == "finish":
+                finish_called = True
             args = _summarize_action_args(event.tool_name, event.action)
             pending_args[call_id] = args
             turn_key = str(getattr(event, "llm_response_id", "") or call_id)
@@ -3152,7 +3164,9 @@ def run_coding_turn(
             t_name = str(getattr(event, "tool_name", "error") or "error")
             args = pending_args.pop(call_id, {})
 
-            if t_name != "finish":
+            if t_name == "finish":
+                finish_called = True
+            else:
                 if is_agent_err:
                     agent_action_turns += 1
                     consecutive_agent_errors += 1
@@ -3588,6 +3602,20 @@ def run_coding_turn(
                 continue
 
             final_text = get_agent_final_response(conversation.state.events).strip()
+            if (
+                eff_band == "coding"
+                and exec_status == ConversationExecutionStatus.FINISHED
+                and not finish_called
+                and not final_wrapup_attempted
+                and unfinished_exit_nudges < 2
+                and (len(recorded_pairs) > 0 or has_mutated_files or _looks_cut_off_text(final_text))
+            ):
+                unfinished_exit_nudges += 1
+                conversation.send_message(
+                    "You stopped without calling `finish` (your last message ended mid-thought or without a tool call). "
+                    "Do NOT stop early — issue your next tool call to complete the task, or call `finish` with your complete in-character response."
+                )
+                continue
             break
     except InterruptedError:
         raise

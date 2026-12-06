@@ -174,6 +174,7 @@ class TransmissionController:
         has_oasis_attachment: bool = False,
         routing_policy: str = "auto",
         matched_skills: tuple[str, ...] | list[str] = (),
+        is_continuation: bool = False,
     ) -> None:
         self.utterance = (utterance or "").strip()
         self.is_plan_turn = bool(is_plan_turn)
@@ -186,6 +187,7 @@ class TransmissionController:
         self.has_oasis_attachment = bool(has_oasis_attachment)
         self.routing_policy = (routing_policy or "auto").strip().lower()
         self.matched_skills = tuple(str(s).strip() for s in (matched_skills or ()) if str(s).strip())
+        self.is_continuation = bool(is_continuation)
 
         self.coding_engaged = False
         self.assistant_engaged = any(
@@ -203,6 +205,11 @@ class TransmissionController:
 
     def _assess_initial_throttle(self) -> None:
         if self.active_story_mode:
+            return
+        if self.is_continuation and self.prior_coding_turn:
+            self.coding_engaged = True
+            self.throttle_tier = "deep"
+            self.throttle_reason = "coding_continuation"
             return
         if self.prior_tool_error:
             self.throttle_tier = "deep"

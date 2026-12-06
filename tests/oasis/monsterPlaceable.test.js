@@ -33,7 +33,7 @@ test('Monster forms get Place / Isolate buttons in Object Window and Form Inspec
     onPlaceInCell: () => {},
     onContextMenu: () => {},
   });
-  assert.ok(findButton(objHost, '+ Place'), 'Monster row should expose + Place button');
+  assert.ok(objHost.querySelector('[data-ck-action="place-row-in-cell"]'), 'Monster row should expose Place icon button');
 
   // Form Inspector: Isolate Mesh in 3D + Place in Active Cell
   const dialog = dom.document.createElement('dialog');
@@ -48,8 +48,8 @@ test('Monster forms get Place / Isolate buttons in Object Window and Form Inspec
     onPlaceInCell: () => {},
     onSendToProgram: () => {},
   });
-  assert.ok(findButton(dialog, 'Isolate Mesh in 3D'), 'Inspector should show Isolate button for Monster');
-  assert.ok(findButton(dialog, '+ Place in Active Cell'), 'Inspector should show Place button for Monster');
+  assert.ok(findButton(dialog, 'Open in 3D Preview'), 'Inspector should show Open in 3D Preview button for Monster');
+  assert.ok(findButton(dialog, '+ Place in Cell'), 'Inspector should show Place button for Monster');
 });
 
 test('Context menu offers Isolate / Place for Monster forms', () => {
@@ -66,7 +66,7 @@ test('Context menu offers Isolate / Place for Monster forms', () => {
       contextMenu: { x: 10, y: 10, editorId: monsterRec.editor_id, recordType: 'Monster' },
     });
     const pool = host.parentElement || doc.body;
-    assert.ok(findButton(pool, 'Isolate in 3D Preview'), 'context menu should offer Isolate for Monster');
+    assert.ok(findButton(pool, 'Open in 3D Preview'), 'context menu should offer Open in 3D Preview for Monster');
     assert.ok(findButton(pool, '+ Place in Active Cell'), 'context menu should offer Place for Monster');
   } finally {
     handle.destroy();

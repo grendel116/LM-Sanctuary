@@ -1,22 +1,56 @@
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function makeSvgIcon(doc, pathD) {
+  const create = (tag) => (doc.createElementNS ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag));
+  const svg = create('svg');
+  svg.setAttribute('viewBox', '0 0 14 14');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = create('path');
+  p.setAttribute('d', pathD);
+  p.setAttribute('stroke-linecap', 'round');
+  p.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(p);
+  return svg;
+}
+
 export function renderScriptBrowser(
   hostEl,
   {
     scripts = [],
     selectedScriptId = null,
     searchQuery = '',
-    scriptEditor = {},
     onSearch,
     onSelectScript,
+    onOpenScript,
     onCreateScript,
-    onSaveScript,
     onSendScriptToProgram,
   }
 ) {
   const doc = globalThis.document;
+  const prevKey = hostEl._scriptRenderKey;
+  if (
+    prevKey &&
+    prevKey.scripts === scripts &&
+    prevKey.searchQuery === searchQuery &&
+    hostEl.querySelector?.('.oasis-script-list')
+  ) {
+    for (const el of hostEl.querySelectorAll('.oasis-script-item')) {
+      el.classList.toggle('is-selected', el.dataset.scriptId === selectedScriptId);
+    }
+    return;
+  }
+  hostEl._scriptRenderKey = { scripts, searchQuery };
+
+  const prevScroll = hostEl.querySelector?.('.oasis-script-list')?.scrollTop ?? 0;
   hostEl.replaceChildren();
 
   const wrap = doc.createElement('aside');
-  wrap.className = 'oasis-shader-dock oasis-script-browser';
+  wrap.className = 'oasis-script-browser';
   wrap.setAttribute('aria-label', 'Scripts Browser');
 
   const controls = doc.createElement('div');
@@ -25,7 +59,7 @@ export function renderScriptBrowser(
   const searchInput = doc.createElement('input');
   searchInput.type = 'search';
   searchInput.className = 'oasis-shader-search';
-  searchInput.placeholder = 'Filter scripts or hooks (on_interact, on_cast)...';
+  searchInput.placeholder = 'Search scripts...';
   searchInput.value = searchQuery;
   searchInput.addEventListener('input', (e) => onSearch?.(e.target.value));
 
@@ -38,9 +72,11 @@ export function renderScriptBrowser(
 
   const newBtn = doc.createElement('button');
   newBtn.type = 'button';
-  newBtn.className = 'oasis-btn-xs oasis-btn-accent';
+  newBtn.className = 'oasis-btn-icon-xs oasis-btn-accent';
   newBtn.dataset.ckAction = 'new-script';
-  newBtn.textContent = '+ New';
+  newBtn.title = 'New Script';
+  newBtn.setAttribute('aria-label', 'New Script');
+  newBtn.appendChild(makeSvgIcon(doc, 'M7 2.5v9M2.5 7h9'));
   newBtn.addEventListener('click', () => {
     if (newNameInput.hidden) {
       newNameInput.hidden = false;
@@ -48,9 +84,7 @@ export function renderScriptBrowser(
       return;
     }
     const name = newNameInput.value.trim();
-    if (name) {
-      void onCreateScript?.(name);
-    }
+    if (name) void onCreateScript?.(name);
   });
   newNameInput.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') {
@@ -79,108 +113,52 @@ export function renderScriptBrowser(
   for (const sc of filtered) {
     const hdr = sc.header || {};
     const scId = hdr.id || '';
-    const row = doc.createElement('button');
-    row.type = 'button';
+    const row = doc.createElement('div');
     row.className = selectedScriptId === scId ? 'oasis-object-item oasis-script-item is-selected' : 'oasis-object-item oasis-script-item';
     row.dataset.scriptId = scId;
+    row.tabIndex = 0;
+    const hooksText = (hdr.events || []).join(', ');
+    row.title = `${scId}${hooksText ? ` (${hooksText})` : ''} — Double-click to edit`;
     row.addEventListener('click', () => onSelectScript?.(sc));
+    row.addEventListener('dblclick', () => onOpenScript?.(sc));
+    row.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        onOpenScript?.(sc);
+      }
+    });
 
+    const info = doc.createElement('div');
+    info.className = 'oasis-script-item-main';
     const idSpan = doc.createElement('span');
-    idSpan.className = 'oasis-mono';
-    idSpan.textContent = scId;
-    if (hdr.display_name) idSpan.title = hdr.display_name;
+    idSpan.className = 'oasis-script-item-id';
+    idSpan.textContent = hdr.display_name || scId;
+    info.appendChild(idSpan);
 
-    const hooksSpan = doc.createElement('span');
-    hooksSpan.className = 'oasis-muted oasis-mono';
-    hooksSpan.textContent = (hdr.events || []).join(', ') || '—';
+    const sendBtn = doc.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'oasis-btn-icon-xs';
+    sendBtn.dataset.ckAction = 'send-script-row-to-program';
+    sendBtn.title = 'Send Script to Sanctuary Program';
+    sendBtn.setAttribute('aria-label', 'Send Script to Sanctuary Program');
+    sendBtn.appendChild(makeSvgIcon(doc, 'M2.5 7h8.5M7.5 3.5L11 7l-3.5 3.5'));
+    sendBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onSendScriptToProgram?.(sc);
+    });
 
-    row.append(idSpan, hooksSpan);
+    row.append(info, sendBtn);
     list.appendChild(row);
   }
-  wrap.appendChild(list);
 
-  const activeScript =
-    filtered.find((s) => s.header?.id === selectedScriptId) ||
-    scripts.find((s) => s.header?.id === selectedScriptId) ||
-    filtered[0] ||
-    null;
-
-  if (!activeScript) {
+  if (filtered.length === 0) {
     const empty = doc.createElement('p');
-    empty.className = 'oasis-muted';
+    empty.className = 'oasis-muted oasis-script-empty';
     empty.textContent = scripts.length === 0 ? 'No scripts loaded.' : 'No matching scripts.';
-    wrap.appendChild(empty);
-    hostEl.appendChild(wrap);
-    return;
+    list.appendChild(empty);
   }
 
-  const h = activeScript.header || {};
-  const editorSec = doc.createElement('section');
-  editorSec.className = 'oasis-panel-section oasis-modal-stack';
-
-  const header = doc.createElement('div');
-  header.className = 'oasis-form-header';
-  const titleRow = doc.createElement('div');
-  titleRow.className = 'oasis-form-title-row';
-
-  const titleEl = doc.createElement('div');
-  titleEl.className = 'oasis-form-editor-id';
-  titleEl.textContent = h.display_name || h.id || 'Rhai Script';
-
-  const pluginPill = doc.createElement('span');
-  pluginPill.className = 'oasis-form-pill';
-  pluginPill.textContent = activeScript.plugin_id || '—';
-  titleRow.append(titleEl, pluginPill);
-
-  const srcLine = doc.createElement('div');
-  srcLine.className = 'oasis-form-source oasis-mono';
-  srcLine.textContent = `${h.id || ''} · ${activeScript.rel_path || '—'}`;
-  header.append(titleRow, srcLine);
-  editorSec.appendChild(header);
-
-  const editor = doc.createElement('textarea');
-  editor.className = 'oasis-code-editor';
-  editor.dataset.scriptField = 'source';
-  editor.spellcheck = false;
-  editor.rows = 18;
-  editor.readOnly = Boolean(scriptEditor.busy);
-  editor.value = (activeScript.source || '').replace(/\r\n/g, '\n');
-
-  const actions = doc.createElement('div');
-  actions.className = 'oasis-panel-toolbar';
-
-  const saveBtn = doc.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'oasis-btn oasis-btn-accent';
-  saveBtn.dataset.scriptAction = 'save-script';
-  saveBtn.disabled = Boolean(scriptEditor.busy);
-  saveBtn.textContent = scriptEditor.busy ? 'Saving & Reloading…' : 'Save & Reload';
-  saveBtn.addEventListener('click', () => {
-    void onSaveScript?.({ script_id: h.id, source: editor.value });
-  });
-
-  const sendBtn = doc.createElement('button');
-  sendBtn.type = 'button';
-  sendBtn.className = 'oasis-btn';
-  sendBtn.dataset.scriptAction = 'send-script-to-program';
-  sendBtn.textContent = 'Send to Program';
-  sendBtn.addEventListener('click', () => onSendScriptToProgram?.(activeScript));
-
-  actions.append(saveBtn, sendBtn);
-
-  editor.addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
-      ev.preventDefault();
-      if (!scriptEditor.busy) void onSaveScript?.({ script_id: h.id, source: editor.value });
-    }
-  });
-
-  const errEl = doc.createElement('div');
-  errEl.className = 'oasis-form-error';
-  errEl.hidden = !scriptEditor.error;
-  errEl.textContent = scriptEditor.error || '';
-
-  editorSec.append(actions, errEl, editor);
-  wrap.appendChild(editorSec);
+  wrap.appendChild(list);
   hostEl.appendChild(wrap);
+  list.scrollTop = prevScroll;
 }

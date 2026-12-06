@@ -1060,11 +1060,31 @@ class BaseProgramRunner:
             for r in (getattr(adapter, "matched_skill_records", None) or ())
             if isinstance(r, dict) and r.get("name")
         )
+        is_sys_continuation = bool(
+            history_now
+            and isinstance(history_now[-1], dict)
+            and str(history_now[-1].get("id") or "").startswith("sys_")
+            and "[System: Continue your last message" in str(history_now[-1].get("text") or "")
+        )
         last_sp = history_now[-1].get("shared_post") if (history_now and isinstance(history_now[-1], dict)) else None
+        last_real_user_msg = None
+        if is_sys_continuation:
+            for hm in reversed(history_now[:-1]):
+                if (
+                    isinstance(hm, dict)
+                    and hm.get("role") == "user"
+                    and not _is_hidden_turn_artifact(hm)
+                    and not str(hm.get("id") or "").startswith("sys_")
+                ):
+                    last_real_user_msg = hm
+                    break
+        last_real_sp = last_real_user_msg.get("shared_post") if isinstance(last_real_user_msg, dict) else None
         has_oasis_attachment = bool(
             (isinstance(shared_post, dict) and shared_post.get("network") == "oasis")
             or (isinstance(last_sp, dict) and last_sp.get("network") == "oasis")
+            or (isinstance(last_real_sp, dict) and last_real_sp.get("network") == "oasis")
             or "[Shared Oasis Form:" in (new_message_text or "")
+            or (isinstance(last_real_user_msg, dict) and "[Shared Oasis Form:" in str(last_real_user_msg.get("text") or ""))
         )
         cloud_cfg = v1_client.get_v1_settings()
         transmission = TransmissionController(
@@ -1079,6 +1099,7 @@ class BaseProgramRunner:
             has_oasis_attachment=has_oasis_attachment,
             routing_policy=cloud_cfg.get("routing_policy", "auto"),
             matched_skills=matched_skill_names,
+            is_continuation=is_sys_continuation,
         )
 
         img_data_url = (
@@ -1142,18 +1163,23 @@ class BaseProgramRunner:
                 persona_parts.append(memory_block.strip())
             persona_text = "\n\n".join(persona_parts)
 
-            # Locate the current user turn so prefetched itm_*/tool_* entries never leak it into prior_turns
-            curr_user_idx = len(history_now)
-            for h_idx in range(len(history_now) - 1, -1, -1):
-                hm = history_now[h_idx]
-                if (
-                    isinstance(hm, dict)
-                    and hm.get("role") == "user"
-                    and not _is_hidden_turn_artifact(hm)
-                    and not str(hm.get("id") or "").startswith("sys_")
-                ):
-                    curr_user_idx = h_idx
-                    break
+            # Locate the current user turn so prefetched itm_*/tool_* entries never leak it into prior_turns.
+            # For sys_* continuations, keep history up to the synthetic prompt so the real user turn and
+            # partial program response + tool outputs remain visible in prior_turns.
+            if is_sys_continuation:
+                curr_user_idx = max(0, len(history_now) - 1)
+            else:
+                curr_user_idx = len(history_now)
+                for h_idx in range(len(history_now) - 1, -1, -1):
+                    hm = history_now[h_idx]
+                    if (
+                        isinstance(hm, dict)
+                        and hm.get("role") == "user"
+                        and not _is_hidden_turn_artifact(hm)
+                        and not str(hm.get("id") or "").startswith("sys_")
+                    ):
+                        curr_user_idx = h_idx
+                        break
 
             last_prior_prog_idx = max(
                 (
@@ -1194,21 +1220,34 @@ class BaseProgramRunner:
                             elif tc.get("type") == "response":
                                 slot["name"] = t_name or slot["name"]
                                 slot["response"] = str(tc.get("response") or "")
-                        snip_limit = 1800 if p_idx == last_prior_prog_idx else 240
+                        if p_idx == last_prior_prog_idx:
+                            snip_limit = 1200 if len(paired_tc) > 4 else 1800
+                        else:
+                            snip_limit = 240
                         tc_lines = []
                         for entry in paired_tc.values():
                             if not entry["name"]:
                                 continue
+                            raw_args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
+                            arg_parts = []
+                            for k in ("command", "path", "file_path", "form_or_editor_id", "pattern", "query", "url"):
+                                v = raw_args.get(k)
+                                if v is not None and str(v).strip():
+                                    arg_parts.append(f"{k}={str(v).strip()[:80]}")
+                                if len(arg_parts) >= 3:
+                                    break
+                            arg_str = ", ".join(arg_parts)[:140]
                             resp_snip = " ".join(entry["response"].split())[:snip_limit]
                             tc_lines.append(
-                                f"[{entry['name']}(...) => {resp_snip}]" if resp_snip else f"[{entry['name']}(...)]"
+                                f"[{entry['name']}({arg_str}) => {resp_snip}]" if resp_snip else f"[{entry['name']}({arg_str})]"
                             )
                         if tc_lines:
-                            tc_summary = "\n".join(tc_lines[:4])
+                            kept_tc = tc_lines[-12:] if p_idx == last_prior_prog_idx else tc_lines[:4]
+                            tc_summary = "\n".join(kept_tc)
                             clean_m = f"{clean_m}\n{tc_summary}".strip() if clean_m else tc_summary
                     if clean_m:
                         role_label = "user" if m.get("role") == "user" else "assistant"
-                        turn_cap = 3600 if p_idx == last_prior_prog_idx else 2400
+                        turn_cap = 8000 if p_idx == last_prior_prog_idx else 2400
                         prior_turns.append(f"{role_label}: {clean_m[:turn_cap]}")
             prior_turns = prior_turns[-10:]
 
@@ -1273,6 +1312,12 @@ class BaseProgramRunner:
                 prefix_blocks.append(pre_txt)
 
             clean_req = replace_placeholders(new_message_text or "").strip()
+            if is_sys_continuation and shift.tool_band == "coding":
+                clean_req = (
+                    "Your previous coding turn stopped before finishing (mid-thought or before issuing your next tool call). "
+                    "Review the recent conversation context and tool outputs above, pick up where you left off with the "
+                    "required tool calls, complete the user's request, and call `finish` with your complete in-character response."
+                )
             tail_blocks: list[str] = []
             if shift.tool_band == "assistant":
                 try:
@@ -1863,7 +1908,14 @@ class BaseProgramRunner:
                     return True
         return False
 
-    async def update_message_text(self, session_id: str, msg_id: str, new_text: str) -> bool:
+    async def update_message_text(
+        self,
+        session_id: str,
+        msg_id: str,
+        new_text: str,
+        *,
+        append_tool_calls: list | None = None,
+    ) -> bool:
         """Finds a message by its ID and replaces its prose, keeping the images it carries.
 
         Clients only ever see the prose (the wire form strips image markdown into `media`),
@@ -1884,6 +1936,10 @@ class BaseProgramRunner:
                     images = re.findall(r"!\[[^\]]*\]\([^)]+\)", msg.get("text") or "")
                     prose = (new_text or "").strip()
                     msg["text"] = "\n\n".join(part for part in (prose, "\n".join(images)) if part)
+                    if append_tool_calls:
+                        extra_calls = [tc for tc in append_tool_calls if isinstance(tc, dict)]
+                        if extra_calls:
+                            msg.setdefault("tool_calls", []).extend(extra_calls)
                     updated = True
                     break
 

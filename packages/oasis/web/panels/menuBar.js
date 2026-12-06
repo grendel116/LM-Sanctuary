@@ -51,7 +51,7 @@ function buildMenus(state, actions) {
         { label: 'Reset Camera', shortcut: '0', onSelect: actions.resetCamera },
         { type: 'sep' },
         {
-          label: state.previewMode === 'object' ? 'Return to Active Cell' : 'Isolate Selected Base Mesh',
+          label: state.previewMode === 'object' ? 'Return to Active Cell' : 'Open Selected in 3D Preview',
           onSelect: actions.toggleIsolateMesh,
         },
       ],

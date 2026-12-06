@@ -1019,6 +1019,255 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         )
         self.assertEqual(fallback, "Original cloud summary.")
 
+    def test_continuation_retains_coding_gear_over_metis_local(self) -> None:
+        with (
+            mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"casual": 0.6, "coding_intent": 0.1}),
+            mock.patch("sanctuary.core.v1_client.is_v1_enabled", return_value=True),
+            mock.patch("sanctuary.core.v1_client.supports_systemone", return_value=True),
+            mock.patch(
+                "sanctuary.core.v1_client.systemone_decide",
+                return_value={"engage_coding": {"true": 0.1}, "tier": {"local": 0.9, "fast": 0.05, "deep": 0.05}},
+            ),
+        ):
+            ctrl = TransmissionController(
+                utterance="[System: Continue your last message. Do NOT repeat or summarize your last message.]",
+                prior_coding_turn=True,
+                is_continuation=True,
+            )
+            decision = ctrl.shift(
+                iteration=1,
+                estimated_tokens=500,
+                local_budget=8192,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(decision.tool_band, "coding")
+            self.assertEqual(decision.gear, "deep")
+            self.assertEqual(ctrl.throttle_reason, "coding_continuation")
+
+    def test_run_coding_turn_nudges_unfinished_exit_until_finish(self) -> None:
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+        from openhands.sdk.event import ActionEvent, ObservationEvent
+        from openhands.tools.grep.definition import GrepObservation
+
+        sent_messages: list[str] = []
+        run_calls = 0
+
+        class _FakeState:
+            def __init__(self) -> None:
+                self.execution_status = ConversationExecutionStatus.FINISHED
+                self.events: list = []
+
+            def walk_back(self):
+                return reversed(self.events)
+
+        class _FakeConv:
+            def __init__(self, **kwargs) -> None:
+                self._callbacks = kwargs.get("callbacks") or []
+                self.state = _FakeState()
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 50)
+
+            def set_confirmation_policy(self, policy) -> None:
+                pass
+
+            def send_message(self, msg: str) -> None:
+                sent_messages.append(msg)
+
+            def close(self) -> None:
+                pass
+
+            def run(self) -> None:
+                nonlocal run_calls
+                run_calls += 1
+                cb = self._callbacks[0]
+                if run_calls == 1:
+                    ev = mock.MagicMock(spec=ActionEvent)
+                    ev.action = {"pattern": "candle"}
+                    ev.tool_call_id = "tc_1"
+                    ev.id = "ev_1"
+                    ev.tool_name = "grep"
+                    ev.llm_response_id = "llm_1"
+                    cb(ev)
+                    obs = mock.MagicMock(spec=ObservationEvent)
+                    obs.tool_call_id = "tc_1"
+                    obs.action_id = "tc_1"
+                    obs.id = "obs_1"
+                    obs.tool_name = "grep"
+                    obs.observation = GrepObservation.from_text(
+                        "match",
+                        matches=[],
+                        pattern="candle",
+                        search_path=".",
+                    )
+                    cb(obs)
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+                else:
+                    ev = mock.MagicMock(spec=ActionEvent)
+                    ev.action = {"message": "Restored the candles to the Menorah and verified world.opak."}
+                    ev.tool_call_id = "tc_2"
+                    ev.id = "ev_2"
+                    ev.tool_name = "finish"
+                    ev.llm_response_id = "llm_2"
+                    cb(ev)
+                    self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        fake_responses = iter([
+            "Now let me check how the engine renders parts —",
+            "Restored the candles to the Menorah and verified world.opak.",
+        ])
+        with (
+            mock.patch.object(
+                openhands_harness,
+                "resolve_v1_config",
+                return_value={
+                    "is_local": False,
+                    "api_key": "sk-test",
+                    "base_url": "https://api.example.com/v1",
+                    "raw_model": "glm-5.3",
+                    "litellm_model": "openai/glm-5.3",
+                    "fast_litellm_model": "openai/glm-5.3-flash",
+                    "routing_policy": "auto",
+                    "security_preset": "auto",
+                },
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConv),
+            mock.patch.object(openhands_harness, "get_agent_final_response", side_effect=lambda _ev: next(fake_responses)),
+        ):
+            final_text, pairs = openhands_harness.run_coding_turn(
+                "Restore candles to the Menorah",
+                tool_band="coding",
+                max_iterations=20,
+            )
+
+        self.assertEqual(run_calls, 2)
+        self.assertEqual(len(sent_messages), 2)
+        self.assertIn("without calling `finish`", sent_messages[1])
+        self.assertEqual(final_text, "Restored the candles to the Menorah and verified world.opak.")
+        self.assertEqual(len(pairs), 2)
+
+    def test_runner_continuation_preserves_menorah_context_and_six_tool_calls(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner.program_id = "sebile"
+        tool_calls_6 = []
+        for idx in range(1, 7):
+            cid = f"tc_{idx}"
+            tool_calls_6.append({"id": cid, "type": "call", "name": "grep", "args": {"pattern": f"candle_{idx}", "path": "packages/oasis"}})
+            tool_calls_6.append({"id": cid, "type": "response", "name": "grep", "response": f"hit_{idx}"})
+
+        runner.sessions_history = {
+            "s_cont": [
+                {"id": "usr_old", "role": "user", "text": "Earlier unrelated scene chat"},
+                {"id": "prgm_old", "role": "program", "text": "What scene are you thinking of?"},
+                {
+                    "id": "usr_menorah",
+                    "role": "user",
+                    "text": "Can we restore the candles to the Menorah?",
+                    "shared_post": {"network": "oasis", "oasisForm": {"editor_id": "item_candle_menorah"}},
+                },
+                {
+                    "id": "prgm_partial",
+                    "role": "program",
+                    "text": "Now let me check how the engine renders parts —",
+                    "tool_calls": tool_calls_6,
+                },
+                {
+                    "id": "sys_123",
+                    "role": "user",
+                    "text": "[System: Continue your last message. Do NOT repeat or summarize your last message.]",
+                },
+            ]
+        }
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner._memory_pipeline_sessions = set()
+        runner.trigger_memory_pipeline = lambda **kw: None
+        runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
+        runner._get_memory_block = lambda sid: ""
+        runner._get_turn_inversion_directive = lambda sid, inv: ""
+        runner._get_coding_voice_instructions = lambda speaker_id=None: "You are Sebile."
+        runner._load_temperature_setting = lambda: 0.2
+        runner._sanitize_thinking_tags = lambda t: t or ""
+        runner._filter_story_mode_matches = lambda m, t, sp: (m, t)
+        runner._ensure_images_are_embedded = lambda t: t
+        runner._voice_handoff_coding_summary = mock.AsyncMock(side_effect=lambda **kw: kw["technical_summary"])
+
+        captured_oh: list[dict] = []
+
+        def _fake_run_turn(instruction: str, **kwargs):
+            captured_oh.append({"instruction": instruction, **kwargs})
+            return "Fixed the Menorah candles.", [{"id": "c_new", "type": "call", "name": "file_editor", "args": {"path": "a.yaml"}}]
+
+        class _StubAdapter:
+            matched_skill_records = []
+            has_sensitive_context = False
+
+            def _get_chat_budget(self):
+                return 8192
+
+            def estimate_turn_tokens(self):
+                return 400
+
+            def get_latest_image_data_url(self):
+                return ""
+
+            def append_assistant_message(self, text, tc, inv, intermediate=False, speaker_id=None):
+                return {"id": "prgm_cont", "text": text}
+
+        with (
+            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={"routing_policy": "auto", "api_key": "sk-test"}),
+            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
+            mock.patch("sanctuary.core.openhands_harness.run_turn", side_effect=_fake_run_turn),
+        ):
+            asyncio.run(
+                runner._execute_local_llm_loop(
+                    session_id="s_cont",
+                    adapter=_StubAdapter(),
+                    model="",
+                    inversion_directive="",
+                    rag_context="",
+                    new_message_text="[System: Continue your last message. Do NOT repeat or summarize your last message.]",
+                    invocation_id="inv_1",
+                )
+            )
+
+        self.assertEqual(len(captured_oh), 1)
+        inst = captured_oh[0]["instruction"]
+        self.assertEqual(captured_oh[0]["tool_band"], "coding")
+        self.assertIn("Can we restore the candles to the Menorah?", inst)
+        self.assertIn("pattern=candle_6", inst)
+        self.assertIn("hit_6", inst)
+        self.assertIn("pick up where you left off", inst)
+
+    def test_update_message_text_appends_tool_calls(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = threading.RLock()
+        runner._ensure_session_loaded = lambda sid: None
+        runner._save_session_to_disk = lambda sid: None
+        runner.sessions_history = {
+            "s_upd": [
+                {
+                    "id": "prgm_1",
+                    "role": "program",
+                    "text": "Partial —",
+                    "tool_calls": [{"id": "c1", "type": "call", "name": "grep"}],
+                }
+            ]
+        }
+        ok = asyncio.run(
+            runner.update_message_text(
+                "s_upd",
+                "prgm_1",
+                "Done.",
+                append_tool_calls=[{"id": "c2", "type": "call", "name": "file_editor"}],
+            )
+        )
+        self.assertTrue(ok)
+        msg = runner.sessions_history["s_upd"][0]
+        self.assertEqual(msg["text"], "Done.")
+        self.assertEqual([tc["id"] for tc in msg["tool_calls"]], ["c1", "c2"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

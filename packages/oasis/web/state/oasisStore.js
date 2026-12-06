@@ -61,6 +61,7 @@ function createInitialState() {
     showViewportHud: true,
     showLightRadii: true,
     expandedTreeGroups: [...DEFAULT_EXPANDED_GROUPS],
+    expandedCategories: [],
     previewMode: 'cell', // 'cell' | 'object'
     activeCellId: 'sanctuary:cell_sanctuary_pool',
     selectedObjectId: null,
@@ -189,6 +190,14 @@ export function toggleTreeGroup(groupId) {
   });
 }
 
+export function toggleTreeCategory(cat) {
+  oasisStore.set((prev) => {
+    const cur = prev.expandedCategories || [];
+    const next = cur.includes(cat) ? cur.filter((c) => c !== cat) : [...cur, cat];
+    return { expandedCategories: next, selectedCategory: cat };
+  });
+}
+
 export function formatFormIdHex(formId) {
   if (typeof formId === 'string' && formId.startsWith('0x')) return formId;
   const n = Number(formId);
@@ -237,18 +246,31 @@ export function buildOasisScriptShareCard(sc) {
   if (!sc || typeof sc !== 'object') return null;
   const hdr = sc.header || {};
   const id = String(hdr.id || '');
+  if (!id) return null;
   const events = (hdr.events || []).join(', ') || 'none';
+  const relPath = String(sc.rel_path || '');
+  const pluginId = String(sc.plugin_id || 'staging');
   return {
-    type: 'oasis_form',
-    title: `${hdr.display_name || id} (Script)`,
-    summary: `Events: ${events}`,
+    authorName: id,
+    authorHandle: `Script · ${pluginId}`,
+    authorAvatar: '',
+    text: `Hooks: ${events}${relPath ? ` · File: ${relPath}` : ''}`,
+    mediaUrl: '',
+    mediaAlt: '',
+    url: '',
+    network: 'oasis',
     oasisForm: {
       editor_id: id,
+      form_id: null,
       record_type: 'Script',
-      plugin_id: String(sc.plugin_id || ''),
-      rel_path: String(sc.rel_path || ''),
-      header: hdr,
-      source: String(sc.source || '').slice(0, 12000),
+      defining_plugin: pluginId,
+      winning_plugin: pluginId,
+      override_chain: [pluginId],
+      defining_file: relPath,
+      winning_file: relPath,
+      staging_file: `packages/oasis/plugins/staging.oesl/scripts/${id.split(':').pop()}.rhai`,
+      disabled: false,
+      data_json: String(sc.source || '').slice(0, 12000),
     },
   };
 }
@@ -256,10 +278,9 @@ export function buildOasisScriptShareCard(sc) {
 export function openScriptInspector(scriptId) {
   if (!scriptId) return;
   oasisStore.set({
-    scriptBrowserOpen: true,
     selectedScriptId: scriptId,
     inspectedScriptId: scriptId,
-    activeModal: null,
+    activeModal: 'script_inspector',
     openMenuId: null,
     scriptEditor: { busy: false, error: null },
   });
@@ -281,6 +302,8 @@ export async function createNewScript(name) {
       assetRev: (prev.assetRev || 0) + 1,
       scriptBrowserOpen: true,
       selectedScriptId: res.script_id || prev.selectedScriptId,
+      inspectedScriptId: res.script_id || prev.inspectedScriptId,
+      activeModal: res.script_id ? 'script_inspector' : prev.activeModal,
       scriptEditor: { busy: false, error: null },
       error: null,
     }));
@@ -1051,14 +1074,22 @@ export async function isolateObjectForForge(editorId, tab = null) {
   const st = oasisStore.get();
   const rec = (st.catalog?.records || []).find((r) => r.editor_id === editorId);
   if (rec?.record_type === 'Animation') {
+    oasisStore.set({ openMenuId: null, contextMenu: null });
     await loadAnimationForPreview(editorId);
     return;
   }
+  const forgeable = Boolean(
+    rec &&
+      (rec.record_type === 'Item' ||
+        rec.record_type === 'Object' ||
+        rec.record_type === 'Prefab' ||
+        rec.record_type === 'Light')
+  );
   const defaultTab = rec?.record_type === 'Light' ? 'emitter' : 'import';
   oasisStore.set({
     selectedObjectId: editorId,
     previewMode: 'object',
-    objectForgeOpen: true,
+    objectForgeOpen: forgeable,
     liveEmitOffset: null,
     openMenuId: null,
     contextMenu: null,
@@ -1069,7 +1100,9 @@ export async function isolateObjectForForge(editorId, tab = null) {
       info: null,
     },
   });
-  await refreshForge3dStatus();
+  if (forgeable) {
+    await refreshForge3dStatus();
+  }
 }
 
 export async function importExternalGlbObject(payload) {

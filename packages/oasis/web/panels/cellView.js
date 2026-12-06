@@ -95,6 +95,7 @@ export function renderCellView(
   }
 
   if (selectedRef) {
+    const selBase = byId.get(selectedRef.base);
     const editor = doc.createElement('div');
     editor.className = 'oasis-ref-inspector';
 
@@ -115,6 +116,7 @@ export function renderCellView(
       const progBtn = doc.createElement('button');
       progBtn.type = 'button';
       progBtn.className = 'oasis-btn-xs';
+      progBtn.dataset.ckAction = 'send-ref-to-program';
       progBtn.textContent = '→ Program';
       progBtn.addEventListener('click', () => onSendRefToProgram?.(selectedRef, selBase));
       headRow.appendChild(progBtn);
@@ -165,7 +167,6 @@ export function renderCellView(
     disLbl.append(disChk, disSpan);
     grid.appendChild(disLbl);
 
-    const selBase = byId.get(selectedRef.base);
     let morphInputs = [];
     let slotSel = null;
     const currentMorphs = () => Object.fromEntries(

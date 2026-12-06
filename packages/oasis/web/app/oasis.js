@@ -62,6 +62,7 @@ import {
   stopOasisGame,
   stopSlmSidecar,
   toggleDisableSelectedRef,
+  toggleTreeCategory,
   toggleTreeGroup,
   upsertAnimKeyframe,
   validateAndCompileOasis,
@@ -474,12 +475,13 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   cellViewHost.className = 'oasis-cell-host';
   cellPane.appendChild(cellViewHost);
 
-  bottomRow.append(objectWindowHost, colSplitter, cellPane);
-  mainStack.append(renderPane, stackSplitter, bottomRow);
+  // Top Row: 3D Preview + optional Scripts Browser alongside it (above Cell View & Object Window)
+  const topRow = doc.createElement('div');
+  topRow.className = 'oasis-top-row';
 
-  // Dedicated Right-Side Dock for Scripts Browser
   const scriptBrowserPane = doc.createElement('aside');
-  scriptBrowserPane.className = 'oasis-window-frame oasis-shader-dock-pane';
+  scriptBrowserPane.className = 'oasis-window-frame oasis-script-browser-pane';
+  scriptBrowserPane.setAttribute('aria-label', 'Scripts Browser');
   scriptBrowserPane.hidden = true;
   const scriptTitlebar = doc.createElement('div');
   scriptTitlebar.className = 'oasis-window-titlebar';
@@ -492,8 +494,12 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   scriptClose.addEventListener('click', () => oasisStore.set({ scriptBrowserOpen: false }));
   scriptTitlebar.append(scriptTitle, scriptClose);
   const scriptBrowserHost = doc.createElement('div');
-  scriptBrowserHost.className = 'oasis-shader-dock-body';
+  scriptBrowserHost.className = 'oasis-script-browser-body';
   scriptBrowserPane.append(scriptTitlebar, scriptBrowserHost);
+
+  topRow.append(renderPane, scriptBrowserPane);
+  bottomRow.append(objectWindowHost, colSplitter, cellPane);
+  mainStack.append(topRow, stackSplitter, bottomRow);
 
   // Centered Oasis Builder Modal Dialog for Data/Plugins, Resource Pools, Elements, Base Form Inspector, Character & Controls
   const modalDialog = doc.createElement('dialog');
@@ -511,7 +517,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   contextMenuEl.setAttribute('role', 'menu');
   contextMenuEl.hidden = true;
 
-  workspace.append(mainStack, scriptBrowserPane);
+  workspace.append(mainStack);
   root.append(chrome, workspace, modalDialog, contextMenuEl);
   hostEl.appendChild(root);
 
@@ -679,7 +685,14 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     openElements: () => void openModal('elements'),
     openModelingPipeline: () => void openModal('modeling_pipeline'),
     inspectActiveCell: () => openFormInspector(oasisStore.get().activeCellId),
-    filterCategory: (cat) => oasisStore.set({ showObjectWindow: true, selectedCategory: cat }),
+    filterCategory: (cat) =>
+      oasisStore.set((prev) => ({
+        showObjectWindow: true,
+        selectedCategory: cat,
+        expandedCategories: (prev.expandedCategories || []).includes(cat)
+          ? prev.expandedCategories
+          : [...(prev.expandedCategories || []), cat],
+      })),
     openCharacterRig: () => void openModal('character_rig'),
     openActorPerceive: () => void openModal('actor_perceive'),
     openSlmSidecar: () => void openModal('slm_sidecar'),
@@ -726,8 +739,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
     objectWindowHost.style.flexBasis = showCell ? `${st.leftSplitPct}%` : '100%';
     objectWindowHost.style.flexGrow = showCell ? '0' : '1';
-    renderPane.style.flexBasis = showBottom ? `${st.renderSplitPct}%` : '100%';
-    renderPane.style.flexGrow = showBottom ? '0' : '1';
+    topRow.style.flexBasis = showBottom ? `${st.renderSplitPct}%` : '100%';
+    topRow.style.flexGrow = showBottom ? '0' : '1';
 
     for (const [mode, btn] of gizmoBtns.entries()) {
       btn.classList.toggle('is-active', st.gizmoMode === mode);
@@ -817,10 +830,12 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         records,
         selectedCategory: st.selectedCategory,
         expandedTreeGroups: st.expandedTreeGroups,
+        expandedCategories: st.expandedCategories,
         searchQuery: st.objectSearch,
         selectedObjectId: st.selectedObjectId,
-        onSelectCategory: (cat) => oasisStore.set({ selectedCategory: cat }),
+        onSelectCategory: (cat) => toggleTreeGroup(cat),
         onToggleTreeGroup: (grpId) => toggleTreeGroup(grpId),
+        onToggleCategory: (cat) => toggleTreeCategory(cat),
         onSearch: (val) => oasisStore.set({ objectSearch: val }),
         onSelectObject: (rec) => {
           if (rec.record_type === 'Cell') {
@@ -898,15 +913,13 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         scripts: st.catalog?.scripts || [],
         selectedScriptId: st.selectedScriptId,
         searchQuery: st.scriptSearch,
-        scriptEditor: st.scriptEditor,
         onSearch: (val) => oasisStore.set({ scriptSearch: val }),
         onSelectScript: (sc) =>
           oasisStore.set({
             selectedScriptId: sc.header?.id || null,
-            scriptEditor: { busy: false, error: null },
           }),
+        onOpenScript: (sc) => openScriptInspector(sc.header?.id),
         onCreateScript: (name) => void createNewScript(name).catch(() => {}),
-        onSaveScript: (payload) => void saveScriptSource(payload).catch(() => {}),
         onSendScriptToProgram: (sc) => sendScriptToProgram(sc),
       });
     }
@@ -915,13 +928,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       state: st,
       onClose: () => closeModal(),
       onValidateCompile: () => void validateAndCompileOasis(),
-      onIsolateMesh: (rec) => {
-        if (rec.record_type === 'Animation') {
-          void loadAnimationForPreview(rec.editor_id);
-        } else {
-          oasisStore.set({ selectedObjectId: rec.editor_id, previewMode: 'object' });
-        }
-      },
+      onIsolateMesh: (rec) => void isolateObjectForForge(rec.editor_id),
       onPlaceInCell: (rec) => void placeObjectInActiveCell(rec.editor_id, [0.0, 0.0, 2.2]),
       onSaveForm: (payload) => saveBaseFormOverride(payload),
       onRevertForm: (edId) => revertObjectOverride(edId),
@@ -971,18 +978,11 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       addCtxItem('New...', 'new', false, () => openCreateObjectModal(cm.category || st.selectedCategory || 'Object'));
       addCtxItem('Copy', 'copy', !mutable, () => void copyBaseObject(targetRec.editor_id));
       addCtxItem('Delete...', 'delete', !mutable, () => openDeleteObjectModal(targetRec.editor_id));
-      const forgeable = Boolean(
-        targetRec &&
-          (targetRec.record_type === 'Item' ||
-            targetRec.record_type === 'Object' ||
-            targetRec.record_type === 'Prefab' ||
-            targetRec.record_type === 'Light' ||
-            targetRec.record_type === 'Animation')
-      );
+      const canOpen3d = Boolean(targetRec && (placeable || targetRec.record_type === 'Animation'));
       addCtxItem(
-        targetRec?.record_type === 'Animation' ? 'Edit in 3D Animation Studio' : 'Forge in 3D Preview',
-        'forge3d',
-        !forgeable,
+        'Open in 3D Preview',
+        'open-3d',
+        !canOpen3d,
         () => void isolateObjectForForge(targetRec.editor_id)
       );
       addCtxItem(
@@ -1006,9 +1006,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         addCtxItem('Inspect / Edit Base Form...', 'inspect', false, () => openFormInspector(targetRec.editor_id));
         addCtxItem('Send to Program', 'send-program', false, () => sendRecordToProgram(targetRec));
         if (placeable) {
-          addCtxItem('Isolate in 3D Preview', 'isolate', false, () =>
-            oasisStore.set({ selectedObjectId: targetRec.editor_id, previewMode: 'object' })
-          );
           addCtxItem('+ Place in Active Cell', 'place', false, () =>
             void placeObjectInActiveCell(targetRec.editor_id, [0.0, 0.0, 2.2])
           );
@@ -1068,8 +1065,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     }
     if (mod && lower === 'f') {
       consume();
-      if (oasisStore.get().shaderDockOpen) {
-        shaderDockHost.querySelector('.oasis-shader-search')?.focus();
+      if (oasisStore.get().scriptBrowserOpen && scriptBrowserPane.contains?.(e.target)) {
+        scriptBrowserHost.querySelector('.oasis-shader-search')?.focus();
       } else {
         menuActions.findForm();
       }
@@ -1089,9 +1086,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       } else if (st.previewMode === 'object') {
         consume();
         oasisStore.set({ previewMode: 'cell' });
-      } else if (st.shaderDockOpen) {
-        consume();
-        oasisStore.set({ shaderDockOpen: false });
       }
       return;
     }

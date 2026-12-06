@@ -9,6 +9,7 @@ const MODAL_TITLES = {
   pools: 'Resource Pools (Exact Milligram Conservation)',
   elements: 'Element Table (Genre-Agnostic Primitives)',
   form_inspector: 'Base Form Properties',
+  script_inspector: 'Rhai Script',
   character_rig: 'Humanoid Skeleton & Animation Replacer Rules',
   actor_perceive: 'Embodied Actor Telemetry (Sebile)',
   controls_map: 'Control Map (interface/controls.yaml)',
@@ -187,7 +188,7 @@ function renderFormInspector(
     isoBtn.type = 'button';
     isoBtn.className = 'oasis-btn oasis-btn-accent';
     isoBtn.dataset.ckAction = 'isolate-form-3d';
-    isoBtn.textContent = rec.record_type === 'Animation' ? 'Edit in 3D Studio' : '3D View';
+    isoBtn.textContent = rec.record_type === 'Animation' ? 'Edit in 3D Studio' : 'Open in 3D Preview';
     isoBtn.addEventListener('click', () => {
       onIsolateMesh?.(rec);
       onClose?.();
@@ -259,6 +260,25 @@ function renderFormInspector(
     saveBtn.addEventListener('click', () => void commitSave());
     actions.appendChild(saveBtn);
 
+    if (canRevert) {
+      const revBtn = doc.createElement('button');
+      revBtn.type = 'button';
+      revBtn.className = 'oasis-btn';
+      revBtn.dataset.ckAction = 'revert-form-override';
+      revBtn.disabled = Boolean(fe.busy);
+      revBtn.textContent = 'Revert Override';
+      revBtn.addEventListener('click', () => onRevertForm?.(rec.editor_id));
+      actions.appendChild(revBtn);
+    }
+
+    const progBtn = doc.createElement('button');
+    progBtn.type = 'button';
+    progBtn.className = 'oasis-btn';
+    progBtn.dataset.ckAction = 'send-form-to-program';
+    progBtn.textContent = 'Send to Program';
+    progBtn.addEventListener('click', () => onSendToProgram?.(rec));
+    actions.appendChild(progBtn);
+
     editor.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -302,6 +322,97 @@ function renderFormInspector(
     if (scriptsRow.children.length > 1) wrap.appendChild(scriptsRow);
   }
 
+  bodyEl.appendChild(wrap);
+}
+
+function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptToProgram }) {
+  const scripts = state.catalog?.scripts || [];
+  const sc = scripts.find((s) => s.header?.id === state.inspectedScriptId) || null;
+  if (!sc) {
+    const empty = doc.createElement('p');
+    empty.className = 'oasis-muted';
+    empty.textContent = `Script '${state.inspectedScriptId || 'None'}' not found in loaded catalog.`;
+    bodyEl.appendChild(empty);
+    return;
+  }
+
+  const h = sc.header || {};
+  const se = state.scriptEditor || {};
+  const wrap = doc.createElement('section');
+  wrap.className = 'oasis-panel-section oasis-modal-stack';
+
+  const header = doc.createElement('div');
+  header.className = 'oasis-form-header';
+  const titleRow = doc.createElement('div');
+  titleRow.className = 'oasis-form-title-row';
+
+  const titleEl = doc.createElement('div');
+  titleEl.className = 'oasis-form-editor-id oasis-mono';
+  titleEl.textContent = h.display_name || h.id || 'Rhai Script';
+
+  const pills = doc.createElement('div');
+  pills.className = 'oasis-form-pills';
+  for (const [text, title] of [
+    [sc.plugin_id || '—', 'Plugin'],
+    [(h.events || []).join(', ') || 'no hooks', 'Inferred Hooks'],
+  ]) {
+    const pill = doc.createElement('span');
+    pill.className = 'oasis-form-pill';
+    pill.textContent = text;
+    pill.title = title;
+    pills.appendChild(pill);
+  }
+  titleRow.append(titleEl, pills);
+
+  const srcLine = doc.createElement('div');
+  srcLine.className = 'oasis-form-source oasis-mono';
+  srcLine.textContent = `${h.id || ''} · ${sc.rel_path || '—'}`;
+  header.append(titleRow, srcLine);
+
+  const actions = doc.createElement('div');
+  actions.className = 'oasis-panel-toolbar';
+
+  const editor = doc.createElement('textarea');
+  editor.className = 'oasis-code-editor';
+  editor.dataset.scriptField = 'source';
+  editor.spellcheck = false;
+  editor.rows = 18;
+  editor.readOnly = Boolean(se.busy);
+  editor.value = (sc.source || '').replace(/\r\n/g, '\n');
+
+  const saveBtn = doc.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'oasis-btn oasis-btn-accent';
+  saveBtn.dataset.scriptAction = 'save-script';
+  saveBtn.disabled = Boolean(se.busy);
+  saveBtn.textContent = se.busy ? 'Saving & Reloading…' : 'Save & Reload';
+  saveBtn.addEventListener('click', () => {
+    void onSaveScript?.({ script_id: h.id, source: editor.value });
+  });
+
+  const sendBtn = doc.createElement('button');
+  sendBtn.type = 'button';
+  sendBtn.className = 'oasis-btn';
+  sendBtn.dataset.scriptAction = 'send-script-to-program';
+  sendBtn.textContent = 'Send to Program';
+  sendBtn.addEventListener('click', () => onSendScriptToProgram?.(sc));
+
+  actions.append(saveBtn, sendBtn);
+
+  editor.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!se.busy) void onSaveScript?.({ script_id: h.id, source: editor.value });
+    }
+  });
+
+  const errEl = doc.createElement('div');
+  errEl.className = 'oasis-form-error';
+  errEl.hidden = !se.error;
+  errEl.textContent = se.error || '';
+
+  wrap.append(header, actions, errEl, editor);
   bodyEl.appendChild(wrap);
 }
 
@@ -1109,6 +1220,11 @@ export function syncCkModalDialog(
       onRenameObject,
       onInspectScript,
       onClose,
+    });
+  } else if (active === 'script_inspector') {
+    renderScriptInspector(doc, body, state, {
+      onSaveScript,
+      onSendScriptToProgram,
     });
   } else if (active === 'character_rig') {
     renderCharacterRig(doc, body, state);

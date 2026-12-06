@@ -7096,8 +7096,30 @@ progress.threads-import-progress::-moz-progress-bar {
   min-block-size: 0;
 }
 
-.oasis-render-pane {
+.oasis-top-row {
+  display: flex;
+  flex-direction: row;
   flex: 0 0 54%;
+  min-inline-size: 0;
+  min-block-size: 180px;
+  gap: 6px;
+}
+
+.oasis-top-row > .oasis-render-pane {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.oasis-script-browser-pane {
+  flex: 0 0 320px;
+  min-inline-size: 240px;
+  max-inline-size: 45%;
+  min-block-size: 0;
+}
+
+.oasis-render-pane {
+  flex: 1 1 auto;
   min-block-size: 180px;
 }
 
@@ -7302,11 +7324,11 @@ progress.threads-import-progress::-moz-progress-bar {
   background: rgba(127, 29, 29, 0.25);
 }
 
-/* Object Window Internal 2-Column Split */
+/* Object Window Pure Expandable Tree & Cell Controls */
 .oasis-obj-filter-bar,
 .oasis-cell-controls-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -7314,6 +7336,15 @@ progress.threads-import-progress::-moz-progress-bar {
   border-block-end: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(18, 16, 26, 0.85);
   flex-shrink: 0;
+}
+
+.oasis-cell-controls-bar {
+  flex-wrap: wrap;
+}
+
+.oasis-obj-filter-bar > .oasis-shader-search {
+  flex: 1 1 auto;
+  min-inline-size: 0;
 }
 
 .oasis-inline-field,
@@ -7333,11 +7364,132 @@ progress.threads-import-progress::-moz-progress-bar {
 }
 
 .oasis-obj-tree {
-  flex: 0 0 155px;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
   overflow: auto;
-  padding: 6px 4px;
-  border-inline-end: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 6px 8px;
   background: rgba(14, 13, 20, 0.95);
+}
+
+.oasis-tree-cat-count {
+  font-size: 10.5px;
+  padding-inline: 4px;
+  flex-shrink: 0;
+}
+
+.oasis-tree-form-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-inline-start: 14px;
+  margin-block: 2px 4px;
+  border-inline-start: 1px dotted rgba(255, 255, 255, 0.14);
+}
+
+.oasis-tree-form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.oasis-tree-form-row:hover {
+  background: rgba(147, 112, 219, 0.14);
+}
+
+.oasis-tree-form-row.is-selected {
+  background: rgba(168, 85, 247, 0.34);
+  color: #ffffff;
+  box-shadow: inset 3px 0 0 #c084fc;
+}
+
+.oasis-tree-form-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.oasis-tree-form-main .oasis-object-link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oasis-tree-form-id {
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.oasis-script-browser-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.oasis-script-browser {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.oasis-script-list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+}
+
+.oasis-script-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.oasis-script-item:hover {
+  background: rgba(147, 112, 219, 0.14);
+}
+
+.oasis-script-item.is-selected {
+  background: rgba(168, 85, 247, 0.34);
+  color: #ffffff;
+  box-shadow: inset 3px 0 0 #c084fc;
+}
+
+.oasis-script-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.oasis-script-item-id {
+  font-size: 11.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oasis-script-empty {
+  padding: 10px 6px;
+  font-size: 11.5px;
 }
 
 .oasis-tree-group {
@@ -7535,7 +7687,29 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .oasis-object-actions {
   display: inline-flex;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.oasis-btn-icon-xs {
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(30, 27, 42, 0.85);
+  color: rgba(236, 236, 241, 0.85);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.oasis-btn-icon-xs:hover {
+  border-color: rgba(168, 85, 247, 0.6);
+  background: rgba(168, 85, 247, 0.22);
+  color: #ffffff;
 }
 
 .oasis-btn-xs {

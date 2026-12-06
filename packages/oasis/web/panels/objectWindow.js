@@ -2,7 +2,38 @@ import { formatFormIdHex } from '#oasis/state/oasisStore.js';
 import { TREE_GROUPS } from '#oasis/state/formSchemaRegistry.js';
 import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const OBJECT_ITEM_CLASSES = new Set(['Furniture', 'Clutter', 'MineralDeposit']);
+
+function makeSvgIcon(doc, pathD) {
+  const create = (tag) => (doc.createElementNS ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag));
+  const svg = create('svg');
+  svg.setAttribute('viewBox', '0 0 14 14');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = create('path');
+  p.setAttribute('d', pathD);
+  p.setAttribute('stroke-linecap', 'round');
+  p.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(p);
+  return svg;
+}
+
+function makeRowIconBtn(doc, { title, pathD, action, accent = false, onClick }) {
+  const b = doc.createElement('button');
+  b.type = 'button';
+  b.className = accent ? 'oasis-btn-icon-xs oasis-btn-accent' : 'oasis-btn-icon-xs';
+  if (action) b.dataset.ckAction = action;
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.appendChild(makeSvgIcon(doc, pathD));
+  b.addEventListener('click', onClick);
+  return b;
+}
 
 function recordCategory(rec) {
   if (rec.record_type === 'Object') return 'Object';
@@ -24,14 +55,15 @@ export function renderObjectWindow(
   {
     records = [],
     selectedCategory = 'All',
-    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'WorldObjects', 'WorldData', 'SpecialEffect'],
+    expandedTreeGroups = ['Actors', 'Items', 'Audio', 'Objects', 'World', 'Effects'],
+    expandedCategories,
     searchQuery = '',
     activeOnly = false,
     selectedObjectId = null,
     onSelectCategory,
     onToggleTreeGroup,
+    onToggleCategory,
     onSearch,
-    onToggleActiveOnly,
     onSelectObject,
     onInspectObject,
     onEditAnimation,
@@ -42,14 +74,44 @@ export function renderObjectWindow(
   }
 ) {
   const doc = globalThis.document;
-  const prevGridScroll = hostEl.querySelector?.('.oasis-obj-grid-wrap')?.scrollTop ?? 0;
+  const groupsKey = Array.isArray(expandedTreeGroups) ? expandedTreeGroups.join('|') : '';
+  const catsKey = Array.isArray(expandedCategories) ? expandedCategories.join('|') : String(expandedCategories ?? '');
+  const prevKey = hostEl._objRenderKey;
+  if (
+    prevKey &&
+    prevKey.records === records &&
+    prevKey.selectedCategory === selectedCategory &&
+    prevKey.groupsKey === groupsKey &&
+    prevKey.catsKey === catsKey &&
+    prevKey.searchQuery === searchQuery &&
+    prevKey.activeOnly === activeOnly &&
+    hostEl.querySelector?.('.oasis-obj-tree')
+  ) {
+    if (hostEl.dataset) {
+      hostEl.dataset.selectedObjectId = selectedObjectId || '';
+    }
+    for (const el of hostEl.querySelectorAll('[data-editor-id]')) {
+      el.classList.toggle('is-selected', el.dataset.editorId === selectedObjectId);
+    }
+    return;
+  }
+  hostEl._objRenderKey = { records, selectedCategory, groupsKey, catsKey, searchQuery, activeOnly };
+
+  const prevTreeScroll = hostEl.querySelector?.('.oasis-obj-tree')?.scrollTop ?? 0;
   const prevSelectedObjectId = hostEl.dataset?.selectedObjectId || '';
   if (hostEl.dataset) {
     hostEl.dataset.selectedObjectId = selectedObjectId || '';
   }
   hostEl.replaceChildren();
 
-  const expandedSet = new Set(expandedTreeGroups);
+  const expandedGroupSet = new Set(expandedTreeGroups);
+  const expandedCatSet = new Set(
+    expandedCategories !== undefined
+      ? expandedCategories
+      : selectedCategory && selectedCategory !== 'All'
+        ? [selectedCategory]
+        : []
+  );
 
   const wrap = doc.createElement('aside');
   wrap.className = 'oasis-object-window';
@@ -67,38 +129,52 @@ export function renderObjectWindow(
 
   const filterBar = doc.createElement('div');
   filterBar.className = 'oasis-obj-filter-bar';
-  const filterRow = doc.createElement('label');
-  filterRow.className = 'oasis-inline-field';
-  const filterLbl = doc.createElement('span');
-  filterLbl.textContent = 'Filter';
+
   const search = doc.createElement('input');
   search.type = 'search';
   search.className = 'oasis-shader-search oasis-obj-search';
   search.placeholder = 'Filter EditorID or FormID...';
   search.value = searchQuery;
   search.addEventListener('input', (e) => onSearch?.(e.target.value));
-  filterRow.append(filterLbl, search);
 
-  const newBtn = doc.createElement('button');
-  newBtn.type = 'button';
-  newBtn.className = 'oasis-btn-xs oasis-btn-accent';
-  newBtn.dataset.ckAction = 'new-object';
-  newBtn.textContent = '+ New';
-  newBtn.addEventListener('click', () => onNewObject?.(selectedCategory));
+  const newBtn = makeRowIconBtn(doc, {
+    title: 'New Base Object',
+    pathD: 'M7 2.5v9M2.5 7h9',
+    action: 'new-object',
+    accent: true,
+    onClick: () => onNewObject?.(selectedCategory),
+  });
 
-  filterBar.append(filterRow, newBtn);
+  filterBar.append(search, newBtn);
   wrap.appendChild(filterBar);
 
-  const split = doc.createElement('div');
-  split.className = 'oasis-obj-split';
+  const q = String(searchQuery || '').trim().toLowerCase();
+  const byCategory = new Map();
+  for (const rec of records) {
+    if (activeOnly && !isRecordActivePlugin(rec)) continue;
+    const cat = recordCategory(rec);
+    const dispName = rec.data?.display_name || rec.data?.clip_name || '';
+    const hay = `${dispName} ${rec.editor_id} ${formatFormIdHex(rec.form_id)} ${rec.form_id} ${cat}`.toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    let bucket = byCategory.get(cat);
+    if (!bucket) {
+      bucket = [];
+      byCategory.set(cat, bucket);
+    }
+    bucket.push(rec);
+  }
 
-  // Left: Oasis Builder Category Tree (separate twisty button + category label button)
   const tree = doc.createElement('div');
   tree.className = 'oasis-obj-tree';
   tree.setAttribute('role', 'tree');
 
+  let selectedObjRowEl = null;
+
   for (const grp of TREE_GROUPS) {
-    const isOpen = expandedSet.has(grp.id);
+    const grpCount = grp.children.reduce((sum, cat) => sum + (byCategory.get(cat)?.length || 0), 0);
+    if (q && grpCount === 0) continue;
+    const isGroupOpen = q ? grpCount > 0 : expandedGroupSet.has(grp.id);
+
     const grpEl = doc.createElement('div');
     grpEl.className = 'oasis-tree-group';
 
@@ -109,9 +185,9 @@ export function renderObjectWindow(
     twistyBtn.type = 'button';
     twistyBtn.className = 'oasis-tree-twisty';
     twistyBtn.dataset.treeToggle = grp.id;
-    twistyBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    twistyBtn.setAttribute('aria-label', `${isOpen ? 'Collapse' : 'Expand'} ${grp.label}`);
-    twistyBtn.textContent = isOpen ? '[-]' : '[+]';
+    twistyBtn.setAttribute('aria-expanded', isGroupOpen ? 'true' : 'false');
+    twistyBtn.setAttribute('aria-label', `${isGroupOpen ? 'Collapse' : 'Expand'} ${grp.label}`);
+    twistyBtn.textContent = isGroupOpen ? '[-]' : '[+]';
     twistyBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       onToggleTreeGroup?.(grp.id);
@@ -122,12 +198,10 @@ export function renderObjectWindow(
     grpBtn.className = selectedCategory === grp.id ? 'oasis-tree-node is-group is-active' : 'oasis-tree-node is-group';
     grpBtn.dataset.oasisCategory = grp.id;
     grpBtn.textContent = grp.label;
-    grpBtn.addEventListener('click', () => onSelectCategory?.(grp.id));
-    grpBtn.addEventListener('dblclick', () => onToggleTreeGroup?.(grp.id));
+    grpBtn.addEventListener('click', () => (onSelectCategory ? onSelectCategory(grp.id) : onToggleTreeGroup?.(grp.id)));
     grpBtn.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      onSelectCategory?.(grp.id);
       onContextMenu?.({
         x: e.clientX || 100,
         y: e.clientY || 100,
@@ -137,23 +211,49 @@ export function renderObjectWindow(
       });
     });
 
-    grpRow.append(twistyBtn, grpBtn);
+    const grpBadge = doc.createElement('span');
+    grpBadge.className = 'oasis-tree-cat-count oasis-muted';
+    grpBadge.textContent = String(grpCount);
+
+    grpRow.append(twistyBtn, grpBtn, grpBadge);
     grpEl.appendChild(grpRow);
 
-    if (isOpen) {
+    if (isGroupOpen) {
       const childList = doc.createElement('div');
       childList.className = 'oasis-tree-children';
+
       for (const child of grp.children) {
+        const catRecords = byCategory.get(child) || [];
+        if (q && catRecords.length === 0) continue;
+        const isCatOpen = q ? catRecords.length > 0 : expandedCatSet.has(child);
+
+        const catBlock = doc.createElement('div');
+        catBlock.className = 'oasis-tree-cat';
+
+        const catRow = doc.createElement('div');
+        catRow.className = selectedCategory === child ? 'oasis-tree-group-row is-active' : 'oasis-tree-group-row';
+
+        const catTwisty = doc.createElement('button');
+        catTwisty.type = 'button';
+        catTwisty.className = 'oasis-tree-twisty';
+        catTwisty.dataset.treeToggle = child;
+        catTwisty.setAttribute('aria-expanded', isCatOpen ? 'true' : 'false');
+        catTwisty.setAttribute('aria-label', `${isCatOpen ? 'Collapse' : 'Expand'} ${child}`);
+        catTwisty.textContent = isCatOpen ? '[-]' : '[+]';
+        catTwisty.addEventListener('click', (e) => {
+          e.stopPropagation();
+          onToggleCategory?.(child);
+        });
+
         const cBtn = doc.createElement('button');
         cBtn.type = 'button';
         cBtn.className = selectedCategory === child ? 'oasis-tree-node is-leaf is-active' : 'oasis-tree-node is-leaf';
         cBtn.dataset.oasisCategory = child;
         cBtn.textContent = child;
-        cBtn.addEventListener('click', () => onSelectCategory?.(child));
+        cBtn.addEventListener('click', () => (onToggleCategory ? onToggleCategory(child) : onSelectCategory?.(child)));
         cBtn.addEventListener('contextmenu', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          onSelectCategory?.(child);
           onContextMenu?.({
             x: e.clientX || 100,
             y: e.clientY || 100,
@@ -162,158 +262,121 @@ export function renderObjectWindow(
             category: child,
           });
         });
-        childList.appendChild(cBtn);
+
+        const catCount = doc.createElement('span');
+        catCount.className = 'oasis-tree-cat-count oasis-muted';
+        catCount.textContent = String(catRecords.length);
+
+        catRow.append(catTwisty, cBtn, catCount);
+        catBlock.appendChild(catRow);
+
+        if (isCatOpen) {
+          const formList = doc.createElement('div');
+          formList.className = 'oasis-tree-form-list';
+
+          for (const rec of catRecords) {
+            const row = doc.createElement('div');
+            const isSelObj = selectedObjectId === rec.editor_id;
+            row.className = isSelObj ? 'oasis-object-item oasis-tree-form-row is-selected' : 'oasis-object-item oasis-tree-form-row';
+            if (isSelObj) selectedObjRowEl = row;
+            row.dataset.editorId = rec.editor_id;
+
+            const placeable = isPlaceableRecord(rec);
+            if (placeable) {
+              row.draggable = true;
+              row.title = 'Drag into 3D Preview to place, right-click for actions, or double-click to inspect';
+              row.addEventListener('dragstart', (e) => {
+                e.dataTransfer?.setData('text/oasis-editor-id', rec.editor_id);
+                if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
+              });
+            } else {
+              row.title = 'Right-click for actions, or double-click to open Base Form Inspector';
+            }
+            row.addEventListener('click', () => onSelectObject?.(rec));
+            row.addEventListener('dblclick', () => onInspectObject?.(rec));
+            row.addEventListener('contextmenu', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onSelectObject?.(rec);
+              onContextMenu?.({
+                x: e.clientX || 120,
+                y: e.clientY || 120,
+                editorId: rec.editor_id,
+                recordType: rec.record_type,
+                category: child,
+              });
+            });
+
+            const main = doc.createElement('div');
+            main.className = 'oasis-tree-form-main';
+            main.title = `${rec.editor_id} · ${formatFormIdHex(rec.form_id)}`;
+            const nameSpan = doc.createElement('span');
+            nameSpan.className = 'oasis-object-link';
+            nameSpan.textContent = rec.data?.display_name || rec.data?.clip_name || rec.editor_id;
+            main.appendChild(nameSpan);
+
+            const actWrap = doc.createElement('div');
+            actWrap.className = 'oasis-object-actions';
+
+            if (rec.record_type === 'Animation') {
+              actWrap.appendChild(
+                makeRowIconBtn(doc, {
+                  title: 'Open in 3D Studio',
+                  pathD: 'M4 3l7.5 4L4 11V3z',
+                  action: 'edit-animation-3d',
+                  accent: true,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    onEditAnimation?.(rec);
+                  },
+                })
+              );
+            }
+
+            if (placeable) {
+              actWrap.appendChild(
+                makeRowIconBtn(doc, {
+                  title: 'Place in Active Cell',
+                  pathD: 'M7 2.5v9M2.5 7h9',
+                  action: 'place-row-in-cell',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    onPlaceInCell?.(rec);
+                  },
+                })
+              );
+            }
+
+            actWrap.appendChild(
+              makeRowIconBtn(doc, {
+                title: 'Send Form to Sanctuary Program',
+                pathD: 'M2.5 7h8.5M7.5 3.5L11 7l-3.5 3.5',
+                action: 'send-row-to-program',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  onSendToProgram?.(rec);
+                },
+              })
+            );
+
+            row.append(main, actWrap);
+            formList.appendChild(row);
+          }
+
+          catBlock.appendChild(formList);
+        }
+
+        childList.appendChild(catBlock);
       }
+
       grpEl.appendChild(childList);
     }
+
     tree.appendChild(grpEl);
   }
 
-  const allBtn = doc.createElement('button');
-  allBtn.type = 'button';
-  allBtn.className = selectedCategory === 'All' ? 'oasis-tree-node is-group is-active' : 'oasis-tree-node is-group';
-  allBtn.dataset.oasisCategory = 'All';
-  allBtn.textContent = '*All';
-  allBtn.addEventListener('click', () => onSelectCategory?.('All'));
-  tree.appendChild(allBtn);
-
-  // Right: Editor ID Striped Grid
-  const gridWrap = doc.createElement('div');
-  gridWrap.className = 'oasis-obj-grid-wrap';
-  const table = doc.createElement('table');
-  table.className = 'oasis-grid-table';
-  const thead = doc.createElement('thead');
-  const hrow = doc.createElement('tr');
-  const cols = ['Editor ID', 'Form ID', 'Actions'];
-  for (const col of cols) {
-    const th = doc.createElement('th');
-    th.textContent = col;
-    hrow.appendChild(th);
-  }
-  thead.appendChild(hrow);
-  table.appendChild(thead);
-
-  const tbody = doc.createElement('tbody');
-  const q = String(searchQuery || '').trim().toLowerCase();
-  const groupMatch = TREE_GROUPS.find((g) => g.id === selectedCategory);
-
-  let selectedObjRowEl = null;
-  for (const rec of records) {
-    const cat = recordCategory(rec);
-    if (selectedCategory !== 'All') {
-      if (groupMatch) {
-        if (!groupMatch.children.includes(cat)) continue;
-      } else if (cat !== selectedCategory) {
-        continue;
-      }
-    }
-    if (activeOnly && !isRecordActivePlugin(rec)) continue;
-    const hay = `${rec.editor_id} ${rec.form_id} ${cat}`.toLowerCase();
-    if (q && !hay.includes(q)) continue;
-
-    const tr = doc.createElement('tr');
-    const isSelObj = selectedObjectId === rec.editor_id;
-    tr.className = isSelObj ? 'oasis-object-item is-selected' : 'oasis-object-item';
-    if (isSelObj) selectedObjRowEl = tr;
-    tr.dataset.editorId = rec.editor_id;
-    const placeable = isPlaceableRecord(rec);
-    if (placeable) {
-      tr.draggable = true;
-      tr.title = 'Drag into 3D Preview to place, right-click for New / Copy / Delete, or double-click to inspect';
-      tr.addEventListener('dragstart', (e) => {
-        e.dataTransfer?.setData('text/oasis-editor-id', rec.editor_id);
-        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
-      });
-    } else {
-      tr.title = 'Right-click for New / Copy / Delete, or double-click to open Base Form Inspector';
-    }
-    tr.addEventListener('click', () => onSelectObject?.(rec));
-    tr.addEventListener('dblclick', () => onInspectObject?.(rec));
-    tr.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onSelectObject?.(rec);
-      onContextMenu?.({
-        x: e.clientX || 120,
-        y: e.clientY || 120,
-        editorId: rec.editor_id,
-        recordType: rec.record_type,
-        category: cat,
-      });
-    });
-
-    const tdId = doc.createElement('td');
-    const nameBtn = doc.createElement('button');
-    nameBtn.type = 'button';
-    nameBtn.className = 'oasis-object-link';
-    nameBtn.textContent = rec.editor_id;
-    tdId.appendChild(nameBtn);
-
-    const tdForm = doc.createElement('td');
-    tdForm.className = 'oasis-mono';
-    tdForm.textContent = formatFormIdHex(rec.form_id);
-
-    const tdType = doc.createElement('td');
-    tdType.textContent = cat;
-
-    const tdAct = doc.createElement('td');
-    const actWrap = doc.createElement('div');
-    actWrap.className = 'oasis-object-actions';
-    const inspBtn = doc.createElement('button');
-    inspBtn.type = 'button';
-    inspBtn.className = 'oasis-btn-xs';
-    inspBtn.textContent = 'Inspect';
-    inspBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      onInspectObject?.(rec);
-    });
-    actWrap.appendChild(inspBtn);
-
-    if (rec.record_type === 'Animation') {
-      const editAnimBtn = doc.createElement('button');
-      editAnimBtn.type = 'button';
-      editAnimBtn.className = 'oasis-btn-xs oasis-btn-accent';
-      editAnimBtn.dataset.ckAction = 'edit-animation-3d';
-      editAnimBtn.textContent = '3D Studio';
-      editAnimBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        onEditAnimation?.(rec);
-      });
-      actWrap.appendChild(editAnimBtn);
-    }
-
-    if (placeable) {
-      const placeBtn = doc.createElement('button');
-      placeBtn.type = 'button';
-      placeBtn.className = 'oasis-btn-xs';
-      placeBtn.textContent = '+ Place';
-      placeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        onPlaceInCell?.(rec);
-      });
-      actWrap.appendChild(placeBtn);
-    }
-
-    const progBtn = doc.createElement('button');
-    progBtn.type = 'button';
-    progBtn.className = 'oasis-btn-xs';
-    progBtn.dataset.ckAction = 'send-row-to-program';
-    progBtn.title = 'Send Form to Sanctuary Program';
-    progBtn.textContent = '→ Program';
-    progBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      onSendToProgram?.(rec);
-    });
-    actWrap.appendChild(progBtn);
-    tdAct.appendChild(actWrap);
-
-    tr.append(tdId, tdForm, tdAct);
-    tbody.appendChild(tr);
-  }
-
-  table.appendChild(tbody);
-  gridWrap.appendChild(table);
-  gridWrap.addEventListener('contextmenu', (e) => {
+  tree.addEventListener('contextmenu', (e) => {
+    if (e.target !== tree) return;
     e.preventDefault();
     onContextMenu?.({
       x: e.clientX || 140,
@@ -323,10 +386,10 @@ export function renderObjectWindow(
       category: selectedCategory,
     });
   });
-  split.append(tree, gridWrap);
-  wrap.appendChild(split);
+
+  wrap.appendChild(tree);
   hostEl.appendChild(wrap);
-  gridWrap.scrollTop = prevGridScroll;
+  tree.scrollTop = prevTreeScroll;
   if (selectedObjRowEl && selectedObjectId && selectedObjectId !== prevSelectedObjectId) {
     selectedObjRowEl.scrollIntoView?.({ block: 'nearest' });
   }
