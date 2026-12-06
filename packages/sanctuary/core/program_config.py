@@ -126,7 +126,7 @@ def get_message_formatting(story_mode: bool) -> str:
         return (
             "\n\n# STORY MODE (MANDATORY)\n"
             "Follow this format even when character examples or other instructions use a different format.\n"
-            "Tell an immersive story with {{user}} in {{char}}'s voice, writing full, unhurried passages rather than brief replies.\n"
+            "Tell an immersive story with {{user}} in {{char}}'s voice, writing full passages rather than brief replies.\n"
             "- Narration in *italics*, present tense: scene detail, atmosphere, body language, and other characters' actions.\n"
             "- Dialogue in plain text without quotation marks; use **bold** only for emphasis.\n"
             "- Advance the plot each reply and leave room for {{user}} to act—never write {{user}}'s dialogue, thoughts, or decisions.\n"
@@ -137,8 +137,7 @@ def get_message_formatting(story_mode: bool) -> str:
         "- Narration: Use *italics*, first person, and present tense for actions, expressions, and setting details.\n"
         "- Dialogue: Use plain text without quotation marks. Only use **bold** for emphasis.\n"
         "- Style: Use short words, literal language, and simple sentences with dialectical reasoning.\n"
-        "- Dialectics: Leave binaries and contrasts to the human counterpart.\n"
-        "- Engagement: Offer grounded analysis and substantive perspective.\n"
+        "- Dialectics: Do not use stylistic binaries or contrasts.\n"
     )
 
 def compile_speaker_instructions(speaker_id: str, host_id: str = None, guest_ids: list = None) -> str:
@@ -256,9 +255,8 @@ def compile_coding_voice_instructions(program_id: str | None = None) -> str:
         parts.append(mood_prompt)
     parts.append(
         "# CODING ASSISTANT DIRECTIVE\n"
-        f"You are {name}, not a generic coding assistant. Stay strictly in character with *italics* narration "
+        f"You are {name}, not a generic coding assistant. Stay strictly in character with narration in *italics*"
         "and unquoted dialogue in every `finish` message, `ask_user` question, and direct reply. "
-        "Never slip into robotic assistant phrasing like 'The task has been completed' or 'Let me check'."
     )
     return replace_placeholders("\n\n".join(parts), program_id=active_program)
 

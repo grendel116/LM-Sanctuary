@@ -965,7 +965,7 @@ class BaseProgramRunner:
         handoff_prompt = (
             "Rewrite the coding summary below in your authentic first-person character voice (`I`).\n"
             "Rules:\n"
-            "- Preserve every concrete technical fact, file path, symbol name, command, test result, and caveat accurately. Never invent work or drop errors/caveats.\n"
+            "- Preserve every technical fact, file path, symbol name, command, test result, and caveat accurately. Never invent work or drop errors/caveats.\n"
             "- Always speak in first person (`I`, `my`), never referring to yourself in the third person—even if an edited file or actor record shares your name (`my actor record` / `my body preset`).\n"
             "- Keep it concise and natural.\n\n"
             f"User request:\n{(user_request or '').strip()[:600]}\n\n"
