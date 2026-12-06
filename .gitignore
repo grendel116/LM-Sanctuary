@@ -30,7 +30,11 @@ packages/oasis/engine/target/
 packages/oasis/plugins/local_bodies.oesp/
 # Compiled Oasis archives and legacy binary animation clips
 *.opak
+*.blend1
 packages/oasis/plugins/**/*.anim.glb
+# User Oasis Builder overrides (preserve staging.oesl/plugin.yaml for loadorder.yaml)
+packages/oasis/plugins/staging.oesl/*
+!packages/oasis/plugins/staging.oesl/plugin.yaml
 backups/
 scratch/
 reports/
