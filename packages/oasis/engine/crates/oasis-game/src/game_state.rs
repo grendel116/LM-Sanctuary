@@ -2046,6 +2046,24 @@ impl GameSession {
                 && ent.controller != Some(MindController::Player)
                 && !ent.posture.starts_with("sitting")
         }) {
+            // NPCs keep warming_hands only while a lit heat light is close and
+            // in front of them — same rule as the player gate in update().
+            if ent.posture == "warming_hands"
+                && !crate::behavior::find_nearest_heat_light(
+                    &self.world.lights,
+                    ent.position,
+                    2.5,
+                )
+                .is_some_and(|h| {
+                    Self::faces_target(
+                        ent.position,
+                        ent.rotation_deg[1].to_radians(),
+                        h,
+                    )
+                })
+            {
+                ent.posture = "standing".to_string();
+            }
             if self
                 .xpbd
                 .actors
@@ -5523,6 +5541,64 @@ mod tests {
             .trigger_actor_ragdoll(actor_physics_idx, [0.0, 0.0, 0.0], 1.0);
         sess.ground_non_player_actors(FIXED_DT);
         assert_eq!(sess.world.entities[sebile_idx].position[1], 0.0);
+
+        drop(sess);
+        let _ = std::fs::remove_file(tmp_opak);
+    }
+
+    #[test]
+    fn npc_warm_hands_posture_drops_when_facing_away_from_flame() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..");
+        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+        let sebile_idx = sess
+            .world
+            .entities
+            .iter()
+            .position(|ent| ent.ref_id == "sebile_01")
+            .expect("Sebile entity");
+        let heat = crate::behavior::find_nearest_heat_light(
+            &sess.world.lights,
+            sess.world.entities[sebile_idx].position,
+            12.0,
+        )
+        .expect("cell should have a lit heat light");
+        // Face the flame: the posture must hold across ticks.
+        sess.world.entities[sebile_idx].position = [heat[0], 0.0, heat[2] + 1.0];
+        sess.world.entities[sebile_idx].rotation_deg[1] = 180.0;
+        sess.world.entities[sebile_idx].posture = "warming_hands".to_string();
+        sess.ground_non_player_actors(FIXED_DT);
+        assert_eq!(
+            sess.world.entities[sebile_idx].posture, "warming_hands",
+            "facing the flame within reach should keep warming_hands"
+        );
+
+        // Turn away: the posture drops.
+        sess.world.entities[sebile_idx].rotation_deg[1] = 0.0;
+        sess.ground_non_player_actors(FIXED_DT);
+        assert_eq!(
+            sess.world.entities[sebile_idx].posture, "standing",
+            "facing away must drop warming_hands to standing"
+        );
 
         drop(sess);
         let _ = std::fs::remove_file(tmp_opak);
