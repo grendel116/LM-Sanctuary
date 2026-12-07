@@ -4250,12 +4250,10 @@ def run_coding_turn(
                         and not is_plan_turn
                         and fast_llm.model != deep_llm.model
                         and conversation is not None
+                        and cfg.get("routing_policy") == "eco_flash"
                         and (
-                            cfg.get("routing_policy") in ("eco_flash", "auto")
-                            and (
-                                (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
-                                or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile", "override_mesh", "bake_pbr_maps", "import_forged_glb", "import_cell_glb"))
-                            )
+                            (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
+                            or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile", "override_mesh", "bake_pbr_maps", "import_forged_glb", "import_cell_glb"))
                         )
                     ):
                         conversation.switch_llm(fast_llm)

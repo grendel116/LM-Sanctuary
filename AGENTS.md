@@ -61,6 +61,7 @@ Apply reflexively; default `full` (user can pin `honey lite|full|ultra`; step up
 
 ## Recovery precedent (2026-11-23)
 - `git checkout -- <file>` destroys uncommitted work; the repo routinely carries large uncommitted deltas, so never use it for baseline test comparisons. Re-test by other means (isolate one file) instead.
+- Phantom ` M` flags: `git status` can list files as modified from stale stat-cache timestamps even when content matches HEAD. If `git diff` is empty, the edits are likely already committed — re-run status and check `git log` before assuming loss or hunting a "revert". (2026-12-06: three files flagged, clean one call later; work was already in ff7c567, pushed.)
 - If `packages/sanctuary/web/app/programThread.js` is ever corrupted again: the Firefox cache2 profile at `data/browser/gecko_profile/cache2/entries/` holds full-size copies of served JS/assets (body at byte 0, length encoded in the ETag). Same trick works for `data/browser/webview_data/EBWebView/Default/Service Worker/CacheStorage/**`.
 
 ## Oasis Engine (Rust workspace, 2026-12-05)
