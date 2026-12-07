@@ -1895,10 +1895,19 @@ impl GameSession {
         }
     }
 
+    /// Player forward is (sin yaw, cos yaw) matching placement code; facing
+    /// means dot(forward, dir_to_target) > 0.35 (~within 70° of head-on).
+    fn faces_target(player_pos: [f32; 3], player_yaw_rad: f32, target: [f32; 3]) -> bool {
+        let dx = target[0] - player_pos[0];
+        let dz = target[2] - player_pos[2];
+        let dist = (dx * dx + dz * dz).sqrt();
+        dist < 1e-4 || (player_yaw_rad.sin() * dx + player_yaw_rad.cos() * dz) / dist > 0.35
+    }
+
     fn warm_hands_at(&mut self, warm_anchor: Option<[f32; 3]>) {
         // Truthful warmth: require a lit heat light near the anchor AND the
-        // player facing it (dot of forward vs anchor direction). Facing away
-        // from braziers and unlit fixtures gives no warmth.
+        // player facing it. Facing away from braziers and unlit fixtures
+        // gives no warmth.
         let player_pos = self.current_player_pos();
         let player_yaw = self
             .world
@@ -1907,20 +1916,7 @@ impl GameSession {
             .find(|e| e.ref_id == "visitor_01")
             .map(|e| e.rotation_deg[1].to_radians())
             .unwrap_or(0.0);
-        let facing = warm_anchor.is_some_and(|a| {
-            let dx = a[0] - player_pos[0];
-            let dz = a[2] - player_pos[2];
-            let dist = (dx * dx + dz * dz).sqrt();
-            if dist < 1e-4 {
-                true
-            } else {
-                // Player forward is (sin yaw, cos yaw) matching placement code.
-                let fx = player_yaw.sin();
-                let fz = player_yaw.cos();
-                let dot = (fx * dx + fz * dz) / dist;
-                dot > 0.35
-            }
-        });
+        let facing = warm_anchor.is_some_and(|a| Self::faces_target(player_pos, player_yaw, a));
         let heat_lit = warm_anchor
             .and_then(|a| crate::behavior::find_nearest_heat_light(&self.world.lights, a, 2.5))
             .is_some();
@@ -3765,15 +3761,20 @@ impl GameSession {
             } else if player.posture == "grooving" {
                 player.posture = "standing".to_string();
             } else if player.posture == "warming_hands" {
-                let heat_near = crate::behavior::find_nearest_heat_light(
+                let heat_pos = crate::behavior::find_nearest_heat_light(
                     &self.world.lights,
                     player.position,
                     2.5,
-                )
-                .is_some();
+                );
                 if !self.player_grounded
                     || self.swing_timer_s > 0.0
-                    || !heat_near
+                    || !heat_pos.is_some_and(|h| {
+                        Self::faces_target(
+                            player.position,
+                            player.rotation_deg[1].to_radians(),
+                            h,
+                        )
+                    })
                 {
                     player.posture = "standing".to_string();
                 } else {
@@ -3786,9 +3787,11 @@ impl GameSession {
                 && self.player_grounded
                 && self.swing_timer_s <= 0.0
                 && crate::behavior::find_nearest_heat_light(&self.world.lights, player.position, 2.5)
-                    .is_some()
+                    .is_some_and(|h| {
+                        Self::faces_target(player.position, player.rotation_deg[1].to_radians(), h)
+                    })
             {
-                // Stand near a lit brazier or sconce and warmth comes to you.
+                // Stand facing a lit brazier or sconce and warmth comes to you.
                 player.posture = "warming_hands".to_string();
                 player.material.temperature_k =
                     (player.material.temperature_k + 0.35 * dt).min(311.0);
@@ -6537,7 +6540,8 @@ mod tests {
         assert!(sess.hands.primary_drawn_weapon().is_none());
         assert_eq!(sess.pop_bursts.len(), 2, "Drop should spawn PopBurst");
 
-        // 4. Warm hands posture selects warm_hands clip (only near a lit heat light)
+        // 4. Warm hands posture selects warm_hands clip only when facing the
+        // lit heat light; facing away drops the posture back to standing.
         let heat_pos = sess
             .world
             .lights
@@ -6545,12 +6549,21 @@ mod tests {
             .find(|l| l.enabled && l.heat_temp_k.is_some_and(|t| t > 420.0))
             .expect("cell should have a lit heat light")
             .position;
+        // Player placed +z of the flame: yaw 180 faces it, yaw 0 turns away.
         if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
             p.position = [heat_pos[0], 0.0, heat_pos[2] + 1.0];
+            p.rotation_deg[1] = 180.0;
             p.posture = "warming_hands".to_string();
         }
         sess.step_frame(FIXED_DT);
         assert_eq!(sess.anim_players["visitor_01"].active_clip, "warm_hands");
+
+        // Turning away from the flame drops the warm-hands clip.
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.rotation_deg[1] = 0.0;
+        }
+        sess.step_frame(FIXED_DT);
+        assert_ne!(sess.anim_players["visitor_01"].active_clip, "warm_hands");
 
         // 5. Bow hold-to-draw holds bow_draw + nocked_arrow and releasing LMB fires a FlyingArrow
         if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
