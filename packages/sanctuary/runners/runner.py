@@ -1265,7 +1265,7 @@ class BaseProgramRunner:
             if isinstance(session_id, str) and session_id.endswith("_voice"):
                 final_response_text = strip_story(final_response_text)
             new_fenced_plan = _extract_fenced_sanctuary_plan(final_response_text)
-            if new_fenced_plan:
+            if is_plan_turn and new_fenced_plan:
                 stage_plan(self._get_memory_meta(session_id), new_fenced_plan)
                 self._save_session_to_disk(session_id)
             return final_response_text, all_tool_calls, created_bot_msg_id

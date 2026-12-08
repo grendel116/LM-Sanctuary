@@ -320,6 +320,38 @@ def _terminal_metadata_text(obs: TerminalObservation) -> str:
     return "\n" + "\n".join(lines) if lines else ""
 
 
+def _terminal_path_recovery(command: str, cwd: str, root: str) -> str:
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return ""
+    hints: list[str] = []
+    base = Path(cwd)
+    for token in tokens:
+        if (
+            not token
+            or token.startswith("-")
+            or token in ("&&", "||", ";", "|")
+            or "://" in token
+        ):
+            continue
+        candidate = Path(token.replace("\\", "/"))
+        if candidate.suffix.lower() not in {
+            ".rhai", ".rs", ".py", ".js", ".ts", ".tsx", ".yaml", ".yml",
+            ".json", ".toml", ".md", ".txt", ".oesl", ".oesm", ".oesp",
+        }:
+            continue
+        resolved = candidate if candidate.is_absolute() else base / candidate
+        if resolved.exists():
+            continue
+        matches = _find_workspace_basename_matches(candidate.name, Path(root))
+        if len(matches) == 1:
+            hints.append(f"'{token}' -> '{matches[0]}'")
+    if not hints:
+        return ""
+    return "\n[Path recovery: unique workspace match(es)]\n" + "\n".join(hints)
+
+
 def _compact_observation_event(event: ObservationEvent) -> ObservationEvent:
     raw_result = _event_raw_output(event)
     if raw_result is None:
@@ -676,6 +708,18 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
                 self._cwd = os.path.abspath(new_pwd)
 
         out_text = text.strip()
+        path_recovery = ""
+        if (
+            "no such file or directory" in out_text.lower()
+            or "cannot access" in out_text.lower()
+        ):
+            path_recovery = _terminal_path_recovery(
+                clean_cmd,
+                self._cwd,
+                self._initial_cwd,
+            )
+        if path_recovery:
+            out_text = out_text + path_recovery
         exit_code = -1 if (cancelled or timed_out) else int(proc.returncode or 0)
         if cancelled:
             out_text = "Cancelled by user."
@@ -937,7 +981,7 @@ def _find_workspace_basename_matches(filename: str, working_dir: Path, limit: in
         rc, stdout, _ = _run_bounded_git(
             ["ls-files", "--cached", "--others", "--exclude-standard"],
             cwd=str(working_dir),
-            timeout_s=4.0,
+            timeout=4.0,
         )
         if rc == 0 and stdout:
             for rel in stdout.splitlines():
@@ -3875,7 +3919,7 @@ _READONLY_TOOL_NAMES = frozenset({
 })
 _READONLY_GIT_SUBCMDS = frozenset({"status", "diff", "log", "show", "branch", "rev-parse", "grep", "ls-files"})
 _READONLY_BIN_NAMES = frozenset({
-    "cd", "echo", "rg", "grep", "dir", "ls", "pwd", "cat", "head", "tail", "wc", "which", "findstr",
+    "cd", "echo", "rg", "grep", "dir", "ls", "pwd", "cat", "head", "tail", "wc", "which", "findstr", "find",
 })
 
 
@@ -3919,9 +3963,14 @@ def _split_readonly_shell_segments(cmd: str) -> list[str] | None:
                 return None
             if ch == "$" and nxt == "(":
                 return None
+            if ch == "&" and nxt == "&":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
             if ch == "&":
-                return None
-            if ch == "|" and nxt == "|":
                 return None
             if ch in (";", "|"):
                 seg = "".join(buf).strip()
@@ -4689,6 +4738,7 @@ def run_coding_turn(
 
     seen_calls: set[str] = set()
     seen_results: set[str] = set()
+    completed_action_signatures: set[str] = set()
     pending_args: dict[str, dict[str, Any]] = {}
     pending_start_times: dict[str, float] = {}
     recorded_pairs: list[dict[str, Any]] = []
@@ -4723,8 +4773,17 @@ def run_coding_turn(
             if detail:
                 conversation_error_detail = detail
             return
+        if isinstance(event, MessageEvent) and event.source == "agent":
+            turn_key = str(getattr(event, "llm_response_id", "") or event.id)
+            if turn_key not in seen_llm_turns:
+                seen_llm_turns.add(turn_key)
+                agent_action_turns += 1
         if isinstance(event, ActionEvent) and event.action is not None:
             call_id = str(event.tool_call_id or event.id)
+            turn_key = str(getattr(event, "llm_response_id", "") or call_id)
+            if turn_key not in seen_llm_turns:
+                seen_llm_turns.add(turn_key)
+                agent_action_turns += 1
             if call_id in seen_calls:
                 return
             seen_calls.add(call_id)
@@ -4736,10 +4795,6 @@ def run_coding_turn(
             args = _summarize_action_args(event.tool_name, event.action)
             pending_args[call_id] = args
             pending_start_times[call_id] = time.monotonic()
-            turn_key = str(getattr(event, "llm_response_id", "") or call_id)
-            if turn_key not in seen_llm_turns:
-                seen_llm_turns.add(turn_key)
-                agent_action_turns += 1
             if (
                 eff_band == "coding"
                 and not is_plan_turn
@@ -4823,6 +4878,15 @@ def run_coding_turn(
             args = pending_args.pop(call_id, {})
             started_t = pending_start_times.pop(call_id, None)
             call_dur = round(time.monotonic() - started_t, 3) if started_t is not None else 0.0
+            if not is_err and t_name:
+                completed_action_signatures.add(
+                    json.dumps(
+                        [t_name, args],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    )
+                )
             if t_name != "finish":
                 call_trace.append(
                     {
@@ -5028,8 +5092,7 @@ def run_coding_turn(
         step_count = 0
         transient_retries = 0
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
-            step_count += 1
-            if step_count > max_steps:
+            if agent_action_turns >= max_steps:
                 exec_status = ConversationExecutionStatus.ERROR
                 last_error = f"Agent reached maximum step limit ({max_steps}) without calling finish."
                 break
@@ -5167,6 +5230,29 @@ def run_coding_turn(
 
             if exec_status == ConversationExecutionStatus.WAITING_FOR_CONFIRMATION:
                 pending = ConversationState.get_unmatched_actions(conversation.state.events)
+                repeated = [
+                    action
+                    for action in pending
+                    if json.dumps(
+                        [
+                            str(getattr(action, "tool_name", "") or ""),
+                            _summarize_action_args(
+                                str(getattr(action, "tool_name", "") or ""),
+                                getattr(action, "action", None),
+                            ),
+                        ],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    )
+                    in completed_action_signatures
+                ]
+                if repeated:
+                    conversation.reject_pending_actions(
+                        "This exact tool action already completed. Reuse its observation and continue, "
+                        "or call `finish`; do not repeat the command."
+                    )
+                    continue
                 mutating = [act for act in pending if not is_readonly_action(act)]
                 if not mutating:
                     continue
@@ -5236,6 +5322,18 @@ def run_coding_turn(
                     continue
 
             final_text = get_agent_final_response(conversation.state.events).strip()
+            if (
+                not is_plan_turn
+                and "```sanctuary-plan" in final_text.lower()
+                and unfinished_exit_nudges < 2
+                and not final_wrapup_attempted
+            ):
+                unfinished_exit_nudges += 1
+                conversation.send_message(
+                    "This is not `/plan` mode. Do not emit a `sanctuary-plan` block or ask for approval. "
+                    "Complete the requested work with tool calls, then call `finish`."
+                )
+                continue
             if (
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED

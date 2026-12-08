@@ -24,6 +24,46 @@ from sanctuary.tools import coding_tools  # noqa: E402
 
 
 class HarnessGearingTests(unittest.TestCase):
+    @unittest.skipUnless(
+        openhands_harness._SHELL_KIND in ("bash", "sh"),
+        "path recovery terminal test requires bash",
+    )
+    def test_terminal_missing_file_suggests_unique_workspace_match(self):
+        from openhands.tools.terminal.definition import TerminalAction
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            actual = root / "packages/oasis/plugins/core.oesm/scripts/friendly_sandbox.rhai"
+            actual.parent.mkdir(parents=True)
+            actual.write_text("fn main() {}", encoding="utf-8")
+            executor = openhands_harness.GitBashTerminalExecutor(str(root))
+            try:
+                obs = executor(TerminalAction(
+                    command="cat packages/oasis/plugins/staging.oesl/scripts/friendly_sandbox.rhai"
+                ))
+            finally:
+                executor.close()
+            self.assertTrue(obs.is_error)
+            self.assertIn("Path recovery: unique workspace match", obs.text)
+            self.assertIn(str(actual), obs.text)
+
+    def test_readonly_shell_chaining_is_auto_executable(self):
+        self.assertTrue(
+            openhands_harness._is_readonly_shell_cmd(
+                "cd C:/LLM/LM-Sanctuary && cat packages/oasis/plugins/core.oesm/scripts/friendly_sandbox.rhai"
+            )
+        )
+        self.assertTrue(
+            openhands_harness._is_readonly_shell_cmd(
+                'find packages/oasis -name "*.rhai" -type f'
+            )
+        )
+        self.assertFalse(
+            openhands_harness._is_readonly_shell_cmd(
+                "cd C:/repo && rm -rf tmp"
+            )
+        )
+
     def test_terminal_output_compaction_is_lossless_beyond_collapsed_runs(self):
         lines = [
             f"\x1b[32m2026-12-04T12:00:{i:02d}.123Z\x1b[0m worker 0x{0x1000 + i:x} "
