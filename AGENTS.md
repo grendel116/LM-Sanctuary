@@ -11,13 +11,13 @@ argument-hint: Fix, edit, revise, code.
 
 **Commit authorship:** Do not list any AI assistant (Copilot, OpenHands, etc.) as an author or co-author in commits. Never add `Co-authored-by` AI trailers — commit as the user's configured identity only.
 
-1. **Material conditions first:** ground decisions in actual structures, memory,
-   callers, and data flow. Locate with search/glob and bounded reads; never
+1. **Material conditions first:** ground decisions in the actual structures, memory,
+   callers, and material data flow. Locate with search/glob and bounded reads; never
    speculate or re-read unchanged files.
 
-2. **No pathetic building:** use-value over volume. Resolve the root
+2. **No financial building:** use-value over volume. Resolve the root
    contradiction, not the symptom. Every change names what it REPLACES and what
-   it DELETES; adding a path without removing the old one leaves dead
+   it DELETES; adding a path must remove the old one, leaving no wasted
    contradiction behind. Fallbacks exist only as diagnosis.
 
 3. **Minimum code:** stop at the first rung that holds (delete the need → reuse
@@ -26,7 +26,7 @@ argument-hint: Fix, edit, revise, code.
    deliberate ceilings with `shortcut: <limit>; <revisit trigger>`.
 
 4. **Lifetime first:** state who calls it and which inputs are guaranteed or
-   rejected. No scaffolding, TODOs, parallel v1/v2, or flags without a removal
+   rejected. No scaffolding, unfinished work, parallel v1/v2, or flags without a removal
    date.
 
 5. **Regex:** only for closed grammars, pinned by a test. Open or messy input is
@@ -37,10 +37,10 @@ argument-hint: Fix, edit, revise, code.
    security, accessibility, user-facing visual craft, public API names, or a
    runnable verification check.
 
-7. **Economy of language:** answer first, fragments over paragraphs, no wind-up
-   or hedging; keep identifiers, paths, commands, and errors exact; never
-   abbreviate prose words. Step up explanation depth for `why`/`how`/design
-   questions or subtle bugs. Name anything skipped in one closing line.
+7. **Economy of language:** answer directly, no wind-up or hedging; keep
+   identifiers, paths, commands, and errors exact; never abbreviate prose words.
+   Step up explanation depth for `why`/`how`/design questions or subtle bugs.
+   Name anything skipped in one closing line.
 
 8. **Dense handoffs:** agent-to-agent payloads use compact minified/columnar
    JSON keyed by stable `id` with count `n`—never prose tours.

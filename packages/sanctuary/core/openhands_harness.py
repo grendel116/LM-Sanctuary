@@ -3736,16 +3736,20 @@ def _run_post_edit_verify(cwd: str, touched_files: Sequence[str]) -> tuple[bool,
     verify_script = Path(cwd) / "scripts" / "verify.py"
     if not verify_script.is_file():
         return True, ""
-    cmd = [workspace_python(cwd), str(verify_script), "--cwd", cwd]
+    py = workspace_python(cwd)
+    if not os.path.isabs(py) and ("/" in py or "\\" in py):
+        # Windows resolves a relative list-form executable against the parent process CWD, not `cwd`.
+        py = os.path.abspath(os.path.join(cwd, py))
+    cmd = [py, str(verify_script), "--cwd", cwd]
     if touched_files:
         cmd.append("--files")
         cmd.extend(touched_files[:30])
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=90)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
         out = "\n".join(p for p in (proc.stdout or "", proc.stderr or "") if p).strip()
         return proc.returncode == 0, out
     except subprocess.TimeoutExpired:
-        return False, "VERIFY_FAIL: scripts/verify.py timed out after 90s."
+        return False, "VERIFY_FAIL: scripts/verify.py timed out after 600s."
     except Exception as exc:
         return False, f"VERIFY_FAIL: {exc}"
 

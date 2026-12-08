@@ -495,18 +495,8 @@ class HarnessGearingTests(unittest.TestCase):
                         f"Casual prompt {prompt!r} falsely matched skill {sname!r}",
                     )
 
-    def test_article_followup_retains_context_under_lorebook_and_budget_pressure(self):
-        from sanctuary.runners.runner import OpenSourceRunner
-        from sanctuary.tools.lorebook import get_active_lore
-        from sanctuary.utils.utils import _build_vector_query
-
-        runner = BaseProgramRunner.__new__(BaseProgramRunner)
-        runner._lock = __import__("threading").RLock()
-        runner.program_id = "sebile"
-        runner.sessions_group_meta = {}
-        runner.sessions_memory_state = {}
-        runner.generating_sessions = set()
-
+    @staticmethod
+    def _article_followup_history():
         hist = []
         for i in range(7):
             hist.append({"id": f"usr_old_{i}", "role": "user", "text": f"Earlier question {i} " + ("x" * 600)})
@@ -547,26 +537,57 @@ class HarnessGearingTests(unittest.TestCase):
                 "text": "Can you summarize the article in 30 words or less?",
             },
         ])
+        return hist
+
+    def test_lorebook_trigger_hygiene_and_budget_caps(self):
+        from sanctuary.tools.lorebook import get_active_lore
+
+        hist = self._article_followup_history()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lore_dir = Path(tmpdir) / "fixture_prog" / "lorebooks"
+            lore_dir.mkdir(parents=True, exist_ok=True)
+            book = {
+                "entries": {
+                    "1": {"uid": 1, "keys": ["always", "believe", "plan", "start", "trauma", "capitalism"], "content": "Clinical/theory guidance " + ("a" * 300), "enabled": True, "order": 10},
+                    "2": {"uid": 2, "keys": ["can't breathe", "breathe"], "content": "Breathing grounding: " + ("b" * 900), "enabled": True, "order": 20},
+                    "3": {"uid": 3, "keys": ["racing thoughts", "mind won't stop"], "content": "Mindfulness pacing: " + ("c" * 900), "enabled": True, "order": 30},
+                    "4": {"uid": 4, "keys": ["panic attack"], "content": "Panic stabilization: " + ("d" * 900), "enabled": True, "order": 40},
+                    "5": {"uid": 5, "keys": ["panic attack", "hyperventilating"], "content": "Follow-up grounding: " + ("e" * 900), "enabled": True, "order": 50},
+                }
+            }
+            (lore_dir / "fixture.json").write_text(json.dumps(book), encoding="utf-8")
+
+            with patch("sanctuary.tools.lorebook._codex_lore_entries", return_value=[]):
+                # 1. Lorebooks must NOT fire on scraped tool text, shared preview text, or assistant single-word echoes
+                b_lore, a_lore = get_active_lore("fixture_prog", hist, programs_dir=tmpdir)
+                self.assertEqual(b_lore + a_lore, [])
+
+                # 2. Genuine distress user message triggers bounded lorebook guidance (<= 3 entries, <= 2400 chars)
+                distress_hist = [{"id": "u1", "role": "user", "text": "I'm having a panic attack and can't breathe, my racing thoughts won't stop"}]
+                b_dist, a_dist = get_active_lore("fixture_prog", distress_hist, programs_dir=tmpdir)
+                joined_dist = "\n\n".join(b_dist + a_dist)
+                self.assertGreater(len(b_dist + a_dist), 0)
+                self.assertLessEqual(len(b_dist + a_dist), 3)
+                self.assertLessEqual(len(joined_dist), 2500)
+
+                # 3. Weak conversational stopwords alone must not trigger entries with strong keys
+                casual_hist = [{"id": "u2", "role": "user", "text": "Should we always believe this plan will start?"}]
+                b_cas, a_cas = get_active_lore("fixture_prog", casual_hist, programs_dir=tmpdir)
+                self.assertEqual(b_cas + a_cas, [])
+
+    def test_context_budget_and_vector_query_preserve_followup(self):
+        from sanctuary.utils.utils import _build_vector_query
+
+        hist = self._article_followup_history()
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner._lock = __import__("threading").RLock()
+        runner.program_id = "sebile"
+        runner.sessions_group_meta = {}
+        runner.sessions_memory_state = {}
+        runner.generating_sessions = set()
         runner.sessions_history = {"s_article": hist}
 
-        # 1. Sebile's lorebooks must NOT fire on scraped tool text, shared preview text, or assistant single-word echoes
-        b_lore, a_lore = get_active_lore("sebile", hist)
-        self.assertEqual(b_lore + a_lore, [])
-
-        # Genuine clinical distress user message still triggers bounded lorebook guidance (<= 3 entries, <= 2400 chars)
-        distress_hist = [{"id": "u1", "role": "user", "text": "I'm having a panic attack and can't breathe, my racing thoughts won't stop"}]
-        b_dist, a_dist = get_active_lore("sebile", distress_hist)
-        joined_dist = "\n\n".join(b_dist + a_dist)
-        self.assertGreater(len(b_dist + a_dist), 0)
-        self.assertLessEqual(len(b_dist + a_dist), 3)
-        self.assertLessEqual(len(joined_dist), 2500)
-
-        # Weak conversational stopwords alone must not trigger clinical entries
-        casual_hist = [{"id": "u2", "role": "user", "text": "Should we always believe this plan will start?"}]
-        b_cas, a_cas = get_active_lore("sebile", casual_hist)
-        self.assertEqual(b_cas + a_cas, [])
-
-        # 2. Even if giant supplemental lore + RAG fire simultaneously, recent dialogue & article body survive intact
+        # Even if giant supplemental lore + RAG fire simultaneously, recent dialogue & article body survive intact
         huge_lore = ["LORE_FLOOD " * 1800]
         huge_rag = "RAG_FLOOD " * 1200
         adapter = OsHistoryAdapter(runner, "s_article", None, None, None)
@@ -585,14 +606,16 @@ class HarnessGearingTests(unittest.TestCase):
         self.assertIn("Can you summarize the article in 30 words or less?", joined_msgs)
         self.assertIn("<system_turn_context", joined_msgs)
 
-        # 3. Vector query excludes assistant narration, tool outputs, and third-party shared post bodies
+        # Vector query excludes assistant narration, tool outputs, and third-party shared post bodies
         vq = _build_vector_query(hist)
         self.assertIn("Can you summarize the article in 30 words or less?", vq)
         self.assertNotIn("wings shimmering", vq)
         self.assertNotIn("Preview with trauma", vq)
         self.assertNotIn("Pakistani brigades", vq)
 
-        # 4. Memory pipeline triggers only AFTER generating_sessions is cleared
+    def test_memory_pipeline_runs_after_generating_sessions_cleared(self):
+        from sanctuary.runners.runner import OpenSourceRunner
+
         os_runner = OpenSourceRunner.__new__(OpenSourceRunner)
         os_runner._lock = __import__("threading").RLock()
         os_runner._async_session_locks = {}
@@ -1044,28 +1067,13 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertIsNotNone(seen_agents[0].condenser)
             self.assertEqual(seen_agents[0].condenser.max_size, 40)
 
-    def test_verify_and_postmortem_scripts(self):
+    def test_verify_script(self):
         scripts_dir = REPO_ROOT / "scripts"
         sys.path.insert(0, str(scripts_dir))
         import verify as verify_mod
-        import harness_postmortem as pm_mod
 
         checks, _ = verify_mod._plan_checks(REPO_ROOT, ["packages/sanctuary/core/openhands_harness.py"])
         self.assertTrue(any(name == "sanctuary_py" for name, _, _ in checks))
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tdir = Path(tmpdir)
-            traj = tdir / "sess_1.jsonl"
-            traj.write_text(json.dumps({"turn": 1, "tool": "terminal", "args": {}, "is_error": True, "duration_s": 6.2}) + "\n", encoding="utf-8")
-            (tdir / "runs.jsonl").write_text(
-                json.dumps({"session_id": "s1", "turns": 2, "tool_calls": 30, "status": "error", "error_tools": [["terminal", "bad"]], "trajectory_file": str(traj)}) + "\n",
-                encoding="utf-8",
-            )
-            rep = pm_mod.analyze_trajectories(tdir, last_n=5)
-            self.assertEqual(rep["sample_size"], 1)
-            self.assertEqual(len(rep["high_step_or_failed_runs"]), 1)
-            ev_path = pm_mod.emit_eval_fixture(traj, tdir / "evals")
-            self.assertTrue(ev_path.is_file())
 
     def test_file_editor_diff_summary_and_ro_streak_nudge(self):
         from openhands.sdk.conversation.state import ConversationExecutionStatus

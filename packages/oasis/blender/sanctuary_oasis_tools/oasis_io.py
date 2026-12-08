@@ -392,7 +392,7 @@ def load_animation_clip_resolved(repo_root: Path, clip_or_editor_id: str) -> dic
 
 
 def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_name: str) -> dict[str, Any] | None:
-    """Resolve Item + pickup Activator + attachment transform for preview_weapon_id from world.opak."""
+    """Resolve Item + equip-weapon script params + attachment transform for preview_weapon_id from world.opak."""
     if not preview_weapon_id:
         return None
     records = read_opak_records(repo_root)
@@ -412,9 +412,10 @@ def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_na
 
     pickup_act: dict[str, Any] = {}
     activator_editor_id = ""
+    equip_script_id = ""
     for att in weap_data.get("activators") or []:
         act_rec = by_id.get(att.get("activator"))
-        act_data = (act_rec.get("data") or {}) if act_rec and act_rec.get("record_type") == "Activator" else {}
+        act_data = (act_rec.get("data") or {}) if act_rec else {}
         merged = dict(act_data)
         merged.update(att)
         kind = att.get("kind") or att.get("activator_kind") or act_data.get("activator_kind")
@@ -426,7 +427,7 @@ def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_na
         for sc in weap_data.get("scripts") or []:
             if sc.get("id") == "core:equip_weapon":
                 pickup_act = dict(sc.get("params") or {})
-                activator_editor_id = str(sc.get("id") or "").strip()
+                equip_script_id = str(sc.get("id") or "").strip()
                 break
 
     weapon_class = str(pickup_act.get("weapon_class") or "")
@@ -462,6 +463,7 @@ def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_na
     return {
         "editor_id": preview_weapon_id,
         "activator_editor_id": activator_editor_id,
+        "equip_script_id": equip_script_id,
         "mesh_disk_path": mesh_disk_path,
         "attach_bone": attach_bone,
         "arm_offset": arm_offset,
@@ -598,16 +600,53 @@ def write_animation_override_yaml(
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_activator_attach_override(
+def _yaml_scalar(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_yaml_scalar(x) for x in v) + "]"
+    return f'"{v}"'
+
+
+def write_weapon_grip_override(
     repo_root: Path,
-    activator_editor_id: str,
+    weapon_editor_id: str,
+    equip_script_id: str,
     attach_offset: list[float],
     grip_euler_deg: list[float],
 ) -> Path:
-    """Write or update an Activator override in staging.oesl with attach_offset and grip_euler_deg."""
-    clean_id = str(activator_editor_id or "").strip()
-    if not clean_id:
-        raise ValueError("activator_editor_id must not be empty")
+    """Write an Item override in staging.oesl patching the equip script params.
+
+    forge-pack replaces arrays wholesale on merge, so the override must carry the
+    full scripts array with the target script's params deep-merged from world.opak.
+    """
+    clean_weapon = str(weapon_editor_id or "").strip()
+    clean_script = str(equip_script_id or "").strip()
+    if not clean_weapon or not clean_script:
+        raise ValueError("weapon_editor_id and equip_script_id must not be empty")
+    records = read_opak_records(repo_root)
+    weap_rec = next((r for r in records if r.get("editor_id") == clean_weapon), None)
+    if not weap_rec or weap_rec.get("record_type") != "Item":
+        raise ValueError(f"Weapon Item '{clean_weapon}' not found in world.opak")
+    scripts = (weap_rec.get("data") or {}).get("scripts") or []
+    target = next((sc for sc in scripts if sc.get("id") == clean_script), None)
+    if target is None:
+        raise ValueError(f"Script '{clean_script}' not found on '{clean_weapon}'")
+    params = dict(target.get("params") or {})
+    off = [round(float(v), 4) for v in attach_offset[:3]]
+    deg = [round(float(v), 2) for v in grip_euler_deg[:3]]
+    params["attach_offset"] = off
+    params["grip_euler_deg"] = deg
+
+    out_scripts = []
+    for sc in scripts:
+        if sc.get("id") == clean_script:
+            out_scripts.append({"id": clean_script, "params": params})
+        else:
+            out_scripts.append({"id": sc.get("id"), "params": dict(sc.get("params") or {})})
+
     out_path = (
         repo_root
         / "packages"
@@ -615,43 +654,82 @@ def write_activator_attach_override(
         / "plugins"
         / "staging.oesl"
         / "records"
-        / "activators"
-        / f"{safe_file_stem(clean_id)}.yaml"
+        / "objects"
+        / f"{safe_file_stem(clean_weapon)}.yaml"
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        'record_type: "Item"',
+        f'override: "{clean_weapon}"',
+        "data:",
+        "  scripts:",
+    ]
+    for sc in out_scripts:
+        lines.append(f'    - id: "{sc["id"]}"')
+        lines.append("      params:")
+        for k, v in sc["params"].items():
+            lines.append(f"        {k}: {_yaml_scalar(v)}")
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out_path
+
+
+def write_activator_script_override(
+    repo_root: Path,
+    target_editor_id: str,
+    script_id: str,
+    attach_offset: list[float],
+    grip_euler_deg: list[float],
+) -> Path:
+    """Write an Object override in staging.oesl patching an on-item activator
+    script's grip params through the modern add_activator write chain. Replaces
+    the retired top-level Activator record format."""
+    clean_target = str(target_editor_id or "").strip()
+    clean_script = str(script_id or "").strip()
+    if not clean_target or not clean_script:
+        raise ValueError("target_editor_id and script_id must not be empty")
+    obj_rec = next((r for r in read_opak_records(repo_root) if r.get("editor_id") == clean_target), None)
+    if not obj_rec:
+        raise ValueError(
+            f"Object '{clean_target}' not found in world.opak; staging cannot offset it"
+        )
+    scripts = (obj_rec.get("data") or {}).get("scripts") or []
+    target = next((sc for sc in scripts if sc.get("id") == clean_script), None)
+    if target is None:
+        raise ValueError(f"Script '{clean_script}' not found on Object '{clean_target}'")
+    params = dict(target.get("params") or {})
     off = [round(float(v), 4) for v in attach_offset[:3]]
     deg = [round(float(v), 2) for v in grip_euler_deg[:3]]
-    off_line = f"  attach_offset: [{off[0]:.4f}, {off[1]:.4f}, {off[2]:.4f}]"
-    deg_line = f"  grip_euler_deg: [{deg[0]:.2f}, {deg[1]:.2f}, {deg[2]:.2f}]"
+    params["attach_offset"] = off
+    params["grip_euler_deg"] = deg
 
-    if out_path.is_file():
-        existing_lines = out_path.read_text(encoding="utf-8").splitlines()
-        out_lines: list[str] = []
-        wrote_off = False
-        wrote_deg = False
-        for line in existing_lines:
-            stripped = line.lstrip()
-            if stripped.startswith("attach_offset:"):
-                out_lines.append(off_line)
-                wrote_off = True
-            elif stripped.startswith("grip_euler_deg:"):
-                out_lines.append(deg_line)
-                wrote_deg = True
-            else:
-                out_lines.append(line)
-        if not wrote_off:
-            out_lines.append(off_line)
-        if not wrote_deg:
-            out_lines.append(deg_line)
-        out_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-        return out_path
+    out_scripts = []
+    for sc in scripts:
+        if sc.get("id") == clean_script:
+            out_scripts.append({"id": clean_script, "params": params})
+        else:
+            out_scripts.append({"id": sc.get("id"), "params": dict(sc.get("params") or {})})
 
+    out_path = (
+        repo_root
+        / "packages"
+        / "oasis"
+        / "plugins"
+        / "staging.oesl"
+        / "records"
+        / "objects"
+        / f"{safe_file_stem(clean_target)}.yaml"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        'record_type: "Activator"',
-        f'override: "{clean_id}"',
+        'record_type: "Item"',
+        f'override: "{clean_target}"',
         "data:",
-        off_line,
-        deg_line,
+        "  scripts:",
     ]
+    for sc in out_scripts:
+        lines.append(f'    - id: "{sc["id"]}"')
+        lines.append("      params:")
+        for k, v in sc["params"].items():
+            lines.append(f"        {k}: {_yaml_scalar(v)}")
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out_path

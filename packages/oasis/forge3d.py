@@ -1064,6 +1064,219 @@ def staged_animation_blend_path(editor_id: str, staging_dir: Path) -> Path:
     return staging_dir / "animations" / f"{stem}.blend"
 
 
+def staged_model_blend_path(editor_id: str, staging_dir: Path) -> Path:
+    stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in editor_id) or "model"
+    return staging_dir / "meshes" / "blends" / f"{stem}.blend"
+
+
+def _launch_blender_gui(
+    dcc_exe: Path,
+    blend_path: Path,
+    repo_root: Path,
+    *,
+    is_animation: bool = False,
+) -> int:
+    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir.mkdir(parents=True, exist_ok=True)
+    gui_boot = dcc_dir / f"{blend_path.stem}_gui.py"
+    mode_lines = (
+        [
+            "    rig = bpy.data.objects.get('OasisHumanoid')",
+            "    if rig is not None:",
+            "        try:",
+            "            from pathlib import Path as _P",
+            "            import sanctuary_oasis_tools",
+            "            sanctuary_oasis_tools.rig_ops.ensure_editable_attach_node(bpy.context, rig, _P(bpy.context.scene.sanctuary_repo_root))",
+            "        except Exception:",
+            "            pass",
+            "        bpy.context.view_layer.objects.active = rig",
+            "        rig.select_set(True)",
+            "        try: bpy.ops.object.mode_set(mode='POSE')",
+            "        except Exception: pass",
+        ]
+        if is_animation
+        else [
+            "    meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH' and not o.get('oasis_preview_prop')]",
+            "    if meshes:",
+            "        bpy.context.view_layer.objects.active = meshes[0]",
+            "        meshes[0].select_set(True)",
+        ]
+    )
+    view_lines = (
+        [
+            "                if space.region_3d is not None:",
+            "                    space.region_3d.view_location = (0.0, 0.0, 0.95)",
+            "                    space.region_3d.view_distance = 2.6",
+        ]
+        if is_animation
+        else [
+            "                try:",
+            "                    with bpy.context.temp_override(area=area, region=next((r for r in area.regions if r.type == 'WINDOW'), None)):",
+            "                        bpy.ops.view3d.view_selected()",
+            "                except Exception:",
+            "                    pass",
+        ]
+    )
+    gui_lines = [
+        "import bpy, os",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        "def _sanctuary_gui_setup():",
+        "    theme_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'interface_theme', 'Sanctuary.xml')",
+        "    if os.path.isfile(theme_path) and getattr(bpy.context.preferences.themes[0], 'filepath', '') != theme_path:",
+        "        try: bpy.ops.script.execute_preset(filepath=theme_path, menu_idname='USERPREF_MT_interface_theme_presets')",
+        "        except Exception: pass",
+        "    kc_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'keyconfig', 'Skyrim_Native.py')",
+        "    if os.path.isfile(kc_path):",
+        "        try: bpy.ops.preferences.keyconfig_activate(filepath=kc_path)",
+        "        except Exception: pass",
+        *mode_lines,
+        "    for win in bpy.context.window_manager.windows:",
+        "        for area in win.screen.areas:",
+        "            if area.type == 'VIEW_3D':",
+        "                space = area.spaces.active",
+        "                space.show_region_ui = True",
+        "                if hasattr(space, 'shading') and space.shading is not None:",
+        "                    space.shading.color_type = 'OBJECT'",
+        *view_lines,
+        "    return None",
+        "bpy.app.timers.register(_sanctuary_gui_setup, first_interval=0.15)",
+    ]
+    gui_boot.write_text("\n".join(gui_lines) + "\n", encoding="utf-8")
+    proc = subprocess.Popen(
+        [str(dcc_exe), str(blend_path), "--python", str(gui_boot)],
+        stdin=subprocess.DEVNULL,
+        **_dcc_popen_kwargs(),
+    )
+    return proc.pid
+
+
+def build_model_blend_file(
+    editor_id: str,
+    src_glb_path: Path,
+    staged_relpath: str,
+    repo_root: Path,
+    blend_path: Path,
+    *,
+    force_rebuild: bool = False,
+) -> tuple[Path, bool]:
+    """Build or preserve a staged .blend file for editing an Item/Object/Prefab GLB."""
+    if not force_rebuild and blend_path.is_file() and blend_path.stat().st_size > 0:
+        return blend_path, False
+
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    blend_path.parent.mkdir(parents=True, exist_ok=True)
+    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir.mkdir(parents=True, exist_ok=True)
+    build_script = dcc_dir / f"{blend_path.stem}_model_build.py"
+    lines = [
+        "import bpy",
+        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(src_glb_path))})",
+        f"bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(staged_relpath)}",
+        f"bpy.context.scene['oasis_model_editor_id'] = {json.dumps(editor_id)}",
+        f"bpy.context.scene['oasis_model_glb_relpath'] = {json.dumps(staged_relpath)}",
+        f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
+    ]
+    build_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = subprocess.run(
+        [str(dcc_exe), "--background", "--python-exit-code", "1", "--python", str(build_script)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    build_script.unlink(missing_ok=True)
+    if proc.returncode != 0 or not blend_path.is_file() or blend_path.stat().st_size == 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"Blender model assembly failed: {detail}")
+    return blend_path, True
+
+
+def compile_model_blend_to_glb(blend_path: Path, repo_root: Path) -> list[Path]:
+    """Compile a staged model/actor .blend file into its staged GLB(s) via headless Blender."""
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found to compile staged .blend models."
+        )
+    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir.mkdir(parents=True, exist_ok=True)
+    compile_script = dcc_dir / f"{blend_path.stem}_model_compile.py"
+    lines = [
+        "import bpy, json",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        "from sanctuary_oasis_tools import mesh_ops",
+        "exported = mesh_ops.export_model_from_scene(bpy.context.scene)",
+        "print('OASIS_MODEL_EXPORTED:' + json.dumps([str(p) for p in exported]))",
+    ]
+    compile_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = subprocess.run(
+        [
+            str(dcc_exe),
+            "--background",
+            str(blend_path),
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(compile_script),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    compile_script.unlink(missing_ok=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"Failed to compile staged model '{blend_path.name}': {detail}")
+    exported_paths: list[Path] = []
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("OASIS_MODEL_EXPORTED:"):
+            raw_list = json.loads(line[len("OASIS_MODEL_EXPORTED:") :])
+            exported_paths = [Path(p) for p in raw_list]
+            break
+    for out_p in exported_paths:
+        if out_p.is_file():
+            os.utime(out_p, None)
+    return exported_paths
+
+
+def launch_dcc_for_model(
+    editor_id: str,
+    src_glb_path: Path,
+    staged_relpath: str,
+    repo_root: Path,
+    blend_path: Path,
+) -> dict[str, Any]:
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    blend_path, created_blend = build_model_blend_file(
+        editor_id,
+        src_glb_path,
+        staged_relpath,
+        repo_root,
+        blend_path,
+    )
+    pid = _launch_blender_gui(dcc_exe, blend_path, repo_root, is_animation=False)
+    return {
+        "ok": True,
+        "pid": pid,
+        "dcc_exe": str(dcc_exe),
+        "editor_id": editor_id,
+        "glb_path": str(src_glb_path),
+        "blend_path": str(blend_path),
+        "created_blend": created_blend,
+    }
+
+
 def build_animation_blend_file(
     editor_id: str,
     clip_name: str,
@@ -1178,55 +1391,10 @@ def launch_dcc_for_animation(
         blend_path,
         actor_preset=actor_preset,
     )
-    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
-    dcc_dir.mkdir(parents=True, exist_ok=True)
-    gui_boot = dcc_dir / f"{blend_path.stem}_gui.py"
-    gui_lines = [
-        "import bpy, os",
-        *_sanctuary_tools_bootstrap_lines(repo_root),
-        "def _sanctuary_gui_setup():",
-        "    theme_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'interface_theme', 'Sanctuary.xml')",
-        "    if os.path.isfile(theme_path) and getattr(bpy.context.preferences.themes[0], 'filepath', '') != theme_path:",
-        "        try: bpy.ops.script.execute_preset(filepath=theme_path, menu_idname='USERPREF_MT_interface_theme_presets')",
-        "        except Exception: pass",
-        "    kc_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'keyconfig', 'Skyrim_Native.py')",
-        "    if os.path.isfile(kc_path):",
-        "        try: bpy.ops.preferences.keyconfig_activate(filepath=kc_path)",
-        "        except Exception: pass",
-        "    rig = bpy.data.objects.get('OasisHumanoid')",
-        "    if rig is not None:",
-        "        try:",
-        "            from pathlib import Path as _P",
-        "            import sanctuary_oasis_tools",
-        "            sanctuary_oasis_tools.rig_ops.ensure_editable_attach_node(bpy.context, rig, _P(bpy.context.scene.sanctuary_repo_root))",
-        "        except Exception:",
-        "            pass",
-        "        bpy.context.view_layer.objects.active = rig",
-        "        rig.select_set(True)",
-        "        try: bpy.ops.object.mode_set(mode='POSE')",
-        "        except Exception: pass",
-        "    for win in bpy.context.window_manager.windows:",
-        "        for area in win.screen.areas:",
-        "            if area.type == 'VIEW_3D':",
-        "                space = area.spaces.active",
-        "                space.show_region_ui = True",
-        "                if hasattr(space, 'shading') and space.shading is not None:",
-        "                    space.shading.color_type = 'OBJECT'",
-        "                if space.region_3d is not None:",
-        "                    space.region_3d.view_location = (0.0, 0.0, 0.95)",
-        "                    space.region_3d.view_distance = 2.6",
-        "    return None",
-        "bpy.app.timers.register(_sanctuary_gui_setup, first_interval=0.15)",
-    ]
-    gui_boot.write_text("\n".join(gui_lines) + "\n", encoding="utf-8")
-    proc = subprocess.Popen(
-        [str(dcc_exe), str(blend_path), "--python", str(gui_boot)],
-        stdin=subprocess.DEVNULL,
-        **_dcc_popen_kwargs(),
-    )
+    pid = _launch_blender_gui(dcc_exe, blend_path, repo_root, is_animation=True)
     return {
         "ok": True,
-        "pid": proc.pid,
+        "pid": pid,
         "dcc_exe": str(dcc_exe),
         "editor_id": editor_id,
         "clip_name": clip_name,
@@ -1239,13 +1407,30 @@ def launch_dcc_for_actor_assembly(
     mesh_parts: dict[str, Path],
     blend_path: Path,
     bones: list[dict[str, Any]],
+    *,
+    editor_id: str | None = None,
+    slot_vpaths: dict[str, str] | None = None,
+    reuse_existing: bool = True,
 ) -> dict[str, Any]:
     if not mesh_parts:
         raise ValueError("Actor has no body_meshes to assemble")
     if not bones or any(not bone.get("name") for bone in bones):
         raise ValueError("Actor skeleton has no named bones")
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    repo_root = Path(__file__).resolve().parents[2]
     parts = [{"name": name, "path": str(path)} for name, path in mesh_parts.items()]
-    py_script = "\n".join(
+    created_blend = False
+    if not (reuse_existing and blend_path.is_file() and blend_path.stat().st_size > 0):
+        meta_lines = []
+        if editor_id:
+            meta_lines.append(f"bpy.context.scene['oasis_actor_editor_id'] = {json.dumps(editor_id)}")
+        if slot_vpaths:
+            meta_lines.append(f"bpy.context.scene['oasis_actor_slot_paths'] = {json.dumps(json.dumps(slot_vpaths))}")
+        py_script = "\n".join(
         [
             "import bpy",
             "import json",
@@ -1333,45 +1518,47 @@ def launch_dcc_for_actor_assembly(
             "            modifier = obj.modifiers.new('Oasis Shared Rig', 'ARMATURE')",
             "            modifier.object = arm_obj",
             "            obj.parent = arm_obj",
+            *meta_lines,
             f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
         ]
     )
-    dcc_exe = detect_dcc_executable()
-    if not dcc_exe:
-        raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
-        )
-    blend_path.parent.mkdir(parents=True, exist_ok=True)
-    script_path = blend_path.with_suffix(".py")
-    script_path.write_text(py_script, encoding="utf-8")
-    try:
-        build_proc = subprocess.run(
-            [str(dcc_exe), "--background", "--python-exit-code", "1", "--python", str(script_path)],
+        blend_path.parent.mkdir(parents=True, exist_ok=True)
+        script_path = blend_path.with_suffix(".py")
+        script_path.write_text(py_script, encoding="utf-8")
+        try:
+            build_proc = subprocess.run(
+                [str(dcc_exe), "--background", "--python-exit-code", "1", "--python", str(script_path)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Blender timed out while assembling the Actor; script: {script_path}") from exc
+
+        build_output = "\n".join(part for part in (build_proc.stdout, build_proc.stderr) if part).strip()
+        if build_proc.returncode != 0 or not blend_path.is_file() or blend_path.stat().st_size == 0:
+            detail = build_output[-4000:] or "Blender did not produce the assembly file."
+            raise RuntimeError(f"Blender Actor assembly failed: {detail}")
+
+        script_path.unlink(missing_ok=True)
+        created_blend = True
+
+    if slot_vpaths:
+        pid = _launch_blender_gui(dcc_exe, blend_path, repo_root, is_animation=False)
+    else:
+        proc = subprocess.Popen(
+            [str(dcc_exe), str(blend_path)],
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=120,
+            **_dcc_popen_kwargs(),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Blender timed out while assembling the Actor; script: {script_path}") from exc
-
-    build_output = "\n".join(part for part in (build_proc.stdout, build_proc.stderr) if part).strip()
-    if build_proc.returncode != 0 or not blend_path.is_file() or blend_path.stat().st_size == 0:
-        detail = build_output[-4000:] or "Blender did not produce the assembly file."
-        raise RuntimeError(f"Blender Actor assembly failed: {detail}")
-
-    script_path.unlink(missing_ok=True)
-    proc = subprocess.Popen(
-        [str(dcc_exe), str(blend_path)],
-        stdin=subprocess.DEVNULL,
-        **_dcc_popen_kwargs(),
-    )
-    pid = proc.pid
+        pid = proc.pid
     return {
         "ok": True,
         "pid": pid,
         "dcc_exe": str(dcc_exe),
         "blend_path": str(blend_path),
+        "created_blend": created_blend,
         "mesh_parts": [part["name"] for part in parts],
         "shared_rig": "OasisHumanoid",
     }

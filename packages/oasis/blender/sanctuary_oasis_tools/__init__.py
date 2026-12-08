@@ -18,24 +18,33 @@ def _on_blend_saved(_dummy) -> None:
     if _SAVING_YAML_GUARD:
         return
     blend_fp = str(bpy.data.filepath or "").replace("\\", "/")
-    if "/staging.oesl/animations/" not in blend_fp:
-        return
-    rig = bpy.data.objects.get("OasisHumanoid")
-    if rig is None or not rig.animation_data or not rig.animation_data.action:
-        return
-    if not rig.animation_data.action.get("oasis_editor_id"):
-        return
     scene = getattr(bpy.context, "scene", None) or (bpy.data.scenes[0] if bpy.data.scenes else None)
     if scene is None:
         return
-    _SAVING_YAML_GUARD = True
-    try:
-        anim_ops.export_clip_from_scene(scene)
-        rig_ops.export_attach_node_from_scene(scene)
-    except Exception:
-        pass
-    finally:
-        _SAVING_YAML_GUARD = False
+    if "/staging.oesl/animations/" in blend_fp:
+        rig = bpy.data.objects.get("OasisHumanoid")
+        if rig is None or not rig.animation_data or not rig.animation_data.action:
+            return
+        if not rig.animation_data.action.get("oasis_editor_id"):
+            return
+        _SAVING_YAML_GUARD = True
+        try:
+            anim_ops.export_clip_from_scene(scene)
+            rig_ops.export_attach_node_from_scene(scene)
+        except Exception:
+            pass
+        finally:
+            _SAVING_YAML_GUARD = False
+    elif "/staging.oesl/meshes/blends/" in blend_fp and (
+        scene.get("oasis_model_glb_relpath") or scene.get("oasis_actor_slot_paths")
+    ):
+        _SAVING_YAML_GUARD = True
+        try:
+            mesh_ops.export_model_from_scene(scene)
+        except Exception as exc:
+            print(f"[sanctuary_oasis_tools] Model auto-export failed: {exc}")
+        finally:
+            _SAVING_YAML_GUARD = False
 
 _CLIP_ENUM_CACHE: list[tuple[str, str, str]] = [("idle_breathe", "idle_breathe", "Default idle clip")]
 

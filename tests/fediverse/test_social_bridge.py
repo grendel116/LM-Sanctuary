@@ -29,9 +29,11 @@ TMPDIR = tempfile.mkdtemp(prefix="sanctuary_social_bridge_")
 TMP_SANCTUARY = Path(TMPDIR) / "sanctuary"
 TMP_PROGS = TMP_SANCTUARY / "core" / "programs"
 TMP_VARS = TMP_SANCTUARY / "variables"
+TMP_FEDIVERSE_VARS = Path(TMPDIR) / "fediverse" / "variables"
 (TMP_PROGS / "sebile" / "sessions").mkdir(parents=True, exist_ok=True)
 (TMP_PROGS / "sebile" / "portraits").mkdir(parents=True, exist_ok=True)
 TMP_VARS.mkdir(parents=True, exist_ok=True)
+TMP_FEDIVERSE_VARS.mkdir(parents=True, exist_ok=True)
 (TMP_PROGS / "sebile" / "sebile.json").write_text(
     json.dumps(
         {
@@ -58,6 +60,8 @@ import sanctuary.runners.runner as rr
 import sanctuary.core.program_config as cpc
 import sanctuary.core.mood_inversion as cmi
 
+import shell.paths as _paths
+_paths.FEDIVERSE_VARIABLES_DIR = TMP_FEDIVERSE_VARS
 vs.BASE_DIR = str(TMP_SANCTUARY)
 vs.VARIABLES_DIR = str(TMP_VARS)
 vs.PROGRAMS_DIR = str(TMP_PROGS)

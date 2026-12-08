@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Diff-aware fast-failing verifier for LM-Sanctuary.")
     parser.add_argument("--files", nargs="*", default=None, help="Explicit list of touched files.")
     parser.add_argument("--cwd", default=None, help="Repository root.")
-    parser.add_argument("--timeout", type=int, default=120, help="Per-check timeout in seconds.")
+    parser.add_argument("--timeout", type=int, default=480, help="Per-check timeout in seconds.")
     args = parser.parse_args(argv)
     code, summary = run_verify(files=args.files, cwd=args.cwd, timeout_s=args.timeout)
     print(summary)

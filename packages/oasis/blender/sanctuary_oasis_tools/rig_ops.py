@@ -307,6 +307,7 @@ def attach_preview_weapon_prop(
     node["oasis_preview_prop"] = True
     node["oasis_weapon_editor_id"] = str(spec["editor_id"])
     node["oasis_activator_editor_id"] = str(spec.get("activator_editor_id") or "")
+    node["oasis_equip_script_id"] = str(spec.get("equip_script_id") or "")
     node["oasis_attach_bone"] = bone_name
     node["oasis_mirror_grip_yz"] = bool(spec.get("mirror_grip_yz"))
     node["oasis_clip_name"] = str(clip_name or "")
@@ -367,12 +368,18 @@ def ensure_editable_attach_node(
 
 
 def export_attach_node_from_scene(scene: bpy.types.Scene) -> Path | None:
-    """Export the moved/rotated AttachNode_* transform back to staging.oesl Activator override."""
+    """Export the moved/rotated AttachNode_* transform back to staging.oesl.
+
+    Resolves the attach-anchor's owning record via the equip-script id and routes
+    every save through the modern Item/Object override writer (no Activator
+    records) so the add_activator script carries the updated grip params."""
     node = next((o for o in bpy.data.objects if o.get("oasis_attach_node")), None)
     if node is None:
         return None
+    gun_id = str(node.get("oasis_weapon_editor_id") or "").strip()
+    script_id = str(node.get("oasis_equip_script_id") or "").strip()
     act_id = str(node.get("oasis_activator_editor_id") or "").strip()
-    if not act_id:
+    if not script_id and not act_id:
         return None
     repo = Path(getattr(scene, "sanctuary_repo_root", r"c:\LLM\LM-Sanctuary")).resolve()
     attach_offset = [float(node.location.x), float(node.location.y), float(node.location.z)]
@@ -380,7 +387,9 @@ def export_attach_node_from_scene(scene: bpy.types.Scene) -> Path | None:
     deg = [math.degrees(euler_xyz.x), math.degrees(euler_xyz.y), math.degrees(euler_xyz.z)]
     if bool(node.get("oasis_mirror_grip_yz")):
         deg = [deg[0], -deg[1], -deg[2]]
-    return oasis_io.write_activator_attach_override(repo, act_id, attach_offset, deg)
+    if script_id:
+        return oasis_io.write_weapon_grip_override(repo, gun_id, script_id, attach_offset, deg)
+    return oasis_io.write_activator_script_override(repo, act_id, script_id, attach_offset, deg)
 
 
 class SANCTUARY_OT_save_attach_node(bpy.types.Operator):

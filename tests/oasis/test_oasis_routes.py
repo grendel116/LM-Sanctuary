@@ -187,12 +187,58 @@ class OasisBuilderRoutesTests(unittest.TestCase):
                 temp_file.unlink()
             self.client.post("/api/oasis/compile")
 
+    # Closed set of Editor IDs this suite creates; an interrupted prior run may
+    # leave these in live staging.oesl, so setUpClass purges them before backup.
+    _OWNED_EDITOR_IDS = frozenset({
+        "staging:test_temp_script",
+        "staging:item_test_urn",
+        "staging:light_test_orb",
+        "staging:object_test_urn",
+        "staging:item_plush_cushion_copy",
+        "staging:item_urn_renamed",
+        "staging:activator_test_sit",
+        "staging:item_broken",
+    })
+
+    @classmethod
+    def _purge_interrupted_run_residue(cls) -> bool:
+        """Delete leftover test-owned records from live staging.oesl.
+
+        Matches yaml content (editor_id/override) rather than filename so
+        rename variants and deleted-markers are caught; returns True if any
+        file was removed (caller must force a world.opak recompile).
+        """
+        staging_dir = PLUGINS_DIR / "staging.oesl"
+        if not staging_dir.is_dir():
+            return False
+        removed = False
+        for subdir in ("records/objects", "records/deleted", "records/cells", "scripts"):
+            for ypath in list((staging_dir / subdir).glob("*.yaml")) + list((staging_dir / subdir).glob("*.rhai")):
+                try:
+                    text = ypath.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                doc = yaml.safe_load(text) if ypath.suffix in (".yaml", ".yml") else None
+                owned = isinstance(doc, dict) and (
+                    doc.get("editor_id") in cls._OWNED_EDITOR_IDS or doc.get("override") in cls._OWNED_EDITOR_IDS
+                )
+                # .rhai scripts created via /scripts/create carry the ID only in the filename
+                if not owned and ypath.suffix == ".rhai" and ypath.stem in {
+                    "test_temp_script", "item_test_urn", "item_urn_renamed"
+                }:
+                    owned = True
+                if owned:
+                    ypath.unlink()
+                    removed = True
+        return removed
+
     @classmethod
     def setUpClass(cls):
         cls.app = Flask(__name__)
         cls.app.register_blueprint(oasis_bp)
         cls.client = cls.app.test_client()
         cls.orig_loadorder = LOADORDER_PATH.read_text(encoding="utf-8")
+        cls.purged_residue = cls._purge_interrupted_run_residue()
         staging_dir = PLUGINS_DIR / "staging.oesl"
         cls.had_staging = staging_dir.exists()
         cls.orig_staging_backup = Path(tempfile.mkdtemp(prefix="oasis_staging_bak_"))

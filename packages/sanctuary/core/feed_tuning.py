@@ -26,9 +26,9 @@ def default_feed_profile() -> dict[str, Any]:
 
 
 def _profile_path() -> str:
-    import sanctuary.variables.settings as vs
+    import shell.paths as _paths
 
-    return os.path.join(vs.VARIABLES_DIR, "feed_profile.json")
+    return os.path.join(str(_paths.FEDIVERSE_VARIABLES_DIR), "feed_profile.json")
 
 
 def _clean_concept_list(raw: Any, max_items: int = 24) -> list[str]:

@@ -75,6 +75,129 @@ def _remap_glb_skin_to_oasis_skeleton(glb_path: Path, skel_yaml_path: Path) -> N
         glb_path.write_bytes(bytes(raw))
 
 
+def _export_mesh_objects_to_glb(
+    context: bpy.types.Context,
+    meshes: list[bpy.types.Object],
+    out_path: Path,
+    skel_yaml: Path,
+) -> Path:
+    """Export the given mesh objects (and any parent Armature) to an Oasis-ready GLB."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    view_layer = context.view_layer
+    prev_active = view_layer.objects.active
+    prev_mode = prev_active.mode if prev_active is not None else "OBJECT"
+    prev_selected = [o for o in context.scene.objects if o.select_get()]
+
+    if prev_active is not None and prev_mode != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except Exception:
+            pass
+
+    restore_hidden: list[tuple[bpy.types.Object, bool, bool]] = []
+    try:
+        for obj in context.scene.objects:
+            obj.select_set(False)
+
+        to_select: list[bpy.types.Object] = list(meshes)
+        rig = find_or_check_rig(context)
+        if rig is not None and any(m.type == "ARMATURE" for obj in meshes for m in obj.modifiers):
+            to_select.append(rig)
+
+        for obj in to_select:
+            if obj.hide_viewport or obj.hide_get():
+                restore_hidden.append((obj, bool(obj.hide_viewport), bool(obj.hide_get())))
+                obj.hide_viewport = False
+                obj.hide_set(False)
+            obj.select_set(True)
+        view_layer.objects.active = meshes[0]
+
+        bpy.ops.export_scene.gltf(
+            filepath=str(out_path),
+            export_format="GLB",
+            use_selection=True,
+            export_yup=True,
+            export_apply=False,
+            export_tangents=True,
+            export_normals=True,
+            export_texcoords=True,
+            export_materials="EXPORT",
+            export_skins=True,
+            export_morph=True,
+            export_morph_normal=True,
+            export_animations=False,
+        )
+        _remap_glb_skin_to_oasis_skeleton(out_path, skel_yaml)
+    finally:
+        for obj in context.scene.objects:
+            try:
+                obj.select_set(obj in prev_selected)
+            except Exception:
+                pass
+        for obj, was_vp, was_hide in restore_hidden:
+            try:
+                obj.hide_viewport = was_vp
+                obj.hide_set(was_hide)
+            except Exception:
+                pass
+        if prev_active is not None:
+            try:
+                view_layer.objects.active = prev_active
+                if prev_mode != "OBJECT":
+                    bpy.ops.object.mode_set(mode=prev_mode)
+            except Exception:
+                pass
+    return out_path
+
+
+def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
+    """Export staged model or actor slot GLB(s) from a tracked .blend scene."""
+    repo = Path(scene.sanctuary_repo_root)
+    blend_fp = str(bpy.data.filepath or "").replace("\\", "/")
+    if "/staging.oesl/" in blend_fp:
+        staging_dir = Path(blend_fp.split("/staging.oesl/", 1)[0]) / "staging.oesl"
+    else:
+        staging_dir = repo / "packages" / "oasis" / "plugins" / "staging.oesl"
+    skel_yaml = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
+    ctx = bpy.context
+    exported: list[Path] = []
+
+    raw_slots = scene.get("oasis_actor_slot_paths")
+    if raw_slots:
+        slot_map = json.loads(str(raw_slots))
+        if not isinstance(slot_map, dict):
+            return exported
+        for slot_name, rel in slot_map.items():
+            coll = bpy.data.collections.get(str(slot_name))
+            if coll is None:
+                continue
+            meshes = [
+                o for o in coll.all_objects
+                if o.type == "MESH" and not o.get("oasis_preview_prop")
+            ]
+            visible = [o for o in meshes if not o.hide_viewport and not o.hide_get()]
+            targets = visible or meshes
+            if not targets:
+                continue
+            out_path = staging_dir / str(rel).strip().lstrip("/\\")
+            exported.append(_export_mesh_objects_to_glb(ctx, targets, out_path, skel_yaml))
+        return exported
+
+    rel = str(scene.get("oasis_model_glb_relpath") or "").strip().lstrip("/\\")
+    if not rel:
+        return exported
+    meshes = [
+        o for o in scene.objects
+        if o.type == "MESH" and not o.get("oasis_preview_prop")
+    ]
+    visible = [o for o in meshes if not o.hide_viewport and not o.hide_get()]
+    targets = visible or meshes
+    if not targets:
+        raise ValueError("No MESH objects in scene to export")
+    exported.append(_export_mesh_objects_to_glb(ctx, targets, staging_dir / rel, skel_yaml))
+    return exported
+
+
 class SANCTUARY_OT_export_glb(bpy.types.Operator):
     """Export selected mesh(es) (and OasisHumanoid rig if skinned) as Oasis-ready GLB"""
 
@@ -106,30 +229,8 @@ class SANCTUARY_OT_export_glb(bpy.types.Operator):
                 rel = f"meshes/custom/{selected_meshes[0].name}.glb"
             out_path = repo / "packages" / "oasis" / "plugins" / "staging.oesl" / rel
 
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Ensure parent armature is selected if any mesh has an Armature modifier
-        rig = find_or_check_rig(context)
-        if rig is not None and any(m.type == "ARMATURE" for obj in selected_meshes for m in obj.modifiers):
-            rig.select_set(True)
-
-        bpy.ops.export_scene.gltf(
-            filepath=str(out_path),
-            export_format="GLB",
-            use_selection=True,
-            export_yup=True,
-            export_apply=False,
-            export_tangents=True,
-            export_normals=True,
-            export_texcoords=True,
-            export_materials="EXPORT",
-            export_skins=True,
-            export_morph=True,
-            export_morph_normal=True,
-            export_animations=False,
-        )
         skel_yaml = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
-        _remap_glb_skin_to_oasis_skeleton(out_path, skel_yaml)
+        _export_mesh_objects_to_glb(context, selected_meshes, out_path, skel_yaml)
         self.report({"INFO"}, f"Exported GLB -> {out_path}")
         return {"FINISHED"}
 
@@ -148,6 +249,11 @@ class SANCTUARY_OT_pack_world(bpy.types.Operator):
                 anim_ops.export_clip_from_scene(context.scene)
             except Exception as exc:
                 self.report({"WARNING"}, f"Skipped clip export: {exc}")
+        if context.scene.get("oasis_model_glb_relpath") or context.scene.get("oasis_actor_slot_paths"):
+            try:
+                export_model_from_scene(context.scene)
+            except Exception as exc:
+                self.report({"WARNING"}, f"Skipped model export: {exc}")
 
         repo = Path(context.scene.sanctuary_repo_root)
         forge_exe = repo / "packages" / "oasis" / "engine" / "target" / "release" / "forge-pack.exe"

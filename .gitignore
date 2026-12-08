@@ -98,6 +98,7 @@ sessionstore.jsonlz4
 **/sessionstore-backups/
 
 # Ignore all runtime and user variables except code dependencies, template examples, and default builder profile
+packages/fediverse/variables/*
 packages/sanctuary/variables/*
 !packages/sanctuary/variables/settings.py
 !packages/sanctuary/variables/__init__.py

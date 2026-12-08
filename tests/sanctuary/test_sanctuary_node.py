@@ -85,8 +85,10 @@ TMPDIR = tempfile.mkdtemp(prefix="sanctuary_p1_")
 TMP_SANCTUARY = Path(TMPDIR) / "sanctuary"
 TMP_PROGS = TMP_SANCTUARY / "core" / "programs"
 TMP_VARS = TMP_SANCTUARY / "variables"
+TMP_FEDIVERSE_VARS = Path(TMPDIR) / "fediverse" / "variables"
 TMP_PROGS.mkdir(parents=True, exist_ok=True)
 TMP_VARS.mkdir(parents=True, exist_ok=True)
+TMP_FEDIVERSE_VARS.mkdir(parents=True, exist_ok=True)
 
 for pid, pname, accent in (("sebile", "Sebile", "#85b9eb"), ("aria", "Aria", "#f472b6")):
     pdir = TMP_PROGS / pid
@@ -122,6 +124,8 @@ legacy_settings = {
 }
 (TMP_VARS / "project_settings.json").write_text(json.dumps(legacy_settings), encoding="utf-8")
 
+import shell.paths as _paths
+_paths.FEDIVERSE_VARIABLES_DIR = TMP_FEDIVERSE_VARS
 vs.BASE_DIR = str(TMP_SANCTUARY)
 vs.VARIABLES_DIR = str(TMP_VARS)
 vs.PROGRAMS_DIR = str(TMP_PROGS)

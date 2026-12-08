@@ -8,7 +8,7 @@ import threading
 
 from flask import Blueprint, jsonify, request
 
-import sanctuary.variables.settings as vs
+import shell.paths as _paths
 from shell.vault.social_vault import InvalidSocialAccount
 from shell.vault import social_vault
 
@@ -32,7 +32,7 @@ def _handle_vault_locked(exc):
 
 
 def _keyword_filters_path() -> str:
-    return os.path.join(vs.VARIABLES_DIR, "keyword_filters.json")
+    return os.path.join(str(_paths.FEDIVERSE_VARIABLES_DIR), "keyword_filters.json")
 
 
 def _normalize_filter_entries(raw_items) -> list[dict]:

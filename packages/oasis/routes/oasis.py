@@ -103,10 +103,48 @@ def compile_staged_animations(staging_dir: Path = PLUGINS_DIR / "staging.oesl") 
     return compiled
 
 
+def compile_staged_models(staging_dir: Path = PLUGINS_DIR / "staging.oesl") -> list[str]:
+    """Compile any staged .blend model/actor files newer than their staged GLBs."""
+    blends_dir = staging_dir / "meshes" / "blends"
+    if not blends_dir.is_dir():
+        return []
+    from oasis.forge3d import compile_model_blend_to_glb
+
+    compiled: list[str] = []
+    repo_root = OASIS_DIR.parents[1]
+    obj_dir = staging_dir / "records" / "objects"
+    for blend_path in sorted(blends_dir.glob("*.blend")):
+        if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
+            continue
+        yaml_path = obj_dir / f"{blend_path.stem}.yaml"
+        if not yaml_path.is_file():
+            continue
+        try:
+            doc = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        except Exception:
+            continue
+        data = doc.get("data") or {}
+        target_glbs: list[Path] = []
+        if isinstance(data.get("mesh_path"), str) and data["mesh_path"].strip():
+            target_glbs.append(staging_dir / data["mesh_path"].strip().lstrip("/\\"))
+        elif isinstance(data.get("body_meshes"), dict):
+            for vp in data["body_meshes"].values():
+                if isinstance(vp, str) and vp.strip().startswith("meshes/actors/edited/"):
+                    target_glbs.append(staging_dir / vp.strip().lstrip("/\\"))
+        if not target_glbs:
+            continue
+        blend_mtime = blend_path.stat().st_mtime
+        if any((not gp.is_file()) or (blend_mtime > gp.stat().st_mtime + 0.05) for gp in target_glbs):
+            compile_model_blend_to_glb(blend_path, repo_root)
+            compiled.append(blend_path.name)
+    return compiled
+
+
 def compile_world(loadorder_path: Path = LOADORDER_PATH, output_opak: Path = OPAK_PATH) -> dict[str, Any]:
     OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
     if loadorder_path == LOADORDER_PATH:
         compile_staged_animations()
+        compile_staged_models()
     return _run_cli_json("forge-pack", ["build", str(loadorder_path), "--out", str(output_opak), "--json"])
 
 
@@ -666,17 +704,33 @@ def _normalize_new_editor_id(raw_id: str) -> str:
     return f"{ns}:{local}"
 
 
+def _unlink_staged_blends(
+    staging_dir: Path,
+    editor_id: str,
+    *,
+    include_animations: bool = True,
+    include_models: bool = True,
+) -> None:
+    stem = _safe_file_stem(editor_id)
+    dirs: list[Path] = []
+    if include_animations:
+        dirs.append(staging_dir / "animations")
+    if include_models:
+        dirs.append(staging_dir / "meshes" / "blends")
+    for bdir in dirs:
+        if bdir.is_dir():
+            for blend_cand in bdir.glob(f"{stem}.blend*"):
+                if blend_cand.is_file():
+                    blend_cand.unlink()
+
+
 def _revert_staged_record_files(staging_dir: Path, editor_id: str) -> None:
     stem = _safe_file_stem(editor_id)
     for sub in ("objects", "cells", "deleted", "animations"):
         cand = staging_dir / "records" / sub / f"{stem}.yaml"
         if cand.is_file():
             cand.unlink()
-    anim_dir = staging_dir / "animations"
-    if anim_dir.is_dir():
-        for blend_cand in anim_dir.glob(f"{stem}.blend*"):
-            if blend_cand.is_file():
-                blend_cand.unlink()
+    _unlink_staged_blends(staging_dir, editor_id)
 
 
 def _run_staging_tx(mutator_fn):
@@ -690,7 +744,7 @@ def _run_staging_tx(mutator_fn):
         for p in staging_dir.rglob("*"):
             if p.is_file():
                 rel = p.relative_to(staging_dir)
-                if rel.parts and rel.parts[0] == "animations":
+                if rel.parts and (rel.parts[0] == "animations" or rel.parts[:2] == ("meshes", "blends")):
                     continue
                 snapshot[rel] = p.read_bytes()
 
@@ -699,6 +753,15 @@ def _run_staging_tx(mutator_fn):
         if staging_dir.exists():
             for child in list(staging_dir.iterdir()):
                 if child.name == "animations":
+                    continue
+                if child.name == "meshes":
+                    for sub in list(child.iterdir()):
+                        if sub.name == "blends":
+                            continue
+                        if sub.is_dir():
+                            shutil.rmtree(sub)
+                        else:
+                            sub.unlink()
                     continue
                 if child.is_dir():
                     shutil.rmtree(child)
@@ -1118,12 +1181,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                     ):
                         ypath.unlink()
 
-            anim_dir = staging_dir / "animations"
-            if anim_dir.is_dir():
-                stem = _safe_file_stem(editor_id)
-                for blend_cand in anim_dir.glob(f"{stem}.blend*"):
-                    if blend_cand.is_file():
-                        blend_cand.unlink()
+            _unlink_staged_blends(staging_dir, editor_id)
 
             if target.get("defining_plugin") != "staging":
                 del_dir = staging_dir / "records" / "deleted"
@@ -1169,12 +1227,17 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             obj_path.parent.mkdir(parents=True, exist_ok=True)
             prev_doc = _load_existing_yaml_doc(obj_path)
 
-            anim_dir = staging_dir / "animations"
-            if anim_dir.is_dir():
-                stem = _safe_file_stem(editor_id)
-                for blend_cand in anim_dir.glob(f"{stem}.blend*"):
-                    if blend_cand.is_file():
-                        blend_cand.unlink()
+            target_data = target.get("data") or {}
+            mesh_changed = (
+                raw_data.get("mesh_path") != target_data.get("mesh_path")
+                or raw_data.get("body_meshes") != target_data.get("body_meshes")
+            )
+            _unlink_staged_blends(
+                staging_dir,
+                editor_id,
+                include_animations=(rec_type == "Animation"),
+                include_models=mesh_changed,
+            )
 
             if target.get("defining_plugin") != "staging":
                 clean_patch = _clean_override_data_for_yaml(raw_data, target.get("data") or {})
@@ -1338,6 +1401,7 @@ def oasis_ck_forge3d_import_glb():
             staging_dir = _ensure_staging_plugin()
             mesh_vpath: str | None = None
             if glb_raw is not None:
+                _unlink_staged_blends(staging_dir, editor_id, include_animations=False, include_models=True)
                 mh = short_content_hash(glb_raw)
                 mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
                 mesh_disk = staging_dir / mesh_vpath
@@ -1454,6 +1518,7 @@ def oasis_ck_forge3d_bake_pbr():
             staging_dir = _ensure_staging_plugin()
             mesh_vpath: str | None = None
             if bake_info.get("uvs_generated") or repack_uvs or src_path_raw:
+                _unlink_staged_blends(staging_dir, editor_id, include_animations=False, include_models=True)
                 mh = short_content_hash(baked_glb_bytes)
                 mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
                 mp = staging_dir / mesh_vpath
@@ -1688,8 +1753,9 @@ def oasis_ck_forge3d_open_dcc():
             detect_dcc_executable,
             launch_dcc_for_actor_assembly,
             launch_dcc_for_animation,
-            launch_dcc_for_glb,
+            launch_dcc_for_model,
             staged_animation_blend_path,
+            staged_model_blend_path,
         )
 
         dcc_exe = detect_dcc_executable()
@@ -1713,7 +1779,7 @@ def oasis_ck_forge3d_open_dcc():
             return jsonify({"ok": False, "error": f"Record '{editor_id}' not found"}), 404
 
         if rec.get("record_type") == "Actor":
-            actor_data = rec.get("data") or {}
+            actor_data = dict(rec.get("data") or {})
             mesh_paths = actor_data.get("body_meshes")
             if not isinstance(mesh_paths, dict) or not mesh_paths:
                 return jsonify({"ok": False, "error": f"Actor '{editor_id}' has no body_meshes"}), 400
@@ -1725,20 +1791,71 @@ def oasis_ck_forge3d_open_dcc():
             bones = skeleton_data.get("bones")
             if not isinstance(bones, list) or not bones:
                 return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' has no bones"}), 400
-            mesh_parts: dict[str, Path] = {}
+
+            safe_id = _safe_file_stem(editor_id.split(":", 1)[-1])
+            src_parts: dict[str, Path] = {}
+            staged_slot_vpaths: dict[str, str] = {}
             for part, mesh_vpath in mesh_paths.items():
                 if not isinstance(part, str) or not isinstance(mesh_vpath, str) or not mesh_vpath:
                     return jsonify({"ok": False, "error": f"Actor '{editor_id}' has an invalid body_meshes entry"}), 400
                 src_disk = _resolve_vfs_file(mesh_vpath)
                 if src_disk is None or not src_disk.is_file():
                     return jsonify({"ok": False, "error": f"Actor mesh '{mesh_vpath}' not found in VFS"}), 404
-                mesh_parts[part] = src_disk
+                src_parts[part] = src_disk
+                clean_vp = mesh_vpath.replace("\\", "/").lstrip("/")
+                if clean_vp.startswith("meshes/actors/edited/"):
+                    staged_slot_vpaths[part] = clean_vp
+                else:
+                    staged_slot_vpaths[part] = f"meshes/actors/edited/{safe_id}/{part}.glb"
 
-            slug = _safe_file_stem(editor_id.split(":", 1)[-1])
-            dcc_dir = OASIS_DATA_DIR / "dcc_staging"
-            dcc_dir.mkdir(parents=True, exist_ok=True)
-            blend_path = dcc_dir / f"{slug}_assembly.blend"
-            res = launch_dcc_for_actor_assembly(mesh_parts, blend_path, bones)
+            def _do_stage_actor() -> tuple[Path, dict[str, Path]]:
+                sdir = _ensure_staging_plugin()
+                staged_parts: dict[str, Path] = {}
+                needs_yaml = rec.get("defining_plugin") != "staging"
+                for part, s_vp in staged_slot_vpaths.items():
+                    dest = sdir / s_vp
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if src_parts[part].resolve() != dest.resolve():
+                        shutil.copy2(src_parts[part], dest)
+                        needs_yaml = True
+                    staged_parts[part] = dest
+                if needs_yaml:
+                    from oasis.forge3d import _load_existing_yaml_doc
+
+                    actor_file = sdir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+                    actor_file.parent.mkdir(parents=True, exist_ok=True)
+                    prev_doc = _load_existing_yaml_doc(actor_file) or {}
+                    actor_data["body_meshes"] = dict(staged_slot_vpaths)
+                    if rec.get("defining_plugin") == "staging":
+                        actor_doc = {
+                            "record_type": "Actor",
+                            "local_id": prev_doc.get("local_id") or rec.get("form_id") or _next_staging_local_id(sdir),
+                            "editor_id": editor_id,
+                            "data": _clean_record_data_for_yaml(actor_data),
+                        }
+                    else:
+                        actor_doc = {
+                            "record_type": "Actor",
+                            "override": editor_id,
+                            "data": {"body_meshes": dict(staged_slot_vpaths)},
+                        }
+                    actor_file.write_text(yaml.safe_dump(actor_doc, sort_keys=False), encoding="utf-8")
+                return sdir, staged_parts
+
+            staging_dir, mesh_parts = _run_staging_tx(_do_stage_actor)
+            blend_path = staged_model_blend_path(editor_id, staging_dir)
+            res = launch_dcc_for_actor_assembly(
+                mesh_parts,
+                blend_path,
+                bones,
+                editor_id=editor_id,
+                slot_vpaths=staged_slot_vpaths,
+            )
+            if res.get("created_blend"):
+                for p in mesh_parts.values():
+                    if p.is_file():
+                        os.utime(p, None)
+            ensure_world_compiled(force=bool(res.get("created_blend")))
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
         if rec.get("record_type") == "Animation":
@@ -1759,22 +1876,42 @@ def oasis_ck_forge3d_open_dcc():
         if src_disk is None or not src_disk.is_file():
             return jsonify({"ok": False, "error": f"Mesh '{mesh_vpath}' not found in VFS"}), 404
 
-        if rec.get("defining_plugin") != "staging":
-            slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+        slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+        staged_vpath = str(mesh_vpath).replace("\\", "/").lstrip("/")
+        staging_dir = _ensure_staging_plugin()
+        try:
+            in_staging = src_disk.resolve().is_relative_to(staging_dir.resolve())
+        except ValueError:
+            in_staging = False
+
+        if rec.get("defining_plugin") != "staging" or not in_staging:
             staged_vpath = f"meshes/edited/{slug}.glb"
 
             def _do_stage_mesh() -> Path:
-                staging_dir = _ensure_staging_plugin()
-                dest = staging_dir / staged_vpath
+                sdir = _ensure_staging_plugin()
+                dest = sdir / staged_vpath
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_disk, dest)
-                obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+                obj_path = sdir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
                 obj_path.parent.mkdir(parents=True, exist_ok=True)
-                obj_doc = {
-                    "record_type": rec["record_type"],
-                    "override": editor_id,
-                    "data": {"mesh_path": staged_vpath},
-                }
+                if rec.get("defining_plugin") == "staging":
+                    from oasis.forge3d import _load_existing_yaml_doc
+
+                    prev_doc = _load_existing_yaml_doc(obj_path) or {}
+                    full_data = dict(prev_doc.get("data") or rec.get("data") or {})
+                    full_data["mesh_path"] = staged_vpath
+                    obj_doc = {
+                        "record_type": rec["record_type"],
+                        "local_id": prev_doc.get("local_id") or rec.get("form_id") or _next_staging_local_id(sdir),
+                        "editor_id": editor_id,
+                        "data": _clean_record_data_for_yaml(full_data),
+                    }
+                else:
+                    obj_doc = {
+                        "record_type": rec["record_type"],
+                        "override": editor_id,
+                        "data": {"mesh_path": staged_vpath},
+                    }
                 obj_path.write_text(yaml.safe_dump(obj_doc, sort_keys=False), encoding="utf-8")
                 return dest
 
@@ -1782,7 +1919,11 @@ def oasis_ck_forge3d_open_dcc():
         else:
             target_disk = src_disk
 
-        res = launch_dcc_for_glb(target_disk)
+        blend_path = staged_model_blend_path(editor_id, staging_dir)
+        res = launch_dcc_for_model(editor_id, target_disk, staged_vpath, OASIS_DIR.parents[1], blend_path)
+        if res.get("created_blend") and target_disk.is_file():
+            os.utime(target_disk, None)
+        ensure_world_compiled(force=bool(res.get("created_blend")))
         return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1842,6 +1983,7 @@ def oasis_ck_forge3d_import_actor_slot():
 
         def _do_import() -> None:
             staging_dir = _ensure_staging_plugin()
+            _unlink_staged_blends(staging_dir, editor_id, include_animations=False, include_models=True)
             mesh_file = staging_dir / staged_vpath
             mesh_file.parent.mkdir(parents=True, exist_ok=True)
             mesh_file.write_bytes(raw)
