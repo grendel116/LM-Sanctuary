@@ -212,7 +212,6 @@ export function openSettingsModal({
     folders: [],
     security_preset: 'ask_always',
     artifact_review_policy: 'ask_always',
-    honey_mode: 'full',
     greenpt_api_key: '',
     greenpt_base_url: 'https://api.greenpt.ai/v1',
     openhands_model: 'glm-5.3',
@@ -1259,34 +1258,6 @@ export function openSettingsModal({
       routingSelect,
     );
 
-    const honeySelect = doc.createElement('select');
-    honeySelect.id = 'project-honey-mode';
-    honeySelect.className = 'onboarding-input glass-select';
-    honeySelect.style.width = '210px';
-    [
-      ['full', 'Full (Default)'],
-      ['lite', 'Lite (Keep Explanations)'],
-      ['ultra', 'Ultra (Answer-Only)'],
-      ['off', 'Off'],
-    ].forEach(([val, label]) => {
-      const opt = doc.createElement('option');
-      opt.value = val;
-      opt.textContent = label;
-      honeySelect.appendChild(opt);
-    });
-    honeySelect.value = ['off', 'lite', 'full', 'ultra'].includes(projectSettings.honey_mode)
-      ? projectSettings.honey_mode
-      : 'full';
-    honeySelect.addEventListener('change', async () => {
-      await patchProjectSettings({ honey_mode: honeySelect.value });
-    });
-    const honeyRow = makeSettingRow(
-      'project-honey-mode',
-      'Honey Token Discipline',
-      'Minimum code, terse prose, repo map, log compression, and compact subagent handoffs.',
-      honeySelect,
-    );
-
     const DEFAULT_V1_MODEL_SUGGESTIONS = [
       'glm-5.3', 'glm-5.3-flash', 'deepseek-v4.1-flash-1017', 'kimi-k3.1-pro', 'green-r', 'green-l',
       'glm-flash-green', 'deepseek-flash-green', 'glm-tee', 'deepseek-flash-tee',
@@ -1411,7 +1382,7 @@ export function openSettingsModal({
     advSummary.textContent = 'Advanced OpenHands & Model Overrides';
     advDetails.append(advSummary, modelRow, fastModelRow, visionModelRow, imageModelRow);
 
-    progBlock.append(ph, secRow, revRow, apiKeyRow, baseUrlRow, routingRow, honeyRow, advDetails);
+    progBlock.append(ph, secRow, revRow, apiKeyRow, baseUrlRow, routingRow, advDetails);
 
     // Search Settings
     const searchBlock = doc.createElement('div');

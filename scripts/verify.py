@@ -87,7 +87,6 @@ def _plan_checks(root: Path, files: list[str]) -> tuple[list[tuple[str, list[str
         if p in ("packages/sanctuary/core/openhands_harness.py", "packages/sanctuary/core/transmission.py", "packages/sanctuary/runners/runner.py"):
             sanctuary_py_tests.update([
                 "tests/sanctuary/test_harness_gearing.py",
-                "tests/sanctuary/test_honey_harness.py",
                 "tests/sanctuary/test_transmission_and_coding.py",
             ])
         elif p.startswith("packages/sanctuary/") or p.startswith("tests/sanctuary/"):

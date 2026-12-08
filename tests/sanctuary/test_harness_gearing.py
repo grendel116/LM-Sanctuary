@@ -17,13 +17,48 @@ if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
 from sanctuary.adapters.history_adapters import OsHistoryAdapter  # noqa: E402
-from sanctuary.core import openhands_harness, plan_state, program_config, transmission, v1_client  # noqa: E402
+from sanctuary.core import openhands_harness, output_compaction, plan_state, program_config, transmission, v1_client  # noqa: E402
 from sanctuary.core.transmission import TransmissionController  # noqa: E402
 from sanctuary.runners.runner import BaseProgramRunner  # noqa: E402
 from sanctuary.tools import coding_tools  # noqa: E402
 
 
 class HarnessGearingTests(unittest.TestCase):
+    def test_terminal_output_compaction_is_lossless_beyond_collapsed_runs(self):
+        lines = [
+            f"\x1b[32m2026-12-04T12:00:{i:02d}.123Z\x1b[0m worker 0x{0x1000 + i:x} "
+            f"req 12345678-1234-1234-1234-{i:012x} retrying at 12:00:{i:02d}"
+            for i in range(30)
+        ]
+        lines.extend([
+            "Traceback (most recent call last):",
+            '  File "app.py", line 10, in main',
+            '  File "db.py", line 42, in connect',
+            "ConnectionError: refused",
+        ])
+        raw = "\n".join(lines)
+        compacted, saved, dropped = output_compaction.compress_terminal_output(raw)
+        self.assertNotIn("\x1b[", compacted)
+        self.assertGreater(saved, 0)
+        self.assertEqual(dropped, 29)
+        self.assertIn("⟨×30⟩", compacted)
+        self.assertIn("Traceback (most recent call last):", compacted)
+        self.assertIn("ConnectionError: refused", compacted)
+        self.assertEqual(
+            len(output_compaction.expand_compressed_output(compacted).splitlines()),
+            34,
+        )
+
+    def test_builtin_subagents_have_compact_contracts(self):
+        by_name = {
+            spec["name"]: spec["system_prompt"]
+            for spec in openhands_harness._SANCTUARY_BUILTIN_SUBAGENTS
+        }
+        for name in ("researcher", "implementer", "verifier"):
+            self.assertIn(name, by_name)
+            self.assertIn("JSON", by_name[name])
+            self.assertIn('"n":', by_name[name])
+
     def test_core_coding_modules_have_zero_regex(self):
         for mod in (openhands_harness, v1_client, transmission, coding_tools, plan_state):
             self.assertNotIn("re", mod.__dict__, f"{mod.__name__} must stay zero-regex")
@@ -139,7 +174,7 @@ class HarnessGearingTests(unittest.TestCase):
 
     def test_single_agents_md_loader_and_in_app_injection(self):
         loaded = program_config.load_agents_md()
-        self.assertIn("No pathetic building", loaded)
+        self.assertIn("No financial building", loaded)
         self.assertNotIn("<!-- Tip:", loaded)
         self.assertNotIn("argument-hint:", loaded)
 
@@ -1560,7 +1595,7 @@ class HarnessGearingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = Path(tmpdir)
-            (repo / "AGENTS.md").write_text("<rules>\n## Honey Modes\n- full\n</rules>\n# Repo Context\nKeep this.\n", encoding="utf-8")
+            (repo / "AGENTS.md").write_text("<rules>\n## Engineering rules\n- Use evidence.\n</rules>\n# Repo Context\nKeep this.\n", encoding="utf-8")
             (repo / "a.txt").write_text("hi\n", encoding="utf-8")
             ps = repo / "project_settings.json"
             ps.write_text(
@@ -1644,7 +1679,7 @@ class HarnessGearingTests(unittest.TestCase):
                 self.assertEqual(plan_agent.llm.usage_id, "fast_llm")
                 self.assertIn("APPROVED PLAN ACTIVE", plan_agent.agent_context.system_message_suffix)
 
-                # 2. Cloud coding turn without persona includes anti-over-exploring, deduplicates Honey, and auto-baton switches to fast_llm
+                # 2. Cloud coding turn includes anti-over-exploring guidance and auto-baton switches to fast_llm.
                 openhands_harness.run_turn(
                     "Fix a.txt",
                     session_id="oh_auto_baton",
@@ -1659,9 +1694,8 @@ class HarnessGearingTests(unittest.TestCase):
                 auto_agent = captured["agents"][-1]
                 suffix = auto_agent.agent_context.system_message_suffix
                 self.assertIn("edit it immediately with `file_editor` rather than over-exploring", suffix)
-                self.assertIn("HONEY DISCIPLINE", suffix)
                 self.assertIn("# Repo Context", suffix)
-                self.assertNotIn("## Honey Modes", suffix)
+                self.assertNotIn("## Engineering rules", suffix)
                 self.assertIn("fast_llm", captured["switches"])
 
 

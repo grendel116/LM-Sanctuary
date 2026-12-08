@@ -92,7 +92,7 @@ _RESULT_EVENT_TYPES: tuple[type[Any], ...] = tuple(
     if ev_cls is not None
 )
 
-from sanctuary.core import honey, program_config, v1_client
+from sanctuary.core import output_compaction, program_config, v1_client
 from sanctuary.core.transmission import has_explicit_coding_action
 from shell.paths import OASIS_DIR, SANCTUARY_DATA_DIR
 from shell.utils import lifecycle
@@ -142,6 +142,24 @@ _CONV_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _MAX_CACHED_CONVERSATIONS = 4
 _CONV_CACHE_TTL_S = 1200.0
 
+_SUBAGENT_PROMPTS: dict[str, str] = {
+    "researcher": (
+        "You are `researcher` (read-only). Ground every claim in actual files. "
+        "Return compact JSON keyed by `id` with checksum `n`: "
+        '{"hits":[{"id":"H1","sym":"<name>","file":"<path>","line":1,"role":"def|caller|config|test|other"}],"n":1}.'
+    ),
+    "implementer": (
+        "You are `implementer`. Fix the root cause with the minimum complete diff and verify touched paths. "
+        "Return compact JSON with checksum `n`: "
+        '{"changes":[{"id":"C1","file":"<path>","action":"edit|add|delete","summary":"<clause>"}],"verify":"<cmd -> result>","n":1}.'
+    ),
+    "verifier": (
+        "You are `verifier` (read-only). Inspect the diff and run targeted checks without editing product code. "
+        "Return compact columnar JSON with checksum `n`: "
+        '{"c":["id","sev","file","line","kind","msg"],"r":[["F1","H","<path>",1,"<slug>","<clause>"]],"verify":"<cmd -> result>","n":1}.'
+    ),
+}
+
 _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
     {
         "name": "researcher",
@@ -151,7 +169,7 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "concrete evidence without modifying files."
         ),
         "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
-        "system_prompt": honey.HONEY_SUBAGENT_PROMPTS["researcher"],
+        "system_prompt": _SUBAGENT_PROMPTS["researcher"],
     },
     {
         "name": "implementer",
@@ -161,7 +179,7 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "design and consolidates shared helpers rather than duplicating logic."
         ),
         "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
-        "system_prompt": honey.HONEY_SUBAGENT_PROMPTS["implementer"],
+        "system_prompt": _SUBAGENT_PROMPTS["implementer"],
     },
     {
         "name": "verifier",
@@ -171,7 +189,7 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "diff checks after edits and reports exact observed outputs without editing product code."
         ),
         "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
-        "system_prompt": honey.HONEY_SUBAGENT_PROMPTS["verifier"],
+        "system_prompt": _SUBAGENT_PROMPTS["verifier"],
     },
 )
 
@@ -325,7 +343,7 @@ def _compact_observation_event(event: ObservationEvent) -> ObservationEvent:
             f"retained {len(matched)} matching lines.]\n{body}"
         )
     elif isinstance(obs, TerminalObservation):
-        display, _, _ = honey.compress_terminal_output(raw)
+        display, _, _ = output_compaction.compress_terminal_output(raw)
     display = display.rstrip() + metadata
     if obs.is_error:
         display = Observation.ERROR_MESSAGE_HEADER + display
@@ -4502,11 +4520,6 @@ def run_coding_turn(
 
     turn_started_monotonic = time.monotonic()
 
-    honey_mode = honey.resolve_honey_mode(
-        task_query.strip() or clean_task,
-        settings=_read_project_settings(settings_path),
-    )
-
     if eff_band == "assistant":
         agent_tools = _build_assistant_tools(matched_skills, active_story_mode)
         suffix_parts: list[str] = [
@@ -4535,12 +4548,8 @@ def run_coding_turn(
                 continue
             if all(tool.name != tool_name for tool in agent_tools):
                 agent_tools.append(Tool(name=tool_name))
-        if _needs_oasis_engine(scope_query):
-            agent_tools.append(Tool(name=OasisEngineTool.name))
         if not cfg.get("is_local"):
             agent_tools.append(Tool(name=TaskToolSet.name))
-            if _needs_image_gen(scope_query):
-                agent_tools.append(Tool(name=GenerateV1ImageTool.name))
         if has_active_plan:
             agent_tools.append(Tool(name=UpdatePlanStepTool.name))
 
@@ -4553,6 +4562,11 @@ def run_coding_turn(
                 agent_tools = [Tool(name=t) for t in matched_def.tools]
                 if all(t.name != AskUserTool.name for t in agent_tools):
                     agent_tools.append(Tool(name=AskUserTool.name))
+
+        tool_names = [tool.name for tool in agent_tools]
+        duplicates = {name for name in tool_names if tool_names.count(name) > 1}
+        if duplicates:
+            raise ValueError(f"Duplicate tool names found: {sorted(duplicates)}")
 
         suffix_parts = [f"Repository root: `{cwd}`."]
         if focus_rel:
@@ -4609,14 +4623,8 @@ def run_coding_turn(
         from sanctuary.core.program_config import load_agents_md
 
         agents_md = load_agents_md(cwd)
-        honey_prompt = honey.build_honey_prompt(honey_mode)
-        if honey_prompt:
-            suffix_parts.append(honey_prompt)
-            if agents_md and "</rules>" in agents_md:
-                agents_md = agents_md.split("</rules>", 1)[1].strip()
-        repo_map = honey.build_repo_map(cwd, mode=honey_mode)
-        if repo_map:
-            suffix_parts.append(repo_map)
+        if agents_md and "</rules>" in agents_md:
+            agents_md = agents_md.split("</rules>", 1)[1].strip()
         if agents_md:
             suffix_parts.append(f"# WORKSPACE AGENTS.MD\n{agents_md}")
         use_coding_persona = bool(persona and persona.strip())
@@ -4993,7 +5001,6 @@ def run_coding_turn(
     final_text = ""
     exec_status = ConversationExecutionStatus.FINISHED
     turn_failed_or_cancelled = False
-    honey_token = honey.set_active_honey_mode(honey_mode)
     try:
         if reused_conv and conversation is not None:
             conversation.max_iteration_per_run = max_steps
@@ -5284,7 +5291,6 @@ def run_coding_turn(
             return _format_partial_progress_on_error(exc, recorded_pairs, has_mutated_files=has_mutated_files), recorded_pairs
         return f"Error: [OpenHands] {type(exc).__name__}: {exc}", recorded_pairs
     finally:
-        honey.reset_active_honey_mode(honey_token)
         callback_box["fn"] = None
         _in_temp_settings = bool(
             settings_path

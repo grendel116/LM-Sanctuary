@@ -93,7 +93,6 @@ _OPENHANDS_ENV_FIELDS = (
     ("cloud_checkpoint_model", "CLOUD_CHECKPOINT_MODEL", ""),
     ("cloud_image_model", "CLOUD_IMAGE_MODEL", ""),
     ("routing_policy", "SANCTUARY_ROUTING_POLICY", "auto"),
-    ("honey_mode", "SANCTUARY_HONEY_MODE", "full"),
 )
 
 
@@ -225,7 +224,6 @@ def project_settings():
         "greenpt_api_key": os.getenv("GREENPT_API_KEY", "").strip(),
         "greenpt_base_url": (os.getenv("GREENPT_BASE_URL", "https://api.greenpt.ai/v1").strip() or "https://api.greenpt.ai/v1"),
         "routing_policy": (os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() if os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr") else "auto"),
-        "honey_mode": (os.getenv("SANCTUARY_HONEY_MODE", "full").strip().lower() if os.getenv("SANCTUARY_HONEY_MODE", "full").strip().lower() in ("off", "lite", "full", "ultra") else "full"),
         "openhands_model": (os.getenv("OPENHANDS_MODEL", "glm-5.3").strip() or "glm-5.3"),
         "cloud_fast_model": os.getenv("CLOUD_FAST_MODEL", "").strip(),
         "cloud_vision_model": os.getenv("CLOUD_VISION_MODEL", "").strip(),
@@ -284,7 +282,7 @@ def project_settings():
                     settings.pop("gemini_api_key", None)
                     dirty = True
 
-                for stale_key in ("openhands_mode", "openhands_server_port", "openhands_auto_start_server"):
+                for stale_key in ("openhands_mode", "openhands_server_port", "openhands_auto_start_server", "honey_mode"):
                     if stale_key in settings:
                         settings.pop(stale_key, None)
                         dirty = True
@@ -435,18 +433,13 @@ def project_settings():
             else:
                 oh_updates["routing_policy"] = oh_updates["routing_policy"].lower()
 
-            if oh_updates["honey_mode"].lower() not in ("off", "lite", "full", "ultra"):
-                oh_updates["honey_mode"] = "full"
-            else:
-                oh_updates["honey_mode"] = oh_updates["honey_mode"].lower()
-
             try:
                 from sanctuary.core import v1_client
                 v1_client.clear_quota_cooldown()
             except Exception:
                 pass
 
-            for stale_key in ("openhands_mode", "openhands_server_port", "openhands_auto_start_server"):
+            for stale_key in ("openhands_mode", "openhands_server_port", "openhands_auto_start_server", "honey_mode"):
                 settings.pop(stale_key, None)
 
             settings.update({

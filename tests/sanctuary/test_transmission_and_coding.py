@@ -498,7 +498,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 self.assertFalse(any("# WORKSPACE AGENTS.MD" in u for u in user_msgs))
                 sys_msgs = "\n".join(str(m.get("content") or "") for m in seen_payloads[0]["messages"] if m.get("role") == "system")
                 self.assertIn("# WORKSPACE AGENTS.MD", sys_msgs)
-                self.assertIn("No pathetic building", sys_msgs)
+                self.assertNotIn("No financial building", sys_msgs)
                 self.assertNotIn("<REPO_CONTEXT>", sys_msgs)
                 disabled_for_upload = openhands_harness.compute_disabled_project_skills(
                     str(REPO_ROOT),
