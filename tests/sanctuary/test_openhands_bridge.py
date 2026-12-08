@@ -49,6 +49,8 @@ def verify_in_process_architecture_and_cleanup() -> None:
         [{"type": "function", "function": {"name": "terminal"}}]
     )
     assert "<function=terminal>" in example
+    assert "<function=finish>" in example
+    assert "Do not emit JSON tool_calls" in example
     assert "START OF EXAMPLE" not in example
 
     lc_src = (PACKAGES_DIR / "shell" / "utils" / "lifecycle.py").read_text(encoding="utf-8")

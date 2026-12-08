@@ -175,12 +175,12 @@ class _MockGreenPTHandler(BaseHTTPRequestHandler):
 def verify_all_skills_are_greenpt_and_agentskills_compliant() -> None:
     skill_retriever._skill_cache = None
     assistant_records = skill_retriever._get_skill_registry()
-    assert len(assistant_records) >= 9, f"Expected >=9 assistant skills, got {len(assistant_records)}"
+    assert len(assistant_records) >= 8, f"Expected >=8 assistant skills, got {len(assistant_records)}"
 
     names = {r["name"] for r in assistant_records}
     assert "generative_ui" in names
     assert "quest_system" in names
-    assert "auto_programming" in names
+    assert "auto_programming" not in names
 
     for rec in assistant_records:
         payload = v1_client.format_skill_payload(rec)

@@ -214,6 +214,8 @@ def format_coding_state_block(meta: dict[str, Any] | None) -> str:
 def record_last_coding_turn(
     meta: dict[str, Any],
     *,
+    objective: str = "",
+    latest_direction: str = "",
     technical_summary: str,
     edited_files: list[str],
     read_files: list[str],
@@ -236,11 +238,23 @@ def record_last_coding_turn(
                 break
         return out
 
+    existing = meta.get("last_coding_turn") or {}
+    persisted_objective = str(existing.get("objective") or "").strip()
+    clean_objective = persisted_objective or str(objective or "").strip()
+    def _merge_list(field: str, current: list[str]) -> list[str]:
+        combined = [
+            *(existing.get(field) or ()),
+            *(current or ()),
+        ]
+        return _clean_list([str(item) for item in combined])
+
     meta["last_coding_turn"] = {
+        "objective": clean_objective[:700],
+        "latest_direction": str(latest_direction or "").strip()[:700],
         "technical_summary": str(technical_summary or "").strip()[:2400],
-        "edited_files": _clean_list(edited_files),
-        "read_files": _clean_list(read_files),
-        "oasis_forms": _clean_list(oasis_forms),
+        "edited_files": _merge_list("edited_files", edited_files),
+        "read_files": _merge_list("read_files", read_files),
+        "oasis_forms": _merge_list("oasis_forms", oasis_forms),
         "git_diff_stat": str(git_diff_stat or "").strip()[:1200],
     }
 
@@ -256,6 +270,12 @@ def format_last_coding_turn_block(meta: dict[str, Any] | None) -> str:
     forms = [str(f).strip() for f in (lct.get("oasis_forms") or ()) if str(f).strip()]
     diff_stat = str(lct.get("git_diff_stat") or "").strip()
     tech_sum = str(lct.get("technical_summary") or "").strip()
+    objective = str(lct.get("objective") or "").strip()
+    direction = str(lct.get("latest_direction") or "").strip()
+    if objective:
+        lines.append("Objective: " + objective)
+    if direction:
+        lines.append("Latest direction: " + direction)
     if edited:
         lines.append("Edited files: " + ", ".join(edited))
     if read:

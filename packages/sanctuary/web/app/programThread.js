@@ -1380,8 +1380,10 @@ export function mountProgramThread(containerEl, {
             typingRow.remove();
             handleCompletedTurnTools(contData, turnDispatched);
           }
-        } catch {
-          // Handled cleanly after cancellation settles
+        } catch (err) {
+          if (!signal.aborted && err?.name !== 'AbortError') {
+            showAlert('Generation Failed', err?.message || 'Unable to continue this response.');
+          }
         }
       });
       if (!destroyed && turnCounter === turnGen) {
@@ -1475,8 +1477,10 @@ export function mountProgramThread(containerEl, {
           }
           handleCompletedTurnTools(data, turnDispatched);
         }
-      } catch {
-        // Handled cleanly after cancellation settles
+      } catch (err) {
+        if (!signal.aborted && err?.name !== 'AbortError') {
+          showAlert('Generation Failed', err?.message || 'Unable to generate a response.');
+        }
       } finally {
         if (stagedPreviewUrl && typeof globalThis.URL?.revokeObjectURL === 'function' && stagedPreviewUrl.startsWith('blob:')) {
           try {

@@ -13,6 +13,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from unittest.mock import AsyncMock
 
 os.environ["AUTO_START_LOCAL_LLM"] = "false"
 os.environ["SANCTUARY_SKIP_PREWARM"] = "true"
@@ -97,7 +98,7 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
 
         conv_q = "Option 2 then. Can you take a look at the code?"
         matched = [r["name"] for r in retrieve_matched_skill_records(conv_q, story_active=False)]
-        self.assertIn("auto_programming", matched)
+        self.assertNotIn("auto_programming", matched)
         conv_ctrl = TransmissionController(utterance=conv_q, matched_skills=matched)
         d_conv = conv_ctrl.shift(iteration=1, estimated_tokens=1000, local_budget=4096, has_vision_attachment=False, cloud_available=True)
         self.assertEqual(d_conv.tool_band, "coding")
@@ -323,6 +324,37 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
 
 
 class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
+    def setUp(self) -> None:
+        self._preflight_patcher = mock.patch.object(
+            BaseProgramRunner,
+            "_build_coding_preflight",
+            new=AsyncMock(return_value={
+                "objective": "Complete the requested coding task.",
+                "latest_direction": "Continue with the next action.",
+                "completed": "",
+                "next_action": "Inspect the workspace and apply the required change.",
+                "checklist": [
+                    "Inspect the workspace",
+                    "Apply the required change",
+                    "Verify the focused behavior",
+                ],
+                "constraints": [],
+                "files": [],
+                "implementation_required": True,
+            }),
+        )
+        self._preflight_mock = self._preflight_patcher.start()
+        self._final_patcher = mock.patch.object(
+            BaseProgramRunner,
+            "_render_coding_final_response",
+            new=AsyncMock(side_effect=lambda **kwargs: kwargs["technical_summary"]),
+        )
+        self._final_mock = self._final_patcher.start()
+
+    def tearDown(self) -> None:
+        self._final_patcher.stop()
+        self._preflight_patcher.stop()
+
     def test_in_process_openhands_coding_loop_via_mock_v1(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="runner_oh_e2e_"))
         target = tmp / "hello.py"
@@ -469,6 +501,11 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
                 mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(tmp), "", "")),
                 mock.patch.object(tools_mod, "get_project_folders", return_value=[str(tmp)]),
+                mock.patch.object(
+                    v1_client,
+                    "list_v1_models",
+                    return_value={"ok": True, "models": ["glm-5.3"]},
+                ),
                 mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
                 mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
                 mock.patch("sanctuary.core.banned_words.replace_banned_words_async", new=mock.AsyncMock(side_effect=lambda text, **kw: text)),
@@ -488,6 +525,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 self.assertIn("Updated hello.py", final_text)
                 self.assertEqual(target.read_text(encoding="utf-8"), "GREETING = 'new'\n")
                 self.assertEqual(openhands_harness.GitBashTerminalTool.name, "terminal")
+                self.assertTrue(self._preflight_mock.await_args.kwargs["use_local"])
                 self.assertEqual(seen_payloads[0]["model"], "glm-5.3")
                 self.assertEqual(seen_payloads[0].get("reasoning_effort"), "medium")
                 tool_names = [tc["name"] for tc in all_tcs if tc.get("type") == "call"]
@@ -723,7 +761,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                     settings_path=str(ps),
                 )
                 self.assertIn("Finished on fast executor", out_auto)
-                self.assertEqual(seen_models[:2], ["glm-5.3", "glm-5.3"])
+                self.assertEqual(seen_models[:2], ["glm-5.3", "glm-5.3-flash"])
 
                 seen_models.clear()
                 target.write_text("VAL = 1\n", encoding="utf-8")
@@ -866,6 +904,10 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
 
         with (
             mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
+            mock.patch(
+                "sanctuary.core.v1_client.list_v1_models",
+                return_value={"ok": True, "models": ["glm-5.3"]},
+            ),
             mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={
                 "api_key": "sk-test-402",
                 "key_unavailable_reason": "",
@@ -1106,25 +1148,26 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 run_calls += 1
                 cb = self._callbacks[0]
                 if run_calls == 1:
-                    ev = mock.MagicMock(spec=ActionEvent)
-                    ev.action = {"pattern": "candle"}
-                    ev.tool_call_id = "tc_1"
-                    ev.id = "ev_1"
-                    ev.tool_name = "grep"
-                    ev.llm_response_id = "llm_1"
-                    cb(ev)
-                    obs = mock.MagicMock(spec=ObservationEvent)
-                    obs.tool_call_id = "tc_1"
-                    obs.action_id = "tc_1"
-                    obs.id = "obs_1"
-                    obs.tool_name = "grep"
-                    obs.observation = GrepObservation.from_text(
-                        "match",
-                        matches=[],
-                        pattern="candle",
-                        search_path=".",
-                    )
-                    cb(obs)
+                    for index in range(5):
+                        ev = mock.MagicMock(spec=ActionEvent)
+                        ev.action = {"pattern": f"candle_{index}"}
+                        ev.tool_call_id = f"tc_{index}"
+                        ev.id = f"ev_{index}"
+                        ev.tool_name = "grep"
+                        ev.llm_response_id = f"llm_{index}"
+                        cb(ev)
+                        obs = mock.MagicMock(spec=ObservationEvent)
+                        obs.tool_call_id = f"tc_{index}"
+                        obs.action_id = f"tc_{index}"
+                        obs.id = f"obs_{index}"
+                        obs.tool_name = "grep"
+                        obs.observation = GrepObservation.from_text(
+                            "match",
+                            matches=[],
+                            pattern=f"candle_{index}",
+                            search_path=".",
+                        )
+                        cb(obs)
                     self.state.execution_status = ConversationExecutionStatus.FINISHED
                 else:
                     ev = mock.MagicMock(spec=ActionEvent)
@@ -1161,16 +1204,291 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             mock.patch.object(openhands_harness, "get_agent_final_response", side_effect=lambda _ev: next(fake_responses)),
         ):
             final_text, pairs = openhands_harness.run_coding_turn(
-                "Restore candles to the Menorah",
+                "Inspect candles in the Menorah",
+                tool_band="coding",
+                max_iterations=5,
+            )
+
+        self.assertEqual(run_calls, 2)
+        self.assertEqual(len(sent_messages), 3)
+        self.assertIn("without calling `finish`", sent_messages[1])
+        self.assertIn("Hard step limit reached", sent_messages[2])
+        self.assertEqual(final_text, "Restored the candles to the Menorah and verified world.opak.")
+        self.assertEqual(len(pairs), 10)
+
+    def test_run_coding_turn_recovers_context_overflow_once(self) -> None:
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+
+        sent_messages: list[str] = []
+        condensed = 0
+
+        class _FakeState:
+            def __init__(self) -> None:
+                self.execution_status = ConversationExecutionStatus.IDLE
+                self.events: list = []
+
+            def walk_back(self):
+                return reversed(self.events)
+
+        class _FakeConv:
+            def __init__(self, **kwargs) -> None:
+                self.state = _FakeState()
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 20)
+                self.run_calls = 0
+
+            def set_confirmation_policy(self, _policy) -> None:
+                pass
+
+            def send_message(self, message: str) -> None:
+                sent_messages.append(message)
+
+            def condense(self) -> None:
+                nonlocal condensed
+                condensed += 1
+
+            def close(self) -> None:
+                pass
+
+            def run(self) -> None:
+                self.run_calls += 1
+                if self.run_calls == 1:
+                    self.state.execution_status = ConversationExecutionStatus.ERROR
+                    raise RuntimeError("prompt is too long for the maximum input context length")
+                self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        with (
+            mock.patch.object(
+                openhands_harness,
+                "resolve_v1_config",
+                return_value={
+                    "is_local": False,
+                    "api_key": "sk-test",
+                    "base_url": "https://api.example.com/v1",
+                    "raw_model": "glm-5.3",
+                    "litellm_model": "openai/glm-5.3",
+                    "fast_litellm_model": "openai/glm-5.3-flash",
+                    "routing_policy": "auto",
+                    "security_preset": "auto",
+                },
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConv),
+            mock.patch.object(openhands_harness, "get_agent_final_response", return_value="Context recovered."),
+        ):
+            final_text, pairs = openhands_harness.run_coding_turn(
+                "Summarize the current parser design",
+                tool_band="coding",
+                max_iterations=10,
+            )
+
+        self.assertEqual(final_text, "Context recovered.")
+        self.assertEqual(pairs, [])
+        self.assertEqual(condensed, 1)
+        self.assertTrue(
+            any("Context overflow recovery completed" in message for message in sent_messages)
+        )
+
+    def test_implementation_objective_cannot_finish_without_workspace_change(self) -> None:
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+
+        sent_messages: list[str] = []
+
+        class _FakeState:
+            def __init__(self) -> None:
+                self.execution_status = ConversationExecutionStatus.IDLE
+                self.events: list = []
+
+            def walk_back(self):
+                return reversed(self.events)
+
+        class _FakeConv:
+            def __init__(self, **kwargs) -> None:
+                self.state = _FakeState()
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 20)
+                self.run_calls = 0
+
+            def set_confirmation_policy(self, _policy) -> None:
+                pass
+
+            def send_message(self, message: str) -> None:
+                sent_messages.append(message)
+
+            def close(self) -> None:
+                pass
+
+            def run(self) -> None:
+                self.run_calls += 1
+                self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        with (
+            mock.patch.object(
+                openhands_harness,
+                "resolve_v1_config",
+                return_value={
+                    "is_local": False,
+                    "api_key": "sk-test",
+                    "base_url": "https://api.example.com/v1",
+                    "raw_model": "glm-5.3",
+                    "litellm_model": "openai/glm-5.3",
+                    "fast_litellm_model": "openai/glm-5.3-flash",
+                    "routing_policy": "auto",
+                    "security_preset": "auto",
+                },
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConv),
+            mock.patch.object(
+                openhands_harness,
+                "get_agent_final_response",
+                return_value="Everything is already correct.",
+            ),
+        ):
+            final_text, pairs = openhands_harness.run_coding_turn(
+                "Continue",
+                coding_meta={
+                    "last_coding_turn": {
+                        "objective": "Improve friendly_sandbox.rhai",
+                        "technical_summary": "Inspected the script and identified the next edit.",
+                    }
+                },
+                prior_coding_turn=True,
+                is_revision_turn=True,
+                tool_band="coding",
+                max_iterations=10,
+            )
+
+        self.assertEqual(pairs, [])
+        self.assertIn("without a required workspace change", final_text)
+        self.assertTrue(
+            any("no edit or mutating command was observed" in message for message in sent_messages)
+        )
+
+    def test_run_coding_turn_interrupts_repeated_no_tool_model_turns(self) -> None:
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+        from openhands.sdk.event import ActionEvent, MessageEvent, ObservationEvent
+        from openhands.tools.grep.definition import GrepObservation
+
+        sent_messages: list[str] = []
+        run_calls = 0
+
+        class _FakeState:
+            def __init__(self) -> None:
+                self.execution_status = ConversationExecutionStatus.IDLE
+                self.events: list = []
+
+            def walk_back(self):
+                return reversed(self.events)
+
+        class _FakeConv:
+            def __init__(self, **kwargs) -> None:
+                self._callback = kwargs["callbacks"][0]
+                self.state = _FakeState()
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 20)
+
+            def set_confirmation_policy(self, _policy) -> None:
+                pass
+
+            def send_message(self, msg: str) -> None:
+                sent_messages.append(msg)
+
+            def pause(self) -> None:
+                self.state.execution_status = ConversationExecutionStatus.PAUSED
+
+            def close(self) -> None:
+                pass
+
+            def run(self) -> None:
+                nonlocal run_calls
+                run_calls += 1
+                if run_calls == 1:
+                    action = mock.MagicMock(spec=ActionEvent)
+                    action.action = {"pattern": "candle"}
+                    action.tool_call_id = "grep_1"
+                    action.id = "action_1"
+                    action.tool_name = "grep"
+                    action.llm_response_id = "tool_turn"
+                    self._callback(action)
+                    observation = mock.MagicMock(spec=ObservationEvent)
+                    observation.tool_call_id = "grep_1"
+                    observation.action_id = "action_1"
+                    observation.id = "observation_1"
+                    observation.tool_name = "grep"
+                    observation.observation = GrepObservation.from_text(
+                        "match",
+                        matches=[],
+                        pattern="candle",
+                        search_path=".",
+                    )
+                    self._callback(observation)
+                    replacement = mock.MagicMock(spec=ActionEvent)
+                    replacement.action = {"pattern": "new_candle_path"}
+                    replacement.tool_call_id = "grep_1"
+                    replacement.id = "action_2"
+                    replacement.tool_name = "grep"
+                    replacement.llm_response_id = "tool_turn_2"
+                    self._callback(replacement)
+                    replacement_observation = mock.MagicMock(spec=ObservationEvent)
+                    replacement_observation.tool_call_id = "grep_1"
+                    replacement_observation.action_id = "action_2"
+                    replacement_observation.id = "observation_2"
+                    replacement_observation.tool_name = "grep"
+                    replacement_observation.observation = GrepObservation.from_text(
+                        "new match",
+                        matches=[],
+                        pattern="new_candle_path",
+                        search_path=".",
+                    )
+                    self._callback(replacement_observation)
+                    for index in range(4):
+                        message = mock.MagicMock(spec=MessageEvent)
+                        message.source = "agent"
+                        message.id = f"message_{index}"
+                        message.llm_response_id = f"text_turn_{index}"
+                        self._callback(message)
+                    return
+                finish = mock.MagicMock(spec=ActionEvent)
+                finish.action = {"message": "Done."}
+                finish.tool_call_id = "finish_1"
+                finish.id = "finish_action"
+                finish.tool_name = "finish"
+                finish.llm_response_id = "finish_turn"
+                self._callback(finish)
+                self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        with (
+            mock.patch.object(
+                openhands_harness,
+                "resolve_v1_config",
+                return_value={
+                    "is_local": False,
+                    "api_key": "sk-test",
+                    "base_url": "https://api.example.com/v1",
+                    "raw_model": "glm-5.3",
+                    "litellm_model": "openai/glm-5.3",
+                    "fast_litellm_model": "openai/glm-5.3-flash",
+                    "routing_policy": "auto",
+                    "security_preset": "auto",
+                },
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConv),
+            mock.patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
+        ):
+            final_text, pairs = openhands_harness.run_coding_turn(
+                "Find and inspect candle code",
                 tool_band="coding",
                 max_iterations=20,
             )
 
         self.assertEqual(run_calls, 2)
-        self.assertEqual(len(sent_messages), 2)
-        self.assertIn("without calling `finish`", sent_messages[1])
-        self.assertEqual(final_text, "Restored the candles to the Menorah and verified world.opak.")
-        self.assertEqual(len(pairs), 2)
+        self.assertTrue(
+            any("four model turns without a tool call" in message for message in sent_messages)
+        )
+        self.assertEqual(final_text, "Done.")
+        self.assertEqual(len(pairs), 4)
 
     def test_runner_continuation_preserves_menorah_context_and_six_tool_calls(self) -> None:
         runner = BaseProgramRunner.__new__(BaseProgramRunner)
@@ -1384,7 +1702,13 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             self.assertEqual(len(constructed), 1)
             self.assertEqual(
                 sent_per_conv,
-                ["Current request:\nBIG_INITIAL_PROMPT", "REVISION_ONLY"],
+                [
+                    "=== WORKING HANDOFF ===\n"
+                    "ORIGINAL GOAL: BIG_INITIAL_PROMPT\n\n"
+                    "Current request:\n"
+                    "BIG_INITIAL_PROMPT",
+                    "REVISION_ONLY",
+                ],
             )
             self.assertEqual(closed_count, 0)
             self.assertEqual(openhands_harness.clear_cached_conversations(), 1)
@@ -1396,6 +1720,8 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         meta: dict = {}
         record_last_coding_turn(
             meta,
+            objective="Restore the Oasis menorah.",
+            latest_direction="Widen the base.",
             technical_summary="Updated sculpt_menorah.py line 135 and compiled world.opak.",
             edited_files=["data/oasis/dcc_staging/objects/sculpt_menorah.py"],
             read_files=["packages/oasis/forge3d.py"],
@@ -1404,9 +1730,35 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         )
         blk = format_last_coding_turn_block(meta)
         self.assertIn("[Prior Coding Turn Handoff]", blk)
+        self.assertIn("Objective: Restore the Oasis menorah.", blk)
+        self.assertIn("Latest direction: Widen the base.", blk)
         self.assertIn("Edited files: data/oasis/dcc_staging/objects/sculpt_menorah.py", blk)
         self.assertIn("Oasis forms: core:item_candle_menorah", blk)
         self.assertIn("Updated sculpt_menorah.py line 135", blk)
+
+        cumulative_meta = {
+            "last_coding_turn": {
+                **meta["last_coding_turn"],
+                "edited_files": list(meta["last_coding_turn"]["edited_files"]),
+                "read_files": list(meta["last_coding_turn"]["read_files"]),
+                "oasis_forms": list(meta["last_coding_turn"]["oasis_forms"]),
+            }
+        }
+        record_last_coding_turn(
+            cumulative_meta,
+            objective="Restore the Oasis menorah.",
+            latest_direction="Verify the wider base.",
+            technical_summary="Verified the widened base.",
+            edited_files=["data/oasis/dcc_staging/objects/sculpt_base.py"],
+            read_files=["packages/oasis/game_state.rs"],
+            oasis_forms=[],
+        )
+        cumulative = format_last_coding_turn_block(cumulative_meta)
+        self.assertIn("data/oasis/dcc_staging/objects/sculpt_menorah.py", cumulative)
+        self.assertIn("data/oasis/dcc_staging/objects/sculpt_base.py", cumulative)
+        self.assertIn("packages/oasis/forge3d.py", cumulative)
+        self.assertIn("packages/oasis/game_state.rs", cumulative)
+        self.assertIn("Verified the widened base.", cumulative)
 
         runner = BaseProgramRunner.__new__(BaseProgramRunner)
         runner._lock = threading.RLock()
@@ -1490,6 +1842,230 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             "Updated sculpt_menorah.py line 135 and compiled world.opak.",
             captured_oh[0]["coding_meta"]["last_coding_turn"]["technical_summary"],
         )
+
+    def test_persona_coding_preflight_is_validated_and_drives_handoff(self) -> None:
+        parsed = BaseProgramRunner._parse_coding_preflight(
+            json.dumps({
+                "objective": "Improve friendly_sandbox.rhai",
+                "latest_direction": "Continue with the implementation plan.",
+                "completed": "Mapped script_vm.rs and reviewed sebile_mind.rhai.",
+                "next_action": "Edit friendly_sandbox.rhai to support dynamic roaming.",
+                "checklist": [
+                    "Confirm the ctx API",
+                    "Edit friendly_sandbox.rhai",
+                    "Run the focused tests",
+                ],
+                "constraints": ["Preserve existing ctx API", "No unrelated audit"],
+                "files": ["packages/oasis/plugins/core.oesm/scripts/friendly_sandbox.rhai"],
+                "implementation_required": True,
+            })
+        )
+        self.assertIsNotNone(parsed)
+        initial, followup = openhands_harness._compile_turn_input(
+            "Continue.",
+            history=[],
+            coding=True,
+            continuation=True,
+            memory_context="Sebile prefers direct action.",
+            turn_directive="",
+            prior_coding_turn=True,
+            coding_meta={
+                "coding_preflight": parsed,
+                "last_coding_turn": {
+                    "objective": "Inspect the pipeline.",
+                    "latest_direction": "Continue.",
+                    "technical_summary": "Both pipeline files verified.",
+                },
+            },
+            prefetched_results=[],
+            visual_context="",
+            matched_skill_context="",
+        )
+        self.assertIn("ORIGINAL GOAL: Improve friendly_sandbox.rhai", initial)
+        self.assertIn("NEXT ACTION: Edit friendly_sandbox.rhai", initial)
+        self.assertIn("CHECKLIST: Confirm the ctx API", initial)
+        self.assertIn("RESUME:", followup)
+        self.assertNotIn("ORIGINAL GOAL: Inspect the pipeline.", initial)
+        self.assertNotIn("PROGRESS: Both pipeline files verified.", initial)
+        self.assertIsNone(
+            BaseProgramRunner._parse_coding_preflight('{"objective":"missing fields"}')
+        )
+        self.assertEqual(
+            BaseProgramRunner._parse_coding_preflight(
+                "<think>I should preserve the goal.</think>\n"
+                + json.dumps(parsed)
+            ),
+            parsed,
+        )
+        with_list = json.loads(json.dumps(parsed))
+        with_list["completed"] = ["Mapped script_vm.rs", "Reviewed sebile_mind.rhai"]
+        self.assertEqual(
+            BaseProgramRunner._parse_coding_preflight(json.dumps(with_list))[
+                "completed"
+            ],
+            "Mapped script_vm.rs; Reviewed sebile_mind.rhai",
+        )
+
+    def test_persona_coding_preflight_falls_back_to_local_after_cloud_failure(self) -> None:
+        build_preflight = self._preflight_patcher.temp_original
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner.program_id = "sebile"
+        runner._post_llm_request = AsyncMock()
+        payload = {
+            "objective": "Improve friendly_sandbox.rhai",
+            "latest_direction": "Continue with implementation.",
+            "completed": "Mapped the script context.",
+            "next_action": "Edit friendly_sandbox.rhai.",
+            "checklist": ["Edit the script", "Run the focused test"],
+            "constraints": ["No unrelated audit"],
+            "files": ["packages/oasis/plugins/core.oesm/scripts/friendly_sandbox.rhai"],
+            "implementation_required": True,
+        }
+        response = mock.Mock(
+            status_code=200,
+            json=mock.Mock(return_value={
+                "choices": [{"message": {"content": json.dumps(payload)}}],
+            }),
+        )
+        runner._post_llm_request.return_value = response
+
+        with (
+            mock.patch(
+                "sanctuary.core.program_config.compile_runtime_instructions",
+                return_value="full persona",
+            ),
+            mock.patch(
+                "sanctuary.core.v1_client.chat_completion_step",
+                side_effect=RuntimeError("HTTP 401 Unauthorized"),
+            ),
+        ):
+            result = asyncio.run(
+                build_preflight(
+                    runner,
+                    session_id="fallback_preflight",
+                    history=[
+                        {"role": "user", "text": "Improve friendly_sandbox.rhai."},
+                        {"role": "program", "text": "I have a plan."},
+                        {"role": "user", "text": "Continue."},
+                    ],
+                    memory_context="Sebile acts directly.",
+                    active_model="glm-5.3-flash",
+                    use_local=False,
+                )
+            )
+
+        self.assertEqual(result, payload)
+        self.assertTrue(runner._post_llm_request.awaited)
+        self.assertEqual(
+            runner._post_llm_request.await_args.kwargs["session_id"],
+            "fallback_preflight",
+        )
+        local_model = runner._post_llm_request.await_args.args[1].get("model")
+        self.assertNotEqual(
+            local_model,
+            "glm-5.3-flash",
+        )
+        self.assertEqual(
+            runner._post_llm_request.await_args.args[1]["response_format"],
+            {"type": "json_object"},
+        )
+        state = tools_mod.session_harness_states["fallback_preflight"]
+        self.assertEqual(state["state"], "starting")
+        self.assertEqual(state["phase"], "preflight")
+        self.assertIn("Edit friendly_sandbox.rhai", state["detail"])
+
+    def test_persona_coding_preflight_repairs_invalid_local_json(self) -> None:
+        build_preflight = self._preflight_patcher.temp_original
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner.program_id = "sebile"
+        payload = {
+            "objective": "Improve friendly_sandbox.rhai",
+            "latest_direction": "Continue with implementation.",
+            "completed": "",
+            "next_action": "Edit friendly_sandbox.rhai.",
+            "checklist": ["Edit the script", "Run tests"],
+            "constraints": [],
+            "files": [],
+            "implementation_required": True,
+        }
+        runner._post_llm_request = AsyncMock(side_effect=[
+            mock.Mock(
+                status_code=200,
+                json=mock.Mock(return_value={
+                    "choices": [{"message": {"content": "I will improve the script."}}],
+                }),
+            ),
+            mock.Mock(
+                status_code=200,
+                json=mock.Mock(return_value={
+                    "choices": [{"message": {"content": json.dumps(payload)}}],
+                }),
+            ),
+        ])
+
+        with mock.patch(
+            "sanctuary.core.program_config.compile_runtime_instructions",
+            return_value="full persona",
+        ):
+            result = asyncio.run(
+                build_preflight(
+                    runner,
+                    session_id="repair_preflight",
+                    history=[{"role": "user", "text": "Continue."}],
+                    memory_context="Continue the script implementation.",
+                    active_model="local-llm",
+                    use_local=True,
+                )
+            )
+
+        self.assertEqual(result, payload)
+        self.assertEqual(runner._post_llm_request.await_count, 2)
+
+    def test_coding_final_uses_full_persona_without_changing_facts(self) -> None:
+        build_final = self._final_patcher.temp_original
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        runner.program_id = "sebile"
+        runner._sanitize_thinking_tags = lambda text: text
+        runner._post_llm_request = AsyncMock()
+        runner._post_llm_request.return_value = mock.Mock(
+            status_code=200,
+            json=mock.Mock(return_value={
+                "choices": [{
+                    "message": {
+                        "content": (
+                            "*settles her wings* I updated friendly_sandbox.rhai "
+                            "and all 17 Oasis tests passed."
+                        )
+                    }
+                }]
+            }),
+        )
+        with mock.patch(
+            "sanctuary.core.program_config.compile_runtime_instructions",
+            return_value="full persona prompt",
+        ) as compile_persona:
+            rendered = asyncio.run(
+                build_final(
+                    runner,
+                    session_id="persona_final",
+                    technical_summary=(
+                        "Updated friendly_sandbox.rhai. "
+                        "Verification: 17 Oasis tests passed."
+                    ),
+                    history=[
+                        {"id": "usr_1", "role": "user", "text": "Improve the script."},
+                    ],
+                    memory_context="Sebile speaks warmly and acts directly.",
+                    active_model="glm-5.3-flash",
+                )
+            )
+
+        compile_persona.assert_called_once_with("sebile", coding=False)
+        self.assertIn("*settles her wings*", rendered)
+        payload = runner._post_llm_request.await_args.args[1]
+        self.assertEqual(payload["messages"][0]["content"], "full persona prompt")
+        self.assertIn("Do not invent work or claim success", payload["messages"][1]["content"])
+        self.assertNotEqual(payload.get("model"), "glm-5.3-flash")
 
     def test_sanctuary_grep_returns_ten_snippets_and_searches_dot_agents(self) -> None:
         from openhands.tools.grep.definition import GrepAction

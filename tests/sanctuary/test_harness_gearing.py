@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("AUTO_START_LOCAL_LLM", "false")
@@ -24,6 +25,138 @@ from sanctuary.tools import coding_tools  # noqa: E402
 
 
 class HarnessGearingTests(unittest.TestCase):
+    def test_terminal_normalizes_absolute_windows_paths_for_bash(self):
+        raw = (
+            r'cat -n C:\LLM\LM-Sanctuary\packages\oasis\plugins'
+            r'\sanctuary.oesp\scripts\sebile_mind.rhai'
+        )
+        self.assertEqual(
+            openhands_harness._normalize_bash_windows_paths(raw),
+            "cat -n C:/LLM/LM-Sanctuary/packages/oasis/plugins"
+            "/sanctuary.oesp/scripts/sebile_mind.rhai",
+        )
+        self.assertEqual(
+            openhands_harness._normalize_bash_windows_paths(
+                r'cat "C:\Program Files\Oasis\mind.rhai" && echo \keep'
+            ),
+            'cat "C:/Program Files/Oasis/mind.rhai" && echo \\keep',
+        )
+        self.assertEqual(
+            openhands_harness._normalize_bash_windows_paths("cd C:/repo && pwd"),
+            "cd C:/repo && pwd",
+        )
+
+    def test_harness_hooks_transform_prompt_and_preserve_order(self):
+        from sanctuary.core.harness_hooks import HarnessHookRegistry
+
+        hooks = HarnessHookRegistry()
+        seen: list[str] = []
+
+        def add_goal(payload):
+            seen.append("first")
+            payload["request"] += " goal"
+            return payload
+
+        def add_next(payload):
+            seen.append("second")
+            payload["request"] += " next"
+            return payload
+
+        hooks.register("before_prompt", add_goal)
+        hooks.register("before_prompt", add_next)
+        result = hooks.run("before_prompt", {"request": "fix"})
+        self.assertEqual(result["request"], "fix goal next")
+        self.assertEqual(seen, ["first", "second"])
+
+    def test_active_run_accepts_steering_without_starting_new_run(self):
+        class Conv:
+            def __init__(self):
+                self.messages: list[str] = []
+
+            def send_message(self, text):
+                self.messages.append(text)
+
+        conv = Conv()
+        entry = {"conv": conv}
+        openhands_harness._register_run("steer_session", entry)
+        try:
+            self.assertTrue(
+                openhands_harness.steer_active_run(
+                    "steer_session",
+                    "Continue with the pinned next action.",
+                )
+            )
+            self.assertEqual(
+                conv.messages,
+                ["Continue with the pinned next action."],
+            )
+        finally:
+            openhands_harness._unregister_run("steer_session", entry)
+            from sanctuary.tools import tools as tools_mod
+
+            with tools_mod.session_tool_calls_lock:
+                tools_mod.session_harness_states.pop("steer_session", None)
+
+    def test_context_overflow_classifier_is_narrow(self):
+        self.assertTrue(
+            openhands_harness._is_context_overflow_error(
+                "This model's maximum input context length is 8192 tokens"
+            )
+        )
+        self.assertTrue(
+            openhands_harness._is_context_overflow_error("MaxBudgetReached")
+        )
+        self.assertFalse(openhands_harness._is_context_overflow_error("tool failed"))
+
+    def test_mutation_requirement_distinguishes_inspection_from_implementation(self):
+        self.assertTrue(
+            openhands_harness._requires_workspace_mutation(
+                "Improve friendly_sandbox.rhai"
+            )
+        )
+        self.assertTrue(
+            openhands_harness._requires_workspace_mutation(
+                "Fix the procedure routing"
+            )
+        )
+        self.assertFalse(
+            openhands_harness._requires_workspace_mutation(
+                "Inspect script_vm.rs and explain the context API"
+            )
+        )
+        self.assertFalse(
+            openhands_harness._requires_workspace_mutation(
+                "Verify the pipeline"
+            )
+        )
+
+    def test_batch_inspect_groups_readonly_operations_and_rejects_escape(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "a.py").write_text("alpha\nbeta\n", encoding="utf-8")
+            (root / "b.py").write_text("alpha two\n", encoding="utf-8")
+            executor = openhands_harness.BatchInspectExecutor(str(root))
+            obs = executor(
+                openhands_harness.BatchInspectAction(
+                    operations=[
+                        {"kind": "view", "path": "a.py", "view_range": [1, 1]},
+                        {"kind": "grep", "path": ".", "pattern": "alpha", "include": "*.py"},
+                    ]
+                )
+            )
+            self.assertFalse(obs.is_error, obs.text)
+            self.assertIn("[1:view]", obs.text)
+            self.assertIn("[2:grep]", obs.text)
+            rejected = executor(
+                openhands_harness.BatchInspectAction(
+                    operations=[
+                        {"kind": "view", "path": str(root.parent / "outside.txt")},
+                    ]
+                )
+            )
+            self.assertTrue(rejected.is_error)
+            self.assertIn("outside the workspace", rejected.text)
+
     @unittest.skipUnless(
         openhands_harness._SHELL_KIND in ("bash", "sh"),
         "path recovery terminal test requires bash",
@@ -47,6 +180,25 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertIn("Path recovery: unique workspace match", obs.text)
             self.assertIn(str(actual), obs.text)
 
+    @unittest.skipUnless(
+        os.name == "nt" and openhands_harness._SHELL_KIND in ("bash", "sh"),
+        "absolute Windows path test requires Git Bash",
+    )
+    def test_terminal_reads_absolute_backslash_path_through_bash(self):
+        from openhands.tools.terminal.definition import TerminalAction
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "mind script.rhai"
+            target.write_text("fn on_tick() {}", encoding="utf-8")
+            executor = openhands_harness.GitBashTerminalExecutor(tmpdir)
+            try:
+                obs = executor(TerminalAction(command=f'cat "{target}"'))
+            finally:
+                executor.close()
+            self.assertFalse(obs.is_error, obs.text)
+            self.assertIn("fn on_tick() {}", obs.text)
+            self.assertIn(str(target).replace("\\", "/"), obs.command)
+
     def test_readonly_shell_chaining_is_auto_executable(self):
         self.assertTrue(
             openhands_harness._is_readonly_shell_cmd(
@@ -57,6 +209,21 @@ class HarnessGearingTests(unittest.TestCase):
             openhands_harness._is_readonly_shell_cmd(
                 'find packages/oasis -name "*.rhai" -type f'
             )
+        )
+        self.assertTrue(
+            openhands_harness._is_readonly_shell_cmd(
+                "cd /c/LLM/LM-Sanctuary && "
+                ".venv/Scripts/python.exe -m unittest "
+                "tests.sanctuary.test_transmission_and_coding.OrchestratorBatonTest."
+                "test_orchestrator_baton_fast_to_deep_kickdown_and_deep_to_fast_handoff "
+                "-v 2>&1 | tail -80"
+            )
+        )
+        self.assertTrue(
+            openhands_harness._is_readonly_shell_cmd("pytest tests/sanctuary/test_harness_gearing.py -q")
+        )
+        self.assertTrue(
+            openhands_harness._is_readonly_shell_cmd("node --test tests/browser/*.test.js")
         )
         self.assertFalse(
             openhands_harness._is_readonly_shell_cmd(
@@ -715,7 +882,7 @@ class HarnessGearingTests(unittest.TestCase):
         asyncio.run(os_runner.run_async("s_mem", "Hello"))
         self.assertEqual(seen_gen_states, [False])
 
-    def test_oasis_scoping_and_trajectory_logging(self):
+    def test_oasis_scoping_and_sanitized_harness_logging(self):
         self.assertFalse(openhands_harness._needs_oasis_mcp("Fix the toggle_brazier.rhai script and game_state.rs"))
         self.assertFalse(openhands_harness._needs_oasis_engine("Fix a CSS layout bug in codex.css"))
         self.assertTrue(openhands_harness._needs_oasis_engine("Fix toggle_brazier.rhai and game_state.rs"))
@@ -724,27 +891,90 @@ class HarnessGearingTests(unittest.TestCase):
         self.assertTrue(openhands_harness._needs_image_gen("Generate a portrait for the tavern"))
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            trace_path = os.path.join(tmpdir, "runs.jsonl")
-            traj_file = openhands_harness._write_trajectory_log(
-                {"ts": 1000, "session_id": "s_traj", "turns": 2, "tool_calls": 2, "status": "finished"},
-                [
-                    {"turn": 1, "model": "deep", "tool": "grep", "args": {"pattern": "x"}, "is_error": False, "duration_s": 0.1, "output_head": "ok"},
-                    {"turn": 2, "model": "deep", "tool": "file_editor", "args": {"command": "str_replace"}, "is_error": False, "duration_s": 0.2, "output_head": "edited"},
-                ],
-                trace_path=trace_path,
+            log_path = os.path.join(tmpdir, "sanctuary_harness.log")
+            written = openhands_harness._write_harness_log(
+                {
+                    "ts": 1000,
+                    "session_id": "s/traj",
+                    "turns": 2,
+                    "tool_calls": 2,
+                    "status": "finished",
+                    "error_tools": [["terminal", "path_not_found"]],
+                },
+                log_path=log_path,
             )
-            self.assertTrue(os.path.isfile(traj_file))
-            with open(trace_path, "r", encoding="utf-8") as f:
-                idx_rec = json.loads(f.readline())
-            self.assertEqual(idx_rec["trajectory_file"], traj_file)
-            with open(traj_file, "r", encoding="utf-8") as f:
-                traj_lines = [json.loads(ln) for ln in f if ln.strip()]
-            self.assertEqual(len(traj_lines), 2)
-            self.assertEqual(traj_lines[0]["tool"], "grep")
+            self.assertEqual(written, log_path)
+            files = list(Path(tmpdir).iterdir())
+            self.assertEqual(files, [Path(log_path)])
+            with open(log_path, "r", encoding="utf-8") as f:
+                record = json.loads(f.readline())
+            self.assertEqual(record["session_id"], "s_traj")
+            self.assertEqual(record["phase"], "coding_run")
+            self.assertIsNone(record["verified"])
+            self.assertEqual(record["error_codes"], [["terminal", "path_not_found"]])
+            self.assertNotIn("args", record)
+            self.assertNotIn("output", record)
+
+    def test_duplicate_action_rejection_replays_the_prior_observation(self) -> None:
+        with patch.dict(os.environ, {"LOCAL_CONTEXT": "8192"}):
+            self.assertEqual(openhands_harness._exploration_file_budget(), 2)
+        with patch.dict(os.environ, {"LOCAL_CONTEXT": "16384"}):
+            self.assertEqual(openhands_harness._exploration_file_budget(), 4)
+        with patch.dict(os.environ, {"LOCAL_CONTEXT": "65536"}):
+            self.assertEqual(openhands_harness._exploration_file_budget(), 6)
+        live_ids: dict[str, int] = {}
+        self.assertEqual(openhands_harness._next_live_call_id("toolu_04", live_ids), "toolu_04")
+        self.assertEqual(openhands_harness._next_live_call_id("toolu_04", live_ids), "toolu_04_2")
+        self.assertEqual(openhands_harness._next_live_call_id("toolu_04", live_ids), "toolu_04_3")
+        message = openhands_harness._duplicate_action_rejection(
+            "packages/oasis/engine/crates/oasis-game/src/script_vm.rs"
+        )
+        self.assertIn("Do not repeat the command", message)
+        self.assertIn("Prior observation:", message)
+        self.assertIn("script_vm.rs", message)
+        self.assertIn(
+            "STOP REPEATING",
+            openhands_harness._duplicate_action_rejection(
+                "same observation",
+                repeated=True,
+            ),
+        )
+        stopped = openhands_harness._format_repeated_action_stop([
+            {
+                "type": "call",
+                "name": "terminal",
+                "args": {"command": "find packages/oasis -name script_vm.rs"},
+            }
+        ])
+        self.assertIn("stopped a repeated-action loop", stopped)
+        self.assertIn("terminal(find packages/oasis", stopped)
+        reused = openhands_harness._completed_action_result(
+            "start\n[Full output: .openhands/raw_logs/event_9.txt; use file_editor]\nend",
+            "event_9",
+        )
+        self.assertIn(".openhands/raw_logs/event_9.txt", reused)
+        self.assertIn("Choose the needed lines", reused)
+        self.assertIn("instead of repeating", reused)
+
+    def test_harness_log_rotates_by_size(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "sanctuary_harness.log"
+            original_limit = openhands_harness._HARNESS_LOG_MAX_BYTES
+            openhands_harness._HARNESS_LOG_MAX_BYTES = 120
+            try:
+                for index in range(5):
+                    openhands_harness._write_harness_log(
+                        {"ts": index, "session_id": f"s_{index}", "status": "finished"},
+                        log_path=str(log_path),
+                    )
+            finally:
+                openhands_harness._HARNESS_LOG_MAX_BYTES = original_limit
+            self.assertTrue(log_path.exists())
+            self.assertTrue(Path(f"{log_path}.1").exists())
 
     def test_large_observations_offload_by_event_id_and_remain_inspectable(self):
         from openhands.sdk.event import ObservationEvent
-        from openhands.tools.file_editor.definition import FileEditorObservation
+        from openhands.tools.file_editor.definition import FileEditorAction, FileEditorObservation
         from openhands.tools.terminal.definition import TerminalObservation
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -825,6 +1055,45 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertFalse(ranged.is_error)
             self.assertIn("line 30", ranged.text)
             self.assertIn("line 31", ranged.text)
+            raw_dir = root / ".openhands" / "raw_logs"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            raw_file = raw_dir / "event-nested.txt"
+            raw_file.write_text("\n".join(f"raw line {idx}" for idx in range(1, 81)), encoding="utf-8")
+            raw_obs = reader(
+                FileEditorAction(command="view", path=str(raw_file))
+            )
+            self.assertIn("Raw event log opened as lines 1-20", raw_obs.text)
+            self.assertNotIn("raw line 21", raw_obs.text)
+            raw_event = ObservationEvent(
+                id="event-raw-read",
+                observation=raw_obs,
+                action_id="action-raw-read",
+                tool_name="file_editor",
+                tool_call_id="call-raw-read",
+            )
+            self.assertIsNone(openhands_harness._offload_observation_event(raw_event, root))
+            compacted = openhands_harness._compact_observation_event(raw_event)
+            self.assertIs(compacted, raw_event)
+
+            long_source = root / "long_source.rs"
+            long_source.write_text(
+                "\n".join(f"fn item_{idx}() {{}}" for idx in range(1, 241)),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"LOCAL_CONTEXT": "16384"}):
+                whole_view = reader(FileEditorAction(command="view", path=str(long_source)))
+                ranged_view = reader(
+                    FileEditorAction(
+                        command="view",
+                        path=str(long_source),
+                        view_range=[41, 200],
+                    )
+                )
+            self.assertIn("Whole-file view bounded to 80 lines", whole_view.text)
+            self.assertNotIn("fn item_81()", whole_view.text)
+            self.assertIn("File view bounded to 80 lines", ranged_view.text)
+            self.assertIn("Continue with view_range [121, 200]", ranged_view.text)
+            self.assertNotIn("fn item_121()", ranged_view.text)
 
     def test_state_vector_condenser_pins_goal_and_typed_action_vectors(self):
         from openhands.sdk.context.view import View
@@ -970,6 +1239,8 @@ class HarnessGearingTests(unittest.TestCase):
             prior_coding_turn=True,
             coding_meta={
                 "last_coding_turn": {
+                    "objective": "Fix parser.py",
+                    "latest_direction": "Verify the focused test.",
                     "technical_summary": "Read parser.py.",
                     "edited_files": [],
                     "read_files": ["parser.py"],
@@ -981,12 +1252,117 @@ class HarnessGearingTests(unittest.TestCase):
             matched_skill_context="",
         )
         self.assertIn("Recent relationship and memory context", initial)
-        self.assertIn("assistant: Read parser.py and reproduced the failure.", initial)
-        self.assertIn("Previously edited/inspected files: parser.py", initial)
-        self.assertIn("Prior Coding Turn Handoff", initial)
+        self.assertIn("=== WORKING HANDOFF ===", initial)
+        self.assertIn("ORIGINAL GOAL: Fix parser.py", initial)
+        self.assertIn("LATEST DIRECTION: Verify the focused test.", initial)
+        self.assertIn("PROGRESS: Read parser.py.", initial)
+        self.assertIn("FILES: parser.py", initial)
+        self.assertIn("[file_editor] view parser.py -> OK | REF: c1", initial)
+        self.assertNotIn("Recent conversation context", initial)
         self.assertIn("Prefetched http_probe", initial)
         self.assertTrue(initial.endswith("Verify the focused test."))
         self.assertTrue(followup.endswith("Verify the focused test."))
+
+    def test_coding_handoff_replaces_raw_turn_replay_with_bounded_reference(self):
+        history = [
+            {"id": "u0", "role": "user", "text": "Fix the parser."},
+            {
+                "id": "p0",
+                "role": "program",
+                "text": "*verbose roleplay that should not be replayed*",
+                "technical_summary": "Reproduced the parser failure.",
+                "tool_calls": [
+                    {
+                        "id": "cmd0",
+                        "type": "call",
+                        "name": "terminal",
+                        "args": {"command": "pytest " + ("tests/parser " * 30)},
+                    },
+                    {
+                        "id": "cmd0",
+                        "type": "response",
+                        "name": "terminal",
+                        "response": "FAILED parser::test_case " + ("noise " * 100),
+                    },
+                ],
+            },
+            {
+                "id": "u1",
+                "role": "user",
+                "text": "Keep the public API stable while fixing it.",
+            },
+            {
+                "id": "p1",
+                "role": "program",
+                "text": "Raw assistant transcript " + ("detail " * 4000),
+                "technical_summary": "Applied the fix in parser.py and ran the focused test.",
+            },
+            {"id": "u2", "role": "user", "text": "Now add the regression test."},
+        ]
+
+        initial, followup = openhands_harness._compile_turn_input(
+            "Now add the regression test.",
+            history=history,
+            coding=True,
+            continuation=False,
+            memory_context="A " + ("relationship detail " * 300),
+            turn_directive="",
+            prior_coding_turn=True,
+            coding_meta={},
+            prefetched_results=[],
+            visual_context="",
+            matched_skill_context="",
+        )
+
+        self.assertIn("ORIGINAL GOAL: Fix the parser.", initial)
+        self.assertIn(
+            "LATEST DIRECTION: Keep the public API stable while fixing it.",
+            initial,
+        )
+        self.assertIn(
+            "PROGRESS: Applied the fix in parser.py and ran the focused test.",
+            initial,
+        )
+        self.assertIn("[terminal]", initial)
+        self.assertIn("REF: cmd0", initial)
+        self.assertNotIn("FAILED parser::test_case", initial)
+        self.assertNotIn("noise noise", initial)
+        self.assertNotIn("Raw assistant transcript", initial)
+        self.assertNotIn("verbose roleplay", initial)
+        self.assertLess(len(initial), 5000)
+        self.assertIn("=== WORKING HANDOFF ===", followup)
+        self.assertIn("CONTINUATION SUMMARY (mandatory)", followup)
+        self.assertIn("RESUME: <objective and completed state> NEXT:", followup)
+        self.assertIn("ORIGINAL GOAL: Fix the parser.", followup)
+        self.assertNotIn("Raw assistant transcript", followup)
+
+        first_turn, _ = openhands_harness._compile_turn_input(
+            "Fix parser.py",
+            history=[],
+            coding=True,
+            continuation=False,
+            memory_context="",
+            turn_directive="",
+            prior_coding_turn=False,
+            coding_meta={},
+            prefetched_results=[],
+            visual_context="",
+            matched_skill_context="",
+        )
+        self.assertIn("ORIGINAL GOAL: Fix parser.py", first_turn)
+
+    def test_local_agents_context_uses_only_rules_block(self):
+        raw = (
+            "prefix\n<rules>\n- Fix root causes.\n- Fail loudly.\n</rules>\n"
+            "# Repository reference\n" + ("x" * 9000)
+        )
+        rules = program_config.extract_agents_rules(raw)
+        self.assertEqual(
+            rules,
+            "<rules>\n- Fix root causes.\n- Fail loudly.\n</rules>",
+        )
+        self.assertNotIn("Repository reference", rules)
+        self.assertEqual(program_config.extract_agents_rules("# no rules"), "")
 
     def test_state_vector_prefilters_large_terminal_logs(self):
         from openhands.sdk.context.view import View
@@ -1183,14 +1559,14 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.object(v1_client, "v1_unavailable_reason", return_value=""),
                 patch.object(v1_client, "get_v1_model_info", return_value=model_info),
                 patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
-                patch.object(openhands_harness, "_HARNESS_TRACES_PATH", trace_path),
+                patch.object(openhands_harness, "_HARNESS_LOG_PATH", trace_path),
                 patch.object(openhands_harness, "Conversation", FakeConv),
                 patch.object(openhands_harness, "get_agent_final_response", return_value="Wrapped up."),
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
                 patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
             ):
                 out, _ = openhands_harness.run_turn(
-                    "Fix bug",
+                    "Inspect the bug",
                     session_id="oh_cap_test",
                     gear="deep",
                     tool_band="coding",
@@ -1199,10 +1575,19 @@ class HarnessGearingTests(unittest.TestCase):
                     settings_path=str(ps),
                 )
 
-            self.assertEqual(out, "Wrapped up.")
             self.assertEqual(captured["max_iters_seen"], [5, 3])
             self.assertTrue(any("Hard tool-call limit reached" in s for s in captured["sent"]))
             self.assertTrue(os.path.isfile(trace_path))
+            self.assertEqual(out, "Wrapped up.")
+
+    def test_finish_without_required_edit_is_compact_error(self) -> None:
+        self.assertTrue(
+            openhands_harness._should_reject_unverified_finish(
+                "finish",
+                requires_workspace_mutation=True,
+                has_mutated_files=False,
+            )
+        )
 
     def test_cloud_and_local_coding_keep_program_persona(self):
         from openhands.sdk.conversation.state import ConversationExecutionStatus
@@ -1345,12 +1730,15 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertFalse(clamp_obs.is_error)
             self.assertIn("exceeded file length", openhands_harness._obs_text_value(clamp_obs))
 
-            # 5. Large file views retain the full event payload for later offloading.
+            # 5. Large file views are bounded to the active context budget.
             med_rs = root / "med.rs"
             med_rs.write_text("\n".join(f"fn med_{i}() {{}}" for i in range(400)), encoding="utf-8")
             med_obs = executor(openhands_harness.SanctuaryFileEditorAction(command="view", path="med.rs"))
             self.assertFalse(med_obs.is_error)
-            self.assertIn("fn med_399()", openhands_harness._obs_text_value(med_obs))
+            med_txt = openhands_harness._obs_text_value(med_obs)
+            self.assertIn("bounded to", med_txt)
+            self.assertIn("view_range", med_txt)
+            self.assertNotIn("fn med_399()", med_txt)
 
             big_rs = root / "big.rs"
             big_rs.write_text(
@@ -1361,7 +1749,8 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertFalse(big_obs.is_error)
             big_txt = openhands_harness._obs_text_value(big_obs)
             self.assertNotIn("<response clipped>", big_txt)
-            self.assertIn("sym_entry_519()", big_txt)
+            self.assertIn("bounded to", big_txt)
+            self.assertNotIn("sym_entry_519()", big_txt)
 
             # 6. Atomic multi-hunk edits: fails atomically if any hunk misses, then succeeds all at once
             bad_multi = executor(openhands_harness.SanctuaryFileEditorAction(
@@ -1485,9 +1874,10 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertEqual(len(seen_agents), 1)
             tool_names = [t.name for t in seen_agents[0].tools]
             self.assertNotIn("task_tracker", tool_names)
-            self.assertIn("oasis_engine", tool_names)
-            self.assertIn("generate_v1_image", tool_names)
-            self.assertIn("add_quest", tool_names)
+            self.assertNotIn("oasis_engine", tool_names)
+            self.assertNotIn("generate_v1_image", tool_names)
+            self.assertNotIn("add_quest", tool_names)
+            self.assertNotIn("browser_action", tool_names)
             self.assertIsNotNone(seen_agents[0].condenser)
             self.assertIsInstance(
                 seen_agents[0].condenser,
@@ -1571,14 +1961,17 @@ class HarnessGearingTests(unittest.TestCase):
                 def run(self):
                     self.run_calls += 1
                     if self.run_calls == 1:
-                        for i in range(8):
+                        for i in range(6):
                             act = MagicMock(spec=ActionEvent)
-                            act.tool_name = "grep"
+                            act.tool_name = "file_editor"
                             act.tool_call_id = f"tc_{i}"
                             act.llm_response_id = f"turn_{i}"
-                            act.action = {"pattern": "hi"}
+                            act.action = SimpleNamespace(
+                                command="view",
+                                path=f"src/file_{i}.rs",
+                            )
                             obs = MagicMock(spec=ObservationEvent)
-                            obs.tool_name = "grep"
+                            obs.tool_name = "file_editor"
                             obs.tool_call_id = f"tc_{i}"
                             obs.observation = MagicMock()
                             obs.observation.is_error = False
@@ -1605,11 +1998,12 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.object(v1_client, "v1_unavailable_reason", return_value=""),
                 patch.object(v1_client, "get_v1_model_info", return_value=model_info),
                 patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
-                patch.object(openhands_harness, "_HARNESS_TRACES_PATH", trace_path),
+                patch.object(openhands_harness, "_HARNESS_LOG_PATH", trace_path),
                 patch.object(openhands_harness, "Conversation", FakeConv),
                 patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
                 patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+                patch.dict(os.environ, {"LOCAL_CONTEXT": "16384"}),
             ):
                 openhands_harness.run_turn(
                     "Update a.txt",
@@ -1621,10 +2015,16 @@ class HarnessGearingTests(unittest.TestCase):
                     settings_path=str(ps),
                 )
 
-            self.assertIn(
-                "You've made 8 consecutive read-only calls; begin edits now if possible.",
-                sent_messages,
+            self.assertTrue(
+                openhands_harness._exploration_budget_reached(
+                    6,
+                    {"a.rs", "b.rs"},
+                    4,
+                )
             )
+            reset_files = {"a.rs", "b.rs"}
+            openhands_harness._reset_exploration_budget(reset_files)
+            self.assertFalse(reset_files)
 
     def test_prompt_cleanup_active_plan_fast_start_and_auto_baton(self):
         from openhands.sdk.conversation.state import ConversationExecutionStatus
@@ -1697,7 +2097,7 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.object(v1_client, "v1_unavailable_reason", return_value=""),
                 patch.object(v1_client, "get_v1_model_info", return_value=model_info),
                 patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
-                patch.object(openhands_harness, "_HARNESS_TRACES_PATH", trace_path),
+                patch.object(openhands_harness, "_HARNESS_LOG_PATH", trace_path),
                 patch.object(openhands_harness, "Conversation", FakeConv),
                 patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),

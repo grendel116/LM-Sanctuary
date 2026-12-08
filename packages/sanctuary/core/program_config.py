@@ -513,3 +513,13 @@ def load_agents_md(workspace_dir: str = "") -> str:
         except OSError as e:
             print(f"[program_config] Error reading AGENTS.md from {cand}: {e}")
     return ""
+
+
+def extract_agents_rules(raw: str) -> str:
+    """Return the bounded `<rules>...</rules>` contract when present."""
+    text = str(raw or "")
+    start = text.find("<rules>")
+    end = text.find("</rules>", start + len("<rules>"))
+    if start < 0 or end < 0:
+        return ""
+    return text[start:end + len("</rules>")].strip()

@@ -29,6 +29,7 @@ current_approved_plan = contextvars.ContextVar('current_approved_plan', default=
 current_runner = contextvars.ContextVar('current_runner', default=None)
 session_tool_calls = {}
 session_tool_calls_lock = threading.Lock()
+session_harness_states = {}
 
 tools_dir = os.path.dirname(os.path.abspath(__file__))
 root_dir = os.path.dirname(tools_dir)  # This correctly sets the root directory

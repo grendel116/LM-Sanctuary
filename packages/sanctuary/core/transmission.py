@@ -256,8 +256,6 @@ class TransmissionController:
         self.throttle_reason: str = ""
 
         self._assess_initial_throttle()
-        if not self.active_story_mode and "auto_programming" in self.matched_skills:
-            self.coding_engaged = True
 
     def _assess_initial_throttle(self) -> None:
         if self.active_story_mode:

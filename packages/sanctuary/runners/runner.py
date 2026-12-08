@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 # --- DEFINE GLOBALS FIRST BEFORE LOCAL IMPORTS ---
@@ -502,7 +503,10 @@ def _assess_cloud_gear_escalation(
     has_active_research: bool = False,
 ) -> tuple[str | None, str]:
     """Assess whether the turn should automatically gear up to Cloud (`deep` or `fast`)."""
-    from sanctuary.core.transmission import TransmissionController
+    from sanctuary.core.transmission import (
+        TransmissionController,
+        has_explicit_coding_action,
+    )
 
     utterance = _extract_user_utterance(new_message_text, shared_post=shared_post, history=history)
     ctrl = TransmissionController(
@@ -727,6 +731,346 @@ class BaseProgramRunner:
             print(f"Error in summary generation task: {e}", flush=True)
 
         return err_msg
+
+    @staticmethod
+    def _parse_coding_preflight(text: str) -> dict | None:
+        raw = THINK_TAG_RE.sub("", str(text or "")).strip()
+        if not raw:
+            return None
+        if raw.startswith("```"):
+            raw = raw.strip("`")
+            raw = raw.split("\n", 1)[1] if "\n" in raw else raw
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            start = raw.find("{")
+            end = raw.rfind("}")
+            if start < 0 or end <= start:
+                return None
+            try:
+                payload = json.loads(raw[start:end + 1])
+            except json.JSONDecodeError:
+                return None
+        if not isinstance(payload, dict):
+            return None
+        completed = payload.get("completed")
+        if isinstance(completed, list):
+            payload["completed"] = "; ".join(
+                str(item).strip() for item in completed if str(item).strip()
+            )
+        required = {
+            "objective": str,
+            "latest_direction": str,
+            "completed": str,
+            "next_action": str,
+            "checklist": list,
+            "implementation_required": bool,
+        }
+        if any(
+            key not in payload or not isinstance(payload[key], expected)
+            for key, expected in required.items()
+        ):
+            return None
+        if not payload["objective"].strip() or not payload["next_action"].strip():
+            return None
+        return {
+            "objective": payload["objective"].strip()[:700],
+            "latest_direction": payload["latest_direction"].strip()[:700],
+            "completed": payload["completed"].strip()[:1000],
+            "next_action": payload["next_action"].strip()[:700],
+            "checklist": [
+                str(item).strip()[:240]
+                for item in payload["checklist"]
+                if str(item).strip()
+            ][:8],
+            "constraints": [
+                str(item).strip()[:180]
+                for item in (payload.get("constraints") or ())
+                if str(item).strip()
+            ][:8],
+            "files": [
+                str(item).strip()[:240]
+                for item in (payload.get("files") or ())
+                if str(item).strip()
+            ][:12],
+            "implementation_required": payload["implementation_required"],
+        }
+
+    async def _build_coding_preflight(
+        self,
+        *,
+        session_id: str,
+        history: Sequence[dict],
+        memory_context: str,
+        active_model: str,
+        use_local: bool,
+    ) -> dict:
+        from sanctuary.core import program_config, v1_client
+        from sanctuary.core.openhands_harness import _set_session_harness_state
+
+        visible = [
+            message
+            for message in history
+            if isinstance(message, dict)
+            and message.get("role") in ("user", "program")
+            and not str(message.get("id") or "").startswith(
+                ("itm_", "tool_", "sys_", "port_", "quest_")
+            )
+            and str(message.get("technical_summary") or message.get("text") or "").strip()
+        ][-12:]
+        transcript = "\n\n".join(
+            f"{'USER' if item.get('role') == 'user' else 'SEBILE'}: "
+            + str(item.get("technical_summary") or item.get("text") or "").strip()[:1800]
+            for item in visible
+        )
+        prompt = (
+            "Prepare the coding handoff from the conversation. Respond in first-person character, "
+            "but return only one valid JSON object with keys: objective, latest_direction, completed, "
+            "next_action, checklist, constraints, files, implementation_required. "
+            "The checklist is your own concise ordered plan for entering coding mode. "
+            "`implementation_required` must be true when the next action changes source, tests, "
+            "configuration, scripts, generated assets, or repository state. "
+            "Preserve the original implementation goal across vague follow-ups such as Continue.\n\n"
+            f"RELATIONSHIP/MEMORY:\n{memory_context[:2400]}\n\n"
+            f"RECENT CONVERSATION:\n{transcript}"
+        )
+        persona = program_config.compile_runtime_instructions(
+            getattr(self, "program_id", None),
+            coding=False,
+        )
+
+        async def _request_local_preflight(repair_text: str = "") -> str:
+            messages = [
+                {"role": "system", "content": persona},
+                {"role": "user", "content": prompt},
+            ]
+            if repair_text:
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Convert the supplied coding handoff into one valid JSON object. "
+                            "Preserve its meaning. Return JSON only."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            "Repair this handoff into the required coding-preflight keys: "
+                            "objective, latest_direction, completed, next_action, checklist, "
+                            "constraints, files, implementation_required.\n\n"
+                            f"{repair_text[:6000]}"
+                        ),
+                    },
+                ]
+            payload = {
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": 900,
+                "cache_prompt": False,
+                "response_format": {"type": "json_object"},
+            }
+            target_model = os.getenv("LOCAL_MODEL_NAME")
+            if (
+                not target_model
+                and active_model
+                and active_model != "local-llm"
+                and Path(active_model).suffix.lower() in (".gguf", ".bin")
+            ):
+                target_model = active_model
+            if target_model:
+                payload["model"] = target_model
+            response = await self._post_llm_request(
+                LOCAL_SERVER_URL,
+                payload,
+                get_local_server_headers(),
+                timeout=120.0,
+                session_id=session_id,
+            )
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Coding preflight failed with local status {response.status_code}"
+                )
+            return str(
+                response.json()["choices"][0]["message"].get("content") or ""
+            )
+
+        _set_session_harness_state(
+            session_id,
+            "starting",
+            phase="preflight",
+            detail=(
+                "Planning locally with the full persona."
+                if use_local
+                else "Preparing an implementation checklist with the persona cloud model."
+            ),
+        )
+        if use_local:
+            raw = await _request_local_preflight()
+        else:
+            try:
+                result = await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda: v1_client.chat_completion_step(
+                        [
+                            {"role": "system", "content": persona},
+                            {"role": "user", "content": prompt},
+                        ],
+                        tier="fast",
+                        max_tokens=700,
+                        temperature=0.2,
+                    ),
+                )
+                raw = str((result or {}).get("content") or "")
+                parsed = self._parse_coding_preflight(raw)
+                if parsed is None:
+                    _set_session_harness_state(
+                        session_id,
+                        "starting",
+                        phase="preflight",
+                        detail="Formatting the implementation checklist.",
+                    )
+                    repaired = await _request_local_preflight(raw)
+                    parsed = self._parse_coding_preflight(repaired)
+                    if parsed is None:
+                        raise RuntimeError("Coding preflight returned an invalid handoff object.")
+                _set_session_harness_state(
+                    session_id,
+                    "starting",
+                    phase="preflight",
+                    detail=f"Next: {parsed['next_action']}",
+                )
+                return parsed
+            except Exception as cloud_exc:
+                print(
+                    f"[OpenHands] Cloud checklist unavailable ({type(cloud_exc).__name__}); "
+                    "shifting the checklist to the local model.",
+                    flush=True,
+                )
+                _set_session_harness_state(
+                    session_id,
+                    "starting",
+                    phase="preflight",
+                    detail="Cloud checklist unavailable. Preparing the checklist locally.",
+                )
+                try:
+                    raw = await _request_local_preflight()
+                except Exception as local_exc:
+                    raise RuntimeError(
+                        "Coding preflight failed on both cloud and local models."
+                    ) from local_exc
+        parsed = self._parse_coding_preflight(raw)
+        if parsed is None:
+            _set_session_harness_state(
+                session_id,
+                "starting",
+                phase="preflight",
+                detail="Formatting the implementation checklist.",
+            )
+            repaired = await _request_local_preflight(raw)
+            parsed = self._parse_coding_preflight(repaired)
+            if parsed is None:
+                raise RuntimeError("Coding preflight returned an invalid handoff object.")
+        _set_session_harness_state(
+            session_id,
+            "starting",
+            phase="preflight",
+            detail=f"Next: {parsed['next_action']}",
+        )
+        return parsed
+
+    async def _render_coding_final_response(
+        self,
+        *,
+        session_id: str,
+        technical_summary: str,
+        history: Sequence[dict],
+        memory_context: str,
+        active_model: str,
+    ) -> str:
+        from sanctuary.core import program_config
+        from sanctuary.core.openhands_harness import _set_session_harness_state
+
+        facts = str(technical_summary or "").strip()
+        if not facts:
+            return ""
+        persona = program_config.compile_runtime_instructions(
+            getattr(self, "program_id", None),
+            coding=False,
+        )
+        visible = [
+            message
+            for message in history
+            if isinstance(message, dict)
+            and message.get("role") in ("user", "program")
+            and not str(message.get("id") or "").startswith(("sys_", "itm_", "tool_", "port_"))
+            and str(message.get("text") or "").strip()
+        ][-4:]
+        recent = "\n\n".join(
+            f"{'USER' if item.get('role') == 'user' else 'SEBILE'}: "
+            + str(item.get("text") or "").strip()[:900]
+            for item in visible
+        )
+        prompt = (
+            "Present this completed coding-run result to the user as yourself. "
+            "Use the full active persona, relationship context, and normal response formatting. "
+            "Preserve the technical facts exactly: completed work, changed files, verification, "
+            "errors, and remaining work. Do not invent work or claim success. If the result says "
+            "the run stopped without an edit, say that clearly and identify the next concrete action. "
+            "Do not ask the user to paste workspace files that the coding harness can inspect. "
+            "Do not emit tool calls, JSON, or a coding checklist.\n\n"
+            f"RELATIONSHIP/MEMORY:\n{memory_context[:2400]}\n\n"
+            f"RECENT CONVERSATION:\n{recent}\n\n"
+            f"CODING RESULT:\n{facts[:3600]}"
+        )
+        payload = {
+            "messages": [
+                {"role": "system", "content": persona},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.4,
+            "max_tokens": 900,
+            "cache_prompt": True,
+        }
+        local_model = os.getenv("LOCAL_MODEL_NAME")
+        if (
+            not local_model
+            and active_model
+            and active_model != "local-llm"
+            and Path(active_model).suffix.lower() in (".gguf", ".bin")
+        ):
+            local_model = active_model
+        if local_model:
+            payload["model"] = local_model
+        _set_session_harness_state(
+            session_id,
+            "settling",
+            phase="coding",
+            detail="Presenting the completed work in the full persona.",
+        )
+        try:
+            response = await self._post_llm_request(
+                LOCAL_SERVER_URL,
+                payload,
+                get_local_server_headers(),
+                timeout=120.0,
+                session_id=session_id,
+            )
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Final persona render failed with local status {response.status_code}"
+                )
+            rendered = str(
+                response.json()["choices"][0]["message"].get("content") or ""
+            ).strip()
+            return self._sanitize_thinking_tags(rendered) or facts
+        except Exception as exc:
+            print(
+                f"[OpenHands] Final persona render unavailable ({type(exc).__name__}); "
+                "preserving the technical result.",
+                flush=True,
+            )
+            return facts
 
     async def _generate_local_summary(self, text_to_summarize: str, active_model: str, prior_memories: list | None = None) -> str:
         from sanctuary.runners.program import get_active_user
@@ -984,7 +1328,10 @@ class BaseProgramRunner:
                     adapter.append_tool_events(prefetched_results, invocation_id)
 
         from sanctuary.core import v1_client
-        from sanctuary.core.transmission import TransmissionController
+        from sanctuary.core.transmission import (
+            TransmissionController,
+            has_explicit_coding_action,
+        )
 
         history_now = self.sessions_history.get(session_id, [])
         utterance = _extract_user_utterance(new_message_text, shared_post=shared_post, history=history_now)
@@ -1070,6 +1417,94 @@ class BaseProgramRunner:
             cloud_available=not cloud_reason,
             vault_locked=vault_locked,
         )
+        needs_coding_preflight = bool(
+            shift.tool_band == "coding"
+            and not active_story_mode
+            and not vault_locked
+            and (
+                is_plan_turn
+                or is_proceed_turn
+                or has_active_plan(mem_meta)
+                or transmission.prior_coding_turn
+                or transmission.coding_engaged
+                or has_explicit_coding_action(utterance)
+            )
+        )
+        coding_gear = shift.gear
+        if needs_coding_preflight:
+            from sanctuary.core.openhands_harness import (
+                _set_session_harness_state,
+                _write_harness_log,
+            )
+
+            preflight_started = time.monotonic()
+            try:
+                coding_preflight = await self._build_coding_preflight(
+                    session_id=session_id,
+                    history=history_now,
+                    memory_context=memory_block,
+                    active_model=model or "",
+                    use_local=True,
+                )
+            except Exception:
+                _set_session_harness_state(
+                    session_id,
+                    "error",
+                    phase="preflight",
+                    detail="Coding preflight failed.",
+                )
+                _write_harness_log(
+                    {
+                        "phase": "preflight",
+                        "session_id": session_id,
+                        "routing_policy": transmission.routing_policy,
+                        "status": "error",
+                        "duration_s": time.monotonic() - preflight_started,
+                        "error_tools": [["preflight", "invalid_handoff"]],
+                    }
+                )
+                raise
+            _write_harness_log(
+                {
+                    "phase": "preflight",
+                    "session_id": session_id,
+                    "routing_policy": transmission.routing_policy,
+                    "status": "finished",
+                    "duration_s": time.monotonic() - preflight_started,
+                }
+            )
+            mem_meta["coding_preflight"] = coding_preflight
+            saver = getattr(self, "_save_session_to_disk", None)
+            if callable(saver):
+                saver(session_id)
+            if shift.gear != "local" and not cloud_reason:
+                try:
+                    cloud_models = await asyncio.get_running_loop().run_in_executor(
+                        None,
+                        lambda: v1_client.list_v1_models(force_refresh=True, timeout=5.0),
+                    )
+                except Exception:
+                    cloud_models = {"ok": False, "models": []}
+                if cloud_models.get("ok"):
+                    deep_model = str(
+                        cloud_cfg.get("default_model")
+                        or cloud_cfg.get("openhands_model")
+                        or "deep model"
+                    )
+                    _set_session_harness_state(
+                        session_id,
+                        "starting",
+                        phase="coding",
+                        detail=f"Cloud connection available! Shifting coding to {deep_model}.",
+                    )
+                else:
+                    coding_gear = "local"
+                    _set_session_harness_state(
+                        session_id,
+                        "starting",
+                        phase="coding",
+                        detail="Checklist ready locally. Continuing locally.",
+                    )
         eff_directive = (
             f"{turn_directive}\n\n{shift.directive}".strip()
             if shift.directive and turn_directive
@@ -1111,7 +1546,7 @@ class BaseProgramRunner:
                         clean_req,
                         session_id=session_id,
                         program_id=speaker_id or self.program_id,
-                        gear=shift.gear,
+                        gear=coding_gear,
                         tool_band=shift.tool_band,
                         matched_skills=matched_skill_names,
                         active_story_mode=active_story_mode,
@@ -1134,7 +1569,7 @@ class BaseProgramRunner:
                     ),
                 )
                 if (
-                    shift.gear != "local"
+                    coding_gear != "local"
                     and not vault_locked
                     and not oh_tool_calls
                     and session_id not in cancelled_sessions
@@ -1147,8 +1582,14 @@ class BaseProgramRunner:
                 ):
                     print(
                         f"[Transmission] Cloud gear '{shift.gear}' failed ({final_response_text[:120]}); "
-                        f"downshifting baton to local.",
+                        "shifting the baton to local.",
                         flush=True,
+                    )
+                    openhands_harness._set_session_harness_state(
+                        session_id,
+                        "starting",
+                        phase="coding",
+                        detail="Cloud coding shifted to local.",
                     )
                     final_response_text, oh_tool_calls = await loop.run_in_executor(
                         None,
@@ -1204,7 +1645,20 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if shift.tool_band != "coding" and final_response_text and not final_response_text.startswith("Error:"):
+            if (
+                shift.tool_band == "coding"
+                and final_response_text
+                and not final_response_text.startswith("Error:")
+                and not is_plan_turn
+            ):
+                final_response_text = await self._render_coding_final_response(
+                    session_id=session_id,
+                    technical_summary=raw_technical_summary,
+                    history=history_now,
+                    memory_context=memory_block,
+                    active_model=model or "",
+                )
+            elif final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
                         try:
@@ -1250,8 +1704,27 @@ class BaseProgramRunner:
                             diff_stat = "\n".join(proc.stdout.strip().splitlines()[:12])
                     except Exception:
                         diff_stat = ""
+                prior_handoff = mem_meta.get("last_coding_turn") or {}
+                first_goal = str(prior_handoff.get("objective") or "").strip()
+                if not first_goal:
+                    first_goal = next(
+                        (
+                            str(msg.get("text") or "").strip()
+                            for msg in history_now
+                            if isinstance(msg, dict)
+                            and msg.get("role") == "user"
+                            and str(msg.get("text") or "").strip()
+                        ),
+                        clean_req,
+                    )
                 record_last_coding_turn(
                     mem_meta,
+                    objective=first_goal,
+                    latest_direction=(
+                        clean_req
+                        if clean_req and " ".join(clean_req.split()) != " ".join(first_goal.split())
+                        else ""
+                    ),
                     technical_summary=raw_technical_summary,
                     edited_files=edited_files,
                     read_files=read_files,

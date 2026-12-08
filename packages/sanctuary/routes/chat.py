@@ -494,6 +494,7 @@ def chat():
     session_id = payload_json.get('session_id', 'default')
     requested_program = payload_json.get('program_id')
     selected_model = payload_json.get('model')
+    delivery = str(payload_json.get('delivery') or 'followup').strip().lower()
     is_voice_call = payload_json.get('is_voice_call', False)
     shared_post = _sanitize_shared_post(payload_json.get('shared_post'))
     user_note = str(payload_json.get('user_note') or '') if shared_post else ''
@@ -511,6 +512,28 @@ def chat():
         return jsonify({'error': str(exc)}), 404
     except RuntimeError as exc:
         return jsonify({'error': str(exc)}), 409
+
+    if delivery == 'steer':
+        from sanctuary.core import openhands_harness
+
+        if not openhands_harness.steer_active_run(session_id, str(user_message or '')):
+            return jsonify({
+                'error': 'No active coding harness run accepts steering input.',
+                'accepted': False,
+            }), 409
+        user_msg_id = str(payload_json.get('msg_id') or f'usr_{uuid.uuid4().hex}')
+        st.runner._upsert_history_message(session_id, {
+            'id': user_msg_id,
+            'role': 'user',
+            'text': str(user_message or ''),
+            'timestamp': time.time(),
+        })
+        st.runner._save_session_to_disk(session_id)
+        return jsonify({
+            'status': 'steering',
+            'accepted': True,
+            'user_msg_id': user_msg_id,
+        }), 202
 
     st.prepare_generation_request(
         session_id,
@@ -1022,6 +1045,11 @@ def get_pending_tool_call():
     active_list = list(tools.active_running_tools.keys())
     with tools.session_tool_calls_lock:
         session_calls = list(tools.session_tool_calls.get(session_id, []))
+        harness_state = dict(tools.session_harness_states.get(session_id) or {
+            'state': 'idle',
+            'detail': '',
+            'updated_at': 0,
+        })
 
     browser_cmd = None
     with tools.pending_browser_commands_lock:
@@ -1046,6 +1074,7 @@ def get_pending_tool_call():
         'browser_command': browser_cmd,
         'active_tools': active_list,
         'tool_calls': session_calls,
+        'harness_state': harness_state,
     })
 
 

@@ -11,6 +11,7 @@ import {
   pairToolCalls,
   parseMusicDiscoveryItems,
   reconcileChat,
+  renderHarnessState,
   renderLiveToolLogs,
   renderMessage,
 } from '#sanctuary/components/MessageRow.js';
@@ -234,6 +235,48 @@ test('renderLiveToolLogs preserves open state of card across polling ticks', () 
     renderLiveToolLogs(bubble, snapshot);
     assert.equal(bubble.querySelector('details.antigravity-log-entry'), firstEntry);
     if (firstPre) assert.equal(firstPre.scrollTop, 42);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('renderHarnessState appears inside the live activity log card', () => {
+  const dom = installMockDom();
+  try {
+    const bubble = dom.document.createElement('div');
+    renderHarnessState(bubble, {
+      state: 'starting',
+      phase: 'preflight',
+      detail: 'Preparing the checklist locally.',
+    });
+
+    const card = bubble.querySelector('details.antigravity-logs-card');
+    assert.ok(card);
+    assert.equal(card.open, true);
+    assert.equal(card.querySelector('.ag-timer-text')?.textContent, 'Planning...');
+    assert.equal(
+      card.querySelector('.harness-state-entry .ag-log-target')?.textContent,
+      'Preparing the checklist locally.'
+    );
+    const entry = card.querySelector('.harness-state-entry');
+    card.open = false;
+    renderHarnessState(bubble, {
+      state: 'settling',
+      phase: 'coding',
+      detail: 'Presenting the completed work in the full persona.',
+    });
+    assert.equal(card.querySelector('.harness-state-entry'), entry);
+    assert.equal(card.open, false);
+
+    renderHarnessState(bubble, {
+      state: 'error',
+      phase: 'coding',
+      detail: 'litellm.InternalServerError: Connection error.',
+    });
+    assert.equal(
+      card.querySelector('.harness-state-entry .ag-log-action')?.textContent,
+      'Harness error'
+    );
   } finally {
     dom.restore();
   }

@@ -322,6 +322,11 @@ def prepare_generation_request(session_id, is_voice_call=False):
     tools.current_session_id.set(session_id)
     with tools.session_tool_calls_lock:
         tools.session_tool_calls[session_id] = []
+        tools.session_harness_states[session_id] = {
+            "state": "starting",
+            "detail": "",
+            "updated_at": time.time(),
+        }
 
     cancelled_sessions.discard(session_id)
     if is_voice_call:

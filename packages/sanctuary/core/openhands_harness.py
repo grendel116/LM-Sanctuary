@@ -93,6 +93,7 @@ _RESULT_EVENT_TYPES: tuple[type[Any], ...] = tuple(
 )
 
 from sanctuary.core import output_compaction, program_config, v1_client
+from sanctuary.core.harness_hooks import harness_hooks
 from sanctuary.core.transmission import has_explicit_coding_action
 from shell.paths import OASIS_DIR, SANCTUARY_DATA_DIR
 from shell.utils import lifecycle
@@ -249,6 +250,48 @@ def _normalize_bash_venv_prefix(cmd: str, root: str = "") -> str:
     return f"{head}{tail}"
 
 
+def _normalize_bash_windows_paths(cmd: str) -> str:
+    """Convert absolute Windows path separators before Git Bash consumes them as escapes."""
+    text = str(cmd or "")
+    chars = list(text)
+    quote = ""
+    index = 0
+    while index + 2 < len(chars):
+        char = chars[index]
+        if quote:
+            if char == quote:
+                quote = ""
+                index += 1
+                continue
+        elif char in ("'", '"'):
+            quote = char
+            index += 1
+            continue
+
+        is_drive_path = (
+            (("A" <= char <= "Z") or ("a" <= char <= "z"))
+            and chars[index + 1] == ":"
+            and chars[index + 2] == "\\"
+        )
+        if not is_drive_path:
+            index += 1
+            continue
+
+        path_index = index + 2
+        while path_index < len(chars):
+            path_char = chars[path_index]
+            if quote:
+                if path_char == quote:
+                    break
+            elif path_char.isspace() or path_char in "|;&<>()":
+                break
+            if path_char == "\\":
+                chars[path_index] = "/"
+            path_index += 1
+        index = path_index
+    return "".join(chars)
+
+
 def _validate_raw_event_id(event_id: str | int) -> str:
     clean = str(event_id).strip()
     if (
@@ -275,11 +318,21 @@ def _event_raw_output(event: Any) -> tuple[str, Observation] | None:
     return None
 
 
+def _is_raw_event_log_path(path: str | Path | None) -> bool:
+    parts = Path(str(path or "").replace("\\", "/")).parts
+    return any(
+        parts[index] == ".openhands" and index + 1 < len(parts) and parts[index + 1] == "raw_logs"
+        for index in range(len(parts))
+    )
+
+
 def _offload_observation_event(event: Any, workspace: str | Path) -> Path | None:
     raw_result = _event_raw_output(event)
     if raw_result is None:
         return None
     raw, obs = raw_result
+    if isinstance(obs, FileEditorObservation) and _is_raw_event_log_path(obs.path):
+        return None
     inline_size = len(raw)
     if isinstance(obs, TerminalObservation):
         inline_size += len(_terminal_metadata_text(obs))
@@ -357,6 +410,8 @@ def _compact_observation_event(event: ObservationEvent) -> ObservationEvent:
     if raw_result is None:
         return event
     raw, obs = raw_result
+    if isinstance(obs, FileEditorObservation) and _is_raw_event_log_path(obs.path):
+        return event
     lines = raw.splitlines()
     metadata = _terminal_metadata_text(obs) if isinstance(obs, TerminalObservation) else ""
     if len(raw) + len(metadata) <= _MAX_CMD_OUTPUT_CHARS and len(lines) <= _CMD_LOG_FILTER_LINES:
@@ -507,7 +562,14 @@ class StateVectorCondenser(CondenserBase):
                 None,
             )
             if initial_user is not None:
-                self.objective = " ".join(_message_event_text(initial_user).split())
+                raw_initial = _message_event_text(initial_user)
+                marker = "ORIGINAL GOAL:"
+                marker_at = raw_initial.find(marker)
+                if marker_at >= 0:
+                    initial_text = raw_initial[marker_at + len(marker) :].splitlines()[0]
+                else:
+                    initial_text = " ".join(raw_initial.split())
+                self.objective = initial_text.strip()
         self._extract_action_vectors(view)
         self.recent_vectors = self.recent_vectors[-self.vector_limit :]
 
@@ -621,6 +683,7 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
         shell_kind, shell_argv, _ = resolve_shell()
         if shell_kind in ("bash", "sh"):
             clean_cmd = _normalize_bash_venv_prefix(clean_cmd, self._initial_cwd)
+            clean_cmd = _normalize_bash_windows_paths(clean_cmd)
             wrapped = (
                 f"{clean_cmd}\n"
                 "__sanctuary_ec=$?\n"
@@ -1019,6 +1082,48 @@ def _extract_file_outline(text: str, start_from_line: int = 1, max_items: int = 
     return "\n".join(out)
 
 
+def _file_view_budget(path: str | Path) -> tuple[int, int]:
+    if _is_raw_event_log_path(path):
+        return 20, 3000
+    try:
+        context_tokens = int(os.getenv("LOCAL_CONTEXT", "16384") or "16384")
+    except ValueError:
+        context_tokens = 16384
+    if context_tokens <= 8192:
+        return 50, 5000
+    if context_tokens <= 16384:
+        return 80, 8000
+    if context_tokens <= 65536:
+        return 120, 12000
+    return 180, 18000
+
+
+def _exploration_file_budget() -> int:
+    try:
+        context_tokens = int(os.getenv("LOCAL_CONTEXT", "16384") or "16384")
+    except ValueError:
+        context_tokens = 16384
+    if context_tokens <= 8192:
+        return 2
+    if context_tokens <= 16384:
+        return 4
+    if context_tokens <= 65536:
+        return 6
+    return 8
+
+
+def _exploration_budget_reached(
+    readonly_actions: int,
+    explored_files: set[str],
+    file_limit: int,
+) -> bool:
+    return readonly_actions >= 6 or len(explored_files) >= file_limit
+
+
+def _reset_exploration_budget(explored_files: set[str]) -> None:
+    explored_files.clear()
+
+
 def _str_replace_mismatch_context(file_content: str, old_str: str) -> str:
     """Find near-miss lines in `file_content` for a failed `str_replace` and return ±8-line snippets."""
     candidates = [ln.strip() for ln in str(old_str or "").splitlines() if len(ln.strip()) >= 6]
@@ -1109,6 +1214,7 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
                 )
 
             updates: dict[str, Any] = {"path": str(target)}
+            view_line_limit, view_char_limit = _file_view_budget(target)
             if cmd == "view" and target.is_file() and action.view_range and len(action.view_range) == 2:
                 try:
                     num_lines = self._inner.editor._count_lines(target)
@@ -1127,6 +1233,54 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
                         )
                     elif s_line != action.view_range[0]:
                         updates["view_range"] = [s_line, e_line]
+                    current_range = updates.get("view_range", action.view_range)
+                    start_value, end_value = int(current_range[0]), int(current_range[1])
+                    if end_value == -1:
+                        end_value = num_lines
+                    bounded_end = min(end_value, start_value + view_line_limit - 1)
+                    if bounded_end != end_value:
+                        updates["view_range"] = [start_value, bounded_end]
+                        note_prefix += (
+                            f"[File view bounded to {view_line_limit} lines for the "
+                            f"active context; showing {start_value}-{bounded_end}. "
+                            f"Continue with view_range [{bounded_end + 1}, {end_value}].]\n"
+                        )
+                    if _is_raw_event_log_path(target):
+                        raw_start, raw_end = updates.get("view_range", action.view_range)
+                        if int(raw_end) == -1:
+                            raw_end = num_lines
+                        raw_end = min(int(raw_end), int(raw_start) + 19)
+                        updates["view_range"] = [int(raw_start), raw_end]
+                        note_prefix += (
+                            f"[Raw event views are bounded to 20 lines; showing "
+                            f"{int(raw_start)}-{raw_end}. Request another view_range if needed.]\n"
+                        )
+
+            if (
+                cmd == "view"
+                and target.is_file()
+                and not action.view_range
+            ):
+                try:
+                    num_lines = self._inner.editor._count_lines(target)
+                except Exception:
+                    num_lines = 0
+                if _is_raw_event_log_path(target):
+                    raw_end = min(view_line_limit, num_lines)
+                    updates["view_range"] = [1, raw_end]
+                    note_prefix += (
+                        f"[Raw event log opened as lines 1-{raw_end}. Continue with explicit "
+                        "view_range values; do not reread the whole log.]\n"
+                    )
+                else:
+                    bounded_end = min(view_line_limit, num_lines)
+                    updates["view_range"] = [1, bounded_end]
+                    if num_lines > view_line_limit:
+                        note_prefix += (
+                            f"[Whole-file view bounded to {view_line_limit} lines for the "
+                            f"active context. Continue with view_range [{view_line_limit + 1}, "
+                            f"{min(num_lines, view_line_limit * 2)}].]\n"
+                        )
 
             if cmd == "str_replace" and getattr(action, "edits", None):
                 hunks = list(getattr(action, "edits") or [])
@@ -1224,6 +1378,20 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
                                 end_line=end_line,
                             )
                             numbered = _format_numbered_lines(full_text.split("\n"), start_line)
+                            if len(numbered) > view_char_limit:
+                                kept: list[str] = []
+                                kept_chars = 0
+                                for line in numbered.splitlines():
+                                    if kept and kept_chars + len(line) + 1 > view_char_limit:
+                                        break
+                                    kept.append(line)
+                                    kept_chars += len(line) + 1
+                                numbered = "\n".join(kept)
+                                shown_end = start_line + max(0, len(kept) - 1)
+                                note_prefix += (
+                                    f"[Output character budget reached after line {shown_end}. "
+                                    f"Continue with view_range [{shown_end + 1}, {end_line}].]\n"
+                                )
                             return FileEditorObservation.from_text(
                                 text=(
                                     note_prefix
@@ -1694,6 +1862,137 @@ class SanctuaryGlobTool(GlobTool):
                     openWorldHint=False,
                 ),
                 executor=SanctuaryGlobExecutor(working_dir),
+            )
+        ]
+
+
+class BatchInspectAction(Action):
+    operations: list[dict[str, Any]] = Field(
+        description=(
+            "Up to 8 read-only operations. Each item uses kind='view' with path and optional "
+            "view_range, kind='grep' with pattern/path/include, or kind='glob' with pattern/path."
+        )
+    )
+
+
+class BatchInspectObservation(Observation):
+    pass
+
+
+class BatchInspectExecutor(
+    ToolExecutor[BatchInspectAction, BatchInspectObservation]
+):
+    def __init__(self, working_dir: str) -> None:
+        self._working_dir = Path(working_dir).resolve()
+        self._file = SanctuaryFileEditorExecutor(str(self._working_dir))
+        self._grep = SanctuaryGrepExecutor(str(self._working_dir))
+        self._glob = SanctuaryGlobExecutor(str(self._working_dir))
+
+    def _resolve(self, path: Any) -> Path:
+        raw = Path(str(path or "").replace("\\", "/"))
+        resolved = raw.resolve() if raw.is_absolute() else (self._working_dir / raw).resolve()
+        if not _path_within_roots(str(resolved), (str(self._working_dir),)):
+            raise ValueError("Batch inspection path is outside the workspace.")
+        return resolved
+
+    def __call__(
+        self,
+        action: BatchInspectAction,
+        conversation: Any = None,
+    ) -> BatchInspectObservation:
+        operations = list(action.operations or ())[:8]
+        if not operations:
+            return BatchInspectObservation.from_text(
+                "operations is required.",
+                is_error=True,
+            )
+        blocks: list[str] = []
+        is_error = False
+        for index, raw in enumerate(operations, 1):
+            if not isinstance(raw, dict):
+                blocks.append(f"[{index}] rejected: operation must be an object")
+                is_error = True
+                continue
+            kind = str(raw.get("kind") or "").strip().lower()
+            try:
+                if kind == "view":
+                    path = self._resolve(raw.get("path"))
+                    view_range = raw.get("view_range")
+                    if view_range is not None:
+                        view_range = [
+                            int(view_range[0]),
+                            int(view_range[1]),
+                        ]
+                    obs = self._file(
+                        FileEditorAction(
+                            command="view",
+                            path=str(path),
+                            view_range=view_range,
+                        ),
+                        conversation,
+                    )
+                elif kind == "grep":
+                    path = self._resolve(raw.get("path") or ".")
+                    obs = self._grep(
+                        GrepAction(
+                            pattern=str(raw.get("pattern") or ""),
+                            path=str(path),
+                            include=str(raw.get("include") or "") or None,
+                        ),
+                        conversation,
+                    )
+                elif kind == "glob":
+                    path = self._resolve(raw.get("path") or ".")
+                    obs = self._glob(
+                        GlobAction(
+                            pattern=str(raw.get("pattern") or ""),
+                            path=str(path),
+                        ),
+                        conversation,
+                    )
+                else:
+                    raise ValueError("kind must be view, grep, or glob")
+                is_error = is_error or bool(obs.is_error)
+                obs_text = " ".join(obs.text.split())
+                blocks.append(
+                    f"[{index}:{kind}]\n{obs_text[:1400]}"
+                )
+            except (TypeError, ValueError, OSError, IndexError) as exc:
+                is_error = True
+                blocks.append(f"[{index}:{kind or 'invalid'}] rejected: {exc}")
+        return BatchInspectObservation.from_text(
+            "\n\n".join(blocks)[:10000],
+            is_error=is_error,
+        )
+
+
+class BatchInspectTool(
+    ToolDefinition[BatchInspectAction, BatchInspectObservation]
+):
+    name = "batch_inspect"
+
+    @classmethod
+    def create(
+        cls,
+        conv_state: ConversationState,
+    ) -> Sequence["BatchInspectTool"]:
+        working_dir = conv_state.workspace.working_dir
+        return [
+            cls(
+                action_type=BatchInspectAction,
+                observation_type=BatchInspectObservation,
+                description=(
+                    "Run up to eight bounded read-only view, grep, or glob operations and "
+                    "return compact grouped results. Do not use for writes or shell commands."
+                ),
+                annotations=ToolAnnotations(
+                    title="batch_inspect",
+                    readOnlyHint=True,
+                    destructiveHint=False,
+                    idempotentHint=True,
+                    openWorldHint=False,
+                ),
+                executor=BatchInspectExecutor(working_dir),
             )
         ]
 
@@ -2220,8 +2519,11 @@ _OASIS_READONLY_COMMANDS = frozenset({
 })
 
 
-_HARNESS_TRACES_PATH = str(SANCTUARY_DATA_DIR / "logs" / "harness_traces" / "runs.jsonl")
-_DEFAULT_HARNESS_TRACES_PATH = _HARNESS_TRACES_PATH
+_HARNESS_LOG_PATH = str(SANCTUARY_DATA_DIR / "logs" / "sanctuary_harness.log")
+_DEFAULT_HARNESS_LOG_PATH = _HARNESS_LOG_PATH
+_HARNESS_LOG_MAX_BYTES = 1024 * 1024
+_HARNESS_LOG_BACKUPS = 3
+_HARNESS_LOG_LOCK = threading.Lock()
 _OASIS_MCP_KEYWORDS: tuple[str, ...] = (
     "blender",
     "mesh",
@@ -3014,13 +3316,15 @@ def _compact_non_native_tool_prefix(tools: list[dict[str, Any]]) -> str:
     }
     if "terminal" in names:
         example = (
-            "Example only:\n<function=terminal>\n"
+            "ACTION EXAMPLE (copy this shape, replace values):\n"
+            "<function=terminal>\n"
             "<parameter=command>pwd</parameter>\n"
             "</function>\n"
         )
     elif "file_editor" in names:
         example = (
-            "Example only:\n<function=file_editor>\n"
+            "ACTION EXAMPLE (copy this shape, replace values):\n"
+            "<function=file_editor>\n"
             "<parameter=command>view</parameter>\n"
             "<parameter=path>AGENTS.md</parameter>\n"
             "</function>\n"
@@ -3028,10 +3332,16 @@ def _compact_non_native_tool_prefix(tools: list[dict[str, Any]]) -> str:
     else:
         example = ""
     return (
-        "WORKSPACE ACTIONS REQUIRE STRUCTURED FUNCTION CALLS. "
-        "Never describe a command, edit, test, commit, or push as completed "
-        "unless its function result was observed.\n"
+        "LOCAL TOOL PROTOCOL (MANDATORY). Emit exactly one XML function block and nothing else "
+        "when a tool is needed. Do not emit JSON tool_calls, markdown fences, prose before a call, "
+        "analysis after a call, <tool_call>, or a guessed function name. Stop after </function>. "
+        "The sole exception is a current `CONTINUATION SUMMARY` instruction, which permits one "
+        "exact `RESUME: ... NEXT: ...` line immediately before the function block.\n"
         + example
+        + "COMPLETION EXAMPLE (required after the work is verified):\n"
+        "<function=finish>\n"
+        "<parameter=message>Completed work and verification summary.</parameter>\n"
+        "</function>\n"
     )
 
 
@@ -3061,6 +3371,7 @@ def register_sanctuary_openhands_tools() -> None:
         register_tool(TerminalTool.name, GitBashTerminalTool)
         register_tool(GrepTool.name, SanctuaryGrepTool)
         register_tool(GlobTool.name, SanctuaryGlobTool)
+        register_tool(BatchInspectTool.name, BatchInspectTool)
         register_tool(WebSearchTool.name, WebSearchTool)
         register_tool(ReadWebpageTool.name, ReadWebpageTool)
         register_tool(HttpProbeTool.name, HttpProbeTool)
@@ -3273,6 +3584,24 @@ def _is_timeout_llm_error(err: Any) -> bool:
     cls_name = type(err).__name__.lower() if not isinstance(err, str) else ""
     text = f"{cls_name} {err}".lower()
     return any(tok in text for tok in _TIMEOUT_LLM_TOKENS)
+
+
+def _is_context_overflow_error(err: Any) -> bool:
+    if err is None:
+        return False
+    text = f"{type(err).__name__ if not isinstance(err, str) else ''} {err}".lower()
+    return any(
+        token in text
+        for token in (
+            "context length",
+            "context window",
+            "too many tokens",
+            "maximum input",
+            "prompt is too long",
+            "request too large",
+            "maxbudgetreached",
+        )
+    )
 
 
 def _format_partial_progress_on_error(
@@ -3620,7 +3949,184 @@ def _prior_coding_files(history: Sequence[dict[str, Any]]) -> list[str]:
             path = str(args.get("path") or args.get("file_path") or "").strip()
             if path and path not in files:
                 files.append(path)
-    return files[-20:]
+    return files[-8:]
+
+
+def _compact_context_text(value: Any, *, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _coding_action_refs(history: Sequence[dict[str, Any]]) -> list[str]:
+    refs: list[str] = []
+    for message in history:
+        if not isinstance(message, dict):
+            continue
+        paired: dict[str, dict[str, Any]] = {}
+        for call in message.get("tool_calls") or ():
+            if not isinstance(call, dict) or call.get("name") == "finish":
+                continue
+            call_id = str(call.get("id") or "")
+            if not call_id:
+                continue
+            slot = paired.setdefault(
+                call_id,
+                {"name": str(call.get("name") or "tool"), "args": {}, "response": ""},
+            )
+            if call.get("type") == "call":
+                slot["name"] = str(call.get("name") or slot["name"])
+                slot["args"] = call.get("args") or {}
+            elif call.get("type") == "response":
+                slot["response"] = str(call.get("response") or "")
+        for call_id, slot in paired.items():
+            if slot["name"] not in ("file_editor", "terminal"):
+                continue
+            args = slot["args"] if isinstance(slot["args"], dict) else {}
+            target = next(
+                (
+                    str(args.get(key) or "").strip()
+                    for key in ("command", "path", "file_path")
+                    if str(args.get(key) or "").strip()
+                ),
+                "",
+            )
+            if slot["name"] == "file_editor" and str(args.get("command") or "").strip():
+                operation = str(args.get("command") or "").strip()
+                path = str(args.get("path") or args.get("file_path") or "").strip()
+                target = f"{operation} {path}".strip()
+            response = _compact_context_text(slot["response"], limit=160)
+            outcome = "PENDING"
+            if response:
+                lowered = response.lower()
+                outcome = (
+                    "ERROR"
+                    if "error" in lowered or "failed" in lowered or "traceback" in lowered
+                    else "OK"
+                )
+            ref = f"[{slot['name']}]"
+            if target:
+                ref += f" {_compact_context_text(target, limit=120)}"
+            refs.append(f"{ref} -> {outcome} | REF: {call_id}")
+    return refs[-7:]
+
+
+def _compile_coding_handoff(
+    history: Sequence[dict[str, Any]],
+    coding_meta: dict[str, Any] | None,
+    *,
+    objective_fallback: str,
+) -> str:
+    objective = ""
+    latest_direction = ""
+    progress = ""
+    for message in history:
+        if not isinstance(message, dict) or _history_artifact(message):
+            continue
+        role = str(message.get("role") or "")
+        raw = ""
+        if role == "program":
+            raw = str(message.get("technical_summary") or "").strip()
+            if not raw:
+                raw = str(message.get("text") or "").strip()
+            if raw:
+                progress = _compact_context_text(raw, limit=1100)
+        elif role == "user":
+            raw = _compact_context_text(
+                program_config.replace_placeholders(str(message.get("text") or "")),
+                limit=700,
+            )
+            if raw and not objective:
+                objective = raw
+            elif raw:
+                latest_direction = raw
+
+    if not objective:
+        objective = _compact_context_text(
+            program_config.replace_placeholders(str(objective_fallback or "")),
+            limit=700,
+        )
+
+    last_turn = (coding_meta or {}).get("last_coding_turn") or {}
+    preflight = (coding_meta or {}).get("coding_preflight") or {}
+    has_preflight = isinstance(preflight, dict) and bool(preflight.get("objective"))
+    if has_preflight:
+        preflight_objective = _compact_context_text(
+            preflight.get("objective"), limit=700
+        )
+        preflight_direction = _compact_context_text(
+            preflight.get("latest_direction"), limit=700
+        )
+        preflight_completed = _compact_context_text(
+            preflight.get("completed"), limit=900
+        )
+        preflight_next = _compact_context_text(
+            preflight.get("next_action"), limit=700
+        )
+        preflight_checklist = [
+            _compact_context_text(item, limit=180)
+            for item in (preflight.get("checklist") or ())
+        ][:8]
+        if preflight_objective:
+            objective = preflight_objective
+        if preflight_direction:
+            latest_direction = preflight_direction
+        if preflight_completed:
+            progress = preflight_completed
+        if preflight_next:
+            progress = (
+                f"{progress} NEXT ACTION: {preflight_next}"
+                if progress
+                else f"NEXT ACTION: {preflight_next}"
+            )
+        if preflight_checklist:
+            progress = (
+                f"{progress}\nCHECKLIST: "
+                + " | ".join(preflight_checklist)
+            ).strip()
+    if isinstance(last_turn, dict):
+        persisted_objective = _compact_context_text(
+            last_turn.get("objective"), limit=700
+        )
+        persisted_direction = _compact_context_text(
+            last_turn.get("latest_direction"), limit=700
+        )
+        if persisted_objective and not has_preflight:
+            objective = persisted_objective
+        if persisted_direction and not has_preflight and (
+            not latest_direction or latest_direction == objective
+        ):
+            latest_direction = persisted_direction
+        persisted_progress = _compact_context_text(
+            last_turn.get("technical_summary"), limit=1100
+        )
+        if persisted_progress and not has_preflight:
+            progress = persisted_progress
+
+    lines = ["=== WORKING HANDOFF ==="]
+    lines.append("ORIGINAL GOAL: " + (objective or "[No prior goal available]"))
+    if latest_direction and latest_direction != objective:
+        lines.append("LATEST DIRECTION: " + latest_direction)
+    if progress:
+        lines.append("PROGRESS: " + progress)
+    files = _prior_coding_files(history)
+    if last_turn and isinstance(last_turn, dict):
+        persisted_files = [
+            str(path).strip()
+            for path in (
+                *(last_turn.get("edited_files") or ()),
+                *(last_turn.get("read_files") or ()),
+            )
+            if str(path).strip()
+        ]
+        files = list(dict.fromkeys((*files, *persisted_files)))[-8:]
+    if files:
+        lines.append("FILES: " + ", ".join(files))
+    refs = _coding_action_refs(history)
+    if refs:
+        lines.append("RECENT EVIDENCE:\n" + "\n".join(f"- {ref}" for ref in refs))
+    return "\n".join(lines)
 
 
 def _compile_turn_input(
@@ -3651,80 +4157,30 @@ def _compile_turn_input(
     if current_id and not continuation:
         visible = visible[:-1]
 
-    prior = []
-    last_program_index = max(
-        (idx for idx, item in enumerate(visible) if item.get("role") == "program"),
-        default=-1,
-    )
-    for idx, message in enumerate(visible):
-        role = "user" if message.get("role") == "user" else "assistant"
-        raw_text = (
-            message.get("technical_summary") or message.get("text") or ""
-            if coding and role == "assistant"
-            else message.get("text") or ""
-        )
-        text = program_config.replace_placeholders(str(raw_text).strip())
-        if not text:
-            continue
-        if coding and role == "assistant" and message.get("tool_calls"):
-            paired: dict[str, dict[str, Any]] = {}
-            for call in message["tool_calls"]:
-                if not isinstance(call, dict) or call.get("name") == "finish":
-                    continue
-                call_id = str(call.get("id") or len(paired))
-                slot = paired.setdefault(
-                    call_id,
-                    {"name": str(call.get("name") or ""), "args": {}, "response": ""},
-                )
-                if call.get("type") == "call":
-                    slot["args"] = call.get("args") or {}
-                    slot["name"] = str(call.get("name") or slot["name"])
-                elif call.get("type") == "response":
-                    slot["response"] = str(call.get("response") or "")
-            limit = 1800 if idx == last_program_index else 240
-            summaries = []
-            for slot in paired.values():
-                response = " ".join(slot["response"].split())[:limit]
-                args = slot["args"] if isinstance(slot["args"], dict) else {}
-                args_text = ", ".join(
-                    f"{key}={str(args[key]).strip()[:80]}"
-                    for key in (
-                        "command",
-                        "path",
-                        "file_path",
-                        "form_or_editor_id",
-                        "pattern",
-                        "query",
-                        "url",
-                    )
-                    if str(args.get(key) or "").strip()
-                )[:140]
-                summaries.append(
-                    f"[{slot['name']}({args_text}) => {response}]"
-                    if response
-                    else f"[{slot['name']}({args_text})]"
-                )
-            if summaries:
-                text = f"{text}\n" + "\n".join(
-                    summaries[-12:] if idx == last_program_index else summaries[:4]
-                )
-        cap = 8000 if idx == last_program_index else 2400
-        prior.append(f"{role}: {text[:cap]}")
+    prior: list[str] = []
+    if not coding:
+        for message in visible:
+            role = "user" if message.get("role") == "user" else "assistant"
+            text = program_config.replace_placeholders(
+                _compact_context_text(message.get("text"), limit=2400)
+            )
+            if text:
+                prior.append(f"{role}: {text}")
 
-    keep = 4 if coding else 10
     prefix = []
+    coding_handoff = ""
     if memory_context.strip():
-        prefix.append("Recent relationship and memory context:\n" + memory_context.strip())
-    if prior:
-        prefix.append("Recent conversation context:\n" + "\n\n".join(prior[-keep:]))
+        prefix.append(
+            "Recent relationship and memory context:\n"
+            + _compact_context_text(memory_context, limit=1800)
+        )
     if coding:
-        files = _prior_coding_files(history)
-        if files:
-            prefix.append("Previously edited/inspected files: " + ", ".join(files))
-        if prior_coding_turn and coding_meta:
-            handoff = plan_state.format_last_coding_turn_block(coding_meta)
-            if handoff:
-                prefix.append(handoff)
+        coding_handoff = _compile_coding_handoff(
+            visible,
+            coding_meta,
+            objective_fallback=request,
+        )
+        prefix.append(coding_handoff)
         if coding_meta and (
             plan_state.has_active_plan(coding_meta)
             or bool(coding_meta.get("proceed"))
@@ -3732,6 +4188,8 @@ def _compile_turn_input(
             state = plan_state.format_coding_state_block(coding_meta)
             if state:
                 prefix.append(state)
+    elif prior:
+        prefix.append("Recent conversation context:\n" + "\n\n".join(prior[-10:]))
     if not coding and matched_skill_context:
         prefix.append(matched_skill_context)
     if prefetched_results:
@@ -3762,6 +4220,17 @@ def _compile_turn_input(
     followup = "\n\n".join(
         part
         for part in (
+            coding_handoff
+            if coding
+            else "",
+            (
+                "CONTINUATION SUMMARY (mandatory): Start the response with one concise line in this form: "
+                "`RESUME: <objective and completed state> NEXT: <the next concrete action>.` "
+                "Then immediately emit the one tool call for that next action, or `finish` if the "
+                "hand-off shows no work remains. Do not invent a new objective or switch to an unrelated audit."
+            )
+            if coding and coding_handoff and prior_coding_turn
+            else "",
             visual_context,
             "\n\n".join(
                 f"[Prefetched {name}]\n{output[:3000]}"
@@ -3897,6 +4366,7 @@ def compute_disabled_project_skills(
 _READONLY_TOOL_NAMES = frozenset({
     "grep",
     "glob",
+    "batch_inspect",
     "invoke_skill",
     "think",
     "inspect_image_with_vision",
@@ -3925,7 +4395,12 @@ _READONLY_BIN_NAMES = frozenset({
 
 def _split_readonly_shell_segments(cmd: str) -> list[str] | None:
     """Split shell command on unquoted `;` and `|`, rejecting unquoted redirection or chaining."""
-    clean = (cmd or "").replace("2>/dev/null", " ").strip()
+    clean = (
+        (cmd or "")
+        .replace("2>/dev/null", " ")
+        .replace("2>&1", " ")
+        .strip()
+    )
     if not clean:
         return None
     segments: list[str] = []
@@ -4014,7 +4489,14 @@ def _is_readonly_shell_cmd(cmd: str) -> bool:
             continue
         if head in ("forge-pack", "forge-pack.exe") and len(parts) >= 2 and parts[1].lower() in ("validate", "inspect"):
             continue
-        if head in ("python", "python3") and len(parts) >= 3 and parts[1] == "-m" and parts[2] == "py_compile":
+        if head in ("python", "python3") or head.endswith("/python.exe"):
+            if len(parts) >= 3 and parts[1] == "-m":
+                if parts[2] in ("py_compile", "unittest"):
+                    continue
+            return False
+        if head in ("pytest", "pytest.exe"):
+            continue
+        if head == "node" and len(parts) >= 2 and parts[1] == "--test":
             continue
         return False
     return True
@@ -4035,6 +4517,66 @@ def is_readonly_action(action_event: Any) -> bool:
     if tool_name == "terminal":
         return _is_readonly_shell_cmd(str(getattr(action, "command", None) or ""))
     return False
+
+
+def _requires_workspace_mutation(text: str) -> bool:
+    words = " ".join(str(text or "").casefold().split())
+    if any(
+        term in words
+        for term in (
+            "implement this",
+            "implement the",
+            "implementing",
+            "make this change",
+            "update the",
+            "updating",
+            "edit the",
+            "editing",
+            "fix the",
+            "fixing",
+            "improve the",
+            "improve ",
+            "improving",
+            "refine the",
+            "refining",
+            "remove the",
+            "rename the",
+            "replace the",
+            "updated script",
+            "updated file",
+            "show you the updated",
+            "apply edits",
+        )
+    ):
+        return True
+    first = words.split(" ", 1)[0] if words else ""
+    return first in {
+        "add",
+        "change",
+        "create",
+        "edit",
+        "fix",
+        "implement",
+        "improve",
+        "remove",
+        "rename",
+        "replace",
+        "restore",
+        "update",
+    }
+
+
+def _should_reject_unverified_finish(
+    tool_name: str,
+    *,
+    requires_workspace_mutation: bool,
+    has_mutated_files: bool,
+) -> bool:
+    return bool(
+        tool_name == "finish"
+        and requires_workspace_mutation
+        and not has_mutated_files
+    )
 
 
 def _summarize_action_args(tool_name: str, action: Any) -> dict[str, Any]:
@@ -4135,6 +4677,79 @@ def _summarize_action_args(tool_name: str, action: Any) -> dict[str, Any]:
     return summary
 
 
+def _action_signature(tool_name: str, args: dict[str, Any]) -> str:
+    return json.dumps(
+        [str(tool_name or ""), args],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def _duplicate_action_rejection(prior_result: str, *, repeated: bool = False) -> str:
+    instruction = (
+        "STOP REPEATING THE SAME TOOL. The prior observation is already available. "
+        "Call `finish` if the task is complete; otherwise use a different action that advances the task."
+        if repeated
+        else (
+            "That action already completed. Use the prior observation below as if it had just returned. "
+            "Do not repeat the command; choose the next action that consumes it."
+        )
+    )
+    return (
+        f"{instruction}\n\nPrior observation:\n{prior_result}"
+        if prior_result
+        else instruction
+    )
+
+
+def _next_live_call_id(call_id: str, counts: dict[str, int]) -> str:
+    raw = str(call_id or "unknown")
+    occurrence = counts.get(raw, 0) + 1
+    counts[raw] = occurrence
+    return raw if occurrence == 1 else f"{raw}_{occurrence}"
+
+
+def _completed_action_result(text: str, event_id: str | int) -> str:
+    clean = str(text or "")
+    if not str(event_id or "").strip():
+        return clean[:1800]
+    full_ref = (
+        f"{_RAW_EVENT_LOG_DIR.as_posix()}/{_validate_raw_event_id(event_id)}.txt"
+    )
+    if f"[Full output: {full_ref}" not in clean:
+        return clean[:1800]
+    head = clean[:700]
+    return (
+        f"{head}\n[The original output was truncated.]\n"
+        f"[Full output: {full_ref}; use file_editor command=\"view\" with a view_range. "
+        "Choose the needed lines instead of repeating the completed action.]"
+    )
+
+
+def _format_repeated_action_stop(recorded_pairs: list[dict[str, Any]]) -> str:
+    calls = [
+        pair
+        for pair in recorded_pairs
+        if isinstance(pair, dict) and pair.get("type") == "call"
+    ]
+    recent: list[str] = []
+    for call in calls[-5:]:
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        detail = (
+            str(args.get("path") or args.get("command") or args.get("url") or "")
+            .strip()
+        )
+        name = str(call.get("name") or "tool")
+        recent.append(f"{name}({detail[:70]})" if detail else name)
+    return (
+        "Coding harness stopped a repeated-action loop before it consumed more turns. "
+        "The last completed observations remain available above."
+        + (f"\n\nCompleted steps: {', '.join(recent)}." if recent else "")
+        + "\n\nNo additional action was executed. Send Continue with a narrower next step."
+    )
+
+
 def _extract_observation_text(event: Any) -> str:
     if hasattr(event, "rejection_reason"):
         return f"Rejected: {event.rejection_reason}"
@@ -4168,6 +4783,47 @@ def _unregister_run(session_id: str | None, entry: dict[str, Any]) -> None:
             lst.remove(entry)
         if not lst:
             _ACTIVE_RUNS.pop(key, None)
+
+
+def _set_session_harness_state(
+    session_id: str | None,
+    state: str,
+    *,
+    detail: str = "",
+    phase: str = "coding",
+) -> None:
+    if not session_id:
+        return
+    from sanctuary.tools import tools as tools_mod
+
+    with tools_mod.session_tool_calls_lock:
+        tools_mod.session_harness_states[session_id] = {
+            "state": state,
+            "detail": detail[:120],
+            "phase": str(phase or "coding")[:24],
+            "updated_at": time.time(),
+        }
+
+
+def steer_active_run(session_id: str, message: str) -> bool:
+    """Send steering input into the active OpenHands run without starting another run."""
+    clean = str(message or "").strip()
+    if not clean:
+        return False
+    key = session_id or "__default__"
+    with _ACTIVE_LOCK:
+        runs = list(_ACTIVE_RUNS.get(key) or ())
+    for entry in reversed(runs):
+        conv = entry.get("conv")
+        if conv is None:
+            continue
+        try:
+            conv.send_message(clean)
+            _set_session_harness_state(session_id, "running", detail="steering input queued")
+            return True
+        except Exception:
+            continue
+    return False
 
 
 def _signal_conversation_cancel(conv: Any) -> None:
@@ -4293,37 +4949,88 @@ def _normalize_error_signature(text: str) -> str:
     return " ".join(first_line.split())[:120]
 
 
-def _write_trajectory_log(
+def _harness_error_code(text: Any) -> str:
+    message = str(text or "").casefold()
+    if "no such file or directory" in message:
+        return "path_not_found"
+    if "timeout" in message or "timed out" in message:
+        return "timeout"
+    if "waiting_for_confirmation" in message or "pending action" in message:
+        return "confirmation_stall"
+    if "maximum step" in message or "maximum iteration" in message:
+        return "step_limit"
+    if "connection" in message or "bad gateway" in message or "502" in message:
+        return "transport"
+    if "duplicate" in message or "already completed" in message:
+        return "duplicate_action"
+    if "permission" in message or "access denied" in message:
+        return "permission"
+    return "tool_error"
+
+
+def _rotate_harness_log(path: Path) -> None:
+    if not path.exists() or path.stat().st_size <= _HARNESS_LOG_MAX_BYTES:
+        return
+    oldest = Path(f"{path}.{_HARNESS_LOG_BACKUPS}")
+    if oldest.exists():
+        oldest.unlink()
+    for index in range(_HARNESS_LOG_BACKUPS - 1, 0, -1):
+        source = Path(f"{path}.{index}")
+        target = Path(f"{path}.{index + 1}")
+        if source.exists():
+            source.replace(target)
+    path.replace(Path(f"{path}.1"))
+
+
+def _write_harness_log(
     summary: dict[str, Any],
-    call_trace: Sequence[dict[str, Any]],
     *,
-    trace_path: str | None = None,
+    log_path: str | None = None,
 ) -> str:
-    """Persist per-call JSONL trajectory and compact summary index (no prompts/secrets)."""
-    resolved_trace = _HARNESS_TRACES_PATH if trace_path is None else trace_path
-    trace_dir = Path(resolved_trace).parent
-    trace_dir.mkdir(parents=True, exist_ok=True)
-    safe_sid = "".join(
-        ch if (ch.isalnum() or ch in ("-", "_")) else "_"
-        for ch in str(summary.get("session_id") or "default")
-    )[:40]
-    traj_file = trace_dir / f"{safe_sid}_{int(time.time() * 1000)}.jsonl"
-    with open(traj_file, "w", encoding="utf-8") as tf:
-        for item in call_trace:
-            tf.write(json.dumps(item, ensure_ascii=False) + "\n")
-    entry = dict(summary)
-    entry["trajectory_file"] = str(traj_file)
-    with open(resolved_trace, "a", encoding="utf-8") as rf:
-        rf.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    with open(resolved_trace, "r", encoding="utf-8") as rf:
-        raw_lines = [ln.strip() for ln in rf if ln.strip()]
-    if len(raw_lines) > 550:
-        raw_lines = raw_lines[-500:]
-        tmp_trace = f"{resolved_trace}.tmp.{os.getpid()}"
-        with open(tmp_trace, "w", encoding="utf-8") as wf:
-            wf.write("\n".join(raw_lines) + "\n")
-        os.replace(tmp_trace, resolved_trace)
-    return str(traj_file)
+    """Append one sanitized run summary; retain no prompts, arguments, responses, or paths."""
+    resolved = Path(log_path or _HARNESS_LOG_PATH)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "ts": int(summary.get("ts") or time.time()),
+        "phase": str(summary.get("phase") or "coding_run")[:24],
+        "session_id": "".join(
+            ch if ch.isalnum() or ch in ("-", "_") else "_"
+            for ch in str(summary.get("session_id") or "default")
+        )[:64],
+        "routing_policy": str(summary.get("routing_policy") or "unknown")[:32],
+        "initial_role": str(summary.get("initial_role") or "unknown")[:16],
+        "final_role": str(summary.get("final_role") or "unknown")[:16],
+        "turns": int(summary.get("turns") or 0),
+        "tool_calls": int(summary.get("tool_calls") or 0),
+        "ro_streak_max": int(summary.get("ro_streak_max") or 0),
+        "no_tool_turn_streak_max": int(summary.get("no_tool_turn_streak_max") or 0),
+        "tool_errors": int(summary.get("tool_errors") or 0),
+        "duplicate_tool_call_ids": int(summary.get("duplicate_tool_call_ids") or 0),
+        "context_overflow_recovered": bool(
+            summary.get("context_overflow_recovered")
+        ),
+        "verified": (
+            None
+            if summary.get("verified") is None
+            else bool(summary.get("verified"))
+        ),
+        "status": str(summary.get("status") or "unknown")[:32],
+        "duration_s": round(float(summary.get("duration_s") or 0.0), 2),
+        "mutated_files": bool(summary.get("mutated_files")),
+        "error_codes": [
+            [
+                str(item[0])[:32],
+                str(item[1])[:32],
+            ]
+            for item in (summary.get("error_tools") or ())
+            if isinstance(item, (list, tuple)) and len(item) >= 2
+        ][:8],
+    }
+    with _HARNESS_LOG_LOCK:
+        _rotate_harness_log(resolved)
+        with open(resolved, "a", encoding="utf-8") as log:
+            log.write(json.dumps(entry, separators=(",", ":"), ensure_ascii=True) + "\n")
+    return str(resolved)
 
 
 def _run_post_edit_verify(cwd: str, touched_files: Sequence[str]) -> tuple[bool, str]:
@@ -4432,6 +5139,7 @@ def run_coding_turn(
     clean_task = str(instruction or "").strip()
     if not clean_task:
         return "Error: Empty instruction.", []
+    tool_scope_query = str(task_query or instruction or "").strip()
 
     eff_band = "assistant" if tool_band == "assistant" else "coding"
     requires_workspace_action = bool(
@@ -4439,6 +5147,42 @@ def run_coding_turn(
         and not is_plan_turn
         and has_explicit_coding_action(task_query.strip() or clean_task)
     )
+    persisted_objective = str(
+        ((coding_meta or {}).get("last_coding_turn") or {}).get("objective") or ""
+    )
+    persisted_handoff = (coding_meta or {}).get("last_coding_turn") or {}
+    persisted_direction = str(persisted_handoff.get("latest_direction") or "")
+    persisted_progress = str(persisted_handoff.get("technical_summary") or "")
+    coding_preflight = (coding_meta or {}).get("coding_preflight") or {}
+    preflight_requires_mutation = bool(
+        isinstance(coding_preflight, dict)
+        and coding_preflight.get("implementation_required")
+    )
+    requires_workspace_mutation = bool(
+        eff_band == "coding"
+        and not is_plan_turn
+        and (
+            preflight_requires_mutation
+            or _requires_workspace_mutation(task_query.strip() or clean_task)
+            or (
+                (prior_coding_turn or is_revision_turn or is_continuation)
+                and any(
+                    _requires_workspace_mutation(value)
+                    for value in (
+                        persisted_objective,
+                        persisted_direction,
+                        persisted_progress,
+                    )
+                )
+            )
+        )
+    )
+    if is_continuation and eff_band == "coding" and requires_workspace_mutation:
+        turn_directive = (
+            f"{turn_directive}\n\nIMPLEMENTATION CONTINUATION: The pinned objective requires "
+            "a workspace edit. Start by issuing the next edit/tool call; a review-only response "
+            "does not complete this continuation."
+        ).strip()
     raw_gear = (gear or tier or "deep").strip().lower()
     if raw_gear == "deep_plan":
         eff_gear = "deep"
@@ -4528,6 +5272,17 @@ def run_coding_turn(
         visual_context=visual_context,
         matched_skill_context=matched_skill_context,
     )
+    prompt_state = harness_hooks.run(
+        "before_prompt",
+        {
+            "session_id": session_id,
+            "coding": eff_band == "coding",
+            "request": clean_task,
+            "followup": compiled_followup,
+        },
+    )
+    clean_task = str(prompt_state.get("request") or clean_task)
+    compiled_followup = str(prompt_state.get("followup") or compiled_followup)
     if conversation_history:
         followup_instruction = compiled_followup
 
@@ -4581,20 +5336,23 @@ def run_coding_turn(
             load_user_skills=False,
         )
     else:
-        scope_query = task_query.strip() or clean_task
+        scope_query = tool_scope_query
         agent_tools = [
             Tool(name=FileEditorTool.name),
             Tool(name=GrepTool.name),
             Tool(name=GlobTool.name),
+            Tool(name=BatchInspectTool.name),
             Tool(name=TerminalTool.name),
-            Tool(name=WebSearchTool.name),
-            Tool(name=ReadWebpageTool.name),
-            Tool(name=HttpProbeTool.name),
             Tool(name=AskUserTool.name),
         ]
-        for tool_name in _ALL_ASSISTANT_TOOL_NAMES:
-            if cfg.get("is_local") and tool_name == GenerateV1ImageTool.name:
-                continue
+        for extra_tool in _build_assistant_tools(matched_skills, False):
+            if all(tool.name != extra_tool.name for tool in agent_tools):
+                agent_tools.append(extra_tool)
+        if _needs_oasis_engine(scope_query):
+            extra_tools = (OasisEngineTool.name,)
+        else:
+            extra_tools = ()
+        for tool_name in extra_tools:
             if all(tool.name != tool_name for tool in agent_tools):
                 agent_tools.append(Tool(name=tool_name))
         if not cfg.get("is_local"):
@@ -4672,19 +5430,30 @@ def run_coding_turn(
         from sanctuary.core.program_config import load_agents_md
 
         agents_md = load_agents_md(cwd)
-        if agents_md and "</rules>" in agents_md:
+        if cfg.get("is_local"):
+            agents_md = program_config.extract_agents_rules(agents_md)
+        elif agents_md and "</rules>" in agents_md:
             agents_md = agents_md.split("</rules>", 1)[1].strip()
         if agents_md:
             suffix_parts.append(f"# WORKSPACE AGENTS.MD\n{agents_md}")
-        use_coding_persona = bool(persona and persona.strip())
-        if use_coding_persona:
+        if cfg.get("is_local"):
+            suffix_parts.append(
+                "# LOCAL TOOL OUTPUT CONTRACT\n"
+                "When using a tool, output exactly one `<function=NAME>...</function>` block with "
+                "`<parameter=KEY>VALUE</parameter>` fields. Never output JSON tool_calls, markdown "
+                "fences, `<tool_call>`, prose before/after the call, or a function-shaped example, "
+                "except the one `RESUME: ... NEXT: ...` line required by a continuation summary. "
+                "After verification, call `<function=finish>` with one `message` parameter."
+            )
+        suffix_parts.append(
+            f"EXPLORATION BUDGET: inspect no more than {_exploration_file_budget()} distinct files "
+            "before applying the pinned next edit. Prefer exact paths and line ranges from the handoff."
+        )
+        if persona and persona.strip():
             suffix_parts.append(
                 "# ASSISTANT IDENTITY & VOICE (MANDATORY)\n"
-                "Stay strictly in character in every `finish` message, `ask_user` question, and direct reply. "
-                "Report back in character — never as a generic assistant. "
-                "Always speak in first person ('I'), never referring to yourself by name in the third person even when editing files or actor records that share your name."
+                "Use the persona above verbatim in every direct reply, `ask_user`, and `finish` message."
             )
-
         disabled_skills = compute_disabled_project_skills(
             cwd, task_query.strip() or clean_task, focus_path=focus_rel, subagent_name=subagent or None
         )
@@ -4703,7 +5472,7 @@ def run_coding_turn(
     )
     active_mcp_servers = (
         _resolve_oasis_mcp_config()
-        if (eff_band == "coding" and not is_plan_turn and _needs_oasis_mcp(task_query.strip() or clean_task))
+        if (eff_band == "coding" and not is_plan_turn and _needs_oasis_mcp(tool_scope_query))
         else {}
     )
     agent_persona = persona.strip() or None
@@ -4733,16 +5502,22 @@ def run_coding_turn(
     kicked_down = False
     consecutive_errors = 0
     readonly_action_streak = 0
+    readonly_action_total = 0
+    explored_files: set[str] = set()
+    exploration_file_limit = _exploration_file_budget()
     assistant_media_output = ""
     conversation: Any = None
 
     seen_calls: set[str] = set()
     seen_results: set[str] = set()
+    live_call_ids: dict[str, str] = {}
+    live_call_counts: dict[str, int] = {}
     completed_action_signatures: set[str] = set()
+    completed_action_results: dict[str, str] = {}
+    repeated_action_rejections = 0
     pending_args: dict[str, dict[str, Any]] = {}
     pending_start_times: dict[str, float] = {}
     recorded_pairs: list[dict[str, Any]] = []
-    call_trace: list[dict[str, Any]] = []
     last_error = ""
     conversation_error_detail = ""
     has_mutated_files = False
@@ -4751,19 +5526,25 @@ def run_coding_turn(
     agent_action_turns = 0
     seen_llm_turns: set[str] = set()
     total_tool_calls = 0
+    duplicate_tool_call_ids = 0
     max_ro_streak_seen = 0
     total_tool_errors = 0
+    no_tool_turn_streak = 0
+    max_no_tool_turn_streak = 0
+    no_tool_nudge_pending = False
+    no_tool_nudges_sent = 0
     error_signatures: list[tuple[str, str]] = []
     tool_cap_nudge_pending = False
     ro_nudge_pending = False
     ro_nudges_sent = 0
     deep_timed_out = False
+    overflow_recovery_attempted = False
     final_wrapup_attempted = False
     finish_called = False
     unfinished_exit_nudges = 0
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, agent_action_turns, finish_called, total_tool_calls, max_ro_streak_seen, total_tool_errors, tool_cap_nudge_pending, ro_nudge_pending
+        nonlocal last_error, conversation_error_detail, has_mutated_files, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, readonly_action_total, assistant_media_output, agent_action_turns, finish_called, total_tool_calls, max_ro_streak_seen, total_tool_errors, tool_cap_nudge_pending, ro_nudge_pending, ro_nudges_sent, no_tool_turn_streak, max_no_tool_turn_streak, no_tool_nudge_pending, duplicate_tool_call_ids
         _offload_observation_event(event, cwd)
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
@@ -4772,27 +5553,69 @@ def run_coding_turn(
             detail = str(getattr(event, "detail", "") or getattr(event, "code", "") or "").strip()
             if detail:
                 conversation_error_detail = detail
+                _set_session_harness_state(
+                    session_id,
+                    "error",
+                    phase="coding",
+                    detail=detail,
+                )
             return
         if isinstance(event, MessageEvent) and event.source == "agent":
             turn_key = str(getattr(event, "llm_response_id", "") or event.id)
             if turn_key not in seen_llm_turns:
                 seen_llm_turns.add(turn_key)
                 agent_action_turns += 1
+                no_tool_turn_streak += 1
+                max_no_tool_turn_streak = max(
+                    max_no_tool_turn_streak,
+                    no_tool_turn_streak,
+                )
+                if (
+                    eff_band == "coding"
+                    and not is_plan_turn
+                    and no_tool_turn_streak >= 4
+                    and no_tool_nudges_sent < 2
+                    and not final_wrapup_attempted
+                    and not no_tool_nudge_pending
+                    and conversation is not None
+                ):
+                    no_tool_nudge_pending = True
+                    try:
+                        conversation.pause()
+                    except Exception:
+                        pass
         if isinstance(event, ActionEvent) and event.action is not None:
             call_id = str(event.tool_call_id or event.id)
             turn_key = str(getattr(event, "llm_response_id", "") or call_id)
             if turn_key not in seen_llm_turns:
                 seen_llm_turns.add(turn_key)
                 agent_action_turns += 1
-            if call_id in seen_calls:
-                return
-            seen_calls.add(call_id)
+            no_tool_turn_streak = 0
+            no_tool_nudge_pending = False
             t_name = str(event.tool_name or "tool")
+            args = _summarize_action_args(event.tool_name, event.action)
+            harness_hooks.run(
+                "before_tool",
+                {
+                    "session_id": session_id,
+                    "tool": t_name,
+                    "args": args,
+                    "call_id": call_id,
+                },
+            )
+            if call_id in seen_calls:
+                if call_id not in seen_results:
+                    duplicate_tool_call_ids += 1
+                    return
+                seen_calls.remove(call_id)
+                seen_results.remove(call_id)
+            seen_calls.add(call_id)
+            live_call_id = _next_live_call_id(call_id, live_call_counts)
+            live_call_ids[call_id] = live_call_id
             if t_name == "finish":
                 finish_called = True
             else:
                 total_tool_calls += 1
-            args = _summarize_action_args(event.tool_name, event.action)
             pending_args[call_id] = args
             pending_start_times[call_id] = time.monotonic()
             if (
@@ -4811,6 +5634,10 @@ def run_coding_turn(
 
             if is_readonly_action(event):
                 readonly_action_streak += 1
+                readonly_action_total += 1
+                explored_path = str(args.get("path") or "").replace("\\", "/").strip()
+                if explored_path and t_name in ("file_editor", "read_file", "view_file"):
+                    explored_files.add(explored_path.casefold())
                 if readonly_action_streak > max_ro_streak_seen:
                     max_ro_streak_seen = readonly_action_streak
             else:
@@ -4822,7 +5649,11 @@ def run_coding_turn(
                 and not tool_cap_nudge_pending
                 and not ro_nudge_pending
                 and ro_nudges_sent < 2
-                and readonly_action_streak == 8
+                and _exploration_budget_reached(
+                    readonly_action_total,
+                    explored_files,
+                    exploration_file_limit,
+                )
                 and conversation is not None
             ):
                 ro_nudge_pending = True
@@ -4845,10 +5676,10 @@ def run_coding_turn(
             if session_id:
                 with tools_mod.session_tool_calls_lock:
                     lst = tools_mod.session_tool_calls.setdefault(session_id, [])
-                    if not any(item.get("id") == call_id for item in lst):
+                    if not any(item.get("id") == live_call_id for item in lst):
                         lst.append(
                             {
-                                "id": call_id,
+                                "id": live_call_id,
                                 "name": t_name,
                                 "args": args,
                                 "status": "running",
@@ -4861,47 +5692,54 @@ def run_coding_turn(
             if call_id in seen_results:
                 return
             seen_results.add(call_id)
+            live_call_id = live_call_ids.get(call_id, call_id)
             obs = getattr(event, "observation", None)
             is_agent_err = bool(AgentErrorEvent is not None and isinstance(event, AgentErrorEvent))
             out_text = _extract_observation_text(event)
             if is_agent_err and not out_text:
                 out_text = str(getattr(event, "error", "") or "Agent error")[:2000]
             is_err = bool(isinstance(event, UserRejectObservation) or is_agent_err or getattr(obs, "is_error", False))
+            t_name = str(getattr(event, "tool_name", "error") or "error")
+            if eff_band == "coding" and _should_reject_unverified_finish(
+                t_name,
+                requires_workspace_mutation=requires_workspace_mutation,
+                has_mutated_files=has_mutated_files,
+            ):
+                is_err = True
+                out_text = (
+                    "Finish rejected: the implementation requires a workspace edit, "
+                    "but no mutation was observed. Continue with the pinned next edit."
+                )
+                finish_called = False
             if is_err and out_text:
                 last_error = out_text
-            t_name = str(getattr(event, "tool_name", "error") or "error")
+            harness_hooks.run(
+                "after_tool",
+                {
+                    "session_id": session_id,
+                    "tool": t_name,
+                    "call_id": call_id,
+                    "is_error": is_err,
+                    "event_id": str(getattr(event, "id", "") or ""),
+                },
+            )
             if is_err and t_name != "finish":
                 total_tool_errors += 1
-                sig = _normalize_error_signature(out_text)
+                sig = _harness_error_code(out_text)
                 if sig:
                     error_signatures.append((t_name, sig))
             args = pending_args.pop(call_id, {})
             started_t = pending_start_times.pop(call_id, None)
             call_dur = round(time.monotonic() - started_t, 3) if started_t is not None else 0.0
             if not is_err and t_name:
-                completed_action_signatures.add(
-                    json.dumps(
-                        [t_name, args],
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        ensure_ascii=False,
-                    )
+                signature = _action_signature(t_name, args)
+                completed_action_signatures.add(signature)
+                completed_action_results[signature] = _completed_action_result(
+                    out_text,
+                    getattr(event, "id", ""),
                 )
-            if t_name != "finish":
-                call_trace.append(
-                    {
-                        "turn": int(agent_action_turns),
-                        "model": current_llm_role,
-                        "tool": t_name,
-                        "args": args,
-                        "is_error": is_err,
-                        "duration_s": call_dur,
-                        "output_head": out_text[:400],
-                    }
-                )
-
             if t_name == "finish":
-                finish_called = True
+                finish_called = not is_err
             else:
                 if is_agent_err:
                     agent_action_turns += 1
@@ -4923,8 +5761,16 @@ def run_coding_turn(
                     if (
                         (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
                         or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile", "override_mesh", "bake_pbr_maps", "import_forged_glb", "import_cell_glb"))
+                        or (
+                            t_name == "terminal"
+                            and not _is_readonly_shell_cmd(str(args.get("command") or ""))
+                        )
                     ):
                         has_mutated_files = True
+                        _reset_exploration_budget(explored_files)
+                        readonly_action_streak = 0
+                        readonly_action_total = 0
+                        ro_nudges_sent = 0
                         mut_p = str(args.get("path") or "").strip().replace("\\", "/")
                         if mut_p and mut_p not in mutated_files:
                             mutated_files.append(mut_p)
@@ -4960,7 +5806,7 @@ def run_coding_turn(
             if session_id:
                 with tools_mod.session_tool_calls_lock:
                     lst = tools_mod.session_tool_calls.setdefault(session_id, [])
-                    matched = next((item for item in reversed(lst) if item.get("id") == call_id), None)
+                    matched = next((item for item in reversed(lst) if item.get("id") == live_call_id), None)
                     status_label = "error" if is_err else "done"
                     if matched is not None:
                         matched["status"] = status_label
@@ -4971,7 +5817,7 @@ def run_coding_turn(
                     else:
                         lst.append(
                             {
-                                "id": call_id,
+                                "id": live_call_id,
                                 "name": t_name,
                                 "args": args,
                                 "status": status_label,
@@ -5089,10 +5935,24 @@ def run_coding_turn(
         _register_run(session_id, run_entry)
         turn_msg = ((followup_instruction or "").strip() or clean_task) if reused_conv else clean_task
         conversation.send_message(turn_msg)
+        _set_session_harness_state(session_id, "running")
         step_count = 0
         transient_retries = 0
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
-            if agent_action_turns >= max_steps:
+            if agent_action_turns >= max_steps and not final_wrapup_attempted:
+                final_wrapup_attempted = True
+                _set_session_harness_state(session_id, "settling", detail="step limit wrap-up")
+                no_tool_nudge_pending = False
+                if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
+                    conversation.state.execution_status = ConversationExecutionStatus.IDLE
+                conversation.max_iteration_per_run = 3
+                conversation.send_message(
+                    "Hard step limit reached. Stop analysis and call `finish` immediately. "
+                    "Use exactly this shape and no surrounding text: "
+                    "<function=finish><parameter=message>Completed work, verification status, and remaining work.</parameter></function>"
+                )
+                continue
+            if agent_action_turns >= max_steps + 3:
                 exec_status = ConversationExecutionStatus.ERROR
                 last_error = f"Agent reached maximum step limit ({max_steps}) without calling finish."
                 break
@@ -5104,9 +5964,33 @@ def run_coding_turn(
                 conversation.run()
             except Exception as run_exc:
                 is_timeout = _is_timeout_llm_error(run_exc)
+                is_overflow = _is_context_overflow_error(run_exc)
                 if is_timeout and current_llm_role == "deep":
                     deep_timed_out = True
                 is_cancelled = cancel_event.is_set() or (session_id and session_id in cancelled_sessions)
+                if is_overflow and not overflow_recovery_attempted and not is_cancelled:
+                    overflow_recovery_attempted = True
+                    _set_session_harness_state(
+                        session_id,
+                        "settling",
+                        detail="context overflow recovery",
+                    )
+                    harness_hooks.run(
+                        "before_compact",
+                        {
+                            "session_id": session_id,
+                            "reason": "overflow",
+                            "turns": agent_action_turns,
+                        },
+                    )
+                    if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
+                        conversation.state.execution_status = ConversationExecutionStatus.IDLE
+                    conversation.condense()
+                    conversation.send_message(
+                        "Context overflow recovery completed. Use the pinned handoff and continue "
+                        "the original next action; do not repeat completed calls."
+                    )
+                    continue
                 if (
                     _is_transient_llm_error(run_exc)
                     and transient_retries < len(_TRANSIENT_RETRY_DELAYS)
@@ -5149,6 +6033,7 @@ def run_coding_turn(
                     and (len(recorded_pairs) > 0 or has_mutated_files or is_plan_turn)
                 ):
                     final_wrapup_attempted = True
+                    _set_session_harness_state(session_id, "settling", detail="timeout wrap-up")
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
                         conversation_error_detail = ""
@@ -5171,6 +6056,18 @@ def run_coding_turn(
             if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
                 raise InterruptedError("Coding session cancelled by user request.")
 
+            harness_hooks.run(
+                "before_settle",
+                {
+                    "session_id": session_id,
+                    "status": str(getattr(exec_status, "value", exec_status) or "unknown"),
+                    "finish_called": finish_called,
+                    "tool_calls": total_tool_calls,
+                    "mutated_files": has_mutated_files,
+                    "turns": agent_action_turns,
+                },
+            )
+
             exec_status = conversation.state.execution_status
             if exec_status != ConversationExecutionStatus.ERROR:
                 transient_retries = 0
@@ -5182,6 +6079,7 @@ def run_coding_turn(
                 tool_cap_nudge_pending = False
                 ro_nudge_pending = False
                 final_wrapup_attempted = True
+                _set_session_harness_state(session_id, "settling", detail="tool cap wrap-up")
                 if current_llm_role == "fast" and deep_llm.model != fast_llm.model:
                     conversation.switch_llm(deep_llm)
                     current_llm_role = "deep"
@@ -5191,14 +6089,56 @@ def run_coding_turn(
                     "call `finish` immediately with a concise summary of the work completed, files modified, and what remains."
                 )
                 continue
+            if no_tool_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                no_tool_nudge_pending = False
+                no_tool_turn_streak = 0
+                no_tool_nudges_sent += 1
+                conversation.send_message(
+                    "You made four model turns without a tool call. "
+                    "Call the next required tool now. If complete, emit exactly "
+                    "<function=finish><parameter=message>Completed work and verification status.</parameter></function>. "
+                    "Do not emit JSON, markdown fences, narration, or text around the function block."
+                )
+                continue
             if ro_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
                 ro_nudge_pending = False
                 ro_nudges_sent += 1
+                conversation.send_message(
+                    f"Exploration budget reached ({len(explored_files)}/{exploration_file_limit} "
+                    f"files, {readonly_action_total} read-only calls). Stop reading. "
+                    "Apply the pinned next edit now; another read-only call will be rejected."
+                )
                 readonly_action_streak = 0
-                conversation.send_message("You've made 8 consecutive read-only calls; begin edits now if possible.")
                 continue
 
             if exec_status == ConversationExecutionStatus.ERROR:
+                if (
+                    _is_context_overflow_error(conversation_error_detail)
+                    and not overflow_recovery_attempted
+                ):
+                    overflow_recovery_attempted = True
+                    _set_session_harness_state(
+                        session_id,
+                        "settling",
+                        detail="context overflow recovery",
+                    )
+                    harness_hooks.run(
+                        "before_compact",
+                        {
+                            "session_id": session_id,
+                            "reason": "overflow",
+                            "turns": agent_action_turns,
+                        },
+                    )
+                    conversation_error_detail = ""
+                    if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
+                        conversation.state.execution_status = ConversationExecutionStatus.IDLE
+                    conversation.condense()
+                    conversation.send_message(
+                        "Context overflow recovery completed. Continue from the pinned handoff "
+                        "without repeating completed actions."
+                    )
+                    continue
                 is_max_iters = "maximum iterations" in conversation_error_detail.lower()
                 if (
                     is_max_iters
@@ -5229,30 +6169,57 @@ def run_coding_turn(
                     continue
 
             if exec_status == ConversationExecutionStatus.WAITING_FOR_CONFIRMATION:
+                _set_session_harness_state(session_id, "waiting_for_confirmation")
                 pending = ConversationState.get_unmatched_actions(conversation.state.events)
                 repeated = [
-                    action
-                    for action in pending
-                    if json.dumps(
-                        [
+                    (
+                        action,
+                        _action_signature(
                             str(getattr(action, "tool_name", "") or ""),
                             _summarize_action_args(
                                 str(getattr(action, "tool_name", "") or ""),
                                 getattr(action, "action", None),
                             ),
-                        ],
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        ensure_ascii=False,
+                        ),
+                    )
+                    for action in pending
+                    if _action_signature(
+                        str(getattr(action, "tool_name", "") or ""),
+                        _summarize_action_args(
+                            str(getattr(action, "tool_name", "") or ""),
+                            getattr(action, "action", None),
+                        ),
                     )
                     in completed_action_signatures
                 ]
                 if repeated:
+                    repeated_action_rejections += 1
+                    prior_result = completed_action_results.get(repeated[0][1], "")
+                    if repeated_action_rejections >= 2:
+                        conversation.reject_pending_actions(
+                            _duplicate_action_rejection(prior_result, repeated=True)
+                        )
+                        exec_status = ConversationExecutionStatus.ERROR
+                        final_wrapup_attempted = True
+                        final_text = _format_repeated_action_stop(recorded_pairs)
+                        last_error = "Repeated action loop stopped after prior observation replay."
+                        break
                     conversation.reject_pending_actions(
-                        "This exact tool action already completed. Reuse its observation and continue, "
-                        "or call `finish`; do not repeat the command."
+                        _duplicate_action_rejection(prior_result)
                     )
                     continue
+                if (
+                    requires_workspace_mutation
+                    and len(explored_files) >= exploration_file_limit
+                ):
+                    readonly_pending = [act for act in pending if is_readonly_action(act)]
+                    if readonly_pending:
+                        conversation.reject_pending_actions(
+                            f"Exploration budget reached ({len(explored_files)}/{exploration_file_limit} "
+                            "files). The available files are sufficient. Do not inspect another file. "
+                            "Call file_editor to apply the pinned next implementation edit."
+                        )
+                        continue
                 mutating = [act for act in pending if not is_readonly_action(act)]
                 if not mutating:
                     continue
@@ -5337,6 +6304,21 @@ def run_coding_turn(
             if (
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED
+                and requires_workspace_mutation
+                and not has_mutated_files
+                and unfinished_exit_nudges < 2
+                and not final_wrapup_attempted
+            ):
+                unfinished_exit_nudges += 1
+                conversation.send_message(
+                    "The original objective requires a workspace change, but no edit or mutating "
+                    "command was observed. Resume the pinned next action and apply the change; "
+                    "do not finish with an audit summary."
+                )
+                continue
+            if (
+                eff_band == "coding"
+                and exec_status == ConversationExecutionStatus.FINISHED
                 and requires_workspace_action
                 and not final_wrapup_attempted
                 and unfinished_exit_nudges < 2
@@ -5367,12 +6349,18 @@ def run_coding_turn(
             if (
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED
-                and requires_workspace_action
-                and total_tool_calls == 0
+                and (
+                    (requires_workspace_action and total_tool_calls == 0)
+                    or (requires_workspace_mutation and not has_mutated_files)
+                )
             ):
                 exec_status = ConversationExecutionStatus.ERROR
                 final_text = (
-                    "Coding harness produced no tool calls; no command, edit, commit, test, or push is verified."
+                    "Coding harness completed without a required workspace change; "
+                    "no implementation edit is verified."
+                    + (f" Last tool outcome: {last_error}" if last_error else "")
+                    if requires_workspace_mutation
+                    else "Coding harness produced no tool calls; no command, edit, commit, test, or push is verified."
                 )
                 turn_failed_or_cancelled = True
             break
@@ -5393,11 +6381,11 @@ def run_coding_turn(
         _in_temp_settings = bool(
             settings_path
             and _path_within_roots(settings_path, (tempfile.gettempdir(),))
-            and _HARNESS_TRACES_PATH == _DEFAULT_HARNESS_TRACES_PATH
+            and _HARNESS_LOG_PATH == _DEFAULT_HARNESS_LOG_PATH
         )
         if eff_band == "coding" and not subagent and not _in_temp_settings:
             try:
-                _write_trajectory_log(
+                _write_harness_log(
                     {
                         "ts": int(time.time()),
                         "session_id": str(session_id or "")[:64],
@@ -5407,19 +6395,35 @@ def run_coding_turn(
                         "turns": int(agent_action_turns),
                         "tool_calls": int(total_tool_calls),
                         "ro_streak_max": int(max_ro_streak_seen),
+                        "no_tool_turn_streak_max": int(max_no_tool_turn_streak),
                         "tool_errors": int(total_tool_errors),
-                        "verified": bool(post_edit_verified) if has_mutated_files else True,
+                        "duplicate_tool_call_ids": int(duplicate_tool_call_ids),
+                        "context_overflow_recovered": bool(overflow_recovery_attempted),
+                        "verified": (
+                            bool(post_edit_verified)
+                            if has_mutated_files
+                            else None
+                        ),
                         "status": str(getattr(exec_status, "value", exec_status) or "unknown").lower(),
                         "duration_s": round(time.monotonic() - turn_started_monotonic, 2),
                         "mutated_files": bool(has_mutated_files),
                         "error_tools": [[t, s] for t, s in error_signatures[:8]],
-                    },
-                    call_trace,
+                    }
                 )
             except Exception:
                 pass
         if run_entry is not None:
             _unregister_run(session_id, run_entry)
+        if session_id:
+            if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
+                _set_session_harness_state(session_id, "cancelled")
+            elif turn_failed_or_cancelled or exec_status in (
+                ConversationExecutionStatus.ERROR,
+                ConversationExecutionStatus.STUCK,
+            ):
+                _set_session_harness_state(session_id, "error", detail=str(last_error or conversation_error_detail))
+            else:
+                _set_session_harness_state(session_id, "settled")
         keep_cached = bool(
             can_cache
             and conversation is not None

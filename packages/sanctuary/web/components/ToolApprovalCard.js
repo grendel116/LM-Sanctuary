@@ -3,7 +3,7 @@ import {
   fetchSessionToolCalls,
   submitBrowserCommandResult,
 } from '#sanctuary/queries/sanctuary.js';
-import { renderLiveToolLogs } from '#sanctuary/components/MessageRow.js';
+import { renderHarnessState, renderLiveToolLogs } from '#sanctuary/components/MessageRow.js';
 
 const APPROVAL_TOOL_TITLES = Object.freeze({
   terminal: 'Terminal',
@@ -220,6 +220,7 @@ export function startTurnToolMonitor({
   onApprovedMutation,
   onClientAction,
   onBrowserCommand,
+  onHarnessState,
   intervalMs = 450,
 } = {}) {
   let stopped = false;
@@ -243,6 +244,12 @@ export function startTurnToolMonitor({
     try {
       const data = await fetchSessionToolCalls(sessionId);
       if (stopped) return;
+      if (typeof onHarnessState === 'function' && data?.harness_state) {
+        onHarnessState(data.harness_state);
+      }
+      if (typingBubble && data?.harness_state) {
+        renderHarnessState(typingBubble, data.harness_state);
+      }
       if (Array.isArray(data?.tool_calls)) {
         if (typingBubble) {
           updateLiveToolLogs(typingBubble, data.tool_calls);

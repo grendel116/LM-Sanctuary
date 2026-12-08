@@ -1658,6 +1658,45 @@ export function renderLiveToolLogs(typingBubble, toolCalls = []) {
   if (card.dataset) card.dataset.logsSig = nextSig;
 }
 
+export function renderHarnessState(typingBubble, state = {}) {
+  if (!typingBubble || typeof globalThis.document?.createElement !== 'function') return;
+  const detail = String(state?.detail || '').trim();
+  if (!detail) return;
+  const doc = globalThis.document;
+  const { card, label, body } = ensureActivityLogsCard(doc, typingBubble);
+  const phase = String(state?.phase || 'coding');
+  const isPreflight = phase === 'preflight';
+  const labelText = isPreflight ? 'Planning...' : 'Working...';
+  if (label.textContent !== labelText) label.textContent = labelText;
+  const descriptor = formatToolLogDescriptor({
+    id: 'coding-preflight',
+    name: 'coding_preflight',
+    args: {},
+    response: detail,
+    status: state?.state === 'error' ? 'error' : 'running',
+  }, { live: true });
+  descriptor.action = state?.state === 'error'
+    ? (isPreflight ? 'Planning failed' : 'Harness error')
+    : (isPreflight ? 'Preparing' : 'Working');
+  descriptor.target = detail;
+  descriptor.isMutation = false;
+  descriptor.isRunning = state?.state !== 'error';
+  let entry = card.querySelector('.harness-state-entry');
+  if (!entry) {
+    entry = createToolEntryDetails(doc, descriptor);
+    entry.classList.add('harness-state-entry');
+    card.insertBefore(entry, body);
+  } else {
+    const action = entry.querySelector('.ag-log-action');
+    const target = entry.querySelector('.ag-log-target');
+    if (action && action.textContent !== descriptor.action) action.textContent = descriptor.action;
+    if (target && target.textContent !== descriptor.target) target.textContent = descriptor.target;
+    entry.classList.toggle('is-running', descriptor.isRunning);
+  }
+  if (!card.dataset?.harnessWasOpened && card.open === false) card.open = true;
+  if (card.dataset) card.dataset.harnessWasOpened = '1';
+}
+
 function renderToolLogsAndMusic(bubble, toolCalls = [], duration = null) {
   const doc = globalThis.document;
   const paired = pairToolCalls(toolCalls);
