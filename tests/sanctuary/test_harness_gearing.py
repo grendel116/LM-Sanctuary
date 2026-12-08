@@ -371,6 +371,11 @@ class HarnessGearingTests(unittest.TestCase):
             patch("sanctuary.core.program_config.is_story_mode", return_value=False),
             patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"complex_topic": 0.9, "coding_intent": 0.1, "casual": 0.1}),
             patch("sanctuary.core.banned_words.replace_banned_words_async", new=AsyncMock(side_effect=lambda text, **kw: text)),
+            patch.object(
+                runner,
+                "_render_coding_final_response",
+                new=AsyncMock(side_effect=lambda **kwargs: kwargs["technical_summary"]),
+            ),
         ):
             final_text, _, _ = asyncio.run(
                 runner._execute_local_llm_loop("s_nofallback", _StubAdapter(), "local-llm", "", "", "Compare distributed architectures", "inv_1")
@@ -556,6 +561,11 @@ class HarnessGearingTests(unittest.TestCase):
             patch("sanctuary.core.program_config.is_story_mode", return_value=False),
             patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"complex_topic": 0.9, "coding_intent": 0.1, "casual": 0.1}),
             patch("sanctuary.core.banned_words.replace_banned_words_async", new=AsyncMock(side_effect=lambda text, **kw: text)),
+            patch.object(
+                runner,
+                "_render_coding_final_response",
+                new=AsyncMock(side_effect=lambda **kwargs: kwargs["technical_summary"]),
+            ),
         ):
             final_text, _, _ = asyncio.run(
                 runner._execute_local_llm_loop("s_rec", _RecAdapter(), "local-llm", "", "", "Analyze system architecture", "inv_1")

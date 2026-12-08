@@ -1683,16 +1683,25 @@ export function renderHarnessState(typingBubble, state = {}) {
   descriptor.isRunning = state?.state !== 'error';
   let entry = card.querySelector('.harness-state-entry');
   if (!entry) {
-    entry = createToolEntryDetails(doc, descriptor);
-    entry.classList.add('harness-state-entry');
+    entry = doc.createElement('div');
+    entry.className = 'harness-state-entry antigravity-log-item';
+    entry.setAttribute('role', 'status');
+    const action = doc.createElement('span');
+    action.className = 'ag-log-action';
+    const icon = doc.createElement('span');
+    icon.className = 'ag-log-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = descriptor.icon;
+    const target = doc.createElement('span');
+    target.className = 'ag-log-target';
+    entry.append(action, icon, target);
     card.insertBefore(entry, body);
-  } else {
-    const action = entry.querySelector('.ag-log-action');
-    const target = entry.querySelector('.ag-log-target');
-    if (action && action.textContent !== descriptor.action) action.textContent = descriptor.action;
-    if (target && target.textContent !== descriptor.target) target.textContent = descriptor.target;
-    entry.classList.toggle('is-running', descriptor.isRunning);
   }
+  const action = entry.querySelector('.ag-log-action');
+  const target = entry.querySelector('.ag-log-target');
+  if (action && action.textContent !== descriptor.action) action.textContent = descriptor.action;
+  if (target && target.textContent !== descriptor.target) target.textContent = descriptor.target;
+  entry.classList.toggle('is-running', descriptor.isRunning);
   if (!card.dataset?.harnessWasOpened && card.open === false) card.open = true;
   if (card.dataset) card.dataset.harnessWasOpened = '1';
 }

@@ -259,6 +259,8 @@ test('renderHarnessState appears inside the live activity log card', () => {
       'Preparing the checklist locally.'
     );
     const entry = card.querySelector('.harness-state-entry');
+    assert.equal(entry.tagName.toLowerCase(), 'div');
+    assert.equal(entry.querySelector('.ag-item-chevron'), null);
     card.open = false;
     renderHarnessState(bubble, {
       state: 'settling',
