@@ -93,15 +93,49 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   const doc = globalThis.document;
   hostEl.replaceChildren();
 
-  const sendRecordToProgram = (rec) => {
-    const card = buildOasisFormShareCard(rec);
+  const sendCardToProgram = (card) => {
     if (!card) return;
     if (typeof onSendToProgram === 'function') {
       onSendToProgram(card);
     } else if (typeof globalThis.CustomEvent === 'function') {
       globalThis.dispatchEvent?.(new globalThis.CustomEvent('sanctuary:share-to-program', { detail: card }));
     }
-    notifyCkFeedback('ok', `Sent ${rec.editor_id} to Program`);
+    notifyCkFeedback('ok', `Sent ${card.authorName || 'item'} to Program`);
+  };
+
+  const sendRecordToProgram = (rec) => {
+    sendCardToProgram(buildOasisFormShareCard(rec));
+  };
+
+  const generateModelWithProgram = async ({ editor_id: editorId, prompt }) => {
+    const rec = (oasisStore.get().catalog?.records || []).find((r) => r.editor_id === editorId);
+    const card = buildOasisFormShareCard(rec);
+    if (!card || !prompt?.trim()) return;
+    oasisStore.set((prev) => ({
+      forge3d: { ...prev.forge3d, busy: true, error: null, info: 'Starting headless Blender MCP…' },
+    }));
+    const status = await startModelingService('blender_mcp', true, true);
+    if (!status?.services?.blender_mcp?.reachable) {
+      oasisStore.set((prev) => ({
+        forge3d: { ...prev.forge3d, busy: false, error: 'Blender MCP did not become reachable.' },
+      }));
+      return;
+    }
+    card.text = [
+      `Create or revise the Oasis ${rec.record_type} model for ${editorId} through the connected Blender MCP.`,
+      `User request: ${prompt.trim()}`,
+      'Use the attached Oasis Form. Keep Blender headless. Produce Y-up, grounded geometry with UVs and the existing part/material names.',
+      'Bake Oasis diffuse/normal/PBR maps, import through the Forge 3D pipeline, compile world.opak, and run a headless smoke test.',
+      'Do not create a parallel Item or Object or change the record identity.',
+    ].join('\n\n');
+    sendCardToProgram(card);
+    oasisStore.set((prev) => ({
+      forge3d: {
+        ...prev.forge3d,
+        busy: false,
+        info: 'Modeling request prepared in the connected Program.',
+      },
+    }));
   };
 
   const sendScriptToProgram = (sc) => {
@@ -817,6 +851,11 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onChangeTab: (tab) => oasisStore.set((p) => ({ forge3d: { ...p.forge3d, tab, error: null } })),
       onImportGlb: (payload) => void importExternalGlbObject(payload).catch(() => {}),
       onBakePbrMaps: (payload) => void bakePbrMapsForObject(payload).catch(() => {}),
+      onGenerateModel: (payload) => void generateModelWithProgram(payload).catch((err) => {
+        oasisStore.set((prev) => ({
+          forge3d: { ...prev.forge3d, busy: false, error: err.message },
+        }));
+      }),
       onPreviewEmitOffset: (offset) => oasisStore.set({ liveEmitOffset: offset }),
       onSaveLightEmitter: (payload) => void saveLightEmitterOverride(payload).catch(() => {}),
       onAnimPatch: (patch) => setAnimEditorPatch(patch),

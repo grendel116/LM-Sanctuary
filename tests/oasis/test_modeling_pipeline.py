@@ -17,18 +17,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "packages"))
 
 from oasis import forge3d, modeling_bridge
+from oasis.routes import oasis as oasis_routes
 from oasis.routes.oasis import oasis_bp
 from sanctuary.adapters import vram_orchestrator
 from sanctuary.core import openhands_harness
 
 
-def _make_minimal_glb(*, omit_byte_offset: bool = False) -> bytes:
+def _make_minimal_glb(*, omit_byte_offset: bool = False, y_offset: float = 0.0) -> bytes:
     """Build a minimal valid glTF 2.0 binary with 3 vertices (1 triangle)."""
     positions = struct.pack(
         "<9f",
-        0.0, 0.0, 0.0,
-        4.0, 0.0, 0.0,
-        0.0, 3.0, 5.0,
+        0.0, y_offset, 0.0,
+        4.0, y_offset, 0.0,
+        0.0, y_offset + 3.0, 5.0,
     )
     bv: dict[str, int] = {"buffer": 0, "byteLength": len(positions)}
     if not omit_byte_offset:
@@ -43,8 +44,8 @@ def _make_minimal_glb(*, omit_byte_offset: bool = False) -> bytes:
                 "componentType": 5126,
                 "count": 3,
                 "type": "VEC3",
-                "min": [0.0, 0.0, 0.0],
-                "max": [4.0, 3.0, 5.0],
+                "min": [0.0, y_offset, 0.0],
+                "max": [4.0, y_offset + 3.0, 5.0],
             }
         ],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
@@ -97,6 +98,21 @@ class TestModelingPipeline(unittest.TestCase):
             self.assertTrue(status["ok"])
             self.assertTrue(status["services"]["blender_mcp"]["reachable"])
             self.assertFalse(status["services"]["newera_3d"]["reachable"])
+
+    def test_modeling_bridge_starts_blender_mcp_headless(self):
+        with (
+            mock.patch.object(
+                modeling_bridge,
+                "_tcp_reachable",
+                side_effect=lambda _h, p, timeout_s=0.15: p == 9191,
+            ),
+            mock.patch.object(modeling_bridge, "_wait_for_tcp", return_value=True),
+            mock.patch.object(modeling_bridge, "_managed_pid", return_value=42),
+            mock.patch.object(modeling_bridge.forge3d, "launch_dcc_with_mcp", return_value={"ok": True}) as launch,
+        ):
+            result = modeling_bridge.start_service("blender_mcp", with_blender=True, headless=True)
+        self.assertTrue(result["ok"])
+        launch.assert_called_once_with(background=True)
 
     def test_apply_forged_assets_supports_prefab_and_object_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -207,6 +223,81 @@ class TestModelingPipeline(unittest.TestCase):
                 body = resp.get_json()
                 self.assertTrue(body["ok"])
                 self.assertFalse(body["interior"])
+
+    def test_import_glb_grounds_item_mesh_by_default(self):
+        app = Flask(__name__)
+        app.register_blueprint(oasis_bp, url_prefix="/api/oasis")
+        client = app.test_client()
+        raw = _make_minimal_glb(y_offset=-2.5)
+        b64 = base64.b64encode(raw).decode("ascii")
+        existing = [{
+            "record_type": "Item",
+            "editor_id": "staging:item_test",
+            "data": {"parts": {"primary": {}}},
+        }, {
+            "record_type": "Cell",
+            "editor_id": "staging:cell_test",
+            "data": {"placed_refs": [{
+                "ref_id": "test_01",
+                "base": "staging:item_test",
+                "position": [0.0, 2.5, 0.0],
+                "rotation_deg": [0.0, 0.0, 0.0],
+                "scale": 1.0,
+            }]},
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "staging.oesl"
+            staging.mkdir(parents=True)
+            with (
+                mock.patch("oasis.routes.oasis._read_opak_payload", return_value={"records": existing}),
+                mock.patch("oasis.routes.oasis._ensure_staging_plugin", return_value=staging),
+                mock.patch("oasis.routes.oasis._run_staging_tx", side_effect=lambda fn: fn()),
+                mock.patch("oasis.routes.oasis.build_ck_catalog", return_value={"records": []}),
+                mock.patch("oasis.routes.oasis._mesh_min_y", return_value=-2.5),
+            ):
+                resp = client.post(
+                    "/api/oasis/ck/forge3d/import_glb",
+                    json={"editor_id": "staging:item_test", "glb_base64": b64},
+                )
+            self.assertEqual(resp.status_code, 200, msg=resp.get_data(as_text=True))
+            override = forge3d._load_existing_yaml_doc(
+                staging / "records" / "objects" / "staging_item_test.yaml"
+            )
+            grounded = staging / override["data"]["mesh_path"]
+            self.assertTrue(forge3d.inspect_glb_bytes(grounded.read_bytes())["grounded_y"])
+            cell_override = forge3d._load_existing_yaml_doc(
+                staging / "records" / "cells" / "staging_cell_test.yaml"
+            )
+            self.assertEqual(
+                cell_override["data"]["placed_refs"][0]["position"][1],
+                0.0,
+            )
+
+    def test_cell_ref_save_skips_resource_pool_simulation(self):
+        records = [{
+            "record_type": "Cell",
+            "editor_id": "staging:cell_test",
+            "data": {"placed_refs": [{
+                "ref_id": "prop_01",
+                "base": "core:item_test",
+                "position": [0.0, 1.0, 0.0],
+            }]},
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "staging.oesl"
+            staging.mkdir(parents=True)
+            with (
+                mock.patch.object(oasis_routes, "_read_opak_payload", return_value={"records": records}),
+                mock.patch.object(oasis_routes, "_ensure_staging_plugin", return_value=staging),
+                mock.patch.object(oasis_routes, "compile_world", return_value={"ok": True}),
+                mock.patch.object(oasis_routes, "build_ck_catalog", return_value={"ok": True}) as catalog,
+            ):
+                oasis_routes._save_staging_cell_ref({
+                    "cell_id": "staging:cell_test",
+                    "ref_id": "prop_01",
+                    "position": [0.0, 0.0, 0.0],
+                })
+        catalog.assert_called_once_with(cell_id="staging:cell_test", audit_pools=False)
 
     def test_openhands_harness_resolves_mcp_safely(self):
         with mock.patch("oasis.modeling_bridge.get_active_mcp_servers", return_value={"newera_3d": {"url": "http://127.0.0.1:7878/mcp"}}):

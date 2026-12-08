@@ -26,6 +26,52 @@ export function autoFitTextarea(ta) {
   }
 }
 
+function edgeAsteriskRun(text, fromStart) {
+  let count = 0;
+  let index = fromStart ? 0 : text.length - 1;
+  while (index >= 0 && index < text.length && text[index] === '*') {
+    count += 1;
+    index += fromStart ? 1 : -1;
+  }
+  return count;
+}
+
+function toggleInlineMarkup(value, selectionStart, selectionEnd, marker) {
+  const text = String(value ?? '');
+  const start = Math.max(0, Math.min(text.length, Number(selectionStart) || 0));
+  const end = Math.max(start, Math.min(text.length, Number(selectionEnd) || start));
+  const selected = text.slice(start, end);
+  const markerSize = marker === '**' ? 2 : 1;
+  const isActive = (leftRun, rightRun) =>
+    markerSize === 2 ? leftRun >= 2 && rightRun >= 2 : leftRun % 2 === 1 && rightRun % 2 === 1;
+
+  if (selected && isActive(edgeAsteriskRun(selected, true), edgeAsteriskRun(selected, false))) {
+    const replacement = selected.slice(markerSize, -markerSize);
+    return {
+      value: text.slice(0, start) + replacement + text.slice(end),
+      selectionStart: start,
+      selectionEnd: start + replacement.length,
+    };
+  }
+
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  if (isActive(edgeAsteriskRun(before, false), edgeAsteriskRun(after, true))) {
+    return {
+      value: before.slice(0, -markerSize) + selected + after.slice(markerSize),
+      selectionStart: start - markerSize,
+      selectionEnd: end - markerSize,
+    };
+  }
+
+  const replacement = `${marker}${selected}${marker}`;
+  return {
+    value: text.slice(0, start) + replacement + text.slice(end),
+    selectionStart: start + markerSize,
+    selectionEnd: start + markerSize + selected.length,
+  };
+}
+
 function isIdentChar(ch) {
   const code = ch.charCodeAt(0);
   return (
@@ -417,11 +463,13 @@ function appendStructuredParagraph(doc, container, text, { onNavigate } = {}) {
       p.className = 'codex-rendered-p';
       const colonIdx = seg.text.indexOf(':');
       if (colonIdx > 0 && colonIdx <= 28 && !seg.text.slice(0, colonIdx).includes('.')) {
+        let labelEnd = colonIdx + 1;
+        while (seg.text[labelEnd] === '*') labelEnd += 1;
         const label = doc.createElement('strong');
         label.className = 'codex-lead-label';
-        label.textContent = seg.text.slice(0, colonIdx + 1);
+        appendFormattedInline(doc, label, seg.text.slice(0, labelEnd), { onNavigate });
         p.appendChild(label);
-        appendFormattedInline(doc, p, seg.text.slice(colonIdx + 1), { onNavigate });
+        appendFormattedInline(doc, p, seg.text.slice(labelEnd), { onNavigate });
       } else {
         appendFormattedInline(doc, p, seg.text, { onNavigate });
       }
@@ -907,6 +955,8 @@ export function mountCodexBlockEditor(container, opts = {}) {
           input.rows = block.kind === 'code' ? 4 : block.variant === 'subscript' ? 1 : 2;
         }
         input.className = `codex-block-input codex-block-input--${block.kind}`;
+        input.id = `codex-block-input-${block.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+        input.setAttribute('aria-label', `${block.kind === 'paragraph' ? 'Paragraph' : block.kind} block`);
         if (block.fieldAttr) input.dataset.formField = block.fieldAttr;
         input.value = block.text;
         input.disabled = readOnly || !block.editable;
@@ -964,25 +1014,31 @@ export function mountCodexBlockEditor(container, opts = {}) {
         };
         syncChips();
 
+        const applyInlineFormat = (marker) => {
+          const result = toggleInlineMarkup(input.value, input.selectionStart, input.selectionEnd, marker);
+          input.value = result.value;
+          block.text = result.value;
+          block.mentions = extractMentions(block.text).map((m) => m.target_id);
+          autoFitTextarea(input);
+          renderRichBlockContent(doc, renderedEl, block, { onNavigate });
+          syncChips();
+          input.focus?.();
+          input.setSelectionRange?.(result.selectionStart, result.selectionEnd);
+          emitChange();
+        };
+
         input.addEventListener('keydown', (ev) => {
           if (handleSlashKeydown(ev)) return;
-          if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'i') {
+          const shortcut = String(ev.key || '').toLowerCase();
+          const marker =
+            (ev.ctrlKey || ev.metaKey) && ((shortcut === 'b' && block.kind === 'paragraph') || shortcut === 'i')
+              ? shortcut === 'b'
+                ? '**'
+                : '*'
+              : null;
+          if (marker) {
             ev.preventDefault?.();
-            const selStart = typeof input.selectionStart === 'number' ? input.selectionStart : 0;
-            const selEnd = typeof input.selectionEnd === 'number' ? input.selectionEnd : 0;
-            if (selEnd > selStart) {
-              const val = String(input.value ?? '');
-              const selected = val.slice(selStart, selEnd);
-              const wrapped = selected.startsWith('*') && selected.endsWith('*') && selected.length >= 2;
-              const replacement = wrapped ? selected.slice(1, -1) : `*${selected}*`;
-              input.value = val.slice(0, selStart) + replacement + val.slice(selEnd);
-              block.text = input.value;
-              block.mentions = extractMentions(block.text).map((m) => m.target_id);
-              autoFitTextarea(input);
-              renderRichBlockContent(doc, renderedEl, block, { onNavigate });
-              input.setSelectionRange?.(selStart, selStart + replacement.length);
-              emitChange();
-            }
+            applyInlineFormat(marker);
             return;
           }
           if (ev.key === 'Backspace' && !block.locked && !input.value && blocks.length > 1) {

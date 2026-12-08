@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -88,6 +89,15 @@ def _managed_pid(name: str) -> int | None:
     return None
 
 
+def _wait_for_tcp(host: str, port: int, timeout_s: float) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _tcp_reachable(host, port, timeout_s=0.2):
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def probe_modeling_services(timeout_s: float = 0.15) -> dict[str, Any]:
     """Return fast non-blocking readiness for all Oasis 3D modeling services."""
     dcc_exe = forge3d.detect_dcc_executable()
@@ -135,7 +145,7 @@ def _spawn_managed(name: str, cmd: list[str], cwd: Path | None = None) -> int:
     return proc.pid
 
 
-def start_service(name: str, *, with_blender: bool = False) -> dict[str, Any]:
+def start_service(name: str, *, with_blender: bool = False, headless: bool = False) -> dict[str, Any]:
     """Start a modeling sidecar service cleanly and track its process."""
     if name not in _SERVICE_SPECS:
         raise ValueError(f"Unknown modeling service '{name}'")
@@ -148,7 +158,17 @@ def start_service(name: str, *, with_blender: bool = False) -> dict[str, Any]:
         service_dir = tools_dir / _SERVICE_SPECS[name]["subdir"]
 
         if existing_pid is not None or _tcp_reachable(host, port, timeout_s=0.15):
-            extra = forge3d.launch_dcc_with_mcp() if (name == "blender_mcp" and with_blender) else None
+            extra = (
+                forge3d.launch_dcc_with_mcp(background=headless)
+                if (
+                    name == "blender_mcp"
+                    and with_blender
+                    and not _tcp_reachable("127.0.0.1", 9876, timeout_s=0.2)
+                )
+                else None
+            )
+            if name == "blender_mcp" and with_blender and not _wait_for_tcp("127.0.0.1", 9876, 20.0):
+                raise RuntimeError("Blender MCP addon did not become reachable on 127.0.0.1:9876")
             return {"ok": True, "service": name, "url": url, "pid": existing_pid, "already_running": True, "dcc": extra}
 
         if name == "blender_mcp":
@@ -165,7 +185,15 @@ def start_service(name: str, *, with_blender: bool = False) -> dict[str, Any]:
                 py_exe = str(venv_py) if venv_py.is_file() else sys.executable
                 cmd = [py_exe, "-m", "blmcp", "--transport", "http", "--port", str(port)]
             pid = _spawn_managed(name, cmd, cwd=mcp_dir)
-            extra = forge3d.launch_dcc_with_mcp() if with_blender else None
+            if not _wait_for_tcp(host, port, 20.0):
+                raise RuntimeError(f"blender_mcp did not become reachable at {host}:{port}")
+            extra = (
+                forge3d.launch_dcc_with_mcp(background=headless)
+                if with_blender and not _tcp_reachable("127.0.0.1", 9876, timeout_s=0.2)
+                else None
+            )
+            if with_blender and not _wait_for_tcp("127.0.0.1", 9876, 20.0):
+                raise RuntimeError("Blender MCP addon did not become reachable on 127.0.0.1:9876")
             return {"ok": True, "service": name, "url": url, "pid": pid, "dcc": extra}
 
         if name == "terrain_studio":

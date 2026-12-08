@@ -468,11 +468,11 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -
     return rec
 
 
-def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
+def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True) -> dict[str, Any]:
     from oasis.anim_io import load_skeleton_def
 
     payload = _read_opak_payload()
-    sim_rep = run_headless_simulation(cell_id=cell_id, ticks=0)
+    sim_rep = run_headless_simulation(cell_id=cell_id, ticks=0) if audit_pools else {}
     src_map = index_record_source_files()
     records: list[dict[str, Any]] = []
     for r in payload.get("records", []):
@@ -851,7 +851,64 @@ def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
     build = compile_world()
     if not build.get("ok"):
         raise RuntimeError(f"Failed to compile staging edit: {build.get('validation', {}).get('errors')}")
-    return build_ck_catalog(cell_id=cell_id)
+    return build_ck_catalog(cell_id=cell_id, audit_pools=False)
+
+
+def _mesh_min_y(mesh_path: str) -> float | None:
+    if not mesh_path:
+        return None
+    resolved = _resolve_vfs_file(mesh_path)
+    if not resolved:
+        return None
+    from oasis import forge3d
+
+    info = forge3d.inspect_glb_bytes(resolved.read_bytes())
+    bounds = info.get("bounds_min")
+    return float(bounds[1]) if isinstance(bounds, list) and len(bounds) >= 2 else None
+
+
+def _rebase_grounded_refs(editor_id: str, old_min_y: float | None, records: list[dict[str, Any]]) -> int:
+    if old_min_y is None or abs(old_min_y) <= 1e-4:
+        return 0
+    changed = 0
+    staging_dir = _ensure_staging_plugin()
+    for record in records:
+        if record.get("record_type") != "Cell" or record.get("deleted"):
+            continue
+        refs = [dict(ref) for ref in ((record.get("data") or {}).get("placed_refs") or [])]
+        cell_changed = False
+        for ref in refs:
+            if ref.get("base") != editor_id:
+                continue
+            rotation = ref.get("rotation_deg") or [0.0, 0.0, 0.0]
+            if abs(float(rotation[0])) > 1e-3 or abs(float(rotation[2])) > 1e-3:
+                continue
+            position = list(ref.get("position") or [0.0, 0.0, 0.0])
+            position[1] = float(position[1]) + old_min_y * float(ref.get("scale") or 1.0)
+            ref["position"] = position
+            cell_changed = True
+            changed += 1
+        if not cell_changed:
+            continue
+        cell_file = (
+            staging_dir
+            / "records"
+            / "cells"
+            / f"{_safe_file_stem(record.get('editor_id'))}.yaml"
+        )
+        cell_file.parent.mkdir(parents=True, exist_ok=True)
+        cell_file.write_text(
+            yaml.safe_dump(
+                {
+                    "record_type": "Cell",
+                    "override": record.get("editor_id"),
+                    "data": {"placed_refs": refs},
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+    return changed
 
 
 def _save_sparse_shader_override(feature: str, enabled: bool, settings: dict[str, Any]) -> dict[str, Any]:
@@ -1349,6 +1406,7 @@ def oasis_ck_forge3d_import_glb():
             apply_forged_assets_to_record,
             extract_glb_textures,
             normalize_rgba_png_bytes,
+            prepare_oasis_glb_bytes,
             short_content_hash,
             validate_glb_bytes,
             write_texture_maps_to_staging,
@@ -1385,6 +1443,11 @@ def oasis_ck_forge3d_import_glb():
         if glb_raw is None and (not existing or not maps):
             raise ValueError("Provide a .glb mesh or at least one PNG texture map for an existing object")
 
+        if glb_raw is not None:
+            glb_raw, _, auto_dims, _ = prepare_oasis_glb_bytes(
+                glb_raw,
+                ground_y=bool(body.get("ground_y", True)),
+            )
         dims_raw = body.get("dimensions_m")
         ex_dims = (existing.get("data") or {}).get("dimensions_m") if existing else None
         dims = (
@@ -1396,6 +1459,11 @@ def oasis_ck_forge3d_import_glb():
         primary_el = str(body.get("primary_element") or "AlSi").strip()
         mass_mg = int(body.get("mass_mg") or 2500000)
         slug = _safe_file_stem(editor_id.split(":", 1)[-1])
+        old_min_y = (
+            _mesh_min_y(str((existing.get("data") or {}).get("mesh_path") or ""))
+            if existing and bool(body.get("ground_y", True))
+            else None
+        )
 
         def _do_import() -> str:
             staging_dir = _ensure_staging_plugin()
@@ -1426,6 +1494,7 @@ def oasis_ck_forge3d_import_glb():
                 next_local_id_fn=_next_staging_local_id,
                 safe_stem_fn=_safe_file_stem,
             )
+            _rebase_grounded_refs(editor_id, old_min_y, all_records)
             return editor_id
 
         created_id = _run_staging_tx(_do_import)
@@ -1467,6 +1536,11 @@ def oasis_ck_forge3d_bake_pbr():
         ao_distance = float(body.get("ao_distance") or 0.45)
         samples = int(body.get("samples") or 32)
         repack_uvs = bool(body.get("repack_uvs", False))
+        old_min_y = (
+            _mesh_min_y(str((existing.get("data") or {}).get("mesh_path") or ""))
+            if bool(body.get("ground_y", True))
+            else None
+        )
 
         src_path_raw = str(body.get("input_path") or "").strip()
         if src_path_raw:
@@ -1540,6 +1614,8 @@ def oasis_ck_forge3d_bake_pbr():
                 next_local_id_fn=_next_staging_local_id,
                 safe_stem_fn=_safe_file_stem,
             )
+            if mesh_vpath:
+                _rebase_grounded_refs(editor_id, old_min_y, all_records)
             return {"mesh_vpath": mesh_vpath, "texture_vpaths": {k: v for k, v in vpaths.items() if v}}
 
         staged = _run_staging_tx(_do_stage_bake)
@@ -1640,11 +1716,14 @@ def oasis_modeling_start():
         if not service:
             raise ValueError("Missing 'service'")
         with_blender = bool(body.get("with_blender", False))
-        return jsonify(start_service(service, with_blender=with_blender))
+        headless = bool(body.get("headless", False))
+        return jsonify(start_service(service, with_blender=with_blender, headless=headless))
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except FileNotFoundError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 503
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 

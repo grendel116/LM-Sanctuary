@@ -1462,6 +1462,32 @@ test('Animation Studio keeps dense keyframes in a compact picker', () => {
   assert.deepEqual(deletions, [['UpperArm.R', 0]]);
 });
 
+test('Object Forge sends a model prompt through the headless Blender MCP flow', () => {
+  const dom = installMockDom();
+  const host = dom.document.createElement('div');
+  const requests = [];
+  renderObjectPreviewDrawer(host, {
+    state: { previewMode: 'object', objectForgeOpen: true, forge3d: {} },
+    targetRecord: {
+      editor_id: 'core:object_test_pillar',
+      record_type: 'Object',
+      data: { display_name: 'Test Pillar', dimensions_m: [1, 2, 1], mesh_path: 'meshes/test.glb' },
+    },
+    onGenerateModel: (payload) => requests.push(payload),
+  });
+
+  host.querySelector('[data-ck-action="forge-generate-model"]').click();
+  const prompt = host.querySelector('[data-forge-field="model_prompt"]');
+  assert.ok(prompt);
+  prompt.value = 'Seven-prism volcanic basalt with a broken crown';
+  const sendBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Send to Program');
+  sendBtn.click();
+  assert.deepEqual(requests, [{
+    editor_id: 'core:object_test_pillar',
+    prompt: 'Seven-prism volcanic basalt with a broken crown',
+  }]);
+});
+
 test('Animation Forms appear in Object Window, drive 3D skinning palette, and support live editing, L/R mirror, and staging save', async () => {
   const dom = installMockDom();
   resetOasisStoreForTests();

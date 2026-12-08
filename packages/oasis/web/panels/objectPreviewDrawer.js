@@ -407,6 +407,7 @@ export function renderObjectPreviewDrawer(
     onChangeTab,
     onImportGlb,
     onBakePbrMaps,
+    onGenerateModel,
     onPreviewEmitOffset,
     onSaveLightEmitter,
     onAnimPatch,
@@ -552,8 +553,47 @@ function classifyImportFiles(files) {
     });
     actionsWrap.append(bakeBtn);
   }
-  header.append(summary, actionsWrap);
-  drawer.appendChild(header);
+  if (!isLight && onGenerateModel) {
+    const aiBtn = doc.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'oasis-btn-xs';
+    aiBtn.dataset.ckAction = 'forge-generate-model';
+    aiBtn.disabled = Boolean(f3d.busy);
+    aiBtn.title = 'Ask the connected Program to create or revise this model through headless Blender MCP';
+    aiBtn.textContent = f3d.busy ? 'Forging…' : 'Run Forge';
+
+    const promptRow = doc.createElement('div');
+    promptRow.className = 'oasis-forge-row';
+    promptRow.hidden = true;
+    const prompt = doc.createElement('input');
+    prompt.type = 'text';
+    prompt.className = 'oasis-shader-input';
+    prompt.dataset.forgeField = 'model_prompt';
+    prompt.placeholder = `Describe the ${targetRecord.data?.display_name || targetRecord.editor_id} model`;
+    const submit = doc.createElement('button');
+    submit.type = 'button';
+    submit.className = 'oasis-btn-xs oasis-btn-accent';
+    submit.textContent = 'Send to Program';
+    submit.disabled = Boolean(f3d.busy);
+    submit.addEventListener('click', () => {
+      const value = prompt.value.trim();
+      if (!value) return;
+      onGenerateModel({ editor_id: targetRecord.editor_id, prompt: value });
+      promptRow.hidden = true;
+    });
+    promptRow.append(prompt, submit);
+    aiBtn.addEventListener('click', () => {
+      promptRow.hidden = !promptRow.hidden;
+      if (!promptRow.hidden) prompt.focus?.();
+    });
+    actionsWrap.append(aiBtn);
+    header.append(summary, actionsWrap);
+    drawer.appendChild(header);
+    drawer.appendChild(promptRow);
+  } else {
+    header.append(summary, actionsWrap);
+    drawer.appendChild(header);
+  }
 
   if (f3d.error) {
     const errEl = doc.createElement('div');

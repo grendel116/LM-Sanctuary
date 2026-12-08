@@ -12,6 +12,7 @@ import { mountCodexMapViewport } from '#shell/components/CodexMapViewport.js';
 import { mountCodexBoardCanvas } from '#shell/components/CodexBoardCanvas.js';
 import { downloadNodeFile, showAlert, showConfirm } from '#shell/components/SanctuaryDialog.js';
 import { promptUnlockVault } from '#shell/components/SettingsModal.js';
+import { createLoadingState } from '#shell/components/ui/index.js';
 import { codexIconSvg, createCodexIconSpan } from '#shell/constants/codexIcons.js';
 import { onSanctuaryEvent } from '#sanctuary/state/connection.js';
 import { completeQuest, deleteQuest } from '#sanctuary/queries/sanctuary.js';
@@ -1302,7 +1303,9 @@ export function mountCodexScreen(container, opts = {}) {
   let activeTab = 'page'; // 'page' | 'details'
   let treeCollapsed = Boolean(globalThis.innerWidth && globalThis.innerWidth < 768);
   let vaultLocked = false;
-  let isLoadingList = false;
+  let isLoadingList = true;
+  let loadingEntryId = '';
+  let loadError = '';
   let syncStatus = 'Synced';
   const savedTreeState = loadCodexTreeState();
   const collapsedNodes = new Set(savedTreeState.collapsedNodes);
@@ -1662,6 +1665,11 @@ export function mountCodexScreen(container, opts = {}) {
   function renderTree() {
     treeList.replaceChildren();
     if (vaultLocked) {
+      return;
+    }
+
+    if (isLoadingList && entries.length === 0) {
+      treeList.appendChild(createLoadingState('Loading entries…', { doc, compact: true }));
       return;
     }
 
@@ -2133,11 +2141,21 @@ export function mountCodexScreen(container, opts = {}) {
       return;
     }
 
-    if (isLoadingList && entries.length === 0) {
-      const loadingBox = doc.createElement('div');
-      loadingBox.className = 'empty-state codex-empty-stage';
-      loadingBox.textContent = 'Loading Codex…';
+    if (isLoadingList || loadingEntryId) {
+      const loadingBox = createLoadingState(loadingEntryId ? 'Loading entry…' : 'Loading Codex…', {
+        doc,
+        compact: true,
+      });
+      loadingBox.classList.add('codex-loading-stage');
       centerViewport.appendChild(loadingBox);
+      return;
+    }
+
+    if (loadError) {
+      const error = doc.createElement('div');
+      error.className = 'empty-state codex-empty-stage codex-load-error';
+      error.textContent = `Unable to load Codex: ${loadError}`;
+      centerViewport.appendChild(error);
       return;
     }
 
@@ -2274,6 +2292,8 @@ export function mountCodexScreen(container, opts = {}) {
   async function selectEntry(entryId, pushHistory = true, { tab = 'page' } = {}) {
     if (!entryId || vaultLocked) return;
     activeTab = tab;
+    loadError = '';
+    loadingEntryId = entryId;
     const optimistic = entries.find((e) => e.id === entryId);
     if (optimistic && (!currentEntry || currentEntry.id !== entryId)) {
       currentEntry = optimistic;
@@ -2283,9 +2303,13 @@ export function mountCodexScreen(container, opts = {}) {
       syncLayout();
       renderTree();
       renderCenter();
+    } else {
+      renderCenter();
     }
     try {
       const res = await getEntry(entryId);
+      if (loadingEntryId !== entryId) return;
+      loadingEntryId = '';
       currentEntry = res?.entry || res;
       if (pushHistory && history[historyIdx] !== entryId) {
         history.splice(historyIdx + 1);
@@ -2299,7 +2323,14 @@ export function mountCodexScreen(container, opts = {}) {
       renderTree();
       renderCenter();
     } catch (err) {
-      if (isVaultLockedError(err)) setLockedState(true);
+      if (loadingEntryId !== entryId) return;
+      loadingEntryId = '';
+      if (isVaultLockedError(err)) {
+        setLockedState(true);
+      } else {
+        loadError = err?.message || String(err || 'Unable to load entry');
+        renderCenter();
+      }
     }
   }
 
@@ -2334,13 +2365,19 @@ export function mountCodexScreen(container, opts = {}) {
   }
 
   async function refreshList({ force = false } = {}) {
+    loadError = '';
     if (vaultLocked && force) {
       vaultLocked = false;
       isLoadingList = true;
       root.classList.remove('is-vault-locked');
+      renderTree();
       renderCenter();
     } else {
       isLoadingList = true;
+      if (entries.length === 0) {
+        renderTree();
+        renderCenter();
+      }
     }
     try {
       const res = await listEntries(force ? { force: true } : {});
@@ -2371,6 +2408,10 @@ export function mountCodexScreen(container, opts = {}) {
       isLoadingList = false;
       if (isVaultLockedError(err)) {
         setLockedState(true);
+      } else {
+        loadError = err?.message || String(err || 'Unknown error');
+        renderTree();
+        renderCenter();
       }
     }
   }

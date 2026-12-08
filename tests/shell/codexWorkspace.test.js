@@ -119,6 +119,99 @@ test('CodexBlockEditor extracts [[target_id|label]] & @mentions, runs [[ autocom
   editor.destroy();
 });
 
+test('CodexBlockEditor formats paragraph selections with keyboard shortcuts and no toolbar', () => {
+  const dom = installMockDom();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  let latestText = '';
+
+  const editor = mountCodexBlockEditor(host, {
+    blocks: [{ id: 'p1', kind: 'paragraph', text: 'hello world' }],
+    onChange: ([block]) => {
+      latestText = block.text;
+    },
+  });
+
+  const input = host.querySelector('.codex-block-input--paragraph');
+  input.selectionStart = 6;
+  input.selectionEnd = 11;
+  input.dispatchEvent(
+    Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'b', ctrlKey: true })
+  );
+  assert.equal(input.value, 'hello **world**');
+  assert.equal(latestText, 'hello **world**');
+
+  input.selectionStart = 8;
+  input.selectionEnd = 13;
+  input.dispatchEvent(
+    Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'i', ctrlKey: true })
+  );
+  assert.equal(input.value, 'hello ***world***');
+  assert.equal(latestText, 'hello ***world***');
+
+  input.selectionStart = 9;
+  input.selectionEnd = 14;
+  input.dispatchEvent(
+    Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'b', metaKey: true })
+  );
+  assert.equal(input.value, 'hello *world*');
+  assert.equal(latestText, 'hello *world*');
+  assert.equal(host.querySelector('.codex-format-toolbar'), null);
+
+  editor.destroy();
+});
+
+test('mountCodexScreen shows loading spinners instead of an initial empty Codex', async () => {
+  const dom = installMockDom();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const prevFetch = globalThis.fetch;
+  let resolveList;
+  let resolveDetail;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/codex/entries')) {
+      return new Promise((resolve) => {
+        resolveList = resolve;
+      });
+    }
+    return new Promise((resolve) => {
+      resolveDetail = resolve;
+    });
+  };
+
+  try {
+    invalidateCodexClientCache();
+    const screen = mountCodexScreen(host);
+
+    assert.equal(host.querySelectorAll('progress.loading-spinner').length, 2);
+    assert.equal(host.querySelector('.codex-tree-empty'), null);
+    assert.equal(host.querySelector('.codex-empty-stage'), null);
+
+    resolveList(
+      jsonRes({
+        entries: [{ id: 'codex:article:one', kind: 'article', title: 'One', blocks: [] }],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(typeof resolveDetail, 'function');
+    assert.ok(host.querySelector('progress.loading-spinner'));
+    assert.equal(host.querySelector('.codex-empty-stage'), null);
+    assert.equal(host.querySelector('.codex-tab-body'), null);
+
+    resolveDetail(
+      jsonRes({
+        entry: { id: 'codex:article:one', kind: 'article', title: 'One', blocks: [] },
+        backlinks: [],
+      })
+    );
+    await screen.ready;
+    assert.equal(host.querySelector('progress.loading-spinner'), null);
+    assert.ok(host.querySelector('.codex-tab-body'));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
 test('mountCodexScreen renders 2-column layout, visibility eye toggle, header map button, nested tree, and map/board viewports', async () => {
   const dom = installMockDom();
   const doc = dom.document;
@@ -329,7 +422,7 @@ test('mountCodexScreen renders 2-column layout, visibility eye toggle, header ma
         id: 'b_rich',
         kind: 'paragraph',
         locked: true,
-        text: '*I smile.* "Hello, {{user}}." Techniques: (1) Box breathing—inhale 4, (2) 4-7-8 breathing.',
+        text: '**Lead Label:** *I smile.* "Hello, {{user}}." Techniques: (1) Box breathing—inhale 4, (2) 4-7-8 breathing.',
         visibility: ['public'],
       },
     ];
@@ -344,7 +437,10 @@ test('mountCodexScreen renders 2-column layout, visibility eye toggle, header ma
     assert.ok(richHost.querySelector('.codex-emdash'));
     assert.ok(richHost.querySelector('.codex-placeholder-token'));
     assert.equal(richHost.querySelectorAll('.codex-rendered-list li').length, 2);
+    assert.equal(richHost.querySelector('.codex-lead-label strong').textContent, 'Lead Label:');
+    assert.equal(richHost.querySelector('.codex-lead-label').textContent.includes('*'), false);
     assert.equal(richHost.querySelector('.codex-block-add-bar'), null);
+    assert.equal(richHost.querySelector('.codex-format-toolbar'), null);
     assert.equal(richHost.querySelector('.codex-block-italic-btn'), null);
     assert.equal(richHost.querySelector('.codex-block-delete.is-locked').disabled, true);
 

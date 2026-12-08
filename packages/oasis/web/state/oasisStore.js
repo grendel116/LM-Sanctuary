@@ -467,12 +467,16 @@ export async function refreshModelingStatus() {
   }
 }
 
-export async function startModelingService(service, withBlender = false) {
+export async function startModelingService(service, withBlender = false, headless = false) {
   oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
   try {
     await apiJson('/api/oasis/modeling/start', {
       method: 'POST',
-      body: JSON.stringify({ service, with_blender: Boolean(withBlender) }),
+      body: JSON.stringify({
+        service,
+        with_blender: Boolean(withBlender),
+        headless: Boolean(headless),
+      }),
     });
     return await refreshModelingStatus();
   } catch (err) {
