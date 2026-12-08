@@ -42,6 +42,14 @@ def verify_in_process_architecture_and_cleanup() -> None:
     assert not (SANCTUARY_DIR / "tools" / "openhands_worker.py").exists()
     assert not (SANCTUARY_DIR / "tools" / "openhands_job.py").exists()
     assert "re" not in openhands_harness.__dict__
+    openhands_harness.register_sanctuary_openhands_tools()
+    from openhands.sdk.llm.mixins import fn_call_converter as _fcc
+
+    example = _fcc.IN_CONTEXT_LEARNING_EXAMPLE_PREFIX(
+        [{"type": "function", "function": {"name": "terminal"}}]
+    )
+    assert "<function=terminal>" in example
+    assert "START OF EXAMPLE" not in example
 
     lc_src = (PACKAGES_DIR / "shell" / "utils" / "lifecycle.py").read_text(encoding="utf-8")
     assert "cancel_all_coding_sessions" in lc_src
@@ -237,18 +245,32 @@ def verify_plan_readonly_ask_always_and_isolate_worktree() -> None:
                         }],
                     }
             else:
-                msg = {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [{
-                        "id": "i1",
-                        "type": "function",
-                        "function": {
-                            "name": "finish",
-                            "arguments": json.dumps({"message": "Isolated check complete."}),
-                        },
-                    }],
-                }
+                if tool_count == 0:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "i0",
+                            "type": "function",
+                            "function": {
+                                "name": "terminal",
+                                "arguments": json.dumps({"command": "git status --short"}),
+                            },
+                        }],
+                    }
+                else:
+                    msg = {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "i1",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Isolated check complete."}),
+                            },
+                        }],
+                    }
 
             raw = json.dumps({
                 "id": "cmpl-1",
@@ -511,8 +533,8 @@ def verify_local_gguf_non_native_condenser_and_402_bridge() -> None:
             assert local_requests and "tools" not in local_requests[0]
             local_agent = captured_agents[0]
             assert local_agent.llm.native_tool_calling is False
-            assert local_agent.condenser.max_size == 20
-            assert local_agent.condenser.keep_first == 2
+            assert local_agent.condenser.condensers[1].max_size == 10
+            assert local_agent.condenser.condensers[1].keep_first == 2
             assert all(t.name != "task" for t in local_agent.tools)
 
             # 2. Assistant tool_band exposes quest tool without coding tools
@@ -1061,6 +1083,14 @@ def verify_bounded_llm_request_configuration():
 def verify_transient_502_recovery_and_llm_turn_budget():
     assert openhands_harness._is_transient_llm_error("BadGatewayError status_code=502") is True
     assert openhands_harness._is_transient_llm_error("APIError status_code=401") is False
+    assert openhands_harness._is_transient_llm_error("InternalServerError status_code=500") is False
+    assert openhands_harness._is_cloud_baton_downshift_error("APIError status_code=500") is True
+    wrapped_connection_error = (
+        "ConversationRunError: litellm.InternalServerError: "
+        "InternalServerError: OpenAIException - Connection error."
+    )
+    assert openhands_harness._is_transient_llm_error(wrapped_connection_error) is False
+    assert openhands_harness._is_cloud_baton_downshift_error(wrapped_connection_error) is True
 
     tmp = Path(tempfile.mkdtemp(prefix="oh_502_"))
     repo = tmp / "repo"
@@ -1084,20 +1114,25 @@ def verify_transient_502_recovery_and_llm_turn_budget():
                 self.end_headers()
                 self.wfile.write(err)
                 return
-            msg = {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "call_502_fin",
-                        "type": "function",
-                        "function": {
-                            "name": "finish",
-                            "arguments": json.dumps({"message": "Recovered after 502."}),
-                        },
-                    }
-                ],
-            }
+            if state["posts"] == 2:
+                tool_call = {
+                    "id": "call_502_check",
+                    "type": "function",
+                    "function": {
+                        "name": "terminal",
+                        "arguments": json.dumps({"command": "git status --short"}),
+                    },
+                }
+            else:
+                tool_call = {
+                    "id": "call_502_fin",
+                    "type": "function",
+                    "function": {
+                        "name": "finish",
+                        "arguments": json.dumps({"message": "Recovered after 502."}),
+                    },
+                }
+            msg = {"role": "assistant", "content": "", "tool_calls": [tool_call]}
             raw = json.dumps({
                 "id": "chatcmpl-502",
                 "object": "chat.completion",
@@ -1140,7 +1175,7 @@ def verify_transient_502_recovery_and_llm_turn_budget():
                 max_iterations=10,
                 settings_path=str(ps),
             )
-            assert state["posts"] == 2, state["posts"]
+            assert state["posts"] == 3, state["posts"]
             assert out == "Recovered after 502.", out
     finally:
         srv.shutdown()
@@ -1261,8 +1296,8 @@ def verify_timeout_condense_and_graceful_wrapup():
 
     try:
         out_ok, pairs_ok, cap_ok = _run_with_mock_conv(fail_wrapup=False)
-        assert cap_ok["agent"].condenser.max_size == openhands_harness._CLOUD_CONDENSER_MAX_SIZE
-        assert cap_ok["agent"].condenser.keep_first == 4
+        assert cap_ok["agent"].condenser.condensers[1].max_size == 28
+        assert cap_ok["agent"].condenser.condensers[1].keep_first == 4
         assert cap_ok["condense_calls"] == 2, cap_ok["condense_calls"]
         assert cap_ok["switches"] == ["fast_llm"], cap_ok["switches"]
         assert cap_ok["run_calls"] == 3, cap_ok["run_calls"]
@@ -1369,7 +1404,7 @@ def verify_502_condense_and_partial_progress_summary():
                 settings_path=str(ps),
             )
             assert captured["run_calls"] == 3, captured["run_calls"]
-            assert captured["condense_calls"] == 1, captured["condense_calls"]
+            assert captured["condense_calls"] == 0, captured["condense_calls"]
             assert captured["switches"] == ["fast_llm"], captured["switches"]
             assert len(pairs) >= 2
             assert out.startswith("Error: [OpenHands]"), out

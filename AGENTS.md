@@ -44,16 +44,6 @@ argument-hint: Fix, edit, revise, code.
 
 8. **Dense handoffs:** agent-to-agent payloads use compact minified/columnar
    JSON keyed by stable `id` with count `n`—never prose tours.
-
-## Honey Modes & Mechanics
-Apply reflexively; default `full` (user can pin `honey lite|full|ultra`; step up—never down—when brevity risks a bug or extra round-trip).
-- **lite** (`explain`, `how/why`, design/tradeoffs): full explanation; minimum code still applies.
-- **full** (build/fix/refactor, default): terse fragments/lists; answer first.
-- **ultra** (`just/quick/one-liner`, trivial): answer-only + one line naming the main edge case.
-- **Bulk:** generate N similar files/cases with a small script instead of typing them out.
-- **Subagents (Lever 3):** minified/columnar JSON (`{"c":[...],"r":[...],"n":N}`); aggregate/sort/count in code; keep auth/money/migrations/deletes explicit.
-- **Input (Lever 3b):** grep declarations/outlines before reading bodies.
-- **Loops:** pace `<270s` (warm cache) or `≥1200s` (amortized miss)—never `~300s`; short-circuit unchanged ticks; stop once the exit condition holds.
 </rules>
 
 
@@ -85,12 +75,4 @@ Apply reflexively; default `full` (user can pin `honey lite|full|ultra`; step up
 
 ## Sensitive Data & Vault Security Rule (Mandatory)
 - **Put all sensitive data in the vault**: All credentials, social OAuth/session tokens, API keys (`GREENPT_API_KEY`, etc.), private bookmarks, post drafts, chat session histories (`sessions/*.json`), personal journals (`journals.json`), quests (`quest_log.json`), and private databank documents (`databank.json`) MUST be stored encrypted via Sanctuary's vault (`packages/shell/vault/keepassxc_client.py` / `social_vault.py` / `packages/sanctuary/utils/session_data.py`).
-- **No plaintext fallback or cache leaks**: Never store secrets in `.env` or `project_settings.json` when the `.kdbx` vault is active, never cache plaintext chat/journal/secret data in browser IndexedDB (`packages/shell/web/storage/nativeStore.js`) when `.kdbx` mode is enabled, and always fail closed (`VaultLockedError` -> HTTP `503 {"locked": true}`, empty chat view with disabled composer, and disabled/grayed-out social post actions) until the vault is unlocked.
-## Zero-Cost Mode (Budget $0)
-When the API budget is $0, the harness shifts to a "Zero-Cost Loop" to maximize local execution and minimize context retrieval.
-
-1.  **Direct Execution**: Skip the "plan then execute" separation. Execute terminal commands directly.
-2.  **Output-Driven Verification**: Only read `stdout`/`stderr` of commands. If a command fails, fix the specific error (e.g., syntax, undefined name) based on the output. Do not re-read source files unless the error is a syntax error or undefined name.
-3.  **Atomic Push**: Combine `git add .`, `git commit -m "..."`, and `git push` into a single shell chain to reduce turns.
-4.  **Compaction Intervals**: Increase the frequency of context compaction/summary to keep the work within the context window and retrievable for re-evaluation.
-
+- **No fallback or cache leaks**: Never store secrets in `.env` or `project_settings.json` when the `.kdbx` vault is active, never cache plaintext chat/journal/secret data in browser IndexedDB (`packages/shell/web/storage/nativeStore.js`) when `.kdbx` mode is enabled, and always fail closed (`VaultLockedError` -> HTTP `503 {"locked": true}`, empty chat view with disabled composer, and disabled/grayed-out social post actions) until the vault is unlocked.

@@ -103,20 +103,32 @@ class HoneyHarnessTests(unittest.TestCase):
         expanded = honey.expand_compressed_output(full_view)
         self.assertEqual(len(expanded.splitlines()), 34)
 
-    def test_terminal_executor_applies_honey_compression(self) -> None:
+    def test_terminal_observation_applies_honey_at_llm_boundary(self) -> None:
         executor = openhands_harness.GitBashTerminalExecutor(working_dir=str(REPO_ROOT))
         py_cmd = (
             f'"{openhands_harness.workspace_python(str(REPO_ROOT))}" -c '
-            '"for i in range(30): print(f\'\\x1b[33m12:00:{i:02d} ok item\\x1b[0m\')"'
+            '"for i in range(80): print(f\'\\x1b[33m12:00:{i:02d} ok item\\x1b[0m\')"'
         )
         tok = honey.set_active_honey_mode("full")
         try:
             obs = executor(TerminalAction(command=py_cmd))
+            from openhands.sdk.event import ObservationEvent
+
+            event = ObservationEvent(
+                id="event-honey-terminal",
+                observation=obs,
+                action_id="action-honey-terminal",
+                tool_name="terminal",
+                tool_call_id="call-honey-terminal",
+            )
+            message = openhands_harness._compact_observation_event(event).to_llm_message()
         finally:
             honey.reset_active_honey_mode(tok)
         self.assertFalse(obs.is_error)
-        self.assertIn("⟨×30⟩", obs.text)
-        self.assertNotIn("\x1b[", obs.text)
+        inline = "".join(item.text for item in message.content if hasattr(item, "text"))
+        self.assertIn("⟨×80⟩", inline)
+        self.assertNotIn("\x1b[", inline)
+        self.assertIn("event-honey-terminal", inline)
 
     def test_builtin_subagents_have_lever3_contracts(self) -> None:
         by_name = {spec["name"]: spec["system_prompt"] for spec in openhands_harness._SANCTUARY_BUILTIN_SUBAGENTS}
@@ -127,6 +139,7 @@ class HoneyHarnessTests(unittest.TestCase):
 
     def test_run_coding_turn_injects_honey_and_resets_contextvar(self) -> None:
         captured_contexts: list[str] = []
+        captured_personas: list[str | None] = []
 
         class _FakeConversation:
             def __init__(self, **kwargs):
@@ -169,8 +182,19 @@ class HoneyHarnessTests(unittest.TestCase):
                 mock.patch.object(openhands_harness, "build_openhands_llms", return_value=(fake_llm, fake_llm, fake_llm)),
                 mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
                 mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
-                mock.patch.object(openhands_harness, "Agent", side_effect=lambda **kw: SimpleNamespace(**kw)),
-                mock.patch.object(openhands_harness, "LLMSummarizingCondenser", return_value=None),
+                mock.patch.object(
+                    openhands_harness,
+                    "Agent",
+                    side_effect=lambda **kw: (
+                        captured_personas.append(kw.get("persona")) or SimpleNamespace(**kw)
+                    ),
+                ),
+                mock.patch.object(
+                    openhands_harness.program_config,
+                    "compile_coding_voice_instructions",
+                    return_value="# NATIVE PROGRAM PERSONA",
+                ),
+                mock.patch.object(openhands_harness, "_build_compaction_pipeline", return_value=None),
                 mock.patch.object(openhands_harness, "Conversation", _FakeConversation),
                 mock.patch.object(openhands_harness, "get_agent_final_response", return_value="done"),
             ):
@@ -178,8 +202,10 @@ class HoneyHarnessTests(unittest.TestCase):
                     "Fix the parser",
                     path=str(REPO_ROOT),
                     settings_path=str(ps),
+                    is_plan_turn=True,
                 )
                 self.assertEqual(txt, "done")
+                self.assertTrue(captured_personas[-1].startswith("# NATIVE PROGRAM PERSONA"))
                 self.assertIn("HONEY DISCIPLINE", captured_contexts[-1])
                 self.assertIn("Repo map (reuse before writing):", captured_contexts[-1])
 
@@ -187,11 +213,99 @@ class HoneyHarnessTests(unittest.TestCase):
                     "honey off — Fix the parser",
                     path=str(REPO_ROOT),
                     settings_path=str(ps),
+                    is_plan_turn=True,
                 )
                 self.assertEqual(txt_off, "done")
                 self.assertNotIn("HONEY DISCIPLINE", captured_contexts[-1])
                 self.assertNotIn("Repo map (reuse before writing):", captured_contexts[-1])
                 self.assertEqual(honey.get_active_honey_mode(), honey.DEFAULT_HONEY_MODE)
+
+    def test_coding_turn_rejects_unverified_plain_text(self) -> None:
+        from openhands.sdk import LLM
+
+        sent_messages: list[str] = []
+
+        class _FakeConversation:
+            def __init__(self, **_kwargs):
+                self.state = SimpleNamespace(
+                    execution_status=openhands_harness.ConversationExecutionStatus.FINISHED,
+                    events=[],
+                    walk_back=lambda: [],
+                )
+
+            def set_confirmation_policy(self, _policy):
+                pass
+
+            def send_message(self, message):
+                sent_messages.append(message)
+                self.state.execution_status = (
+                    openhands_harness.ConversationExecutionStatus.FINISHED
+                )
+
+            def run(self):
+                pass
+
+            def close(self):
+                pass
+
+        fake_cfg = {
+            "is_local": True,
+            "api_key": "local",
+            "base_url": "http://127.0.0.1:1234/v1",
+            "raw_model": "local-llm",
+            "litellm_model": "openai/local-llm",
+            "fast_litellm_model": "",
+            "security_preset": "auto",
+            "routing_policy": "local_only",
+        }
+        fake_llm = LLM(
+            model="openai/local-llm",
+            api_key="local",
+            base_url="http://127.0.0.1:1234/v1",
+            native_tool_calling=False,
+            stream=False,
+            max_input_tokens=16384,
+        )
+        with (
+            mock.patch.object(openhands_harness, "resolve_v1_config", return_value=fake_cfg),
+            mock.patch.object(
+                openhands_harness,
+                "build_openhands_llms",
+                return_value=(fake_llm, fake_llm, fake_llm),
+            ),
+            mock.patch.object(
+                openhands_harness.program_config,
+                "compile_coding_voice_instructions",
+                return_value="# PERSONA",
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Agent", side_effect=lambda **kw: SimpleNamespace(**kw)),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConversation),
+            mock.patch.object(openhands_harness, "_write_trajectory_log"),
+            mock.patch.object(
+                openhands_harness,
+                "get_agent_final_response",
+                return_value="I ran git status and committed everything.",
+            ),
+            mock.patch.object(
+                __import__(
+                    "sanctuary.adapters.vram_orchestrator",
+                    fromlist=["vram_orchestrator"],
+                ),
+                "start_llm",
+                return_value=True,
+            ),
+        ):
+            text, pairs = openhands_harness.run_coding_turn(
+                "Commit the AGENTS.md change",
+                path=str(REPO_ROOT),
+                gear="local",
+                settings_path=str(REPO_ROOT / "packages/sanctuary/variables/project_settings.json"),
+            )
+        self.assertEqual(pairs, [])
+        self.assertIn("produced no tool calls", text)
+        self.assertEqual(sum("No workspace tool" in msg for msg in sent_messages), 2)
 
 
 if __name__ == "__main__":

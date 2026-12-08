@@ -26,11 +26,20 @@ from typing import Any
 from pydantic import Field, model_validator
 
 from openhands.sdk import LLM, Agent, AgentContext, Conversation, Tool, register_tool
-from openhands.sdk.context.condenser import LLMSummarizingCondenser
+from openhands.sdk.context.view import View
+from openhands.sdk.context.condenser import LLMSummarizingCondenser, PipelineCondenser
+from openhands.sdk.context.condenser.base import CondenserBase
 from openhands.sdk.conversation.response_utils import get_agent_final_response
 from openhands.sdk.conversation.state import ConversationExecutionStatus, ConversationState
-from openhands.sdk.event import ActionEvent, ObservationEvent, UserRejectObservation
+from openhands.sdk.event import (
+    ActionEvent,
+    LLMConvertibleEvent,
+    MessageEvent,
+    ObservationEvent,
+    UserRejectObservation,
+)
 from openhands.sdk.event.ask_user import answer_message_text, find_pending_ask_back
+from openhands.sdk.llm import Message, TextContent
 from openhands.sdk.security.confirmation_policy import AlwaysConfirm, NeverConfirm
 from openhands.sdk.subagent import (
     agent_definition_to_factory,
@@ -84,6 +93,7 @@ _RESULT_EVENT_TYPES: tuple[type[Any], ...] = tuple(
 )
 
 from sanctuary.core import honey, program_config, v1_client
+from sanctuary.core.transmission import has_explicit_coding_action
 from shell.paths import OASIS_DIR, SANCTUARY_DATA_DIR
 from shell.utils import lifecycle
 from sanctuary.variables.settings import (
@@ -92,7 +102,17 @@ from sanctuary.variables.settings import (
 )
 
 DEFAULT_OPENHANDS_MODEL = "glm-5.3"
-_MAX_CMD_OUTPUT_CHARS = 12000
+_MAX_CMD_OUTPUT_CHARS = 1500
+_RAW_EVENT_LOG_DIR = Path(".openhands") / "raw_logs"
+_CMD_LOG_FILTER_LINES = 150
+_CMD_LOG_FILTER_TOKENS = (
+    "error",
+    "fail",
+    "exception",
+    "traceback",
+    "passed",
+    "failed",
+)
 _PROJECT_SETTINGS_PATH = os.path.join(SANCTUARY_DIR, "variables", "project_settings.json")
 _PERSISTENCE_ROOT = str(SANCTUARY_DATA_DIR / "state" / "openhands" / "conversations")
 
@@ -211,39 +231,275 @@ def _normalize_bash_venv_prefix(cmd: str, root: str = "") -> str:
     return f"{head}{tail}"
 
 
-_HARNESS_TRACES_DIR = SANCTUARY_DATA_DIR / "logs" / "harness_traces"
-_HARNESS_SPILL_DIR = _HARNESS_TRACES_DIR / "spill"
+def _validate_raw_event_id(event_id: str | int) -> str:
+    clean = str(event_id).strip()
+    if (
+        not clean
+        or len(clean) > 128
+        or not all(ch.isalnum() or ch in ("-", "_") for ch in clean)
+    ):
+        raise ValueError(f"Invalid event_id: {event_id!r}")
+    return clean
 
 
-def _spill_or_keep(
-    text: str,
-    label: str = "output",
-    *,
-    limit_chars: int = _MAX_CMD_OUTPUT_CHARS,
-    spill_dir: str | Path | None = None,
-) -> str:
-    """Truncate oversized tool output at the boundary and spill full text to disk."""
-    raw = str(text or "")
-    if len(raw) <= limit_chars:
-        return raw
-    head_len = int(limit_chars * 0.60)
-    tail_len = int(limit_chars * 0.35)
-    omitted = len(raw) - (head_len + tail_len)
-    saved_note = ""
-    try:
-        sdir = Path(spill_dir) if spill_dir is not None else _HARNESS_SPILL_DIR
-        sdir.mkdir(parents=True, exist_ok=True)
-        safe_lbl = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in str(label or "output"))[:40]
-        spill_path = sdir / f"{safe_lbl}_{int(time.time() * 1000)}_{os.getpid()}.txt"
-        spill_path.write_text(raw, encoding="utf-8")
-        saved_note = f"; full output saved to {spill_path}"
-    except Exception:
-        saved_note = ""
-    return f"{raw[:head_len]}\n\n... [{omitted} chars omitted{saved_note}] ...\n\n{raw[-tail_len:]}"
+def _raw_event_log_path(workspace: str | Path, event_id: str | int) -> Path:
+    return Path(workspace).resolve() / _RAW_EVENT_LOG_DIR / f"{_validate_raw_event_id(event_id)}.txt"
 
 
-def _truncate_cmd_output(text: str) -> str:
-    return _spill_or_keep(text, label="cmd", limit_chars=_MAX_CMD_OUTPUT_CHARS)
+def _event_raw_output(event: Any) -> tuple[str, Observation] | None:
+    if not isinstance(event, ObservationEvent):
+        return None
+    obs = event.observation
+    if isinstance(obs, TerminalObservation):
+        return str(obs.text or ""), obs
+    if isinstance(obs, FileEditorObservation) and obs.command == "view":
+        return str(obs.text or ""), obs
+    return None
+
+
+def _offload_observation_event(event: Any, workspace: str | Path) -> Path | None:
+    raw_result = _event_raw_output(event)
+    if raw_result is None:
+        return None
+    raw, obs = raw_result
+    inline_size = len(raw)
+    if isinstance(obs, TerminalObservation):
+        inline_size += len(_terminal_metadata_text(obs))
+    line_count = len(raw.splitlines())
+    if (
+        inline_size <= _MAX_CMD_OUTPUT_CHARS
+        and line_count <= _CMD_LOG_FILTER_LINES
+    ):
+        return None
+    path = _raw_event_log_path(workspace, event.id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw, encoding="utf-8")
+    return path
+
+
+def _compact_inline_output(text: str, event_id: str | int) -> str:
+    note = (
+        f"\n[Full output: {_RAW_EVENT_LOG_DIR.as_posix()}/{_validate_raw_event_id(event_id)}.txt; "
+        "use `file_editor` with `command=\"view\"` and `view_range` to inspect it.]"
+    )
+    if len(text) + len(note) <= _MAX_CMD_OUTPUT_CHARS:
+        return text + note
+    marker = "\n... [middle omitted] ...\n"
+    available = max(0, _MAX_CMD_OUTPUT_CHARS - len(note) - len(marker))
+    head_chars = (available + 1) // 2
+    tail_chars = available - head_chars
+    return text[:head_chars] + marker + (text[-tail_chars:] if tail_chars else "") + note
+
+
+def _terminal_metadata_text(obs: TerminalObservation) -> str:
+    lines: list[str] = []
+    if obs.metadata.working_dir:
+        lines.append(f"[Current working directory: {obs.metadata.working_dir}]")
+    if obs.metadata.py_interpreter_path:
+        lines.append(f"[Python interpreter: {obs.metadata.py_interpreter_path}]")
+    if obs.metadata.exit_code != -1:
+        lines.append(f"[Command finished with exit code {obs.metadata.exit_code}]")
+    return "\n" + "\n".join(lines) if lines else ""
+
+
+def _compact_observation_event(event: ObservationEvent) -> ObservationEvent:
+    raw_result = _event_raw_output(event)
+    if raw_result is None:
+        return event
+    raw, obs = raw_result
+    lines = raw.splitlines()
+    metadata = _terminal_metadata_text(obs) if isinstance(obs, TerminalObservation) else ""
+    if len(raw) + len(metadata) <= _MAX_CMD_OUTPUT_CHARS and len(lines) <= _CMD_LOG_FILTER_LINES:
+        return event
+
+    display = raw
+    if isinstance(obs, TerminalObservation) and len(lines) > _CMD_LOG_FILTER_LINES:
+        matched = [
+            f"L{line_no}: {line}"
+            for line_no, line in enumerate(lines, 1)
+            if _line_matches_log_filter(line)
+        ]
+        body = "\n".join(matched) if matched else "[No matching error/failure/pass lines.]"
+        display = (
+            f"[Locally filtered {len(lines)}-line terminal output; "
+            f"retained {len(matched)} matching lines.]\n{body}"
+        )
+    elif isinstance(obs, TerminalObservation):
+        display, _, _ = honey.compress_terminal_output(raw)
+    display = display.rstrip() + metadata
+    if obs.is_error:
+        display = Observation.ERROR_MESSAGE_HEADER + display
+    compact_obs = obs.model_copy(
+        update={"content": [TextContent(text=_compact_inline_output(display, event.id))]}
+    )
+    return event.model_copy(update={"observation": compact_obs})
+
+
+class StateVectorObservationEvent(LLMConvertibleEvent):
+    """Ephemeral environment event pinning deterministic coding state near the objective."""
+
+    state_text: str
+    source: str = "environment"
+
+    def to_llm_message(self) -> Message:
+        return Message(role="user", content=[TextContent(text=self.state_text)])
+
+
+def _message_event_text(event: MessageEvent) -> str:
+    return " ".join(
+        part.text.strip()
+        for part in event.llm_message.content
+        if isinstance(part, TextContent) and part.text.strip()
+    ).strip()
+
+
+def _changed_line_ranges(old_content: str | None, new_content: str | None) -> str:
+    old_lines = (old_content or "").splitlines()
+    new_lines = (new_content or "").splitlines()
+    ranges: list[str] = []
+    for tag, _old_start, _old_end, new_start, new_end in difflib.SequenceMatcher(
+        None, old_lines, new_lines
+    ).get_opcodes():
+        if tag == "equal":
+            continue
+        start = max(1, new_start + 1)
+        end = max(start, new_end)
+        ranges.append(f"L{start}" if start == end else f"L{start}-{end}")
+    return ",".join(ranges) if ranges else "L1"
+
+
+def _command_failure_count(output: str) -> int | None:
+    clean = (
+        (output or "")
+        .lower()
+        .replace("=", " ")
+        .replace("(", " ")
+        .replace(")", " ")
+        .replace(",", " ")
+        .replace(":", " ")
+    )
+    words = clean.split()
+    for idx, word in enumerate(words):
+        if word not in ("failed", "failures", "failure"):
+            continue
+        for candidate in (words[idx - 1] if idx else "", words[idx + 1] if idx + 1 < len(words) else ""):
+            try:
+                return int(candidate)
+            except ValueError:
+                continue
+    return None
+
+
+def _line_matches_log_filter(line: str) -> bool:
+    folded = line.casefold()
+    return any(token in folded for token in _CMD_LOG_FILTER_TOKENS)
+
+
+class StateVectorCondenser(CondenserBase):
+    """Deterministic, pinned objective/action-state projection and log prefilter."""
+
+    vector_limit: int = Field(default=7, ge=5, le=7)
+    keep_first: int = Field(default=2, ge=0)
+    objective: str = ""
+    recent_vectors: list[str] = Field(default_factory=list)
+    seen_vector_event_ids: set[str] = Field(default_factory=set)
+
+    def _extract_action_vectors(self, view: View) -> None:
+        actions = {
+            event.id: event
+            for event in view.events
+            if isinstance(event, ActionEvent) and event.action is not None
+        }
+        for event in view.events:
+            if event.id in self.seen_vector_event_ids or not isinstance(event, ObservationEvent):
+                continue
+            action_event = actions.get(event.action_id)
+            if action_event is None:
+                continue
+            vector: str | None = None
+            if isinstance(action_event.action, FileEditorAction):
+                action = action_event.action
+                obs = event.observation
+                if action.command != "view" and isinstance(obs, FileEditorObservation):
+                    path = str(obs.path or action.path or "").replace("\\", "/")
+                    detail = (
+                        "FAILED"
+                        if obs.is_error
+                        else _changed_line_ranges(obs.old_content, obs.new_content)
+                    )
+                    vector = f"[EDIT] {path} ({detail}) | REF: {event.id}"
+            elif isinstance(action_event.action, TerminalAction):
+                action = action_event.action
+                obs = event.observation
+                if isinstance(obs, TerminalObservation):
+                    command = " ".join(str(action.command or "").split()).replace("`", "'")
+                    failure_count = _command_failure_count(obs.text)
+                    failure_suffix = (
+                        f" ({failure_count} failed)" if failure_count is not None else ""
+                    )
+                    vector = (
+                        f"[CMD] `{command}` -> EXIT: {obs.exit_code}{failure_suffix} "
+                        f"| REF: {event.id}"
+                    )
+            if vector is not None:
+                self.seen_vector_event_ids.add(event.id)
+                self.recent_vectors.append(vector)
+                self.recent_vectors = self.recent_vectors[-self.vector_limit :]
+
+    def _sync_state(self, view: View) -> None:
+        if not self.objective:
+            initial_user = next(
+                (
+                    event
+                    for event in view.events
+                    if isinstance(event, MessageEvent) and event.source == "user"
+                ),
+                None,
+            )
+            if initial_user is not None:
+                self.objective = " ".join(_message_event_text(initial_user).split())
+        self._extract_action_vectors(view)
+        self.recent_vectors = self.recent_vectors[-self.vector_limit :]
+
+    def _state_text(self) -> str:
+        objective = self.objective or "[No initial user objective available]"
+        vectors = "\n".join(f"- {vector}" for vector in self.recent_vectors) or "- (none)"
+        return (
+            "=== GOAL STATE ===\n"
+            f"OBJECTIVE: {objective}\n"
+            "RECENT VECTORS:\n"
+            f"{vectors}"
+        )
+
+    def _pin_state(self, view: View) -> View:
+        self._sync_state(view)
+        events = [
+            _compact_observation_event(event)
+            for event in view.events
+            if not isinstance(event, StateVectorObservationEvent)
+        ]
+        safe_view = View(
+            events=events,
+            unhandled_condensation_request=view.unhandled_condensation_request,
+        )
+        try:
+            insert_at = safe_view.manipulation_indices.find_next(self.keep_first)
+        except ValueError:
+            insert_at = len(events)
+        events.insert(
+            insert_at,
+            StateVectorObservationEvent(
+                id="sanctuary-state-vector-observation",
+                state_text=self._state_text(),
+            ),
+        )
+        return View(
+            events=events,
+            unhandled_condensation_request=view.unhandled_condensation_request,
+        )
+
+    def condense(self, view: View, agent_llm: LLM | None = None) -> View:
+        return self._pin_state(view)
 
 
 def _path_within_roots(candidate: str, roots: Sequence[str]) -> bool:
@@ -401,8 +657,7 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
             if new_pwd and os.path.isdir(new_pwd) and _path_within_roots(new_pwd, self._allowed_roots):
                 self._cwd = os.path.abspath(new_pwd)
 
-        compressed_text, _, _ = honey.compress_terminal_output(text.strip())
-        out_text = _truncate_cmd_output(compressed_text)
+        out_text = text.strip()
         exit_code = -1 if (cancelled or timed_out) else int(proc.returncode or 0)
         if cancelled:
             out_text = "Cancelled by user."
@@ -429,6 +684,7 @@ def _build_bash_tool_description(working_dir: str) -> str:
         f"Execute a headless {_SHELL_LABEL} command in the workspace.\n"
         "- Pipes (`|`), `&&`, and `cd` (persisted across calls) work normally; pass `reset=true` to reset cwd.\n"
         "- Prefer `file_editor`, `grep`, and `glob` for reading, searching, and editing files.\n"
+        "- Oversized output is stored by event ID and can be read with `file_editor` view ranges.\n"
         f"- `python` on `PATH` points to the workspace venv (`{py_path}`); never use Windows backslashes in Git Bash.\n"
         "- JS tests: `node --test tests/<pkg>/<file>.test.js`; Web build: `node scripts/buildWeb.js`."
     )
@@ -741,20 +997,16 @@ class SanctuaryFileEditorAction(FileEditorAction):
     )
 
 
-_CLOUD_VIEW_MAX_CHARS = 40_000
-
-
 def _format_numbered_lines(lines: list[str], start_line: int = 1) -> str:
     return "\n".join(f"{idx:6d}\t{ln}" for idx, ln in enumerate(lines, start_line))
 
 
 class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObservation]):
-    """Self-resolving FileEditor executor: relative paths, atomic multi-hunk edits, 40KB view, outline, mismatch context."""
+    """Self-resolving FileEditor executor with atomic multi-hunk edits and mismatch context."""
 
-    def __init__(self, working_dir: str, *, view_max_chars: int = _CLOUD_VIEW_MAX_CHARS) -> None:
+    def __init__(self, working_dir: str) -> None:
         self._working_dir = Path(working_dir).resolve()
         self._inner = FileEditorExecutor(workspace_root=str(self._working_dir))
-        self._view_max_chars = max(16_000, int(view_max_chars))
 
     def _resolve_target(self, raw_path: str) -> Path:
         cleaned = str(raw_path or "").strip().strip('"').strip("'").replace("\\", "/")
@@ -889,31 +1141,51 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
                     norm_new = norm_new.replace("\r\n", "\n")
                     updates["new_str"] = norm_new
 
-            if cmd == "view" and not action.view_range and target.is_file():
+            if cmd == "view" and target.is_file():
                 try:
-                    full_text = self._inner.editor.read_file(target)
-                    if len(full_text) <= self._view_max_chars:
-                        numbered = _format_numbered_lines(full_text.splitlines(), 1)
-                        out_txt = f"Here's the result of running `cat -n` on {target}:\n{numbered}"
+                    num_lines = self._inner.editor._count_lines(target)
+                    selected_range = updates.get("view_range", action.view_range)
+                    if selected_range:
+                        start_line, end_line = int(selected_range[0]), int(selected_range[1])
+                        if end_line == -1:
+                            end_line = num_lines
+                        elif end_line > num_lines:
+                            end_line = num_lines
+                            note_prefix += (
+                                f"NOTE: We only show up to {num_lines} since there are only "
+                                f"{num_lines} lines in this file.\n"
+                            )
+                        if end_line >= start_line >= 1:
+                            full_text = self._inner.editor.read_file(
+                                target,
+                                start_line=start_line,
+                                end_line=end_line,
+                            )
+                            numbered = _format_numbered_lines(full_text.split("\n"), start_line)
+                            return FileEditorObservation.from_text(
+                                text=(
+                                    note_prefix
+                                    + f"Here's the result of running `cat -n` on {target}:\n"
+                                    + numbered
+                                ),
+                                command="view",
+                                path=str(target),
+                                prev_exist=True,
+                            )
+                    else:
+                        full_text = self._inner.editor.read_file(target)
+                        numbered = _format_numbered_lines(full_text.split("\n"), 1)
                         return FileEditorObservation.from_text(
-                            text=note_prefix + out_txt,
+                            text=(
+                                note_prefix
+                                + f"Here's the result of running `cat -n` on {target}:\n"
+                                + numbered
+                            ),
                             command="view",
                             path=str(target),
                             prev_exist=True,
                         )
-                    head_lines = full_text[: self._view_max_chars - 2000].splitlines()
-                    numbered = _format_numbered_lines(head_lines, 1)
-                    outline = _extract_file_outline(full_text, start_from_line=len(head_lines) + 1)
-                    out_txt = f"Here's the result of running `cat -n` on {target} (first {len(head_lines)} lines):\n{numbered}\n\n<response clipped>"
-                    if outline:
-                        out_txt += f"\n\n[Structural outline of remaining lines in {target.name}:]\n{outline}"
-                    return FileEditorObservation.from_text(
-                        text=note_prefix + out_txt,
-                        command="view",
-                        path=str(target),
-                        prev_exist=True,
-                    )
-                except Exception:
+                except UnicodeDecodeError:
                     pass
 
             resolved_action = action.model_copy(update=updates)
@@ -2665,13 +2937,40 @@ def _build_assistant_tools(matched_skills: Sequence[str] = (), active_story_mode
         for t_name in _ASSISTANT_SKILL_TOOL_MAP.get(str(skill).strip(), ()):
             if t_name not in names:
                 names.append(t_name)
-    if not names:
-        names = list(_ALL_ASSISTANT_TOOL_NAMES)
     return [Tool(name=n) for n in names]
 
 
 _TOOLS_REGISTERED = False
 _REG_LOCK = threading.Lock()
+
+
+def _compact_non_native_tool_prefix(tools: list[dict[str, Any]]) -> str:
+    names = {
+        str((tool.get("function") or {}).get("name") or "")
+        for tool in tools
+        if isinstance(tool, dict)
+    }
+    if "terminal" in names:
+        example = (
+            "Example only:\n<function=terminal>\n"
+            "<parameter=command>pwd</parameter>\n"
+            "</function>\n"
+        )
+    elif "file_editor" in names:
+        example = (
+            "Example only:\n<function=file_editor>\n"
+            "<parameter=command>view</parameter>\n"
+            "<parameter=path>AGENTS.md</parameter>\n"
+            "</function>\n"
+        )
+    else:
+        example = ""
+    return (
+        "WORKSPACE ACTIONS REQUIRE STRUCTURED FUNCTION CALLS. "
+        "Never describe a command, edit, test, commit, or push as completed "
+        "unless its function result was observed.\n"
+        + example
+    )
 
 
 def register_sanctuary_openhands_tools() -> None:
@@ -2680,12 +2979,13 @@ def register_sanctuary_openhands_tools() -> None:
     with _REG_LOCK:
         if _TOOLS_REGISTERED:
             return
-        # Strip OpenHands' 7,500-char OOC Flask tutorial from non-native tool calling prompts.
         import openhands.sdk.llm.mixins.fn_call_converter as _fcc
 
-        _fcc.IN_CONTEXT_LEARNING_EXAMPLE_PREFIX = lambda _tools: ""
-        _fcc.IN_CONTEXT_LEARNING_EXAMPLE_SUFFIX = ""
-
+        _fcc.IN_CONTEXT_LEARNING_EXAMPLE_PREFIX = _compact_non_native_tool_prefix
+        _fcc.IN_CONTEXT_LEARNING_EXAMPLE_SUFFIX = (
+            "\nEmit one function call and no text after </function>. "
+            "If no function is needed, answer normally.\n"
+        )
         # Ensure built-in OpenHands tool modules are imported before overriding `terminal`/`grep`/`glob`
         _ = (
             FileEditorTool.name,
@@ -2825,8 +3125,23 @@ def _is_offline_connection_error_text(text: str) -> bool:
 
 
 def _is_cloud_baton_downshift_error(text: str) -> bool:
-    """Return True when a pre-tool Cloud gear error is quota/budget exhaustion or network-offline unreachable."""
+    """Return True when a Cloud gear error should be served by the existing local model."""
     if _is_quota_error_text(text):
+        return True
+    low = str(text or "").lower()
+    if any(
+        token in low
+        for token in (
+            "internalservererror",
+            "connection error.",
+            "status_code=401",
+            "status_code=403",
+            "status_code=500",
+            "http 401",
+            "http 403",
+            "http 500",
+        )
+    ):
         return True
     if _is_offline_connection_error_text(text):
         v1_client.mark_endpoint_unreachable()
@@ -2836,7 +3151,6 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
 
 _OPENHANDS_LLM_TIMEOUT_SECONDS = 90
 _OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS = 180
-_CLOUD_CONDENSER_MAX_SIZE = 72
 _TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0, 25.0)
 _TRANSIENT_LLM_TOKENS = (
     "badgatewayerror",
@@ -2873,6 +3187,20 @@ def _is_transient_llm_error(err: Any) -> bool:
         return False
     cls_name = type(err).__name__.lower() if not isinstance(err, str) else ""
     text = f"{cls_name} {err}".lower()
+    if _is_quota_error_text(text) or any(
+        token in text
+        for token in (
+            "internalservererror",
+            "connection error.",
+            "status_code=401",
+            "status_code=403",
+            "status_code=500",
+            "http 401",
+            "http 403",
+            "http 500",
+        )
+    ):
+        return False
     return any(tok in text for tok in _TRANSIENT_LLM_TOKENS)
 
 
@@ -2968,10 +3296,10 @@ def resolve_v1_config(
         fast_litellm_model = ""
         vision_litellm_model = ""
     else:
-        provider = v1_cfg["provider"]
+        provider = v1_cfg.get("provider") or v1_client.detect_v1_provider(base_url)
         preset = v1_client.PROVIDER_ROLE_DEFAULTS.get(provider, {})
-        cfg_fast = v1_cfg["fast_model"]
-        cfg_priv = v1_cfg["private_model"]
+        cfg_fast = v1_cfg.get("fast_model") or ""
+        cfg_priv = v1_cfg.get("private_model") or ""
         cfg_deep = str(settings.get("openhands_model") or "").strip() or os.getenv("OPENHANDS_MODEL", "").strip()
         if provider == "inference_coop" and (not cfg_deep or cfg_deep == DEFAULT_OPENHANDS_MODEL):
             if routing_policy == "private_tee":
@@ -3183,6 +3511,206 @@ def build_openhands_llms(
         active_llm = deep_llm
 
     return active_llm, fast_llm, deep_llm
+
+
+def _build_compaction_pipeline(
+    cfg: dict[str, Any],
+    fast_llm: LLM,
+    *,
+    keep_first: int,
+) -> PipelineCondenser:
+    local_route = bool(
+        cfg.get("is_local")
+        or cfg.get("routing_policy") == "local_only"
+        or v1_client.is_quota_exhausted(cfg.get("api_key"))
+    )
+    max_size = 10 if local_route else 28
+    effective_keep_first = min(keep_first, 3) if local_route else min(keep_first, 4)
+    return PipelineCondenser(
+        condensers=[
+            StateVectorCondenser(keep_first=effective_keep_first),
+            LLMSummarizingCondenser(
+                llm=fast_llm,
+                max_size=max_size,
+                keep_first=effective_keep_first,
+            ),
+        ]
+    )
+
+
+def _history_artifact(msg: Any) -> bool:
+    if not isinstance(msg, dict):
+        return False
+    msg_id = str(msg.get("id") or "")
+    return (
+        msg_id.startswith(("itm_", "tool_"))
+        or str(msg.get("text") or "").startswith("[Tool Response from")
+    )
+
+
+def _prior_coding_files(history: Sequence[dict[str, Any]]) -> list[str]:
+    files: list[str] = []
+    for message in history:
+        for call in message.get("tool_calls") or ():
+            if not isinstance(call, dict) or call.get("type") != "call":
+                continue
+            args = call.get("args") or {}
+            path = str(args.get("path") or args.get("file_path") or "").strip()
+            if path and path not in files:
+                files.append(path)
+    return files[-20:]
+
+
+def _compile_turn_input(
+    request: str,
+    *,
+    history: Sequence[dict[str, Any]],
+    coding: bool,
+    continuation: bool,
+    memory_context: str,
+    turn_directive: str,
+    prior_coding_turn: bool,
+    coding_meta: dict[str, Any] | None,
+    prefetched_results: Sequence[tuple[str, dict[str, Any], str]],
+    visual_context: str,
+    matched_skill_context: str,
+) -> tuple[str, str]:
+    from sanctuary.core import plan_state
+
+    visible = [
+        message
+        for message in history
+        if isinstance(message, dict)
+        and message.get("role") in ("user", "program")
+        and not _history_artifact(message)
+        and not str(message.get("id") or "").startswith(("sys_", "port_", "quest_"))
+    ]
+    current_id = str(visible[-1].get("id") or "") if visible else ""
+    if current_id and not continuation:
+        visible = visible[:-1]
+
+    prior = []
+    last_program_index = max(
+        (idx for idx, item in enumerate(visible) if item.get("role") == "program"),
+        default=-1,
+    )
+    for idx, message in enumerate(visible):
+        role = "user" if message.get("role") == "user" else "assistant"
+        raw_text = (
+            message.get("technical_summary") or message.get("text") or ""
+            if coding and role == "assistant"
+            else message.get("text") or ""
+        )
+        text = program_config.replace_placeholders(str(raw_text).strip())
+        if not text:
+            continue
+        if coding and role == "assistant" and message.get("tool_calls"):
+            paired: dict[str, dict[str, Any]] = {}
+            for call in message["tool_calls"]:
+                if not isinstance(call, dict) or call.get("name") == "finish":
+                    continue
+                call_id = str(call.get("id") or len(paired))
+                slot = paired.setdefault(
+                    call_id,
+                    {"name": str(call.get("name") or ""), "args": {}, "response": ""},
+                )
+                if call.get("type") == "call":
+                    slot["args"] = call.get("args") or {}
+                    slot["name"] = str(call.get("name") or slot["name"])
+                elif call.get("type") == "response":
+                    slot["response"] = str(call.get("response") or "")
+            limit = 1800 if idx == last_program_index else 240
+            summaries = []
+            for slot in paired.values():
+                response = " ".join(slot["response"].split())[:limit]
+                args = slot["args"] if isinstance(slot["args"], dict) else {}
+                args_text = ", ".join(
+                    f"{key}={str(args[key]).strip()[:80]}"
+                    for key in (
+                        "command",
+                        "path",
+                        "file_path",
+                        "form_or_editor_id",
+                        "pattern",
+                        "query",
+                        "url",
+                    )
+                    if str(args.get(key) or "").strip()
+                )[:140]
+                summaries.append(
+                    f"[{slot['name']}({args_text}) => {response}]"
+                    if response
+                    else f"[{slot['name']}({args_text})]"
+                )
+            if summaries:
+                text = f"{text}\n" + "\n".join(
+                    summaries[-12:] if idx == last_program_index else summaries[:4]
+                )
+        cap = 8000 if idx == last_program_index else 2400
+        prior.append(f"{role}: {text[:cap]}")
+
+    keep = 4 if coding else 10
+    prefix = []
+    if memory_context.strip():
+        prefix.append("Recent relationship and memory context:\n" + memory_context.strip())
+    if prior:
+        prefix.append("Recent conversation context:\n" + "\n\n".join(prior[-keep:]))
+    if coding:
+        files = _prior_coding_files(history)
+        if files:
+            prefix.append("Previously edited/inspected files: " + ", ".join(files))
+        if prior_coding_turn and coding_meta:
+            handoff = plan_state.format_last_coding_turn_block(coding_meta)
+            if handoff:
+                prefix.append(handoff)
+        if coding_meta and (
+            plan_state.has_active_plan(coding_meta)
+            or bool(coding_meta.get("proceed"))
+        ):
+            state = plan_state.format_coding_state_block(coding_meta)
+            if state:
+                prefix.append(state)
+    if not coding and matched_skill_context:
+        prefix.append(matched_skill_context)
+    if prefetched_results:
+        prefix.append(
+            "\n\n".join(
+                f"[Prefetched {name} ({args.get('url', '')})]\n{output[:3000]}"
+                for name, args, output in prefetched_results
+            )
+        )
+    if visual_context:
+        prefix.append(visual_context)
+
+    current = program_config.replace_placeholders(request)
+    if continuation and coding:
+        current = (
+            "Your previous coding turn stopped before finishing. Review the context above, "
+            "complete the user's request with the required tool calls, then call `finish`."
+        )
+    initial = "\n\n".join(
+        part
+        for part in (
+            "\n\n".join(prefix),
+            "Current request:\n" + current,
+            turn_directive.strip(),
+        )
+        if part
+    )
+    followup = "\n\n".join(
+        part
+        for part in (
+            visual_context,
+            "\n\n".join(
+                f"[Prefetched {name}]\n{output[:3000]}"
+                for name, _args, output in prefetched_results
+            ),
+            current,
+            turn_directive.strip(),
+        )
+        if part
+    )
+    return initial, followup
 
 
 # --- Subagents, Skills, & Read-Only Action Policy ---
@@ -3799,6 +4327,7 @@ def run_coding_turn(
     *,
     session_id: str | None = None,
     persona: str = "",
+    program_id: str | None = None,
     path: str = "",
     model: str | None = None,
     tier: str = "deep",
@@ -3818,6 +4347,16 @@ def run_coding_turn(
     followup_instruction: str = "",
     is_revision_turn: bool = False,
     reuse_session: bool = True,
+    conversation_history: Sequence[dict[str, Any]] = (),
+    memory_context: str = "",
+    turn_directive: str = "",
+    prior_coding_turn: bool = False,
+    coding_meta: dict[str, Any] | None = None,
+    prefetched_results: Sequence[tuple[str, dict[str, Any], str]] = (),
+    visual_context: str = "",
+    image_data_url: str = "",
+    matched_skill_records: Sequence[dict[str, Any]] = (),
+    is_continuation: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run an in-process OpenHands Conversation as the active Program and return `(final_text, tool_pairs)`."""
     from sanctuary.tools import tools as tools_mod
@@ -3828,6 +4367,11 @@ def run_coding_turn(
         return "Error: Empty instruction.", []
 
     eff_band = "assistant" if tool_band == "assistant" else "coding"
+    requires_workspace_action = bool(
+        eff_band == "coding"
+        and not is_plan_turn
+        and has_explicit_coding_action(task_query.strip() or clean_task)
+    )
     raw_gear = (gear or tier or "deep").strip().lower()
     if raw_gear == "deep_plan":
         eff_gear = "deep"
@@ -3836,6 +4380,27 @@ def run_coding_turn(
         eff_gear = raw_gear
     else:
         eff_gear = "deep"
+
+    previous_message_ts = next(
+        (
+            float(message["timestamp"])
+            for message in reversed(conversation_history)
+            if isinstance(message, dict)
+            and message.get("timestamp") is not None
+        ),
+        None,
+    )
+    matched_skill_context = ""
+    if eff_band != "coding" and matched_skill_records:
+        from sanctuary.core.skill_retriever import format_skill_records
+
+        matched_skill_context = format_skill_records(matched_skill_records)
+    if not persona.strip():
+        persona = program_config.compile_runtime_instructions(
+            program_id,
+            coding=eff_band == "coding",
+            previous_message_ts=previous_message_ts,
+        )
 
     if eff_band == "assistant":
         cwd = SANCTUARY_DIR if os.path.isdir(SANCTUARY_DIR) else os.getcwd()
@@ -3855,6 +4420,49 @@ def run_coding_turn(
         host = cfg.get("base_url") or "configured /v1 endpoint"
         reason = cfg.get("key_unavailable_reason") or "no Cloud API key configured"
         return f"Error: [OpenHands · {host}] {reason}", []
+
+    if image_data_url and not cfg.get("is_local") and cfg.get("api_key"):
+        try:
+            visual = v1_client.chat_completion_step(
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "Summarize all visible UI elements, exact labels, layout alignment, "
+                                    "and anomalies for a software engineer in at most 120 words."
+                                ),
+                            },
+                            {"type": "image_url", "image_url": {"url": image_data_url}},
+                        ],
+                    }
+                ],
+                tier="vision",
+                max_tokens=320,
+            )
+            summary = str((visual or {}).get("content") or "").strip()
+            if summary:
+                visual_context = f"[Attached image visual inspection]\n{summary}"
+        except Exception as exc:
+            return f"Error: [OpenHands] Vision inspection failed: {type(exc).__name__}: {exc}", []
+
+    clean_task, compiled_followup = _compile_turn_input(
+        clean_task,
+        history=conversation_history,
+        coding=eff_band == "coding",
+        continuation=is_continuation,
+        memory_context=memory_context,
+        turn_directive=turn_directive,
+        prior_coding_turn=prior_coding_turn,
+        coding_meta=coding_meta,
+        prefetched_results=prefetched_results,
+        visual_context=visual_context,
+        matched_skill_context=matched_skill_context,
+    )
+    if conversation_history:
+        followup_instruction = compiled_followup
 
     cancel_event = threading.Event()
     if cfg.get("is_local"):
@@ -3922,6 +4530,11 @@ def run_coding_turn(
             Tool(name=HttpProbeTool.name),
             Tool(name=AskUserTool.name),
         ]
+        for tool_name in _ALL_ASSISTANT_TOOL_NAMES:
+            if cfg.get("is_local") and tool_name == GenerateV1ImageTool.name:
+                continue
+            if all(tool.name != tool_name for tool in agent_tools):
+                agent_tools.append(Tool(name=tool_name))
         if _needs_oasis_engine(scope_query):
             agent_tools.append(Tool(name=OasisEngineTool.name))
         if not cfg.get("is_local"):
@@ -3954,7 +4567,9 @@ def run_coding_turn(
             )
         else:
             suffix_parts.append(
+                "Use an actual tool call for every workspace action; never claim commands, edits, commits, tests, or pushes that were not emitted and observed. "
                 "Verify touched code via `terminal` (`" + workspace_python(cwd) + "` / `node --test`), "
+                "Large terminal and file-read results can be retrieved by event-ID path with `file_editor` view ranges. "
                 "Exercise every new UI handler/endpoint in a test (bundling alone does not catch missing ES imports or runtime ReferenceErrors). "
                 "Always use forward slashes in terminal paths (e.g. .venv/Scripts/python.exe, never backslashes). "
                 "rebuild packaged artifacts before `finish` when touched "
@@ -4004,9 +4619,7 @@ def run_coding_turn(
             suffix_parts.append(repo_map)
         if agents_md:
             suffix_parts.append(f"# WORKSPACE AGENTS.MD\n{agents_md}")
-        use_coding_persona = bool(
-            persona and persona.strip() and (eff_band != "coding" or cfg.get("is_local") or is_plan_turn)
-        )
+        use_coding_persona = bool(persona and persona.strip())
         if use_coding_persona:
             suffix_parts.append(
                 "# ASSISTANT IDENTITY & VOICE (MANDATORY)\n"
@@ -4025,23 +4638,18 @@ def run_coding_turn(
             disabled_skills=disabled_skills,
         )
 
-    llm_ctx = int(getattr(active_llm, "max_input_tokens", 0) or 0)
-    if cfg.get("is_local"):
-        condenser: LLMSummarizingCondenser | None = LLMSummarizingCondenser(llm=fast_llm, max_size=20, keep_first=2)
-    elif llm_ctx > 0 and llm_ctx <= 32_768:
-        condenser = LLMSummarizingCondenser(llm=fast_llm, max_size=_CLOUD_CONDENSER_MAX_SIZE, keep_first=4)
-    else:
-        condenser = LLMSummarizingCondenser(llm=fast_llm, max_size=40, keep_first=4)
+    keep_first = 2 if cfg.get("is_local") else 4
+    condenser = _build_compaction_pipeline(
+        cfg,
+        fast_llm,
+        keep_first=keep_first,
+    )
     active_mcp_servers = (
         _resolve_oasis_mcp_config()
         if (eff_band == "coding" and not is_plan_turn and _needs_oasis_mcp(task_query.strip() or clean_task))
         else {}
     )
-    agent_persona = (
-        persona.strip()
-        if (persona and persona.strip() and (eff_band != "coding" or cfg.get("is_local") or is_plan_turn))
-        else None
-    )
+    agent_persona = persona.strip() or None
     agent_kwargs: dict[str, Any] = {
         "llm": active_llm,
         "persona": agent_persona,
@@ -4098,6 +4706,7 @@ def run_coding_turn(
 
     def on_event(event: Any) -> None:
         nonlocal last_error, conversation_error_detail, has_mutated_files, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, assistant_media_output, agent_action_turns, finish_called, total_tool_calls, max_ro_streak_seen, total_tool_errors, tool_cap_nudge_pending, ro_nudge_pending
+        _offload_observation_event(event, cwd)
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
             return
@@ -4317,6 +4926,8 @@ def run_coding_turn(
         bool(cfg.get("is_local")),
         bool(is_plan_turn),
         bool(has_active_plan),
+        str(program_id or ""),
+        persona.strip(),
         mcp_key,
     )
     callback_box: dict[str, Any] = {"fn": on_event}
@@ -4447,7 +5058,7 @@ def run_coding_turn(
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
                         conversation_error_detail = ""
-                    if is_timeout or transient_retries >= 2:
+                    if is_timeout:
                         try:
                             conversation.condense()
                             print("[OpenHands] Condensed conversation history before transient retry.", flush=True)
@@ -4621,17 +5232,44 @@ def run_coding_turn(
             if (
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED
-                and not finish_called
+                and requires_workspace_action
                 and not final_wrapup_attempted
                 and unfinished_exit_nudges < 2
-                and (len(recorded_pairs) > 0 or has_mutated_files or _looks_cut_off_text(final_text))
+                and (
+                    total_tool_calls == 0
+                    or (
+                        not finish_called
+                        and (
+                            len(recorded_pairs) > 0
+                            or has_mutated_files
+                            or _looks_cut_off_text(final_text)
+                        )
+                    )
+                )
             ):
                 unfinished_exit_nudges += 1
-                conversation.send_message(
-                    "You stopped without calling `finish` (your last message ended mid-thought or without a tool call). "
-                    "Do NOT stop early — issue your next tool call to complete the task, or call `finish` with your complete in-character response."
-                )
+                if total_tool_calls == 0:
+                    conversation.send_message(
+                        "No workspace tool has been called. Do not describe commands or file changes as completed. "
+                        "Issue the required tool call now, then call `finish` only after observing its result."
+                    )
+                else:
+                    conversation.send_message(
+                        "You stopped without calling `finish`. Do not summarize unobserved work; "
+                        "issue the next required tool call or call `finish` now."
+                    )
                 continue
+            if (
+                eff_band == "coding"
+                and exec_status == ConversationExecutionStatus.FINISHED
+                and requires_workspace_action
+                and total_tool_calls == 0
+            ):
+                exec_status = ConversationExecutionStatus.ERROR
+                final_text = (
+                    "Coding harness produced no tool calls; no command, edit, commit, test, or push is verified."
+                )
+                turn_failed_or_cancelled = True
             break
     except InterruptedError:
         turn_failed_or_cancelled = True

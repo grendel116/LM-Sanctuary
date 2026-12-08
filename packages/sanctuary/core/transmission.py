@@ -66,6 +66,62 @@ _LOCAL_FILE_EXTENSIONS = frozenset({
     "lock", "csv",
 })
 _PATH_TRIM_CHARS = "\"'`()[]{}<>,;?!"
+_CODING_ACTION_PHRASES = (
+    "coding harness",
+    "coding worked",
+    "local coding",
+    "openhands",
+    "the harness",
+    "git status",
+    "git diff",
+    "git add",
+    "git commit",
+    "git push",
+    "commit this",
+    "commit the",
+    "push to",
+    "push it",
+    "run tests",
+    "run the tests",
+    "run pytest",
+    "run npm",
+    "fix the code",
+    "fix this bug",
+    "edit the code",
+    "edit this file",
+    "update the file",
+    "inspect the code",
+    "check the repository",
+    "check the repo",
+    "implement this",
+    "implement the change",
+    "make this change",
+)
+
+
+def has_explicit_coding_action(utterance: str) -> bool:
+    """Detect imperative coding actions that must not bypass OpenHands."""
+    low = " ".join(str(utterance or "").casefold().split())
+    if any(phrase in low for phrase in _CODING_ACTION_PHRASES):
+        return True
+    first = low.split(" ", 1)[0] if low else ""
+    return first in {
+        "add",
+        "build",
+        "change",
+        "check",
+        "compile",
+        "create",
+        "edit",
+        "fix",
+        "inspect",
+        "remove",
+        "rename",
+        "replace",
+        "restore",
+        "test",
+        "update",
+    }
 
 
 def has_explicit_local_path(utterance: str) -> bool:
@@ -228,12 +284,14 @@ class TransmissionController:
             return
 
         has_local_path = has_explicit_local_path(self.utterance)
+        has_coding_action = has_explicit_coding_action(self.utterance)
         if (
             self.is_plan_turn
             or self.is_proceed_turn
             or self.has_active_plan
             or self.has_oasis_attachment
             or has_local_path
+            or has_coding_action
             or "```" in self.utterance
             or "Traceback (most recent call last)" in self.utterance
         ):
@@ -249,6 +307,7 @@ class TransmissionController:
                 or self.has_active_plan
                 or self.has_oasis_attachment
                 or has_local_path
+                or has_coding_action
             ):
                 self.coding_engaged = True
             return
@@ -385,22 +444,24 @@ class TransmissionController:
         if self.active_story_mode:
             return ShiftDecision(
                 gear="local",
-                tool_band="assistant" if self.assistant_engaged else "none",
+                tool_band="assistant",
                 phase="idle",
                 reason="story_mode",
                 engine_load=engine_load,
             )
 
-        if self.is_plan_turn or self.is_proceed_turn or self.has_active_plan or self.coding_engaged:
-            tool_band = "coding"
-        elif self.assistant_engaged:
-            tool_band = "assistant"
-        else:
-            tool_band = "none"
+        tool_band = "coding"
 
         force_local = (self.routing_policy == "local_only") or (not cloud_available and not vault_locked)
 
-        if tool_band == "coding":
+        coding_operation = bool(
+            self.is_plan_turn
+            or self.is_proceed_turn
+            or self.has_active_plan
+            or self.coding_engaged
+            or has_explicit_coding_action(self.utterance)
+        )
+        if coding_operation:
             if force_local:
                 gear = "local"
                 reason = "local_only" if self.routing_policy == "local_only" else "cloud_unavailable_local"
@@ -483,7 +544,7 @@ class TransmissionController:
 
         return ShiftDecision(
             gear="local",
-            tool_band="none",
+            tool_band=tool_band,
             phase="idle",
             reason="casual_local",
             engine_load=engine_load,

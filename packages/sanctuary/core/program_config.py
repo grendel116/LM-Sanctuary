@@ -442,6 +442,22 @@ def get_compiled_instructions(program_id: str = None) -> str:
     return base
 
 
+def compile_runtime_instructions(
+    program_id: str | None = None,
+    *,
+    coding: bool,
+    previous_message_ts: float | None = None,
+) -> str:
+    """Compile program identity and runtime state for the harness."""
+    identity = (
+        compile_coding_voice_instructions(program_id)
+        if coding
+        else get_compiled_instructions(program_id)
+    )
+    dynamic = load_dynamic_runtime_context(previous_message_ts)
+    return "\n\n".join(part for part in (identity.strip(), dynamic.strip()) if part)
+
+
 _AGENTS_MD_CACHE: dict[str, tuple[float, str]] = {}
 
 

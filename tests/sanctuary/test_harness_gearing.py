@@ -121,7 +121,11 @@ class HarnessGearingTests(unittest.TestCase):
         with (
             patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
             patch("sanctuary.core.v1_client.get_v1_settings", return_value={"base_url": "https://api.example.com/v1", "routing_policy": "auto"}),
-            patch("sanctuary.core.v1_client.chat_completion_step", side_effect=RuntimeError("HTTP 502 Bad Gateway")),
+            patch.object(
+                openhands_harness,
+                "run_turn",
+                return_value=("Error: [OpenHands] HTTP 502 Bad Gateway", []),
+            ),
             patch("sanctuary.core.program_config.is_story_mode", return_value=False),
             patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"complex_topic": 0.9, "coding_intent": 0.1, "casual": 0.1}),
             patch("sanctuary.core.banned_words.replace_banned_words_async", new=AsyncMock(side_effect=lambda text, **kw: text)),
@@ -129,7 +133,7 @@ class HarnessGearingTests(unittest.TestCase):
             final_text, _, _ = asyncio.run(
                 runner._execute_local_llm_loop("s_nofallback", _StubAdapter(), "local-llm", "", "", "Compare distributed architectures", "inv_1")
             )
-            self.assertIn("[Gear deep", final_text)
+            self.assertIn("[OpenHands]", final_text)
             self.assertIn("HTTP 502 Bad Gateway", final_text)
             runner._post_llm_request.assert_not_called()
 
@@ -261,8 +265,7 @@ class HarnessGearingTests(unittest.TestCase):
                     self.assertTrue(res["truncated_tool_call"])
                     self.assertEqual(res["content"], "")
 
-        # Verify runner retries with reasoning_effort="low" after truncated_tool_call
-        seen_efforts = []
+        # Verify non-tool legacy completion paths now enter the primary OpenHands turn.
         runner = BaseProgramRunner.__new__(BaseProgramRunner)
         runner._lock = __import__("threading").RLock()
         runner.program_id = "sebile"
@@ -298,16 +301,16 @@ class HarnessGearingTests(unittest.TestCase):
             def append_tool_events(self, results, inv):
                 pass
 
-        def _fake_step(*args, **kwargs):
-            seen_efforts.append(kwargs.get("reasoning_effort"))
-            if len(seen_efforts) == 1:
-                return {"content": "", "tool_calls": [], "model": "glm-5.3", "truncated_tool_call": True, "finish_reason": "length"}
-            return {"content": "Fixed cleanly.", "tool_calls": [], "model": "glm-5.3", "truncated_tool_call": False, "finish_reason": "stop"}
+        captured: dict = {}
+
+        def _fake_turn(_instruction, **kwargs):
+            captured.update(kwargs)
+            return "Fixed cleanly.", []
 
         with (
             patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
             patch("sanctuary.core.v1_client.get_v1_settings", return_value={"base_url": "https://api.greenpt.ai/v1", "routing_policy": "auto"}),
-            patch("sanctuary.core.v1_client.chat_completion_step", side_effect=_fake_step),
+            patch.object(openhands_harness, "run_turn", side_effect=_fake_turn),
             patch("sanctuary.core.program_config.is_story_mode", return_value=False),
             patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"complex_topic": 0.9, "coding_intent": 0.1, "casual": 0.1}),
             patch("sanctuary.core.banned_words.replace_banned_words_async", new=AsyncMock(side_effect=lambda text, **kw: text)),
@@ -316,7 +319,8 @@ class HarnessGearingTests(unittest.TestCase):
                 runner._execute_local_llm_loop("s_rec", _RecAdapter(), "local-llm", "", "", "Analyze system architecture", "inv_1")
             )
             self.assertEqual(final_text, "Fixed cleanly.")
-            self.assertEqual(len(seen_efforts), 2)
+            self.assertEqual(captured["tool_band"], "coding")
+            self.assertEqual(captured["program_id"], "sebile")
 
     def test_system_settings_does_not_stamp_cloud_token_overrides(self):
         from shell.app import app
@@ -636,7 +640,7 @@ class HarnessGearingTests(unittest.TestCase):
         asyncio.run(os_runner.run_async("s_mem", "Hello"))
         self.assertEqual(seen_gen_states, [False])
 
-    def test_oasis_scoping_spill_and_trajectory_logging(self):
+    def test_oasis_scoping_and_trajectory_logging(self):
         self.assertFalse(openhands_harness._needs_oasis_mcp("Fix the toggle_brazier.rhai script and game_state.rs"))
         self.assertFalse(openhands_harness._needs_oasis_engine("Fix a CSS layout bug in codex.css"))
         self.assertTrue(openhands_harness._needs_oasis_engine("Fix toggle_brazier.rhai and game_state.rs"))
@@ -645,11 +649,6 @@ class HarnessGearingTests(unittest.TestCase):
         self.assertTrue(openhands_harness._needs_image_gen("Generate a portrait for the tavern"))
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            spill_dir = Path(tmpdir) / "spill"
-            spilled = openhands_harness._spill_or_keep("A" * 500, label="test_cmd", limit_chars=200, spill_dir=spill_dir)
-            self.assertIn("full output saved to", spilled)
-            self.assertEqual(len(list(spill_dir.glob("*.txt"))), 1)
-
             trace_path = os.path.join(tmpdir, "runs.jsonl")
             traj_file = openhands_harness._write_trajectory_log(
                 {"ts": 1000, "session_id": "s_traj", "turns": 2, "tool_calls": 2, "status": "finished"},
@@ -667,6 +666,352 @@ class HarnessGearingTests(unittest.TestCase):
                 traj_lines = [json.loads(ln) for ln in f if ln.strip()]
             self.assertEqual(len(traj_lines), 2)
             self.assertEqual(traj_lines[0]["tool"], "grep")
+
+    def test_large_observations_offload_by_event_id_and_remain_inspectable(self):
+        from openhands.sdk.event import ObservationEvent
+        from openhands.tools.file_editor.definition import FileEditorObservation
+        from openhands.tools.terminal.definition import TerminalObservation
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw = "\n".join(
+                f"2026-12-07T18:56:{idx:02d} worker output line {idx}"
+                for idx in range(80)
+            )
+            event = ObservationEvent(
+                id="event-terminal-42",
+                observation=TerminalObservation.from_text(
+                    raw,
+                    command="pytest -q",
+                    exit_code=1,
+                ),
+                action_id="action-42",
+                tool_name="terminal",
+                tool_call_id="call-42",
+            )
+
+            raw_path = openhands_harness._offload_observation_event(event, root)
+            self.assertEqual(
+                raw_path,
+                root / ".openhands" / "raw_logs" / "event-terminal-42.txt",
+            )
+            self.assertEqual(raw_path.read_text(encoding="utf-8"), raw)
+
+            llm_message = openhands_harness._compact_observation_event(event).to_llm_message()
+            inline = "".join(item.text for item in llm_message.content if hasattr(item, "text"))
+            self.assertLessEqual(len(inline), openhands_harness._MAX_CMD_OUTPUT_CHARS)
+            self.assertIn("event-terminal-42", inline)
+            self.assertIn("file_editor", inline)
+
+            file_event = ObservationEvent(
+                id="event-file-43",
+                observation=FileEditorObservation.from_text(
+                    "\n".join(f"{idx}\tcontent {idx}" for idx in range(200)),
+                    command="view",
+                    path="large.txt",
+                ),
+                action_id="action-43",
+                tool_name="file_editor",
+                tool_call_id="call-43",
+            )
+            file_path = openhands_harness._offload_observation_event(file_event, root)
+            self.assertTrue(file_path.is_file())
+            file_message = openhands_harness._compact_observation_event(file_event).to_llm_message()
+            file_inline = "".join(
+                item.text for item in file_message.content if hasattr(item, "text")
+            )
+            self.assertLessEqual(len(file_inline), openhands_harness._MAX_CMD_OUTPUT_CHARS)
+            self.assertIn("event-file-43", file_inline)
+
+            short_lines = "x\n" * 151
+            line_event = ObservationEvent(
+                id="event-line-threshold",
+                observation=TerminalObservation.from_text(
+                    short_lines,
+                    command="printf lines",
+                    exit_code=0,
+                ),
+                action_id="action-lines",
+                tool_name="terminal",
+                tool_call_id="call-lines",
+            )
+            line_path = openhands_harness._offload_observation_event(line_event, root)
+            self.assertTrue(line_path.is_file())
+            self.assertEqual(line_path.name, "event-line-threshold.txt")
+
+            reader = openhands_harness.SanctuaryFileEditorExecutor(str(root))
+            ranged = reader(
+                openhands_harness.SanctuaryFileEditorAction(
+                    command="view",
+                    path=".openhands/raw_logs/event-terminal-42.txt",
+                    view_range=[31, 32],
+                )
+            )
+            self.assertFalse(ranged.is_error)
+            self.assertIn("line 30", ranged.text)
+            self.assertIn("line 31", ranged.text)
+
+    def test_state_vector_condenser_pins_goal_and_typed_action_vectors(self):
+        from openhands.sdk.context.view import View
+        from openhands.sdk.event import ActionEvent, MessageEvent, ObservationEvent
+        from openhands.sdk.llm import Message, MessageToolCall, TextContent
+        from openhands.tools.file_editor.definition import FileEditorObservation
+        from openhands.tools.terminal.definition import TerminalAction, TerminalObservation
+
+        condenser = openhands_harness.StateVectorCondenser(
+            keep_first=1,
+        )
+        user = MessageEvent(
+            id="user-objective",
+            source="user",
+            llm_message=Message(
+                role="user",
+                content=[TextContent(text="Fix the parser and verify the focused tests")],
+            ),
+        )
+        edit_action = ActionEvent(
+            id="edit-action",
+            thought=[],
+            action=openhands_harness.SanctuaryFileEditorAction(
+                command="str_replace",
+                path="src/parser.py",
+                old_str="old",
+                new_str="new",
+            ),
+            tool_name="file_editor",
+            tool_call_id="edit-call",
+            tool_call=MessageToolCall(
+                id="edit-call",
+                name="file_editor",
+                arguments="{}",
+                origin="completion",
+            ),
+            llm_response_id="response-edit",
+        )
+        edit_observation = ObservationEvent(
+            id="event_14",
+            observation=FileEditorObservation.from_text(
+                "File updated successfully",
+                command="str_replace",
+                path="src/parser.py",
+                old_content="alpha\nold\nomega",
+                new_content="alpha\nnew\nreplacement\nomega",
+            ),
+            action_id="edit-action",
+            tool_name="file_editor",
+            tool_call_id="edit-call",
+        )
+        command_action = ActionEvent(
+            id="command-action",
+            thought=[],
+            action=TerminalAction(command="pytest tests/test_parser.py"),
+            tool_name="terminal",
+            tool_call_id="command-call",
+            tool_call=MessageToolCall(
+                id="command-call",
+                name="terminal",
+                arguments="{}",
+                origin="completion",
+            ),
+            llm_response_id="response-command",
+        )
+        command_observation = ObservationEvent(
+            id="event_15",
+            observation=TerminalObservation.from_text(
+                "FAILED tests/test_parser.py::test_case\n2 failed, 3 passed",
+                command="pytest tests/test_parser.py",
+                exit_code=1,
+            ),
+            action_id="command-action",
+            tool_name="terminal",
+            tool_call_id="command-call",
+        )
+
+        result = condenser.condense(
+            View(
+                events=[
+                    user,
+                    edit_action,
+                    edit_observation,
+                    command_action,
+                    command_observation,
+                ]
+            )
+        )
+        self.assertIsInstance(result, View)
+        self.assertIsInstance(
+            result.events[1],
+            openhands_harness.StateVectorObservationEvent,
+        )
+        state = result.events[1].state_text
+        self.assertIn("=== GOAL STATE ===", state)
+        self.assertIn("OBJECTIVE: Fix the parser and verify the focused tests", state)
+        self.assertIn("[EDIT] src/parser.py (L2-3) | REF: event_14", state)
+        self.assertIn(
+            "[CMD] `pytest tests/test_parser.py` -> EXIT: 1 (2 failed) | REF: event_15",
+            state,
+        )
+
+        condenser.recent_vectors = [f"- existing {idx}" for idx in range(9)]
+        condenser._sync_state(View(events=result.events[2:]))
+        self.assertLessEqual(len(condenser.recent_vectors), 7)
+        restored = openhands_harness.StateVectorCondenser.model_validate(
+            condenser.model_dump()
+        )
+        self.assertEqual(restored.objective, condenser.objective)
+        self.assertEqual(restored.recent_vectors, condenser.recent_vectors)
+
+    def test_harness_compiles_raw_turn_state(self):
+        initial, followup = openhands_harness._compile_turn_input(
+            "Continue the fix",
+            history=[
+                {"id": "u1", "role": "user", "text": "Fix parser.py"},
+                {
+                    "id": "p1",
+                    "role": "program",
+                    "text": "",
+                    "technical_summary": "Read parser.py and reproduced the failure.",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "call",
+                            "name": "file_editor",
+                            "args": {"command": "view", "path": "parser.py"},
+                        },
+                        {
+                            "id": "c1",
+                            "type": "response",
+                            "name": "file_editor",
+                            "response": "file contents",
+                        },
+                    ],
+                },
+                {"id": "u2", "role": "user", "text": "Continue the fix"},
+            ],
+            coding=True,
+            continuation=False,
+            memory_context="User prefers concise reports.",
+            turn_directive="Verify the focused test.",
+            prior_coding_turn=True,
+            coding_meta={
+                "last_coding_turn": {
+                    "technical_summary": "Read parser.py.",
+                    "edited_files": [],
+                    "read_files": ["parser.py"],
+                    "oasis_forms": [],
+                }
+            },
+            prefetched_results=[("http_probe", {"url": "https://example.test"}, "ok")],
+            visual_context="",
+            matched_skill_context="",
+        )
+        self.assertIn("Recent relationship and memory context", initial)
+        self.assertIn("assistant: Read parser.py and reproduced the failure.", initial)
+        self.assertIn("Previously edited/inspected files: parser.py", initial)
+        self.assertIn("Prior Coding Turn Handoff", initial)
+        self.assertIn("Prefetched http_probe", initial)
+        self.assertTrue(initial.endswith("Verify the focused test."))
+        self.assertTrue(followup.endswith("Verify the focused test."))
+
+    def test_state_vector_prefilters_large_terminal_logs(self):
+        from openhands.sdk.context.view import View
+        from openhands.sdk.event import ObservationEvent
+        from openhands.tools.terminal.definition import TerminalObservation
+
+        raw = "\n".join(
+            [
+                *(f"noise {idx}" for idx in range(170)),
+                "Traceback (most recent call last):",
+                "Exception: parser failed",
+                "2 failed, 18 passed",
+            ]
+        )
+        event = ObservationEvent(
+            id="event_long_log",
+            observation=TerminalObservation.from_text(
+                raw,
+                command="pytest",
+                exit_code=1,
+            ),
+            action_id="action-long-log",
+            tool_name="terminal",
+            tool_call_id="call-long-log",
+        )
+        condenser = openhands_harness.StateVectorCondenser(keep_first=0)
+        result = condenser.condense(View(events=[event]))
+        filtered = next(
+            item for item in result.events
+            if isinstance(item, ObservationEvent)
+        )
+        self.assertNotIn("noise 100", filtered.observation.text)
+        self.assertIn("Traceback", filtered.observation.text)
+        self.assertIn("Exception: parser failed", filtered.observation.text)
+        self.assertIn("2 failed, 18 passed", filtered.observation.text)
+        self.assertIn("Locally filtered 173-line", filtered.observation.text)
+        self.assertEqual(event.observation.text, raw)
+
+    def test_compaction_pipeline_uses_existing_fast_model(self):
+        from openhands.sdk import LLM
+        from openhands.sdk.agent.utils import prepare_llm_messages
+        from openhands.sdk.context.view import View
+        from openhands.sdk.event import MessageEvent
+        from openhands.sdk.llm import Message, TextContent
+
+        fast_llm = LLM(
+            model="openai/glm-5.3-flash",
+            api_key="cloud",
+            base_url="https://example.invalid/v1",
+            stream=False,
+        )
+
+        for cfg, expected_size in (
+            ({"is_local": True, "api_key": "local", "routing_policy": "local_only"}, 10),
+            ({"is_local": False, "api_key": "cloud", "routing_policy": "auto"}, 28),
+        ):
+            pipeline = openhands_harness._build_compaction_pipeline(
+                cfg,
+                fast_llm,
+                keep_first=4,
+            )
+            self.assertIsInstance(pipeline, openhands_harness.PipelineCondenser)
+            self.assertIsInstance(
+                pipeline.condensers[0],
+                openhands_harness.StateVectorCondenser,
+            )
+            summarizer = pipeline.condensers[1]
+            self.assertIsInstance(
+                summarizer,
+                openhands_harness.LLMSummarizingCondenser,
+            )
+            self.assertEqual(summarizer.max_size, expected_size)
+            self.assertIs(summarizer.llm, fast_llm)
+
+        view = View(events=[
+            MessageEvent(
+                id="startup-user",
+                source="user",
+                llm_message=Message(
+                    role="user",
+                    content=[TextContent(text="Fix the startup failure")],
+                ),
+            )
+        ])
+        pipeline = openhands_harness._build_compaction_pipeline(
+            {"is_local": True, "routing_policy": "local_only", "api_key": "local"},
+            fast_llm,
+            keep_first=2,
+        )
+        messages = prepare_llm_messages(view, condenser=pipeline, llm=fast_llm)
+        self.assertIsInstance(messages, list)
+        self.assertTrue(
+            any(
+                "=== GOAL STATE ===" in part.text
+                for message in messages
+                for part in message.content
+                if isinstance(part, TextContent)
+            )
+        )
+        self.assertTrue(all(message.role in ("system", "user", "assistant", "tool") for message in messages))
 
     def test_cumulative_budget_decrement_and_hard_tool_cap(self):
         from openhands.sdk.conversation.state import ConversationExecutionStatus
@@ -784,7 +1129,7 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertTrue(any("Hard tool-call limit reached" in s for s in captured["sent"]))
             self.assertTrue(os.path.isfile(trace_path))
 
-    def test_cloud_coding_strips_persona_while_local_keeps_it(self):
+    def test_cloud_and_local_coding_keep_program_persona(self):
         from openhands.sdk.conversation.state import ConversationExecutionStatus
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -855,8 +1200,11 @@ class HarnessGearingTests(unittest.TestCase):
                 )
 
             self.assertEqual(len(seen_agents), 1)
-            self.assertIsNone(seen_agents[0].persona)
-            self.assertNotIn("ASSISTANT IDENTITY & VOICE", seen_agents[0].agent_context.system_message_suffix)
+            self.assertEqual(seen_agents[0].persona, "I am Sebile.")
+            self.assertIn(
+                "ASSISTANT IDENTITY & VOICE",
+                seen_agents[0].agent_context.system_message_suffix,
+            )
 
     def test_grep_executor_returns_up_to_25_snippets_and_ranks_by_match_count(self):
         from openhands.tools.grep.definition import GrepAction
@@ -922,7 +1270,7 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertFalse(clamp_obs.is_error)
             self.assertIn("exceeded file length", openhands_harness._obs_text_value(clamp_obs))
 
-            # 5. Large file view (>40KB) that clips appends structural outline of remaining lines; <=40KB returns full file
+            # 5. Large file views retain the full event payload for later offloading.
             med_rs = root / "med.rs"
             med_rs.write_text("\n".join(f"fn med_{i}() {{}}" for i in range(400)), encoding="utf-8")
             med_obs = executor(openhands_harness.SanctuaryFileEditorAction(command="view", path="med.rs"))
@@ -937,8 +1285,8 @@ class HarnessGearingTests(unittest.TestCase):
             big_obs = executor(openhands_harness.SanctuaryFileEditorAction(command="view", path="big.rs"))
             self.assertFalse(big_obs.is_error)
             big_txt = openhands_harness._obs_text_value(big_obs)
-            self.assertIn("<response clipped>", big_txt)
-            self.assertIn("[Structural outline of remaining lines in big.rs:]", big_txt)
+            self.assertNotIn("<response clipped>", big_txt)
+            self.assertIn("sym_entry_519()", big_txt)
 
             # 6. Atomic multi-hunk edits: fails atomically if any hunk misses, then succeeds all at once
             bad_multi = executor(openhands_harness.SanctuaryFileEditorAction(
@@ -1062,10 +1410,18 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertEqual(len(seen_agents), 1)
             tool_names = [t.name for t in seen_agents[0].tools]
             self.assertNotIn("task_tracker", tool_names)
-            self.assertNotIn("oasis_engine", tool_names)
-            self.assertNotIn("generate_v1_image", tool_names)
+            self.assertIn("oasis_engine", tool_names)
+            self.assertIn("generate_v1_image", tool_names)
+            self.assertIn("add_quest", tool_names)
             self.assertIsNotNone(seen_agents[0].condenser)
-            self.assertEqual(seen_agents[0].condenser.max_size, 40)
+            self.assertIsInstance(
+                seen_agents[0].condenser,
+                openhands_harness.PipelineCondenser,
+            )
+            self.assertEqual(
+                seen_agents[0].condenser.condensers[1].max_size,
+                28,
+            )
 
     def test_verify_script(self):
         scripts_dir = REPO_ROOT / "scripts"

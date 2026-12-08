@@ -61,20 +61,20 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_gear_shifts_route_coding_to_openhands_and_casual_to_park(self) -> None:
+    def test_gear_shifts_keep_openhands_primary_for_coding_and_casual(self) -> None:
         with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"casual": 0.8, "coding_intent": 0.1}):
             casual_ctrl = TransmissionController(utterance="hey, how are you tonight?", routing_policy="eco_flash")
             d_park = casual_ctrl.shift(
                 iteration=1, estimated_tokens=400, local_budget=4096, has_vision_attachment=False, cloud_available=True
             )
             self.assertEqual(d_park.gear, "local")
-            self.assertEqual(d_park.tool_band, "none")
+            self.assertEqual(d_park.tool_band, "coding")
 
             d_load = casual_ctrl.shift(
                 iteration=1, estimated_tokens=3200, local_budget=4096, has_vision_attachment=False, cloud_available=True
             )
             self.assertEqual(d_load.gear, "deep")
-            self.assertEqual(d_load.tool_band, "none")
+            self.assertEqual(d_load.tool_band, "coding")
 
         with mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.85, "casual": 0.1}):
             ctrl = TransmissionController(utterance="Fix the bug in app.js", routing_policy="eco_flash")
@@ -150,12 +150,51 @@ class TestTransmissionAndCloudHistory(unittest.TestCase):
             d_quest = TransmissionController(utterance="Remind me tomorrow", matched_skills=("quest_system",)).shift(
                 estimated_tokens=300, local_budget=4096, has_vision_attachment=False, cloud_available=True
             )
-            self.assertEqual((d_quest.gear, d_quest.tool_band), ("fast", "assistant"))
+            self.assertEqual((d_quest.gear, d_quest.tool_band), ("local", "coding"))
 
             d_widget = TransmissionController(utterance="Show me a slider widget", matched_skills=("generative_ui",)).shift(
                 estimated_tokens=300, local_budget=4096, has_vision_attachment=False, cloud_available=True
             )
-            self.assertEqual((d_widget.gear, d_widget.tool_band), ("local", "none"))
+            self.assertEqual((d_widget.gear, d_widget.tool_band), ("local", "coding"))
+
+            commit_ctrl = TransmissionController(
+                utterance="Commit the AGENTS.md update and push it to main",
+            )
+            with mock.patch(
+                "sanctuary.core.transmission.score_utterance_pedals",
+                return_value={"casual": 0.8, "coding_intent": 0.1},
+            ):
+                commit_decision = commit_ctrl.shift(
+                    estimated_tokens=300,
+                    local_budget=4096,
+                    has_vision_attachment=False,
+                    cloud_available=True,
+                )
+            self.assertEqual(commit_decision.tool_band, "coding")
+
+            harness_decision = TransmissionController(
+                utterance="I don't think coding worked in the harness.",
+            ).shift(
+                estimated_tokens=300,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(harness_decision.tool_band, "coding")
+
+            story_decision = TransmissionController(
+                utterance="Describe the moonlit courtyard.",
+                active_story_mode=True,
+            ).shift(
+                estimated_tokens=300,
+                local_budget=4096,
+                has_vision_attachment=False,
+                cloud_available=True,
+            )
+            self.assertEqual(
+                (story_decision.gear, story_decision.tool_band),
+                ("local", "assistant"),
+            )
 
         from sanctuary.tools import coding_tools
 
@@ -433,7 +472,6 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
                 mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
                 mock.patch("sanctuary.core.banned_words.replace_banned_words_async", new=mock.AsyncMock(side_effect=lambda text, **kw: text)),
-                mock.patch.object(runner, "_voice_handoff_coding_summary", new=mock.AsyncMock(side_effect=lambda **kw: kw["technical_summary"])),
             ):
                 adapter = StubAdapter(runner, "e2e")
                 final_text, all_tcs, _ = asyncio.run(
@@ -474,7 +512,8 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_prior_coding_turn_keeps_followup_in_openhands_until_casual_pivot(self):
-        from sanctuary.runners.runner import _collect_prior_coding_files, _has_prior_coding_turn
+        from sanctuary.runners.runner import _has_prior_coding_turn
+        from sanctuary.core.openhands_harness import _prior_coding_files
 
         history = [
             {"id": "first_mes_1", "role": "program", "text": "Hello!"},
@@ -495,7 +534,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             {"id": "usr_2", "role": "user", "text": "Yes, let's resize for Bluesky and use that for everything."},
         ]
         self.assertTrue(_has_prior_coding_turn(history))
-        self.assertEqual(_collect_prior_coding_files(history), ["web/app/composeModal.js"])
+        self.assertEqual(_prior_coding_files(history), ["web/app/composeModal.js"])
 
         # Even if a failed plain-text turn landed after the coding turn, the 2nd-most-recent program turn is detected.
         recovered_history = [
@@ -559,7 +598,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 cloud_available=True,
             )
             self.assertEqual(casual_decision.gear, "local")
-            self.assertEqual(casual_decision.tool_band, "none")
+            self.assertEqual(casual_decision.tool_band, "coding")
 
     def test_orchestrator_baton_fast_to_deep_kickdown_and_deep_to_fast_handoff(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="baton_e2e_"))
@@ -811,14 +850,18 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
 
         return runner, _StubAdapter()
 
-    def test_cloud_to_local_downshift_on_402_coding(self) -> None:
+    def test_cloud_to_local_downshift_on_500_coding(self) -> None:
         runner, adapter = self._make_stub_runner("s_downshift_oh", "Fix bug in app.py")
         seen_gears: list[str] = []
 
         def _fake_run_turn(*args, **kwargs):
             seen_gears.append(kwargs.get("gear", ""))
             if kwargs.get("gear") != "local":
-                return "Error: [OpenHands] APIError status_code=402: out of credits", []
+                return (
+                    "Error: [OpenHands] ConversationRunError: litellm.InternalServerError: "
+                    "InternalServerError: OpenAIException - Connection error.",
+                    [],
+                )
             return "*taps the console* Done.", []
 
         with (
@@ -845,43 +888,51 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             self.assertEqual(seen_gears[1], "local")
             self.assertEqual(final_text, "*taps the console* Done.")
 
-    def test_cloud_to_local_downshift_on_402_zero_tool(self) -> None:
+    def test_casual_turns_are_governed_by_openhands_offline(self) -> None:
         from sanctuary.core.transmission import ShiftDecision
 
-        runner, adapter = self._make_stub_runner("s_downshift_zt", "Hey Sebile")
-        fake_resp = mock.MagicMock()
-        fake_resp.status_code = 200
-        fake_resp.json.return_value = {"choices": [{"message": {"content": "*smiles* Back on local."}}]}
-        runner._post_llm_request = mock.AsyncMock(return_value=fake_resp)
-
-        fake_shift = ShiftDecision(
-            gear="fast",
-            tool_band="none",
-            phase="direct",
-            reason="test_cloud",
-            engine_load=0.4,
-        )
+        runner, adapter = self._make_stub_runner("s_casual_harness", "Hey Sebile")
         with (
-            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
-            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={
-                "api_key": "sk-test-402",
-                "key_unavailable_reason": "",
-                "base_url": "https://api.greenpt.ai/v1",
-                "provider": "greenpt",
-                "routing_policy": "auto",
-                "fast_model": "gpt-oss-120b",
-                "private_model": "gpt-oss-120b",
-                "vision_model": "",
-            }),
-            mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
-            mock.patch.object(TransmissionController, "shift", return_value=fake_shift),
-            mock.patch("sanctuary.core.v1_client.chat_completion_step", side_effect=RuntimeError("HTTP 402 Payment Required")),
+            mock.patch.object(
+                TransmissionController,
+                "shift",
+                return_value=ShiftDecision(
+                    gear="local",
+                    tool_band="coding",
+                    phase="idle",
+                    reason="local_only_or_cloud_unavailable",
+                    engine_load=0.1,
+                ),
+            ),
+            mock.patch(
+                "sanctuary.core.v1_client.v1_unavailable_reason",
+                return_value="routing_policy=local_only",
+            ),
+            mock.patch(
+                "sanctuary.core.v1_client.get_v1_settings",
+                return_value={"routing_policy": "local_only", "api_key": "", "base_url": ""},
+            ),
+            mock.patch.object(
+                openhands_harness,
+                "run_turn",
+                return_value=("*smiles* I am here.", []),
+            ) as run_turn,
         ):
-            final_text, _, _ = asyncio.run(
-                runner._execute_local_llm_loop("s_downshift_zt", adapter, "local-llm", "", "", "Hey Sebile", "inv_2")
+            final_text, tool_calls, _ = asyncio.run(
+                runner._execute_local_llm_loop(
+                    "s_casual_harness",
+                    adapter,
+                    "local-llm",
+                    "",
+                    "",
+                    "Hey Sebile",
+                    "inv_casual",
+                )
             )
-            runner._post_llm_request.assert_awaited_once()
-            self.assertEqual(final_text, "*smiles* Back on local.")
+        self.assertEqual(final_text, "*smiles* I am here.")
+        self.assertEqual(tool_calls, [])
+        self.assertEqual(run_turn.call_args.kwargs["tool_band"], "coding")
+        self.assertEqual(run_turn.call_args.kwargs["program_id"], "sebile")
 
     def test_local_coding_prompt_preserves_sebile_persona_and_strips_openhands_boilerplate(self) -> None:
         from sanctuary.core import program_config
@@ -894,6 +945,8 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         captured_messages: list[list[dict]] = []
 
         class _MockLocalHandler(BaseHTTPRequestHandler):
+            requests = 0
+
             def log_message(self, fmt, *a):
                 return
 
@@ -901,11 +954,19 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 captured_messages.append(body.get("messages", []))
-                reply = (
-                    "<function=finish>\n"
-                    "<parameter=message>*tilts head* Still here.</parameter>\n"
-                    "</function>"
-                )
+                type(self).requests += 1
+                if type(self).requests == 1:
+                    reply = (
+                        "<function=terminal>\n"
+                        "<parameter=command>pwd</parameter>\n"
+                        "</function>"
+                    )
+                else:
+                    reply = (
+                        "<function=finish>\n"
+                        "<parameter=message>*tilts head* Still here.</parameter>\n"
+                        "</function>"
+                    )
                 resp = json.dumps({
                     "id": "chatcmpl-local-1",
                     "object": "chat.completion",
@@ -957,6 +1018,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 self.assertIn("# CODING ASSISTANT DIRECTIVE", sys_text)
                 self.assertNotIn("<SOUL>You are OpenHands agent", sys_text)
                 self.assertNotIn("--------------------- START OF EXAMPLE ---------------------", user_text)
+                self.assertIn("<function=terminal>", user_text)
         finally:
             srv.shutdown()
             srv.server_close()
@@ -981,68 +1043,6 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         ).shift(estimated_tokens=500, local_budget=8192, has_vision_attachment=False, cloud_available=True)
         self.assertEqual(s2.tool_band, "coding")
         self.assertEqual(s2.gear, "deep")
-
-    def test_coding_summary_local_voice_handoff_and_fallback(self) -> None:
-        runner = BaseProgramRunner.__new__(BaseProgramRunner)
-        captured: list[dict] = []
-
-        class _Resp:
-            status_code = 200
-
-            def json(self):
-                return {
-                    "choices": [
-                        {
-                            "message": {
-                                "content": "I renamed the male preset to Toned - Heroic and rebuilt world.opak cleanly."
-                            }
-                        }
-                    ]
-                }
-
-        async def _fake_post(url, payload, headers, timeout=45.0, session_id=None):
-            captured.append(payload)
-            return _Resp()
-
-        runner._post_llm_request = _fake_post
-        out = asyncio.run(
-            runner._voice_handoff_coding_summary(
-                session_id="s_voice_handoff",
-                sys_instructions="You are Sebile. Speak in first person.",
-                memory_block="Memory: pool sanctuary.",
-                user_request="Rename the male preset.",
-                technical_summary="Sebile updated body_presets.yaml and compiled world.opak.",
-                target_model="local-sebile",
-                url="http://127.0.0.1:1234/v1/chat/completions",
-                headers={},
-                temperature=0.3,
-                logit_bias={},
-            )
-        )
-        self.assertIn("I renamed the male preset", out)
-        self.assertEqual(len(captured), 1)
-        self.assertIn("You are Sebile.", captured[0]["messages"][0]["content"])
-        self.assertIn("Sebile updated body_presets.yaml", captured[0]["messages"][1]["content"])
-
-        async def _fail_post(*args, **kwargs):
-            raise ConnectionError("local llm offline")
-
-        runner._post_llm_request = _fail_post
-        fallback = asyncio.run(
-            runner._voice_handoff_coding_summary(
-                session_id="s_voice_handoff",
-                sys_instructions="You are Sebile.",
-                memory_block="",
-                user_request="Rename the male preset.",
-                technical_summary="Original cloud summary.",
-                target_model="local-sebile",
-                url="http://127.0.0.1:1234/v1/chat/completions",
-                headers={},
-                temperature=0.3,
-                logit_bias={},
-            )
-        )
-        self.assertEqual(fallback, "Original cloud summary.")
 
     def test_continuation_retains_coding_gear_over_metis_local(self) -> None:
         with (
@@ -1211,12 +1211,10 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
         runner._get_memory_block = lambda sid: ""
         runner._get_turn_inversion_directive = lambda sid, inv: ""
-        runner._get_coding_voice_instructions = lambda speaker_id=None: "You are Sebile."
         runner._load_temperature_setting = lambda: 0.2
         runner._sanitize_thinking_tags = lambda t: t or ""
         runner._filter_story_mode_matches = lambda m, t, sp: (m, t)
         runner._ensure_images_are_embedded = lambda t: t
-        runner._voice_handoff_coding_summary = mock.AsyncMock(side_effect=lambda **kw: kw["technical_summary"])
 
         captured_oh: list[dict] = []
 
@@ -1260,10 +1258,16 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         self.assertEqual(len(captured_oh), 1)
         inst = captured_oh[0]["instruction"]
         self.assertEqual(captured_oh[0]["tool_band"], "coding")
-        self.assertIn("Can we restore the candles to the Menorah?", inst)
-        self.assertIn("pattern=candle_6", inst)
-        self.assertIn("hit_6", inst)
-        self.assertIn("pick up where you left off", inst)
+        self.assertEqual(captured_oh[0]["program_id"], "sebile")
+        self.assertTrue(captured_oh[0]["is_continuation"])
+        self.assertIn("Can we restore the candles to the Menorah?", captured_oh[0]["conversation_history"][-3]["text"])
+        self.assertIn("pattern", captured_oh[0]["conversation_history"][-2]["tool_calls"][0]["args"])
+        patterns = [
+            str(call.get("args", {}).get("pattern", ""))
+            for call in captured_oh[0]["conversation_history"][-2]["tool_calls"]
+            if isinstance(call, dict)
+        ]
+        self.assertIn("candle_6", patterns)
 
     def test_update_message_text_appends_tool_calls(self) -> None:
         runner = BaseProgramRunner.__new__(BaseProgramRunner)
@@ -1364,19 +1368,24 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 "BIG_INITIAL_PROMPT",
                 session_id="s_reuse",
                 tool_band="coding",
+                is_plan_turn=True,
                 followup_instruction="FOLLOWUP_1",
             )
             t2, _ = openhands_harness.run_coding_turn(
                 "BIG_SECOND_PROMPT_WITH_DUP_HISTORY",
                 session_id="s_reuse",
                 tool_band="coding",
+                is_plan_turn=True,
                 followup_instruction="REVISION_ONLY",
                 is_revision_turn=True,
             )
             self.assertEqual(t1, "Done.")
             self.assertEqual(t2, "Done.")
             self.assertEqual(len(constructed), 1)
-            self.assertEqual(sent_per_conv, ["BIG_INITIAL_PROMPT", "REVISION_ONLY"])
+            self.assertEqual(
+                sent_per_conv,
+                ["Current request:\nBIG_INITIAL_PROMPT", "REVISION_ONLY"],
+            )
             self.assertEqual(closed_count, 0)
             self.assertEqual(openhands_harness.clear_cached_conversations(), 1)
             self.assertEqual(closed_count, 1)
@@ -1426,12 +1435,10 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         runner._get_system_instructions = lambda sid, speaker_id=None: "You are Sebile."
         runner._get_memory_block = lambda sid: ""
         runner._get_turn_inversion_directive = lambda sid, inv: ""
-        runner._get_coding_voice_instructions = lambda speaker_id=None: "You are Sebile."
         runner._load_temperature_setting = lambda: 0.2
         runner._sanitize_thinking_tags = lambda t: t or ""
         runner._filter_story_mode_matches = lambda m, t, sp: (m, t)
         runner._ensure_images_are_embedded = lambda t: t
-        runner._voice_handoff_coding_summary = mock.AsyncMock(side_effect=lambda **kw: kw["technical_summary"])
 
         captured_oh: list[dict] = []
 
@@ -1474,9 +1481,15 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
 
         self.assertEqual(len(captured_oh), 1)
         self.assertTrue(captured_oh[0]["is_revision_turn"])
-        self.assertIn("Edited sculpt_menorah.py L135 and ran compile_world.", captured_oh[0]["instruction"])
-        self.assertIn("[Prior Coding Turn Handoff]", captured_oh[0]["instruction"])
-        self.assertEqual(captured_oh[0]["followup_instruction"].strip().splitlines()[-1], "Make the base slightly wider.")
+        self.assertEqual(captured_oh[0]["instruction"], "Make the base slightly wider.")
+        self.assertIn(
+            "Edited sculpt_menorah.py L135 and ran compile_world.",
+            captured_oh[0]["conversation_history"][-2]["technical_summary"],
+        )
+        self.assertIn(
+            "Updated sculpt_menorah.py line 135 and compiled world.opak.",
+            captured_oh[0]["coding_meta"]["last_coding_turn"]["technical_summary"],
+        )
 
     def test_sanctuary_grep_returns_ten_snippets_and_searches_dot_agents(self) -> None:
         from openhands.tools.grep.definition import GrepAction

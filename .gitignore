@@ -73,6 +73,7 @@ Thumbs.db
 **/sessions/
 **/trajectories/
 **/openhands/
+**/.openhands/
 journals.json
 quest_log.json
 databank.json

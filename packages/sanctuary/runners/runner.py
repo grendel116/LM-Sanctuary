@@ -479,44 +479,6 @@ def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], l
     return edited, read, forms
 
 
-def _collect_prior_coding_files(history: list) -> list[str]:
-    """Collect up to 12 unique edited/inspected file paths from the last 4 program turns."""
-    if not history or len(history) < 2:
-        return []
-    edited: list[str] = []
-    inspected_files: list[str] = []
-    seen: set[str] = set()
-    inspected = 0
-    for msg in reversed(history[:-1]):
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") == "user":
-            sp = msg.get("shared_post")
-            ofm = sp.get("oasisForm") if isinstance(sp, dict) and sp.get("network") == "oasis" else None
-            if isinstance(ofm, dict):
-                for key in ("winning_file", "staging_file"):
-                    p = str(ofm.get(key) or "").strip()
-                    if _looks_like_file_path(p) and p not in seen:
-                        seen.add(p)
-                        edited.append(p)
-            continue
-        if msg.get("role") != "program":
-            continue
-        inspected += 1
-        ed, rd, _ = _extract_turn_coding_artifacts(msg.get("tool_calls") or [])
-        for p in ed:
-            if p not in seen:
-                seen.add(p)
-                edited.append(p)
-        for p in rd:
-            if p not in seen:
-                seen.add(p)
-                inspected_files.append(p)
-        if inspected >= 4:
-            break
-    return (edited + inspected_files)[:12]
-
-
 def _extract_fenced_sanctuary_plan(text: str) -> str:
     """Extract the body of a ```sanctuary-plan fenced block without regex."""
     lower = text.lower()
@@ -943,75 +905,6 @@ class BaseProgramRunner:
         cleaned = THINK_TAG_RE.sub("", text)
         return CHANNEL_TAG_RE.sub("", cleaned).strip()
 
-    async def _voice_handoff_coding_summary(
-        self,
-        *,
-        session_id: str,
-        sys_instructions: str,
-        memory_block: str,
-        user_request: str,
-        technical_summary: str,
-        target_model: str | None,
-        url: str,
-        headers: dict,
-        temperature: float,
-        logit_bias: dict,
-    ) -> str:
-        """Rewrite a cloud coding summary in the character's first-person voice via the local LLM."""
-        from sanctuary.variables.settings import DISABLED_THINKING, is_thinking_enabled
-
-        sys_parts = [p for p in ((sys_instructions or "").strip(), (memory_block or "").strip()) if p]
-        sys_prompt = "\n\n".join(sys_parts) or "Respond in first person ('I') in character."
-        handoff_prompt = (
-            "Rewrite the coding summary below in your authentic first-person character voice (`I`).\n"
-            "Rules:\n"
-            "- Preserve every technical fact, file path, symbol name, command, test result, and caveat accurately. Never invent work or drop errors/caveats.\n"
-            "- Always speak in first person (`I`, `my`), never referring to yourself in the third person—even if an edited file or actor record shares your name (`my actor record` / `my body preset`).\n"
-            "- Keep it concise and natural.\n\n"
-            f"User request:\n{(user_request or '').strip()[:600]}\n\n"
-            f"Technical summary to voice:\n{technical_summary}"
-        )
-        local_payload: dict[str, Any] = {
-            "messages": [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": handoff_prompt},
-            ],
-            "temperature": temperature,
-            "max_tokens": min(1536, max(512, len(technical_summary) // 2 + 256)),
-            "stream": False,
-        }
-        if not is_thinking_enabled() and isinstance(DISABLED_THINKING, dict):
-            local_payload.update(DISABLED_THINKING)
-        if target_model:
-            local_payload["model"] = target_model
-        if logit_bias:
-            local_payload["logit_bias"] = logit_bias
-
-        try:
-            response = await self._post_llm_request(
-                url, local_payload, headers, timeout=45.0, session_id=session_id
-            )
-            if response.status_code == 200:
-                raw_text = response.json()["choices"][0]["message"]["content"]
-                cleaned = self._sanitize_thinking_tags(raw_text or "")
-                if len(cleaned) >= 20:
-                    print("[Transmission] Local voice handoff applied.", flush=True)
-                    return cleaned
-                print("[Transmission] Local voice handoff skipped (empty/short output).", flush=True)
-            else:
-                print(
-                    f"[Transmission] Local voice handoff skipped (HTTP {response.status_code}).",
-                    flush=True,
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(
-                f"[Transmission] Local voice handoff skipped ({type(exc).__name__}: {exc}).",
-                flush=True,
-            )
-        return technical_summary
-
     async def _execute_local_llm_loop(
         self,
         session_id: str,
@@ -1030,7 +923,6 @@ class BaseProgramRunner:
         created_bot_msg_id: str | None = None
         target_model = model if (model and model != "local-llm") else os.getenv("LOCAL_MODEL_NAME")
 
-        sys_instructions = self._get_system_instructions(session_id, speaker_id=speaker_id)
         memory_block = self._get_memory_block(session_id)
         turn_directive = self._get_turn_inversion_directive(session_id, inversion_directive)
         msg_stripped = (new_message_text or "").strip()
@@ -1191,247 +1083,16 @@ class BaseProgramRunner:
             eff_directive = f"{eff_directive}\n\n{vault_note}".strip() if eff_directive else vault_note
 
         temperature = self._load_temperature_setting()
-        url = LOCAL_SERVER_URL
-        headers = get_local_server_headers()
-        from sanctuary.variables.settings import DISABLED_THINKING
-        from sanctuary.core.banned_words import get_logit_bias_dict, replace_banned_words_async
-
-        logit_bias = get_logit_bias_dict(url)
+        from sanctuary.core.banned_words import replace_banned_words_async
         loop = asyncio.get_running_loop()
 
         if shift.tool_band in ("assistant", "coding"):
             from sanctuary.core import openhands_harness
-            from sanctuary.core.plan_state import (
-                format_coding_state_block,
-                format_last_coding_turn_block,
-                record_last_coding_turn,
-            )
-            from sanctuary.core.program_config import load_dynamic_runtime_context, replace_placeholders
-
-            # Keep persona_text strictly static-first (identity + slow-changing memory chronicle)
-            # so OpenHands' system prompt stays KV-cacheable across turns.
-            if shift.tool_band == "coding":
-                voice_inst = (
-                    self._get_coding_voice_instructions(speaker_id=speaker_id)
-                    if hasattr(self, "_get_coding_voice_instructions")
-                    else ""
-                )
-                persona_parts = [voice_inst.strip()] if voice_inst and voice_inst.strip() else []
-            else:
-                persona_parts = [sys_instructions.strip()] if sys_instructions and sys_instructions.strip() else []
-            if memory_block and memory_block.strip():
-                persona_parts.append(memory_block.strip())
-            persona_text = "\n\n".join(persona_parts)
-
-            # Locate the current user turn so prefetched itm_*/tool_* entries never leak it into prior_turns.
-            # For sys_* continuations, keep history up to the synthetic prompt so the real user turn and
-            # partial program response + tool outputs remain visible in prior_turns.
-            if is_sys_continuation:
-                curr_user_idx = max(0, len(history_now) - 1)
-            else:
-                curr_user_idx = len(history_now)
-                for h_idx in range(len(history_now) - 1, -1, -1):
-                    hm = history_now[h_idx]
-                    if (
-                        isinstance(hm, dict)
-                        and hm.get("role") == "user"
-                        and not _is_hidden_turn_artifact(hm)
-                        and not str(hm.get("id") or "").startswith("sys_")
-                    ):
-                        curr_user_idx = h_idx
-                        break
-
-            last_prior_prog_idx = max(
-                (
-                    idx_p
-                    for idx_p, mp in enumerate(history_now[:curr_user_idx])
-                    if isinstance(mp, dict)
-                    and mp.get("role") == "program"
-                    and not _is_hidden_turn_artifact(mp)
-                ),
-                default=-1,
-            )
-            prior_turns = []
-            for p_idx, m in enumerate(history_now[:curr_user_idx]):
-                if (
-                    isinstance(m, dict)
-                    and m.get("role") in ("user", "program")
-                    and not _is_hidden_turn_artifact(m)
-                    and not str(m.get("id") or "").startswith(("sys_", "port_", "quest_"))
-                ):
-                    raw_hist_text = (
-                        (m.get("technical_summary") or m.get("text") or "")
-                        if (m.get("role") == "program" and shift.tool_band == "coding")
-                        else (m.get("text") or "")
-                    )
-                    clean_m = replace_placeholders(str(raw_hist_text).strip())
-                    if m.get("role") == "program" and "[list_" in clean_m:
-                        clean_m = "\n".join(
-                            ln for ln in clean_m.splitlines() if not ln.lstrip().startswith("[list_")
-                        ).strip()
-                    if m.get("role") == "program" and m.get("tool_calls"):
-                        paired_tc: dict[str, dict] = {}
-                        for tc in m["tool_calls"]:
-                            if not isinstance(tc, dict):
-                                continue
-                            t_name = str(tc.get("name") or "")
-                            if t_name == "finish":
-                                continue
-                            cid = str(tc.get("id") or f"tc_{len(paired_tc)}")
-                            slot = paired_tc.setdefault(cid, {"name": t_name, "args": {}, "response": ""})
-                            if tc.get("type") == "call":
-                                slot["name"] = t_name or slot["name"]
-                                slot["args"] = tc.get("args") or {}
-                            elif tc.get("type") == "response":
-                                slot["name"] = t_name or slot["name"]
-                                slot["response"] = str(tc.get("response") or "")
-                        if p_idx == last_prior_prog_idx:
-                            snip_limit = 1200 if len(paired_tc) > 4 else 1800
-                        else:
-                            snip_limit = 240
-                        tc_lines = []
-                        for entry in paired_tc.values():
-                            if not entry["name"]:
-                                continue
-                            raw_args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
-                            arg_parts = []
-                            for k in ("command", "path", "file_path", "form_or_editor_id", "pattern", "query", "url"):
-                                v = raw_args.get(k)
-                                if v is not None and str(v).strip():
-                                    arg_parts.append(f"{k}={str(v).strip()[:80]}")
-                                if len(arg_parts) >= 3:
-                                    break
-                            arg_str = ", ".join(arg_parts)[:140]
-                            resp_snip = " ".join(entry["response"].split())[:snip_limit]
-                            tc_lines.append(
-                                f"[{entry['name']}({arg_str}) => {resp_snip}]" if resp_snip else f"[{entry['name']}({arg_str})]"
-                            )
-                        if tc_lines:
-                            kept_tc = tc_lines[-12:] if p_idx == last_prior_prog_idx else tc_lines[:4]
-                            tc_summary = "\n".join(kept_tc)
-                            clean_m = f"{clean_m}\n{tc_summary}".strip() if clean_m else tc_summary
-                    if clean_m:
-                        role_label = "user" if m.get("role") == "user" else "assistant"
-                        turn_cap = 8000 if p_idx == last_prior_prog_idx else 2400
-                        prior_turns.append(f"{role_label}: {clean_m[:turn_cap]}")
-            prior_turns = prior_turns[-4:] if shift.tool_band == "coding" else prior_turns[-10:]
-
-            prefix_blocks: list[str] = []
-            if prior_turns:
-                prefix_blocks.append("Recent conversation context:\n" + "\n\n".join(prior_turns))
-            if shift.tool_band == "coding":
-                prior_files = _collect_prior_coding_files(history_now)
-                if prior_files:
-                    prefix_blocks.append("Previously edited/inspected files: " + ", ".join(prior_files))
-                if transmission.prior_coding_turn:
-                    lct_blk = format_last_coding_turn_block(mem_meta)
-                    if lct_blk:
-                        prefix_blocks.append(lct_blk)
-                if has_active_plan(mem_meta) or is_proceed_turn:
-                    coding_state_blk = format_coding_state_block(mem_meta)
-                    if coding_state_blk:
-                        prefix_blocks.append(coding_state_blk)
-            if rag_context and rag_context.strip() and shift.tool_band != "coding":
-                prefix_blocks.append(f"<knowledge_base>\n{rag_context.strip()}\n</knowledge_base>")
-            if shift.tool_band == "assistant" and getattr(adapter, "matched_skill_records", None):
-                from sanctuary.core.skill_retriever import format_skill_records
-
-                formatted_skills = format_skill_records(adapter.matched_skill_records)
-                if formatted_skills:
-                    prefix_blocks.append(formatted_skills)
-            vis_block = ""
-            if (
-                has_vision_attachment
-                and shift.tool_band == "coding"
-                and cloud_cfg.get("api_key")
-                and not vault_locked
-            ):
-                try:
-                    vision_summary = await loop.run_in_executor(
-                        None,
-                        lambda: v1_client.chat_completion_step(
-                            [
-                                {
-                                    "role": "user",
-                                    "content": [
-                                        {
-                                            "type": "text",
-                                            "text": (
-                                                "Summarize all visible UI elements, exact text/labels, layout alignment, "
-                                                "and anomalies in this attached screenshot in <= 120 words for a software engineer."
-                                            ),
-                                        },
-                                        {"type": "image_url", "image_url": {"url": img_data_url}},
-                                    ],
-                                }
-                            ],
-                            tier="vision",
-                            max_tokens=320,
-                        ),
-                    )
-                    vis_txt = str((vision_summary or {}).get("content") or "").strip()
-                    if vis_txt:
-                        vis_block = f"[Attached image visual inspection]\n{vis_txt}"
-                        prefix_blocks.append(vis_block)
-                except Exception as vis_err:
-                    print(f"[Transmission] Coding vision summary skipped: {vis_err}", flush=True)
-            pre_txt = ""
-            if prefetched_results:
-                pre_txt = "\n\n".join(
-                    f"[Prefetched {t_name} ({t_args.get('url', '')})]\n{t_out[:3000]}"
-                    for t_name, t_args, t_out in prefetched_results
-                )
-                prefix_blocks.append(pre_txt)
-
-            clean_req = replace_placeholders(new_message_text or "").strip()
-            if is_sys_continuation and shift.tool_band == "coding":
-                clean_req = (
-                    "Your previous coding turn stopped before finishing (mid-thought or before issuing your next tool call). "
-                    "Review the recent conversation context and tool outputs above, pick up where you left off with the "
-                    "required tool calls, complete the user's request, and call `finish` with your complete in-character response."
-                )
-            tail_blocks: list[str] = []
-            if shift.tool_band == "assistant":
-                try:
-                    prev_ts = next(
-                        (
-                            m["timestamp"]
-                            for m in reversed(history_now[:curr_user_idx])
-                            if isinstance(m, dict) and m.get("timestamp")
-                        ),
-                        None,
-                    )
-                    dyn_ctx = load_dynamic_runtime_context(prev_ts).strip()
-                    if dyn_ctx:
-                        tail_blocks.append(dyn_ctx)
-                except Exception:
-                    pass
-            if eff_directive and eff_directive.strip() and not (shift.tool_band == "coding" and is_plan_turn):
-                tail_blocks.append(eff_directive.strip())
-
-            oh_parts: list[str] = []
-            if prefix_blocks:
-                oh_parts.append("\n\n".join(prefix_blocks))
-                oh_parts.append("Current request:\n" + clean_req)
-            else:
-                oh_parts.append(clean_req)
-            if tail_blocks:
-                oh_parts.append("\n\n".join(tail_blocks))
-            oh_instruction = "\n\n".join(p for p in oh_parts if p)
-
-            followup_parts = [p for p in (vis_block, pre_txt, clean_req, "\n\n".join(tail_blocks)) if p]
-            oh_followup = "\n\n".join(followup_parts)
+            from sanctuary.core.plan_state import record_last_coding_turn
+            clean_req = str(new_message_text or "").strip()
             is_rev_turn = bool(transmission.prior_coding_turn and not is_plan_turn and shift.tool_band == "coding")
 
             oh_max_iters = 50 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
-
-            recent_turn_queries = "\n".join(
-                str(m.get("text") or "")[:500]
-                for m in history_now[-6:]
-                if isinstance(m, dict)
-                and m.get("role") in ("user", "program")
-                and not _is_hidden_turn_artifact(m)
-            ).strip()
 
             def _on_oh_progress(tc_pairs: list[dict]) -> None:
                 adapter.append_assistant_message("", all_tool_calls + tc_pairs, invocation_id, intermediate=True, speaker_id=speaker_id)
@@ -1442,15 +1103,14 @@ class BaseProgramRunner:
             budget_token = tools.current_turn_image_budget.set(turn_image_budget)
             plan_token = tools.current_plan_mode.set(is_plan_turn)
             approved_token = tools.current_approved_plan.set(approved_plan_md)
-            used_local_oh = shift.gear == "local"
             try:
                 final_response_text, oh_tool_calls = await loop.run_in_executor(
                     None,
                     contextvars.copy_context().run,
                     lambda: openhands_harness.run_turn(
-                        oh_instruction,
+                        clean_req,
                         session_id=session_id,
-                        persona=persona_text,
+                        program_id=speaker_id or self.program_id,
                         gear=shift.gear,
                         tool_band=shift.tool_band,
                         matched_skills=matched_skill_names,
@@ -1460,9 +1120,17 @@ class BaseProgramRunner:
                         temperature=temperature,
                         max_iterations=oh_max_iters,
                         on_progress=_on_oh_progress,
-                        task_query=recent_turn_queries or utterance,
-                        followup_instruction=oh_followup,
+                        task_query=utterance,
                         is_revision_turn=is_rev_turn,
+                        is_continuation=is_sys_continuation,
+                        conversation_history=history_now,
+                        memory_context=memory_block,
+                        turn_directive=eff_directive,
+                        prior_coding_turn=transmission.prior_coding_turn,
+                        coding_meta=dict(mem_meta) if mem_meta else {},
+                        prefetched_results=prefetched_results,
+                        image_data_url=img_data_url,
+                        matched_skill_records=getattr(adapter, "matched_skill_records", ()),
                     ),
                 )
                 if (
@@ -1482,14 +1150,13 @@ class BaseProgramRunner:
                         f"downshifting baton to local.",
                         flush=True,
                     )
-                    used_local_oh = True
                     final_response_text, oh_tool_calls = await loop.run_in_executor(
                         None,
                         contextvars.copy_context().run,
                         lambda: openhands_harness.run_turn(
-                            oh_instruction,
+                            clean_req,
                             session_id=session_id,
-                            persona=persona_text,
+                            program_id=speaker_id or self.program_id,
                             gear="local",
                             tool_band=shift.tool_band,
                             matched_skills=matched_skill_names,
@@ -1499,9 +1166,17 @@ class BaseProgramRunner:
                             temperature=temperature,
                             max_iterations=oh_max_iters,
                             on_progress=_on_oh_progress,
-                            task_query=recent_turn_queries or utterance,
-                            followup_instruction=oh_followup,
+                            task_query=utterance,
                             is_revision_turn=is_rev_turn,
+                            is_continuation=is_sys_continuation,
+                            conversation_history=history_now,
+                            memory_context=memory_block,
+                            turn_directive=eff_directive,
+                            prior_coding_turn=transmission.prior_coding_turn,
+                            coding_meta=dict(mem_meta) if mem_meta else {},
+                            prefetched_results=prefetched_results,
+                            image_data_url=img_data_url,
+                            matched_skill_records=getattr(adapter, "matched_skill_records", ()),
                         ),
                     )
             except InterruptedError as cancel_exc:
@@ -1529,27 +1204,6 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if (
-                shift.tool_band == "coding"
-                and not used_local_oh
-                and not is_plan_turn
-                and final_response_text
-                and not final_response_text.startswith("Error:")
-                and "```sanctuary-plan" not in final_response_text
-            ):
-                final_response_text = await self._voice_handoff_coding_summary(
-                    session_id=session_id,
-                    sys_instructions=sys_instructions,
-                    memory_block=memory_block,
-                    user_request=new_message_text,
-                    technical_summary=final_response_text,
-                    target_model=target_model,
-                    url=url,
-                    headers=headers,
-                    temperature=temperature,
-                    logit_bias=logit_bias,
-                )
-
             if shift.tool_band != "coding" and final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
@@ -1616,220 +1270,7 @@ class BaseProgramRunner:
                 self._save_session_to_disk(session_id)
             return final_response_text, all_tool_calls, created_bot_msg_id
 
-        # --- Zero-tool direct completion pass (`tool_band == "none"`) ---
-        messages = adapter.get_openai_messages(
-            sys_instructions,
-            rag_context,
-            memory_context=memory_block,
-            turn_directive=eff_directive,
-            cloud_gear=(shift.gear != "local"),
-        )
-        ctx_raw = os.getenv("LOCAL_CONTEXT", "8192")
-        active_ctx = int(ctx_raw) if (ctx_raw and ctx_raw.isdigit()) else 8192
-        max_tokens_limit = max(1536, min(4096, active_ctx // 6))
-
-        from sanctuary.variables.settings import is_thinking_enabled
-
-        payload = {
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens_limit,
-            "cache_prompt": True,
-        }
-        if not is_thinking_enabled() and isinstance(DISABLED_THINKING, dict):
-            payload.update(DISABLED_THINKING)
-        if target_model:
-            payload["model"] = target_model
-        if logit_bias:
-            payload["logit_bias"] = logit_bias
-
-        bot_response_text = ""
-        used_cloud_gear = False
-        primary_skill = (
-            adapter.matched_skill_records[0]
-            if getattr(adapter, "matched_skill_records", None)
-            else None
-        )
-
-        async def _invoke_cloud_gear(
-            cloud_msgs: list[dict],
-            cloud_tier: str = "fast",
-            timeout_s: float = 60.0,
-            reasoning_effort: str | None = None,
-        ) -> dict:
-            is_sensitive = bool(getattr(adapter, "has_sensitive_context", False))
-            return await loop.run_in_executor(
-                None,
-                lambda: v1_client.chat_completion_step(
-                    cloud_msgs,
-                    tier=cloud_tier,
-                    temperature=temperature,
-                    max_tokens=0,
-                    skill_record=primary_skill,
-                    sensitive=is_sensitive,
-                    tools=None,
-                    reasoning_effort=reasoning_effort,
-                    timeout=timeout_s,
-                ),
-            )
-
-        async def _invoke_local_gear(local_msgs: list[dict]) -> str:
-            local_error_msg = ""
-            local_payload = {**payload, "messages": local_msgs}
-            text = ""
-            try:
-                response = await self._post_llm_request(url, local_payload, headers, timeout=120.0, session_id=session_id)
-                if response.status_code == 200:
-                    text = response.json()["choices"][0]["message"]["content"]
-                else:
-                    local_error_msg = f"Error: [Gear local · {url}] HTTP {response.status_code}: {response.text[:300]}"
-                print(f"[DEBUG STATUS] {response.status_code}", flush=True)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                local_error_msg = f"Error: [Gear local · {url}] Could not connect to local LLM ({type(e).__name__}: {e})."
-            return text or local_error_msg or f"Error: [Gear local · {url}] Empty local LLM response."
-
-        if vault_locked and shift.gear != "local":
-            bot_response_text = f"Error: [Gear {shift.gear} · {cloud_cfg['base_url']}] {cloud_reason}"
-        elif shift.gear == "vision" and img_data_url:
-            vision_msgs = [dict(m) for m in messages]
-            for m_idx in range(len(vision_msgs) - 1, -1, -1):
-                if vision_msgs[m_idx].get("role") == "user":
-                    prev_c = vision_msgs[m_idx].get("content", "")
-                    text_part = prev_c if isinstance(prev_c, str) else ""
-                    vision_msgs[m_idx] = {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": text_part},
-                            {"type": "image_url", "image_url": {"url": img_data_url}},
-                        ],
-                    }
-                    break
-            try:
-                step_res = await _invoke_cloud_gear(vision_msgs, cloud_tier="vision", timeout_s=60.0)
-                if step_res.get("truncated_tool_call") and not step_res.get("content"):
-                    step_res = await _invoke_cloud_gear(vision_msgs, cloud_tier="vision", timeout_s=60.0, reasoning_effort="low")
-                bot_response_text = step_res.get("content", "")
-                used_cloud_gear = bool(bot_response_text)
-                if not bot_response_text:
-                    bot_response_text = (
-                        f"Error: [Gear vision · {step_res.get('model') or '?'} @ {cloud_cfg['base_url']}] "
-                        f"Empty response (finish_reason={step_res.get('finish_reason') or 'none'})."
-                    )
-            except Exception as vision_exc:
-                bot_response_text = f"Error: [Gear vision · {cloud_cfg['base_url']}] {vision_exc}"
-        elif shift.gear in ("fast", "deep", "vision"):
-            cloud_tier = "deep_recovery" if shift.reason == "kickdown" else ("fast" if shift.gear == "vision" else shift.gear)
-            timeout_s = 90.0 if shift.gear == "deep" else 60.0
-            try:
-                step_res = await _invoke_cloud_gear(messages, cloud_tier=cloud_tier, timeout_s=timeout_s)
-                if step_res.get("truncated_tool_call") and not step_res.get("content"):
-                    step_res = await _invoke_cloud_gear(messages, cloud_tier=cloud_tier, timeout_s=timeout_s, reasoning_effort="low")
-                bot_response_text = step_res.get("content", "")
-                if bot_response_text:
-                    used_cloud_gear = True
-                    print(
-                        f"[Transmission] gear={shift.gear} phase={shift.phase} tier={cloud_tier} "
-                        f"reason={shift.reason} load={shift.engine_load}",
-                        flush=True,
-                    )
-                else:
-                    bot_response_text = (
-                        f"Error: [Gear {shift.gear} ({cloud_tier}) · {step_res.get('model') or '?'} @ {cloud_cfg['base_url']}] "
-                        f"Empty response (finish_reason={step_res.get('finish_reason') or 'none'})."
-                    )
-            except Exception as upscale_exc:
-                bot_response_text = f"Error: [Gear {shift.gear} ({cloud_tier}) · {cloud_cfg['base_url']}] {upscale_exc}"
-        else:
-            bot_response_text = await _invoke_local_gear(messages)
-
-        if (
-            shift.gear != "local"
-            and not vault_locked
-            and not used_cloud_gear
-            and session_id not in cancelled_sessions
-            and isinstance(bot_response_text, str)
-            and bot_response_text.startswith("Error:")
-        ):
-            from sanctuary.core import openhands_harness as _oh_downshift
-
-            if (
-                v1_client.is_quota_exhausted(cloud_cfg.get("api_key"))
-                or _oh_downshift._is_cloud_baton_downshift_error(bot_response_text)
-            ):
-                print(
-                    f"[Transmission] Zero-tool Cloud gear '{shift.gear}' failed ({bot_response_text[:120]}); "
-                    f"downshifting baton to local.",
-                    flush=True,
-                )
-                local_messages = adapter.get_openai_messages(
-                    sys_instructions,
-                    rag_context,
-                    memory_context=memory_block,
-                    turn_directive=eff_directive,
-                    cloud_gear=False,
-                )
-                bot_response_text = await _invoke_local_gear(local_messages)
-
-        bot_response_text = self._sanitize_thinking_tags(bot_response_text)
-        group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
-        bot_response_text = clean_group_speaker_response(bot_response_text, speaker_id, group_meta)
-
-        clean_text = bot_response_text.strip()
-        if clean_text and not clean_text.startswith("Error:"):
-            async def _llm_rewrite_wrapper(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
-                if used_cloud_gear:
-                    try:
-                        rw_step = await _invoke_cloud_gear([{"role": "user", "content": prompt}], cloud_tier="fast")
-                        return self._sanitize_thinking_tags(rw_step.get("content", ""))
-                    except Exception:
-                        return ""
-                rw_payload = {
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": temperature,
-                    "max_tokens": kwargs.get("max_tokens", 128),
-                    "cache_prompt": False,
-                }
-                if isinstance(DISABLED_THINKING, dict):
-                    rw_payload.update(DISABLED_THINKING)
-                if model:
-                    rw_payload["model"] = model
-                if logit_bias:
-                    rw_payload["logit_bias"] = logit_bias
-                res = await self._post_llm_request(url, rw_payload, headers, timeout=15.0, session_id=session_id)
-                if res.status_code == 200:
-                    raw_rw = res.json()["choices"][0]["message"].get("content", "")
-                    return self._sanitize_thinking_tags(raw_rw)
-                return ""
-
-            clean_text = await replace_banned_words_async(
-                text=clean_text,
-                llm_call_func=_llm_rewrite_wrapper,
-                target_model=target_model,
-            )
-            final_response_text = clean_text
-        else:
-            final_response_text = clean_text
-
-        if session_id in cancelled_sessions:
-            raise asyncio.CancelledError("Session cancelled by user request.")
-
-        bot_msg = adapter.append_assistant_message(final_response_text, all_tool_calls, invocation_id, speaker_id=speaker_id)
-        if bot_msg and isinstance(bot_msg, dict) and "text" in bot_msg:
-            final_response_text = bot_msg["text"]
-        created_bot_msg_id = bot_msg.get("id") if isinstance(bot_msg, dict) else None
-
-        final_response_text = self._ensure_images_are_embedded(final_response_text)
-        if isinstance(session_id, str) and session_id.endswith("_voice"):
-            final_response_text = strip_story(final_response_text)
-
-        new_fenced_plan = _extract_fenced_sanctuary_plan(final_response_text)
-        if new_fenced_plan:
-            stage_plan(self._get_memory_meta(session_id), new_fenced_plan)
-            self._save_session_to_disk(session_id)
-
-        return final_response_text, all_tool_calls, created_bot_msg_id
+        raise RuntimeError(f"Unsupported tool band: {shift.tool_band}")
 
     @property
     def sessions_dir(self) -> str:
@@ -2285,35 +1726,6 @@ class BaseProgramRunner:
         )
         self._sys_prompt_cache[cache_key] = instructions
         return instructions
-
-    def _get_coding_voice_instructions(self, speaker_id: str = None) -> str:
-        """Builds and caches coding-assistant voice instructions keyed by file mtimes."""
-        from sanctuary.core.program_config import compile_coding_voice_instructions
-        from sanctuary.runners.program import get_active_program, get_active_user
-        from sanctuary.variables.settings import PROGRAMS_DIR, USER_PROFILES_DIR
-
-        target_prog = speaker_id or get_active_program()
-        active_user = get_active_user()
-        card_path = os.path.join(PROGRAMS_DIR, target_prog, f"{target_prog}.json")
-        inv_path = os.path.join(PROGRAMS_DIR, target_prog, "inversion.json")
-        user_path = os.path.join(USER_PROFILES_DIR, f"{active_user}.md")
-        posts_path = os.path.join(USER_PROFILES_DIR, f"{active_user}_recent_posts.json")
-        card_mtime = os.path.getmtime(card_path) if os.path.isfile(card_path) else 0.0
-        inv_mtime = os.path.getmtime(inv_path) if os.path.isfile(inv_path) else 0.0
-        user_mtime = os.path.getmtime(user_path) if os.path.isfile(user_path) else 0.0
-        posts_mtime = os.path.getmtime(posts_path) if os.path.isfile(posts_path) else 0.0
-        cache_key = (
-            "coding_voice", target_prog, active_user,
-            card_mtime, inv_mtime, user_mtime, posts_mtime,
-        )
-        if not hasattr(self, "_sys_prompt_cache"):
-            self._sys_prompt_cache = {}
-        cached = self._sys_prompt_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        compiled = compile_coding_voice_instructions(target_prog)
-        self._sys_prompt_cache[cache_key] = compiled
-        return compiled
 
 class OpenSourceRunner(BaseProgramRunner):
         """Operates locally and independently, reading character settings
