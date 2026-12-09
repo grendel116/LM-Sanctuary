@@ -304,7 +304,7 @@ def project_settings():
                         dirty = True
 
                 norm_policy = str(settings.get("routing_policy") or "auto").strip().lower()
-                if norm_policy not in ("auto", "local_only", "eco_flash"):
+                if norm_policy not in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr"):
                     settings["routing_policy"] = "auto"
                     dirty = True
 

@@ -259,8 +259,8 @@ def format_skill_records(records: list) -> str:
         all_blocks.append(f"{header}\n\n{rec['instruction_body']}")
 
     preamble = (
-        "# MANDATORY TASK PROTOCOLS\n"
-        "Apply the exact `[tool_name(key=\"value\")]` signatures below when relevant:\n\n"
+        "# MATCHED SKILL GUIDANCE\n"
+        "Use your structured tools when relevant to follow the domain guidance below:\n\n"
     )
     return preamble + "\n\n".join(all_blocks)
 

@@ -371,11 +371,41 @@ _CODING_TOOL_NAMES = frozenset({
     "task_tracker",
     "invoke_skill",
     "update_plan_step",
-    "delegate_coding",
 })
 
+_CODING_META_KEYS = (
+    "last_coding_turn",
+    "coding_preflight",
+    "active_plan",
+    "staged_plan",
+    "proceed",
+)
 
-_OASIS_EMBODIMENT_CMDS = frozenset({"perceive", "act"})
+
+def _snapshot_coding_meta(mem_meta: dict | None) -> dict:
+    if not isinstance(mem_meta, dict):
+        return {}
+    return copy.deepcopy({k: mem_meta[k] for k in _CODING_META_KEYS if k in mem_meta})
+
+
+def _restore_coding_meta(mem_meta: dict | None, snapshot: dict | None) -> None:
+    if not isinstance(mem_meta, dict):
+        return
+    for k in _CODING_META_KEYS:
+        mem_meta.pop(k, None)
+    if isinstance(snapshot, dict):
+        mem_meta.update(copy.deepcopy(snapshot))
+
+
+def _visible_turn_messages(history: Sequence[dict]) -> list[dict]:
+    return [
+        m
+        for m in (history or ())
+        if isinstance(m, dict)
+        and m.get("role") in ("user", "program")
+        and not _is_hidden_turn_artifact(m)
+        and not str(m.get("id") or "").startswith(("sys_", "port_", "quest_"))
+    ]
 
 
 def _has_prior_coding_turn(history: list) -> bool:
@@ -414,10 +444,6 @@ def _has_prior_coding_turn(history: list) -> bool:
             clean_name = raw_name.removeprefix("openhands:").removeprefix("antigravity:")
             if clean_name in _CODING_TOOL_NAMES:
                 return True
-            if clean_name == "oasis_engine":
-                cmd = str((tc.get("args") or {}).get("command") or "").strip().lower()
-                if cmd and cmd not in _OASIS_EMBODIMENT_CMDS:
-                    return True
         if inspected >= 2:
             break
     return False
@@ -462,21 +488,18 @@ def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], l
                     _add(edited, seen_ed, p)
                 elif cmd == "view":
                     _add(read, seen_rd, p)
-        elif clean_name == "oasis_engine":
-            cmd = str(args.get("command") or "").strip().lower()
-            eid = str(args.get("form_or_editor_id") or "").strip()
-            glb = str(args.get("glb_path") or "").strip()
-            scp = str(args.get("script_path") or "").strip()
-            if eid:
-                _add(forms, seen_fm, eid)
-            if cmd in ("save_form", "revert_form", "override_mesh", "import_forged_glb", "import_cell_glb"):
-                if _looks_like_file_path(glb):
-                    _add(edited, seen_ed, glb)
-            elif cmd in ("inspect", "inspect_glb"):
-                if _looks_like_file_path(glb):
-                    _add(read, seen_rd, glb)
-            if cmd == "run_blender_script" and _looks_like_file_path(scp):
-                _add(read, seen_rd, scp)
+        elif clean_name == "terminal":
+            cmd_text = str(args.get("command") or "")
+            if "oasis.cli" in cmd_text:
+                tokens = cmd_text.replace("=", " ").split()
+                for idx, tok in enumerate(tokens[:-1]):
+                    val = tokens[idx + 1].strip("'\"")
+                    if tok in ("--form", "--editor-id", "--form-id") and val:
+                        _add(forms, seen_fm, val)
+                    elif tok == "--glb" and _looks_like_file_path(val):
+                        _add(edited, seen_ed, val)
+                    elif tok == "--script" and _looks_like_file_path(val):
+                        _add(read, seen_rd, val)
     return edited, read, forms
 
 
@@ -830,6 +853,7 @@ class BaseProgramRunner:
             "The checklist is your own concise ordered plan for entering coding mode. "
             "`implementation_required` must be true when the next action changes source, tests, "
             "configuration, scripts, generated assets, or repository state. "
+            "Only list paths in `files` that were explicitly named in the conversation; leave `files` as `[]` rather than guessing directory paths. "
             "Preserve the original implementation goal across vague follow-ups such as Continue.\n\n"
             f"RELATIONSHIP/MEMORY:\n{memory_context[:2400]}\n\n"
             f"RECENT CONVERSATION:\n{transcript}"
@@ -1417,20 +1441,62 @@ class BaseProgramRunner:
             cloud_available=not cloud_reason,
             vault_locked=vault_locked,
         )
+        pre_turn_coding_meta = _snapshot_coding_meta(mem_meta)
+        prev_turn_checkpoint = (
+            mem_meta.get("last_turn_checkpoint")
+            if isinstance(mem_meta.get("last_turn_checkpoint"), dict)
+            else None
+        )
+        checkpoint_sink: dict = {"previous_checkpoint": prev_turn_checkpoint}
+        current_user_msg_id = next(
+            (
+                str(m.get("id") or "")
+                for m in reversed(history_now)
+                if isinstance(m, dict)
+                and m.get("role") == "user"
+                and not _is_hidden_turn_artifact(m)
+            ),
+            "",
+        )
+
+        def _rollback_cancelled_turn_state() -> None:
+            from sanctuary.core import openhands_harness, turn_checkpoint
+
+            if isinstance(checkpoint_sink.get("checkpoint"), dict):
+                rb = turn_checkpoint.restore_workspace_checkpoint(
+                    checkpoint_sink["checkpoint"],
+                    mid_turn=True,
+                )
+                if rb is not None and session_id:
+                    with openhands_harness._ACTIVE_LOCK:
+                        openhands_harness._LAST_ROLLBACK_RESULTS[session_id] = rb
+            openhands_harness.evict_cached_conversation(session_id)
+            _restore_coding_meta(mem_meta, pre_turn_coding_meta)
+            lock = getattr(self, "_lock", None)
+            if lock is not None:
+                with lock:
+                    hist = getattr(self, "sessions_history", {}).get(session_id, [])
+                    while hist and (
+                        str(hist[-1].get("id") or "").startswith("itm_")
+                        or _is_hidden_turn_artifact(hist[-1])
+                    ):
+                        hist.pop()
+            saver_fn = getattr(self, "_save_session_to_disk", None)
+            if callable(saver_fn):
+                saver_fn(session_id)
+
         needs_coding_preflight = bool(
-            shift.tool_band == "coding"
+            shift.phase in ("planning", "coding")
             and not active_story_mode
             and not vault_locked
-            and (
-                is_plan_turn
-                or is_proceed_turn
-                or has_active_plan(mem_meta)
-                or transmission.prior_coding_turn
-                or transmission.coding_engaged
-                or has_explicit_coding_action(utterance)
-            )
         )
         coding_gear = shift.gear
+        requested_coding_gear = (
+            (transmission.throttle_tier or "deep")
+            if shift.reason == "cloud_unavailable_local"
+            else shift.gear
+        )
+        downshift_note = cloud_reason if shift.reason == "cloud_unavailable_local" else ""
         if needs_coding_preflight:
             from sanctuary.core.openhands_harness import (
                 _set_session_harness_state,
@@ -1458,7 +1524,11 @@ class BaseProgramRunner:
                         "phase": "preflight",
                         "session_id": session_id,
                         "routing_policy": transmission.routing_policy,
+                        "requested_gear": requested_coding_gear,
+                        "effective_gear": "local",
+                        "downshift_reason": downshift_note,
                         "status": "error",
+                        "stop_reason": "preflight_failed",
                         "duration_s": time.monotonic() - preflight_started,
                         "error_tools": [["preflight", "invalid_handoff"]],
                     }
@@ -1469,7 +1539,11 @@ class BaseProgramRunner:
                     "phase": "preflight",
                     "session_id": session_id,
                     "routing_policy": transmission.routing_policy,
+                    "requested_gear": requested_coding_gear,
+                    "effective_gear": "local",
+                    "downshift_reason": downshift_note,
                     "status": "finished",
+                    "stop_reason": "preflight_ok",
                     "duration_s": time.monotonic() - preflight_started,
                 }
             )
@@ -1477,34 +1551,29 @@ class BaseProgramRunner:
             saver = getattr(self, "_save_session_to_disk", None)
             if callable(saver):
                 saver(session_id)
-            if shift.gear != "local" and not cloud_reason:
-                try:
-                    cloud_models = await asyncio.get_running_loop().run_in_executor(
-                        None,
-                        lambda: v1_client.list_v1_models(force_refresh=True, timeout=5.0),
-                    )
-                except Exception:
-                    cloud_models = {"ok": False, "models": []}
-                if cloud_models.get("ok"):
-                    deep_model = str(
-                        cloud_cfg.get("default_model")
-                        or cloud_cfg.get("openhands_model")
-                        or "deep model"
-                    )
-                    _set_session_harness_state(
-                        session_id,
-                        "starting",
-                        phase="coding",
-                        detail=f"Cloud connection available! Shifting coding to {deep_model}.",
-                    )
-                else:
-                    coding_gear = "local"
-                    _set_session_harness_state(
-                        session_id,
-                        "starting",
-                        phase="coding",
-                        detail="Checklist ready locally. Continuing locally.",
-                    )
+            if coding_gear != "local" and not cloud_reason:
+                deep_model = str(
+                    cloud_cfg.get("default_model")
+                    or cloud_cfg.get("openhands_model")
+                    or "deep model"
+                )
+                _set_session_harness_state(
+                    session_id,
+                    "starting",
+                    phase="coding",
+                    detail=f"Checklist ready. Running on Cloud ({deep_model}).",
+                )
+            else:
+                _set_session_harness_state(
+                    session_id,
+                    "starting",
+                    phase="coding",
+                    detail=(
+                        f"Cloud unavailable ({cloud_reason}). Running locally."
+                        if cloud_reason and transmission.routing_policy != "local_only"
+                        else "Checklist ready locally. Running locally."
+                    ),
+                )
         eff_directive = (
             f"{turn_directive}\n\n{shift.directive}".strip()
             if shift.directive and turn_directive
@@ -1566,6 +1635,9 @@ class BaseProgramRunner:
                         prefetched_results=prefetched_results,
                         image_data_url=img_data_url,
                         matched_skill_records=getattr(adapter, "matched_skill_records", ()),
+                        checkpoint_sink=checkpoint_sink,
+                        requested_gear=requested_coding_gear,
+                        downshift_reason=downshift_note,
                     ),
                 )
                 if (
@@ -1581,7 +1653,7 @@ class BaseProgramRunner:
                     )
                 ):
                     print(
-                        f"[Transmission] Cloud gear '{shift.gear}' failed ({final_response_text[:120]}); "
+                        f"[Transmission] Cloud gear '{shift.gear}' failed ({final_response_text[:180]}); "
                         "shifting the baton to local.",
                         flush=True,
                     )
@@ -1589,7 +1661,7 @@ class BaseProgramRunner:
                         session_id,
                         "starting",
                         phase="coding",
-                        detail="Cloud coding shifted to local.",
+                        detail="Cloud coding unavailable; shifted to local.",
                     )
                     final_response_text, oh_tool_calls = await loop.run_in_executor(
                         None,
@@ -1618,9 +1690,13 @@ class BaseProgramRunner:
                             prefetched_results=prefetched_results,
                             image_data_url=img_data_url,
                             matched_skill_records=getattr(adapter, "matched_skill_records", ()),
+                            checkpoint_sink=checkpoint_sink,
+                            requested_gear=requested_coding_gear,
+                            downshift_reason=final_response_text,
                         ),
                     )
             except InterruptedError as cancel_exc:
+                _rollback_cancelled_turn_state()
                 raise asyncio.CancelledError("Session cancelled by user request.") from cancel_exc
             finally:
                 tools.current_approved_plan.reset(approved_token)
@@ -1630,6 +1706,7 @@ class BaseProgramRunner:
                 tools.current_session_id.reset(sess_token)
 
             if session_id in cancelled_sessions:
+                _rollback_cancelled_turn_state()
                 raise asyncio.CancelledError("Session cancelled by user request.")
 
             all_tool_calls.extend(oh_tool_calls)
@@ -1646,7 +1723,7 @@ class BaseProgramRunner:
 
             raw_technical_summary = final_response_text
             if (
-                shift.tool_band == "coding"
+                shift.phase == "coding"
                 and final_response_text
                 and not final_response_text.startswith("Error:")
                 and not is_plan_turn
@@ -1658,6 +1735,9 @@ class BaseProgramRunner:
                     memory_context=memory_block,
                     active_model=model or "",
                 )
+                if session_id in cancelled_sessions:
+                    _rollback_cancelled_turn_state()
+                    raise asyncio.CancelledError("Session cancelled by user request.")
             elif final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
@@ -1681,31 +1761,25 @@ class BaseProgramRunner:
             if bot_msg and isinstance(bot_msg, dict) and "text" in bot_msg:
                 final_response_text = bot_msg["text"]
             created_bot_msg_id = bot_msg.get("id") if isinstance(bot_msg, dict) else None
+            saved_meta = False
+            if isinstance(checkpoint_sink.get("checkpoint"), dict):
+                final_ckpt = dict(checkpoint_sink["checkpoint"])
+                final_ckpt["program_msg_id"] = str(created_bot_msg_id or "")
+                final_ckpt["user_msg_id"] = current_user_msg_id
+                final_ckpt["pre_coding_meta"] = pre_turn_coding_meta
+                mem_meta["last_turn_checkpoint"] = final_ckpt
+                saved_meta = True
             if (
-                shift.tool_band == "coding"
+                shift.phase in ("planning", "coding")
                 and raw_technical_summary
                 and not raw_technical_summary.startswith("Error:")
             ):
                 if isinstance(bot_msg, dict) and raw_technical_summary != final_response_text:
                     bot_msg["technical_summary"] = raw_technical_summary[:2400]
-                edited_files, read_files, oasis_forms = _extract_turn_coding_artifacts(oh_tool_calls)
-                diff_stat = ""
-                if edited_files:
-                    try:
-                        import subprocess
-
-                        proc = subprocess.run(
-                            ["git", "diff", "--stat"],
-                            capture_output=True,
-                            text=True,
-                            timeout=2,
-                        )
-                        if proc.returncode == 0 and proc.stdout.strip():
-                            diff_stat = "\n".join(proc.stdout.strip().splitlines()[:12])
-                    except Exception:
-                        diff_stat = ""
+                edited_files, read_files, _ = _extract_turn_coding_artifacts(oh_tool_calls)
+                preflight_obj = str((mem_meta.get("coding_preflight") or {}).get("objective") or "").strip()
                 prior_handoff = mem_meta.get("last_coding_turn") or {}
-                first_goal = str(prior_handoff.get("objective") or "").strip()
+                first_goal = preflight_obj or str(prior_handoff.get("objective") or "").strip()
                 if not first_goal:
                     first_goal = next(
                         (
@@ -1728,9 +1802,9 @@ class BaseProgramRunner:
                     technical_summary=raw_technical_summary,
                     edited_files=edited_files,
                     read_files=read_files,
-                    oasis_forms=oasis_forms,
-                    git_diff_stat=diff_stat,
                 )
+                saved_meta = True
+            if saved_meta:
                 saver = getattr(self, "_save_session_to_disk", None)
                 if callable(saver):
                     saver(session_id)
@@ -3041,6 +3115,42 @@ class OpenSourceRunner(BaseProgramRunner):
                     original_inversion = copy.deepcopy(self.sessions_inversion_state.get(session_id))
                     original_memory = copy.deepcopy(self.sessions_memory_state.get(session_id))
                     cut_idx = (anchor + 1) if is_group_chain_reroll else target_idx
+                    removed_tail_ids = {
+                        str(m.get("id") or "")
+                        for m in history[cut_idx:]
+                        if isinstance(m, dict) and m.get("id")
+                    }
+                    mem_meta_now = self._get_memory_meta(session_id)
+                    tail_ckpt = (
+                        mem_meta_now.get("last_turn_checkpoint")
+                        if isinstance(mem_meta_now, dict)
+                        else None
+                    )
+                    visible_tail = _visible_turn_messages(history)
+                    if (
+                        isinstance(tail_ckpt, dict)
+                        and visible_tail
+                        and visible_tail[-1].get("id") in (
+                            tail_ckpt.get("program_msg_id"),
+                            tail_ckpt.get("user_msg_id"),
+                        )
+                        and (
+                            tail_ckpt.get("program_msg_id") in removed_tail_ids
+                            or tail_ckpt.get("user_msg_id") in removed_tail_ids
+                        )
+                    ):
+                        from sanctuary.core import turn_checkpoint
+
+                        turn_checkpoint.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
+                        _restore_coding_meta(mem_meta_now, tail_ckpt.get("pre_coding_meta"))
+                        mem_meta_now.pop("last_turn_checkpoint", None)
+                        original_memory = copy.deepcopy(self.sessions_memory_state.get(session_id))
+                    try:
+                        from sanctuary.core import openhands_harness
+
+                        openhands_harness.evict_cached_conversation(session_id)
+                    except Exception:
+                        pass
                     self.sessions_history[session_id] = history[:cut_idx]
                     self._count_unsummarized_turns(session_id)
                     self.mark_generating(session_id)
@@ -3137,6 +3247,12 @@ class OpenSourceRunner(BaseProgramRunner):
 
         async def reset_session(self, session_id: str):
             with self._lock:
+                self._ensure_session_loaded(session_id)
+                mem_meta = self._get_memory_meta(session_id)
+                if isinstance(mem_meta, dict) and isinstance(mem_meta.get("last_turn_checkpoint"), dict):
+                    from sanctuary.core import turn_checkpoint
+
+                    turn_checkpoint.discard_workspace_checkpoint(mem_meta.get("last_turn_checkpoint"))
                 self.evict_session(session_id)
 
                 path = self._get_session_path(session_id)
@@ -3158,13 +3274,52 @@ class OpenSourceRunner(BaseProgramRunner):
                                 except Exception:
                                     pass
 
+        def pop_last_delete_rollback(self, session_id: str) -> dict | None:
+            with self._lock:
+                store = getattr(self, "_last_delete_rollback", None)
+                if not isinstance(store, dict):
+                    return None
+                return store.pop(session_id, None)
+
         async def delete_message_at(self, session_id: str, msg_id: str, delete_media: bool = True, save: bool = True) -> bool:
             with self._lock:
                 self._ensure_session_loaded(session_id)
+                rb_store = getattr(self, "_last_delete_rollback", None)
+                if not isinstance(rb_store, dict):
+                    rb_store = {}
+                    self._last_delete_rollback = rb_store
+                rb_store.pop(session_id, None)
 
                 history = self.sessions_history.get(session_id, [])
                 for i, msg in enumerate(history):
                     if msg.get("id") == msg_id:
+                        mem_meta = self._get_memory_meta(session_id)
+                        ckpt = mem_meta.get("last_turn_checkpoint") if isinstance(mem_meta, dict) else None
+                        visible_tail = _visible_turn_messages(history)
+                        is_latest_coding_turn = bool(
+                            isinstance(ckpt, dict)
+                            and visible_tail
+                            and (
+                                (
+                                    msg_id == ckpt.get("program_msg_id")
+                                    and visible_tail[-1].get("id") == msg_id
+                                )
+                                or (
+                                    msg_id == ckpt.get("user_msg_id")
+                                    and visible_tail[-1].get("id") in (ckpt.get("program_msg_id"), msg_id)
+                                )
+                            )
+                        )
+                        if is_latest_coding_turn:
+                            from sanctuary.core import openhands_harness, turn_checkpoint
+
+                            rb = turn_checkpoint.restore_workspace_checkpoint(ckpt, mid_turn=False)
+                            _restore_coding_meta(mem_meta, ckpt.get("pre_coding_meta"))
+                            mem_meta.pop("last_turn_checkpoint", None)
+                            if rb is not None:
+                                rb_store[session_id] = rb
+                            openhands_harness.evict_cached_conversation(session_id)
+
                         was_user_dialogue = (
                             msg.get("role") == "user"
                             and not _is_hidden_turn_artifact(msg)

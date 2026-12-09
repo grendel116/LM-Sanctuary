@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { installMockDom } from '#mocks/mockDom.js';
 import {
   LIVE_ROW_SELECTOR,
+  formatToolLogDescriptor,
   highlightSlashCommands,
   pairToolCalls,
   parseMusicDiscoveryItems,
@@ -14,6 +15,7 @@ import {
   renderHarnessState,
   renderLiveToolLogs,
   renderMessage,
+  summarizeTerminalCommand,
 } from '#sanctuary/components/MessageRow.js';
 import {
   createPortraitGrid,
@@ -978,4 +980,38 @@ test('renderLiveToolLogs renders red and green diff lines for file_editor edits'
   } finally {
     dom.restore();
   }
+});
+
+test('MessageRow summarizes oasis.cli commands, ls flag paths, bounded file_editor views, and oasis_body traces cleanly', () => {
+  assert.equal(
+    summarizeTerminalCommand('.venv/Scripts/python.exe -m oasis.cli inspect --form core:item_pillar'),
+    'oasis inspect core:item_pillar'
+  );
+  assert.equal(
+    summarizeTerminalCommand('python -m oasis.cli build-prop --form core:item_pillar --glb data/oasis/dcc_staging/objects/pillar.glb --bake --override'),
+    'oasis build prop core:item_pillar'
+  );
+  assert.equal(
+    summarizeTerminalCommand('ls -la packages/oasis/plugins'),
+    'inspect oasis/plugins'
+  );
+
+  const boundedRead = formatToolLogDescriptor({
+    name: 'openhands:file_editor',
+    status: 'done',
+    args: { command: 'view', path: 'packages/sanctuary/core/openhands_harness.py' },
+    response: '[Whole-file view bounded to 80 lines of 5450; pass view_range [81, 160] to continue.]\n1\t"""...',
+  });
+  assert.equal(boundedRead.action, 'Analyzed');
+  assert.equal(boundedRead.target, 'openhands_harness.py');
+  assert.equal(boundedRead.suffix, ' #L1-80');
+
+  const bodyDesc = formatToolLogDescriptor({
+    name: 'oasis_body',
+    status: 'done',
+    args: { command: 'act', actor_id: 'sebile_01', intent_action: 'wade_in_pool' },
+    response: '{"ok":true}',
+  });
+  assert.equal(bodyDesc.action, 'Embodied');
+  assert.equal(bodyDesc.target, 'wade_in_pool (sebile_01)');
 });

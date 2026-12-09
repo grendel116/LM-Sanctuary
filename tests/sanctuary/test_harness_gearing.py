@@ -46,27 +46,23 @@ class HarnessGearingTests(unittest.TestCase):
             "cd C:/repo && pwd",
         )
 
-    def test_harness_hooks_transform_prompt_and_preserve_order(self):
-        from sanctuary.core.harness_hooks import HarnessHookRegistry
+    def test_sanctuary_security_analyzer_gates_mutations_and_duplicates(self):
+        from types import SimpleNamespace
+        from openhands.sdk.security.risk import SecurityRisk
 
-        hooks = HarnessHookRegistry()
-        seen: list[str] = []
-
-        def add_goal(payload):
-            seen.append("first")
-            payload["request"] += " goal"
-            return payload
-
-        def add_next(payload):
-            seen.append("second")
-            payload["request"] += " next"
-            return payload
-
-        hooks.register("before_prompt", add_goal)
-        hooks.register("before_prompt", add_next)
-        result = hooks.run("before_prompt", {"request": "fix"})
-        self.assertEqual(result["request"], "fix goal next")
-        self.assertEqual(seen, ["first", "second"])
+        seen: set[str] = set()
+        analyzer = openhands_harness.SanctuarySecurityAnalyzer(
+            predicate=lambda ev: (
+                openhands_harness._action_signature(ev.tool_name, {"command": ev.action.command}) in seen
+                or not openhands_harness.is_readonly_action(ev)
+            )
+        )
+        ro_ev = SimpleNamespace(tool_name="terminal", action=SimpleNamespace(command="git status --short"))
+        mut_ev = SimpleNamespace(tool_name="terminal", action=SimpleNamespace(command="rm -f app.py"))
+        self.assertEqual(analyzer.security_risk(ro_ev), SecurityRisk.LOW)
+        self.assertEqual(analyzer.security_risk(mut_ev), SecurityRisk.HIGH)
+        seen.add(openhands_harness._action_signature("terminal", {"command": "git status --short"}))
+        self.assertEqual(analyzer.security_risk(ro_ev), SecurityRisk.HIGH)
 
     def test_active_run_accepts_steering_without_starting_new_run(self):
         class Conv:
@@ -129,33 +125,6 @@ class HarnessGearingTests(unittest.TestCase):
                 "Verify the pipeline"
             )
         )
-
-    def test_batch_inspect_groups_readonly_operations_and_rejects_escape(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            (root / "a.py").write_text("alpha\nbeta\n", encoding="utf-8")
-            (root / "b.py").write_text("alpha two\n", encoding="utf-8")
-            executor = openhands_harness.BatchInspectExecutor(str(root))
-            obs = executor(
-                openhands_harness.BatchInspectAction(
-                    operations=[
-                        {"kind": "view", "path": "a.py", "view_range": [1, 1]},
-                        {"kind": "grep", "path": ".", "pattern": "alpha", "include": "*.py"},
-                    ]
-                )
-            )
-            self.assertFalse(obs.is_error, obs.text)
-            self.assertIn("[1:view]", obs.text)
-            self.assertIn("[2:grep]", obs.text)
-            rejected = executor(
-                openhands_harness.BatchInspectAction(
-                    operations=[
-                        {"kind": "view", "path": str(root.parent / "outside.txt")},
-                    ]
-                )
-            )
-            self.assertTrue(rejected.is_error)
-            self.assertIn("outside the workspace", rejected.text)
 
     @unittest.skipUnless(
         openhands_harness._SHELL_KIND in ("bash", "sh"),
@@ -894,11 +863,9 @@ class HarnessGearingTests(unittest.TestCase):
 
     def test_oasis_scoping_and_sanitized_harness_logging(self):
         self.assertFalse(openhands_harness._needs_oasis_mcp("Fix the toggle_brazier.rhai script and game_state.rs"))
-        self.assertFalse(openhands_harness._needs_oasis_engine("Fix a CSS layout bug in codex.css"))
-        self.assertTrue(openhands_harness._needs_oasis_engine("Fix toggle_brazier.rhai and game_state.rs"))
         self.assertTrue(openhands_harness._needs_oasis_mcp("Sculpt a new brazier mesh in Blender and bake PBR maps"))
-        self.assertFalse(openhands_harness._needs_image_gen("Fix a bug in runner.py"))
-        self.assertTrue(openhands_harness._needs_image_gen("Generate a portrait for the tavern"))
+        self.assertTrue(openhands_harness._is_readonly_shell_cmd("python -m oasis.cli inspect --form core:item_pillar"))
+        self.assertFalse(openhands_harness._is_readonly_shell_cmd("python -m oasis.cli build-prop --form core:item_pillar --glb p.glb"))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             log_path = os.path.join(tmpdir, "sanctuary_harness.log")
@@ -924,6 +891,14 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertEqual(record["error_codes"], [["terminal", "path_not_found"]])
             self.assertNotIn("args", record)
             self.assertNotIn("output", record)
+
+    def test_cloud_exploration_budget_scales_with_model_context(self) -> None:
+        self.assertEqual(openhands_harness._exploration_file_budget(131072), 8)
+        self.assertEqual(openhands_harness._exploration_file_budget(4096), 2)
+        self.assertEqual(openhands_harness._file_view_budget("src/app.py", 131072), (320, 32000))
+        self.assertEqual(openhands_harness._file_view_budget("src/app.py", 8192), (60, 6000))
+        self.assertFalse(openhands_harness._exploration_budget_reached(7, set(), 8, readonly_limit=12))
+        self.assertTrue(openhands_harness._exploration_budget_reached(12, set(), 8, readonly_limit=12))
 
     def test_duplicate_action_rejection_replays_the_prior_observation(self) -> None:
         with patch.dict(os.environ, {"LOCAL_CONTEXT": "8192"}):
@@ -1029,14 +1004,9 @@ class HarnessGearingTests(unittest.TestCase):
                 tool_name="file_editor",
                 tool_call_id="call-43",
             )
-            file_path = openhands_harness._offload_observation_event(file_event, root)
-            self.assertTrue(file_path.is_file())
-            file_message = openhands_harness._compact_observation_event(file_event).to_llm_message()
-            file_inline = "".join(
-                item.text for item in file_message.content if hasattr(item, "text")
-            )
-            self.assertLessEqual(len(file_inline), openhands_harness._MAX_CMD_OUTPUT_CHARS)
-            self.assertIn("event-file-43", file_inline)
+            # file_editor views are bounded once at the tool executor and never middle-truncated in the condenser
+            self.assertIsNone(openhands_harness._offload_observation_event(file_event, root))
+            self.assertIs(openhands_harness._compact_observation_event(file_event), file_event)
 
             short_lines = "x\n" * 151
             line_event = ObservationEvent(
@@ -2147,6 +2117,640 @@ class HarnessGearingTests(unittest.TestCase):
                 self.assertIn("# Repo Context", suffix)
                 self.assertNotIn("## Engineering rules", suffix)
                 self.assertIn("fast_llm", captured["switches"])
+
+    def test_mid_turn_stop_and_latest_turn_delete_roll_back_workspace_preserving_dirty_files(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import shutil
+        import subprocess
+        import threading
+        from sanctuary.core import turn_checkpoint
+        from sanctuary.runners.runner import OpenSourceRunner
+        from sanctuary.tools import tools as tools_mod
+
+        self.assertNotIn("re", turn_checkpoint.__dict__)
+
+        tmp = Path(tempfile.mkdtemp(prefix="sanctuary_rollback_e2e_"))
+        repo = tmp / "repo"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
+
+        app_py = repo / "app.py"
+        victim_py = repo / "victim.py"
+        dirty_user_py = repo / "dirty_user.py"
+        staged_py = repo / "staged.py"
+        app_py.write_text("BASE = 1\n", encoding="utf-8")
+        victim_py.write_text("KEEP = True\n", encoding="utf-8")
+        dirty_user_py.write_text("USER_WIP = 1\n", encoding="utf-8")
+        staged_py.write_text("STAGED = 0\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "baseline"], cwd=str(repo), capture_output=True, check=True)
+
+        # Pre-existing uncommitted, staged, untracked, and Oasis staging files BEFORE any coding turn
+        dirty_user_py.write_text("USER_WIP = 42\n", encoding="utf-8")
+        staged_py.write_text("STAGED = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "staged.py"], cwd=str(repo), capture_output=True, check=True)
+        user_notes = repo / "user_notes.md"
+        user_notes.write_text("keep my notes\n", encoding="utf-8")
+        staging_dir = repo / "packages" / "oasis" / "plugins" / "staging.oesl"
+        (staging_dir / "records" / "objects").mkdir(parents=True)
+        pre_oasis = staging_dir / "records" / "objects" / "pre.yaml"
+        pre_oasis.write_text("editor_id: staging:item_pre\n", encoding="utf-8")
+        # Gitignore staging.oesl/* just like the real repository
+        (repo / ".gitignore").write_text("packages/oasis/plugins/staging.oesl/*\n", encoding="utf-8")
+        subprocess.run(["git", "add", ".gitignore"], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "gitignore"], cwd=str(repo), capture_output=True, check=True)
+        # Re-stage staged.py edit after commit so pre-turn index has staged uncommitted work
+        staged_py.write_text("STAGED = 2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "staged.py"], cwd=str(repo), capture_output=True, check=True)
+
+        scenario = {"mode": "stop_mid_turn", "step": 0}
+
+        class RollbackMockV1(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                scenario["step"] += 1
+                step = scenario["step"]
+                if scenario["mode"] == "stop_mid_turn":
+                    if step == 1:
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "mut_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "terminal",
+                                    "arguments": json.dumps({
+                                        "command": (
+                                            "printf 'BASE = 999\\n' > app.py && "
+                                            "printf 'NEW = 1\\n' > created_by_turn.py && "
+                                            "rm -f victim.py && "
+                                            "printf 'editor_id: staging:item_new\\n' > packages/oasis/plugins/staging.oesl/records/objects/new.yaml"
+                                        ),
+                                    }),
+                                },
+                            }],
+                        }
+                    else:
+                        # Confirm mutations actually landed on disk before user presses Stop
+                        assert app_py.read_text(encoding="utf-8") == "BASE = 999\n"
+                        assert (repo / "created_by_turn.py").is_file()
+                        assert not victim_py.exists()
+                        assert (staging_dir / "records" / "objects" / "new.yaml").is_file()
+                        openhands_harness.cancel_coding_session("rb_stop_sess")
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "fin_never",
+                                "type": "function",
+                                "function": {"name": "finish", "arguments": json.dumps({"message": "done"})},
+                            }],
+                        }
+                else:
+                    if step == 1:
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "mut_done_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "terminal",
+                                    "arguments": json.dumps({
+                                        "command": "printf 'BASE = 77\\n' > app.py && printf 'ADDED = 1\\n' > added.py",
+                                    }),
+                                },
+                            }],
+                        }
+                    else:
+                        msg = {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "fin_done_1",
+                                "type": "function",
+                                "function": {"name": "finish", "arguments": json.dumps({"message": "Updated app.py and added.py."})},
+                            }],
+                        }
+
+                raw = json.dumps({
+                    "id": f"cmpl-rb-{step}",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": body.get("model"),
+                    "choices": [{"index": 0, "finish_reason": "tool_calls", "message": msg}],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), RollbackMockV1)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        ps = tmp / "project_settings.json"
+        ps.write_text(
+            json.dumps({
+                "greenpt_api_key": "sk-rb",
+                "greenpt_base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                "routing_policy": "auto",
+                "openhands_model": "glm-5.3",
+                "security_preset": "auto",
+                "folders": [str(repo)],
+            }),
+            encoding="utf-8",
+        )
+
+        try:
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+                patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
+                patch("oasis.routes.oasis.compile_world", return_value={"ok": True}),
+            ):
+                # 1. Mid-turn Stop rolls back all turn mutations while preserving pre-existing dirty/staged/untracked files
+                with self.assertRaises(InterruptedError):
+                    openhands_harness.run_coding_turn(
+                        "Modify app.py, add created_by_turn.py, remove victim.py",
+                        session_id="rb_stop_sess",
+                        path=str(repo),
+                        settings_path=str(ps),
+                        reuse_session=False,
+                    )
+                rb_summary = openhands_harness.rollback_cancelled_session("rb_stop_sess")
+                self.assertIsNotNone(rb_summary)
+                self.assertTrue(rb_summary["oasis_restored"])
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 1\n")
+                self.assertEqual(victim_py.read_text(encoding="utf-8"), "KEEP = True\n")
+                self.assertFalse((repo / "created_by_turn.py").exists())
+                self.assertFalse((staging_dir / "records" / "objects" / "new.yaml").exists())
+                self.assertEqual(pre_oasis.read_text(encoding="utf-8"), "editor_id: staging:item_pre\n")
+                self.assertEqual(dirty_user_py.read_text(encoding="utf-8"), "USER_WIP = 42\n")
+                self.assertEqual(user_notes.read_text(encoding="utf-8"), "keep my notes\n")
+                staged_diff = subprocess.run(
+                    ["git", "-C", str(repo), "diff", "--cached", "--name-only"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                self.assertEqual(staged_diff, "staged.py")
+
+                # 2. Completed coding turn persists checkpoint; deleting earlier turn does NOT roll back,
+                #    deleting the most recent coding turn DOES roll back files + coding_meta.
+                scenario["mode"] = "complete_turn"
+                scenario["step"] = 0
+                sink: dict = {}
+                out_txt, _ = openhands_harness.run_coding_turn(
+                    "Update app.py to 77 and create added.py",
+                    session_id="rb_del_sess",
+                    path=str(repo),
+                    settings_path=str(ps),
+                    reuse_session=False,
+                    checkpoint_sink=sink,
+                )
+                self.assertIn("Updated app.py", out_txt)
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 77\n")
+                self.assertTrue((repo / "added.py").is_file())
+                self.assertIn("checkpoint", sink)
+
+                runner = OpenSourceRunner.__new__(OpenSourceRunner)
+                runner._lock = threading.RLock()
+                runner.program_id = "sebile"
+                runner.sessions_program = {"rb_del_sess": "sebile"}
+                runner.sessions_group_meta = {}
+                runner._loaded_sessions = {"rb_del_sess"}
+                runner.generating_sessions = set()
+                runner._save_session_to_disk = lambda sid: None
+                runner._count_unsummarized_turns = lambda sid: 0
+                runner.sessions_history = {
+                    "rb_del_sess": [
+                        {"id": "usr_old", "role": "user", "text": "Earlier chat"},
+                        {"id": "prgm_old", "role": "program", "text": "Earlier reply"},
+                        {"id": "usr_latest", "role": "user", "text": "Update app.py to 77"},
+                        {"id": "prgm_latest", "role": "program", "text": out_txt},
+                    ]
+                }
+                ckpt = dict(sink["checkpoint"])
+                ckpt["user_msg_id"] = "usr_latest"
+                ckpt["program_msg_id"] = "prgm_latest"
+                ckpt["pre_coding_meta"] = {"last_coding_turn": {"objective": "Prior objective"}}
+                runner.sessions_memory_state = {
+                    "rb_del_sess": {
+                        "summary": "",
+                        "last_coding_turn": {"objective": "Update app.py to 77"},
+                        "last_turn_checkpoint": ckpt,
+                    }
+                }
+
+                # Deleting an earlier message leaves the latest coding turn's work intact
+                self.assertTrue(asyncio.run(runner.delete_message_at("rb_del_sess", "usr_old", save=False)))
+                self.assertIsNone(runner.pop_last_delete_rollback("rb_del_sess"))
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 77\n")
+                self.assertTrue((repo / "added.py").is_file())
+
+                # Deleting the most recent coding turn reverts app.py, removes added.py, and restores pre_coding_meta
+                self.assertTrue(asyncio.run(runner.delete_message_at("rb_del_sess", "prgm_latest", save=False)))
+                del_rb = runner.pop_last_delete_rollback("rb_del_sess")
+                self.assertIsNotNone(del_rb)
+                self.assertIn("app.py", del_rb["restored"])
+                self.assertIn("added.py", del_rb["removed"])
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 1\n")
+                self.assertFalse((repo / "added.py").exists())
+                self.assertEqual(dirty_user_py.read_text(encoding="utf-8"), "USER_WIP = 42\n")
+                self.assertEqual(
+                    runner.sessions_memory_state["rb_del_sess"]["last_coding_turn"]["objective"],
+                    "Prior objective",
+                )
+                self.assertNotIn("last_turn_checkpoint", runner.sessions_memory_state["rb_del_sess"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_local_non_native_unique_tool_ids_progress_reset_and_oasis_preflight_filtering(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import shutil
+        import threading
+        from sanctuary.tools import tools as tools_mod
+
+        repo_root = str(SANCTUARY_DIR.parents[1])
+
+        # 1. Skill scoping: Oasis Form/animation prompts on local gear disable web/subagent skill noise
+        disabled_oasis_local = openhands_harness.compute_disabled_project_skills(
+            repo_root,
+            "Create or revise the Oasis Object Form core:object_basalt_pillar and animation in parallel",
+            is_local=True,
+        )
+        self.assertIn("modern-web-guidance", disabled_oasis_local)
+        self.assertIn("multi-agent-workflow", disabled_oasis_local)
+
+        disabled_html_cloud = openhands_harness.compute_disabled_project_skills(
+            repo_root,
+            "Build an accessible html form with a css animation",
+            is_local=False,
+        )
+        self.assertNotIn("modern-web-guidance", disabled_html_cloud)
+
+        # 2. Preflight file filtering: drops hallucinated paths while keeping real files & unique basenames
+        tmp = Path(tempfile.mkdtemp(prefix="sanctuary_local_loop_fix_"))
+        ws = tmp / "ws"
+        pillar_dir = ws / "packages" / "oasis" / "plugins" / "staging.oesl" / "records" / "objects"
+        pillar_dir.mkdir(parents=True)
+        pillar_yaml = pillar_dir / "core_object_basalt_pillar.yaml"
+        pillar_yaml.write_text("record_type: Object\noverride: core:object_basalt_pillar\n", encoding="utf-8")
+        target_py = ws / "pillar_gen.py"
+        target_py.write_text("READY = False\n", encoding="utf-8")
+
+        handoff = openhands_harness._compile_coding_handoff(
+            [],
+            {
+                "coding_preflight": {
+                    "objective": "Revise core:object_basalt_pillar",
+                    "files": [
+                        "packages/oasis/plugins/staging.oesl/records/object",
+                        "packages/oasis/engine/plugins/core.oesm",
+                        "core_object_basalt_pillar.yaml",
+                        "pillar_gen.py",
+                    ],
+                }
+            },
+            objective_fallback="Revise core:object_basalt_pillar",
+            cwd=str(ws),
+        )
+        self.assertNotIn("records/object,", handoff)
+        self.assertNotIn("engine/plugins/core.oesm", handoff)
+        self.assertIn("packages/oasis/plugins/staging.oesl/records/objects/core_object_basalt_pillar.yaml", handoff)
+        self.assertIn("pillar_gen.py", handoff)
+
+        # 3. Local non-native XML tool calls across condensation (>6 calls) never collide on toolu_03/04,
+        #    and non-consecutive duplicates reset after intervening progress instead of aborting the turn.
+        for fname in ("f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt"):
+            (ws / fname).write_text(f"content of {fname}\n", encoding="utf-8")
+
+        state = {"mode": "non_consecutive_progress", "xml_step": 0, "summary_calls": 0, "prompt_dumps": []}
+
+        class LocalXmlMockServer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                msgs = body.get("messages") or []
+                sys_text = json.dumps((msgs[0] or {}).get("content") or "") if msgs else ""
+                # Summarizing condenser call has no `<function=` XML tool suffix
+                if "LOCAL TOOL PROTOCOL" not in sys_text and "<function=" not in sys_text:
+                    state["summary_calls"] += 1
+                    xml = "Condensed earlier file views."
+                else:
+                    state["prompt_dumps"].append(json.dumps(msgs))
+                    state["xml_step"] += 1
+                    s = state["xml_step"]
+                    if state["mode"] == "non_consecutive_progress":
+                        scripted = {
+                            1: "<function=file_editor><parameter=command>view</parameter><parameter=path>f1.txt</parameter></function>",
+                            2: "<function=file_editor><parameter=command>view</parameter><parameter=path>f2.txt</parameter></function>",
+                            3: "<function=file_editor><parameter=command>view</parameter><parameter=path>f3.txt</parameter></function>",
+                            # Duplicate #1 (replays f1.txt)
+                            4: "<function=file_editor><parameter=command>view</parameter><parameter=path>f1.txt</parameter></function>",
+                            # Progress across condensation threshold -> resets duplicate streak!
+                            5: "<function=file_editor><parameter=command>view</parameter><parameter=path>f4.txt</parameter></function>",
+                            6: "<function=file_editor><parameter=command>view</parameter><parameter=path>f5.txt</parameter></function>",
+                            # Duplicate #2 AFTER progress -> must replay, NOT abort!
+                            7: "<function=file_editor><parameter=command>view</parameter><parameter=path>f2.txt</parameter></function>",
+                            8: "<function=file_editor><parameter=command>str_replace</parameter><parameter=path>pillar_gen.py</parameter><parameter=old_str>READY = False</parameter><parameter=new_str>READY = True</parameter></function>",
+                            9: "<function=finish><parameter=message>Updated pillar_gen.py cleanly.</parameter></function>",
+                        }
+                        xml = scripted.get(s, scripted[9])
+                    else:
+                        # Consecutive duplicates without progress -> stops on 2nd consecutive duplicate
+                        xml = "<function=file_editor><parameter=command>view</parameter><parameter=path>f1.txt</parameter></function>"
+
+                payload = json.dumps({
+                    "id": f"chatcmpl-local-{state['xml_step']}",
+                    "object": "chat.completion",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": xml}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), LocalXmlMockServer)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            ps = tmp / "settings.json"
+            ps.write_text(
+                json.dumps({"routing_policy": "local_only", "security_preset": "auto"}),
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(os.environ, {"LOCAL_SERVER_URL": f"http://127.0.0.1:{port}/v1/chat/completions", "LOCAL_CONTEXT": "65536"}),
+                patch("sanctuary.adapters.vram_orchestrator.start_llm", return_value=True),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(ws), "", "")),
+            ):
+                out_ok, _ = openhands_harness.run_coding_turn(
+                    "Update pillar_gen.py for core:object_basalt_pillar",
+                    session_id="local_non_consec",
+                    gear="local",
+                    path=str(ws),
+                    settings_path=str(ps),
+                    reuse_session=False,
+                    max_iterations=15,
+                )
+                self.assertIn("Updated pillar_gen.py cleanly", out_ok)
+                self.assertNotIn("stopped a repeated-action loop", out_ok)
+                self.assertEqual(target_py.read_text(encoding="utf-8"), "READY = True\n")
+                self.assertGreaterEqual(state["summary_calls"], 1)
+                # Post-condensation f4.txt observation MUST be delivered verbatim in step 6's prompt, never dropped by duplicate toolu_03/04!
+                self.assertTrue(
+                    any("content of f4.txt" in dump for dump in state["prompt_dumps"]),
+                    "Post-condensation observation was dropped from View!",
+                )
+
+                # Consecutive duplicates with zero progress in between still halt cleanly
+                state["mode"] = "consecutive_stuck"
+                state["xml_step"] = 0
+                out_stuck, _ = openhands_harness.run_coding_turn(
+                    "Inspect f1.txt",
+                    session_id="local_consec_stuck",
+                    gear="local",
+                    path=str(ws),
+                    settings_path=str(ps),
+                    reuse_session=False,
+                    max_iterations=10,
+                )
+                self.assertIn("stopped a repeated-action loop", out_stuck)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cloud_investigation_post_mutation_verify_gitignore_checkpoint_and_rich_logging(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import shutil
+        import subprocess
+        import threading
+        from sanctuary.core import turn_checkpoint, v1_client
+        from sanctuary.tools import tools as tools_mod
+
+        # 1. Auth errors (401/403) fail loud rather than silently hijacking to local
+        self.assertFalse(openhands_harness._is_cloud_baton_downshift_error("APIError status_code=401: Unauthorized"))
+        self.assertFalse(openhands_harness._is_cloud_baton_downshift_error("APIError status_code=403: Forbidden"))
+        self.assertTrue(openhands_harness._is_cloud_baton_downshift_error("HTTP 402: insufficient credits"))
+
+        tmp = Path(tempfile.mkdtemp(prefix="sanctuary_cloud_rocket_"))
+        repo = tmp / "repo"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
+
+        # 2. Git checkpoint succeeds cleanly when `.openhands` is in `.gitignore` AND `.openhands/` exists on disk
+        (repo / ".gitignore").write_text(".openhands/\n", encoding="utf-8")
+        (repo / ".openhands" / "raw_logs").mkdir(parents=True)
+        (repo / ".openhands" / "raw_logs" / "ev1.txt").write_text("log\n", encoding="utf-8")
+        for i in range(1, 8):
+            (repo / f"mod_{i}.py").write_text(f"VAL_{i} = {i}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
+
+        ckpt = turn_checkpoint.capture_workspace_checkpoint(str(repo), session_id="gitignored_oh")
+        self.assertIsNotNone(ckpt)
+        self.assertEqual(ckpt["kind"], "git")
+        turn_checkpoint.discard_workspace_checkpoint(ckpt)
+
+        # 3. Cloud coding run:
+        #    (a) inspects 6 distinct files without hitting an Exploration budget hard-rejection,
+        #    (b) views mod_1.py BEFORE edit, edits mod_1.py, then views mod_1.py AFTER edit without stale duplicate rejection,
+        #    (c) logs rich sanitized telemetry (`iso_ts`, `provider`, `requested_gear`, `effective_gear`, `model`, `stop_reason`, `tool_counts`).
+        # 4. Second Cloud coding run with `requires_workspace_mutation=True` ("Fix why client caches old model"):
+        #    inspects files, concludes no workspace edit is required, gets 1 reminder on first `finish`,
+        #    and succeeds cleanly on second `finish` with its evidence-backed diagnosis!
+        scenario = {"mode": "edit_and_reverify", "step": 0, "saw_post_edit_val": False}
+
+        class CloudMockV1(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_GET(self):
+                # Even if /v1/models returns 404, Cloud coding must still run directly on /v1/chat/completions!
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                msgs_dump = json.dumps(body.get("messages") or [])
+                if "VAL_1 = 999" in msgs_dump:
+                    scenario["saw_post_edit_val"] = True
+                scenario["step"] += 1
+                s = scenario["step"]
+                if scenario["mode"] == "edit_and_reverify":
+                    if 1 <= s <= 6:
+                        tc = {
+                            "id": f"call_ro_{s}",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({"command": "view", "path": f"mod_{s}.py"}),
+                            },
+                        }
+                    elif s == 7:
+                        tc = {
+                            "id": "call_mut_1",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({
+                                    "command": "str_replace",
+                                    "path": "mod_1.py",
+                                    "old_str": "VAL_1 = 1",
+                                    "new_str": "VAL_1 = 999",
+                                }),
+                            },
+                        }
+                    elif s == 8:
+                        # Exact same `view mod_1.py` signature as step 1 — MUST run fresh after step 7's mutation!
+                        tc = {
+                            "id": "call_reverify_1",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({"command": "view", "path": "mod_1.py"}),
+                            },
+                        }
+                    else:
+                        tc = {
+                            "id": "call_fin_1",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Updated and verified mod_1.py = 999."}),
+                            },
+                        }
+                else:
+                    if s == 1:
+                        tc = {
+                            "id": "call_diag_1",
+                            "type": "function",
+                            "function": {
+                                "name": "file_editor",
+                                "arguments": json.dumps({"command": "view", "path": "mod_1.py"}),
+                            },
+                        }
+                    elif s == 2:
+                        tc = {
+                            "id": "call_diag_fin_1",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "No edit required: client caches world.opak until restarted."}),
+                            },
+                        }
+                    else:
+                        tc = {
+                            "id": "call_diag_fin_2",
+                            "type": "function",
+                            "function": {
+                                "name": "finish",
+                                "arguments": json.dumps({"message": "Confirmed after re-check: no workspace edit required; restart client to reload world.opak."}),
+                            },
+                        }
+                resp = json.dumps({
+                    "id": f"chatcmpl-cloud-{s}",
+                    "object": "chat.completion",
+                    "model": body.get("model") or "glm-5.3",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "", "tool_calls": [tc]},
+                        "finish_reason": "tool_calls",
+                    }],
+                    "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100},
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), CloudMockV1)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            ps = repo / "project_settings.json"
+            ps.write_text(
+                json.dumps({
+                    "greenpt_api_key": "sk-cloud-test",
+                    "greenpt_base_url": f"http://127.0.0.1:{port}/v1",
+                    "routing_policy": "auto",
+                    "openhands_model": "glm-5.3",
+                    "security_preset": "auto",
+                    "folders": [str(repo)],
+                }),
+                encoding="utf-8",
+            )
+            trace_log = tmp / "harness_trace.log"
+            with (
+                patch.object(v1_client, "_SETTINGS_PATH", str(ps)),
+                patch.object(v1_client, "is_local_endpoint", return_value=False),
+                patch.object(openhands_harness, "_HARNESS_LOG_PATH", str(trace_log)),
+                patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
+            ):
+                v1_client.clear_quota_cooldown()
+                out_cloud, _ = openhands_harness.run_coding_turn(
+                    "Update mod_1.py across modules",
+                    session_id="cloud_rocket_1",
+                    gear="deep",
+                    requested_gear="deep",
+                    path=str(repo),
+                    settings_path=str(ps),
+                    reuse_session=False,
+                    max_iterations=15,
+                    coding_meta={"coding_preflight": {"objective": "Update mod_1.py", "implementation_required": True}},
+                )
+                self.assertIn("Updated and verified mod_1.py = 999", out_cloud)
+                self.assertTrue(scenario["saw_post_edit_val"], "Post-mutation view replayed stale pre-edit file instead of fresh VAL_1 = 999!")
+
+                logged = json.loads(trace_log.read_text(encoding="utf-8").splitlines()[-1])
+                self.assertEqual(logged["effective_gear"], "deep")
+                self.assertEqual(logged["requested_gear"], "deep")
+                self.assertEqual(logged["model"], "glm-5.3")
+                self.assertEqual(logged["stop_reason"], "finish_tool")
+                self.assertTrue(logged["iso_ts"])
+                self.assertEqual(logged["tool_counts"].get("file_editor"), 8)
+
+                # Diagnostic conclusion turn without unnecessary edit succeeds cleanly after 1 confirmation
+                scenario["mode"] = "diagnostic_no_edit_needed"
+                scenario["step"] = 0
+                out_diag, _ = openhands_harness.run_coding_turn(
+                    "Fix why client caches old world.opak",
+                    session_id="cloud_rocket_2",
+                    gear="deep",
+                    requested_gear="deep",
+                    path=str(repo),
+                    settings_path=str(ps),
+                    reuse_session=False,
+                    max_iterations=10,
+                    coding_meta={"coding_preflight": {"objective": "Fix why client caches old world.opak", "implementation_required": True}},
+                )
+                self.assertIn("no workspace edit required; restart client to reload world.opak", out_diag)
+                self.assertNotIn("completed without a required workspace change", out_diag)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

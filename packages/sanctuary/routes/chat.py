@@ -824,7 +824,12 @@ def delete_message():
         st.cancel_message_image_work(session_id, msg_id)
         success = st.run_async(st.runner.delete_message_at(session_id, msg_id))
         if success:
-            return jsonify({'status': 'success'})
+            rolled_back = (
+                st.runner.pop_last_delete_rollback(session_id)
+                if hasattr(st.runner, "pop_last_delete_rollback")
+                else None
+            )
+            return jsonify({'status': 'success', 'rolled_back': rolled_back})
         else:
             return jsonify({'error': 'Message not found'}), 404
     except VaultLockedError as vle:
@@ -1111,14 +1116,21 @@ def cancel_chat():
         return jsonify({'error': f'Failed to stop session work: {exc}'}), 500
     if st.runner is not None and hasattr(st.runner, 'wait_session_idle'):
         try:
-            st.run_async(st.runner.wait_session_idle(session_id, timeout=3.0))
+            st.run_async(st.runner.wait_session_idle(session_id, timeout=5.0))
         except Exception as exc:
             print(f"[CANCEL] Wait for session idle failed for {session_id}: {exc}", flush=True)
+    rolled_back = None
+    try:
+        from sanctuary.core import openhands_harness
+
+        rolled_back = openhands_harness.rollback_cancelled_session(session_id)
+    except Exception as exc:
+        print(f"[CANCEL] Rollback check failed for {session_id}: {exc}", flush=True)
     if st.runner is not None and hasattr(st.runner, 'clear_generating'):
         st.runner.clear_generating(session_id)
     elif hasattr(st.runner, 'generating_sessions'):
         st.runner.generating_sessions.discard(session_id)
-    return jsonify({'status': 'success'})
+    return jsonify({'status': 'success', 'rolled_back': rolled_back})
 
 
 @chat_bp.route('/approve_tool', methods=['POST'])

@@ -13,8 +13,8 @@ import struct
 from pathlib import Path
 from typing import Any
 
-# (oasis_bone, oasis_parent, ual_joint, tpose_z_deg_in_oasis)
-UAL_TO_OASIS_BONES: list[tuple[str, str | None, str, float]] = [
+# (oasis_bone, oasis_parent, src_joint_or_pair, tpose_z_deg_in_oasis)
+UAL_TO_OASIS_BONES: list[tuple[str, str | None, Any, float]] = [
     ("Pelvis", None, "pelvis", 0.0),
     ("Spine0", "Pelvis", "spine_01", 0.0),
     ("Spine1", "Spine0", "spine_02", 0.0),
@@ -36,6 +36,40 @@ UAL_TO_OASIS_BONES: list[tuple[str, str | None, str, float]] = [
     ("Calf.R", "Thigh.R", "calf_r", 0.0),
     ("Foot.R", "Calf.R", "foot_r", 0.0),
 ]
+
+HUMANM_TO_OASIS_BONES: list[tuple[str, str | None, Any, float]] = [
+    ("Pelvis", None, "B-hips", 0.0),
+    ("Spine0", "Pelvis", "B-spine", 0.0),
+    ("Spine1", "Spine0", ("B-spine", "B-chest"), 0.0),
+    ("Chest", "Spine1", "B-chest", 0.0),
+    ("Neck", "Chest", "B-neck", 0.0),
+    ("Head", "Neck", "B-head", 0.0),
+    ("Clavicle.L", "Chest", "B-shoulder.L", 0.0),
+    ("UpperArm.L", "Clavicle.L", "B-upperArm.L", 90.0),
+    ("Forearm.L", "UpperArm.L", "B-forearm.L", 90.0),
+    ("Hand.L", "Forearm.L", "B-hand.L", 90.0),
+    ("Clavicle.R", "Chest", "B-shoulder.R", 0.0),
+    ("UpperArm.R", "Clavicle.R", "B-upperArm.R", -90.0),
+    ("Forearm.R", "UpperArm.R", "B-forearm.R", -90.0),
+    ("Hand.R", "Forearm.R", "B-hand.R", -90.0),
+    ("Thigh.L", "Pelvis", "B-thigh.L", 0.0),
+    ("Calf.L", "Thigh.L", "B-shin.L", 0.0),
+    ("Foot.L", "Calf.L", "B-foot.L", 0.0),
+    ("Thigh.R", "Pelvis", "B-thigh.R", 0.0),
+    ("Calf.R", "Thigh.R", "B-shin.R", 0.0),
+    ("Foot.R", "Calf.R", "B-foot.R", 0.0),
+]
+
+_LOWER_BODY_BONES = {"Pelvis", "Thigh.L", "Calf.L", "Foot.L", "Thigh.R", "Calf.R", "Foot.R"}
+_PLANTED_STANDING_DEGS: dict[str, tuple[float, float, float]] = {
+    "Pelvis": (0.0, 0.0, 0.0),
+    "Thigh.L": (-2.0, 2.0, 2.5),
+    "Calf.L": (4.0, 0.0, 0.0),
+    "Foot.L": (-2.0, -2.0, -2.5),
+    "Thigh.R": (-2.0, -2.0, -2.5),
+    "Calf.R": (4.0, 0.0, 0.0),
+    "Foot.R": (-2.0, 2.0, 2.5),
+}
 
 _LEG_LEN_RATIO = 0.78 / 0.829  # Oasis (0.40+0.38) / UAL1 (0.400+0.429)
 _UPPER_BODY_BONES = {"Pelvis", "Spine0", "Spine1", "Chest", "Neck", "Head", "Clavicle.L", "Clavicle.R"}
@@ -205,6 +239,22 @@ def _q_axis_z(deg: float) -> tuple[float, float, float, float]:
     return (0.0, 0.0, math.sin(h), math.cos(h))
 
 
+def _q_from_euler_xyz_deg(deg: tuple[float, float, float]) -> tuple[float, float, float, float]:
+    hx, hy, hz = math.radians(deg[0]) * 0.5, math.radians(deg[1]) * 0.5, math.radians(deg[2]) * 0.5
+    qx = (math.sin(hx), 0.0, 0.0, math.cos(hx))
+    qy = (0.0, math.sin(hy), 0.0, math.cos(hy))
+    qz = (0.0, 0.0, math.sin(hz), math.cos(hz))
+    return _qnorm(_qmul(qz, _qmul(qy, qx)))
+
+
+def _mirror_bone_lr(name: str) -> str:
+    if ".L" in name:
+        return name.replace(".L", ".R")
+    if ".R" in name:
+        return name.replace(".R", ".L")
+    return name
+
+
 def _q_to_euler_xyz_deg(q: tuple[float, float, float, float]) -> list[float]:
     x, y, z, w = q
     rx = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
@@ -306,56 +356,86 @@ def retarget_ual_clip_to_yaml(
     category: str = "Locomotion",
     looping: bool = True,
     full_body: bool = True,
+    preview_weapon: str | None = None,
+    target_duration_s: float | None = None,
     speed_scale: float = 1.0,
     pelvis_y_lift_m: float = 0.0,
     pelvis_y_scale: float = 1.0,
     pelvis_bounce_scale: float = 1.0,
     spine_scale: float = 1.0,
     soften: float = 0.88,
+    arm_soften: float | None = None,
     smooth_passes: int = 2,
     reverse: bool = False,
+    mirror_lr: bool = False,
+    static_feet: str | None = None,
+    static_pelvis_offset: tuple[float, float, float] | None = None,
+    include_bones: set[str] | None = None,
+    custom_frames: list[tuple[str | None, int]] | None = None,
+    blend_pose_clip: tuple[str, int, float] | None = None,
     frame_start: int | None = None,
     frame_end: int | None = None,
+    bone_map: list[tuple[str, str | None, Any, float]] | None = None,
     _parsed_cache: tuple[dict[str, Any], bytes] | None = None,
 ) -> str:
-    """Retarget a clip from UAL1_Standard.glb to softened Oasis Animation YAML text."""
+    """Retarget a GLB animation clip (UAL1/UAL2 or HumanM) to softened Oasis Animation YAML text."""
     gltf, bin_bytes = _parsed_cache if _parsed_cache is not None else _parse_glb(Path(glb_path).read_bytes())
-    anim = next((a for a in gltf.get("animations") or [] if a.get("name") == source_clip), None)
-    if anim is None:
-        avail = ", ".join(sorted(str(a.get("name") or "") for a in gltf.get("animations") or []))
-        raise ValueError(f"Clip '{source_clip}' not found in {glb_path.name}. Available: {avail}")
-
     nodes = gltf["nodes"]
     parent: dict[int, int] = {c: i for i, n in enumerate(nodes) for c in n.get("children") or []}
     name_to_idx: dict[str, int] = {str(n.get("name")): i for i, n in enumerate(nodes) if n.get("name")}
+    active_map = bone_map if bone_map is not None else (
+        HUMANM_TO_OASIS_BONES if "B-hips" in name_to_idx else UAL_TO_OASIS_BONES
+    )
 
-    ch_data: dict[tuple[int, str], list[Any]] = {}
-    times: list[float] = []
-    for ch in anim.get("channels") or []:
-        t_node = ch["target"].get("node")
-        path = ch["target"].get("path")
-        if t_node is None or path not in ("translation", "rotation"):
-            continue
-        samp = anim["samplers"][ch["sampler"]]
-        ts = _read_accessor(gltf, bin_bytes, samp["input"])
-        vs = _read_accessor(gltf, bin_bytes, samp["output"])
-        if len(ts) > len(times):
-            times = ts
-        ch_data[(int(t_node), str(path))] = vs
+    def _load_clip_channels(cname: str | None) -> tuple[dict[tuple[int, str], list[Any]], list[float]]:
+        anims = gltf.get("animations") or []
+        anim = (
+            anims[0]
+            if (not cname and anims)
+            else next((a for a in anims if a.get("name") == cname or (cname and cname in str(a.get("name") or ""))), None)
+        )
+        if anim is None:
+            avail = ", ".join(sorted(str(a.get("name") or "") for a in anims))
+            raise ValueError(f"Clip '{cname}' not found in {glb_path.name}. Available: {avail}")
+        cd: dict[tuple[int, str], list[Any]] = {}
+        ts_best: list[float] = []
+        for ch in anim.get("channels") or []:
+            t_node = ch["target"].get("node")
+            path = ch["target"].get("path")
+            if t_node is None or path not in ("translation", "rotation"):
+                continue
+            samp = anim["samplers"][ch["sampler"]]
+            ts = _read_accessor(gltf, bin_bytes, samp["input"])
+            vs = _read_accessor(gltf, bin_bytes, samp["output"])
+            if len(ts) > len(ts_best):
+                ts_best = ts
+            cd[(int(t_node), str(path))] = vs
+        if len(ts_best) < 2:
+            raise ValueError(f"Clip '{cname}' has fewer than 2 keyframes")
+        return cd, ts_best
 
-    if len(times) < 2:
-        raise ValueError(f"Clip '{source_clip}' has fewer than 2 keyframes")
+    base_cd, times = _load_clip_channels(source_clip)
+    clip_cache: dict[str | None, tuple[dict[tuple[int, str], list[Any]], list[float]]] = {
+        source_clip: (base_cd, times),
+        None: (base_cd, times),
+    }
 
-    lo = max(0, int(frame_start)) if frame_start is not None else 0
-    hi = min(len(times) - 1, int(frame_end)) if frame_end is not None else (len(times) - 1)
-    if hi <= lo:
-        raise ValueError(f"Invalid frame range [{lo}..{hi}] for '{source_clip}'")
-
-    frame_indices = list(range(lo, hi + 1))
+    if custom_frames is not None:
+        seq_frames = list(custom_frames)
+    else:
+        lo = max(0, int(frame_start)) if frame_start is not None else 0
+        hi = min(len(times) - 1, int(frame_end)) if frame_end is not None else (len(times) - 1)
+        if hi <= lo:
+            raise ValueError(f"Invalid frame range [{lo}..{hi}] for '{source_clip}'")
+        seq_frames = [(None, i) for i in range(lo, hi + 1)]
     if reverse:
-        frame_indices.reverse()
+        seq_frames.reverse()
 
-    def _eval_world(ni: int, fi: int | None) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
+    def _eval_world(
+        ni: int,
+        fi: int | None,
+        cd: dict[tuple[int, str], list[Any]] | None = None,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
         chain: list[int] = []
         cur: int | None = ni
         while cur is not None:
@@ -364,77 +444,177 @@ def retarget_ual_clip_to_yaml(
         chain.reverse()
         p = (0.0, 0.0, 0.0)
         q = (0.0, 0.0, 0.0, 1.0)
+        s = (1.0, 1.0, 1.0)
+        use_cd = base_cd if cd is None else cd
         for c in chain:
             n = nodes[c]
+            ns = tuple(float(v) for v in n.get("scale", (1.0, 1.0, 1.0)))
             if fi is None:
                 t = tuple(float(v) for v in n.get("translation", (0.0, 0.0, 0.0)))
                 r = _qnorm(tuple(float(v) for v in n.get("rotation", (0.0, 0.0, 0.0, 1.0))))
             else:
-                tv = ch_data.get((c, "translation"))
-                rv = ch_data.get((c, "rotation"))
+                tv = use_cd.get((c, "translation"))
+                rv = use_cd.get((c, "rotation"))
                 t = tuple(float(v) for v in (tv[min(fi, len(tv) - 1)] if tv else n.get("translation", (0.0, 0.0, 0.0))))
                 r = _qnorm(tuple(float(v) for v in (rv[min(fi, len(rv) - 1)] if rv else n.get("rotation", (0.0, 0.0, 0.0, 1.0)))))
-            rt = _qrot(q, t)
+            rt = _qrot(q, (t[0] * s[0], t[1] * s[1], t[2] * s[2]))
             p = (p[0] + rt[0], p[1] + rt[1], p[2] + rt[2])
             q = _qnorm(_qmul(q, r))
+            s = (s[0] * ns[0], s[1] * ns[1], s[2] * ns[2])
         return p, q
 
-    rest_world = {src: _eval_world(name_to_idx[src], None) for _, _, src, _ in UAL_TO_OASIS_BONES}
-    pelvis_rest_p = rest_world["pelvis"][0]
+    src_joint_names: set[str] = set()
+    for _, _, src, _ in active_map:
+        if isinstance(src, tuple):
+            src_joint_names.update(src)
+        else:
+            src_joint_names.add(src)
+    rest_world = {sn: _eval_world(name_to_idx[sn], None) for sn in src_joint_names}
+    pelvis_src = str(active_map[0][2])
+    pelvis_rest_p = rest_world[pelvis_src][0]
 
-    scale = max(0.1, float(speed_scale))
-    t_orig = [float(times[i]) for i in range(lo, hi + 1)]
-    scaled_times = [(t - t_orig[0]) / scale for t in t_orig]
-    duration_s = scaled_times[-1]
+    n_out = len(seq_frames)
+    if target_duration_s is not None and target_duration_s > 0.0:
+        duration_s = float(target_duration_s)
+        scaled_times = [duration_s * i / max(1, n_out - 1) for i in range(n_out)]
+    elif custom_frames is not None:
+        dt_est = (float(times[-1]) - float(times[0])) / max(1, len(times) - 1)
+        scale = max(0.1, float(speed_scale))
+        duration_s = dt_est * max(1, n_out - 1) / scale
+        scaled_times = [duration_s * i / max(1, n_out - 1) for i in range(n_out)]
+    else:
+        scale = max(0.1, float(speed_scale))
+        t_orig = [float(times[fi]) for _, fi in seq_frames]
+        t0, t1 = min(t_orig), max(t_orig)
+        duration_s = (t1 - t0) / scale
+        scaled_times = [duration_s * i / max(1, n_out - 1) for i in range(n_out)]
 
-    raw_quats: dict[str, list[tuple[float, float, float, float]]] = {dst: [] for dst, _, _, _ in UAL_TO_OASIS_BONES}
+    raw_quats: dict[str, list[tuple[float, float, float, float]]] = {dst: [] for dst, _, _, _ in active_map}
     pelvis_offsets: list[list[float]] = []
 
     id_q = (0.0, 0.0, 0.0, 1.0)
     sp_s = max(0.1, min(1.0, float(spine_scale)))
-    for fi in frame_indices:
+    lock_standing_pelvis = static_feet == "planted"
+
+    def _eval_frame_pose(cd: dict[tuple[int, str], list[Any]], fi: int) -> tuple[dict[str, tuple[float, float, float, float]], list[float]]:
         oasis_wrot: dict[str, tuple[float, float, float, float]] = {}
         orig_wrot: dict[str, tuple[float, float, float, float]] = {}
-        for dst, par, src, zdeg in UAL_TO_OASIS_BONES:
-            _, q_anim = _eval_world(name_to_idx[src], fi)
-            _, q_rest = rest_world[src]
-            delta = _qnorm(_qmul(q_anim, _qconj(q_rest)))
+        frame_local: dict[str, tuple[float, float, float, float]] = {}
+        for dst, par, src, zdeg in active_map:
+            if lock_standing_pelvis and dst in _LOWER_BODY_BONES:
+                ql_p = _q_from_euler_xyz_deg(_PLANTED_STANDING_DEGS[dst])
+                oasis_wrot[dst] = ql_p if par is None else _qnorm(_qmul(oasis_wrot[par], ql_p))
+                orig_wrot[dst] = oasis_wrot[dst]
+                frame_local[dst] = ql_p
+                continue
+            if isinstance(src, tuple):
+                _, qa0 = _eval_world(name_to_idx[src[0]], fi, cd)
+                _, qa1 = _eval_world(name_to_idx[src[1]], fi, cd)
+                d0 = _qnorm(_qmul(qa0, _qconj(rest_world[src[0]][1])))
+                d1 = _qnorm(_qmul(qa1, _qconj(rest_world[src[1]][1])))
+                delta = _qslerp(d0, d1, 0.5)
+            else:
+                _, q_anim = _eval_world(name_to_idx[src], fi, cd)
+                _, q_rest = rest_world[src]
+                delta = _qnorm(_qmul(q_anim, _qconj(q_rest)))
             qw = _qnorm(_qmul(delta, _q_axis_z(zdeg)))
             orig_wrot[dst] = qw
-            if dst in ("Spine0", "Spine1", "Chest") and sp_s < 0.999:
+            if lock_standing_pelvis and dst in ("Spine0", "Spine1", "Chest"):
+                # Distribute absorbed hip yaw smoothly up the torso when Pelvis is planted facing +Z
+                share = 0.38 * sp_s if dst == "Spine0" else (0.68 * sp_s if dst == "Spine1" else min(1.0, 0.92 * sp_s + 0.08))
+                qw_s = _qslerp(id_q, qw, share)
+                ql = _qnorm(_qmul(_qconj(oasis_wrot[par]), qw_s))  # type: ignore[index]
+                oasis_wrot[dst] = qw_s
+            elif dst in ("Spine0", "Spine1", "Chest") and sp_s < 0.999:
                 ql_raw = _qnorm(_qmul(_qconj(orig_wrot[par]), qw))  # type: ignore[index]
                 ql = _qslerp(id_q, ql_raw, sp_s)
                 oasis_wrot[dst] = _qnorm(_qmul(oasis_wrot[par], ql))  # type: ignore[index]
-            elif dst in ("Neck", "Clavicle.L", "Clavicle.R") and sp_s < 0.999:
-                # Re-anchor Neck & Clavicles to the straightened Chest so head gaze & arm swing stay natural in world space
+            elif dst in ("Neck", "Clavicle.L", "Clavicle.R") and (sp_s < 0.999 or lock_standing_pelvis):
                 ql = _qnorm(_qmul(_qconj(oasis_wrot[par]), qw))  # type: ignore[index]
                 oasis_wrot[dst] = qw
             else:
                 oasis_wrot[dst] = qw
                 ql = qw if par is None else _qnorm(_qmul(_qconj(oasis_wrot[par]), qw))
-            raw_quats[dst].append(ql)
-        p_pelv, _ = _eval_world(name_to_idx["pelvis"], fi)
-        pelvis_offsets.append([
-            (p_pelv[0] - pelvis_rest_p[0]) * _LEG_LEN_RATIO,
-            (p_pelv[1] - pelvis_rest_p[1]) * _LEG_LEN_RATIO * float(pelvis_y_scale) + float(pelvis_y_lift_m),
-            (p_pelv[2] - pelvis_rest_p[2]) * _LEG_LEN_RATIO,
-        ])
+            frame_local[dst] = ql
+        if lock_standing_pelvis:
+            po = [0.0, 0.0, 0.0]
+        else:
+            p_pelv, _ = _eval_world(name_to_idx[pelvis_src], fi, cd)
+            po = [
+                (p_pelv[0] - pelvis_rest_p[0]) * _LEG_LEN_RATIO,
+                (p_pelv[1] - pelvis_rest_p[1]) * _LEG_LEN_RATIO * float(pelvis_y_scale) + float(pelvis_y_lift_m),
+                (p_pelv[2] - pelvis_rest_p[2]) * _LEG_LEN_RATIO,
+            ]
+        return frame_local, po
 
-    # Apply gentle bounce damping around mean Y on Pelvis, plus temporal smoothing
-    if abs(float(pelvis_bounce_scale) - 1.0) > 1e-4 and pelvis_offsets:
-        mean_y = sum(p[1] for p in pelvis_offsets) / len(pelvis_offsets)
-        bs = float(pelvis_bounce_scale)
-        for p in pelvis_offsets:
-            p[1] = mean_y + (p[1] - mean_y) * bs
-    pelvis_offsets = _smooth_vec3(pelvis_offsets, looping=looping, passes=smooth_passes)
+    blend_ref_local: dict[str, tuple[float, float, float, float]] | None = None
+    blend_ref_weight = 0.0
+    if blend_pose_clip is not None:
+        b_name, b_fi, b_w = blend_pose_clip
+        if b_name not in clip_cache:
+            clip_cache[b_name] = _load_clip_channels(b_name)
+        blend_ref_local, _ = _eval_frame_pose(clip_cache[b_name][0], b_fi)
+        blend_ref_weight = max(0.0, min(1.0, float(b_w)))
+
+    for sub_clip, fi in seq_frames:
+        if sub_clip not in clip_cache:
+            clip_cache[sub_clip] = _load_clip_channels(sub_clip)
+        cd, _ = clip_cache[sub_clip]
+        flocal, po = _eval_frame_pose(cd, fi)
+        if blend_ref_local is not None and blend_ref_weight > 1e-4:
+            for dst in flocal:
+                if dst not in _LOWER_BODY_BONES:
+                    flocal[dst] = _qslerp(flocal[dst], blend_ref_local[dst], blend_ref_weight)
+        for dst, _, _, _ in active_map:
+            raw_quats[dst].append(flocal[dst])
+        pelvis_offsets.append(po)
+
+    if mirror_lr:
+        mirrored_raw: dict[str, list[tuple[float, float, float, float]]] = {}
+        for dst, qs in raw_quats.items():
+            mdst = _mirror_bone_lr(dst)
+            mirrored_raw[mdst] = [(q[0], -q[1], -q[2], q[3]) for q in qs]
+        raw_quats = mirrored_raw
+        pelvis_offsets = [[-po[0], po[1], po[2]] for po in pelvis_offsets]
+
+    if static_pelvis_offset is not None:
+        pelvis_offsets = [list(static_pelvis_offset) for _ in pelvis_offsets]
+    elif static_feet in ("planted", "seated"):
+        mean_po = [
+            sum(p[k] for p in pelvis_offsets) / max(1, len(pelvis_offsets))
+            for k in range(3)
+        ]
+        pelvis_offsets = [list(mean_po) for _ in pelvis_offsets]
+    else:
+        if abs(float(pelvis_bounce_scale) - 1.0) > 1e-4 and pelvis_offsets:
+            mean_y = sum(p[1] for p in pelvis_offsets) / len(pelvis_offsets)
+            bs = float(pelvis_bounce_scale)
+            for p in pelvis_offsets:
+                p[1] = mean_y + (p[1] - mean_y) * bs
+        pelvis_offsets = _smooth_vec3(pelvis_offsets, looping=looping, passes=smooth_passes)
 
     # Apply gentle mean-pose oscillation softening + temporal smoothing per bone
-    soft = max(0.5, min(1.0, float(soften)))
+    soft = max(0.35, min(1.0, float(soften)))
     final_quats: dict[str, list[tuple[float, float, float, float]]] = {}
-    for dst, _, _, _ in UAL_TO_OASIS_BONES:
+    for dst, _, _, _ in active_map:
         qs = raw_quats[dst]
-        if soft < 0.999:
-            bone_soft = soft if dst in _UPPER_BODY_BONES else (0.5 + 0.5 * soft if dst in _ARM_BONES else min(1.0, soft + 0.10))
+        if static_feet == "planted" and dst in _LOWER_BODY_BONES:
+            q_fixed = _q_from_euler_xyz_deg(_PLANTED_STANDING_DEGS[dst])
+            final_quats[dst] = [q_fixed for _ in qs]
+            continue
+        if static_feet == "seated" and dst in _LOWER_BODY_BONES:
+            mq_seat = _qmean(qs[:-1] if looping and len(qs) > 2 else qs)
+            final_quats[dst] = [mq_seat for _ in qs]
+            continue
+        if soft < 0.999 or arm_soften is not None:
+            if dst in _ARM_BONES and arm_soften is not None:
+                bone_soft = max(0.25, min(1.0, float(arm_soften)))
+            elif dst in _UPPER_BODY_BONES:
+                bone_soft = soft
+            elif dst in _ARM_BONES:
+                bone_soft = 0.5 + 0.5 * soft
+            else:
+                bone_soft = min(1.0, soft + 0.10)
             mq = _qmean(qs[:-1] if looping and len(qs) > 2 else qs)
             qs = [_qslerp(mq, q, bone_soft) for q in qs]
         qs = _smooth_quats(qs, looping=looping, passes=smooth_passes)
@@ -463,9 +643,13 @@ def retarget_ual_clip_to_yaml(
         f"  duration_s: {duration_s:.4f}",
         f"  looping: {'true' if looping else 'false'}",
         f"  full_body: {'true' if full_body else 'false'}",
-        "  tracks:",
     ]
-    for dst, _, _, _ in UAL_TO_OASIS_BONES:
+    if preview_weapon:
+        lines.append(f'  preview_weapon: "{preview_weapon}"')
+    lines.append("  tracks:")
+    for dst, _, _, _ in active_map:
+        if include_bones is not None and dst not in include_bones:
+            continue
         lines.append(f"    {dst}:")
         for idx, (t_s, rq) in enumerate(zip(scaled_times, final_quats[dst])):
             rd = _q_to_euler_xyz_deg(rq)

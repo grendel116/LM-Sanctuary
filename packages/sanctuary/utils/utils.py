@@ -32,12 +32,6 @@ TOOL_ALIASES = {
     "dalle.text2im": "generate_local_image",
     "dalle:text2im": "generate_local_image",
     "text2im": "generate_local_image",
-    "openhands_code": "delegate_coding",
-    "code_with_openhands": "delegate_coding",
-    "delegate_subagent": "delegate_coding",
-    "antigravity_code": "delegate_coding",
-    "code_with_antigravity": "delegate_coding",
-    "run_coding_task": "delegate_coding",
     "ask_cloud": "consult_cloud",
     "cloud_consult": "consult_cloud",
     "greenpt_consult": "consult_cloud",
@@ -420,16 +414,7 @@ def _parse_emulated_tool_call(tool_name: str, args_str: str) -> dict:
                 args = [val]
 
     # --- Parameter Alias Normalization ---
-    if tool_name == "delegate_coding":
-        for alias in ("cwd", "directory", "workspace", "folder", "working_dir", "file_path", "filepath", "target_file", "AbsolutePath", "TargetFile"):
-            if alias in kwargs and "path" not in kwargs:
-                kwargs["path"] = kwargs.pop(alias)
-        for alias in ("prompt", "request", "goal", "instruction", "query"):
-            if alias in kwargs and "task" not in kwargs:
-                kwargs["task"] = kwargs.pop(alias)
-        if "phase" in kwargs and "workflow" not in kwargs:
-            kwargs["workflow"] = kwargs.pop("phase")
-    elif tool_name == "consult_cloud":
+    if tool_name == "consult_cloud":
         for alias in ("query", "question", "task", "request"):
             if alias in kwargs and "prompt" not in kwargs:
                 kwargs["prompt"] = kwargs.pop(alias)

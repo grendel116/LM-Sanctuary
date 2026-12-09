@@ -1715,7 +1715,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             self.assertEqual(closed_count, 1)
 
     def test_record_last_coding_turn_and_runner_technical_summary_handoff(self) -> None:
-        from sanctuary.core.plan_state import format_last_coding_turn_block, record_last_coding_turn
+        from sanctuary.core.plan_state import record_last_coding_turn
 
         meta: dict = {}
         record_last_coding_turn(
@@ -1725,23 +1725,18 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             technical_summary="Updated sculpt_menorah.py line 135 and compiled world.opak.",
             edited_files=["data/oasis/dcc_staging/objects/sculpt_menorah.py"],
             read_files=["packages/oasis/forge3d.py"],
-            oasis_forms=["core:item_candle_menorah"],
-            git_diff_stat=" sculpt_menorah.py | 2 +-",
         )
-        blk = format_last_coding_turn_block(meta)
-        self.assertIn("[Prior Coding Turn Handoff]", blk)
-        self.assertIn("Objective: Restore the Oasis menorah.", blk)
-        self.assertIn("Latest direction: Widen the base.", blk)
-        self.assertIn("Edited files: data/oasis/dcc_staging/objects/sculpt_menorah.py", blk)
-        self.assertIn("Oasis forms: core:item_candle_menorah", blk)
-        self.assertIn("Updated sculpt_menorah.py line 135", blk)
+        lct = meta["last_coding_turn"]
+        self.assertEqual(lct["objective"], "Restore the Oasis menorah.")
+        self.assertEqual(lct["latest_direction"], "Widen the base.")
+        self.assertIn("data/oasis/dcc_staging/objects/sculpt_menorah.py", lct["edited_files"])
+        self.assertIn("Updated sculpt_menorah.py line 135", lct["technical_summary"])
 
         cumulative_meta = {
             "last_coding_turn": {
                 **meta["last_coding_turn"],
                 "edited_files": list(meta["last_coding_turn"]["edited_files"]),
                 "read_files": list(meta["last_coding_turn"]["read_files"]),
-                "oasis_forms": list(meta["last_coding_turn"]["oasis_forms"]),
             }
         }
         record_last_coding_turn(
@@ -1751,14 +1746,13 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             technical_summary="Verified the widened base.",
             edited_files=["data/oasis/dcc_staging/objects/sculpt_base.py"],
             read_files=["packages/oasis/game_state.rs"],
-            oasis_forms=[],
         )
-        cumulative = format_last_coding_turn_block(cumulative_meta)
-        self.assertIn("data/oasis/dcc_staging/objects/sculpt_menorah.py", cumulative)
-        self.assertIn("data/oasis/dcc_staging/objects/sculpt_base.py", cumulative)
-        self.assertIn("packages/oasis/forge3d.py", cumulative)
-        self.assertIn("packages/oasis/game_state.rs", cumulative)
-        self.assertIn("Verified the widened base.", cumulative)
+        cum_lct = cumulative_meta["last_coding_turn"]
+        self.assertIn("data/oasis/dcc_staging/objects/sculpt_menorah.py", cum_lct["edited_files"])
+        self.assertIn("data/oasis/dcc_staging/objects/sculpt_base.py", cum_lct["edited_files"])
+        self.assertIn("packages/oasis/forge3d.py", cum_lct["read_files"])
+        self.assertIn("packages/oasis/game_state.rs", cum_lct["read_files"])
+        self.assertIn("Verified the widened base.", cum_lct["technical_summary"])
 
         runner = BaseProgramRunner.__new__(BaseProgramRunner)
         runner._lock = threading.RLock()
@@ -1882,6 +1876,8 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             matched_skill_context="",
         )
         self.assertIn("ORIGINAL GOAL: Improve friendly_sandbox.rhai", initial)
+        self.assertIn("CONSTRAINTS: Preserve existing ctx API | No unrelated audit", initial)
+        self.assertIn("FILES: packages/oasis/plugins/core.oesm/scripts/friendly_sandbox.rhai", initial)
         self.assertIn("NEXT ACTION: Edit friendly_sandbox.rhai", initial)
         self.assertIn("CHECKLIST: Confirm the ctx API", initial)
         self.assertIn("RESUME:", followup)

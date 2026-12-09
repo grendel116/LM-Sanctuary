@@ -56,17 +56,6 @@ def verify_in_process_architecture_and_cleanup() -> None:
     lc_src = (PACKAGES_DIR / "shell" / "utils" / "lifecycle.py").read_text(encoding="utf-8")
     assert "cancel_all_coding_sessions" in lc_src
 
-    for alias in (
-        "delegate_coding",
-        "openhands_code",
-        "code_with_openhands",
-        "delegate_subagent",
-        "antigravity_code",
-        "code_with_antigravity",
-        "run_coding_task",
-    ):
-        assert utils_mod._normalize_tool_name(alias) == "delegate_coding", alias
-
     assert openhands_harness.GitBashTerminalTool.name == "terminal"
     assert openhands_harness.resolve_openhands_model("auto") == ("glm-5.3", "openai/glm-5.3")
     assert openhands_harness.resolve_openhands_model("flash") == ("glm-5.3-flash", "openai/glm-5.3-flash")
@@ -331,16 +320,17 @@ def verify_plan_readonly_ask_always_and_isolate_worktree() -> None:
             assert "denied" in deny_text.lower()
             assert app_py.read_text(encoding="utf-8") == "VAL = 1\n"
 
-            # 3. delegate_coding(isolate=True) creates and cleans up isolated worktree
-            scenario["mode"] = "isolate"
-            tok = tools_mod.current_session_id.set("oh_iso_sess")
-            try:
-                iso_out = openhands_harness.delegate_coding(task="Check repo", path=str(repo), isolate=True)
-            finally:
-                tools_mod.current_session_id.reset(tok)
-            assert "Isolated check complete." in iso_out
-            wt_list = subprocess.run(["git", "-C", str(repo), "worktree", "list"], capture_output=True, text=True)
-            assert wt_list.stdout.strip().count("\n") == 0
+            # 3. ask_always executes read-only actions directly via ConfirmRisky without confirmation prompt
+            scenario["mode"] = "readonly_direct"
+            with mock.patch.object(tools_mod, "confirm_tool_execution", return_value=False) as m_ro_conf:
+                ro_out, _ = openhands_harness.run_coding_turn(
+                    "Check repo",
+                    session_id="oh_ro_direct_sess",
+                    path=str(repo),
+                    settings_path=str(ps),
+                )
+            assert not m_ro_conf.called
+            assert "Isolated check complete." in ro_out
 
             # 4. System settings route no longer exposes openhands_mode / openhands_server_port
             client = app_mod.app.test_client()
@@ -1026,36 +1016,6 @@ def verify_oasis_form_skill_and_mesh_metrics():
     assert len(mm["dimensions_m"]) == 3
 
 
-def verify_verify_extension_and_wrapup_without_build_gate_loop():
-    # Verify isolated worktree writes PLAN.md and cleanly merges diff back into repo_root
-    tmp = Path(tempfile.mkdtemp(prefix="oh_wt_merge_"))
-    repo = tmp / "repo"
-    repo.mkdir(parents=True)
-    subprocess.run(["git", "init"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), capture_output=True, check=True)
-    (repo / "app.py").write_text("VAL = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "app.py"], cwd=str(repo), capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
-
-    def _fake_run_coding(task, **kw):
-        wt = Path(kw["path"])
-        assert (wt / "PLAN.md").is_file()
-        (wt / "app.py").write_text("VAL = 42\n", encoding="utf-8")
-        return "Updated in worktree.", []
-
-    try:
-        with (
-            mock.patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
-            mock.patch.object(openhands_harness, "run_coding_turn", side_effect=_fake_run_coding),
-        ):
-            out = openhands_harness.delegate_coding(task="Set VAL to 42", path=str(repo), isolate=True)
-            assert "Worktree diff cleanly merged" in out, out
-            assert (repo / "app.py").read_text(encoding="utf-8") == "VAL = 42\n"
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 def verify_bounded_llm_request_configuration():
     model_info = {
         "context_tokens": 32768,
@@ -1434,7 +1394,11 @@ def verify_venv_prefix_inspect_glb_and_readonly() -> None:
     assert len(info["dimensions_m"]) == 3
     assert isinstance(info["nodes"], list) and isinstance(info["meshes"], list)
 
-    glb_ev = type("ActionEv", (), {"tool_name": "oasis_engine", "action": type("Act", (), {"command": "inspect_glb"})()})()
+    glb_ev = type(
+        "ActionEv",
+        (),
+        {"tool_name": "terminal", "action": type("Act", (), {"command": "python -m oasis.cli inspect-glb --form core:item_candle_menorah"})()},
+    )()
     assert openhands_harness.is_readonly_action(glb_ev)
 
 
@@ -1453,16 +1417,11 @@ def verify_terminal_large_output_and_oasis_action_aliases() -> None:
     assert not obs.timeout, "Large (>4KB) terminal output must not deadlock on pipe"
     assert elapsed < 5.0, f"Expected <5s execution, took {elapsed:.2f}s"
 
-    act1 = openhands_harness.OasisEngineAction.model_validate({
-        "command": "inspect",
-        "editor_id": "core:item_candle_menorah",
-    })
-    assert act1.form_or_editor_id == "core:item_candle_menorah", act1
-    act2 = openhands_harness.OasisEngineAction.model_validate({
-        "command": "inspect",
-        "form_id": "core:item_candle_menorah",
-    })
-    assert act2.form_or_editor_id == "core:item_candle_menorah", act2
+    from oasis import cli as oasis_cli
+
+    p = oasis_cli._build_parser()
+    assert p.parse_args(["inspect", "--editor-id", "core:item_candle_menorah"]).form == "core:item_candle_menorah"
+    assert p.parse_args(["inspect", "--form-id", "core:item_candle_menorah"]).form == "core:item_candle_menorah"
 
 
 if __name__ == "__main__":
@@ -1476,7 +1435,6 @@ if __name__ == "__main__":
     verify_never_confirm_readonly_exploration_nudge()
     verify_post_mutation_build_gate()
     verify_oasis_form_skill_and_mesh_metrics()
-    verify_verify_extension_and_wrapup_without_build_gate_loop()
     verify_bounded_llm_request_configuration()
     verify_transient_502_recovery_and_llm_turn_budget()
     verify_timeout_condense_and_graceful_wrapup()

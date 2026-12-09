@@ -757,7 +757,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const weapRec = previewWeapId ? byId.get(previewWeapId) : null;
       if (weapRec?.data?.mesh_path && animEval) {
         const clipName = String((ae.editorId === rec.editor_id ? ae.clipName : null) || rec.data?.clip_name || '');
-        const pickupAct =
+        let pickupAct =
           (weapRec.data?.activators || [])
             .map((attachment) => {
               const activator = byId.get(attachment.activator);
@@ -773,7 +773,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
                 attach_euler_deg: attachment.attach_euler_deg ?? definition.attach_euler_deg,
               };
             })
-            .find((a) => a.kind === 'pickup') || {};
+            .find((a) => a.kind === 'pickup') || null;
+        if (!pickupAct) {
+          const equipScript = (weapRec.data?.scripts || []).find(
+            (sc) => sc?.id === 'core:equip_weapon',
+          );
+          pickupAct = equipScript?.params ? { ...equipScript.params } : {};
+        }
         const isShield = pickupAct.weapon_class === 'shield';
         const useLeftHand =
           clipName.includes('_lh_') ||
@@ -784,9 +790,14 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           ? (animEval.nameToIdx.get('Forearm.L') ?? animEval.nameToIdx.get('Hand.L'))
           : animEval.nameToIdx.get(useLeftHand ? 'Hand.L' : 'WeaponHand.R');
         if (handIdx !== undefined) {
+          const defaultArmOff = isShield
+            ? [0.055, -0.13, 0.0]
+            : useLeftHand && pickupAct.weapon_class !== 'bow'
+              ? [0.0, -0.04, 0.04]
+              : [0, 0, 0];
           const gOff = pickupAct.offset || [0, -0.22, 0];
           const gDeg = pickupAct.grip_euler_deg || [90, 0, 0];
-          const aOff = pickupAct.attach_offset || [0, 0, 0];
+          const aOff = pickupAct.attach_offset || defaultArmOff;
           const aDeg = pickupAct.attach_euler_deg || [0, 0, 0];
           const nodeM = mat4ModelEuler(aOff, aDeg, [1, 1, 1]);
           const rotM = mat4ModelEuler([0, 0, 0], useLeftHand && pickupAct.weapon_class !== 'bow' && !isShield ? [gDeg[0], -gDeg[1], -gDeg[2]] : gDeg, [1, 1, 1]);

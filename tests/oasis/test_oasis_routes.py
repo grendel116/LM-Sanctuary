@@ -28,7 +28,7 @@ from oasis.routes.oasis import (
     resolve_engine_binary,
     stop_game_process,
 )
-from sanctuary.core.openhands_harness import OasisEngineAction, _OasisEngineExecutor
+from oasis import cli as oasis_cli
 
 
 class OasisBuilderRoutesTests(unittest.TestCase):
@@ -784,53 +784,40 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             shutil.copytree(self.orig_staging_backup / "staging.oesl", staging_dir)
         self.client.post("/api/oasis/compile")
 
-        # Verify OasisEngineTool simulate, audit_pools, inspect, list_forms, save_form, revert_form, headless_smoke
-        exec_tool = _OasisEngineExecutor()
-        sim_obs = exec_tool(OasisEngineAction(command="simulate", ticks=120))
-        self.assertFalse(sim_obs.is_error)
-        self.assertTrue(json.loads(sim_obs.text)["pools_audit"]["all_conserved"])
+        # Verify oasis.cli simulate, audit-pools, inspect, list-forms, save-form, revert-form, headless-smoke
+        sim_data = oasis_cli.execute_cli(["simulate", "--ticks", "120"])
+        self.assertTrue(sim_data["pools_audit"]["all_conserved"])
 
-        audit_obs = exec_tool(OasisEngineAction(command="audit_pools"))
-        self.assertFalse(audit_obs.is_error)
-        self.assertTrue(json.loads(audit_obs.text)["all_conserved"])
+        audit_data = oasis_cli.execute_cli(["audit-pools"])
+        self.assertTrue(audit_data["all_conserved"])
 
-        insp_obs = exec_tool(OasisEngineAction(command="inspect", form_or_editor_id="sanctuary:item_short_sword"))
-        self.assertFalse(insp_obs.is_error)
-        insp_data = json.loads(insp_obs.text)
+        insp_data = oasis_cli.execute_cli(["inspect", "--form", "sanctuary:item_short_sword"])
         self.assertEqual(insp_data["editor_id"], "sanctuary:item_short_sword")
         self.assertTrue((insp_data.get("defining_file") or "").endswith(".yaml"))
         self.assertIn("staging.oesl/records/objects/", insp_data.get("staging_file") or "")
 
-        list_obs = exec_tool(OasisEngineAction(command="list_forms", record_type="Item", query="short_sword"))
-        self.assertFalse(list_obs.is_error)
-        list_data = json.loads(list_obs.text)
+        list_data = oasis_cli.execute_cli(["list-forms", "--type", "Item", "--query", "short_sword"])
         self.assertGreaterEqual(list_data["count"], 1)
         self.assertEqual(list_data["forms"][0]["editor_id"], "sanctuary:item_short_sword")
 
         edited_sword = dict(insp_data["data"])
         edited_sword["dimensions_m"] = [0.15, 0.76, 0.05]
-        save_obs = exec_tool(
-            OasisEngineAction(
-                command="save_form",
-                form_or_editor_id="sanctuary:item_short_sword",
-                data=edited_sword,
-            )
-        )
-        self.assertFalse(save_obs.is_error, msg=save_obs.text)
-        save_data = json.loads(save_obs.text)
+        save_data = oasis_cli.execute_cli([
+            "save-form",
+            "--form",
+            "sanctuary:item_short_sword",
+            "--data",
+            json.dumps(edited_sword),
+        ])
         self.assertTrue(save_data["ok"])
         self.assertTrue(save_data["pools_conserved"])
         self.assertEqual(save_data["record"]["data"]["dimensions_m"], [0.15, 0.76, 0.05])
 
-        revert_obs = exec_tool(
-            OasisEngineAction(command="revert_form", form_or_editor_id="sanctuary:item_short_sword")
-        )
-        self.assertFalse(revert_obs.is_error, msg=revert_obs.text)
-        self.assertEqual(json.loads(revert_obs.text)["record"]["winning_plugin"], "sanctuary")
+        revert_data = oasis_cli.execute_cli(["revert-form", "--form", "sanctuary:item_short_sword"])
+        self.assertEqual(revert_data["record"]["winning_plugin"], "sanctuary")
 
-        smoke_obs = exec_tool(OasisEngineAction(command="headless_smoke", ticks=20))
-        self.assertFalse(smoke_obs.is_error, msg=smoke_obs.text)
-        self.assertTrue(json.loads(smoke_obs.text)["ok"])
+        smoke_data = oasis_cli.execute_cli(["headless-smoke", "--ticks", "20"])
+        self.assertTrue(smoke_data["ok"])
 
         from types import SimpleNamespace
         from openhands.tools.terminal.definition import TerminalAction
@@ -839,18 +826,24 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         from sanctuary.routes.chat import _format_shared_post_llm_text, _sanitize_shared_post
 
         term_exec = GitBashTerminalExecutor(working_dir=str(REPO_ROOT))
-        term_obs = term_exec(TerminalAction(command="forge-pack validate packages/oasis/plugins/loadorder.yaml --json"))
+        term_obs = term_exec(TerminalAction(command="python -m oasis.cli inspect --form sanctuary:item_short_sword"))
         self.assertFalse(term_obs.is_error, msg=term_obs.text)
-        self.assertTrue(json.loads(term_obs.text)["ok"])
+        self.assertEqual(json.loads(term_obs.text)["editor_id"], "sanctuary:item_short_sword")
 
         self.assertTrue(
             is_readonly_action(
-                SimpleNamespace(tool_name="oasis_engine", action=OasisEngineAction(command="inspect", form_or_editor_id="sanctuary:item_short_sword"))
+                SimpleNamespace(
+                    tool_name="terminal",
+                    action=TerminalAction(command="python -m oasis.cli inspect --form sanctuary:item_short_sword"),
+                )
             )
         )
         self.assertFalse(
             is_readonly_action(
-                SimpleNamespace(tool_name="oasis_engine", action=OasisEngineAction(command="save_form", form_or_editor_id="sanctuary:item_short_sword", data={}))
+                SimpleNamespace(
+                    tool_name="terminal",
+                    action=TerminalAction(command="python -m oasis.cli save-form --form sanctuary:item_short_sword --data '{}'"),
+                )
             )
         )
 

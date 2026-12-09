@@ -7,14 +7,6 @@ from urllib.parse import urlparse
 
 import requests
 
-from sanctuary.core.openhands_harness import (  # noqa: F401
-    _SHELL_ARGV,
-    _SHELL_KIND,
-    _SHELL_LABEL,
-    resolve_shell as _resolve_shell,
-    workspace_python,
-)
-
 _BLOCKED_PROBE_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "x-api-key"})
 
 

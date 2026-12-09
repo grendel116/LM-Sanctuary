@@ -995,19 +995,90 @@ function resolveFileTypeBadge(target) {
   return FILE_TYPE_BADGE_MAP[ext] || '';
 }
 
-function summarizeTerminalCommand(rawCmd) {
+function formatShortContextPath(rawPath) {
+  const value = String(rawPath || '').trim().replace(/^["']|["']$/g, '');
+  if (!value) return '';
+  const parts = value.split(/[\\/]/).filter((p) => p && p !== '.');
+  if (parts.length >= 2) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return parts[0] || value;
+}
+
+function summarizeOasisCliCommand(pipeFirst) {
+  const match = pipeFirst.match(/^python\s+-m\s+oasis\.cli\s+([A-Za-z0-9_-]+)(.*)$/i);
+  if (!match) return '';
+  const sub = match[1].toLowerCase().replace(/_/g, '-');
+  const rest = match[2] || '';
+  const readFlag = (names) => {
+    for (const flag of names) {
+      const m = rest.match(new RegExp(`(?:^|\\s)${flag}(?:=|\\s+)(?:"([^"]+)"|'([^']+)'|([^\\s"']+))`, 'i'));
+      if (m) return (m[1] || m[2] || m[3] || '').trim();
+    }
+    return '';
+  };
+  const form = readFlag(['--form', '--editor-id', '--form-id']);
+  const glb = formatToolTargetPath(readFlag(['--glb']));
+  const script = formatToolTargetPath(readFlag(['--script']));
+  const rtype = readFlag(['--type']);
+  const query = readFlag(['--query']);
+  const ref = readFlag(['--ref']);
+  const act = readFlag(['--action']);
+
+  const labels = {
+    'inspect': `oasis inspect ${form || 'form'}`,
+    'inspect-glb': `oasis inspect GLB ${form || glb}`.trim(),
+    'list-forms': `oasis list forms${rtype || query ? ` (${[rtype, query].filter(Boolean).join(' · ')})` : ''}`,
+    'save-form': `oasis save form ${form}`.trim(),
+    'revert-form': `oasis revert form ${form}`.trim(),
+    'update-cell-ref': `oasis place ref ${ref || form}`.trim(),
+    'build-prop': `oasis build prop ${form || glb}`.trim(),
+    'bake-pbr-maps': `oasis bake PBR ${form || glb}`.trim(),
+    'override-mesh': `oasis override mesh ${form || glb}`.trim(),
+    'import-forged-glb': `oasis import GLB ${form || glb}`.trim(),
+    'import-cell-glb': `oasis import cell ${form || glb}`.trim(),
+    'run-blender-script': `oasis blender ${script || glb || 'script'}`.trim(),
+    'headless-smoke': 'oasis smoke test',
+    'simulate': 'oasis headless sim',
+    'audit-pools': 'oasis audit pools',
+    'modeling-status': 'oasis modeling status',
+    'init-assets': 'oasis init assets',
+    'compile': 'oasis compile world.opak',
+    'validate': 'oasis validate plugins',
+    'perceive': 'oasis perceive scene',
+    'act': `oasis act ${act || 'intent'}`.trim(),
+  };
+  return labels[sub] || `oasis ${sub}${form ? ` ${form}` : ''}`;
+}
+
+export function summarizeTerminalCommand(rawCmd) {
   let cmd = String(rawCmd || '').replace(/\s*2>\/dev\/null\b/g, '').replace(/\s+/g, ' ').trim();
   if (!cmd) return 'command';
   cmd = cmd.replace(/^&\s+/, '');
-  cmd = cmd.replace(/(?:[A-Za-z]:)?(?:[\\/][^\\/\s]+)*[\\/]python(?:\.exe)?\b/gi, 'python');
+  cmd = cmd.replace(/(?:[^\s;|&]+[\\/])?python3?(?:\.exe)?\b/gi, 'python');
   const segments = cmd.split(/\s*(?:;|&&)\s*/).map((s) => s.trim()).filter(Boolean);
   const nonCdSegments = segments.filter((s) => !/^(?:cd|Set-Location|Push-Location)\b/i.test(s));
   const primary = nonCdSegments[0] || segments[0] || cmd;
+  const pipeFirst = primary.split(/\s+\|\s+/)[0].trim();
+
+  const oasisSummary = summarizeOasisCliCommand(pipeFirst);
+  if (oasisSummary) return oasisSummary;
+
+  if (/^(?:Get-ChildItem|ls|dir)\b/i.test(pipeFirst)) {
+    const tokens = pipeFirst
+      .replace(/^(?:Get-ChildItem|ls|dir)\s*/i, '')
+      .replace(/^(?:-Path\s+)/i, '')
+      .trim()
+      .split(/\s+/)
+      .map((t) => t.replace(/^["']|["']$/g, ''))
+      .filter((t) => t && !t.startsWith('-'));
+    const base = tokens[0] ? formatShortContextPath(tokens[0]) : 'workspace';
+    return `inspect ${base}`;
+  }
+
   if (primary.length <= 48 && !primary.includes('|')) {
     return primary;
   }
-
-  const pipeFirst = primary.split(/\s+\|\s+/)[0].trim();
 
   if (/^(?:Select-String|rg|grep)\b/i.test(pipeFirst)) {
     const patMatch = pipeFirst.match(/(?:-Pattern|-e)\s+["']([^"']{1,64})["']/i)
@@ -1035,17 +1106,15 @@ function summarizeTerminalCommand(rawCmd) {
     return `read ${fileHint}${end ? ` #L${start}-${end}` : ` #L${start}`}`;
   }
 
-  if (/^(?:Get-ChildItem|ls|dir)\b/i.test(pipeFirst)) {
-    const rest = pipeFirst.replace(/^(?:Get-ChildItem|ls|dir)\s*/i, '').replace(/^(?:-Path\s+)/i, '').trim();
-    const firstToken = (rest.split(/\s+/)[0] || '').replace(/^["']|["']$/g, '');
-    const base = firstToken && !firstToken.startsWith('-') ? formatToolTargetPath(firstToken) : 'workspace';
-    return `inspect ${base}`;
-  }
-
   if (/^(?:Get-Content|cat|head|tail)\b/i.test(pipeFirst)) {
-    const rest = pipeFirst.replace(/^(?:Get-Content|cat|head|tail)\s*/i, '').replace(/^(?:-Path\s+)/i, '').trim();
-    const firstToken = (rest.split(/\s+/)[0] || '').replace(/^["']|["']$/g, '');
-    const base = firstToken && !firstToken.startsWith('-') ? formatToolTargetPath(firstToken) : 'file';
+    const tokens = pipeFirst
+      .replace(/^(?:Get-Content|cat|head|tail)\s*/i, '')
+      .replace(/^(?:-Path\s+)/i, '')
+      .trim()
+      .split(/\s+/)
+      .map((t) => t.replace(/^["']|["']$/g, ''))
+      .filter((t) => t && !t.startsWith('-'));
+    const base = tokens[0] ? formatToolTargetPath(tokens[0]) : 'file';
     return `read ${base}`;
   }
 
@@ -1123,7 +1192,7 @@ function buildInlineDiffText(args) {
   return '';
 }
 
-function formatToolLogDescriptor(tool, { live = false } = {}) {
+export function formatToolLogDescriptor(tool, { live = false } = {}) {
   const rawName = String(tool?.name || 'tool');
   const name = rawName.replace(/^(?:openhands|antigravity):/i, '');
   const args = tool?.args || {};
@@ -1145,6 +1214,13 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
       isMutation = false;
       if (Array.isArray(args.view_range) && args.view_range.length >= 2) {
         suffix = ` #L${args.view_range[0]}-${args.view_range[1]}`;
+      } else if (tool?.response) {
+        const resp = String(tool.response);
+        const boundedMatch = resp.match(/\[Whole-file view bounded to (\d+) lines/i)
+          || resp.match(/\[Raw event log opened as lines 1-(\d+)/i);
+        if (boundedMatch) {
+          suffix = ` #L1-${boundedMatch[1]}`;
+        }
       }
     } else {
       category = 'edit';
@@ -1312,13 +1388,20 @@ function formatToolLogDescriptor(tool, { live = false } = {}) {
     action = live && (!tool.status || tool.status === 'running') ? 'Setting' : 'Set folder';
     target = formatToolTargetPath(args.path || args.folder || args.directory || '') || 'workspace';
     isMutation = true;
-  } else if (name === 'delegate_coding') {
-    category = 'other';
-    icon = getLogIconSvg('gear');
-    action = live && (!tool.status || tool.status === 'running') ? 'Building' : 'Built';
-    const rawTarget = formatToolTargetPath(args.path || '') || String(args.task || 'coding task');
-    target = rawTarget.length > 48 ? `${rawTarget.slice(0, 45)}...` : rawTarget;
-    isMutation = true;
+  } else if (name === 'oasis_body' || name === 'oasis_engine') {
+    const oCmd = String(args.command || 'perceive').toLowerCase();
+    const form = String(args.form_or_editor_id || args.editor_id || args.form_id || '').trim();
+    const readonlyCmds = new Set(['perceive', 'inspect', 'inspect_glb', 'list_forms', 'validate', 'simulate', 'headless_smoke', 'audit_pools', 'modeling_status']);
+    isMutation = !readonlyCmds.has(oCmd);
+    category = isMutation ? 'edit' : 'file';
+    icon = getLogIconSvg(isMutation ? 'edit' : 'file');
+    if (oCmd === 'perceive' || oCmd === 'act') {
+      action = live && (!tool.status || tool.status === 'running') ? 'Embodying' : 'Embodied';
+      target = oCmd === 'act' ? `${args.intent_action || 'idle'} (${args.actor_id || 'sebile_01'})` : `perceive (${args.actor_id || 'sebile_01'})`;
+    } else {
+      action = live && (!tool.status || tool.status === 'running') ? 'Oasis' : (isMutation ? 'Updated' : 'Analyzed');
+      target = form ? `${oCmd.replace(/_/g, ' ')} ${form}` : `oasis ${oCmd.replace(/_/g, ' ')}`;
+    }
   } else if (name === 'write_file' || name === 'write_to_file') {
     category = 'edit';
     icon = getLogIconSvg('edit');

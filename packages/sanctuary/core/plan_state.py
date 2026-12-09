@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 _GENERIC_HEADINGS = frozenset({
@@ -219,14 +220,14 @@ def record_last_coding_turn(
     technical_summary: str,
     edited_files: list[str],
     read_files: list[str],
-    oasis_forms: list[str],
+    oasis_forms: list[str] | None = None,
     git_diff_stat: str = "",
 ) -> None:
     """Persist structured non-plan coding handoff in encrypted session metadata."""
     if not isinstance(meta, dict):
         return
 
-    def _clean_list(items: list[str]) -> list[str]:
+    def _clean_list(items: Sequence[str] | None) -> list[str]:
         out: list[str] = []
         seen: set[str] = set()
         for raw in items or ():
@@ -240,8 +241,9 @@ def record_last_coding_turn(
 
     existing = meta.get("last_coding_turn") or {}
     persisted_objective = str(existing.get("objective") or "").strip()
-    clean_objective = persisted_objective or str(objective or "").strip()
-    def _merge_list(field: str, current: list[str]) -> list[str]:
+    clean_objective = str(objective or "").strip() or persisted_objective
+
+    def _merge_list(field: str, current: Sequence[str] | None) -> list[str]:
         combined = [
             *(existing.get(field) or ()),
             *(current or ()),
@@ -254,38 +256,4 @@ def record_last_coding_turn(
         "technical_summary": str(technical_summary or "").strip()[:2400],
         "edited_files": _merge_list("edited_files", edited_files),
         "read_files": _merge_list("read_files", read_files),
-        "oasis_forms": _merge_list("oasis_forms", oasis_forms),
-        "git_diff_stat": str(git_diff_stat or "").strip()[:1200],
     }
-
-
-def format_last_coding_turn_block(meta: dict[str, Any] | None) -> str:
-    """Format `[Prior Coding Turn Handoff]` for follow-up/revision coding turns."""
-    lct = (meta or {}).get("last_coding_turn") if isinstance(meta, dict) else None
-    if not isinstance(lct, dict):
-        return ""
-    lines: list[str] = []
-    edited = [str(p).strip() for p in (lct.get("edited_files") or ()) if str(p).strip()]
-    read = [str(p).strip() for p in (lct.get("read_files") or ()) if str(p).strip()]
-    forms = [str(f).strip() for f in (lct.get("oasis_forms") or ()) if str(f).strip()]
-    diff_stat = str(lct.get("git_diff_stat") or "").strip()
-    tech_sum = str(lct.get("technical_summary") or "").strip()
-    objective = str(lct.get("objective") or "").strip()
-    direction = str(lct.get("latest_direction") or "").strip()
-    if objective:
-        lines.append("Objective: " + objective)
-    if direction:
-        lines.append("Latest direction: " + direction)
-    if edited:
-        lines.append("Edited files: " + ", ".join(edited))
-    if read:
-        lines.append("Read files: " + ", ".join(read))
-    if forms:
-        lines.append("Oasis forms: " + ", ".join(forms))
-    if diff_stat:
-        lines.append("Working tree diff:\n" + diff_stat)
-    if tech_sum:
-        lines.append("Technical summary:\n" + tech_sum)
-    if not lines:
-        return ""
-    return "[Prior Coding Turn Handoff]\n" + "\n".join(lines)

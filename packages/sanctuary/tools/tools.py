@@ -1703,13 +1703,10 @@ def add_quest(
         f"{due_dt.strftime('%A, %B %d at %I:%M %p')}{rec_suffix} with {len(objectives)} objectives."
     )
 
-from sanctuary.core import openhands_harness as _openhands_harness
 from sanctuary.tools import coding_tools as _coding_tools
 
 http_probe = track_tool_activity(_coding_tools.http_probe)
 update_plan_step = track_tool_activity(_coding_tools.update_plan_step)
-
-delegate_coding = track_tool_activity(_openhands_harness.delegate_coding)
 
 @track_tool_activity
 def add_journal_entry(keyphrases: str, content: str) -> str:

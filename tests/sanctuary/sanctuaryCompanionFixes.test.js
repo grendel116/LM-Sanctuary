@@ -735,3 +735,84 @@ test('programThread syncs remote active_program changes without reverting on win
     dom.restore();
   }
 });
+
+test('programThread refreshes Oasis CK catalog when deleting or stopping a coding turn rolls back Oasis state', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetOutboxForTests();
+  resetSessionStoreForTests();
+  resetConnectionStoreForTests();
+
+  const clientActions = [];
+  let deletedIds = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/history')) {
+      const messages = [
+        { id: 'usr_1', role: 'user', text: 'Build pillar prop', timestamp: 100 },
+        { id: 'prgm_1', role: 'program', sender_id: 'sebile', text: 'Built pillar prop.', timestamp: 101 },
+      ].filter((m) => !deletedIds.includes(m.id));
+      return jsonResponse({
+        active_program: 'sebile',
+        character_name: 'Sebile',
+        history: messages,
+        state: { name: 'baseline' },
+      });
+    }
+    if (u.endsWith('/models')) {
+      return jsonResponse({ models: [{ value: 'local-llm', label: 'Local LLM' }], status: { temperature: 0.9 } });
+    }
+    if (u.endsWith('/api/config')) {
+      return jsonResponse({ active_user: 'builder', program_moods: {} });
+    }
+    if (u.endsWith('/delete') && init.method === 'POST') {
+      const body = JSON.parse(init.body || '{}');
+      deletedIds.push(body.msg_id);
+      return jsonResponse({
+        status: 'success',
+        rolled_back: { restored: ['packages/oasis/plugins/staging.oesl/records/objects/pillar.yaml'], removed: [], oasis_restored: true, count: 1 },
+      });
+    }
+    return jsonResponse({});
+  };
+
+  let ctrl = null;
+  try {
+    connectionStore.set({
+      mode: 'online',
+      nodeUrl: 'http://127.0.0.1:5000',
+      activeProgram: 'sebile',
+      activeSession: 'default',
+      programs: [{ id: 'sebile', name: 'Sebile', theme: { primary_accent: '#9370db' } }],
+    });
+
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    ctrl = mountProgramThread(host, {
+      programId: 'sebile',
+      sessionId: 'default',
+      onClientAction: (act) => clientActions.push(act),
+    });
+    await new Promise((r) => setTimeout(r, 35));
+
+    const deleteBtns = host.querySelectorAll('.action-icon-btn[aria-label="Delete message"]');
+    assert.equal(deleteBtns.length, 2);
+    deleteBtns[1].click();
+    await new Promise((r) => setTimeout(r, 35));
+
+    assert.deepEqual(deletedIds, ['prgm_1']);
+    assert.ok(clientActions.some((a) => a?.type === 'refresh_oasis_ck'));
+  } finally {
+    ctrl?.destroy();
+    globalThis.fetch = prevFetch;
+    resetAuthStoreForTests();
+    resetOutboxForTests();
+    resetSessionStoreForTests();
+    resetConnectionStoreForTests();
+    resetMemoryStorageForTests();
+    dom.restore();
+  }
+});

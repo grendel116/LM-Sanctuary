@@ -132,7 +132,10 @@ def _resolve_api_key(raw: dict[str, Any]) -> tuple[str, str]:
             bridge = get_keepassxc_bridge()
             if not bridge.is_unlocked():
                 return "", "vault locked: unlock the Sanctuary Vault to use Cloud /v1"
-            key = (bridge.get_secret("v1_api_key") or bridge.get_secret("greenpt_api_key") or "").strip()
+            if raw.get("greenpt_api_key_in_vault") and not raw.get("v1_api_key_in_vault"):
+                key = (bridge.get_secret("greenpt_api_key") or bridge.get_secret("v1_api_key") or "").strip()
+            else:
+                key = (bridge.get_secret("v1_api_key") or bridge.get_secret("greenpt_api_key") or "").strip()
             return key, "" if key else "Cloud API key missing from the unlocked vault"
         except Exception as exc:
             return "", f"vault unavailable ({exc})"

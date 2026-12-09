@@ -7,6 +7,7 @@ import os
 os.environ.setdefault("OPENHANDS_SUPPRESS_BANNER", "1")
 os.environ.setdefault("OH_TELEMETRY_CONSENT", "false")
 
+import contextvars
 import difflib
 import fnmatch
 import json
@@ -20,10 +21,12 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, create_model, model_validator
 
 from openhands.sdk import LLM, Agent, AgentContext, Conversation, Tool, register_tool
 from openhands.sdk.context.view import View
@@ -40,7 +43,9 @@ from openhands.sdk.event import (
 )
 from openhands.sdk.event.ask_user import answer_message_text, find_pending_ask_back
 from openhands.sdk.llm import Message, TextContent
-from openhands.sdk.security.confirmation_policy import AlwaysConfirm, NeverConfirm
+from openhands.sdk.security.analyzer import SecurityAnalyzerBase
+from openhands.sdk.security.confirmation_policy import AlwaysConfirm, ConfirmRisky, NeverConfirm
+from openhands.sdk.security.risk import SecurityRisk
 from openhands.sdk.subagent import (
     agent_definition_to_factory,
     get_registered_agent_definitions,
@@ -92,8 +97,7 @@ _RESULT_EVENT_TYPES: tuple[type[Any], ...] = tuple(
     if ev_cls is not None
 )
 
-from sanctuary.core import output_compaction, program_config, v1_client
-from sanctuary.core.harness_hooks import harness_hooks
+from sanctuary.core import output_compaction, program_config, turn_checkpoint, v1_client
 from sanctuary.core.transmission import has_explicit_coding_action
 from shell.paths import OASIS_DIR, SANCTUARY_DATA_DIR
 from shell.utils import lifecycle
@@ -115,7 +119,6 @@ _CMD_LOG_FILTER_TOKENS = (
     "failed",
 )
 _PROJECT_SETTINGS_PATH = os.path.join(SANCTUARY_DIR, "variables", "project_settings.json")
-_PERSISTENCE_ROOT = str(SANCTUARY_DATA_DIR / "state" / "openhands" / "conversations")
 
 MODEL_ALIASES: dict[str, str] = {
     "auto": DEFAULT_OPENHANDS_MODEL,
@@ -137,6 +140,7 @@ MODEL_ALIASES: dict[str, str] = {
 
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_RUNS: dict[str, list[dict[str, Any]]] = {}
+_LAST_ROLLBACK_RESULTS: dict[str, dict[str, Any]] = {}
 
 _CONV_CACHE_LOCK = threading.Lock()
 _CONV_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -169,7 +173,7 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "Read-only codebase investigator. Searches symbols, inspects files, and gathers "
             "concrete evidence without modifying files."
         ),
-        "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
+        "tools": ["file_editor", "grep", "glob", "terminal"],
         "system_prompt": _SUBAGENT_PROMPTS["researcher"],
     },
     {
@@ -179,7 +183,7 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "Focused software implementer. Applies minimal, verified edits using root-code "
             "design and consolidates shared helpers rather than duplicating logic."
         ),
-        "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
+        "tools": ["file_editor", "grep", "glob", "terminal"],
         "system_prompt": _SUBAGENT_PROMPTS["implementer"],
     },
     {
@@ -189,7 +193,7 @@ _SANCTUARY_BUILTIN_SUBAGENTS: tuple[dict[str, Any], ...] = (
             "Independent verification subagent. Runs targeted tests, builds, linters, and git "
             "diff checks after edits and reports exact observed outputs without editing product code."
         ),
-        "tools": ["file_editor", "grep", "glob", "terminal", "oasis_engine"],
+        "tools": ["file_editor", "grep", "glob", "terminal"],
         "system_prompt": _SUBAGENT_PROMPTS["verifier"],
     },
 )
@@ -313,8 +317,6 @@ def _event_raw_output(event: Any) -> tuple[str, Observation] | None:
     obs = event.observation
     if isinstance(obs, TerminalObservation):
         return str(obs.text or ""), obs
-    if isinstance(obs, FileEditorObservation) and obs.command == "view":
-        return str(obs.text or ""), obs
     return None
 
 
@@ -331,11 +333,7 @@ def _offload_observation_event(event: Any, workspace: str | Path) -> Path | None
     if raw_result is None:
         return None
     raw, obs = raw_result
-    if isinstance(obs, FileEditorObservation) and _is_raw_event_log_path(obs.path):
-        return None
-    inline_size = len(raw)
-    if isinstance(obs, TerminalObservation):
-        inline_size += len(_terminal_metadata_text(obs))
+    inline_size = len(raw) + len(_terminal_metadata_text(obs))
     line_count = len(raw.splitlines())
     if (
         inline_size <= _MAX_CMD_OUTPUT_CHARS
@@ -410,15 +408,12 @@ def _compact_observation_event(event: ObservationEvent) -> ObservationEvent:
     if raw_result is None:
         return event
     raw, obs = raw_result
-    if isinstance(obs, FileEditorObservation) and _is_raw_event_log_path(obs.path):
-        return event
     lines = raw.splitlines()
-    metadata = _terminal_metadata_text(obs) if isinstance(obs, TerminalObservation) else ""
+    metadata = _terminal_metadata_text(obs)
     if len(raw) + len(metadata) <= _MAX_CMD_OUTPUT_CHARS and len(lines) <= _CMD_LOG_FILTER_LINES:
         return event
 
-    display = raw
-    if isinstance(obs, TerminalObservation) and len(lines) > _CMD_LOG_FILTER_LINES:
+    if len(lines) > _CMD_LOG_FILTER_LINES:
         matched = [
             f"L{line_no}: {line}"
             for line_no, line in enumerate(lines, 1)
@@ -429,7 +424,7 @@ def _compact_observation_event(event: ObservationEvent) -> ObservationEvent:
             f"[Locally filtered {len(lines)}-line terminal output; "
             f"retained {len(matched)} matching lines.]\n{body}"
         )
-    elif isinstance(obs, TerminalObservation):
+    else:
         display, _, _ = output_compaction.compress_terminal_output(raw)
     display = display.rstrip() + metadata
     if obs.is_error:
@@ -680,7 +675,11 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
             )
 
         eff_timeout = max(5.0, min(300.0, float(action.timeout or 60.0)))
-        shell_kind, shell_argv, _ = resolve_shell()
+        shell_kind, shell_argv, _ = (
+            resolve_shell()
+            if os.environ.get("SANCTUARY_SHELL", "").strip()
+            else (_SHELL_KIND, _SHELL_ARGV, _SHELL_LABEL)
+        )
         if shell_kind in ("bash", "sh"):
             clean_cmd = _normalize_bash_venv_prefix(clean_cmd, self._initial_cwd)
             clean_cmd = _normalize_bash_windows_paths(clean_cmd)
@@ -712,6 +711,18 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
         if existing_bins:
             cur_path = proc_env.get("PATH") or proc_env.get("Path") or ""
             proc_env["PATH"] = os.pathsep.join([*existing_bins, cur_path]) if cur_path else os.pathsep.join(existing_bins)
+        pkg_dirs = [
+            d
+            for d in (
+                os.path.join(self._initial_cwd, "packages"),
+                str(Path(OASIS_DIR).parent),
+            )
+            if os.path.isdir(d)
+        ]
+        if pkg_dirs:
+            cur_py_path = proc_env.get("PYTHONPATH") or ""
+            uniq_pkg = list(dict.fromkeys([*pkg_dirs, *(p for p in cur_py_path.split(os.pathsep) if p)]))
+            proc_env["PYTHONPATH"] = os.pathsep.join(uniq_pkg)
 
         deadline = time.monotonic() + eff_timeout
         cancelled = False
@@ -1068,56 +1079,63 @@ def _find_workspace_basename_matches(filename: str, working_dir: Path, limit: in
     return matches
 
 
-def _extract_file_outline(text: str, start_from_line: int = 1, max_items: int = 80) -> str:
-    """Extract structural symbol lines >= `start_from_line` without regex."""
-    out: list[str] = []
-    for idx, raw in enumerate(str(text or "").splitlines(), 1):
-        if idx < start_from_line:
-            continue
-        stripped = raw.lstrip()
-        if any(stripped.startswith(pref) for pref in _OUTLINE_PREFIXES):
-            out.append(f"L{idx}: {stripped[:110]}")
-            if len(out) >= max_items:
-                break
-    return "\n".join(out)
+_ACTIVE_TURN_CONTEXT_TOKENS: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "sanctuary_turn_context_tokens",
+    default=None,
+)
 
 
-def _file_view_budget(path: str | Path) -> tuple[int, int]:
+def _budget_context_tokens(context_tokens: int | None) -> int:
+    resolved = context_tokens if context_tokens else _ACTIVE_TURN_CONTEXT_TOKENS.get()
+    if resolved:
+        return int(resolved)
+    try:
+        return int(os.getenv("LOCAL_CONTEXT", "16384") or "16384")
+    except ValueError:
+        return 16384
+
+
+def _file_view_budget(path: str | Path, context_tokens: int | None = None) -> tuple[int, int]:
     if _is_raw_event_log_path(path):
         return 20, 3000
-    try:
-        context_tokens = int(os.getenv("LOCAL_CONTEXT", "16384") or "16384")
-    except ValueError:
-        context_tokens = 16384
-    if context_tokens <= 8192:
-        return 50, 5000
-    if context_tokens <= 16384:
+    tokens = _budget_context_tokens(context_tokens)
+    if tokens <= 8192:
+        return 60, 6000
+    if tokens <= 16384:
         return 80, 8000
-    if context_tokens <= 65536:
-        return 120, 12000
-    return 180, 18000
+    if tokens <= 65536:
+        return 160, 16000
+    return 320, 32000
 
 
-def _exploration_file_budget() -> int:
-    try:
-        context_tokens = int(os.getenv("LOCAL_CONTEXT", "16384") or "16384")
-    except ValueError:
-        context_tokens = 16384
-    if context_tokens <= 8192:
+def _exploration_file_budget(context_tokens: int | None = None) -> int:
+    tokens = _budget_context_tokens(context_tokens)
+    if tokens <= 8192:
         return 2
-    if context_tokens <= 16384:
+    if tokens <= 16384:
         return 4
-    if context_tokens <= 65536:
+    if tokens <= 65536:
         return 6
     return 8
+
+
+def _turn_context_tokens(cfg: dict[str, Any]) -> int | None:
+    """Cloud turns size exploration budgets from the model's own context window; local turns use LOCAL_CONTEXT."""
+    if cfg.get("is_local"):
+        return None
+    try:
+        return int(v1_client.get_v1_model_info(cfg["raw_model"])["context_tokens"])
+    except Exception:
+        return None
 
 
 def _exploration_budget_reached(
     readonly_actions: int,
     explored_files: set[str],
     file_limit: int,
+    readonly_limit: int = 6,
 ) -> bool:
-    return readonly_actions >= 6 or len(explored_files) >= file_limit
+    return readonly_actions >= readonly_limit or len(explored_files) >= file_limit
 
 
 def _reset_exploration_budget(explored_files: set[str]) -> None:
@@ -1244,16 +1262,6 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
                             f"[File view bounded to {view_line_limit} lines for the "
                             f"active context; showing {start_value}-{bounded_end}. "
                             f"Continue with view_range [{bounded_end + 1}, {end_value}].]\n"
-                        )
-                    if _is_raw_event_log_path(target):
-                        raw_start, raw_end = updates.get("view_range", action.view_range)
-                        if int(raw_end) == -1:
-                            raw_end = num_lines
-                        raw_end = min(int(raw_end), int(raw_start) + 19)
-                        updates["view_range"] = [int(raw_start), raw_end]
-                        note_prefix += (
-                            f"[Raw event views are bounded to 20 lines; showing "
-                            f"{int(raw_start)}-{raw_end}. Request another view_range if needed.]\n"
                         )
 
             if (
@@ -1421,22 +1429,6 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
             resolved_action = action.model_copy(update=updates)
             obs = self._inner(resolved_action, conversation)
             obs_txt = _obs_text_value(obs)
-
-            if cmd == "view" and not action.view_range and target.is_file() and not obs.is_error and "<response clipped>" in obs_txt:
-                try:
-                    full_text = self._inner.editor.read_file(target)
-                    approx_line = max(1, obs_txt.count("\n") + 1)
-                    outline = _extract_file_outline(full_text, start_from_line=approx_line)
-                    if outline:
-                        obs_txt = f"{obs_txt}\n\n[Structural outline of remaining lines in {target.name}:]\n{outline}"
-                        return FileEditorObservation.from_text(
-                            text=note_prefix + obs_txt,
-                            command="view",
-                            path=str(target),
-                            prev_exist=True,
-                        )
-                except Exception:
-                    pass
 
             if cmd == "str_replace" and obs.is_error and "did not appear verbatim" in obs_txt and target.is_file():
                 try:
@@ -1866,658 +1858,294 @@ class SanctuaryGlobTool(GlobTool):
         ]
 
 
-class BatchInspectAction(Action):
-    operations: list[dict[str, Any]] = Field(
-        description=(
-            "Up to 8 read-only operations. Each item uses kind='view' with path and optional "
-            "view_range, kind='grep' with pattern/path/include, or kind='glob' with pattern/path."
-        )
-    )
-
-
-class BatchInspectObservation(Observation):
-    pass
-
-
-class BatchInspectExecutor(
-    ToolExecutor[BatchInspectAction, BatchInspectObservation]
-):
-    def __init__(self, working_dir: str) -> None:
-        self._working_dir = Path(working_dir).resolve()
-        self._file = SanctuaryFileEditorExecutor(str(self._working_dir))
-        self._grep = SanctuaryGrepExecutor(str(self._working_dir))
-        self._glob = SanctuaryGlobExecutor(str(self._working_dir))
-
-    def _resolve(self, path: Any) -> Path:
-        raw = Path(str(path or "").replace("\\", "/"))
-        resolved = raw.resolve() if raw.is_absolute() else (self._working_dir / raw).resolve()
-        if not _path_within_roots(str(resolved), (str(self._working_dir),)):
-            raise ValueError("Batch inspection path is outside the workspace.")
-        return resolved
-
-    def __call__(
-        self,
-        action: BatchInspectAction,
-        conversation: Any = None,
-    ) -> BatchInspectObservation:
-        operations = list(action.operations or ())[:8]
-        if not operations:
-            return BatchInspectObservation.from_text(
-                "operations is required.",
-                is_error=True,
-            )
-        blocks: list[str] = []
-        is_error = False
-        for index, raw in enumerate(operations, 1):
-            if not isinstance(raw, dict):
-                blocks.append(f"[{index}] rejected: operation must be an object")
-                is_error = True
-                continue
-            kind = str(raw.get("kind") or "").strip().lower()
-            try:
-                if kind == "view":
-                    path = self._resolve(raw.get("path"))
-                    view_range = raw.get("view_range")
-                    if view_range is not None:
-                        view_range = [
-                            int(view_range[0]),
-                            int(view_range[1]),
-                        ]
-                    obs = self._file(
-                        FileEditorAction(
-                            command="view",
-                            path=str(path),
-                            view_range=view_range,
-                        ),
-                        conversation,
-                    )
-                elif kind == "grep":
-                    path = self._resolve(raw.get("path") or ".")
-                    obs = self._grep(
-                        GrepAction(
-                            pattern=str(raw.get("pattern") or ""),
-                            path=str(path),
-                            include=str(raw.get("include") or "") or None,
-                        ),
-                        conversation,
-                    )
-                elif kind == "glob":
-                    path = self._resolve(raw.get("path") or ".")
-                    obs = self._glob(
-                        GlobAction(
-                            pattern=str(raw.get("pattern") or ""),
-                            path=str(path),
-                        ),
-                        conversation,
-                    )
-                else:
-                    raise ValueError("kind must be view, grep, or glob")
-                is_error = is_error or bool(obs.is_error)
-                obs_text = " ".join(obs.text.split())
-                blocks.append(
-                    f"[{index}:{kind}]\n{obs_text[:1400]}"
-                )
-            except (TypeError, ValueError, OSError, IndexError) as exc:
-                is_error = True
-                blocks.append(f"[{index}:{kind or 'invalid'}] rejected: {exc}")
-        return BatchInspectObservation.from_text(
-            "\n\n".join(blocks)[:10000],
-            is_error=is_error,
-        )
-
-
-class BatchInspectTool(
-    ToolDefinition[BatchInspectAction, BatchInspectObservation]
-):
-    name = "batch_inspect"
-
-    @classmethod
-    def create(
-        cls,
-        conv_state: ConversationState,
-    ) -> Sequence["BatchInspectTool"]:
-        working_dir = conv_state.workspace.working_dir
-        return [
-            cls(
-                action_type=BatchInspectAction,
-                observation_type=BatchInspectObservation,
-                description=(
-                    "Run up to eight bounded read-only view, grep, or glob operations and "
-                    "return compact grouped results. Do not use for writes or shell commands."
-                ),
-                annotations=ToolAnnotations(
-                    title="batch_inspect",
-                    readOnlyHint=True,
-                    destructiveHint=False,
-                    idempotentHint=True,
-                    openWorldHint=False,
-                ),
-                executor=BatchInspectExecutor(working_dir),
-            )
-        ]
-
-
 # --- Sanctuary in-process research & plan tools registered with OpenHands ---
 
 
-class WebSearchAction(Action):
-    query: str = Field(description="Search query for web documentation or facts.")
+def _make_function_tool(
+    tool_name: str,
+    class_prefix: str,
+    description: str,
+    fields: dict[str, tuple[Any, Any]],
+    invoke: Callable[[Any], str],
+    *,
+    open_world: bool = False,
+    read_only: bool = True,
+    error_prefixes: tuple[str, ...] = ("Error:",),
+) -> type[ToolDefinition[Any, Any]]:
+    """Build an OpenHands ToolDefinition + Action/Observation/Executor from a field spec and callable."""
+    act_cls = create_model(f"{class_prefix}Action", __base__=Action, **fields)
+    obs_cls = create_model(f"{class_prefix}Observation", __base__=Observation)
 
+    class _FnExecutor(ToolExecutor[Any, Any]):
+        def __call__(self, action: Any, conversation: Any = None) -> Any:
+            out = str(invoke(action) or "")
+            return obs_cls.from_text(out, is_error=out.startswith(error_prefixes))
 
-class WebSearchObservation(Observation):
-    pass
-
-
-class _WebSearchExecutor(ToolExecutor[WebSearchAction, WebSearchObservation]):
-    def __call__(self, action: WebSearchAction, conversation: Any = None) -> WebSearchObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.web_search, "__wrapped__", tools_mod.web_search)
-        out = str(fn(action.query) or "")
-        return WebSearchObservation.from_text(out, is_error=out.startswith("Error:"))
-
-
-class WebSearchTool(ToolDefinition[WebSearchAction, WebSearchObservation]):
-    name = "web_search"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["WebSearchTool"]:
+    def _create(cls: Any, conv_state: ConversationState, **params: Any) -> Sequence[Any]:
         return [
             cls(
-                action_type=WebSearchAction,
-                observation_type=WebSearchObservation,
-                description="Search the web for documentation, API limits, or current information.",
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_WebSearchExecutor(),
+                action_type=act_cls,
+                observation_type=obs_cls,
+                description=description,
+                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
+                executor=_FnExecutor(),
             )
         ]
 
-
-class ReadWebpageAction(Action):
-    url: str = Field(description="HTTP or HTTPS URL to fetch and extract readable Markdown from.")
-
-
-class ReadWebpageObservation(Observation):
-    pass
-
-
-class _ReadWebpageExecutor(ToolExecutor[ReadWebpageAction, ReadWebpageObservation]):
-    def __call__(self, action: ReadWebpageAction, conversation: Any = None) -> ReadWebpageObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.read_webpage, "__wrapped__", tools_mod.read_webpage)
-        out = str(fn(action.url) or "")
-        return ReadWebpageObservation.from_text(out, is_error=out.startswith("Error:"))
-
-
-class ReadWebpageTool(ToolDefinition[ReadWebpageAction, ReadWebpageObservation]):
-    name = "read_webpage"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["ReadWebpageTool"]:
-        return [
-            cls(
-                action_type=ReadWebpageAction,
-                observation_type=ReadWebpageObservation,
-                description="Fetch and extract readable Markdown from a URL.",
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_ReadWebpageExecutor(),
-            )
-        ]
-
-
-class HttpProbeAction(Action):
-    url: str = Field(description="HTTP or HTTPS URL to probe.")
-    method: str = Field(default="GET", description="GET (default), HEAD, or OPTIONS.")
-    headers: dict[str, str] | None = Field(default=None, description="Optional non-credential headers.")
-
-
-class HttpProbeObservation(Observation):
-    pass
-
-
-class _HttpProbeExecutor(ToolExecutor[HttpProbeAction, HttpProbeObservation]):
-    def __call__(self, action: HttpProbeAction, conversation: Any = None) -> HttpProbeObservation:
-        from sanctuary.tools.coding_tools import http_probe
-
-        out = str(http_probe(action.url, method=action.method, headers=action.headers) or "")
-        return HttpProbeObservation.from_text(out, is_error=out.startswith("Error:"))
-
-
-class HttpProbeTool(ToolDefinition[HttpProbeAction, HttpProbeObservation]):
-    name = "http_probe"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["HttpProbeTool"]:
-        return [
-            cls(
-                action_type=HttpProbeAction,
-                observation_type=HttpProbeObservation,
-                description="Send one unauthenticated GET/HEAD/OPTIONS request and return HTTP status, headers, and body.",
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_HttpProbeExecutor(),
-            )
-        ]
-
-
-class UpdatePlanStepAction(Action):
-    step: int = Field(description="1-based step number from # ACTIVE IMPLEMENTATION PLAN (or 0 for all).")
-    status: str = Field(description="One of: in_progress, done, skipped, pending, clear.")
-    note: str = Field(default="", description="Optional brief summary of what changed or passed.")
-
-
-class UpdatePlanStepObservation(Observation):
-    pass
-
-
-class _UpdatePlanStepExecutor(ToolExecutor[UpdatePlanStepAction, UpdatePlanStepObservation]):
-    def __call__(self, action: UpdatePlanStepAction, conversation: Any = None) -> UpdatePlanStepObservation:
-        from sanctuary.tools.coding_tools import update_plan_step
-
-        out = str(update_plan_step(action.step, action.status, action.note) or "")
-        return UpdatePlanStepObservation.from_text(out, is_error=out.startswith("Error:"))
-
-
-class UpdatePlanStepTool(ToolDefinition[UpdatePlanStepAction, UpdatePlanStepObservation]):
-    name = "update_plan_step"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["UpdatePlanStepTool"]:
-        return [
-            cls(
-                action_type=UpdatePlanStepAction,
-                observation_type=UpdatePlanStepObservation,
-                description="Update the status of a numbered step in the active persisted implementation plan.",
-                annotations=ToolAnnotations(readOnlyHint=True),
-                executor=_UpdatePlanStepExecutor(),
-            )
-        ]
-
-
-class OpenInBrowserAction(Action):
-    url: str = Field(description="HTTP or HTTPS URL to open in Sanctuary Browser.")
-    split: bool = Field(default=False, description="Open beside the active tab in split view.")
-
-
-class OpenInBrowserObservation(Observation):
-    pass
-
-
-class _OpenInBrowserExecutor(ToolExecutor[OpenInBrowserAction, OpenInBrowserObservation]):
-    def __call__(self, action: OpenInBrowserAction, conversation: Any = None) -> OpenInBrowserObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.open_in_browser, "__wrapped__", tools_mod.open_in_browser)
-        out = str(fn(action.url, split=action.split) or "")
-        return OpenInBrowserObservation.from_text(out, is_error=out.startswith("Error:"))
-
-
-class OpenInBrowserTool(ToolDefinition[OpenInBrowserAction, OpenInBrowserObservation]):
-    name = "open_in_browser"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["OpenInBrowserTool"]:
-        return [
-            cls(
-                action_type=OpenInBrowserAction,
-                observation_type=OpenInBrowserObservation,
-                description="Open an HTTP/HTTPS URL directly in the user's Sanctuary Browser tab.",
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_OpenInBrowserExecutor(),
-            )
-        ]
-
-
-class BrowserActionAction(Action):
-    action: str = Field(default="snapshot", description="list_tabs, snapshot, read, open, navigate, back, forward, close_tab, click, type, select, press, scroll, or wait_text.")
-    url: str = Field(default="", description="URL or search query for open/navigate.")
-    ref: str = Field(default="", description="Element ref like 'e12' from snapshot for click/type/select.")
-    text: str = Field(default="", description="Text to type, select, or wait for.")
-    tab_id: str = Field(default="", description="Optional target tab ID.")
-    direction: str = Field(default="down", description="Scroll direction: down or up.")
-    key: str = Field(default="", description="Keyboard key for press (e.g. Enter, Escape).")
-    clear: bool = Field(default=True, description="Clear input before typing.")
-    split: bool = Field(default=False, description="Open in split view.")
-    new_tab: bool = Field(default=False, description="Open in a new tab.")
-
-
-class BrowserActionObservation(Observation):
-    pass
-
-
-class _BrowserActionExecutor(ToolExecutor[BrowserActionAction, BrowserActionObservation]):
-    def __call__(self, action: BrowserActionAction, conversation: Any = None) -> BrowserActionObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.browser_action, "__wrapped__", tools_mod.browser_action)
-        out = str(
-            fn(
-                action=action.action,
-                url=action.url,
-                ref=action.ref,
-                text=action.text,
-                tab_id=action.tab_id,
-                direction=action.direction,
-                key=action.key,
-                clear=action.clear,
-                split=action.split,
-                new_tab=action.new_tab,
-            )
-            or ""
-        )
-        return BrowserActionObservation.from_text(out, is_error=out.startswith(("Error:", "Browser Error")))
-
-
-class BrowserActionTool(ToolDefinition[BrowserActionAction, BrowserActionObservation]):
-    name = "browser_action"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["BrowserActionTool"]:
-        return [
-            cls(
-                action_type=BrowserActionAction,
-                observation_type=BrowserActionObservation,
-                description="Inspect or interact with live tabs in Sanctuary Browser.",
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_BrowserActionExecutor(),
-            )
-        ]
-
-
-class GenerateLocalImageAction(Action):
-    prompt: str = Field(description="Comma-separated visual tags describing the character, outfit, lighting, and pose.")
-    count: int = Field(default=2, description="Number of portraits to generate (1 or 2).")
-
-
-class GenerateLocalImageObservation(Observation):
-    pass
-
-
-class _GenerateLocalImageExecutor(ToolExecutor[GenerateLocalImageAction, GenerateLocalImageObservation]):
-    def __call__(self, action: GenerateLocalImageAction, conversation: Any = None) -> GenerateLocalImageObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.generate_local_image, "__wrapped__", tools_mod.generate_local_image)
-        out = str(fn(prompt=action.prompt, count=action.count) or "")
-        return GenerateLocalImageObservation.from_text(out, is_error=out.startswith("Error"))
-
-
-class GenerateLocalImageTool(ToolDefinition[GenerateLocalImageAction, GenerateLocalImageObservation]):
-    name = "generate_local_image"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["GenerateLocalImageTool"]:
-        return [
-            cls(
-                action_type=GenerateLocalImageAction,
-                observation_type=GenerateLocalImageObservation,
-                description="Generate character portrait image(s) using local ComfyUI (strictly for Program character portraits).",
-                annotations=ToolAnnotations(readOnlyHint=True),
-                executor=_GenerateLocalImageExecutor(),
-            )
-        ]
-
-
-class GenerateV1ImageAction(Action):
-    prompt: str = Field(description="Visual description of the general illustration, diagram, landscape, or asset to generate.")
-    size: str = Field(default="1024x1024", description="Image dimensions: 512x512, 768x768, 1024x1024, 1024x768, or 768x1024.")
-    model: str = Field(default="", description="Optional /v1 image model override (blank = endpoint default such as regolo/qwen-image).")
-
-
-class GenerateV1ImageObservation(Observation):
-    pass
-
-
-class _GenerateV1ImageExecutor(ToolExecutor[GenerateV1ImageAction, GenerateV1ImageObservation]):
-    def __call__(self, action: GenerateV1ImageAction, conversation: Any = None) -> GenerateV1ImageObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.generate_v1_image, "__wrapped__", tools_mod.generate_v1_image)
-        out = str(fn(prompt=action.prompt, size=action.size, model=action.model) or "")
-        return GenerateV1ImageObservation.from_text(out, is_error=out.startswith("Error"))
-
-
-class GenerateV1ImageTool(ToolDefinition[GenerateV1ImageAction, GenerateV1ImageObservation]):
-    name = "generate_v1_image"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["GenerateV1ImageTool"]:
-        return [
-            cls(
-                action_type=GenerateV1ImageAction,
-                observation_type=GenerateV1ImageObservation,
-                description=(
-                    "Generate a general non-portrait image (illustration, diagram, scene, or asset) via `/v1/images/generations`. "
-                    "Never use for Program character self-portraits (use `generate_local_image` for character portraits)."
-                ),
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_GenerateV1ImageExecutor(),
-            )
-        ]
-
-
-class ApplyComfyWorkflowAction(Action):
-    workflow_path: str = Field(description="Path to the ComfyUI workflow JSON file.")
-    parameters: dict[str, Any] = Field(default_factory=dict, description="Placeholder key/value replacements.")
-    save_path: str = Field(description="Destination path for the generated image.")
-
-
-class ApplyComfyWorkflowObservation(Observation):
-    pass
-
-
-class _ApplyComfyWorkflowExecutor(ToolExecutor[ApplyComfyWorkflowAction, ApplyComfyWorkflowObservation]):
-    def __call__(self, action: ApplyComfyWorkflowAction, conversation: Any = None) -> ApplyComfyWorkflowObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.apply_comfy_workflow, "__wrapped__", tools_mod.apply_comfy_workflow)
-        out = str(fn(action.workflow_path, action.parameters, action.save_path) or "")
-        return ApplyComfyWorkflowObservation.from_text(out, is_error=out.startswith("Error"))
-
-
-class ApplyComfyWorkflowTool(ToolDefinition[ApplyComfyWorkflowAction, ApplyComfyWorkflowObservation]):
-    name = "apply_comfy_workflow"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["ApplyComfyWorkflowTool"]:
-        return [
-            cls(
-                action_type=ApplyComfyWorkflowAction,
-                observation_type=ApplyComfyWorkflowObservation,
-                description="Run a ComfyUI workflow template JSON with parameter replacements.",
-                annotations=ToolAnnotations(readOnlyHint=True),
-                executor=_ApplyComfyWorkflowExecutor(),
-            )
-        ]
-
-
-class AddQuestAction(Action):
-    title: str = Field(description="Short title of the quest or scheduled reminder.")
-    notes: str = Field(description="Objectives separated by newlines or commas.")
-    due: str = Field(default="", description="Optional ISO 8601 local date/time YYYY-MM-DDTHH:MM.")
-    location: str = Field(default="", description="Optional location.")
-    reminder_minutes: int = Field(default=15, description="Alert lead time in minutes.")
-    recurrence: str = Field(default="", description="Optional schedule: hourly, daily, weekly, or 5-field cron.")
-    auto_prompt: str = Field(default="", description="Optional self-contained prompt to execute automatically when due.")
-
-
-class AddQuestObservation(Observation):
-    pass
-
-
-class _AddQuestExecutor(ToolExecutor[AddQuestAction, AddQuestObservation]):
-    def __call__(self, action: AddQuestAction, conversation: Any = None) -> AddQuestObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.add_quest, "__wrapped__", tools_mod.add_quest)
-        out = str(
-            fn(
-                title=action.title,
-                notes=action.notes,
-                due=action.due or None,
-                location=action.location,
-                reminder_minutes=action.reminder_minutes,
-                recurrence=action.recurrence,
-                auto_prompt=action.auto_prompt,
-            )
-            or ""
-        )
-        return AddQuestObservation.from_text(out, is_error=out.startswith("Error"))
-
-
-class AddQuestTool(ToolDefinition[AddQuestAction, AddQuestObservation]):
-    name = "add_quest"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["AddQuestTool"]:
-        return [
-            cls(
-                action_type=AddQuestAction,
-                observation_type=AddQuestObservation,
-                description="Create a quest, reminder, or recurring scheduled automation in the user's quest log.",
-                annotations=ToolAnnotations(readOnlyHint=True),
-                executor=_AddQuestExecutor(),
-            )
-        ]
-
-
-class AddJournalEntryAction(Action):
-    keyphrases: str = Field(description="2-4 comma-separated search keywords for this memory.")
-    content: str = Field(description="Permanent biographical fact or milestone (<= 300 chars).")
-
-
-class AddJournalEntryObservation(Observation):
-    pass
-
-
-class _AddJournalEntryExecutor(ToolExecutor[AddJournalEntryAction, AddJournalEntryObservation]):
-    def __call__(self, action: AddJournalEntryAction, conversation: Any = None) -> AddJournalEntryObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        runner = tools_mod.current_runner.get()
-        sess_id = tools_mod.current_session_id.get()
-        speaker_id = tools_mod.current_speaker_id.get()
-        group_meta = getattr(runner, "sessions_group_meta", {}).get(sess_id) if runner else None
-        if group_meta and speaker_id and speaker_id != group_meta.get("host_id"):
-            return AddJournalEntryObservation.from_text(
-                "Error: Journal logging is reserved for the Host program during Group Sessions.",
-                is_error=True,
-            )
-
-        fn = getattr(tools_mod.add_journal_entry, "__wrapped__", tools_mod.add_journal_entry)
-        out = str(fn(action.keyphrases, action.content) or "")
-        return AddJournalEntryObservation.from_text(out, is_error=out.startswith("Error"))
-
-
-class AddJournalEntryTool(ToolDefinition[AddJournalEntryAction, AddJournalEntryObservation]):
-    name = "add_journal_entry"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["AddJournalEntryTool"]:
-        return [
-            cls(
-                action_type=AddJournalEntryAction,
-                observation_type=AddJournalEntryObservation,
-                description="Record a permanent biographical fact or major milestone in the program's memory journal.",
-                annotations=ToolAnnotations(readOnlyHint=True),
-                executor=_AddJournalEntryExecutor(),
-            )
-        ]
-
-
-class SearchMusicAction(Action):
-    query: str = Field(description="Artist, track, album, mood, or genre query.")
-    mode: str = Field(default="deep_cuts", description="Discovery mode: deep_cuts, kexp, theme_time, bandcamp, or artist.")
-
-
-class SearchMusicObservation(Observation):
-    pass
-
-
-class _SearchMusicExecutor(ToolExecutor[SearchMusicAction, SearchMusicObservation]):
-    def __call__(self, action: SearchMusicAction, conversation: Any = None) -> SearchMusicObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.search_music, "__wrapped__", tools_mod.search_music)
-        out = str(fn(action.query, mode=action.mode) or "")
-        return SearchMusicObservation.from_text(out, is_error=out.startswith("Error"))
-
-
-class SearchMusicTool(ToolDefinition[SearchMusicAction, SearchMusicObservation]):
-    name = "search_music"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["SearchMusicTool"]:
-        return [
-            cls(
-                action_type=SearchMusicAction,
-                observation_type=SearchMusicObservation,
-                description="Search for music, deep cuts, and obscure recordings via MusicBrainz and crate-digging.",
-                annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-                executor=_SearchMusicExecutor(),
-            )
-        ]
-
-
-class TuneFeedAlgorithmAction(Action):
-    action: str = Field(default="update", description="get, update, or reset.")
-    discovery_channels: list[str] | None = Field(default=None, description="Replace discovery channels/hashtags/feeds.")
-    discovery_instances: list[str] | None = Field(default=None, description="Replace trusted Mastodon/Lemmy domains.")
-    add_discovery_channels: list[str] | None = Field(default=None, description="Add discovery channels.")
-    add_discovery_instances: list[str] | None = Field(default=None, description="Add trusted domains.")
-    remove_sources: list[str] | None = Field(default=None, description="Sources to remove.")
-
-
-class TuneFeedAlgorithmObservation(Observation):
-    pass
-
-
-class _TuneFeedAlgorithmExecutor(ToolExecutor[TuneFeedAlgorithmAction, TuneFeedAlgorithmObservation]):
-    def __call__(self, action: TuneFeedAlgorithmAction, conversation: Any = None) -> TuneFeedAlgorithmObservation:
-        from sanctuary.tools import tools as tools_mod
-
-        fn = getattr(tools_mod.tune_feed_algorithm, "__wrapped__", tools_mod.tune_feed_algorithm)
-        out = str(
-            fn(
-                action=action.action,
-                discovery_channels=action.discovery_channels,
-                discovery_instances=action.discovery_instances,
-                add_discovery_channels=action.add_discovery_channels,
-                add_discovery_instances=action.add_discovery_instances,
-                remove_sources=action.remove_sources,
-            )
-            or ""
-        )
-        return TuneFeedAlgorithmObservation.from_text(out, is_error=out.startswith("Error:"))
-
-
-class TuneFeedAlgorithmTool(ToolDefinition[TuneFeedAlgorithmAction, TuneFeedAlgorithmObservation]):
-    name = "tune_feed_algorithm"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["TuneFeedAlgorithmTool"]:
-        return [
-            cls(
-                action_type=TuneFeedAlgorithmAction,
-                observation_type=TuneFeedAlgorithmObservation,
-                description="Inspect, update, or reset the user's declarative local social feed discovery profile.",
-                annotations=ToolAnnotations(readOnlyHint=True),
-                executor=_TuneFeedAlgorithmExecutor(),
-            )
-        ]
-
-
-_OASIS_READONLY_COMMANDS = frozenset({
+    return type(
+        f"{class_prefix}Tool",
+        (ToolDefinition,),
+        {"__module__": __name__, "name": tool_name, "create": classmethod(_create)},
+    )
+
+
+def _call_tools_fn(attr: str, *args: Any, **kwargs: Any) -> str:
+    from sanctuary.tools import tools as tools_mod
+
+    target = getattr(tools_mod, attr)
+    fn = getattr(target, "__wrapped__", target)
+    return str(fn(*args, **kwargs) or "")
+
+
+def _invoke_add_journal_entry(action: Any) -> str:
+    from sanctuary.tools import tools as tools_mod
+
+    runner = tools_mod.current_runner.get()
+    sess_id = tools_mod.current_session_id.get()
+    speaker_id = tools_mod.current_speaker_id.get()
+    group_meta = getattr(runner, "sessions_group_meta", {}).get(sess_id) if runner else None
+    if group_meta and speaker_id and speaker_id != group_meta.get("host_id"):
+        return "Error: Journal logging is reserved for the Host program during Group Sessions."
+    return _call_tools_fn("add_journal_entry", action.keyphrases, action.content)
+
+
+WebSearchTool = _make_function_tool(
+    "web_search",
+    "WebSearch",
+    "Search the web for documentation, API limits, or current information.",
+    {"query": (str, Field(description="Search query for web documentation or facts."))},
+    lambda a: _call_tools_fn("web_search", a.query),
+    open_world=True,
+)
+
+ReadWebpageTool = _make_function_tool(
+    "read_webpage",
+    "ReadWebpage",
+    "Fetch and extract readable Markdown from a URL.",
+    {"url": (str, Field(description="HTTP or HTTPS URL to fetch and extract readable Markdown from."))},
+    lambda a: _call_tools_fn("read_webpage", a.url),
+    open_world=True,
+)
+
+HttpProbeTool = _make_function_tool(
+    "http_probe",
+    "HttpProbe",
+    "Send one unauthenticated GET/HEAD/OPTIONS request and return HTTP status, headers, and body.",
+    {
+        "url": (str, Field(description="HTTP or HTTPS URL to probe.")),
+        "method": (str, Field(default="GET", description="GET (default), HEAD, or OPTIONS.")),
+        "headers": (dict[str, str] | None, Field(default=None, description="Optional non-credential headers.")),
+    },
+    lambda a: __import__("sanctuary.tools.coding_tools", fromlist=["http_probe"]).http_probe(
+        a.url, method=a.method, headers=a.headers
+    ),
+    open_world=True,
+)
+
+UpdatePlanStepTool = _make_function_tool(
+    "update_plan_step",
+    "UpdatePlanStep",
+    "Update the status of a numbered step in the active persisted implementation plan.",
+    {
+        "step": (int, Field(description="1-based step number from # ACTIVE IMPLEMENTATION PLAN (or 0 for all).")),
+        "status": (str, Field(description="One of: in_progress, done, skipped, pending, clear.")),
+        "note": (str, Field(default="", description="Optional brief summary of what changed or passed.")),
+    },
+    lambda a: __import__("sanctuary.tools.coding_tools", fromlist=["update_plan_step"]).update_plan_step(
+        a.step, a.status, a.note
+    ),
+)
+
+OpenInBrowserTool = _make_function_tool(
+    "open_in_browser",
+    "OpenInBrowser",
+    "Open an HTTP/HTTPS URL directly in the user's Sanctuary Browser tab.",
+    {
+        "url": (str, Field(description="HTTP or HTTPS URL to open in Sanctuary Browser.")),
+        "split": (bool, Field(default=False, description="Open beside the active tab in split view.")),
+    },
+    lambda a: _call_tools_fn("open_in_browser", a.url, split=a.split),
+    open_world=True,
+)
+
+BrowserActionTool = _make_function_tool(
+    "browser_action",
+    "BrowserAction",
+    "Inspect or interact with live tabs in Sanctuary Browser.",
+    {
+        "action": (str, Field(default="snapshot", description="list_tabs, snapshot, read, open, navigate, back, forward, close_tab, click, type, select, press, scroll, or wait_text.")),
+        "url": (str, Field(default="", description="URL or search query for open/navigate.")),
+        "ref": (str, Field(default="", description="Element ref like 'e12' from snapshot for click/type/select.")),
+        "text": (str, Field(default="", description="Text to type, select, or wait for.")),
+        "tab_id": (str, Field(default="", description="Optional target tab ID.")),
+        "direction": (str, Field(default="down", description="Scroll direction: down or up.")),
+        "key": (str, Field(default="", description="Keyboard key for press (e.g. Enter, Escape).")),
+        "clear": (bool, Field(default=True, description="Clear input before typing.")),
+        "split": (bool, Field(default=False, description="Open in split view.")),
+        "new_tab": (bool, Field(default=False, description="Open in a new tab.")),
+    },
+    lambda a: _call_tools_fn(
+        "browser_action",
+        action=a.action,
+        url=a.url,
+        ref=a.ref,
+        text=a.text,
+        tab_id=a.tab_id,
+        direction=a.direction,
+        key=a.key,
+        clear=a.clear,
+        split=a.split,
+        new_tab=a.new_tab,
+    ),
+    open_world=True,
+    error_prefixes=("Error:", "Browser Error"),
+)
+
+GenerateLocalImageTool = _make_function_tool(
+    "generate_local_image",
+    "GenerateLocalImage",
+    "Generate character portrait image(s) using local ComfyUI (strictly for Program character portraits).",
+    {
+        "prompt": (str, Field(description="Comma-separated visual tags describing the character, outfit, lighting, and pose.")),
+        "count": (int, Field(default=2, description="Number of portraits to generate (1 or 2).")),
+    },
+    lambda a: _call_tools_fn("generate_local_image", prompt=a.prompt, count=a.count),
+    error_prefixes=("Error",),
+)
+
+GenerateV1ImageTool = _make_function_tool(
+    "generate_v1_image",
+    "GenerateV1Image",
+    (
+        "Generate a general non-portrait image (illustration, diagram, scene, or asset) via `/v1/images/generations`. "
+        "Never use for Program character self-portraits (use `generate_local_image` for character portraits)."
+    ),
+    {
+        "prompt": (str, Field(description="Visual description of the general illustration, diagram, landscape, or asset to generate.")),
+        "size": (str, Field(default="1024x1024", description="Image dimensions: 512x512, 768x768, 1024x1024, 1024x768, or 768x1024.")),
+        "model": (str, Field(default="", description="Optional /v1 image model override (blank = endpoint default such as regolo/qwen-image).")),
+    },
+    lambda a: _call_tools_fn("generate_v1_image", prompt=a.prompt, size=a.size, model=a.model),
+    open_world=True,
+    error_prefixes=("Error",),
+)
+
+ApplyComfyWorkflowTool = _make_function_tool(
+    "apply_comfy_workflow",
+    "ApplyComfyWorkflow",
+    "Run a ComfyUI workflow template JSON with parameter replacements.",
+    {
+        "workflow_path": (str, Field(description="Path to the ComfyUI workflow JSON file.")),
+        "parameters": (dict[str, Any], Field(default_factory=dict, description="Placeholder key/value replacements.")),
+        "save_path": (str, Field(description="Destination path for the generated image.")),
+    },
+    lambda a: _call_tools_fn("apply_comfy_workflow", a.workflow_path, a.parameters, a.save_path),
+    error_prefixes=("Error",),
+)
+
+AddQuestTool = _make_function_tool(
+    "add_quest",
+    "AddQuest",
+    "Create a quest, reminder, or recurring scheduled automation in the user's quest log.",
+    {
+        "title": (str, Field(description="Short title of the quest or scheduled reminder.")),
+        "notes": (str, Field(description="Objectives separated by newlines or commas.")),
+        "due": (str, Field(default="", description="Optional ISO 8601 local date/time YYYY-MM-DDTHH:MM.")),
+        "location": (str, Field(default="", description="Optional location.")),
+        "reminder_minutes": (int, Field(default=15, description="Alert lead time in minutes.")),
+        "recurrence": (str, Field(default="", description="Optional schedule: hourly, daily, weekly, or 5-field cron.")),
+        "auto_prompt": (str, Field(default="", description="Optional self-contained prompt to execute automatically when due.")),
+    },
+    lambda a: _call_tools_fn(
+        "add_quest",
+        title=a.title,
+        notes=a.notes,
+        due=a.due or None,
+        location=a.location,
+        reminder_minutes=a.reminder_minutes,
+        recurrence=a.recurrence,
+        auto_prompt=a.auto_prompt,
+    ),
+    error_prefixes=("Error",),
+)
+
+AddJournalEntryTool = _make_function_tool(
+    "add_journal_entry",
+    "AddJournalEntry",
+    "Record a permanent biographical fact or major milestone in the program's memory journal.",
+    {
+        "keyphrases": (str, Field(description="2-4 comma-separated search keywords for this memory.")),
+        "content": (str, Field(description="Permanent biographical fact or milestone (<= 300 chars).")),
+    },
+    _invoke_add_journal_entry,
+    error_prefixes=("Error",),
+)
+
+SearchMusicTool = _make_function_tool(
+    "search_music",
+    "SearchMusic",
+    "Search for music, deep cuts, and obscure recordings via MusicBrainz and crate-digging.",
+    {
+        "query": (str, Field(description="Artist, track, album, mood, or genre query.")),
+        "mode": (str, Field(default="deep_cuts", description="Discovery mode: deep_cuts, kexp, theme_time, bandcamp, or artist.")),
+    },
+    lambda a: _call_tools_fn("search_music", a.query, mode=a.mode),
+    open_world=True,
+    error_prefixes=("Error",),
+)
+
+TuneFeedAlgorithmTool = _make_function_tool(
+    "tune_feed_algorithm",
+    "TuneFeedAlgorithm",
+    "Inspect, update, or reset the user's declarative local social feed discovery profile.",
+    {
+        "action": (str, Field(default="update", description="get, update, or reset.")),
+        "discovery_channels": (list[str] | None, Field(default=None, description="Replace discovery channels/hashtags/feeds.")),
+        "discovery_instances": (list[str] | None, Field(default=None, description="Replace trusted Mastodon/Lemmy domains.")),
+        "add_discovery_channels": (list[str] | None, Field(default=None, description="Add discovery channels.")),
+        "add_discovery_instances": (list[str] | None, Field(default=None, description="Add trusted domains.")),
+        "remove_sources": (list[str] | None, Field(default=None, description="Sources to remove.")),
+    },
+    lambda a: _call_tools_fn(
+        "tune_feed_algorithm",
+        action=a.action,
+        discovery_channels=a.discovery_channels,
+        discovery_instances=a.discovery_instances,
+        add_discovery_channels=a.add_discovery_channels,
+        add_discovery_instances=a.add_discovery_instances,
+        remove_sources=a.remove_sources,
+    ),
+)
+
+
+_OASIS_CLI_READONLY_SUBCMDS = frozenset({
+    "-h",
+    "--help",
     "perceive",
-    "validate",
     "inspect",
+    "inspect-glb",
     "inspect_glb",
+    "list-forms",
     "list_forms",
+    "validate",
     "simulate",
+    "headless-smoke",
     "headless_smoke",
+    "audit-pools",
     "audit_pools",
+    "modeling-status",
+    "modeling_status",
 })
-
 
 _HARNESS_LOG_PATH = str(SANCTUARY_DATA_DIR / "logs" / "sanctuary_harness.log")
 _DEFAULT_HARNESS_LOG_PATH = _HARNESS_LOG_PATH
@@ -2546,53 +2174,12 @@ _OASIS_MCP_KEYWORDS: tuple[str, ...] = (
     "override_mesh",
     "bake_pbr",
 )
-_OASIS_ENGINE_KEYWORDS: tuple[str, ...] = _OASIS_MCP_KEYWORDS + (
-    "oasis",
-    "oesm",
-    "oesl",
-    "oesp",
-    "opak",
-    "form",
-    "brazier",
-    "activator",
-    "rhai",
-    "cell",
-    "npc",
-    "actor",
-    "shader",
-    "wgsl",
-)
-_IMAGE_GEN_KEYWORDS: tuple[str, ...] = (
-    "image",
-    "picture",
-    "portrait",
-    "draw",
-    "illustration",
-    "sprite",
-    "icon",
-    "concept art",
-    "texture",
-)
 
 
 def _needs_oasis_mcp(query: str) -> bool:
     """Return True only when the task touches 3D/Blender/modeling assets (zero regex)."""
     low = (query or "").lower()
     return any(kw in low for kw in _OASIS_MCP_KEYWORDS)
-
-
-def _needs_oasis_engine(query: str) -> bool:
-    """Return True when the task touches Oasis forms, scripts, 3D assets, or engine records (zero regex)."""
-    low = (query or "").lower()
-    if "[shared oasis form:" in low:
-        return True
-    return any(kw in low for kw in _OASIS_ENGINE_KEYWORDS)
-
-
-def _needs_image_gen(query: str) -> bool:
-    """Return True when the coding task asks for image/art generation (zero regex)."""
-    low = (query or "").lower()
-    return any(kw in low for kw in _IMAGE_GEN_KEYWORDS)
 
 
 def _resolve_oasis_mcp_config() -> dict[str, dict[str, Any]]:
@@ -2605,660 +2192,45 @@ def _resolve_oasis_mcp_config() -> dict[str, dict[str, Any]]:
         return {}
 
 
-class OasisEngineAction(Action):
-    command: str = Field(
-        default="perceive",
-        description=(
-            "One of: perceive, act, inspect, inspect_glb (bounds/UVs/embedded textures), list_forms, "
-            "save_form (YAML override/create), revert_form, update_cell_ref (place/move ref in cell), "
-            "validate, compile, init_assets, simulate, headless_smoke, audit_pools, modeling_status, "
-            "run_blender_script (headless Blender Python sculpt/export), "
-            "override_mesh (replace existing core:* mesh + auto-extract GLB textures, preserving scripts/lights/parts), "
-            "import_forged_glb (create/update forged Item + auto-extract GLB textures), "
-            "import_cell_glb (stage room/terrain Prefab + Cell + auto-extract GLB textures), "
-            "bake_pbr_maps (headless Cycles GPU bake of diffuse/normal/PBR R=SSS G=Rough B=AO + UV unwrap)"
-        ),
-    )
-    actor_id: str = Field(default="sebile_01", description="Actor ref_id or program_id (e.g. sebile_01)")
-    intent_action: str = Field(
-        default="idle",
-        description="For command='act': idle, move_to, sit_by_pool, wade_in_pool, approach_actor, look_at, pulse_field, gesture, speak",
-    )
-    target_pos: list[float] | None = Field(default=None, description="Target [x, y, z] for move_to or update_cell_ref")
-    target_id: str | None = Field(default=None, description="Target actor/ref id for approach_actor or look_at")
-    intensity: float | None = Field(default=None, description="Exotic field pulse intensity for pulse_field")
-    text: str | None = Field(default=None, description="Speech text or gesture kind")
-    ticks: int = Field(default=120, description="Ticks/frames for command='simulate' or 'headless_smoke'")
-    cell_id: str = Field(default="sanctuary:cell_sanctuary_pool", description="Target cell EditorID")
-    form_or_editor_id: str | None = Field(
-        default=None,
-        description="FormID or EditorID (e.g. 'sanctuary:item_short_sword') for inspect, save_form, or revert_form",
-    )
-    record_type: str | None = Field(
-        default=None,
-        description="Record type filter for list_forms, or type for save_form create=True (Item, Actor, Skeleton, BodyPreset, BodyPhysics, Animation, Light, BehaviorPackage, Keyword, ShaderFeatureOverride)",
-    )
-    query: str | None = Field(default=None, description="Case-insensitive substring filter for command='list_forms'")
-    data: dict[str, Any] | str | None = Field(
-        default=None,
-        description="Full Form 'data' object (or JSON string) for command='save_form'",
-    )
-    keywords: list[str] | None = Field(default=None, description="Optional keywords list for command='save_form'")
-    disabled: bool | None = Field(default=None, description="Optional disabled flag for save_form or update_cell_ref")
-    create: bool = Field(default=False, description="Set True with save_form to create a brand-new Form in staging.oesl")
-    ref_id: str | None = Field(default=None, description="Placed reference ID in cell for command='update_cell_ref'")
-    base_editor_id: str | None = Field(default=None, description="Base Form EditorID when placing a new ref via update_cell_ref")
-    rotation_deg: list[float] | None = Field(default=None, description="[rx, ry, rz] degrees for update_cell_ref")
-    scale: float | None = Field(default=None, description="Uniform scale for update_cell_ref")
-    glb_path: str | None = Field(default=None, description="Path to staged .glb file for import_forged_glb, import_cell_glb, override_mesh, or run_blender_script")
-    script_path: str | None = Field(default=None, description="Path to Blender Python script for command='run_blender_script'")
-    ground_y: bool = Field(default=True, description="Ground mesh min Y to 0.0 for override_mesh/import_forged_glb")
-    display_name: str | None = Field(default=None, description="Display name for import_cell_glb")
-    interior: bool = Field(default=True, description="True for indoor room cells, False for outdoor cells in import_cell_glb")
-    item_class: str = Field(default="Furniture", description="Item class for import_forged_glb (Furniture, Prefab, Weapon, Armor, Activator)")
-    primary_element: str = Field(default="AlSi", description="Primary element symbol for material_mg conservation (e.g. AlSi, Si, Ca, Fe, Bio)")
-    mass_mg: int = Field(default=5000000, description="Total mass in milligrams for import_forged_glb")
-    resolution: int = Field(default=1024, description="Texture atlas resolution in px for bake_pbr_maps (512, 1024, 2048)")
-    ao_distance: float = Field(default=0.45, description="Crevice AO ray distance in meters for bake_pbr_maps (0.45 props, 0.95 rooms)")
-    repack_uvs: bool = Field(default=False, description="Force Smart UV repack across all meshes during bake_pbr_maps")
+def _invoke_oasis_body(action: Any) -> str:
+    try:
+        from oasis import cli as oasis_cli
 
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_form_id_aliases(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            d = dict(data)
-            eid = d.pop("editor_id", None)
-            fid = d.pop("form_id", None)
-            if not d.get("form_or_editor_id"):
-                val = eid if eid not in (None, "") else fid
-                if val not in (None, ""):
-                    d["form_or_editor_id"] = val
-            return d
-        return data
-
-
-class OasisEngineObservation(Observation):
-    pass
-
-
-class _OasisEngineExecutor(ToolExecutor[OasisEngineAction, OasisEngineObservation]):
-    def __call__(self, action: OasisEngineAction, conversation: Any = None) -> OasisEngineObservation:
-        try:
-            from oasis.routes.oasis import (
-                GAME_IPC_URL,
-                OPAK_PATH,
-                PLUGINS_DIR,
-                POOLS_STATE_PATH,
-                _mutate_ck_object,
-                _run_cli_json,
-                _save_staging_cell_ref,
-                build_ck_catalog,
-                compile_world,
-                game_status_dict,
-                inspect_form_detailed,
-                run_headless_simulation,
-                validate_plugins,
+        cmd = str(action.command or "perceive").strip().lower()
+        if cmd == "perceive":
+            data = oasis_cli.perceive_actor(actor_id=action.actor_id, cell_id=action.cell_id)
+        elif cmd == "act":
+            data = oasis_cli.act_actor(
+                action.intent_action,
+                actor_id=action.actor_id,
+                target_pos=action.target_pos,
+                target_id=action.target_id,
+                intensity=action.intensity,
+                text=action.text,
             )
-            import requests as _req
-
-            cmd = str(action.command or "perceive").strip().lower()
-            if cmd == "perceive":
-                if game_status_dict().get("running"):
-                    data = _req.get(f"{GAME_IPC_URL}/actor/perceive?actor={action.actor_id}", timeout=3.0).json()
-                else:
-                    rep = run_headless_simulation(cell_id=action.cell_id, ticks=0)
-                    data = {
-                        "mode": "offline_preview",
-                        "actor": next((a for a in rep.get("final_actors", []) if a.get("ref_id") == action.actor_id), None),
-                        "pools_conserved": rep.get("pools_audit", {}).get("all_conserved"),
-                    }
-            elif cmd == "act":
-                if not game_status_dict().get("running"):
-                    return OasisEngineObservation.from_text(
-                        "Error: Oasis window is not running. Click 'Launch Oasis' first.",
-                        is_error=True,
-                    )
-                payload: dict[str, Any] = {
-                    "actor_id": action.actor_id,
-                    "action": str(action.intent_action or "idle").strip().lower(),
-                }
-                if action.target_pos is not None:
-                    payload["target"] = action.target_pos
-                if action.target_id is not None:
-                    payload["target_id"] = action.target_id
-                if action.intensity is not None:
-                    payload["intensity"] = float(action.intensity)
-                if action.text is not None:
-                    if payload["action"] == "gesture":
-                        payload["kind"] = action.text
-                    else:
-                        payload["text"] = action.text
-                data = _req.post(f"{GAME_IPC_URL}/actor/intent", json=payload, timeout=3.0).json()
-            elif cmd == "inspect":
-                if not action.form_or_editor_id:
-                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for inspect", is_error=True)
-                data = inspect_form_detailed(action.form_or_editor_id)
-            elif cmd == "list_forms":
-                cat = build_ck_catalog(cell_id=action.cell_id)
-                rtype_filter = str(action.record_type or "").strip().lower()
-                q_filter = str(action.query or "").strip().lower()
-                rows = []
-                for rec in cat.get("records", []):
-                    rt = str(rec.get("record_type") or "")
-                    eid = str(rec.get("editor_id") or "")
-                    disp = str((rec.get("data") or {}).get("display_name") or "")
-                    if rtype_filter and rt.lower() != rtype_filter:
-                        continue
-                    if q_filter and q_filter not in eid.lower() and q_filter not in disp.lower() and q_filter not in rt.lower():
-                        continue
-                    rows.append({
-                        "editor_id": eid,
-                        "form_id": rec.get("form_id"),
-                        "record_type": rt,
-                        "winning_plugin": rec.get("winning_plugin"),
-                        "winning_file": rec.get("winning_file"),
-                    })
-                data = {"count": len(rows), "forms": rows}
-            elif cmd == "save_form":
-                if not action.form_or_editor_id:
-                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for save_form", is_error=True)
-                if action.data is None:
-                    return OasisEngineObservation.from_text("Error: data object required for save_form", is_error=True)
-                mut_body: dict[str, Any] = {
-                    "action": "create" if action.create else "update",
-                    "cell_id": action.cell_id,
-                    "editor_id": action.form_or_editor_id,
-                    "data": action.data,
-                }
-                if action.record_type:
-                    mut_body["record_type"] = action.record_type
-                if action.keywords is not None:
-                    mut_body["keywords"] = action.keywords
-                if action.disabled is not None:
-                    mut_body["disabled"] = action.disabled
-                mut_res = _mutate_ck_object(mut_body)
-                target_eid = mut_res.get("created_editor_id") or mut_res.get("updated_editor_id") or action.form_or_editor_id
-                data = {
-                    "ok": True,
-                    "editor_id": target_eid,
-                    "record": inspect_form_detailed(str(target_eid)),
-                    "pools_conserved": ((mut_res.get("pools") or {}).get("audit") or {}).get("all_conserved"),
-                }
-            elif cmd == "revert_form":
-                if not action.form_or_editor_id:
-                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for revert_form", is_error=True)
-                mut_res = _mutate_ck_object({
-                    "action": "revert",
-                    "cell_id": action.cell_id,
-                    "editor_id": action.form_or_editor_id,
-                })
-                restored = next(
-                    (r for r in mut_res.get("records", []) if r.get("editor_id") == action.form_or_editor_id),
-                    None,
-                )
-                data = {
-                    "ok": True,
-                    "reverted_editor_id": action.form_or_editor_id,
-                    "record": inspect_form_detailed(action.form_or_editor_id) if restored else None,
-                    "pools_conserved": ((mut_res.get("pools") or {}).get("audit") or {}).get("all_conserved"),
-                }
-            elif cmd == "update_cell_ref":
-                if not action.ref_id:
-                    return OasisEngineObservation.from_text("Error: ref_id required for update_cell_ref", is_error=True)
-                ref_body: dict[str, Any] = {"cell_id": action.cell_id, "ref_id": action.ref_id}
-                if action.base_editor_id:
-                    ref_body["base"] = action.base_editor_id
-                if action.target_pos is not None:
-                    ref_body["position"] = action.target_pos
-                if action.rotation_deg is not None:
-                    ref_body["rotation_deg"] = action.rotation_deg
-                if action.scale is not None:
-                    ref_body["scale"] = float(action.scale)
-                if action.disabled is not None:
-                    ref_body["disabled"] = bool(action.disabled)
-                cat = _save_staging_cell_ref(ref_body)
-                cell_rec = next((r for r in cat.get("records", []) if r.get("editor_id") == action.cell_id), None) or {}
-                placed = next(
-                    (pr for pr in (cell_rec.get("data") or {}).get("placed_refs", []) if pr.get("ref_id") == action.ref_id),
-                    None,
-                )
-                data = {"ok": True, "cell_id": action.cell_id, "ref": placed}
-            elif cmd == "validate":
-                data = validate_plugins()
-            elif cmd == "compile":
-                data = compile_world()
-            elif cmd == "init_assets":
-                data = _run_cli_json("forge-pack", ["init-assets", str(PLUGINS_DIR)], timeout=60.0)
-            elif cmd == "simulate":
-                data = run_headless_simulation(cell_id=action.cell_id, ticks=max(1, int(action.ticks)))
-            elif cmd == "headless_smoke":
-                data = _run_cli_json(
-                    "oasis-game",
-                    [
-                        "--plugins",
-                        str(PLUGINS_DIR),
-                        "--opak",
-                        str(OPAK_PATH),
-                        "--cell",
-                        action.cell_id,
-                        "--headless-smoke",
-                        str(max(1, int(action.ticks))),
-                    ],
-                    timeout=60.0,
-                )
-            elif cmd == "audit_pools":
-                data = _run_cli_json(
-                    "oasis-mcp",
-                    ["call", "audit_resource_pools", json.dumps({"pools_state_path": str(POOLS_STATE_PATH)})],
-                )
-            elif cmd == "modeling_status":
-                from oasis.modeling_bridge import probe_modeling_services
-
-                data = probe_modeling_services()
-            elif cmd == "import_forged_glb":
-                if not action.glb_path:
-                    return OasisEngineObservation.from_text("Error: glb_path required for import_forged_glb", is_error=True)
-                if not action.form_or_editor_id:
-                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for import_forged_glb", is_error=True)
-                from oasis import forge3d
-                from oasis.routes import oasis as oasis_routes
-                from shell.paths import REPO_ROOT
-
-                cand = Path(action.glb_path).expanduser()
-                src = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
-                if not src.is_file() and not cand.is_absolute():
-                    alt = (Path(SANCTUARY_DIR) / cand).resolve()
-                    if alt.is_file():
-                        src = alt
-                if not src.is_file():
-                    return OasisEngineObservation.from_text(f"Error: GLB file not found: {src}", is_error=True)
-                raw_glb = src.read_bytes()
-                extracted_maps = forge3d.extract_glb_textures(raw_glb)
-                norm_bytes, vert_count, dims, parts = forge3d.prepare_oasis_glb_bytes(
-                    raw_glb, ground_y=bool(action.ground_y)
-                )
-                payload = oasis_routes._read_opak_payload()
-                all_records = payload.get("records", [])
-                raw_eid = action.form_or_editor_id.strip()
-                existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
-                editor_id = raw_eid if existing else oasis_routes._normalize_new_editor_id(raw_eid)
-
-                def _do_forged_import() -> dict[str, Any]:
-                    staging_dir = oasis_routes._ensure_staging_plugin()
-                    slug = forge3d._slug(editor_id)
-                    mesh_vpath = f"meshes/forged/{slug}_{forge3d.short_content_hash(norm_bytes)}.glb"
-                    mesh_abs = staging_dir / mesh_vpath
-                    mesh_abs.parent.mkdir(parents=True, exist_ok=True)
-                    mesh_abs.write_bytes(norm_bytes)
-                    vpaths = forge3d.write_texture_maps_to_staging(staging_dir, slug, extracted_maps)
-                    forge3d.apply_forged_assets_to_record(
-                        editor_id=editor_id,
-                        item_class=action.item_class,
-                        primary_element=action.primary_element,
-                        mass_mg=action.mass_mg,
-                        dimensions_m=dims,
-                        mesh_vpath=mesh_vpath,
-                        diffuse_vpath=vpaths["d"],
-                        normal_vpath=vpaths["n"],
-                        pbr_vpath=vpaths["pbr"],
-                        emissive_vpath=vpaths["e"],
-                        existing_records=all_records,
-                        ensure_staging_fn=oasis_routes._ensure_staging_plugin,
-                        next_local_id_fn=oasis_routes._next_staging_local_id,
-                        safe_stem_fn=oasis_routes._safe_file_stem,
-                    )
-                    return {
-                        "editor_id": editor_id,
-                        "mesh_vpath": mesh_vpath,
-                        "texture_vpaths": {k: v for k, v in vpaths.items() if v},
-                        "vertex_count": vert_count,
-                        "dimensions_m": dims,
-                        "parts": parts,
-                    }
-
-                data = oasis_routes._run_staging_tx(_do_forged_import)
-            elif cmd == "override_mesh":
-                if not action.form_or_editor_id:
-                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for override_mesh", is_error=True)
-                if not action.glb_path:
-                    return OasisEngineObservation.from_text("Error: glb_path required for override_mesh", is_error=True)
-                from oasis import forge3d
-                from oasis.routes import oasis as oasis_routes
-                from shell.paths import REPO_ROOT
-
-                rec = inspect_form_detailed(action.form_or_editor_id)
-                mesh_rel = str((rec.get("data") or {}).get("mesh_path") or "").replace("\\", "/").lstrip("/")
-                if not mesh_rel or ".." in mesh_rel.split("/"):
-                    return OasisEngineObservation.from_text(
-                        f"Error: Form '{action.form_or_editor_id}' has no valid data.mesh_path",
-                        is_error=True,
-                    )
-                cand = Path(action.glb_path).expanduser()
-                src = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
-                if not src.is_file() and not cand.is_absolute():
-                    alt = (Path(SANCTUARY_DIR) / cand).resolve()
-                    if alt.is_file():
-                        src = alt
-                if not src.is_file():
-                    return OasisEngineObservation.from_text(f"Error: GLB file not found: {src}", is_error=True)
-
-                raw_glb = src.read_bytes()
-                extracted_maps = forge3d.extract_glb_textures(raw_glb)
-                norm_bytes, vert_count, dims, parts = forge3d.prepare_oasis_glb_bytes(
-                    raw_glb, ground_y=bool(action.ground_y)
-                )
-                payload = oasis_routes._read_opak_payload() if extracted_maps else {}
-                all_records = payload.get("records", [])
-
-                def _do_mesh_override() -> dict[str, Any]:
-                    staging_dir = oasis_routes._ensure_staging_plugin()
-                    dst = staging_dir / mesh_rel
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(norm_bytes)
-                    tex_vpaths: dict[str, str | None] = {}
-                    if extracted_maps:
-                        slug = forge3d._slug(action.form_or_editor_id or "asset")
-                        tex_vpaths = forge3d.write_texture_maps_to_staging(staging_dir, slug, extracted_maps)
-                        forge3d.apply_forged_assets_to_record(
-                            editor_id=action.form_or_editor_id,
-                            item_class=str((rec.get("data") or {}).get("item_class") or "Furniture"),
-                            primary_element=action.primary_element,
-                            mass_mg=action.mass_mg,
-                            dimensions_m=None,
-                            mesh_vpath=None,
-                            diffuse_vpath=tex_vpaths.get("d"),
-                            normal_vpath=tex_vpaths.get("n"),
-                            pbr_vpath=tex_vpaths.get("pbr"),
-                            emissive_vpath=tex_vpaths.get("e"),
-                            existing_records=all_records,
-                            ensure_staging_fn=oasis_routes._ensure_staging_plugin,
-                            next_local_id_fn=oasis_routes._next_staging_local_id,
-                            safe_stem_fn=oasis_routes._safe_file_stem,
-                        )
-                    return {
-                        "staging_file": str(dst),
-                        "texture_vpaths": {k: v for k, v in tex_vpaths.items() if v},
-                    }
-
-                tx_res = oasis_routes._run_staging_tx(_do_mesh_override)
-                compile_res = compile_world()
-                info = forge3d.inspect_glb_bytes(norm_bytes)
-                data = {
-                    "ok": True,
-                    "editor_id": action.form_or_editor_id,
-                    "mesh_vpath": mesh_rel,
-                    "staging_file": tx_res["staging_file"],
-                    "texture_vpaths": tx_res["texture_vpaths"],
-                    "vertex_count": vert_count,
-                    "dimensions_m": dims,
-                    "bounds_min": info["bounds_min"],
-                    "bounds_max": info["bounds_max"],
-                    "grounded_y": info["grounded_y"],
-                    "has_uvs": info["has_uvs"],
-                    "parts": parts,
-                    "compile": compile_res,
-                }
-            elif cmd == "bake_pbr_maps":
-                if not action.form_or_editor_id:
-                    return OasisEngineObservation.from_text("Error: form_or_editor_id required for bake_pbr_maps", is_error=True)
-                import tempfile
-                from oasis import forge3d
-                from oasis.routes import oasis as oasis_routes
-                from shell.paths import REPO_ROOT
-
-                payload = oasis_routes._read_opak_payload()
-                all_records = payload.get("records", [])
-                editor_id = action.form_or_editor_id.strip()
-                existing = next((r for r in all_records if r.get("editor_id") == editor_id and not r.get("deleted")), None)
-                if not existing:
-                    return OasisEngineObservation.from_text(f"Error: Record '{editor_id}' not found", is_error=True)
-
-                if action.glb_path:
-                    cand = Path(action.glb_path).expanduser()
-                    src = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
-                    if not src.is_file() and not cand.is_absolute():
-                        alt = (Path(SANCTUARY_DIR) / cand).resolve()
-                        if alt.is_file():
-                            src = alt
-                else:
-                    mesh_rel = str((existing.get("data") or {}).get("mesh_path") or "").replace("\\", "/").lstrip("/")
-                    if not mesh_rel:
-                        return OasisEngineObservation.from_text(
-                            f"Error: Record '{editor_id}' has no mesh_path; provide glb_path (.glb or .blend)",
-                            is_error=True,
-                        )
-                    src = next(
-                        (
-                            p
-                            for p in (
-                                PLUGINS_DIR / "staging.oesl" / mesh_rel,
-                                PLUGINS_DIR / "sanctuary.oesp" / mesh_rel,
-                                PLUGINS_DIR / "core.oesm" / mesh_rel,
-                            )
-                            if p.is_file()
-                        ),
-                        PLUGINS_DIR / "core.oesm" / mesh_rel,
-                    )
-                if not src.is_file():
-                    return OasisEngineObservation.from_text(f"Error: Bake input file not found: {src}", is_error=True)
-
-                slug = forge3d._slug(editor_id)
-                with tempfile.TemporaryDirectory(prefix="oasis_bake_") as tmp_dir:
-                    tmp_root = Path(tmp_dir)
-                    out_glb = tmp_root / f"{slug}_baked.glb"
-                    bake_info = forge3d.bake_pbr_maps_headless(
-                        input_path=src,
-                        out_dir=tmp_root,
-                        slug=slug,
-                        resolution=action.resolution,
-                        ao_distance=action.ao_distance,
-                        repack_uvs=bool(action.repack_uvs),
-                        export_glb_path=out_glb,
-                    )
-                    maps = {
-                        "d": Path(bake_info["diffuse_path"]).read_bytes(),
-                        "n": Path(bake_info["normal_path"]).read_bytes(),
-                        "pbr": Path(bake_info["pbr_path"]).read_bytes(),
-                    }
-                    baked_glb_bytes, vert_count, dims, parts = forge3d.prepare_oasis_glb_bytes(
-                        out_glb.read_bytes(), ground_y=bool(action.ground_y)
-                    )
-
-                def _do_stage_bake() -> dict[str, Any]:
-                    staging_dir = oasis_routes._ensure_staging_plugin()
-                    mesh_vpath: str | None = None
-                    if bake_info.get("uvs_generated") or action.repack_uvs or action.glb_path:
-                        mh = forge3d.short_content_hash(baked_glb_bytes)
-                        mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
-                        mp = staging_dir / mesh_vpath
-                        mp.parent.mkdir(parents=True, exist_ok=True)
-                        mp.write_bytes(baked_glb_bytes)
-                    vpaths = forge3d.write_texture_maps_to_staging(staging_dir, slug, maps)
-                    forge3d.apply_forged_assets_to_record(
-                        editor_id=editor_id,
-                        item_class=str((existing.get("data") or {}).get("item_class") or action.item_class),
-                        primary_element=action.primary_element,
-                        mass_mg=action.mass_mg,
-                        dimensions_m=dims if mesh_vpath else None,
-                        mesh_vpath=mesh_vpath,
-                        diffuse_vpath=vpaths["d"],
-                        normal_vpath=vpaths["n"],
-                        pbr_vpath=vpaths["pbr"],
-                        existing_records=all_records,
-                        ensure_staging_fn=oasis_routes._ensure_staging_plugin,
-                        next_local_id_fn=oasis_routes._next_staging_local_id,
-                        safe_stem_fn=oasis_routes._safe_file_stem,
-                    )
-                    return {"mesh_vpath": mesh_vpath, "texture_vpaths": {k: v for k, v in vpaths.items() if v}}
-
-                staged = oasis_routes._run_staging_tx(_do_stage_bake)
-                compile_res = compile_world()
-                data = {
-                    "ok": True,
-                    "editor_id": editor_id,
-                    "backend": bake_info.get("backend"),
-                    "resolution": bake_info.get("resolution"),
-                    "uvs_generated": bake_info.get("uvs_generated"),
-                    "vertex_count": vert_count,
-                    "parts": parts,
-                    **staged,
-                    "compile": compile_res,
-                }
-            elif cmd == "run_blender_script":
-                from oasis import forge3d
-                from shell.paths import REPO_ROOT
-
-                dcc_exe = forge3d.detect_dcc_executable()
-                if not dcc_exe:
-                    return OasisEngineObservation.from_text(
-                        "Error: Blender/Mixar executable not found. Set BLENDER_EXE or install Blender.",
-                        is_error=True,
-                    )
-                script_file: Path | None = None
-                if action.script_path:
-                    cand = Path(action.script_path).expanduser()
-                    script_file = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
-                    if not script_file.is_file() and not cand.is_absolute():
-                        alt = (Path(SANCTUARY_DIR) / cand).resolve()
-                        if alt.is_file():
-                            script_file = alt
-                    if not script_file.is_file():
-                        return OasisEngineObservation.from_text(f"Error: Blender script not found: {script_file}", is_error=True)
-                elif action.text and str(action.text).strip():
-                    script_file = REPO_ROOT / "data" / "oasis" / "dcc_staging" / "objects" / "_run_script.py"
-                    script_file.parent.mkdir(parents=True, exist_ok=True)
-                    script_file.write_text(str(action.text), encoding="utf-8")
-                else:
-                    return OasisEngineObservation.from_text(
-                        "Error: script_path or text (Python code) required for run_blender_script",
-                        is_error=True,
-                    )
-
-                proc = subprocess.run(
-                    [str(dcc_exe), "-b", "--factory-startup", "-P", str(script_file)],
-                    cwd=str(REPO_ROOT),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                glb_info = None
-                if action.glb_path:
-                    g_cand = Path(action.glb_path).expanduser()
-                    out_glb = g_cand.resolve() if g_cand.is_absolute() else (REPO_ROOT / g_cand).resolve()
-                    if out_glb.is_file():
-                        glb_info = forge3d.inspect_glb_bytes(out_glb.read_bytes())
-                data = {
-                    "ok": proc.returncode == 0,
-                    "exit_code": proc.returncode,
-                    "script_path": str(script_file),
-                    "stdout_tail": (proc.stdout or "")[-1500:],
-                    "stderr_tail": (proc.stderr or "")[-1500:],
-                    "glb_info": glb_info,
-                }
-            elif cmd == "import_cell_glb":
-                if not action.glb_path:
-                    return OasisEngineObservation.from_text("Error: glb_path required for import_cell_glb", is_error=True)
-                from oasis import forge3d
-                from oasis.routes import oasis as oasis_routes
-                from shell.paths import REPO_ROOT
-
-                cand = Path(action.glb_path).expanduser()
-                src = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
-                if not src.is_file() and not cand.is_absolute():
-                    alt = (Path(SANCTUARY_DIR) / cand).resolve()
-                    if alt.is_file():
-                        src = alt
-                if not src.is_file():
-                    return OasisEngineObservation.from_text(f"Error: GLB file not found: {src}", is_error=True)
-                payload = oasis_routes._read_opak_payload()
-                all_records = payload.get("records", [])
-                raw_eid = (action.form_or_editor_id or action.cell_id or "staging:cell_custom").strip()
-                existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
-                cell_eid = raw_eid if existing else oasis_routes._normalize_new_editor_id(raw_eid)
-                glb_raw = src.read_bytes()
-
-                def _do_cell_import() -> dict[str, Any]:
-                    return forge3d.import_cell_glb(
-                        cell_editor_id=cell_eid,
-                        display_name=(action.display_name or cell_eid.split(":", 1)[-1]),
-                        interior=bool(action.interior),
-                        glb_bytes=glb_raw,
-                        existing_records=all_records,
-                        ensure_staging_fn=oasis_routes._ensure_staging_plugin,
-                        next_local_id_fn=oasis_routes._next_staging_local_id,
-                        safe_stem_fn=oasis_routes._safe_file_stem,
-                        primary_element=action.primary_element,
-                    )
-
-                data = oasis_routes._run_staging_tx(_do_cell_import)
-            elif cmd == "inspect_glb":
-                from oasis import forge3d
-                from shell.paths import REPO_ROOT
-                src: Path | None = None
-                if action.glb_path:
-                    cand = Path(action.glb_path).expanduser()
-                    if not cand.is_absolute():
-                        for base_dir in (REPO_ROOT, Path(SANCTUARY_DIR)):
-                            probe = (base_dir / cand).resolve()
-                            if probe.is_file():
-                                src = probe
-                                break
-                    elif cand.is_file():
-                        src = cand.resolve()
-                elif action.form_or_editor_id:
-                    rec = inspect_form_detailed(action.form_or_editor_id)
-                    mesh_rel = str((rec.get("data") or {}).get("mesh_path") or "").lstrip("/\\")
-                    if not mesh_rel:
-                        return OasisEngineObservation.from_text(
-                            f"Error: Form '{action.form_or_editor_id}' has no data.mesh_path",
-                            is_error=True,
-                        )
-                    plugin_dirs = [
-                        PLUGINS_DIR / "staging.oesl",
-                        PLUGINS_DIR / "sanctuary.oesp",
-                        PLUGINS_DIR / "core.oesm",
-                        *sorted(PLUGINS_DIR.glob("*.oes*")),
-                    ]
-                    for pdir in plugin_dirs:
-                        cand = (pdir / mesh_rel).resolve()
-                        if cand.is_file():
-                            src = cand
-                            break
-                else:
-                    return OasisEngineObservation.from_text(
-                        "Error: glb_path or form_or_editor_id required for inspect_glb",
-                        is_error=True,
-                    )
-                if src is None or not src.is_file():
-                    return OasisEngineObservation.from_text("Error: GLB file not found", is_error=True)
-                info = forge3d.inspect_glb_bytes(src.read_bytes())
-                data = {"ok": True, "path": str(src), **info}
-            else:
-                return OasisEngineObservation.from_text(f"Error: Unknown oasis_engine command '{cmd}'", is_error=True)
-            return OasisEngineObservation.from_text(json.dumps(data, separators=(",", ":")), is_error=False)
-        except Exception as exc:
-            return OasisEngineObservation.from_text(f"Error: {exc}", is_error=True)
+        else:
+            return f"Error: Unknown oasis_body command '{cmd}' (expected 'perceive' or 'act')."
+        return json.dumps(data, separators=(",", ":"))
+    except Exception as exc:
+        return f"Error: {exc}"
 
 
-class OasisEngineTool(ToolDefinition[OasisEngineAction, OasisEngineObservation]):
-    name = "oasis_engine"
-
-    @classmethod
-    def create(cls, conv_state: ConversationState, **params: Any) -> Sequence["OasisEngineTool"]:
-        return [
-            cls(
-                action_type=OasisEngineAction,
-                observation_type=OasisEngineObservation,
-                description=(
-                    "Inspect, list, create/update/revert Oasis Forms in staging.oesl, place/move cell refs, "
-                    "validate/compile world.opak, regenerate VFS assets, run headless simulations/smoke tests, "
-                    "or perceive/control Sebile's 3D body."
-                ),
-                annotations=ToolAnnotations(readOnlyHint=False),
-                executor=_OasisEngineExecutor(),
-            )
-        ]
+OasisBodyTool = _make_function_tool(
+    "oasis_body",
+    "OasisBody",
+    "Perceive or move Sebile's 3D body inside the Oasis Sanctuary cell (`perceive` or `act`).",
+    {
+        "command": (str, Field(default="perceive", description="perceive or act.")),
+        "actor_id": (str, Field(default="sebile_01", description="Actor ref_id (e.g. sebile_01).")),
+        "cell_id": (str, Field(default="sanctuary:cell_sanctuary_pool", description="Target cell EditorID.")),
+        "intent_action": (str, Field(default="idle", description="For command='act': idle, move_to, sit_by_pool, wade_in_pool, approach_actor, look_at, pulse_field, gesture, speak.")),
+        "target_pos": (list[float] | None, Field(default=None, description="Target [x, y, z] for move_to.")),
+        "target_id": (str, Field(default=None, description="Target actor/ref id for approach_actor or look_at.")),
+        "intensity": (float | None, Field(default=None, description="Exotic field pulse intensity for pulse_field.")),
+        "text": (str | None, Field(default=None, description="Speech text or gesture kind.")),
+    },
+    _invoke_oasis_body,
+)
 
 
 _ASSISTANT_SKILL_TOOL_MAP: dict[str, tuple[str, ...]] = {
@@ -3268,23 +2240,8 @@ _ASSISTANT_SKILL_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "log_journaling": ("add_journal_entry",),
     "music_discovery": ("search_music", "read_webpage"),
     "feed_tuning": ("tune_feed_algorithm",),
-    "oasis-embodiment": ("oasis_engine",),
+    "oasis-embodiment": ("oasis_body",),
 }
-_ALL_ASSISTANT_TOOL_NAMES: tuple[str, ...] = (
-    "web_search",
-    "read_webpage",
-    "http_probe",
-    "open_in_browser",
-    "browser_action",
-    "generate_local_image",
-    "generate_v1_image",
-    "apply_comfy_workflow",
-    "add_quest",
-    "add_journal_entry",
-    "search_music",
-    "tune_feed_algorithm",
-    "oasis_engine",
-)
 
 
 def _build_assistant_tools(matched_skills: Sequence[str] = (), active_story_mode: bool = False) -> list[Tool]:
@@ -3371,7 +2328,6 @@ def register_sanctuary_openhands_tools() -> None:
         register_tool(TerminalTool.name, GitBashTerminalTool)
         register_tool(GrepTool.name, SanctuaryGrepTool)
         register_tool(GlobTool.name, SanctuaryGlobTool)
-        register_tool(BatchInspectTool.name, BatchInspectTool)
         register_tool(WebSearchTool.name, WebSearchTool)
         register_tool(ReadWebpageTool.name, ReadWebpageTool)
         register_tool(HttpProbeTool.name, HttpProbeTool)
@@ -3385,7 +2341,7 @@ def register_sanctuary_openhands_tools() -> None:
         register_tool(AddJournalEntryTool.name, AddJournalEntryTool)
         register_tool(SearchMusicTool.name, SearchMusicTool)
         register_tool(TuneFeedAlgorithmTool.name, TuneFeedAlgorithmTool)
-        register_tool(OasisEngineTool.name, OasisEngineTool)
+        register_tool(OasisBodyTool.name, OasisBodyTool)
         _TOOLS_REGISTERED = True
 
 
@@ -3498,7 +2454,10 @@ def _is_offline_connection_error_text(text: str) -> bool:
 
 
 def _is_cloud_baton_downshift_error(text: str) -> bool:
-    """Return True when a Cloud gear error should be served by the existing local model."""
+    """Return True when a Cloud gear error should be served by the existing local model.
+
+    Auth failures (`401`/`403`) fail loud so invalid/expired Cloud API keys are never masked.
+    """
     if _is_quota_error_text(text):
         return True
     low = str(text or "").lower()
@@ -3507,11 +2466,7 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
         for token in (
             "internalservererror",
             "connection error.",
-            "status_code=401",
-            "status_code=403",
             "status_code=500",
-            "http 401",
-            "http 403",
             "http 500",
         )
     ):
@@ -3641,6 +2596,40 @@ def _format_partial_progress_on_error(
     if recent_steps:
         lines.append(f"- Last completed steps: {', '.join(recent_steps[-3:])}")
     lines.append('Send "continue" to resume once the upstream provider recovers.')
+    return "\n".join(lines)
+
+
+def _format_step_budget_handoff(
+    recorded_pairs: list[dict[str, Any]],
+    mutated_files: Sequence[str],
+    *,
+    max_steps: int,
+    total_tool_calls: int,
+    coding_preflight: dict[str, Any] | None = None,
+) -> str:
+    """Summarize real workspace progress when the step/tool budget expires after mutations."""
+    calls = [p for p in recorded_pairs if isinstance(p, dict) and p.get("type") == "call"]
+    recent_steps: list[str] = []
+    for call in calls[-5:]:
+        name = str(call.get("name") or "tool")
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        detail = str(args.get("path") or args.get("command") or args.get("pattern") or "").strip()
+        recent_steps.append(f"{name}({detail[:60]})" if detail else name)
+    lines = [
+        f"Step budget reached ({max_steps} turns, {total_tool_calls} tool calls) before final verification.",
+    ]
+    if mutated_files:
+        lines.append(f"- Modified files: {', '.join(mutated_files)}")
+    if recent_steps:
+        lines.append(f"- Last completed steps: {', '.join(recent_steps)}")
+    checklist = [
+        str(item).strip()
+        for item in ((coding_preflight or {}).get("checklist") or ())
+        if str(item).strip()
+    ]
+    if checklist:
+        lines.append(f"- Planned checklist: {' | '.join(checklist[:6])}")
+    lines.append('Send "Continue" to finish the remaining checklist and verification steps.')
     return "\n".join(lines)
 
 
@@ -3788,6 +2777,37 @@ def _supports_reasoning(model_id: str, model_info: dict[str, Any]) -> bool:
     return any(k in low for k in ("glm", "deepseek", "kimi"))
 
 
+class SanctuaryLLM(LLM):
+    """OpenHands LLM subclass guaranteeing globally unique tool_call IDs in non-native XML mode.
+
+    OpenHands' `fn_call_converter` numbers mocked XML tool calls sequentially (`toolu_01`, `toolu_02`, ...)
+    relative to the current condensed prompt window. Once condensation drops older turns, `toolu_03`/`toolu_04`
+    collide with earlier un-condensed `EventLog` entries, causing `ObservationUniquenessProperty` to silently
+    drop newly executed actions/observations from `View` and inducing duplicate-call amnesia loops.
+    """
+
+    def post_response_prompt_mock(
+        self,
+        resp: Any,
+        nonfncall_msgs: list[dict[str, Any]],
+        tools: list[Any],
+        include_security_params: bool = False,
+    ) -> Any:
+        resp = super().post_response_prompt_mock(
+            resp,
+            nonfncall_msgs,
+            tools,
+            include_security_params=include_security_params,
+        )
+        try:
+            tool_calls = getattr(resp.choices[0].message, "tool_calls", None) or ()
+            for tc in tool_calls:
+                tc.id = f"toolu_{uuid.uuid4().hex[:12]}"
+        except Exception:
+            pass
+        return resp
+
+
 def build_openhands_llms(
     cfg: dict[str, Any],
     *,
@@ -3804,7 +2824,7 @@ def build_openhands_llms(
     if is_local:
         ctx_raw = os.getenv("LOCAL_CONTEXT", "8192")
         local_ctx = int(ctx_raw) if (ctx_raw and ctx_raw.isdigit()) else 8192
-        local_llm = LLM(
+        local_llm = SanctuaryLLM(
             usage_id="local_llm",
             model=cfg["litellm_model"],
             api_key=api_key,
@@ -4012,11 +3032,46 @@ def _coding_action_refs(history: Sequence[dict[str, Any]]) -> list[str]:
     return refs[-7:]
 
 
+def _filter_existing_handoff_files(raw_files: Sequence[str], cwd: str) -> list[str]:
+    """Keep only preflight `files` paths that exist in `cwd` (or resolve to a unique file basename), dropping hallucinated paths."""
+    if not cwd or not os.path.isdir(cwd):
+        return [str(p).strip() for p in raw_files if str(p).strip()]
+    root = Path(cwd).resolve()
+    verified: list[str] = []
+    for item in raw_files:
+        raw = str(item or "").strip().strip("`'\"")
+        if not raw:
+            continue
+        norm = raw.replace("\\", "/")
+        cand = Path(norm)
+        resolved = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+        if resolved.exists():
+            try:
+                rel = resolved.relative_to(root).as_posix()
+            except ValueError:
+                rel = str(resolved)
+            if rel not in verified:
+                verified.append(rel)
+            continue
+        if cand.suffix:
+            matches = _find_workspace_basename_matches(cand.name, root, limit=2)
+            if len(matches) == 1:
+                try:
+                    rel = matches[0].relative_to(root).as_posix()
+                except ValueError:
+                    rel = str(matches[0])
+                if rel not in verified:
+                    verified.append(rel)
+    return verified
+
+
 def _compile_coding_handoff(
     history: Sequence[dict[str, Any]],
     coding_meta: dict[str, Any] | None,
     *,
     objective_fallback: str,
+    include_evidence: bool = True,
+    cwd: str = "",
 ) -> str:
     objective = ""
     latest_direction = ""
@@ -4051,6 +3106,8 @@ def _compile_coding_handoff(
     last_turn = (coding_meta or {}).get("last_coding_turn") or {}
     preflight = (coding_meta or {}).get("coding_preflight") or {}
     has_preflight = isinstance(preflight, dict) and bool(preflight.get("objective"))
+    preflight_constraints: list[str] = []
+    preflight_files: list[str] = []
     if has_preflight:
         preflight_objective = _compact_context_text(
             preflight.get("objective"), limit=700
@@ -4067,7 +3124,21 @@ def _compile_coding_handoff(
         preflight_checklist = [
             _compact_context_text(item, limit=180)
             for item in (preflight.get("checklist") or ())
+            if str(item).strip()
         ][:8]
+        preflight_constraints = [
+            _compact_context_text(item, limit=180)
+            for item in (preflight.get("constraints") or ())
+            if str(item).strip()
+        ][:8]
+        preflight_files = _filter_existing_handoff_files(
+            [
+                str(item).strip()
+                for item in (preflight.get("files") or ())
+                if str(item).strip()
+            ][:8],
+            cwd,
+        )
         if preflight_objective:
             objective = preflight_objective
         if preflight_direction:
@@ -4108,9 +3179,11 @@ def _compile_coding_handoff(
     lines.append("ORIGINAL GOAL: " + (objective or "[No prior goal available]"))
     if latest_direction and latest_direction != objective:
         lines.append("LATEST DIRECTION: " + latest_direction)
+    if preflight_constraints:
+        lines.append("CONSTRAINTS: " + " | ".join(preflight_constraints))
     if progress:
         lines.append("PROGRESS: " + progress)
-    files = _prior_coding_files(history)
+    files = list(dict.fromkeys((*preflight_files, *_prior_coding_files(history))))
     if last_turn and isinstance(last_turn, dict):
         persisted_files = [
             str(path).strip()
@@ -4120,12 +3193,14 @@ def _compile_coding_handoff(
             )
             if str(path).strip()
         ]
-        files = list(dict.fromkeys((*files, *persisted_files)))[-8:]
+        files = list(dict.fromkeys((*preflight_files, *files, *persisted_files)))
+    files = files[:8]
     if files:
         lines.append("FILES: " + ", ".join(files))
-    refs = _coding_action_refs(history)
-    if refs:
-        lines.append("RECENT EVIDENCE:\n" + "\n".join(f"- {ref}" for ref in refs))
+    if include_evidence:
+        refs = _coding_action_refs(history)
+        if refs:
+            lines.append("RECENT EVIDENCE:\n" + "\n".join(f"- {ref}" for ref in refs))
     return "\n".join(lines)
 
 
@@ -4142,6 +3217,7 @@ def _compile_turn_input(
     prefetched_results: Sequence[tuple[str, dict[str, Any], str]],
     visual_context: str,
     matched_skill_context: str,
+    cwd: str = "",
 ) -> tuple[str, str]:
     from sanctuary.core import plan_state
 
@@ -4169,6 +3245,7 @@ def _compile_turn_input(
 
     prefix = []
     coding_handoff = ""
+    followup_handoff = ""
     if memory_context.strip():
         prefix.append(
             "Recent relationship and memory context:\n"
@@ -4179,6 +3256,15 @@ def _compile_turn_input(
             visible,
             coding_meta,
             objective_fallback=request,
+            include_evidence=True,
+            cwd=cwd,
+        )
+        followup_handoff = _compile_coding_handoff(
+            visible,
+            coding_meta,
+            objective_fallback=request,
+            include_evidence=False,
+            cwd=cwd,
         )
         prefix.append(coding_handoff)
         if coding_meta and (
@@ -4220,7 +3306,7 @@ def _compile_turn_input(
     followup = "\n\n".join(
         part
         for part in (
-            coding_handoff
+            followup_handoff
             if coding
             else "",
             (
@@ -4247,12 +3333,8 @@ def _compile_turn_input(
 # --- Subagents, Skills, & Read-Only Action Policy ---
 
 
-_ACTIVE_FAST_MODEL: str = ""
-
-
 def register_sanctuary_subagents(cwd: str, fast_model: str = "") -> list[str]:
     """Register project, Sanctuary built-in, user, and SDK default subagents."""
-    global _ACTIVE_FAST_MODEL
     register_sanctuary_openhands_tools()
     registered: list[str] = []
     work_dir = cwd if (cwd and os.path.isdir(cwd)) else None
@@ -4266,7 +3348,7 @@ def register_sanctuary_subagents(cwd: str, fast_model: str = "") -> list[str]:
             ):
                 registered.append(agent_def.name)
 
-    _ACTIVE_FAST_MODEL = (fast_model or "").strip()
+    fast_override = (fast_model or "").strip()
     for spec in _SANCTUARY_BUILTIN_SUBAGENTS:
         agent_def = AgentDefinition(
             name=spec["name"],
@@ -4277,15 +3359,14 @@ def register_sanctuary_subagents(cwd: str, fast_model: str = "") -> list[str]:
         base_factory = agent_definition_to_factory(agent_def, work_dir=work_dir)
         is_fast_tier = spec.get("tier") == "fast"
 
-        def _make_tiered_factory(_base=base_factory, _is_fast=is_fast_tier):
+        def _make_tiered_factory(_base=base_factory, _is_fast=is_fast_tier, _override=fast_override):
             if not _is_fast:
                 return _base
 
             def _factory(parent_llm: Any) -> Any:
-                override = _ACTIVE_FAST_MODEL
                 tiered_llm = (
-                    parent_llm.model_copy(update={"model": override})
-                    if override and getattr(parent_llm, "model", "") != override
+                    parent_llm.model_copy(update={"model": _override})
+                    if _override and getattr(parent_llm, "model", "") != _override
                     else parent_llm
                 )
                 return _base(tiered_llm)
@@ -4308,6 +3389,8 @@ def compute_disabled_project_skills(
     task_text: str,
     focus_path: str = "",
     subagent_name: str | None = None,
+    *,
+    is_local: bool = False,
 ) -> list[str]:
     """Return specialized `.agents/skills` names irrelevant to the current coding task."""
     if not cwd or not os.path.isdir(cwd):
@@ -4315,6 +3398,8 @@ def compute_disabled_project_skills(
     skills_dir = os.path.join(cwd, ".agents", "skills")
     if not os.path.isdir(skills_dir):
         return []
+
+    from sanctuary.core.skill_retriever import _parse_skill_frontmatter
 
     haystack = f"{task_text or ''}\n{focus_path or ''}".lower()
     leaf_subagent = (subagent_name or "").strip().lower() in ("researcher", "implementer", "verifier")
@@ -4336,25 +3421,16 @@ def compute_disabled_project_skills(
                 head = f.read(1600)
         except OSError:
             continue
-        if not head.startswith("---"):
+        meta, _ = _parse_skill_frontmatter(head)
+        if not meta:
             continue
-        end_idx = head.find("\n---", 3)
-        if end_idx == -1:
-            continue
-        frontmatter = head[3:end_idx]
-        skill_name = entry
-        triggers: list[str] = []
-        for raw_line in frontmatter.splitlines():
-            line = raw_line.strip()
-            if line.lower().startswith("name:"):
-                skill_name = line.split(":", 1)[1].strip().strip("'\"") or entry
-            elif line.lower().startswith("triggers:"):
-                raw_trigs = line.split(":", 1)[1].strip().strip("[]")
-                triggers = [t.strip().strip("'\"").lower() for t in raw_trigs.split(",") if t.strip().strip("'\"")]
+        skill_name = str(meta.get("name") or "").strip() or entry
+        raw_trigs = str(meta.get("triggers") or "").strip().strip("[]")
+        triggers = [t.strip().strip("'\"").lower() for t in raw_trigs.split(",") if t.strip().strip("'\"")]
 
         if skill_name == "sanctuary-architecture" or not triggers:
             continue
-        if leaf_subagent and skill_name == "multi-agent-workflow":
+        if (leaf_subagent or is_local) and skill_name == "multi-agent-workflow":
             disabled.append(skill_name)
             continue
         if not any(trig in haystack for trig in triggers):
@@ -4366,7 +3442,6 @@ def compute_disabled_project_skills(
 _READONLY_TOOL_NAMES = frozenset({
     "grep",
     "glob",
-    "batch_inspect",
     "invoke_skill",
     "think",
     "inspect_image_with_vision",
@@ -4384,6 +3459,7 @@ _READONLY_TOOL_NAMES = frozenset({
     "add_journal_entry",
     "search_music",
     "tune_feed_algorithm",
+    "oasis_body",
     "ask_user",
     "finish",
 })
@@ -4489,9 +3565,11 @@ def _is_readonly_shell_cmd(cmd: str) -> bool:
             continue
         if head in ("forge-pack", "forge-pack.exe") and len(parts) >= 2 and parts[1].lower() in ("validate", "inspect"):
             continue
-        if head in ("python", "python3") or head.endswith("/python.exe"):
+        if head in ("python", "python3") or head.endswith("/python.exe") or head.endswith("\\python.exe"):
             if len(parts) >= 3 and parts[1] == "-m":
                 if parts[2] in ("py_compile", "unittest"):
+                    continue
+                if parts[2] == "oasis.cli" and len(parts) >= 4 and parts[3].lower() in _OASIS_CLI_READONLY_SUBCMDS:
                     continue
             return False
         if head in ("pytest", "pytest.exe"):
@@ -4512,8 +3590,6 @@ def is_readonly_action(action_event: Any) -> bool:
         return sub_type in ("researcher", "code-explorer")
     if tool_name == "file_editor":
         return (getattr(action, "command", None) or "") == "view"
-    if tool_name == "oasis_engine":
-        return str(getattr(action, "command", "") or "").strip().lower() in _OASIS_READONLY_COMMANDS
     if tool_name == "terminal":
         return _is_readonly_shell_cmd(str(getattr(action, "command", None) or ""))
     return False
@@ -4737,7 +3813,14 @@ def _format_repeated_action_stop(recorded_pairs: list[dict[str, Any]]) -> str:
     for call in calls[-5:]:
         args = call.get("args") if isinstance(call.get("args"), dict) else {}
         detail = (
-            str(args.get("path") or args.get("command") or args.get("url") or "")
+            str(
+                args.get("path")
+                or args.get("command")
+                or args.get("name")
+                or args.get("pattern")
+                or args.get("url")
+                or ""
+            )
             .strip()
         )
         name = str(call.get("name") or "tool")
@@ -4872,6 +3955,31 @@ def cancel_all_coding_sessions() -> int:
     return sum(1 for k in keys if cancel_coding_session(k))
 
 
+def rollback_cancelled_session(session_id: str | None) -> dict[str, Any] | None:
+    """Ensure any mid-turn workspace checkpoint for `session_id` is rolled back and pop its summary."""
+    key = session_id or "__default__"
+    with _ACTIVE_LOCK:
+        entries = list(_ACTIVE_RUNS.get(key) or ())
+    latest_rb: dict[str, Any] | None = None
+    for entry in entries:
+        for term_exec in entry.get("executors") or ():
+            try:
+                term_exec.interrupt()
+            except Exception:
+                pass
+        box = entry.get("checkpoint_box")
+        if isinstance(box, dict) and box.get("ckpt") is not None:
+            rb = turn_checkpoint.restore_workspace_checkpoint(box["ckpt"], mid_turn=True)
+            if rb is not None:
+                box["rollback"] = rb
+                latest_rb = rb
+            elif isinstance(box.get("rollback"), dict):
+                latest_rb = box["rollback"]
+    with _ACTIVE_LOCK:
+        popped = _LAST_ROLLBACK_RESULTS.pop(key, None)
+    return popped or latest_rb
+
+
 def _close_conv_quietly(conv: Any) -> None:
     if conv is None:
         return
@@ -4936,19 +4044,6 @@ def _looks_cut_off_text(text: str) -> bool:
     return stripped.endswith(("—", "--", "-", ":", ",", ";", "...", "…"))
 
 
-def _normalize_error_signature(text: str) -> str:
-    """Normalize an error string into a single-line <=120-char signature without regex."""
-    first_line = ""
-    for raw_line in str(text or "").splitlines():
-        cand = raw_line.strip()
-        if cand:
-            first_line = cand
-            break
-    if not first_line:
-        return ""
-    return " ".join(first_line.split())[:120]
-
-
 def _harness_error_code(text: Any) -> str:
     message = str(text or "").casefold()
     if "no such file or directory" in message:
@@ -4982,26 +4077,99 @@ def _rotate_harness_log(path: Path) -> None:
     path.replace(Path(f"{path}.1"))
 
 
+def _sanitize_downshift_code(reason: Any) -> str:
+    low = str(reason or "").strip().lower()
+    if not low:
+        return ""
+    if "local_only" in low:
+        return "local_only"
+    if "vault locked" in low:
+        return "vault_locked"
+    if "missing from the unlocked vault" in low or "no cloud api key" in low:
+        return "no_api_key"
+    if _is_quota_error_text(low):
+        return "quota_exhausted"
+    if "401" in low or "unauthorized" in low:
+        return "http_401_unauthorized"
+    if "403" in low or "forbidden" in low:
+        return "http_403_forbidden"
+    if "offline" in low or "unreachable" in low or _is_offline_connection_error_text(low) or "connection error" in low:
+        return "endpoint_unreachable"
+    if "500" in low or "internalservererror" in low:
+        return "http_500"
+    if "timeout" in low or "timed out" in low:
+        return "timeout"
+    return "".join(ch if ch.isalnum() or ch in ("-", "_", ":") else "_" for ch in low)[:48]
+
+
+def _sanitize_model_label(model_name: Any) -> str:
+    raw = str(model_name or "").strip().replace("\\", "/")
+    if "/" in raw and (raw.lower().endswith((".gguf", ".bin")) or ":" in raw):
+        raw = raw.rsplit("/", 1)[-1]
+    return "".join(ch for ch in raw if ch.isalnum() or ch in ("-", "_", ".", "/", ":"))[:80]
+
+
+def _resolve_harness_log_target(log_path: str | None) -> Path:
+    if log_path:
+        return Path(log_path)
+    env_override = os.environ.get("SANCTUARY_HARNESS_LOG_PATH", "").strip()
+    if env_override:
+        return Path(env_override)
+    if _HARNESS_LOG_PATH != _DEFAULT_HARNESS_LOG_PATH:
+        return Path(_HARNESS_LOG_PATH)
+    if "unittest" in sys.modules or "pytest" in sys.modules:
+        return Path(tempfile.gettempdir()) / "sanctuary_harness_unittest.log"
+    return Path(_HARNESS_LOG_PATH)
+
+
 def _write_harness_log(
     summary: dict[str, Any],
     *,
     log_path: str | None = None,
 ) -> str:
     """Append one sanitized run summary; retain no prompts, arguments, responses, or paths."""
-    resolved = Path(log_path or _HARNESS_LOG_PATH)
+    resolved = _resolve_harness_log_target(log_path)
     resolved.parent.mkdir(parents=True, exist_ok=True)
+    ts_val = int(summary.get("ts") or time.time())
+    try:
+        iso_ts = datetime.fromtimestamp(ts_val).astimezone().isoformat(timespec="seconds")
+    except Exception:
+        iso_ts = ""
+    raw_counts = summary.get("tool_counts")
+    clean_counts: dict[str, int] = {}
+    if isinstance(raw_counts, dict):
+        for k, v in list(raw_counts.items())[:24]:
+            clean_k = "".join(ch for ch in str(k) if ch.isalnum() or ch in ("-", "_", ":"))[:32]
+            if clean_k:
+                try:
+                    clean_counts[clean_k] = int(v)
+                except (TypeError, ValueError):
+                    continue
     entry = {
-        "ts": int(summary.get("ts") or time.time()),
+        "ts": ts_val,
+        "iso_ts": iso_ts,
         "phase": str(summary.get("phase") or "coding_run")[:24],
         "session_id": "".join(
             ch if ch.isalnum() or ch in ("-", "_") else "_"
             for ch in str(summary.get("session_id") or "default")
         )[:64],
         "routing_policy": str(summary.get("routing_policy") or "unknown")[:32],
+        "provider": "".join(
+            ch for ch in str(summary.get("provider") or "") if ch.isalnum() or ch in ("-", "_")
+        )[:24],
+        "requested_gear": "".join(
+            ch for ch in str(summary.get("requested_gear") or "") if ch.isalnum() or ch in ("-", "_")
+        )[:16],
+        "effective_gear": "".join(
+            ch for ch in str(summary.get("effective_gear") or "") if ch.isalnum() or ch in ("-", "_")
+        )[:16],
+        "model": _sanitize_model_label(summary.get("model")),
+        "downshift_reason": _sanitize_downshift_code(summary.get("downshift_reason")),
         "initial_role": str(summary.get("initial_role") or "unknown")[:16],
         "final_role": str(summary.get("final_role") or "unknown")[:16],
         "turns": int(summary.get("turns") or 0),
         "tool_calls": int(summary.get("tool_calls") or 0),
+        "tool_counts": clean_counts,
         "ro_streak_max": int(summary.get("ro_streak_max") or 0),
         "no_tool_turn_streak_max": int(summary.get("no_tool_turn_streak_max") or 0),
         "tool_errors": int(summary.get("tool_errors") or 0),
@@ -5015,6 +4183,9 @@ def _write_harness_log(
             else bool(summary.get("verified"))
         ),
         "status": str(summary.get("status") or "unknown")[:32],
+        "stop_reason": "".join(
+            ch for ch in str(summary.get("stop_reason") or "") if ch.isalnum() or ch in ("-", "_")
+        )[:32],
         "duration_s": round(float(summary.get("duration_s") or 0.0), 2),
         "mutated_files": bool(summary.get("mutated_files")),
         "error_codes": [
@@ -5056,44 +4227,70 @@ def _run_post_edit_verify(cwd: str, touched_files: Sequence[str]) -> tuple[bool,
         return False, f"VERIFY_FAIL: {exc}"
 
 
-def _run_adversarial_diff_review(cwd: str, task: str, cfg: dict[str, Any]) -> str:
-    """Zero-context fast-model adversarial review of current `git diff`; returns '' or issues text."""
-    if cfg.get("is_local") or not _is_git_worktree(cwd):
-        return ""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, "diff", "--no-color"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        diff_txt = (proc.stdout or "").strip()
-        if not diff_txt:
-            return ""
-        res = v1_client.chat_completion_step(
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are an adversarial zero-context code reviewer. Inspect ONLY the git diff against the user request. "
-                        "Reply `LGTM` if there are no correctness bugs, regressions, or missing edge-case fixes. "
-                        "Otherwise reply `ISSUES:` followed by concise bullet points (file, line/symbol, concrete bug)."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": f"User request:\n{task[:1200]}\n\nGit diff:\n{diff_txt[:12000]}",
-                },
-            ],
-            tier="fast",
-            max_tokens=450,
-        )
-        verdict = str((res or {}).get("content") or "").strip()
-        if verdict.upper().startswith("ISSUES"):
-            return verdict
-    except Exception:
-        pass
-    return ""
+class SanctuarySecurityAnalyzer(SecurityAnalyzerBase):
+    """In-process confirmation analyzer: read-only actions execute directly (`LOW`),
+    while mutating, duplicate, or over-budget actions enter confirmation/rejection (`HIGH`)."""
+
+    _predicate: Callable[[ActionEvent], bool] | None = PrivateAttr(default=None)
+
+    def __init__(self, predicate: Callable[[ActionEvent], bool] | None = None, **data: Any) -> None:
+        super().__init__(**data)
+        self._predicate = predicate
+
+    def security_risk(self, action: ActionEvent) -> SecurityRisk:
+        if self._predicate is not None and self._predicate(action):
+            return SecurityRisk.HIGH
+        return SecurityRisk.LOW
+
+
+@dataclass
+class _TurnTracker:
+    current_llm_role: str
+    kicked_down: bool = False
+    consecutive_errors: int = 0
+    readonly_action_streak: int = 0
+    readonly_action_total: int = 0
+    explored_files: set[str] = field(default_factory=set)
+    assistant_media_output: str = ""
+    seen_calls: set[str] = field(default_factory=set)
+    seen_results: set[str] = field(default_factory=set)
+    live_call_ids: dict[str, str] = field(default_factory=dict)
+    live_call_counts: dict[str, int] = field(default_factory=dict)
+    completed_action_signatures: set[str] = field(default_factory=set)
+    completed_action_results: dict[str, str] = field(default_factory=dict)
+    repeated_action_rejections: int = 0
+    repeated_signature_counts: dict[str, int] = field(default_factory=dict)
+    unverified_finish_rejections: int = 0
+    tool_counts: dict[str, int] = field(default_factory=dict)
+    stop_reason: str = ""
+    pending_args: dict[str, dict[str, Any]] = field(default_factory=dict)
+    pending_start_times: dict[str, float] = field(default_factory=dict)
+    recorded_pairs: list[dict[str, Any]] = field(default_factory=list)
+    last_error: str = ""
+    conversation_error_detail: str = ""
+    has_mutated_files: bool = False
+    mutated_files: list[str] = field(default_factory=list)
+    post_edit_verified: bool = False
+    agent_action_turns: int = 0
+    seen_llm_turns: set[str] = field(default_factory=set)
+    total_tool_calls: int = 0
+    duplicate_tool_call_ids: int = 0
+    max_ro_streak_seen: int = 0
+    total_tool_errors: int = 0
+    no_tool_turn_streak: int = 0
+    max_no_tool_turn_streak: int = 0
+    no_tool_nudge_pending: bool = False
+    no_tool_nudges_sent: int = 0
+    error_signatures: list[tuple[str, str]] = field(default_factory=list)
+    tool_cap_nudge_pending: bool = False
+    ro_nudge_pending: bool = False
+    ro_nudges_sent: int = 0
+    deep_timed_out: bool = False
+    overflow_recovery_attempted: bool = False
+    final_wrapup_attempted: bool = False
+    finish_called: bool = False
+    unfinished_exit_nudges: int = 0
+    user_denied_execution: bool = False
 
 
 def run_coding_turn(
@@ -5131,6 +4328,9 @@ def run_coding_turn(
     image_data_url: str = "",
     matched_skill_records: Sequence[dict[str, Any]] = (),
     is_continuation: bool = False,
+    checkpoint_sink: dict[str, Any] | None = None,
+    requested_gear: str = "",
+    downshift_reason: str = "",
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run an in-process OpenHands Conversation as the active Program and return `(final_text, tool_pairs)`."""
     from sanctuary.tools import tools as tools_mod
@@ -5154,24 +4354,33 @@ def run_coding_turn(
     persisted_direction = str(persisted_handoff.get("latest_direction") or "")
     persisted_progress = str(persisted_handoff.get("technical_summary") or "")
     coding_preflight = (coding_meta or {}).get("coding_preflight") or {}
-    preflight_requires_mutation = bool(
+    has_preflight_decision = (
         isinstance(coding_preflight, dict)
+        and "implementation_required" in coding_preflight
+    )
+    preflight_requires_mutation = bool(
+        has_preflight_decision
         and coding_preflight.get("implementation_required")
+    )
+    current_uttr_requires_mutation = _requires_workspace_mutation(
+        task_query.strip() or clean_task
     )
     requires_workspace_mutation = bool(
         eff_band == "coding"
         and not is_plan_turn
         and (
-            preflight_requires_mutation
-            or _requires_workspace_mutation(task_query.strip() or clean_task)
-            or (
-                (prior_coding_turn or is_revision_turn or is_continuation)
-                and any(
-                    _requires_workspace_mutation(value)
-                    for value in (
-                        persisted_objective,
-                        persisted_direction,
-                        persisted_progress,
+            (preflight_requires_mutation or current_uttr_requires_mutation)
+            if has_preflight_decision
+            else (
+                current_uttr_requires_mutation
+                or (
+                    (prior_coding_turn or is_revision_turn or is_continuation)
+                    and any(
+                        _requires_workspace_mutation(value)
+                        for value in (
+                            persisted_objective,
+                            persisted_direction,
+                        )
                     )
                 )
             )
@@ -5271,18 +4480,8 @@ def run_coding_turn(
         prefetched_results=prefetched_results,
         visual_context=visual_context,
         matched_skill_context=matched_skill_context,
+        cwd=cwd,
     )
-    prompt_state = harness_hooks.run(
-        "before_prompt",
-        {
-            "session_id": session_id,
-            "coding": eff_band == "coding",
-            "request": clean_task,
-            "followup": compiled_followup,
-        },
-    )
-    clean_task = str(prompt_state.get("request") or clean_task)
-    compiled_followup = str(prompt_state.get("followup") or compiled_followup)
     if conversation_history:
         followup_instruction = compiled_followup
 
@@ -5324,6 +4523,8 @@ def run_coding_turn(
 
     turn_started_monotonic = time.monotonic()
 
+    turn_context_tokens = _turn_context_tokens(cfg)
+    turn_readonly_limit = 8 if cfg.get("is_local") else 24
     if eff_band == "assistant":
         agent_tools = _build_assistant_tools(matched_skills, active_story_mode)
         suffix_parts: list[str] = [
@@ -5336,25 +4537,16 @@ def run_coding_turn(
             load_user_skills=False,
         )
     else:
-        scope_query = tool_scope_query
         agent_tools = [
             Tool(name=FileEditorTool.name),
             Tool(name=GrepTool.name),
             Tool(name=GlobTool.name),
-            Tool(name=BatchInspectTool.name),
             Tool(name=TerminalTool.name),
             Tool(name=AskUserTool.name),
         ]
         for extra_tool in _build_assistant_tools(matched_skills, False):
             if all(tool.name != extra_tool.name for tool in agent_tools):
                 agent_tools.append(extra_tool)
-        if _needs_oasis_engine(scope_query):
-            extra_tools = (OasisEngineTool.name,)
-        else:
-            extra_tools = ()
-        for tool_name in extra_tools:
-            if all(tool.name != tool_name for tool in agent_tools):
-                agent_tools.append(Tool(name=tool_name))
         if not cfg.get("is_local"):
             agent_tools.append(Tool(name=TaskToolSet.name))
         if has_active_plan:
@@ -5407,8 +4599,8 @@ def run_coding_turn(
                 )
             else:
                 suffix_parts.append(
-                    "Diagnose root cause in 2–4 read-only calls before editing; "
-                    "when you locate the target code, edit it immediately with `file_editor` rather than over-exploring. "
+                    ("Diagnose root cause in 2–4 read-only calls before editing; " if cfg.get("is_local") else "")
+                    + "when you locate the target code, edit it immediately with `file_editor` rather than over-exploring. "
                     "Fix the root mechanism rather than copying legacy workarounds. "
                     "Search broadly in one call with grep alternation (e.g. 'sym_a|sym_b|caller') "
                     "and read 150–300 line ranges in file_editor view instead of 30-line slices."
@@ -5423,9 +4615,29 @@ def run_coding_turn(
                 "Revision turn: the user is iterating on prior work. Open the previously edited file(s) "
                 "directly at the relevant lines instead of re-searching the repository."
             )
-        if "[shared oasis form:" in (task_query or clean_task or "").lower():
+        _oasis_probe = f"{task_query}\n{clean_task}\n{focus_rel}".lower()
+        if (
+            any(
+                tok in _oasis_probe
+                for tok in (
+                    "[shared oasis form:",
+                    "oasis",
+                    "core:",
+                    "sanctuary:",
+                    "staging:",
+                    ".oesm",
+                    ".oesp",
+                    ".oesl",
+                    ".opak",
+                )
+            )
+            or _needs_oasis_mcp(_oasis_probe)
+        ):
             suffix_parts.append(
-                "Shared Oasis Form attached: call `oasis_engine(command='inspect', form_or_editor_id=...)` FIRST before grepping source files."
+                "Oasis fast path: plugins live at `packages/oasis/plugins/{core.oesm,sanctuary.oesp,staging.oesl}/records/<plural>/` "
+                "(never `engine/plugins` or singular `records/object`). Run `python -m oasis.cli inspect --form <ns:id>` "
+                "(or `list-forms`) via `terminal` FIRST instead of scanning directories, and load `invoke_skill(name=\"oasis-modeling\")` "
+                "for 3D mesh / Blender / PBR bake pipelines (`python -m oasis.cli build-prop`)."
             )
         from sanctuary.core.program_config import load_agents_md
 
@@ -5445,17 +4657,21 @@ def run_coding_turn(
                 "except the one `RESUME: ... NEXT: ...` line required by a continuation summary. "
                 "After verification, call `<function=finish>` with one `message` parameter."
             )
-        suffix_parts.append(
-            f"EXPLORATION BUDGET: inspect no more than {_exploration_file_budget()} distinct files "
-            "before applying the pinned next edit. Prefer exact paths and line ranges from the handoff."
-        )
+        if cfg.get("is_local"):
+            suffix_parts.append(
+                f"FOCUS: prefer exact paths and line ranges from the handoff; aim to diagnose within ~{_exploration_file_budget(turn_context_tokens)}–8 files before editing or reporting your root-cause diagnosis."
+            )
         if persona and persona.strip():
             suffix_parts.append(
                 "# ASSISTANT IDENTITY & VOICE (MANDATORY)\n"
                 "Use the persona above verbatim in every direct reply, `ask_user`, and `finish` message."
             )
         disabled_skills = compute_disabled_project_skills(
-            cwd, task_query.strip() or clean_task, focus_path=focus_rel, subagent_name=subagent or None
+            cwd,
+            task_query.strip() or clean_task,
+            focus_path=focus_rel,
+            subagent_name=subagent or None,
+            is_local=bool(cfg.get("is_local")),
         )
         agent_context = AgentContext(
             system_message_suffix="\n".join(suffix_parts),
@@ -5497,54 +4713,20 @@ def run_coding_turn(
         and not subagent
         and fast_llm.model != deep_llm.model
     )
-    current_llm_role = "fast" if active_llm is fast_llm else "deep"
-    initial_llm_role = current_llm_role
-    kicked_down = False
-    consecutive_errors = 0
-    readonly_action_streak = 0
-    readonly_action_total = 0
-    explored_files: set[str] = set()
-    exploration_file_limit = _exploration_file_budget()
-    assistant_media_output = ""
+    initial_llm_role = (
+        "local"
+        if cfg.get("is_local")
+        else ("fast" if (fast_llm.model != deep_llm.model and active_llm is fast_llm) else "deep")
+    )
+    tr = _TurnTracker(current_llm_role=initial_llm_role)
+    exploration_file_limit = _exploration_file_budget(turn_context_tokens)
     conversation: Any = None
-
-    seen_calls: set[str] = set()
-    seen_results: set[str] = set()
-    live_call_ids: dict[str, str] = {}
-    live_call_counts: dict[str, int] = {}
-    completed_action_signatures: set[str] = set()
-    completed_action_results: dict[str, str] = {}
-    repeated_action_rejections = 0
-    pending_args: dict[str, dict[str, Any]] = {}
-    pending_start_times: dict[str, float] = {}
-    recorded_pairs: list[dict[str, Any]] = []
-    last_error = ""
-    conversation_error_detail = ""
-    has_mutated_files = False
-    mutated_files: list[str] = []
-    post_edit_verified = False
-    agent_action_turns = 0
-    seen_llm_turns: set[str] = set()
-    total_tool_calls = 0
-    duplicate_tool_call_ids = 0
-    max_ro_streak_seen = 0
-    total_tool_errors = 0
-    no_tool_turn_streak = 0
-    max_no_tool_turn_streak = 0
-    no_tool_nudge_pending = False
-    no_tool_nudges_sent = 0
-    error_signatures: list[tuple[str, str]] = []
-    tool_cap_nudge_pending = False
-    ro_nudge_pending = False
-    ro_nudges_sent = 0
-    deep_timed_out = False
-    overflow_recovery_attempted = False
-    final_wrapup_attempted = False
-    finish_called = False
-    unfinished_exit_nudges = 0
+    checkpoint_box: dict[str, Any] = {"ckpt": None, "rollback": None, "attempted": False}
+    if session_id:
+        with _ACTIVE_LOCK:
+            _LAST_ROLLBACK_RESULTS.pop(session_id, None)
 
     def on_event(event: Any) -> None:
-        nonlocal last_error, conversation_error_detail, has_mutated_files, current_llm_role, kicked_down, consecutive_errors, readonly_action_streak, readonly_action_total, assistant_media_output, agent_action_turns, finish_called, total_tool_calls, max_ro_streak_seen, total_tool_errors, tool_cap_nudge_pending, ro_nudge_pending, ro_nudges_sent, no_tool_turn_streak, max_no_tool_turn_streak, no_tool_nudge_pending, duplicate_tool_call_ids
         _offload_observation_event(event, cwd)
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
@@ -5552,7 +4734,7 @@ def run_coding_turn(
         if ConversationErrorEvent is not None and isinstance(event, ConversationErrorEvent):
             detail = str(getattr(event, "detail", "") or getattr(event, "code", "") or "").strip()
             if detail:
-                conversation_error_detail = detail
+                tr.conversation_error_detail = detail
                 _set_session_harness_state(
                     session_id,
                     "error",
@@ -5562,24 +4744,24 @@ def run_coding_turn(
             return
         if isinstance(event, MessageEvent) and event.source == "agent":
             turn_key = str(getattr(event, "llm_response_id", "") or event.id)
-            if turn_key not in seen_llm_turns:
-                seen_llm_turns.add(turn_key)
-                agent_action_turns += 1
-                no_tool_turn_streak += 1
-                max_no_tool_turn_streak = max(
-                    max_no_tool_turn_streak,
-                    no_tool_turn_streak,
+            if turn_key not in tr.seen_llm_turns:
+                tr.seen_llm_turns.add(turn_key)
+                tr.agent_action_turns += 1
+                tr.no_tool_turn_streak += 1
+                tr.max_no_tool_turn_streak = max(
+                    tr.max_no_tool_turn_streak,
+                    tr.no_tool_turn_streak,
                 )
                 if (
                     eff_band == "coding"
                     and not is_plan_turn
-                    and no_tool_turn_streak >= 4
-                    and no_tool_nudges_sent < 2
-                    and not final_wrapup_attempted
-                    and not no_tool_nudge_pending
+                    and tr.no_tool_turn_streak >= 4
+                    and tr.no_tool_nudges_sent < 2
+                    and not tr.final_wrapup_attempted
+                    and not tr.no_tool_nudge_pending
                     and conversation is not None
                 ):
-                    no_tool_nudge_pending = True
+                    tr.no_tool_nudge_pending = True
                     try:
                         conversation.pause()
                     except Exception:
@@ -5587,91 +4769,97 @@ def run_coding_turn(
         if isinstance(event, ActionEvent) and event.action is not None:
             call_id = str(event.tool_call_id or event.id)
             turn_key = str(getattr(event, "llm_response_id", "") or call_id)
-            if turn_key not in seen_llm_turns:
-                seen_llm_turns.add(turn_key)
-                agent_action_turns += 1
-            no_tool_turn_streak = 0
-            no_tool_nudge_pending = False
+            if turn_key not in tr.seen_llm_turns:
+                tr.seen_llm_turns.add(turn_key)
+                tr.agent_action_turns += 1
+            tr.no_tool_turn_streak = 0
+            tr.no_tool_nudge_pending = False
             t_name = str(event.tool_name or "tool")
             args = _summarize_action_args(event.tool_name, event.action)
-            harness_hooks.run(
-                "before_tool",
-                {
-                    "session_id": session_id,
-                    "tool": t_name,
-                    "args": args,
-                    "call_id": call_id,
-                },
-            )
-            if call_id in seen_calls:
-                if call_id not in seen_results:
-                    duplicate_tool_call_ids += 1
+            if call_id in tr.seen_calls:
+                if call_id not in tr.seen_results:
+                    tr.duplicate_tool_call_ids += 1
                     return
-                seen_calls.remove(call_id)
-                seen_results.remove(call_id)
-            seen_calls.add(call_id)
-            live_call_id = _next_live_call_id(call_id, live_call_counts)
-            live_call_ids[call_id] = live_call_id
+                tr.seen_calls.remove(call_id)
+                tr.seen_results.remove(call_id)
+            tr.seen_calls.add(call_id)
+            live_call_id = _next_live_call_id(call_id, tr.live_call_counts)
+            tr.live_call_ids[call_id] = live_call_id
             if t_name == "finish":
-                finish_called = True
+                tr.finish_called = True
             else:
-                total_tool_calls += 1
-            pending_args[call_id] = args
-            pending_start_times[call_id] = time.monotonic()
+                tr.total_tool_calls += 1
+                tr.tool_counts[t_name] = tr.tool_counts.get(t_name, 0) + 1
+            tr.pending_args[call_id] = args
+            tr.pending_start_times[call_id] = time.monotonic()
             if (
                 eff_band == "coding"
                 and not is_plan_turn
-                and not final_wrapup_attempted
-                and not tool_cap_nudge_pending
-                and total_tool_calls >= max_tool_calls
+                and not tr.final_wrapup_attempted
+                and not tr.tool_cap_nudge_pending
+                and tr.total_tool_calls >= max_tool_calls
                 and conversation is not None
             ):
-                tool_cap_nudge_pending = True
+                tr.tool_cap_nudge_pending = True
                 try:
                     conversation.pause()
                 except Exception:
                     pass
 
+            if (
+                eff_band == "coding"
+                and not subagent
+                and not is_plan_turn
+                and not checkpoint_box["attempted"]
+                and not is_readonly_action(event)
+            ):
+                checkpoint_box["attempted"] = True
+                checkpoint_box["ckpt"] = turn_checkpoint.capture_workspace_checkpoint(
+                    cwd,
+                    session_id=session_id or "",
+                )
             if is_readonly_action(event):
-                readonly_action_streak += 1
-                readonly_action_total += 1
+                tr.readonly_action_streak += 1
+                tr.readonly_action_total += 1
                 explored_path = str(args.get("path") or "").replace("\\", "/").strip()
                 if explored_path and t_name in ("file_editor", "read_file", "view_file"):
-                    explored_files.add(explored_path.casefold())
-                if readonly_action_streak > max_ro_streak_seen:
-                    max_ro_streak_seen = readonly_action_streak
+                    tr.explored_files.add(explored_path.casefold())
+                if tr.readonly_action_streak > tr.max_ro_streak_seen:
+                    tr.max_ro_streak_seen = tr.readonly_action_streak
             else:
-                readonly_action_streak = 0
+                tr.readonly_action_streak = 0
             if (
                 eff_band == "coding"
                 and not is_plan_turn
-                and not final_wrapup_attempted
-                and not tool_cap_nudge_pending
-                and not ro_nudge_pending
-                and ro_nudges_sent < 2
+                and not tr.final_wrapup_attempted
+                and not tr.tool_cap_nudge_pending
+                and not tr.ro_nudge_pending
+                and tr.ro_nudges_sent < 1
                 and _exploration_budget_reached(
-                    readonly_action_total,
-                    explored_files,
+                    tr.readonly_action_total,
+                    tr.explored_files,
                     exploration_file_limit,
+                    readonly_limit=turn_readonly_limit,
                 )
+                and tr.readonly_action_total >= turn_readonly_limit
                 and conversation is not None
             ):
-                ro_nudge_pending = True
+                tr.ro_nudge_pending = True
                 try:
                     conversation.pause()
                 except Exception:
                     pass
             if (
                 baton_enabled
-                and current_llm_role == "fast"
-                and not kicked_down
-                and not deep_timed_out
+                and tr.current_llm_role == "fast"
+                and not tr.kicked_down
+                and not tr.deep_timed_out
                 and conversation is not None
-                and readonly_action_streak >= 12
+                and tr.readonly_action_streak >= 12
             ):
                 conversation.switch_llm(deep_llm)
-                current_llm_role = "deep"
-                kicked_down = True
+                tr.current_llm_role = "deep"
+                tr.kicked_down = True
 
             if session_id:
                 with tools_mod.session_tool_calls_lock:
@@ -5689,10 +4877,10 @@ def run_coding_turn(
                         )
         elif isinstance(event, _RESULT_EVENT_TYPES):
             call_id = str(getattr(event, "tool_call_id", "") or getattr(event, "action_id", "") or event.id)
-            if call_id in seen_results:
+            if call_id in tr.seen_results:
                 return
-            seen_results.add(call_id)
-            live_call_id = live_call_ids.get(call_id, call_id)
+            tr.seen_results.add(call_id)
+            live_call_id = tr.live_call_ids.get(call_id, call_id)
             obs = getattr(event, "observation", None)
             is_agent_err = bool(AgentErrorEvent is not None and isinstance(event, AgentErrorEvent))
             out_text = _extract_observation_text(event)
@@ -5700,95 +4888,101 @@ def run_coding_turn(
                 out_text = str(getattr(event, "error", "") or "Agent error")[:2000]
             is_err = bool(isinstance(event, UserRejectObservation) or is_agent_err or getattr(obs, "is_error", False))
             t_name = str(getattr(event, "tool_name", "error") or "error")
-            if eff_band == "coding" and _should_reject_unverified_finish(
-                t_name,
-                requires_workspace_mutation=requires_workspace_mutation,
-                has_mutated_files=has_mutated_files,
+            if (
+                eff_band == "coding"
+                and not tr.user_denied_execution
+                and tr.unverified_finish_rejections < 1
+                and _should_reject_unverified_finish(
+                    t_name,
+                    requires_workspace_mutation=requires_workspace_mutation,
+                    has_mutated_files=tr.has_mutated_files,
+                )
             ):
+                tr.unverified_finish_rejections += 1
                 is_err = True
                 out_text = (
-                    "Finish rejected: the implementation requires a workspace edit, "
-                    "but no mutation was observed. Continue with the pinned next edit."
+                    "Finish rejected once: this request expected a workspace change, and no edit or mutating "
+                    "command was observed yet. If an edit is still needed, apply it now; if your inspection "
+                    "proved no workspace edit is required, call `finish` again stating why."
                 )
-                finish_called = False
+                tr.finish_called = False
             if is_err and out_text:
-                last_error = out_text
-            harness_hooks.run(
-                "after_tool",
-                {
-                    "session_id": session_id,
-                    "tool": t_name,
-                    "call_id": call_id,
-                    "is_error": is_err,
-                    "event_id": str(getattr(event, "id", "") or ""),
-                },
-            )
+                tr.last_error = out_text
             if is_err and t_name != "finish":
-                total_tool_errors += 1
+                tr.total_tool_errors += 1
                 sig = _harness_error_code(out_text)
                 if sig:
-                    error_signatures.append((t_name, sig))
-            args = pending_args.pop(call_id, {})
-            started_t = pending_start_times.pop(call_id, None)
-            call_dur = round(time.monotonic() - started_t, 3) if started_t is not None else 0.0
+                    tr.error_signatures.append((t_name, sig))
+            args = tr.pending_args.pop(call_id, {})
+            tr.pending_start_times.pop(call_id, None)
             if not is_err and t_name:
                 signature = _action_signature(t_name, args)
-                completed_action_signatures.add(signature)
-                completed_action_results[signature] = _completed_action_result(
+                tr.completed_action_signatures.add(signature)
+                tr.completed_action_results[signature] = _completed_action_result(
                     out_text,
                     getattr(event, "id", ""),
                 )
+                if t_name != "finish":
+                    tr.repeated_action_rejections = 0
             if t_name == "finish":
-                finish_called = not is_err
+                tr.finish_called = not is_err
             else:
                 if is_agent_err:
-                    agent_action_turns += 1
+                    tr.agent_action_turns += 1
                 if is_err:
-                    consecutive_errors += 1
+                    tr.consecutive_errors += 1
                     if (
                         baton_enabled
-                        and current_llm_role == "fast"
-                        and not kicked_down
-                        and not deep_timed_out
-                        and consecutive_errors >= 2
+                        and tr.current_llm_role == "fast"
+                        and not tr.kicked_down
+                        and not tr.deep_timed_out
+                        and tr.consecutive_errors >= 2
                         and conversation is not None
                     ):
                         conversation.switch_llm(deep_llm)
-                        current_llm_role = "deep"
-                        kicked_down = True
+                        tr.current_llm_role = "deep"
+                        tr.kicked_down = True
                 else:
-                    consecutive_errors = 0
+                    tr.consecutive_errors = 0
                     if (
-                        (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
-                        or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile", "override_mesh", "bake_pbr_maps", "import_forged_glb", "import_cell_glb"))
+                        (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert", "undo_edit"))
                         or (
                             t_name == "terminal"
                             and not _is_readonly_shell_cmd(str(args.get("command") or ""))
                         )
                     ):
-                        has_mutated_files = True
-                        _reset_exploration_budget(explored_files)
-                        readonly_action_streak = 0
-                        readonly_action_total = 0
-                        ro_nudges_sent = 0
+                        tr.has_mutated_files = True
+                        # Workspace changed: invalidate cached pre-mutation observations so verification re-runs fresh!
+                        tr.completed_action_signatures.clear()
+                        tr.completed_action_results.clear()
+                        tr.repeated_signature_counts.clear()
+                        tr.repeated_action_rejections = 0
+                        _reset_exploration_budget(tr.explored_files)
+                        tr.readonly_action_streak = 0
+                        tr.readonly_action_total = 0
+                        tr.ro_nudges_sent = 0
                         mut_p = str(args.get("path") or "").strip().replace("\\", "/")
-                        if mut_p and mut_p not in mutated_files:
-                            mutated_files.append(mut_p)
+                        if mut_p and mut_p not in tr.mutated_files:
+                            tr.mutated_files.append(mut_p)
                     if (
                         baton_enabled
-                        and current_llm_role == "deep"
-                        and not kicked_down
+                        and tr.current_llm_role == "deep"
+                        and not tr.kicked_down
                         and not is_plan_turn
                         and fast_llm.model != deep_llm.model
                         and conversation is not None
                         and cfg.get("routing_policy") in ("eco_flash", "auto")
                         and (
                             (t_name == "file_editor" and args.get("command") in ("create", "str_replace", "insert"))
-                            or (t_name == "oasis_engine" and args.get("command") in ("save_form", "revert_form", "update_cell_ref", "compile", "override_mesh", "bake_pbr_maps", "import_forged_glb", "import_cell_glb"))
+                            or (
+                                t_name == "terminal"
+                                and "oasis.cli" in str(args.get("command") or "")
+                                and not _is_readonly_shell_cmd(str(args.get("command") or ""))
+                            )
                         )
                     ):
                         conversation.switch_llm(fast_llm)
-                        current_llm_role = "fast"
+                        tr.current_llm_role = "fast"
 
             if (
                 eff_band == "assistant"
@@ -5797,7 +4991,7 @@ def run_coding_turn(
                 and out_text
                 and conversation is not None
             ):
-                assistant_media_output = out_text
+                tr.assistant_media_output = out_text
                 try:
                     conversation.pause()
                 except Exception:
@@ -5826,10 +5020,10 @@ def run_coding_turn(
                             }
                         )
 
-            recorded_pairs.extend(_build_tool_calls_pair(t_name, args, out_text[:1500], idx=len(recorded_pairs)))
+            tr.recorded_pairs.extend(_build_tool_calls_pair(t_name, args, out_text[:1500], idx=len(tr.recorded_pairs)))
             if on_progress is not None:
                 try:
-                    on_progress(list(recorded_pairs))
+                    on_progress(list(tr.recorded_pairs))
                 except Exception:
                     pass
 
@@ -5879,7 +5073,11 @@ def run_coding_turn(
                         eff_gear == "fast"
                         or (has_active_plan and not is_plan_turn and not cfg.get("is_local") and fast_llm.model != deep_llm.model)
                     ) else deep_llm
-                    current_llm_role = "fast" if active_llm is fast_llm else "deep"
+                    tr.current_llm_role = (
+                        "local"
+                        if cfg.get("is_local")
+                        else ("fast" if (fast_llm.model != deep_llm.model and active_llm is fast_llm) else "deep")
+                    )
                     callback_box = cached["callback_box"]
                     callback_box["fn"] = on_event
                     reused_conv = True
@@ -5907,10 +5105,24 @@ def run_coding_turn(
     except Exception:
         cancelled_sessions = set()
 
+    use_confirm_mutations = is_plan_turn or cfg["security_preset"] == "ask_always"
+
+    def _requires_action_confirmation(act_ev: ActionEvent) -> bool:
+        t_name = str(getattr(act_ev, "tool_name", "") or "")
+        if t_name in ("finish", "ask_user", "think"):
+            return False
+        sig = _action_signature(t_name, _summarize_action_args(t_name, getattr(act_ev, "action", None)))
+        if sig in tr.completed_action_signatures:
+            return True
+        if is_readonly_action(act_ev):
+            return False
+        return use_confirm_mutations
+
     run_entry: dict[str, Any] | None = None
     final_text = ""
     exec_status = ConversationExecutionStatus.FINISHED
     turn_failed_or_cancelled = False
+    _ctx_token = _ACTIVE_TURN_CONTEXT_TOKENS.set(turn_context_tokens)
     try:
         if reused_conv and conversation is not None:
             conversation.max_iteration_per_run = max_steps
@@ -5920,8 +5132,15 @@ def run_coding_turn(
                 pass
         else:
             conversation = Conversation(**conv_kwargs)
-        use_always_confirm = is_plan_turn or cfg["security_preset"] == "ask_always"
-        conversation.set_confirmation_policy(AlwaysConfirm() if use_always_confirm else NeverConfirm())
+        if hasattr(conversation, "set_security_analyzer"):
+            conversation.set_security_analyzer(
+                SanctuarySecurityAnalyzer(predicate=_requires_action_confirmation)
+            )
+            conversation.set_confirmation_policy(ConfirmRisky(threshold=SecurityRisk.HIGH))
+        else:
+            conversation.set_confirmation_policy(
+                AlwaysConfirm() if use_confirm_mutations else NeverConfirm()
+            )
 
         term_execs: list[Any] = []
         try:
@@ -5931,57 +5150,60 @@ def run_coding_turn(
                 term_execs.append(t_tool.executor)
         except Exception:
             pass
-        run_entry = {"conv": conversation, "cancel_event": cancel_event, "executors": term_execs}
+        run_entry = {
+            "conv": conversation,
+            "cancel_event": cancel_event,
+            "executors": term_execs,
+            "checkpoint_box": checkpoint_box,
+        }
         _register_run(session_id, run_entry)
         turn_msg = ((followup_instruction or "").strip() or clean_task) if reused_conv else clean_task
         conversation.send_message(turn_msg)
         _set_session_harness_state(session_id, "running")
-        step_count = 0
         transient_retries = 0
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
-            if agent_action_turns >= max_steps and not final_wrapup_attempted:
-                final_wrapup_attempted = True
+            if tr.agent_action_turns >= max_steps and not tr.final_wrapup_attempted:
+                tr.final_wrapup_attempted = True
                 _set_session_harness_state(session_id, "settling", detail="step limit wrap-up")
-                no_tool_nudge_pending = False
+                tr.no_tool_nudge_pending = False
                 if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                     conversation.state.execution_status = ConversationExecutionStatus.IDLE
                 conversation.max_iteration_per_run = 3
                 conversation.send_message(
-                    "Hard step limit reached. Stop analysis and call `finish` immediately. "
-                    "Use exactly this shape and no surrounding text: "
-                    "<function=finish><parameter=message>Completed work, verification status, and remaining work.</parameter></function>"
+                    (
+                        "Hard step limit reached. Stop analysis and call `finish` immediately. "
+                        "Use exactly this shape and no surrounding text: "
+                        "<function=finish><parameter=message>Completed work, verification status, and remaining work.</parameter></function>"
+                    )
+                    if cfg.get("is_local")
+                    else (
+                        "Hard step limit reached. Do NOT call any exploration or shell tools — "
+                        "call `finish` immediately with a concise summary of completed work, modified files, verification status, and remaining steps."
+                    )
                 )
                 continue
-            if agent_action_turns >= max_steps + 3:
+            if tr.agent_action_turns >= max_steps + 3:
                 exec_status = ConversationExecutionStatus.ERROR
-                last_error = f"Agent reached maximum step limit ({max_steps}) without calling finish."
+                tr.last_error = f"Agent reached maximum step limit ({max_steps}) without calling finish."
                 break
 
-            if not final_wrapup_attempted:
-                conversation.max_iteration_per_run = max(2, max_steps - agent_action_turns)
+            if not tr.final_wrapup_attempted:
+                conversation.max_iteration_per_run = max(2, max_steps - tr.agent_action_turns)
 
             try:
                 conversation.run()
             except Exception as run_exc:
                 is_timeout = _is_timeout_llm_error(run_exc)
                 is_overflow = _is_context_overflow_error(run_exc)
-                if is_timeout and current_llm_role == "deep":
-                    deep_timed_out = True
+                if is_timeout and tr.current_llm_role == "deep":
+                    tr.deep_timed_out = True
                 is_cancelled = cancel_event.is_set() or (session_id and session_id in cancelled_sessions)
-                if is_overflow and not overflow_recovery_attempted and not is_cancelled:
-                    overflow_recovery_attempted = True
+                if is_overflow and not tr.overflow_recovery_attempted and not is_cancelled:
+                    tr.overflow_recovery_attempted = True
                     _set_session_harness_state(
                         session_id,
                         "settling",
                         detail="context overflow recovery",
-                    )
-                    harness_hooks.run(
-                        "before_compact",
-                        {
-                            "session_id": session_id,
-                            "reason": "overflow",
-                            "turns": agent_action_turns,
-                        },
                     )
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
@@ -6011,7 +5233,7 @@ def run_coding_turn(
                         slept += chunk
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
-                        conversation_error_detail = ""
+                        tr.conversation_error_detail = ""
                     if is_timeout:
                         try:
                             conversation.condense()
@@ -6020,30 +5242,30 @@ def run_coding_turn(
                             pass
                     if (
                         transient_retries >= 1
-                        and current_llm_role == "deep"
+                        and tr.current_llm_role == "deep"
                         and fast_llm.model != deep_llm.model
                     ):
                         conversation.switch_llm(fast_llm)
-                        current_llm_role = "fast"
+                        tr.current_llm_role = "fast"
                     continue
                 if (
                     is_timeout
-                    and not final_wrapup_attempted
+                    and not tr.final_wrapup_attempted
                     and not is_cancelled
-                    and (len(recorded_pairs) > 0 or has_mutated_files or is_plan_turn)
+                    and (len(tr.recorded_pairs) > 0 or tr.has_mutated_files or is_plan_turn)
                 ):
-                    final_wrapup_attempted = True
+                    tr.final_wrapup_attempted = True
                     _set_session_harness_state(session_id, "settling", detail="timeout wrap-up")
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
-                        conversation_error_detail = ""
+                        tr.conversation_error_detail = ""
                     try:
                         conversation.condense()
                     except Exception:
                         pass
-                    if current_llm_role == "deep" and fast_llm.model != deep_llm.model:
+                    if tr.current_llm_role == "deep" and fast_llm.model != deep_llm.model:
                         conversation.switch_llm(fast_llm)
-                        current_llm_role = "fast"
+                        tr.current_llm_role = "fast"
                     conversation.max_iteration_per_run = 2
                     conversation.send_message(
                         "An upstream LLM timeout occurred after substantial progress. Do NOT call any exploration or shell tools — "
@@ -6056,81 +5278,68 @@ def run_coding_turn(
             if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
                 raise InterruptedError("Coding session cancelled by user request.")
 
-            harness_hooks.run(
-                "before_settle",
-                {
-                    "session_id": session_id,
-                    "status": str(getattr(exec_status, "value", exec_status) or "unknown"),
-                    "finish_called": finish_called,
-                    "tool_calls": total_tool_calls,
-                    "mutated_files": has_mutated_files,
-                    "turns": agent_action_turns,
-                },
-            )
-
             exec_status = conversation.state.execution_status
             if exec_status != ConversationExecutionStatus.ERROR:
                 transient_retries = 0
-            if assistant_media_output and exec_status == ConversationExecutionStatus.PAUSED:
-                final_text = assistant_media_output
+            if tr.assistant_media_output and exec_status == ConversationExecutionStatus.PAUSED:
+                final_text = tr.assistant_media_output
                 exec_status = ConversationExecutionStatus.FINISHED
                 break
-            if tool_cap_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
-                tool_cap_nudge_pending = False
-                ro_nudge_pending = False
-                final_wrapup_attempted = True
+            if tr.tool_cap_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                tr.tool_cap_nudge_pending = False
+                tr.ro_nudge_pending = False
+                tr.final_wrapup_attempted = True
                 _set_session_harness_state(session_id, "settling", detail="tool cap wrap-up")
-                if current_llm_role == "fast" and deep_llm.model != fast_llm.model:
+                if tr.current_llm_role == "fast" and deep_llm.model != fast_llm.model:
                     conversation.switch_llm(deep_llm)
-                    current_llm_role = "deep"
+                    tr.current_llm_role = "deep"
                 conversation.max_iteration_per_run = 3
                 conversation.send_message(
-                    f"Hard tool-call limit reached ({total_tool_calls}/{max_tool_calls}). Do NOT call any exploration or shell tools — "
+                    f"Hard tool-call limit reached ({tr.total_tool_calls}/{max_tool_calls}). Do NOT call any exploration or shell tools — "
                     "call `finish` immediately with a concise summary of the work completed, files modified, and what remains."
                 )
                 continue
-            if no_tool_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
-                no_tool_nudge_pending = False
-                no_tool_turn_streak = 0
-                no_tool_nudges_sent += 1
+            if tr.no_tool_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                tr.no_tool_nudge_pending = False
+                tr.no_tool_turn_streak = 0
+                tr.no_tool_nudges_sent += 1
                 conversation.send_message(
-                    "You made four model turns without a tool call. "
-                    "Call the next required tool now. If complete, emit exactly "
-                    "<function=finish><parameter=message>Completed work and verification status.</parameter></function>. "
-                    "Do not emit JSON, markdown fences, narration, or text around the function block."
+                    (
+                        "You made four model turns without a tool call. "
+                        "Call the next required tool now. If complete, emit exactly "
+                        "<function=finish><parameter=message>Completed work and verification status.</parameter></function>. "
+                        "Do not emit JSON, markdown fences, narration, or text around the function block."
+                    )
+                    if cfg.get("is_local")
+                    else (
+                        "You made four model turns without a tool call. "
+                        "Invoke the next required tool immediately, or call `finish` if the requested work is complete."
+                    )
                 )
                 continue
-            if ro_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
-                ro_nudge_pending = False
-                ro_nudges_sent += 1
+            if tr.ro_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
+                tr.ro_nudge_pending = False
+                tr.ro_nudges_sent += 1
                 conversation.send_message(
-                    f"Exploration budget reached ({len(explored_files)}/{exploration_file_limit} "
-                    f"files, {readonly_action_total} read-only calls). Stop reading. "
-                    "Apply the pinned next edit now; another read-only call will be rejected."
+                    f"You have inspected {len(tr.explored_files)} files ({tr.readonly_action_total} read-only calls). "
+                    "If you have enough evidence, apply the target edit or call `finish` with your root-cause diagnosis; "
+                    "otherwise inspect only the specific remaining file needed."
                 )
-                readonly_action_streak = 0
+                tr.readonly_action_streak = 0
                 continue
 
             if exec_status == ConversationExecutionStatus.ERROR:
                 if (
-                    _is_context_overflow_error(conversation_error_detail)
-                    and not overflow_recovery_attempted
+                    _is_context_overflow_error(tr.conversation_error_detail)
+                    and not tr.overflow_recovery_attempted
                 ):
-                    overflow_recovery_attempted = True
+                    tr.overflow_recovery_attempted = True
                     _set_session_harness_state(
                         session_id,
                         "settling",
                         detail="context overflow recovery",
                     )
-                    harness_hooks.run(
-                        "before_compact",
-                        {
-                            "session_id": session_id,
-                            "reason": "overflow",
-                            "turns": agent_action_turns,
-                        },
-                    )
-                    conversation_error_detail = ""
+                    tr.conversation_error_detail = ""
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
                     conversation.condense()
@@ -6139,18 +5348,18 @@ def run_coding_turn(
                         "without repeating completed actions."
                     )
                     continue
-                is_max_iters = "maximum iterations" in conversation_error_detail.lower()
+                is_max_iters = "maximum iterations" in tr.conversation_error_detail.lower()
                 if (
                     is_max_iters
-                    and not final_wrapup_attempted
+                    and not tr.final_wrapup_attempted
                     and eff_band == "coding"
-                    and (len(recorded_pairs) > 0 or has_mutated_files or is_plan_turn)
+                    and (len(tr.recorded_pairs) > 0 or tr.has_mutated_files or is_plan_turn)
                 ):
-                    final_wrapup_attempted = True
-                    conversation_error_detail = ""
-                    if current_llm_role == "fast" and deep_llm.model != fast_llm.model:
+                    tr.final_wrapup_attempted = True
+                    tr.conversation_error_detail = ""
+                    if tr.current_llm_role == "fast" and deep_llm.model != fast_llm.model:
                         conversation.switch_llm(deep_llm)
-                        current_llm_role = "deep"
+                        tr.current_llm_role = "deep"
                     conversation.max_iteration_per_run = 3
                     conversation.send_message(
                         "Step budget reached. Do NOT call any exploration or shell tools — call `finish` immediately "
@@ -6159,10 +5368,10 @@ def run_coding_turn(
                     continue
 
             if exec_status == ConversationExecutionStatus.STUCK:
-                if baton_enabled and current_llm_role == "fast" and not kicked_down:
+                if baton_enabled and tr.current_llm_role == "fast" and not tr.kicked_down:
                     conversation.switch_llm(deep_llm)
-                    current_llm_role = "deep"
-                    kicked_down = True
+                    tr.current_llm_role = "deep"
+                    tr.kicked_down = True
                     conversation.send_message(
                         "Execution got stuck on the fast model. Diagnose the root cause, verify carefully, and call `finish` with your response."
                     )
@@ -6190,36 +5399,28 @@ def run_coding_turn(
                             getattr(action, "action", None),
                         ),
                     )
-                    in completed_action_signatures
+                    in tr.completed_action_signatures
                 ]
                 if repeated:
-                    repeated_action_rejections += 1
-                    prior_result = completed_action_results.get(repeated[0][1], "")
-                    if repeated_action_rejections >= 2:
+                    rep_sig = repeated[0][1]
+                    sig_hits = tr.repeated_signature_counts.get(rep_sig, 0) + 1
+                    tr.repeated_signature_counts[rep_sig] = sig_hits
+                    tr.repeated_action_rejections += 1
+                    prior_result = tr.completed_action_results.get(rep_sig, "")
+                    if sig_hits >= 2 or tr.repeated_action_rejections >= 4:
                         conversation.reject_pending_actions(
                             _duplicate_action_rejection(prior_result, repeated=True)
                         )
                         exec_status = ConversationExecutionStatus.ERROR
-                        final_wrapup_attempted = True
-                        final_text = _format_repeated_action_stop(recorded_pairs)
-                        last_error = "Repeated action loop stopped after prior observation replay."
+                        tr.final_wrapup_attempted = True
+                        tr.stop_reason = "repeated_action_loop"
+                        final_text = _format_repeated_action_stop(tr.recorded_pairs)
+                        tr.last_error = "Repeated action loop stopped after prior observation replay."
                         break
                     conversation.reject_pending_actions(
                         _duplicate_action_rejection(prior_result)
                     )
                     continue
-                if (
-                    requires_workspace_mutation
-                    and len(explored_files) >= exploration_file_limit
-                ):
-                    readonly_pending = [act for act in pending if is_readonly_action(act)]
-                    if readonly_pending:
-                        conversation.reject_pending_actions(
-                            f"Exploration budget reached ({len(explored_files)}/{exploration_file_limit} "
-                            "files). The available files are sufficient. Do not inspect another file. "
-                            "Call file_editor to apply the pinned next implementation edit."
-                        )
-                        continue
                 mutating = [act for act in pending if not is_readonly_action(act)]
                 if not mutating:
                     continue
@@ -6243,6 +5444,7 @@ def run_coding_turn(
                 if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
                     raise InterruptedError("Coding session cancelled by user request.")
                 if not approved_all:
+                    tr.user_denied_execution = True
                     conversation.reject_pending_actions("User denied execution in LM-Sanctuary")
                 continue
 
@@ -6268,23 +5470,16 @@ def run_coding_turn(
                 eff_band == "coding"
                 and not is_plan_turn
                 and not subagent
-                and has_mutated_files
-                and not post_edit_verified
-                and not final_wrapup_attempted
+                and tr.has_mutated_files
+                and not tr.post_edit_verified
+                and not tr.final_wrapup_attempted
             ):
-                post_edit_verified = True
-                v_ok, v_out = _run_post_edit_verify(cwd, mutated_files)
+                tr.post_edit_verified = True
+                v_ok, v_out = _run_post_edit_verify(cwd, tr.mutated_files)
                 if not v_ok:
                     conversation.send_message(
                         "Post-edit verification failed (`scripts/verify.py`). Fix the failing check(s) below and call `finish`:\n\n"
                         + v_out[:3000]
-                    )
-                    continue
-                adv_issues = _run_adversarial_diff_review(cwd, clean_task, cfg)
-                if adv_issues:
-                    conversation.send_message(
-                        "Adversarial diff review flagged issues before `finish`. Verify and fix any valid issues, then call `finish`:\n\n"
-                        + adv_issues[:2000]
                     )
                     continue
 
@@ -6292,10 +5487,10 @@ def run_coding_turn(
             if (
                 not is_plan_turn
                 and "```sanctuary-plan" in final_text.lower()
-                and unfinished_exit_nudges < 2
-                and not final_wrapup_attempted
+                and tr.unfinished_exit_nudges < 2
+                and not tr.final_wrapup_attempted
             ):
-                unfinished_exit_nudges += 1
+                tr.unfinished_exit_nudges += 1
                 conversation.send_message(
                     "This is not `/plan` mode. Do not emit a `sanctuary-plan` block or ask for approval. "
                     "Complete the requested work with tool calls, then call `finish`."
@@ -6305,37 +5500,39 @@ def run_coding_turn(
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED
                 and requires_workspace_mutation
-                and not has_mutated_files
-                and unfinished_exit_nudges < 2
-                and not final_wrapup_attempted
+                and not tr.has_mutated_files
+                and not tr.user_denied_execution
+                and not (tr.unverified_finish_rejections >= 1 and tr.total_tool_calls > 0 and tr.finish_called and bool(final_text))
+                and tr.unfinished_exit_nudges < 1
+                and not tr.final_wrapup_attempted
             ):
-                unfinished_exit_nudges += 1
+                tr.unfinished_exit_nudges += 1
                 conversation.send_message(
-                    "The original objective requires a workspace change, but no edit or mutating "
-                    "command was observed. Resume the pinned next action and apply the change; "
-                    "do not finish with an audit summary."
+                    "This request expected a workspace change, and no edit or mutating command was observed yet. "
+                    "If an edit is still needed, apply it now; if your inspection proved no workspace edit is required, "
+                    "call `finish` explaining the root-cause diagnosis."
                 )
                 continue
             if (
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED
                 and requires_workspace_action
-                and not final_wrapup_attempted
-                and unfinished_exit_nudges < 2
+                and not tr.final_wrapup_attempted
+                and tr.unfinished_exit_nudges < 2
                 and (
-                    total_tool_calls == 0
+                    tr.total_tool_calls == 0
                     or (
-                        not finish_called
+                        not tr.finish_called
                         and (
-                            len(recorded_pairs) > 0
-                            or has_mutated_files
+                            len(tr.recorded_pairs) > 0
+                            or tr.has_mutated_files
                             or _looks_cut_off_text(final_text)
                         )
                     )
                 )
             ):
-                unfinished_exit_nudges += 1
-                if total_tool_calls == 0:
+                tr.unfinished_exit_nudges += 1
+                if tr.total_tool_calls == 0:
                     conversation.send_message(
                         "No workspace tool has been called. Do not describe commands or file changes as completed. "
                         "Issue the required tool call now, then call `finish` only after observing its result."
@@ -6349,16 +5546,27 @@ def run_coding_turn(
             if (
                 eff_band == "coding"
                 and exec_status == ConversationExecutionStatus.FINISHED
+                and not tr.user_denied_execution
                 and (
-                    (requires_workspace_action and total_tool_calls == 0)
-                    or (requires_workspace_mutation and not has_mutated_files)
+                    (requires_workspace_action and tr.total_tool_calls == 0)
+                    or (
+                        requires_workspace_mutation
+                        and not tr.has_mutated_files
+                        and not (
+                            tr.unverified_finish_rejections >= 1
+                            and tr.total_tool_calls > 0
+                            and tr.finish_called
+                            and bool(final_text)
+                        )
+                    )
                 )
             ):
                 exec_status = ConversationExecutionStatus.ERROR
+                tr.stop_reason = "no_tool_calls" if tr.total_tool_calls == 0 else "unverified_finish"
                 final_text = (
                     "Coding harness completed without a required workspace change; "
                     "no implementation edit is verified."
-                    + (f" Last tool outcome: {last_error}" if last_error else "")
+                    + (f" Last tool outcome: {tr.last_error}" if tr.last_error else "")
                     if requires_workspace_mutation
                     else "Coding harness produced no tool calls; no command, edit, commit, test, or push is verified."
                 )
@@ -6366,17 +5574,20 @@ def run_coding_turn(
             break
     except InterruptedError:
         turn_failed_or_cancelled = True
+        tr.stop_reason = "cancelled"
         raise
     except Exception as exc:
         turn_failed_or_cancelled = True
+        tr.stop_reason = f"exception:{type(exc).__name__}"
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             raise InterruptedError("Coding session cancelled by user request.") from exc
         if not cfg.get("is_local") and cfg.get("api_key") and _is_quota_error_text(str(exc)):
             v1_client.mark_quota_exhausted(cfg["api_key"])
-        if _is_transient_llm_error(exc) and (recorded_pairs or has_mutated_files):
-            return _format_partial_progress_on_error(exc, recorded_pairs, has_mutated_files=has_mutated_files), recorded_pairs
-        return f"Error: [OpenHands] {type(exc).__name__}: {exc}", recorded_pairs
+        if _is_transient_llm_error(exc) and (tr.recorded_pairs or tr.has_mutated_files):
+            return _format_partial_progress_on_error(exc, tr.recorded_pairs, has_mutated_files=tr.has_mutated_files), tr.recorded_pairs
+        return f"Error: [OpenHands] {type(exc).__name__}: {exc}", tr.recorded_pairs
     finally:
+        _ACTIVE_TURN_CONTEXT_TOKENS.reset(_ctx_token)
         callback_box["fn"] = None
         _in_temp_settings = bool(
             settings_path
@@ -6385,29 +5596,48 @@ def run_coding_turn(
         )
         if eff_band == "coding" and not subagent and not _in_temp_settings:
             try:
+                eff_stop = tr.stop_reason
+                if not eff_stop:
+                    if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
+                        eff_stop = "cancelled"
+                    elif tr.finish_called and exec_status == ConversationExecutionStatus.FINISHED:
+                        eff_stop = "finish_tool"
+                    elif exec_status == ConversationExecutionStatus.FINISHED:
+                        eff_stop = "direct_reply"
+                    elif tr.final_wrapup_attempted:
+                        eff_stop = "step_or_tool_limit"
+                    else:
+                        eff_stop = str(getattr(exec_status, "value", exec_status) or "unknown").lower()
                 _write_harness_log(
                     {
                         "ts": int(time.time()),
                         "session_id": str(session_id or "")[:64],
                         "routing_policy": str(cfg.get("routing_policy") or "auto"),
+                        "provider": "local" if cfg.get("is_local") else str(cfg.get("provider") or "custom"),
+                        "requested_gear": requested_gear or eff_gear,
+                        "effective_gear": "local" if cfg.get("is_local") else eff_gear,
+                        "model": str(cfg.get("raw_model") or active_llm.model or ""),
+                        "downshift_reason": downshift_reason,
                         "initial_role": initial_llm_role,
-                        "final_role": current_llm_role,
-                        "turns": int(agent_action_turns),
-                        "tool_calls": int(total_tool_calls),
-                        "ro_streak_max": int(max_ro_streak_seen),
-                        "no_tool_turn_streak_max": int(max_no_tool_turn_streak),
-                        "tool_errors": int(total_tool_errors),
-                        "duplicate_tool_call_ids": int(duplicate_tool_call_ids),
-                        "context_overflow_recovered": bool(overflow_recovery_attempted),
+                        "final_role": tr.current_llm_role,
+                        "turns": int(tr.agent_action_turns),
+                        "tool_calls": int(tr.total_tool_calls),
+                        "tool_counts": dict(tr.tool_counts),
+                        "ro_streak_max": int(tr.max_ro_streak_seen),
+                        "no_tool_turn_streak_max": int(tr.max_no_tool_turn_streak),
+                        "tool_errors": int(tr.total_tool_errors),
+                        "duplicate_tool_call_ids": int(tr.duplicate_tool_call_ids),
+                        "context_overflow_recovered": bool(tr.overflow_recovery_attempted),
                         "verified": (
-                            bool(post_edit_verified)
-                            if has_mutated_files
+                            bool(tr.post_edit_verified)
+                            if tr.has_mutated_files
                             else None
                         ),
                         "status": str(getattr(exec_status, "value", exec_status) or "unknown").lower(),
+                        "stop_reason": eff_stop,
                         "duration_s": round(time.monotonic() - turn_started_monotonic, 2),
-                        "mutated_files": bool(has_mutated_files),
-                        "error_tools": [[t, s] for t, s in error_signatures[:8]],
+                        "mutated_files": bool(tr.has_mutated_files),
+                        "error_tools": [[t, s] for t, s in tr.error_signatures[:8]],
                     }
                 )
             except Exception:
@@ -6421,7 +5651,7 @@ def run_coding_turn(
                 ConversationExecutionStatus.ERROR,
                 ConversationExecutionStatus.STUCK,
             ):
-                _set_session_harness_state(session_id, "error", detail=str(last_error or conversation_error_detail))
+                _set_session_harness_state(session_id, "error", detail=str(tr.last_error or tr.conversation_error_detail))
             else:
                 _set_session_harness_state(session_id, "settled")
         keep_cached = bool(
@@ -6456,153 +5686,68 @@ def run_coding_turn(
                         _CONV_CACHE.pop(session_id, None)
             _close_conv_quietly(conversation)
 
+        was_cancelled = bool(cancel_event.is_set() or (session_id and session_id in cancelled_sessions))
+        if was_cancelled:
+            if checkpoint_box["ckpt"] is not None:
+                rb = turn_checkpoint.restore_workspace_checkpoint(checkpoint_box["ckpt"], mid_turn=True)
+                if rb is not None:
+                    checkpoint_box["rollback"] = rb
+                    with _ACTIVE_LOCK:
+                        _LAST_ROLLBACK_RESULTS[session_id or "__default__"] = rb
+                    if session_id:
+                        _set_session_harness_state(
+                            session_id,
+                            "cancelled",
+                            detail=f"rolled back {rb['count']} file(s)",
+                        )
+        elif checkpoint_box["ckpt"] is not None:
+            if isinstance(checkpoint_sink, dict):
+                finalized_ckpt = turn_checkpoint.finalize_workspace_checkpoint(
+                    checkpoint_box["ckpt"],
+                    previous_ckpt=checkpoint_sink.get("previous_checkpoint"),
+                )
+                if finalized_ckpt is not None:
+                    checkpoint_sink["checkpoint"] = finalized_ckpt
+            else:
+                turn_checkpoint.discard_workspace_checkpoint(checkpoint_box["ckpt"])
+
     if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
         raise InterruptedError("Coding session cancelled by user request.")
 
     if exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK):
-        if final_wrapup_attempted and final_text:
-            return final_text, recorded_pairs
-        err_detail = final_text or conversation_error_detail or last_error or "Agent stopped before finishing."
+        if tr.final_wrapup_attempted and final_text:
+            return final_text, tr.recorded_pairs
+        if tr.final_wrapup_attempted and tr.has_mutated_files:
+            return (
+                _format_step_budget_handoff(
+                    tr.recorded_pairs,
+                    tr.mutated_files,
+                    max_steps=max_steps,
+                    total_tool_calls=tr.total_tool_calls,
+                    coding_preflight=coding_preflight if isinstance(coding_preflight, dict) else None,
+                ),
+                tr.recorded_pairs,
+            )
+        err_detail = final_text or tr.conversation_error_detail or tr.last_error or "Agent stopped before finishing."
+        if tr.final_wrapup_attempted and "maximum iterations" in err_detail.lower():
+            err_detail = (
+                f"Agent reached maximum iterations limit ({max_steps}) after "
+                f"{tr.total_tool_calls} tool calls without calling finish."
+            )
         if not cfg.get("is_local") and cfg.get("api_key") and _is_quota_error_text(err_detail):
             v1_client.mark_quota_exhausted(cfg["api_key"])
         return (
             f"Error: [OpenHands {exec_status.value}] {err_detail}",
-            recorded_pairs,
+            tr.recorded_pairs,
         )
     if not final_text:
-        if assistant_media_output:
-            return assistant_media_output, recorded_pairs
+        if tr.assistant_media_output:
+            return tr.assistant_media_output, tr.recorded_pairs
         return (
-            f"Error: [OpenHands {exec_status.value}] {conversation_error_detail or last_error or 'No final response produced before iteration limit.'}",
-            recorded_pairs,
+            f"Error: [OpenHands {exec_status.value}] {tr.conversation_error_detail or tr.last_error or 'No final response produced before iteration limit.'}",
+            tr.recorded_pairs,
         )
-    return final_text, recorded_pairs
+    return final_text, tr.recorded_pairs
 
 
 run_turn = run_coding_turn
-
-
-def _create_isolated_worktree(repo_root: str) -> tuple[str, str]:
-    """Create a temporary detached git worktree for `isolate=True`."""
-    wt_root = tempfile.mkdtemp(prefix="sanctuary_oh_wt_")
-    os.rmdir(wt_root)
-    proc = subprocess.run(
-        ["git", "-C", repo_root, "worktree", "add", "--detach", wt_root, "HEAD"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    if proc.returncode != 0:
-        return "", f"git worktree add failed: {(proc.stderr or proc.stdout).strip()}"
-    return wt_root, ""
-
-
-def _cleanup_isolated_worktree(repo_root: str, wt_root: str) -> str:
-    if not wt_root or not os.path.isdir(wt_root):
-        return ""
-    status = subprocess.run(
-        ["git", "-C", wt_root, "status", "--porcelain"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if status.returncode == 0 and (status.stdout or "").strip():
-        return wt_root
-    subprocess.run(
-        ["git", "-C", repo_root, "worktree", "remove", "--force", wt_root],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    return ""
-
-
-def delegate_coding(
-    task: str = "",
-    instruction: str = "",
-    path: str = "",
-    model: str = "auto",
-    subagent: str = "",
-    resume: bool = True,
-    isolate: bool = False,
-    **kwargs: Any,
-) -> str:
-    """Delegate a coding task to the in-process OpenHands harness (with optional isolated git worktree)."""
-    from sanctuary.tools import tools as tools_mod
-
-    clean_task = str(task or instruction or kwargs.get("prompt") or "").strip()
-    if not clean_task:
-        return "Error: `task` / `instruction` must not be empty when calling delegate_coding."
-
-    session_id = tools_mod.current_session_id.get()
-    repo_root, _, _ = tools_mod.resolve_coding_workspace(path)
-    target_path = path
-    wt_root = ""
-    if isolate:
-        wt_root, wt_err = _create_isolated_worktree(repo_root)
-        if wt_err:
-            return f"Error: {wt_err}"
-        target_path = wt_root
-        try:
-            (Path(wt_root) / "PLAN.md").write_text(f"# Worker Task\n\n{clean_task}\n", encoding="utf-8")
-        except Exception:
-            pass
-
-    merge_note = ""
-    try:
-        final_text, _ = run_coding_turn(
-            clean_task,
-            session_id=session_id,
-            path=target_path,
-            model=model,
-            subagent=subagent,
-        )
-        if wt_root:
-            try:
-                for artifact in ("PLAN.md", "DIFF_REVIEW.md"):
-                    art_p = Path(wt_root) / artifact
-                    if art_p.is_file():
-                        art_p.unlink()
-                diff_proc = subprocess.run(
-                    ["git", "-C", wt_root, "diff", "--no-color"],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                patch_txt = diff_proc.stdout or ""
-                if patch_txt.strip():
-                    (Path(wt_root) / "DIFF_REVIEW.md").write_text(
-                        f"# Worktree Diff Review\n\n```diff\n{patch_txt[:24000]}\n```\n",
-                        encoding="utf-8",
-                    )
-                    chk = subprocess.run(
-                        ["git", "-C", repo_root, "apply", "--check", "-"],
-                        input=patch_txt,
-                        capture_output=True,
-                        text=True,
-                        timeout=15,
-                    )
-                    if chk.returncode == 0:
-                        app = subprocess.run(
-                            ["git", "-C", repo_root, "apply", "-"],
-                            input=patch_txt,
-                            capture_output=True,
-                            text=True,
-                            timeout=15,
-                        )
-                        if app.returncode == 0:
-                            (Path(wt_root) / "DIFF_REVIEW.md").unlink(missing_ok=True)
-                            subprocess.run(["git", "-C", wt_root, "checkout", "--", "."], capture_output=True, timeout=10)
-                            merge_note = "\n\n[Worktree diff cleanly merged into workspace.]"
-                    else:
-                        merge_note = f"\n\n[Worktree merge conflict; diff preserved at {wt_root}/DIFF_REVIEW.md]"
-            except Exception as merge_exc:
-                merge_note = f"\n\n[Worktree merge skipped: {merge_exc}]"
-        return final_text + merge_note
-    except InterruptedError:
-        return "Coding job cancelled by user request."
-    finally:
-        if wt_root:
-            kept = _cleanup_isolated_worktree(repo_root, wt_root)
-            if kept:
-                print(f"[OpenHands] Preserved dirty isolated worktree: {kept}", flush=True)

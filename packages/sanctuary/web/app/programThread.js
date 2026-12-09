@@ -534,7 +534,7 @@ export function mountProgramThread(containerEl, {
     }
     const touchedOasis = calls.some((tc) => {
       if (!tc || tc.type === 'response' || tc.type === 'result') return false;
-      if (tc.name === 'oasis_engine') return true;
+      if (tc.name === 'oasis_body' || tc.name === 'oasis_engine') return true;
       if (tc.name === 'file_editor' || tc.name === 'terminal') {
         const argText = JSON.stringify(tc.args || {});
         return argText.includes('oasis') || argText.includes('.oes') || argText.includes('.opak');
@@ -553,6 +553,14 @@ export function mountProgramThread(containerEl, {
           split: Boolean(tc.args.split),
         });
       }
+    }
+  }
+
+  function handleRollbackClientActions(res) {
+    const rb = res?.rolled_back;
+    if (!rb || typeof rb !== 'object') return;
+    if (rb.oasis_restored) {
+      dispatchClientActionOnce(new Set(), { type: 'refresh_oasis_ck' });
     }
   }
 
@@ -625,7 +633,8 @@ export function mountProgramThread(containerEl, {
     abortController?.abort();
     const runCancel = async () => {
       try {
-        await cancelChat(currentSessionId, { timeoutMs: 5000 }).catch(() => null);
+        const cancelRes = await cancelChat(currentSessionId, { timeoutMs: 8000 }).catch(() => null);
+        handleRollbackClientActions(cancelRes);
       } finally {
         stopReattachedMonitor();
         setBusy(false);
@@ -1050,11 +1059,12 @@ export function mountProgramThread(containerEl, {
         await removeQueuedTurn(currentProgramId, currentSessionId, msg.id);
         if (connectionStore.get().mode === 'online') {
           try {
-            await deleteMessage({
+            const delRes = await deleteMessage({
               program_id: currentProgramId,
               session_id: currentSessionId,
               msg_id: msg.id,
             });
+            handleRollbackClientActions(delRes);
           } catch (err) {
             if (err?.status !== 404) throw err;
           }

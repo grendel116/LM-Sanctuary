@@ -4,20 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-_ASSISTANT_TOOL_SKILLS = frozenset({
-    "web_browsing",
-    "portrait_generation",
-    "quest_system",
-    "log_journaling",
-    "music_discovery",
-    "feed_tuning",
-    "oasis-embodiment",
-})
-_STORY_TOOL_SKILLS = frozenset({
-    "portrait_generation",
-    "log_journaling",
-})
-
 TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
     "coding_intent": (
         "Edit this file in the repository, fix the bug in the codebase, and run the unit tests.",
@@ -246,10 +232,6 @@ class TransmissionController:
         self.is_continuation = bool(is_continuation)
 
         self.coding_engaged = False
-        self.assistant_engaged = any(
-            s in (_STORY_TOOL_SKILLS if self.active_story_mode else _ASSISTANT_TOOL_SKILLS)
-            for s in self.matched_skills
-        )
         self.web_engaged = bool(has_active_research)
         self.kickdown = bool(prior_tool_error)
         self.throttle_tier: str | None = None
@@ -531,12 +513,12 @@ class TransmissionController:
                 engine_load=engine_load,
             )
 
-        if self.throttle_tier == "fast" or self.web_engaged or (tool_band == "assistant" and self.routing_policy != "local_only"):
+        if self.throttle_tier == "fast" or self.web_engaged:
             return ShiftDecision(
                 gear="fast",
                 tool_band=tool_band,
                 phase="cruising",
-                reason=self.throttle_reason or ("assistant_tools" if tool_band == "assistant" else "web_research"),
+                reason=self.throttle_reason or "web_research",
                 engine_load=engine_load,
             )
 

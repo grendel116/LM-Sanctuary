@@ -1499,6 +1499,14 @@ export function mirrorAnimationLR() {
           time_s: Number(k.time_s || 0),
           rot_deg: [Number(rd[0] || 0), -Number(rd[1] || 0), -Number(rd[2] || 0)],
         };
+        if (Array.isArray(k.rot_quat) && k.rot_quat.length === 4) {
+          out.rot_quat = [
+            Number(k.rot_quat[0] || 0),
+            -Number(k.rot_quat[1] || 0),
+            -Number(k.rot_quat[2] || 0),
+            Number(k.rot_quat[3] ?? 1),
+          ];
+        }
         if (Array.isArray(k.pos_offset)) {
           out.pos_offset = [-Number(k.pos_offset[0] || 0), Number(k.pos_offset[1] || 0), Number(k.pos_offset[2] || 0)];
         }
