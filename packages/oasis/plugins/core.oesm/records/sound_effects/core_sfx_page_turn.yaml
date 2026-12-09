@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2591
+editor_id: core:sfx_page_turn
+data:
+  clip_path: sound/effects/page_turn.wav
+  pitch_jitter: 0.05
+  max_distance_m: 14.0
+  volume: 0.52
+  category: page_turn

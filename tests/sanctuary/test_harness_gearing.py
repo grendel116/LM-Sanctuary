@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import requests
+
 os.environ.setdefault("AUTO_START_LOCAL_LLM", "false")
 os.environ.setdefault("SANCTUARY_SKIP_PREWARM", "true")
 
@@ -295,6 +297,44 @@ class HarnessGearingTests(unittest.TestCase):
                 ):
                     with self.assertRaises(RuntimeError):
                         v1_client.chat_completion_step([{"role": "user", "content": "Hi"}], tier="deep")
+
+    def test_v1_client_retries_premature_stream_termination(self):
+        cfg = {
+            "base_url": "https://api.example.com/v1",
+            "api_key": "sk-test",
+            "provider": "custom",
+            "routing_policy": "auto",
+        }
+        model_info = {
+            "max_output_tokens": 2048,
+            "output_uncapped": False,
+            "supports_reasoning_effort": False,
+        }
+        failed = MagicMock(status_code=200, headers={"Content-Type": "text/event-stream"})
+        failed.iter_lines.side_effect = requests.exceptions.ChunkedEncodingError(
+            "Response ended prematurely"
+        )
+        recovered = MagicMock(status_code=200, headers={"Content-Type": "text/event-stream"})
+        recovered.iter_lines.return_value = iter([
+            'data: {"choices":[{"delta":{"content":"Recovered"},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ])
+
+        with (
+            patch.object(v1_client, "get_v1_settings", return_value=cfg),
+            patch.object(v1_client, "get_v1_model_info", return_value=model_info),
+            patch.object(v1_client, "_STREAM_RETRY_DELAYS", (0.0,)),
+            patch("requests.post", side_effect=[failed, recovered]) as post,
+        ):
+            result = v1_client.chat_completion_step(
+                [{"role": "user", "content": "Describe this image"}],
+                model="vision-model",
+                tier="vision",
+            )
+
+        self.assertEqual(result["content"], "Recovered")
+        self.assertEqual(post.call_count, 2)
+        failed.close.assert_called_once()
 
     def test_runner_single_gear_never_falls_back_to_local_on_cloud_error(self):
         runner = BaseProgramRunner.__new__(BaseProgramRunner)
@@ -2386,7 +2426,7 @@ class HarnessGearingTests(unittest.TestCase):
         # 1. Skill scoping: Oasis Form/animation prompts on local gear disable web/subagent skill noise
         disabled_oasis_local = openhands_harness.compute_disabled_project_skills(
             repo_root,
-            "Create or revise the Oasis Object Form core:object_basalt_pillar and animation in parallel",
+            "Create or revise the Oasis Object Form sanctuary:object_basalt_pillar and animation in parallel",
             is_local=True,
         )
         self.assertIn("modern-web-guidance", disabled_oasis_local)
@@ -2405,7 +2445,7 @@ class HarnessGearingTests(unittest.TestCase):
         pillar_dir = ws / "packages" / "oasis" / "plugins" / "staging.oesl" / "records" / "objects"
         pillar_dir.mkdir(parents=True)
         pillar_yaml = pillar_dir / "core_object_basalt_pillar.yaml"
-        pillar_yaml.write_text("record_type: Object\noverride: core:object_basalt_pillar\n", encoding="utf-8")
+        pillar_yaml.write_text("record_type: Object\noverride: sanctuary:object_basalt_pillar\n", encoding="utf-8")
         target_py = ws / "pillar_gen.py"
         target_py.write_text("READY = False\n", encoding="utf-8")
 
@@ -2413,7 +2453,7 @@ class HarnessGearingTests(unittest.TestCase):
             [],
             {
                 "coding_preflight": {
-                    "objective": "Revise core:object_basalt_pillar",
+                    "objective": "Revise sanctuary:object_basalt_pillar",
                     "files": [
                         "packages/oasis/plugins/staging.oesl/records/object",
                         "packages/oasis/engine/plugins/core.oesm",
@@ -2422,7 +2462,7 @@ class HarnessGearingTests(unittest.TestCase):
                     ],
                 }
             },
-            objective_fallback="Revise core:object_basalt_pillar",
+            objective_fallback="Revise sanctuary:object_basalt_pillar",
             cwd=str(ws),
         )
         self.assertNotIn("records/object,", handoff)
@@ -2501,7 +2541,7 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(ws), "", "")),
             ):
                 out_ok, _ = openhands_harness.run_coding_turn(
-                    "Update pillar_gen.py for core:object_basalt_pillar",
+                    "Update pillar_gen.py for sanctuary:object_basalt_pillar",
                     session_id="local_non_consec",
                     gear="local",
                     path=str(ws),

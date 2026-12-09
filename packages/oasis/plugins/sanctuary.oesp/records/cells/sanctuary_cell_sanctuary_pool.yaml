@@ -1,0 +1,463 @@
+record_type: Cell
+local_id: 768
+editor_id: sanctuary:cell_sanctuary_pool
+data:
+  interior: true
+  ambient_temp_k: 294.15
+  weather: sanctuary:weather_still_sanctuary
+  location_grade: sanctuary:grade_sanctuary_serenity
+  bounds_m:
+  - 14.0
+  - 6.0
+  - 14.0
+  water_pool:
+    center:
+    - 0.0
+    - -0.55
+    - 0.0
+    size:
+    - 6.0
+    - 1.1
+    - 6.0
+    temp_k: 301.15
+    clarity: 0.92
+    initial_fill: 1.0
+  soundscape: sanctuary:soundscape_sanctuary_pool
+  placed_refs:
+  - ref_id: floor_01
+    base: sanctuary:object_stone_chamber_floor
+    position:
+    - 0.0
+    - -0.2
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: pillar_nw
+    base: sanctuary:object_basalt_pillar
+    position:
+    - -5.25
+    - 0.0
+    - -5.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: pillar_ne
+    base: sanctuary:object_basalt_pillar
+    position:
+    - 5.25
+    - 0.0
+    - -5.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: pillar_sw
+    base: sanctuary:object_basalt_pillar
+    position:
+    - -5.25
+    - 0.0
+    - 5.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: pillar_se
+    base: sanctuary:object_basalt_pillar
+    position:
+    - 5.25
+    - 0.0
+    - 5.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: cushion_north
+    base: sanctuary:item_plush_cushion
+    position:
+    - -1.5
+    - 0.12
+    - -3.55
+    rotation_deg:
+    - 0.0
+    - 24.0
+    - 0.0
+    scale: 1.1
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: lounge_north
+    base: sanctuary:object_lounge
+    position:
+    - 0.0
+    - 0.38
+    - -4.75
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: silk_wrap_01
+    base: sanctuary:item_silk_sanctuary_wrap
+    position:
+    - 0.75
+    - 0.52
+    - -4.5
+    rotation_deg:
+    - 0.0
+    - -14.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: menorah_side_table
+    base: sanctuary:object_side_table
+    position:
+    - -1.75
+    - 0.0
+    - -4.75
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: menorah_north
+    base: sanctuary:item_candle_menorah
+    position:
+    - -1.75
+    - 0.56
+    - -4.75
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: door_interior_castle
+    base: sanctuary:object_stone_door
+    position:
+    - 0.0
+    - 0.0
+    - 6.75
+    rotation_deg:
+    - 0.0
+    - 180.0
+    - 0.0
+    scale: 0.9
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: cushion_west
+    base: sanctuary:item_plush_cushion
+    position:
+    - -3.75
+    - 0.12
+    - 0.5
+    rotation_deg:
+    - 0.0
+    - 82.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: cushion_east
+    base: sanctuary:item_plush_cushion
+    position:
+    - 3.75
+    - 0.12
+    - -0.25
+    rotation_deg:
+    - 0.0
+    - -75.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_nw
+    base: sanctuary:object_ember_brazier
+    position:
+    - -4.25
+    - 0.525
+    - -4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_ne
+    base: sanctuary:object_ember_brazier
+    position:
+    - 4.25
+    - 0.525
+    - -4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_sw
+    base: sanctuary:object_ember_brazier
+    position:
+    - -4.25
+    - 0.525
+    - 4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_se
+    base: sanctuary:object_ember_brazier
+    position:
+    - 4.25
+    - 0.525
+    - 4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: display_mount_north
+    base: sanctuary:object_display_mount
+    position:
+    - 0.0
+    - 1.8
+    - -8.0
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: warhammer_display
+    base: core:item_runed_warhammer
+    position:
+    - 0.0
+    - 1.8
+    - -8.0
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: display_mount_west
+    base: sanctuary:object_display_mount
+    position:
+    - -8.0
+    - 1.8
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - 90.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: display_mount_east
+    base: sanctuary:object_display_mount
+    position:
+    - 8.0
+    - 1.8
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - -90.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: short_sword_display
+    base: core:item_short_sword
+    position:
+    - -8.0
+    - 1.8
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - 90.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: recurve_bow_display
+    base: core:item_recurve_bow
+    position:
+    - 8.0
+    - 1.8
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - -90.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: pool_glow_01
+    base: sanctuary:light_pool_glow
+    position:
+    - 0.0
+    - 0.22
+    - 0.0
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: sebile_01
+    base: sanctuary:actor_sebile
+    position:
+    - 0.0
+    - 0.0
+    - -3.16
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 0.95
+    posture: sitting_poolside
+    body_morphs:
+      Luscious: 0.42
+      Regular: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: visitor_01
+    base: core:actor_visitor
+    position:
+    - 0.0
+    - 0.0
+    - 4.25
+    rotation_deg:
+    - 0.0
+    - 180.0
+    - 0.0
+    scale: 1.0
+    posture: standing
+    body_morphs:
+      Heroic: 0.3
+      Large: 0.0
+      Muscular: 0.0
+      Regular: 0.0
+      Small: 1.0
+      Toned: 0.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: aegis_shield_display
+    base: core:item_aegis_shield
+    position:
+    - 1.0
+    - 0.28
+    - -5.25
+    rotation_deg:
+    - 25.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: quiver_nw
+    base: core:item_wooden_arrow_quiver
+    position:
+    - -6.05
+    - 0.0
+    - -6.05
+    rotation_deg:
+    - 12.0
+    - 42.0
+    - 6.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  world_origin_m:
+  - 0.0
+  - 0.0
+  - 0.0
+  linked_cells: []

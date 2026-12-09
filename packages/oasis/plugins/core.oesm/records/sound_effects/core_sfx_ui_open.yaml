@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2588
+editor_id: core:sfx_ui_open
+data:
+  clip_path: sound/effects/ui_open.wav
+  pitch_jitter: 0.02
+  max_distance_m: 12.0
+  volume: 0.38
+  category: ui_open

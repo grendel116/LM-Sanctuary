@@ -1,0 +1,17 @@
+record_type: Substance
+local_id: 2050
+editor_id: core:substance_sand
+data:
+  definition:
+    state: granular
+    density_kg_m3: 1600.0
+    color_rgba:
+    - 0.84
+    - 0.74
+    - 0.52
+    - 1.0
+    particle_radius_m: 0.05
+    material_mg_per_liter:
+      Si: 1600000
+    friction_angle_deg: 34.0
+    cohesion: 0.05

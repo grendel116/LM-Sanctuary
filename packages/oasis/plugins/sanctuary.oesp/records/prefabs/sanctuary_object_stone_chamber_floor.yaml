@@ -1,0 +1,126 @@
+record_type: Prefab
+local_id: 257
+editor_id: sanctuary:object_stone_chamber_floor
+data:
+  building_role: floor
+  collision_flags: 64
+  tile_span:
+  - 7
+  - 7
+  mesh_archetype: chamber_floor
+  mesh_path: meshes/forged/object_stone_chamber_floor_cf33d302.glb
+  dimensions_m:
+  - 17.22
+  - 7.48
+  - 16.03
+  parts:
+    slab:
+      material_mg:
+        AlSi: 120000000
+        Ca: 20000000
+        Si: 40000000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.24
+      - 0.25
+      - 0.31
+      diffuse_map: textures/forged/stone_chamber_diffuse.png
+      normal_map: textures/forged/stone_chamber_normal.png
+      pbr_map: textures/forged/stone_chamber_pbr.png
+    stone_rim:
+      material_mg:
+        Ca: 35000000
+        Si: 15000000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.28
+      - 0.3
+      - 0.36
+    walls_and_vault:
+      material_mg:
+        AlSi: 180000000
+        Ca: 45000000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.2
+      - 0.21
+      - 0.27
+  activators: []
+  scripts:
+  - id: core:sit
+    params:
+      id: seat_north_west
+      offset:
+      - -0.78
+      - 0.39
+      - -3.16
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      id: seat_north
+      offset:
+      - 0.0
+      - 0.39
+      - -3.16
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      id: seat_north_east
+      offset:
+      - 0.78
+      - 0.39
+      - -3.16
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      facing_yaw_deg: 180.0
+      id: seat_south_west
+      offset:
+      - -0.78
+      - 0.39
+      - 3.16
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      facing_yaw_deg: 180.0
+      id: seat_south
+      offset:
+      - 0.0
+      - 0.39
+      - 3.16
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      facing_yaw_deg: 180.0
+      id: seat_south_east
+      offset:
+      - 0.78
+      - 0.39
+      - 3.16
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      facing_yaw_deg: 90.0
+      id: seat_west
+      offset:
+      - -3.16
+      - 0.39
+      - 0.0
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge
+  - id: core:sit
+    params:
+      facing_yaw_deg: -90.0
+      id: seat_east
+      offset:
+      - 3.16
+      - 0.39
+      - 0.0
+      posture: sitting_poolside
+      prompt: Sit on Pool Ledge

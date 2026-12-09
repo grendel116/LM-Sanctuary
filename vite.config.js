@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,15 +74,23 @@ function sanctuaryShellAssetsPlugin() {
       const swSrcPath = path.join(SHELL_WEB_DIR, 'sw.js');
       if (fs.existsSync(swSrcPath)) {
         const assets = ['./', ...collectRelativeAssets(DIST_WEB_DIR).sort()];
+        const assetDigest = crypto
+          .createHash('sha256')
+          .update(assets.join('\n'))
+          .digest('hex')
+          .slice(0, 8);
         const swTemplate = fs.readFileSync(swSrcPath, 'utf8');
         const assetListLiteral = `export const APP_SHELL_ASSETS = [\n${assets.map((a) => `  '${a}',`).join('\n')}\n];`;
-        const updatedSw = swTemplate.replace(
-          /export const APP_SHELL_ASSETS = \[[\s\S]*?\];/,
-          assetListLiteral
-        );
-        if (updatedSw !== swTemplate) {
-          fs.writeFileSync(path.join(DIST_WEB_DIR, 'sw.js'), updatedSw, 'utf8');
-        }
+        const updatedSw = swTemplate
+          .replace(
+            /export const CACHE_NAME = '[^']+';/,
+            `export const CACHE_NAME = 'sanctuary-shell-v124-${assetDigest}';`
+          )
+          .replace(
+            /export const APP_SHELL_ASSETS = \[[\s\S]*?\];/,
+            assetListLiteral
+          );
+        fs.writeFileSync(path.join(DIST_WEB_DIR, 'sw.js'), updatedSw, 'utf8');
       }
     },
   };

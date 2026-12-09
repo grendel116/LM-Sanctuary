@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2576
+editor_id: core:sfx_barefoot_step
+data:
+  clip_path: sound/effects/barefoot_slap.wav
+  pitch_jitter: 0.035
+  max_distance_m: 14.0
+  volume: 0.22
+  category: footstep

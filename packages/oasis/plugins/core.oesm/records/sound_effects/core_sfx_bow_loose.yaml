@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2580
+editor_id: core:sfx_bow_loose
+data:
+  clip_path: sound/effects/bow_twang.wav
+  pitch_jitter: 0.06
+  max_distance_m: 28.0
+  volume: 0.7
+  category: bow

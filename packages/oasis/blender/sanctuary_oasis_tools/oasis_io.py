@@ -30,7 +30,7 @@ def read_opak_records(repo_root: Path) -> list[dict[str, Any]]:
 def _enabled_plugin_paths(repo_root: Path) -> list[Path]:
     plugins_dir = repo_root / "packages" / "oasis" / "plugins"
     lo_path = plugins_dir / "loadorder.yaml"
-    defaults = [plugins_dir / "core.oesm", plugins_dir / "sanctuary.oesp", plugins_dir / "staging.oesl"]
+    defaults = [plugins_dir / "core.oesm", plugins_dir / "sanctuary.oesp"]
     if not lo_path.is_file():
         return [p for p in defaults if p.is_dir()]
     out: list[Path] = []
@@ -54,6 +54,32 @@ def _enabled_plugin_paths(repo_root: Path) -> list[Path]:
         if cand.is_dir():
             out.append(cand)
     return out or [p for p in defaults if p.is_dir()]
+
+
+def resolve_active_plugin_dir(repo_root: Path, blend_filepath: str = "") -> Path:
+    """Resolve the plugin folder owning `blend_filepath`, or `active_plugin` from loadorder.yaml."""
+    plugins_dir = repo_root / "packages" / "oasis" / "plugins"
+    if blend_filepath:
+        bp = Path(blend_filepath).resolve()
+        try:
+            rel = bp.relative_to(plugins_dir.resolve())
+            if rel.parts and rel.parts[0].endswith((".oesm", ".oesp", ".oesl")):
+                cand = plugins_dir / rel.parts[0]
+                if cand.is_dir():
+                    return cand
+        except ValueError:
+            pass
+    lo_path = plugins_dir / "loadorder.yaml"
+    if lo_path.is_file():
+        for raw in lo_path.read_text(encoding="utf-8").splitlines():
+            s = raw.split("#", 1)[0].strip()
+            if s.startswith("active_plugin:"):
+                ap = str(_parse_scalar_or_vec(s.split(":", 1)[1]) or "").strip()
+                if ap and (plugins_dir / ap).is_dir():
+                    return plugins_dir / ap
+    enabled = _enabled_plugin_paths(repo_root)
+    non_core = [p for p in enabled if not p.name.endswith(".oesm")]
+    return (non_core[-1] if non_core else (enabled[-1] if enabled else plugins_dir / "sanctuary.oesp"))
 
 
 def resolve_vfs_file(repo_root: Path, virtual_path: str) -> Path | None:
@@ -322,12 +348,7 @@ def list_animation_clips(plugins_dir: Path) -> list[dict[str, Any]]:
             return sorted(clips, key=lambda d: (str(d.get("category", "")), str(d["clip_name"])))
 
     by_name: dict[str, dict[str, Any]] = {}
-    search_dirs = [
-        plugins_dir / "core.oesm" / "records" / "animations",
-        plugins_dir / "sanctuary.oesp" / "records" / "animations",
-        plugins_dir / "staging.oesl" / "records" / "animations",
-        plugins_dir / "staging.oesl" / "records" / "objects",
-    ]
+    search_dirs = [p / "records" / "animations" for p in _enabled_plugin_paths(repo_root)]
     for anim_dir in search_dirs:
         if not anim_dir.is_dir():
             continue
@@ -435,13 +456,15 @@ def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_na
     is_shield = weapon_class == "shield"
     use_left_hand = ("_lh_" in clip_name) or (weapon_class == "bow") or is_shield or (equip_slot == "left_hand")
     mirror_grip_yz = bool(use_left_hand and weapon_class != "bow" and not is_shield)
-    attach_bone = "Forearm.L" if is_shield else ("Hand.L" if use_left_hand else "WeaponHand.R")
+    attach_bone = "ShieldNode.L" if is_shield else ("EquipNode.L" if use_left_hand else "EquipNode.R")
     legacy_arm_offset = (
         [0.055, -0.13, 0.0]
         if is_shield
-        else ([0.0, -0.04, 0.04] if (use_left_hand and weapon_class != "bow") else [0.0, 0.0, 0.0])
+        else [0.0, 0.0, 0.0]
     )
     arm_offset = [float(v) for v in (pickup_act.get("attach_offset") or legacy_arm_offset)]
+    a_deg = pickup_act.get("attach_euler_deg") or [0.0, 0.0, 0.0]
+    attach_euler_deg = [float(a_deg[0]), float(a_deg[1]), float(a_deg[2])]
     g_deg = pickup_act.get("grip_euler_deg") or [90.0, 0.0, 0.0]
     grip_euler_deg = (
         [float(g_deg[0]), -float(g_deg[1]), -float(g_deg[2])]
@@ -467,6 +490,7 @@ def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_na
         "mesh_disk_path": mesh_disk_path,
         "attach_bone": attach_bone,
         "arm_offset": arm_offset,
+        "attach_euler_deg": attach_euler_deg,
         "grip_euler_deg": grip_euler_deg,
         "mirror_grip_yz": mirror_grip_yz,
         "grip_offset": grip_offset,
@@ -597,7 +621,9 @@ def write_animation_override_yaml(
             if po and (abs(po[0]) > 1e-4 or abs(po[1]) > 1e-4 or abs(po[2]) > 1e-4):
                 parts.append(f"pos_offset: [{po[0]:.4f}, {po[1]:.4f}, {po[2]:.4f}]")
             lines.append(f'{prefix}    - {{ {", ".join(parts)} }}')
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temp_path = out_path.with_suffix(f"{out_path.suffix}.tmp")
+    temp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temp_path.replace(out_path)
 
 
 def _yaml_scalar(v: Any) -> str:
@@ -610,67 +636,43 @@ def _yaml_scalar(v: Any) -> str:
     return f'"{v}"'
 
 
+def _resolve_target_plugin_dir(repo_root: Path, plugin_dir: Path | None = None, blend_filepath: str = "") -> Path:
+    if plugin_dir is not None:
+        return Path(plugin_dir)
+    return resolve_active_plugin_dir(repo_root, blend_filepath)
+
+
+def _plugin_manifest_id(plugin_dir: Path) -> str:
+    mpath = plugin_dir / "plugin.yaml"
+    if mpath.is_file():
+        for raw in mpath.read_text(encoding="utf-8").splitlines():
+            s = raw.split("#", 1)[0].strip()
+            if s.startswith("id:"):
+                return str(_parse_scalar_or_vec(s.split(":", 1)[1]) or "").strip()
+    return plugin_dir.stem
+
+
 def write_weapon_grip_override(
     repo_root: Path,
     weapon_editor_id: str,
     equip_script_id: str,
     attach_offset: list[float],
     grip_euler_deg: list[float],
+    plugin_dir: Path | None = None,
 ) -> Path:
-    """Write an Item override in staging.oesl patching the equip script params.
-
-    forge-pack replaces arrays wholesale on merge, so the override must carry the
-    full scripts array with the target script's params deep-merged from world.opak.
-    """
+    """Write an Item override or in-place update in the active/owning plugin patching equip script params."""
     clean_weapon = str(weapon_editor_id or "").strip()
     clean_script = str(equip_script_id or "").strip()
     if not clean_weapon or not clean_script:
         raise ValueError("weapon_editor_id and equip_script_id must not be empty")
-    records = read_opak_records(repo_root)
-    weap_rec = next((r for r in records if r.get("editor_id") == clean_weapon), None)
-    if not weap_rec or weap_rec.get("record_type") != "Item":
-        raise ValueError(f"Weapon Item '{clean_weapon}' not found in world.opak")
-    scripts = (weap_rec.get("data") or {}).get("scripts") or []
-    target = next((sc for sc in scripts if sc.get("id") == clean_script), None)
-    if target is None:
-        raise ValueError(f"Script '{clean_script}' not found on '{clean_weapon}'")
-    params = dict(target.get("params") or {})
-    off = [round(float(v), 4) for v in attach_offset[:3]]
-    deg = [round(float(v), 2) for v in grip_euler_deg[:3]]
-    params["attach_offset"] = off
-    params["grip_euler_deg"] = deg
-
-    out_scripts = []
-    for sc in scripts:
-        if sc.get("id") == clean_script:
-            out_scripts.append({"id": clean_script, "params": params})
-        else:
-            out_scripts.append({"id": sc.get("id"), "params": dict(sc.get("params") or {})})
-
-    out_path = (
-        repo_root
-        / "packages"
-        / "oasis"
-        / "plugins"
-        / "staging.oesl"
-        / "records"
-        / "objects"
-        / f"{safe_file_stem(clean_weapon)}.yaml"
+    return write_activator_script_override(
+        repo_root,
+        clean_weapon,
+        clean_script,
+        attach_offset,
+        grip_euler_deg,
+        plugin_dir=plugin_dir,
     )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        'record_type: "Item"',
-        f'override: "{clean_weapon}"',
-        "data:",
-        "  scripts:",
-    ]
-    for sc in out_scripts:
-        lines.append(f'    - id: "{sc["id"]}"')
-        lines.append("      params:")
-        for k, v in sc["params"].items():
-            lines.append(f"        {k}: {_yaml_scalar(v)}")
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return out_path
 
 
 def write_activator_script_override(
@@ -679,19 +681,16 @@ def write_activator_script_override(
     script_id: str,
     attach_offset: list[float],
     grip_euler_deg: list[float],
+    plugin_dir: Path | None = None,
 ) -> Path:
-    """Write an Object override in staging.oesl patching an on-item activator
-    script's grip params through the modern add_activator write chain. Replaces
-    the retired top-level Activator record format."""
+    """Write an Item override in the active/target plugin patching an on-item equip script's grip params."""
     clean_target = str(target_editor_id or "").strip()
     clean_script = str(script_id or "").strip()
     if not clean_target or not clean_script:
         raise ValueError("target_editor_id and script_id must not be empty")
     obj_rec = next((r for r in read_opak_records(repo_root) if r.get("editor_id") == clean_target), None)
     if not obj_rec:
-        raise ValueError(
-            f"Object '{clean_target}' not found in world.opak; staging cannot offset it"
-        )
+        raise ValueError(f"Object '{clean_target}' not found in world.opak")
     scripts = (obj_rec.get("data") or {}).get("scripts") or []
     target = next((sc for sc in scripts if sc.get("id") == clean_script), None)
     if target is None:
@@ -709,16 +708,8 @@ def write_activator_script_override(
         else:
             out_scripts.append({"id": sc.get("id"), "params": dict(sc.get("params") or {})})
 
-    out_path = (
-        repo_root
-        / "packages"
-        / "oasis"
-        / "plugins"
-        / "staging.oesl"
-        / "records"
-        / "objects"
-        / f"{safe_file_stem(clean_target)}.yaml"
-    )
+    target_dir = _resolve_target_plugin_dir(repo_root, plugin_dir)
+    out_path = target_dir / "records" / "items" / f"{safe_file_stem(clean_target)}.yaml"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         'record_type: "Item"',
@@ -731,5 +722,7 @@ def write_activator_script_override(
         lines.append("      params:")
         for k, v in sc["params"].items():
             lines.append(f"        {k}: {_yaml_scalar(v)}")
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temp_path = out_path.with_suffix(f"{out_path.suffix}.tmp")
+    temp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temp_path.replace(out_path)
     return out_path

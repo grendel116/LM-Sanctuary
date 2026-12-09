@@ -37,6 +37,8 @@ import {
   getMatrixRoomMessages,
   isMatrixHandleOrRoom,
   listMatrixConversations,
+  listMatrixPeerUsers,
+  searchMatrixRooms,
   searchMatrixUsers,
   sendMatrixRoomMessage,
   startOrJoinMatrixTarget,
@@ -474,30 +476,37 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     if (convo.network === 'matrix') {
       const mx = await getAuthenticatedAccount('matrix');
       if (!mx || threadDestroyed) return;
-      if (convo.isInvite || convo.status === 'request') {
+      if (convo.isInvite || convo.isSpaceRoom || convo.status === 'request' || convo.status === 'space_room') {
+        const isSpaceChannel = Boolean(convo.isSpaceRoom || convo.status === 'space_room');
         const invCard = doc.createElement('div');
         invCard.className = 'empty-state';
         const invText = doc.createElement('p');
-        invText.textContent = convo.snippet || `Invitation to join ${convo.displayName || convo.id}`;
+        invText.textContent = convo.snippet || (isSpaceChannel
+          ? `Join ${convo.displayName || convo.handle || convo.id} to read and post messages.`
+          : `Invitation to join ${convo.displayName || convo.id}`);
         const acceptBtn = doc.createElement('button');
         acceptBtn.type = 'button';
         acceptBtn.className = 'edit-btn edit-save-btn';
         acceptBtn.style.marginTop = '8px';
-        acceptBtn.textContent = 'Accept Matrix Invitation';
+        acceptBtn.textContent = isSpaceChannel ? 'Join Matrix Channel' : 'Accept Matrix Invitation';
         acceptBtn.addEventListener('click', async () => {
           acceptBtn.disabled = true;
           try {
-            await acceptMatrixInvite({
+            const joinTarget = isSpaceChannel && convo.handle?.startsWith('#') ? convo.handle : convo.id;
+            const joinedId = await acceptMatrixInvite({
               homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
-              roomIdOrAlias: convo.id,
+              roomIdOrAlias: joinTarget,
+              viaServers: convo.viaServers || [],
               accessToken: mx.secrets.accessToken,
               refreshToken: mx.secrets.refreshToken,
               tokenEndpoint: mx.secrets.tokenEndpoint,
               clientId: mx.secrets.clientId,
               onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
             });
+            if (joinedId) convo.id = joinedId;
             convo.status = 'accepted';
             convo.isInvite = false;
+            convo.isSpaceRoom = false;
             convo.unread = false;
             onMessageSent?.(convo);
             if (!convo.isSpace) await loadMessages();
@@ -767,18 +776,23 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
         }
         const hs = mx.meta.instanceUrl || mx.meta.serviceUrl;
         const refreshCb = (tok) => updateAccountTokens(mx.meta.id, tok);
-        if (convo.isInvite || convo.status === 'request') {
-          await acceptMatrixInvite({
+        if (convo.isInvite || convo.isSpaceRoom || convo.status === 'request' || convo.status === 'space_room') {
+          const isSpaceChannel = Boolean(convo.isSpaceRoom || convo.status === 'space_room');
+          const joinTarget = isSpaceChannel && convo.handle?.startsWith('#') ? convo.handle : convo.id;
+          const joinedId = await acceptMatrixInvite({
             homeserverUrl: hs,
-            roomIdOrAlias: convo.id,
+            roomIdOrAlias: joinTarget,
+            viaServers: convo.viaServers || [],
             accessToken: mx.secrets.accessToken,
             refreshToken: mx.secrets.refreshToken,
             tokenEndpoint: mx.secrets.tokenEndpoint,
             clientId: mx.secrets.clientId,
             onSessionRefreshed: refreshCb,
           });
+          if (joinedId) convo.id = joinedId;
           convo.status = 'accepted';
           convo.isInvite = false;
+          convo.isSpaceRoom = false;
         }
         const uploaded = stagedFile
           ? await uploadMatrixMedia({
@@ -923,6 +937,13 @@ export function mountMessagesScreen(containerEl, {
   let fediConvos = [];
   let bskyConvos = [];
   let matrixConvos = [];
+  let matrixDiscoverableChannels = [];
+  let matrixPeerUsers = [];
+  let matrixMemberRoomIds = [];
+  let matrixNeedsReconnect = false;
+  let matrixLoadError = '';
+  let newDmDraft = '';
+  let dmSearchForm = null;
   let dmLoading = false;
   let bskyLogCursor = '';
   let dmPollInFlight = false;
@@ -1203,26 +1224,63 @@ export function mountMessagesScreen(containerEl, {
       }
 
       if (matrixAuth) {
+        matrixNeedsReconnect = false;
+        const mxHs = matrixAuth.meta.instanceUrl || matrixAuth.meta.serviceUrl;
+        const mxOwnUid = matrixAuth.meta.userId || matrixAuth.meta.acct || '';
+        const mxRefresh = (tok) => updateAccountTokens(matrixAuth.meta.id, tok);
         tasks.push(
           listMatrixConversations({
-            homeserverUrl: matrixAuth.meta.instanceUrl || matrixAuth.meta.serviceUrl,
-            userId: matrixAuth.meta.userId || matrixAuth.meta.acct || '',
+            homeserverUrl: mxHs,
+            userId: mxOwnUid,
             accessToken: matrixAuth.secrets.accessToken,
             refreshToken: matrixAuth.secrets.refreshToken,
             tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
             clientId: matrixAuth.secrets.clientId,
-            onSessionRefreshed: (tok) => updateAccountTokens(matrixAuth.meta.id, tok),
+            onSessionRefreshed: mxRefresh,
           })
-            .then((res) => {
-              matrixConvos = (res?.conversations || []).map((c) => ({
+            .then(async (res) => {
+              matrixLoadError = '';
+              const allMatrix = (res?.conversations || []).map((c) => ({
                 kind: 'human',
                 ...c,
               }));
+              matrixConvos = allMatrix.filter(
+                (c) => !(c.isRoom && (c.isInvite || c.isSpaceRoom || c.status === 'request' || c.status === 'space_room'))
+              );
+              matrixDiscoverableChannels = allMatrix.filter(
+                (c) => c.isRoom && (c.isInvite || c.isSpaceRoom || c.status === 'request' || c.status === 'space_room')
+              );
+              matrixMemberRoomIds = [
+                ...(Array.isArray(res?.spaceIds) ? res.spaceIds : []),
+                ...(Array.isArray(res?.joinedRoomIds) ? res.joinedRoomIds : []),
+              ];
+              if (matrixMemberRoomIds.length > 0) {
+                matrixPeerUsers = await listMatrixPeerUsers({
+                  homeserverUrl: mxHs,
+                  ownUserId: mxOwnUid,
+                  roomIds: matrixMemberRoomIds,
+                  accessToken: matrixAuth.secrets.accessToken,
+                  refreshToken: matrixAuth.secrets.refreshToken,
+                  tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
+                  clientId: matrixAuth.secrets.clientId,
+                  onSessionRefreshed: mxRefresh,
+                }).catch(() => []);
+              } else {
+                matrixPeerUsers = [];
+              }
             })
-            .catch(() => {})
+            .catch((err) => {
+              matrixLoadError = String(err?.message || err || 'unknown error').slice(0, 160);
+              console.warn('[messages] Matrix sync failed', err);
+            })
         );
       } else {
         matrixConvos = [];
+        matrixDiscoverableChannels = [];
+        matrixPeerUsers = [];
+        matrixMemberRoomIds = [];
+        const curAuth = authStore.get();
+        matrixNeedsReconnect = Boolean(curAuth?.isMatrixConnected && !curAuth?.vaultLocked);
       }
 
       if (getProgramsDirectory().length > 0 && sessionsByProgram.size === 0) {
@@ -1282,6 +1340,9 @@ export function mountMessagesScreen(containerEl, {
         destroyInlineDm();
         activeDirectConvo = null;
         renderView();
+      },
+      onMessageSent: () => {
+        void refreshLists({ silent: true });
       },
     });
   }
@@ -1646,8 +1707,18 @@ export function mountMessagesScreen(containerEl, {
   }
 
   async function startDirectConversation(recipient) {
-    const convo = await resolveDirectConversationTarget(recipient, { fediConvos, bskyConvos, matrixConvos });
+    const convo = await resolveDirectConversationTarget(recipient, {
+      fediConvos,
+      bskyConvos,
+      matrixConvos: [...matrixConvos, ...matrixDiscoverableChannels],
+    });
     if (!convo || destroyed) return;
+    if (convo.network === 'matrix' && convo.isRoom && !matrixConvos.some((c) => c.id === convo.id)) {
+      matrixDiscoverableChannels = matrixDiscoverableChannels.filter(
+        (c) => c.id !== convo.id && String(c.handle || '').toLowerCase() !== String(convo.handle || '').toLowerCase()
+      );
+      matrixConvos = [{ kind: 'human', ...convo }, ...matrixConvos];
+    }
     activeTab = 'direct';
     activateDirectConversation(convo);
   }
@@ -1662,22 +1733,22 @@ export function mountMessagesScreen(containerEl, {
     const wrap = doc.createElement('div');
     wrap.className = 'messages-direct-pane';
 
-    const newDmForm = doc.createElement('form');
+    let newDmForm = dmSearchForm;
+    if (!newDmForm) {
+    newDmForm = doc.createElement('form');
     newDmForm.className = 'messages-new-dm-form';
+    dmSearchForm = newDmForm;
 
     const handleInput = doc.createElement('input');
     handleInput.type = 'search';
     handleInput.className = 'onboarding-input';
-    const placeholderParts = ['@user@instance'];
-    if (authState.isBlueskyConnected) placeholderParts.push('handle.bsky.social');
-    if (authState.isMatrixConnected) placeholderParts.push('@user:server');
-    handleInput.placeholder = placeholderParts.join(' or ');
     handleInput.setAttribute('aria-label', 'Recipient handle');
     handleInput.setAttribute('autocomplete', 'off');
     handleInput.setAttribute('autocorrect', 'off');
     handleInput.setAttribute('autocapitalize', 'none');
     handleInput.setAttribute('spellcheck', 'false');
-
+    handleInput.value = '';
+    handleInput.addEventListener('input', () => { newDmDraft = handleInput.value; });
     const startDmBtn = doc.createElement('button');
     startDmBtn.type = 'submit';
     startDmBtn.className = 'edit-btn edit-save-btn';
@@ -1707,37 +1778,77 @@ export function mountMessagesScreen(containerEl, {
       minChars: 2,
       maxItems: 6,
       getLocalSuggestions: (rawQ) => {
-        const q = String(rawQ || '').trim().replace(/^@/, '').toLowerCase();
+        const q = String(rawQ || '').trim().replace(/^[@#]/, '').toLowerCase();
         if (!q) return [];
         const matches = [];
-        for (const c of [...fediConvos, ...bskyConvos, ...matrixConvos]) {
+        const seen = new Set();
+        for (const c of [...fediConvos, ...bskyConvos, ...matrixConvos, ...matrixDiscoverableChannels]) {
+          if (c?.network === 'matrix' && c.isSpace) continue;
           const rawAcct = String(c?.peerAcct || c?.peerHandle || c?.handle || c?.acct || '');
           const acct = c?.network === 'matrix' ? rawAcct : rawAcct.replace(/^@/, '');
           const name = String(c?.peerName || c?.displayName || '');
           if (!acct) continue;
           if (acct.toLowerCase().includes(q) || name.toLowerCase().includes(q)) {
+            const key = acct.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
             const sublabel = acct.startsWith('@') || acct.startsWith('#') || acct.startsWith('!') ? acct : `@${acct}`;
             matches.push({
               kind: 'account',
-              icon: 'account',
+              icon: c?.network === 'matrix' && c.isRoom ? 'hashtag' : 'account',
+              network: c?.network,
               label: name || sublabel,
               sublabel,
               value: acct,
             });
           }
-          if (matches.length >= 4) break;
+          if (matches.length >= 6) break;
+        }
+        for (const u of matrixPeerUsers) {
+          if (matches.length >= 6) break;
+          if (!u?.userId) continue;
+          const key = u.userId.toLowerCase();
+          if (seen.has(key)) continue;
+          if (key.includes(q) || String(u.displayName || '').toLowerCase().includes(q)) {
+            seen.add(key);
+            matches.push({
+              kind: 'account',
+              icon: 'account',
+              network: 'matrix',
+              label: u.displayName || u.userId,
+              sublabel: u.userId,
+              value: u.userId,
+            });
+          }
         }
         return matches;
       },
+      mergeSuggestions: (local, remote) => {
+        const all = [...local, ...remote];
+        const rank = (i) => (i.network !== 'matrix' ? 2 : (i.icon === 'hashtag' ? 0 : 1));
+        return all.map((i, n) => [i, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([i]) => i);
+      },
       fetchRemoteSuggestions: async (rawQ) => {
-        const cleanQ = String(rawQ || '').trim().replace(/^@/, '');
+        const cleanQ = String(rawQ || '').trim().replace(/^[@#]/, '');
         if (!cleanQ) return [];
         const [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
           getAuthenticatedAccount('fediverse').catch(() => null),
           getAuthenticatedAccount('bluesky').catch(() => null),
           getAuthenticatedAccount('matrix').catch(() => null),
         ]);
-        const [fediRes, bskyActors, mxUsers] = await Promise.all([
+        const mxOpts = matrixAuth?.secrets?.accessToken
+          ? {
+              homeserverUrl: matrixAuth.meta?.instanceUrl || matrixAuth.meta?.serviceUrl,
+              limit: 4,
+              accessToken: matrixAuth.secrets.accessToken,
+              refreshToken: matrixAuth.secrets.refreshToken,
+              tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
+              clientId: matrixAuth.secrets.clientId,
+              onSessionRefreshed: (tok) => updateAccountTokens(matrixAuth.meta.id, tok),
+            }
+          : null;
+        const mxOwnUid = matrixAuth?.meta?.userId || matrixAuth?.meta?.acct || '';
+        const [fediRes, bskyRes, mxUsers, mxRooms] = await Promise.all([
           fediAuth?.secrets?.accessToken
             ? searchFediverse({
                 instanceUrl: fediAuth.meta?.instanceUrl,
@@ -1754,21 +1865,21 @@ export function mountMessagesScreen(containerEl, {
                 limit: 4,
                 serviceUrl: bskyAuth.meta?.serviceUrl,
                 accessJwt: bskyAuth.secrets.accessJwt,
-              }).catch(() => [])
-            : Promise.resolve([]),
-          matrixAuth?.secrets?.accessToken
+                refreshJwt: bskyAuth.secrets.refreshJwt,
+                onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
+              }).catch(() => ({ actors: [] }))
+            : Promise.resolve({ actors: [] }),
+          mxOpts
             ? searchMatrixUsers({
-                homeserverUrl: matrixAuth.meta?.instanceUrl || matrixAuth.meta?.serviceUrl,
+                ...mxOpts,
                 query: cleanQ,
-                limit: 4,
-                accessToken: matrixAuth.secrets.accessToken,
-                refreshToken: matrixAuth.secrets.refreshToken,
-                tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
-                clientId: matrixAuth.secrets.clientId,
-                onSessionRefreshed: (tok) => updateAccountTokens(matrixAuth.meta.id, tok),
-              }).catch(() => [])
+                ownUserId: mxOwnUid,
+                fallbackRoomIds: matrixMemberRoomIds,
+              }).catch((e) => { console.warn('[messages] Matrix user search failed', e); return []; })
             : Promise.resolve([]),
+          mxOpts ? searchMatrixRooms({ ...mxOpts, query: cleanQ }).catch((e) => { console.warn('[messages] Matrix room search failed', e); return []; }) : Promise.resolve([]),
         ]);
+        const bskyActors = bskyRes?.actors || [];
         const items = [];
         for (const a of fediRes?.accounts || []) {
           if (!a?.acct) continue;
@@ -1780,7 +1891,7 @@ export function mountMessagesScreen(containerEl, {
             value: a.acct,
           });
         }
-        for (const b of Array.isArray(bskyActors) ? bskyActors : []) {
+        for (const b of bskyActors) {
           const h = b?.handle || '';
           if (!h) continue;
           items.push({
@@ -1796,15 +1907,27 @@ export function mountMessagesScreen(containerEl, {
           items.push({
             kind: 'account',
             icon: 'account',
+            network: 'matrix',
             label: m.displayName || m.userId,
             sublabel: m.userId,
             value: m.userId,
+          });
+        }
+        for (const r of mxRooms) {
+          items.push({
+            kind: 'account',
+            icon: 'hashtag',
+            network: 'matrix',
+            label: r.name,
+            sublabel: `${r.target} · ${r.members} members`,
+            value: r.target,
           });
         }
         return items;
       },
       onSelect: async (item) => {
         handleInput.value = '';
+        newDmDraft = '';
         startDmBtn.disabled = true;
         try {
           await startDirectConversation(item.value);
@@ -1815,6 +1938,11 @@ export function mountMessagesScreen(containerEl, {
         }
       },
     });
+    }
+    const placeholderParts = ['@user@instance'];
+    if (authState.isBlueskyConnected) placeholderParts.push('handle.bsky.social');
+    if (authState.isMatrixConnected) placeholderParts.push('@user:server', '#channel:server');
+    newDmForm.querySelector('input').placeholder = `${authState.isMatrixConnected ? 'Find people or channels: ' : ''}${placeholderParts.join(', ')}`;
     wrap.appendChild(newDmForm);
 
     const focusRenameEl = appendAllProgramSessionsSection(wrap);
@@ -1830,7 +1958,11 @@ export function mountMessagesScreen(containerEl, {
 
     const rowsHost = doc.createElement('div');
     rowsHost.className = 'messages-rows-list';
+    const channelsHost = doc.createElement('div');
+    channelsHost.className = 'messages-rows-list';
     const humanPool = [...fediConvos, ...bskyConvos, ...matrixConvos];
+    const isChannel = (c) => c.network === 'matrix' && c.isRoom;
+    const dmCount = humanPool.filter((c) => !isChannel(c)).length;
 
     for (const convo of humanPool) {
       const convoKey = getDirectConvoKey(convo);
@@ -1883,10 +2015,25 @@ export function mountMessagesScreen(containerEl, {
       rowBtn.addEventListener('click', () => {
         activateDirectConversation(convo);
       });
-      rowsHost.appendChild(rowBtn);
+      (isChannel(convo) ? channelsHost : rowsHost).appendChild(rowBtn);
     }
 
-    if (humanPool.length === 0) {
+    if (matrixNeedsReconnect) {
+      rowsHost.appendChild(
+        createOfflineNotice({
+          variant: 'offline',
+          message: 'Matrix session token is missing from the vault — click Reconnect Matrix to sign in again.',
+          actionLabel: 'Reconnect Matrix',
+          onAction: () => onOpenAccounts?.(),
+        })
+      );
+    } else if (matrixLoadError) {
+      rowsHost.appendChild(
+        createOfflineNotice({ variant: 'offline', message: `Matrix sync failed: ${matrixLoadError}` })
+      );
+    }
+
+    if (dmCount === 0) {
       if (!hasConnectedDmAccount(authState)) {
         rowsHost.appendChild(
           createOfflineNotice({
@@ -1907,6 +2054,15 @@ export function mountMessagesScreen(containerEl, {
     }
 
     wrap.appendChild(rowsHost);
+    if (humanPool.length > dmCount) {
+      const chHeader = doc.createElement('div');
+      chHeader.className = 'messages-section-header';
+      const chLabel = doc.createElement('span');
+      chLabel.className = 'messages-section-label';
+      chLabel.textContent = 'Matrix Channels';
+      chHeader.appendChild(chLabel);
+      wrap.append(chHeader, channelsHost);
+    }
     bodyHost.appendChild(wrap);
 
     if (focusRenameEl) {
@@ -2191,15 +2347,25 @@ export function mountMessagesScreen(containerEl, {
     programsTabBtn.classList.toggle('active', activeTab === 'programs');
     programsTabBtn.setAttribute('aria-pressed', activeTab === 'programs' ? 'true' : 'false');
 
+    const hadFocus = Boolean(newDmDraft) && doc.activeElement?.classList?.contains?.('onboarding-input')
+      && bodyHost.contains(doc.activeElement);
     bodyHost.replaceChildren();
     if (activeTab === 'programs') {
       renderProgramsTab();
     } else {
       renderDirectTab();
+      if (hadFocus) {
+        const input = bodyHost.querySelector('.messages-new-dm-form input');
+        input?.focus?.();
+        input?.dispatchEvent(new doc.defaultView.Event('input'));
+      }
     }
   }
 
+  const connSig = (s) =>
+    `${s.mode}:${s.activeProgram}:${(s.generatingSessions || []).join(',')}:${JSON.stringify(s.programs || [])}`;
   let prevProgSig = `${connectionStore.get().mode}:${(connectionStore.get().programs || []).map((p) => p.id).join(',')}`;
+  let prevConnSig = connSig(connectionStore.get());
   const unsubConn = connectionStore.subscribe((connState) => {
     if (destroyed) return;
     const sig = `${connState.mode}:${(connState.programs || []).map((p) => p.id).join(',')}`;
@@ -2207,11 +2373,15 @@ export function mountMessagesScreen(containerEl, {
       prevProgSig = sig;
       if (activeTab === 'direct') void loadAllProgramSessions();
     }
+    // The 4s health poll rewrites lastCheckedAt every tick; only re-render on displayed changes.
+    const nextConnSig = connSig(connState);
+    if (nextConnSig === prevConnSig) return;
+    prevConnSig = nextConnSig;
     renderView();
   });
 
   const buildAuthSig = (s) =>
-    `${Boolean(s?.hydrated)}:${s?.activeFediverseId || ''}:${s?.activeBlueskyId || ''}:${(s?.accounts || []).map((a) => a.id).join(',')}`;
+    `${Boolean(s?.hydrated)}:${Boolean(s?.vaultLocked)}:${s?.activeFediverseId || ''}:${s?.activeBlueskyId || ''}:${s?.activeMatrixId || ''}:${(s?.accounts || []).map((a) => a.id).join(',')}`;
   let prevAuthSig = buildAuthSig(authStore.get());
   const unsubAuth = authStore.subscribe((authState) => {
     if (destroyed) return;

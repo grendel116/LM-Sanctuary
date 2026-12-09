@@ -1,0 +1,41 @@
+record_type: Particle
+local_id: 2064
+editor_id: core:particle_water_splash
+data:
+  definition:
+    emission_rate_hz: 0.0
+    lifetime_s: 0.75
+    initial_velocity_mps:
+    - 0.0
+    - 1.4
+    - 0.0
+    velocity_spread_mps:
+    - 1.1
+    - 0.6
+    - 1.1
+    acceleration_mps2:
+    - 0.0
+    - 0.0
+    - 0.0
+    size_start_m: 0.032
+    size_end_m: 0.012
+    color_start_rgba:
+    - 0.68
+    - 0.86
+    - 0.96
+    - 0.78
+    color_end_rgba:
+    - 0.85
+    - 0.95
+    - 1.0
+    - 0.0
+    emissive: 0.05
+    temperature_k: 294.15
+    collision_policy: collide
+    gravity_scale: 1.0
+    restitution: 0.25
+    friction: 0.4
+    drag: 0.35
+    particle_radius_m: 0.016
+    substance: core:substance_water
+    max_particles: 64

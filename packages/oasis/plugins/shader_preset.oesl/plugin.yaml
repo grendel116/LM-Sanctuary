@@ -1,7 +1,0 @@
-schema_version: 1
-id: "shader_preset"
-kind: "light"
-version: "0.1.0"
-author: "LM-Sanctuary"
-masters: ["core", "sanctuary"]
-description: "Default Reverse-Z, DetailMaps, FurShells, WetnessEffects, HeatHaze, and CameraFX shader overrides + amethyst cushion trim override."

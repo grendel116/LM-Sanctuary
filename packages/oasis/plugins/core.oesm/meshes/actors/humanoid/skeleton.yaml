@@ -67,6 +67,10 @@ bones:
   - { name: "ClothBack.R.1", parent: "Pelvis", rest_pos: [-0.088, -0.02, -0.088] }
   - { name: "ClothBack.R.2", parent: "ClothBack.R.1", rest_pos: [-0.010, -0.14, -0.012] }
   - { name: "ClothBack.R.3", parent: "ClothBack.R.2", rest_pos: [-0.010, -0.15, -0.010] }
+  - { name: "WeaponHand.L", parent: "Hand.L", rest_pos: [0.0, -0.04, 0.04] }
+  - { name: "EquipNode.R", parent: "WeaponHand.R", rest_pos: [0.0, 0.0, 0.0] }
+  - { name: "EquipNode.L", parent: "WeaponHand.L", rest_pos: [0.0, 0.0, 0.0] }
+  - { name: "ShieldNode.L", parent: "Forearm.L", rest_pos: [0.0, 0.0, 0.0] }
 retarget_aliases:
   Hips: "Pelvis"
   "mixamorig:Hips": "Pelvis"

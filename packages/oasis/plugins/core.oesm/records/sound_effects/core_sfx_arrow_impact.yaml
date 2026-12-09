@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2594
+editor_id: core:sfx_arrow_impact
+data:
+  clip_path: sound/effects/arrow_impact.wav
+  pitch_jitter: 0.07
+  max_distance_m: 26.0
+  volume: 0.58
+  category: arrow_impact

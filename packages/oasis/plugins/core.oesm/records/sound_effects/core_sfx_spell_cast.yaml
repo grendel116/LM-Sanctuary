@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2595
+editor_id: core:sfx_spell_cast
+data:
+  clip_path: sound/effects/spell_cast.wav
+  pitch_jitter: 0.06
+  max_distance_m: 22.0
+  volume: 0.52
+  category: spell_cast

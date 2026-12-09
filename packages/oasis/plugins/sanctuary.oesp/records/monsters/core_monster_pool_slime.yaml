@@ -1,0 +1,4 @@
+record_type: Monster
+override: core:monster_pool_slime
+data:
+  mesh_path: meshes/edited/monster_pool_slime.glb

@@ -1,0 +1,33 @@
+record_type: Object
+local_id: 266
+editor_id: sanctuary:object_stone_door
+data:
+  mesh_archetype: stone_door
+  mesh_path: meshes/architecture/stone_door.glb
+  dimensions_m:
+  - 2.4
+  - 3.2
+  - 0.32
+  scripts:
+  - id: core:door_inspect
+    params:
+      id: inspect_stone_door
+      prompt: Inspect Sealed Stone Door
+      open_sfx: core:sfx_door_open
+      close_sfx: core:sfx_door_close
+      offset:
+      - 0.0
+      - 1.35
+      - 0.25
+  parts:
+    gate_frame:
+      material_mg:
+        AlSi: 180000000
+        Fe: 45000000
+      surface_coat_mg:
+        Ex: 80000
+      pigment_rgb:
+      - 0.22
+      - 0.2
+      - 0.28
+      finish_roughness: 0.45

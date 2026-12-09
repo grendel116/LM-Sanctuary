@@ -1,0 +1,195 @@
+record_type: Animation
+local_id: 1818
+editor_id: core:anim_shield_carry
+data:
+  clip_name: shield_carry
+  category: Combat Carry
+  duration_s: 2.4
+  looping: true
+  full_body: false
+  preview_weapon: core:item_aegis_shield
+  tracks:
+    Clavicle.L:
+    - time_s: 0.0
+      rot_deg:
+      - -0.7
+      - -16.2
+      - 4.0
+    - time_s: 0.3
+      rot_deg:
+      - -0.7
+      - -15.8
+      - 4.2
+    - time_s: 0.6
+      rot_deg:
+      - -0.7
+      - -14.7
+      - 4.4
+    - time_s: 0.9
+      rot_deg:
+      - -0.7
+      - -13.7
+      - 4.6
+    - time_s: 1.2
+      rot_deg:
+      - -0.7
+      - -13.2
+      - 4.8
+    - time_s: 1.5
+      rot_deg:
+      - -0.7
+      - -13.7
+      - 4.6
+    - time_s: 1.8
+      rot_deg:
+      - -0.7
+      - -14.7
+      - 4.5
+    - time_s: 2.1
+      rot_deg:
+      - -0.7
+      - -15.8
+      - 4.3
+    - time_s: 2.4
+      rot_deg:
+      - -0.7
+      - -16.2
+      - 4.0
+    UpperArm.L:
+    - time_s: 0.0
+      rot_deg:
+      - -18.4
+      - 36.6
+      - 8.8
+    - time_s: 0.3
+      rot_deg:
+      - -19.8
+      - 36.2
+      - 8.6
+    - time_s: 0.6
+      rot_deg:
+      - -22.4
+      - 35.4
+      - 7.8
+    - time_s: 0.9
+      rot_deg:
+      - -25.0
+      - 34.5
+      - 7.2
+    - time_s: 1.2
+      rot_deg:
+      - -26.3
+      - 34.1
+      - 6.9
+    - time_s: 1.5
+      rot_deg:
+      - -25.0
+      - 34.5
+      - 7.2
+    - time_s: 1.8
+      rot_deg:
+      - -22.5
+      - 35.4
+      - 7.8
+    - time_s: 2.1
+      rot_deg:
+      - -19.8
+      - 36.2
+      - 8.6
+    - time_s: 2.4
+      rot_deg:
+      - -18.4
+      - 36.6
+      - 8.8
+    Forearm.L:
+    - time_s: 0.0
+      rot_deg:
+      - -68.9
+      - 5.7
+      - 0.5
+    - time_s: 0.3
+      rot_deg:
+      - -73.2
+      - 4.4
+      - 1.0
+    - time_s: 0.6
+      rot_deg:
+      - -82.4
+      - 1.5
+      - 2.4
+    - time_s: 0.9
+      rot_deg:
+      - -91.5
+      - -1.2
+      - 4.3
+    - time_s: 1.2
+      rot_deg:
+      - -95.9
+      - -2.4
+      - 5.3
+    - time_s: 1.5
+      rot_deg:
+      - -91.7
+      - -1.2
+      - 4.3
+    - time_s: 1.8
+      rot_deg:
+      - -82.5
+      - 1.5
+      - 2.4
+    - time_s: 2.1
+      rot_deg:
+      - -73.3
+      - 4.4
+      - 1.0
+    - time_s: 2.4
+      rot_deg:
+      - -68.9
+      - 5.7
+      - 0.5
+    Hand.L:
+    - time_s: 0.0
+      rot_deg:
+      - 6.1
+      - -0.8
+      - -1.4
+    - time_s: 0.3
+      rot_deg:
+      - 4.9
+      - -0.6
+      - -1.2
+    - time_s: 0.6
+      rot_deg:
+      - 2.1
+      - -0.1
+      - -0.9
+    - time_s: 0.9
+      rot_deg:
+      - -0.6
+      - 0.3
+      - -0.6
+    - time_s: 1.2
+      rot_deg:
+      - -1.9
+      - 0.6
+      - -0.5
+    - time_s: 1.5
+      rot_deg:
+      - -0.6
+      - 0.3
+      - -0.6
+    - time_s: 1.8
+      rot_deg:
+      - 2.1
+      - -0.1
+      - -0.9
+    - time_s: 2.1
+      rot_deg:
+      - 4.9
+      - -0.6
+      - -1.2
+    - time_s: 2.4
+      rot_deg:
+      - 6.1
+      - -0.8
+      - -1.4

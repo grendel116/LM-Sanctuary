@@ -305,18 +305,7 @@ def _exec_bake_pbr_maps(
         mesh_rel = str((existing.get("data") or {}).get("mesh_path") or "").replace("\\", "/").lstrip("/")
         if not mesh_rel:
             raise ValueError(f"Record '{editor_id}' has no mesh_path; provide --glb (.glb or .blend)")
-        src = next(
-            (
-                p
-                for p in (
-                    oasis_routes.PLUGINS_DIR / "staging.oesl" / mesh_rel,
-                    oasis_routes.PLUGINS_DIR / "sanctuary.oesp" / mesh_rel,
-                    oasis_routes.PLUGINS_DIR / "core.oesm" / mesh_rel,
-                )
-                if p.is_file()
-            ),
-            oasis_routes.PLUGINS_DIR / "core.oesm" / mesh_rel,
-        )
+        src = oasis_routes._resolve_vfs_file(mesh_rel) or (oasis_routes.PLUGINS_DIR / "core.oesm" / mesh_rel)
     if not src.is_file():
         raise FileNotFoundError(f"Bake input file not found: {src}")
 
@@ -553,13 +542,7 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             mesh_rel = str((rec.get("data") or {}).get("mesh_path") or "").lstrip("/\\")
             if not mesh_rel:
                 raise ValueError(f"Form '{args.form}' has no data.mesh_path")
-            plugin_dirs = [
-                oasis_routes.PLUGINS_DIR / "staging.oesl",
-                oasis_routes.PLUGINS_DIR / "sanctuary.oesp",
-                oasis_routes.PLUGINS_DIR / "core.oesm",
-                *sorted(oasis_routes.PLUGINS_DIR.glob("*.oes*")),
-            ]
-            src = next(( (pdir / mesh_rel).resolve() for pdir in plugin_dirs if (pdir / mesh_rel).is_file() ), Path(""))
+            src = oasis_routes._resolve_vfs_file(mesh_rel) or Path("")
         else:
             raise ValueError("--glb or --form required for inspect-glb")
         if not src or not src.is_file():
@@ -703,7 +686,7 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             raise FileNotFoundError(f"GLB file not found: {src}")
         payload = oasis_routes._read_opak_payload()
         all_records = payload.get("records", [])
-        raw_eid = (args.form or args.cell or "staging:cell_custom").strip()
+        raw_eid = (args.form or args.cell or "cell_custom").strip()
         existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
         cell_eid = raw_eid if existing else oasis_routes._normalize_new_editor_id(raw_eid)
         glb_raw = src.read_bytes()

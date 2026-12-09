@@ -1917,7 +1917,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 if self.static_meshes.contains_key(mpath) {
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
                     let mut draw_pos = ent.position;
-                    if ent.base_editor_id == "core:object_stone_door" && ent.state_open {
+                    if ent.base_editor_id == "sanctuary:object_stone_door" && ent.state_open {
                         draw_pos[1] += 2.75 * ent.scale;
                     }
                     let m = mat4_model_quat(draw_pos, ent.rotation_quat, [ent.scale, ent.scale, ent.scale]);

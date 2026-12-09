@@ -1,6 +1,0 @@
-record_type: "Item"
-override: "core:item_plush_cushion"
-data:
-  parts:
-    cover:
-      surface_coat_mg: { Ex: 3500 }

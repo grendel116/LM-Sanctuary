@@ -1,3 +1,5 @@
+import { stripPluginPrefix } from '#oasis/state/oasisStore.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function makeSvgIcon(doc, pathD) {
@@ -103,7 +105,7 @@ export function renderScriptBrowser(
   const filtered = scripts.filter((sc) => {
     const hdr = sc.header || {};
     if (!q) return true;
-    const hay = `${hdr.id || ''} ${hdr.display_name || ''} ${(hdr.events || []).join(' ')} ${sc.rel_path || ''}`.toLowerCase();
+    const hay = `${stripPluginPrefix(hdr.id)} ${hdr.id || ''} ${(hdr.events || []).join(' ')} ${sc.rel_path || ''}`.toLowerCase();
     return hay.includes(q);
   });
 
@@ -132,7 +134,7 @@ export function renderScriptBrowser(
     info.className = 'oasis-script-item-main';
     const idSpan = doc.createElement('span');
     idSpan.className = 'oasis-script-item-id';
-    idSpan.textContent = hdr.display_name || scId;
+    idSpan.textContent = stripPluginPrefix(scId);
     info.appendChild(idSpan);
 
     const sendBtn = doc.createElement('button');

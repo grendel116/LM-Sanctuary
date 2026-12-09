@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2585
+editor_id: core:sfx_sword_clash
+data:
+  clip_path: sound/effects/sword_clash.wav
+  pitch_jitter: 0.06
+  max_distance_m: 22.0
+  volume: 0.65
+  category: weapon_impact

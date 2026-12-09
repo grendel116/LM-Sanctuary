@@ -593,7 +593,10 @@ export async function listMatrixConversations({
     });
   }
 
-  // 2. Joined rooms & DMs (`rooms.join`)
+  // 2. Joined rooms, DMs, and Space containers (`rooms.join`)
+  const joinedSpaces = [];
+  const knownRoomIds = new Set(convos.map((c) => c.id));
+  const joinedRoomIds = [];
   for (const [roomId, joinObj] of Object.entries(syncData?.rooms?.join || {})) {
     const stateEvents = [
       ...(joinObj?.state?.events || []),
@@ -601,8 +604,20 @@ export async function listMatrixConversations({
     ];
     const createEv = stateEvents.find((e) => e?.type === 'm.room.create');
     if (createEv?.content?.type === 'm.space') {
+      const spaceNameEv = stateEvents.find((e) => e?.type === 'm.room.name' && e.content?.name);
+      joinedSpaces.push({
+        id: roomId,
+        name: String(spaceNameEv?.content?.name || '').trim(),
+        viaByChild: new Map(
+          stateEvents
+            .filter((e) => e?.type === 'm.space.child' && e.state_key && Array.isArray(e.content?.via) && e.content.via.length > 0)
+            .map((e) => [String(e.state_key), e.content.via.map(String).filter(Boolean)])
+        ),
+      });
       continue;
     }
+    knownRoomIds.add(roomId);
+    joinedRoomIds.push(roomId);
 
     const encrypted = stateEvents.some((e) => e?.type === 'm.room.encryption')
       || (joinObj?.timeline?.events || []).some((e) => e?.type === 'm.room.encrypted');
@@ -647,10 +662,74 @@ export async function listMatrixConversations({
     });
   }
 
+  // 3. Discover available channels inside joined Matrix Spaces (`/_matrix/client/v1/rooms/{spaceId}/hierarchy`)
+  if (joinedSpaces.length > 0) {
+    const hierarchies = await Promise.all(
+      joinedSpaces.slice(0, 6).map((sp) =>
+        matrixAuthedRequest(
+          `/_matrix/client/v1/rooms/${encodeURIComponent(sp.id)}/hierarchy?limit=50&max_depth=2`,
+          {
+            homeserverUrl,
+            accessToken,
+            refreshToken,
+            tokenEndpoint,
+            clientId,
+            onSessionRefreshed,
+            timeoutMs: 12000,
+          }
+        )
+          .then((res) => ({ space: sp, rooms: Array.isArray(res?.rooms) ? res.rooms : [] }))
+          .catch(() => ({ space: sp, rooms: [] }))
+      )
+    );
+    for (const { space, rooms } of hierarchies) {
+      const viaFromParents = new Map(space.viaByChild);
+      for (const r of rooms) {
+        for (const ch of Array.isArray(r?.children_state) ? r.children_state : []) {
+          if (ch?.state_key && Array.isArray(ch?.content?.via) && ch.content.via.length > 0 && !viaFromParents.has(ch.state_key)) {
+            viaFromParents.set(String(ch.state_key), ch.content.via.map(String).filter(Boolean));
+          }
+        }
+      }
+      for (const r of rooms) {
+        const rid = String(r?.room_id || '').trim();
+        if (!rid || rid === space.id || r?.room_type === 'm.space' || knownRoomIds.has(rid)) continue;
+        knownRoomIds.add(rid);
+        const alias = String(r?.canonical_alias || '').trim();
+        const name = String(r?.name || alias || rid).trim();
+        const topic = String(r?.topic || '').replace(/\s+/g, ' ').trim();
+        const members = Number(r?.num_joined_members || 0);
+        const viaServers = viaFromParents.get(rid) || [];
+        const prefix = space.name ? `${space.name} · ` : '';
+        convos.push({
+          id: rid,
+          network: 'matrix',
+          displayName: name,
+          handle: alias || rid,
+          avatar: '',
+          snippet: topic
+            ? `${prefix}${topic}`.slice(0, 140)
+            : `${prefix}${members > 0 ? `${members} members · ` : ''}Tap to join channel`,
+          unread: false,
+          unreadCount: 0,
+          status: 'space_room',
+          isInvite: false,
+          isSpaceRoom: true,
+          isRoom: true,
+          viaServers,
+          encrypted: false,
+          updatedAtMs: 0,
+        });
+      }
+    }
+  }
+
   convos.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
   return {
     nextBatch: String(syncData?.next_batch || ''),
     conversations: convos,
+    spaceIds: joinedSpaces.map((s) => s.id),
+    joinedRoomIds,
   };
 }
 
@@ -855,14 +934,22 @@ export async function sendMatrixRoomMessage({
 export async function acceptMatrixInvite({
   homeserverUrl,
   roomIdOrAlias,
+  viaServers = [],
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
   clientId = '',
   onSessionRefreshed = null,
 }) {
+  const viaParams = (Array.isArray(viaServers) ? viaServers : [])
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((s) => `server_name=${encodeURIComponent(s)}`)
+    .join('&');
+  const qs = viaParams ? `?${viaParams}` : '';
   const res = await matrixAuthedRequest(
-    `/_matrix/client/v3/join/${encodeURIComponent(roomIdOrAlias)}`,
+    `/_matrix/client/v3/join/${encodeURIComponent(roomIdOrAlias)}${qs}`,
     {
       homeserverUrl,
       accessToken,
@@ -896,16 +983,26 @@ export async function startOrJoinMatrixTarget({
     const existingRoom = existingConvos.find(
       (c) => c.id === norm || String(c.handle || '').toLowerCase() === norm.toLowerCase()
     );
-    if (existingRoom) return existingRoom;
+    if (existingRoom && !existingRoom.isSpaceRoom && !existingRoom.isInvite) return existingRoom;
     const joinedRoomId = await acceptMatrixInvite({
       homeserverUrl,
       roomIdOrAlias: norm,
+      viaServers: existingRoom?.viaServers || [],
       accessToken,
       refreshToken,
       tokenEndpoint,
       clientId,
       onSessionRefreshed,
     });
+    if (existingRoom) {
+      return {
+        ...existingRoom,
+        id: joinedRoomId,
+        status: 'accepted',
+        isInvite: false,
+        isSpaceRoom: false,
+      };
+    }
     return {
       id: joinedRoomId,
       network: 'matrix',
@@ -987,10 +1084,87 @@ export async function startOrJoinMatrixTarget({
   };
 }
 
+export async function listMatrixPeerUsers({
+  homeserverUrl,
+  ownUserId = '',
+  roomIds = [],
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  const uniqueRooms = [...new Set((Array.isArray(roomIds) ? roomIds : []).map((r) => String(r || '').trim()).filter(Boolean))].slice(0, 8);
+  if (uniqueRooms.length === 0) return [];
+  const lists = await Promise.all(
+    uniqueRooms.map((rid) =>
+      matrixAuthedRequest(`/_matrix/client/v3/rooms/${encodeURIComponent(rid)}/joined_members`, {
+        homeserverUrl,
+        accessToken,
+        refreshToken,
+        tokenEndpoint,
+        clientId,
+        onSessionRefreshed,
+        timeoutMs: 10000,
+      })
+        .then((res) => (res?.joined && typeof res.joined === 'object' ? Object.entries(res.joined) : []))
+        .catch(() => [])
+    )
+  );
+  const byId = new Map();
+  for (const entries of lists) {
+    for (const [uid, info] of entries) {
+      if (!uid || uid === ownUserId || byId.has(uid)) continue;
+      byId.set(uid, {
+        userId: String(uid),
+        displayName: String(info?.display_name || uid).trim() || String(uid),
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+export async function searchMatrixRooms({
+  homeserverUrl,
+  query,
+  limit = 4,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  const cleanQ = String(query || '').trim().replace(/^#/, '');
+  if (!cleanQ) return [];
+  const res = await matrixAuthedRequest('/_matrix/client/v3/publicRooms', {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+    method: 'POST',
+    json: { limit, filter: { generic_search_term: cleanQ } },
+  });
+  return (Array.isArray(res?.chunk) ? res.chunk : [])
+    .map((r) => {
+      const alias = String(r?.canonical_alias || '').trim();
+      const roomId = String(r?.room_id || '').trim();
+      return {
+        target: alias || roomId,
+        name: String(r?.name || alias || roomId),
+        members: Number(r?.num_joined_members || 0),
+      };
+    })
+    .filter((r) => r.target);
+}
+
 export async function searchMatrixUsers({
   homeserverUrl,
   query,
   limit = 4,
+  ownUserId = '',
+  fallbackRoomIds = [],
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
@@ -1008,11 +1182,37 @@ export async function searchMatrixUsers({
     onSessionRefreshed,
     method: 'POST',
     json: { search_term: cleanQ, limit },
-  });
-  return Array.isArray(res?.results)
-    ? res.results.map((u) => ({
-        userId: String(u?.user_id || ''),
-        displayName: String(u?.display_name || u?.user_id || ''),
-      })).filter((u) => u.userId)
+  }).catch(() => ({ results: [] }));
+  const directoryMatches = Array.isArray(res?.results)
+    ? res.results
+        .map((u) => ({
+          userId: String(u?.user_id || ''),
+          displayName: String(u?.display_name || u?.user_id || ''),
+        }))
+        .filter((u) => u.userId && u.userId !== ownUserId)
     : [];
+  if (directoryMatches.length >= limit || !Array.isArray(fallbackRoomIds) || fallbackRoomIds.length === 0) {
+    return directoryMatches.slice(0, limit);
+  }
+  const seen = new Set(directoryMatches.map((u) => u.userId.toLowerCase()));
+  const qLow = cleanQ.toLowerCase();
+  const peers = await listMatrixPeerUsers({
+    homeserverUrl,
+    ownUserId,
+    roomIds: fallbackRoomIds,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+  });
+  for (const p of peers) {
+    if (seen.has(p.userId.toLowerCase())) continue;
+    if (p.userId.toLowerCase().includes(qLow) || p.displayName.toLowerCase().includes(qLow)) {
+      seen.add(p.userId.toLowerCase());
+      directoryMatches.push(p);
+      if (directoryMatches.length >= limit) break;
+    }
+  }
+  return directoryMatches;
 }

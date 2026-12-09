@@ -1,0 +1,31 @@
+record_type: Item
+local_id: 3098
+editor_id: core:item_potion_eagle_eye
+data:
+  item_class: Potion
+  mesh_archetype: potion_stat
+  dimensions_m:
+  - 0.09
+  - 0.18
+  - 0.09
+  parts:
+    flask:
+      material_mg:
+        AlSi: 120000
+        H2O: 150000
+        Au: 5000
+      pigment_rgb:
+      - 0.95
+      - 0.78
+      - 0.22
+  scripts:
+  - id: core:eagle_eye_bonus
+    params:
+      stat_bonus_key: arrow_recovery_chance
+      magnitude: 0.25
+      duration_s: 120.0
+  consumable:
+    kind: potion
+    stat_bonus_key: arrow_recovery_chance
+    max_hold_stack: 3
+    effects: []

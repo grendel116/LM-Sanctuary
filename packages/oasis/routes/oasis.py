@@ -20,6 +20,7 @@ import yaml
 from flask import Blueprint, Response, jsonify, request
 
 from shell.paths import OASIS_DATA_DIR, OASIS_DIR
+from oasis.record_io import plugin_record_path
 
 oasis_bp = Blueprint("oasis", __name__, url_prefix="/api/oasis")
 
@@ -82,70 +83,105 @@ def validate_plugins(loadorder_path: Path = LOADORDER_PATH) -> dict[str, Any]:
     return _run_cli_json("forge-pack", ["validate", str(loadorder_path), "--json"])
 
 
-def compile_staged_animations(staging_dir: Path = PLUGINS_DIR / "staging.oesl") -> list[str]:
-    """Compile any staged .blend animation files newer than their YAML overrides into staging.oesl/records/objects/."""
-    anim_dir = staging_dir / "animations"
-    if not anim_dir.is_dir():
+def _enabled_plugin_dirs(loadorder_path: Path = LOADORDER_PATH) -> list[Path]:
+    if not loadorder_path.is_file():
         return []
+    lo = yaml.safe_load(loadorder_path.read_text(encoding="utf-8")) or {}
+    out: list[Path] = []
+    for entry in lo.get("plugins") or []:
+        if not entry.get("enabled"):
+            continue
+        pdir = PLUGINS_DIR / str(entry.get("path") or "")
+        if pdir.is_dir():
+            out.append(pdir)
+    return out
+
+
+def compile_plugin_animations(plugin_dir: Path | None = None) -> list[str]:
+    """Compile .blend animation files newer than their per-animation YAML records in enabled plugins."""
     from oasis.forge3d import compile_animation_blend_to_yaml
 
+    target_dirs = [plugin_dir] if plugin_dir is not None else _enabled_plugin_dirs()
     compiled: list[str] = []
     repo_root = OASIS_DIR.parents[1]
-    obj_dir = staging_dir / "records" / "objects"
-    obj_dir.mkdir(parents=True, exist_ok=True)
-    for blend_path in sorted(anim_dir.glob("*.blend")):
-        if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
+    for pdir in target_dirs:
+        anim_dir = pdir / "animations"
+        if not anim_dir.is_dir():
             continue
-        yaml_out = obj_dir / f"{blend_path.stem}.yaml"
-        if not yaml_out.is_file() or blend_path.stat().st_mtime > yaml_out.stat().st_mtime:
+        anim_yaml_dir = pdir / "records" / "animations"
+        anim_yaml_dir.mkdir(parents=True, exist_ok=True)
+        for blend_path in sorted(anim_dir.glob("*.blend")):
+            if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
+                continue
+            yaml_out = anim_yaml_dir / f"{blend_path.stem}.yaml"
+            if yaml_out.is_file() and blend_path.stat().st_mtime <= yaml_out.stat().st_mtime:
+                continue
             compile_animation_blend_to_yaml(blend_path, yaml_out, repo_root)
             compiled.append(blend_path.name)
     return compiled
 
 
-def compile_staged_models(staging_dir: Path = PLUGINS_DIR / "staging.oesl") -> list[str]:
-    """Compile any staged .blend model/actor files newer than their staged GLBs."""
-    blends_dir = staging_dir / "meshes" / "blends"
-    if not blends_dir.is_dir():
-        return []
+compile_staged_animations = compile_plugin_animations
+
+
+def compile_plugin_models(plugin_dir: Path | None = None) -> list[str]:
+    """Compile any .blend model/actor files newer than their plugin GLBs."""
     from oasis.forge3d import compile_model_blend_to_glb
 
+    target_dirs = [plugin_dir] if plugin_dir is not None else _enabled_plugin_dirs()
     compiled: list[str] = []
     repo_root = OASIS_DIR.parents[1]
-    obj_dir = staging_dir / "records" / "objects"
-    for blend_path in sorted(blends_dir.glob("*.blend")):
-        if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
+    for pdir in target_dirs:
+        blends_dir = pdir / "meshes" / "blends"
+        if not blends_dir.is_dir():
             continue
-        yaml_path = obj_dir / f"{blend_path.stem}.yaml"
-        if not yaml_path.is_file():
-            continue
-        try:
-            doc = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
-        except Exception:
-            continue
-        data = doc.get("data") or {}
-        target_glbs: list[Path] = []
-        if isinstance(data.get("mesh_path"), str) and data["mesh_path"].strip():
-            target_glbs.append(staging_dir / data["mesh_path"].strip().lstrip("/\\"))
-        elif isinstance(data.get("body_meshes"), dict):
-            for vp in data["body_meshes"].values():
-                if isinstance(vp, str) and vp.strip().startswith("meshes/actors/edited/"):
-                    target_glbs.append(staging_dir / vp.strip().lstrip("/\\"))
-        if not target_glbs:
-            continue
-        blend_mtime = blend_path.stat().st_mtime
-        if any((not gp.is_file()) or (blend_mtime > gp.stat().st_mtime + 0.05) for gp in target_glbs):
-            compile_model_blend_to_glb(blend_path, repo_root)
-            compiled.append(blend_path.name)
+        for blend_path in sorted(blends_dir.glob("*.blend")):
+            if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
+                continue
+            candidates = list((pdir / "records").rglob(f"{blend_path.stem}.yaml"))
+            if len(candidates) != 1:
+                continue
+            yaml_path = candidates[0]
+            try:
+                doc = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+            except Exception:
+                continue
+            data = doc.get("data") or {}
+            target_glbs: list[Path] = []
+            if isinstance(data.get("mesh_path"), str) and data["mesh_path"].strip():
+                target_glbs.append(pdir / data["mesh_path"].strip().lstrip("/\\"))
+            elif isinstance(data.get("body_meshes"), dict):
+                for vp in data["body_meshes"].values():
+                    if isinstance(vp, str) and vp.strip():
+                        cand_glb = pdir / vp.strip().lstrip("/\\")
+                        if cand_glb.is_file() or vp.strip().startswith("meshes/actors/edited/"):
+                            target_glbs.append(cand_glb)
+            if not target_glbs:
+                continue
+            blend_mtime = blend_path.stat().st_mtime
+            if any((not gp.is_file()) or (blend_mtime > gp.stat().st_mtime + 0.05) for gp in target_glbs):
+                compile_model_blend_to_glb(blend_path, repo_root)
+                compiled.append(blend_path.name)
     return compiled
 
 
-def compile_world(loadorder_path: Path = LOADORDER_PATH, output_opak: Path = OPAK_PATH) -> dict[str, Any]:
+compile_staged_models = compile_plugin_models
+
+
+def compile_world(
+    loadorder_path: Path = LOADORDER_PATH,
+    output_opak: Path = OPAK_PATH,
+    *,
+    export_blends: bool = False,
+) -> dict[str, Any]:
     OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if loadorder_path == LOADORDER_PATH:
-        compile_staged_animations()
-        compile_staged_models()
+    if export_blends and loadorder_path == LOADORDER_PATH:
+        compile_plugin_animations()
+        compile_plugin_models()
     return _run_cli_json("forge-pack", ["build", str(loadorder_path), "--out", str(output_opak), "--json"])
+
+
+compile_world_pack = compile_world
 
 
 def inspect_form(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -> dict[str, Any]:
@@ -180,21 +216,22 @@ def run_headless_simulation(
 
 
 def _latest_plugin_mtime() -> float:
-    latest = 0.0
-    for path in PLUGINS_DIR.rglob("*"):
-        if path.is_file():
-            suf = path.suffix.lower()
-            if suf.startswith(".blend") and suf != ".blend":
-                continue
-            latest = max(latest, path.stat().st_mtime)
+    latest = LOADORDER_PATH.stat().st_mtime if LOADORDER_PATH.is_file() else 0.0
+    for pdir in _enabled_plugin_dirs():
+        for path in pdir.rglob("*"):
+            if path.is_file():
+                suf = path.suffix.lower()
+                if suf.startswith(".blend") and suf != ".blend":
+                    continue
+                latest = max(latest, path.stat().st_mtime)
     return latest
 
 
-def ensure_world_compiled(force: bool = False) -> dict[str, Any] | None:
-    if not force and OPAK_PATH.is_file():
+def ensure_world_compiled(force: bool = False, *, export_blends: bool = False) -> dict[str, Any] | None:
+    if not force and not export_blends and OPAK_PATH.is_file():
         if OPAK_PATH.stat().st_mtime >= _latest_plugin_mtime():
             return None
-    report = compile_world()
+    report = compile_world(export_blends=export_blends)
     if not report.get("ok"):
         raise RuntimeError(f"forge-pack build failed: {report.get('validation', {}).get('errors')}")
     return report
@@ -263,7 +300,7 @@ atexit.register(stop_game_process)
 
 def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
     global _GAME_PROC
-    ensure_world_compiled()
+    ensure_world_compiled(export_blends=True)
     from oasis.slm_sidecar import ensure_slm_sidecar_started_async
     from shell.utils import lifecycle
 
@@ -360,10 +397,11 @@ def _repo_relpath(path: Path) -> str:
         return path.as_posix()
 
 
-def index_record_source_files(loadorder_path: Path = LOADORDER_PATH) -> dict[str, dict[str, str]]:
+def index_record_source_files(loadorder_path: Path | None = None) -> dict[str, dict[str, str]]:
     """Map editor_id -> {'defining_file': ..., 'winning_file': ...} across enabled plugins."""
+    lo_path = loadorder_path or LOADORDER_PATH
     skip_dirs = {"light_placer", "meshes", "textures", "shaders", "interface", "materials", "scripts", "sound"}
-    lo = yaml.safe_load(loadorder_path.read_text(encoding="utf-8")) or {}
+    lo = yaml.safe_load(lo_path.read_text(encoding="utf-8")) or {}
     out: dict[str, dict[str, str]] = {}
     for entry in lo.get("plugins", []):
         if not entry.get("enabled"):
@@ -398,10 +436,85 @@ def index_record_source_files(loadorder_path: Path = LOADORDER_PATH) -> dict[str
     return out
 
 
-def staging_override_relpath(editor_id: str, record_type: str = "Item") -> str:
-    sub = "cells" if record_type == "Cell" else "objects"
-    stem = _safe_file_stem(editor_id)
-    return _repo_relpath(PLUGINS_DIR / "staging.oesl" / "records" / sub / f"{stem}.yaml")
+def _read_plugin_manifest(plugin_dir: Path) -> dict[str, Any]:
+    mpath = plugin_dir / "plugin.yaml"
+    if mpath.is_file():
+        data = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def _plugin_id_of(plugin_dir: Path) -> str:
+    mf = _read_plugin_manifest(plugin_dir)
+    return str(mf.get("id") or plugin_dir.stem).strip()
+
+
+def get_active_plugin_dir(loadorder_path: Path | None = None) -> Path:
+    lo_path = loadorder_path or LOADORDER_PATH
+    lo = yaml.safe_load(lo_path.read_text(encoding="utf-8")) or {}
+    plugins = lo.get("plugins") or []
+    explicit = str(lo.get("active_plugin") or "").strip()
+    if explicit:
+        for entry in plugins:
+            if entry.get("enabled") and str(entry.get("path") or "") == explicit:
+                cand = PLUGINS_DIR / explicit
+                if cand.is_dir():
+                    return cand
+        for entry in plugins:
+            if not entry.get("enabled"):
+                continue
+            cand = PLUGINS_DIR / str(entry.get("path") or "")
+            if cand.is_dir() and _plugin_id_of(cand) == explicit:
+                return cand
+    enabled = [PLUGINS_DIR / str(e["path"]) for e in plugins if e.get("enabled") and (PLUGINS_DIR / str(e.get("path") or "")).is_dir()]
+    non_masters = [p for p in enabled if not p.name.endswith(".oesm")]
+    if non_masters:
+        return non_masters[-1]
+    if enabled:
+        return enabled[-1]
+    return PLUGINS_DIR / "sanctuary.oesp"
+
+
+def list_loadorder_plugins(compiled_plugins: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], str]:
+    lo = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    active_dir = get_active_plugin_dir()
+    active_folder = active_dir.name
+    compiled_by_id = {str(p.get("id")): p for p in (compiled_plugins or []) if p.get("id")}
+    entries: list[dict[str, Any]] = []
+    for idx, entry in enumerate(lo.get("plugins") or []):
+        folder = str(entry.get("path") or "").strip()
+        if not folder:
+            continue
+        enabled = bool(entry.get("enabled", True))
+        pdir = PLUGINS_DIR / folder
+        mf = _read_plugin_manifest(pdir)
+        pid = str(mf.get("id") or pdir.stem).strip()
+        cinfo = compiled_by_id.get(pid) or {}
+        entries.append({
+            "path": folder,
+            "id": pid,
+            "kind": str(cinfo.get("kind") or mf.get("kind") or "light"),
+            "version": str(cinfo.get("version") or mf.get("version") or "0.1.0"),
+            "author": str(cinfo.get("author") or mf.get("author") or ""),
+            "description": str(mf.get("description") or ""),
+            "masters": list(cinfo.get("masters") or mf.get("masters") or []),
+            "enabled": enabled,
+            "active": folder == active_folder,
+            "load_index": idx,
+            "slot_display": cinfo.get("slot_display") if enabled else "OFF",
+            "full_slot": cinfo.get("full_slot"),
+            "light_slot": cinfo.get("light_slot"),
+            "record_count": int(cinfo.get("record_count") or 0),
+        })
+    return entries, active_folder
+
+
+def active_override_relpath(editor_id: str, record_type: str = "Item") -> str:
+    return _repo_relpath(plugin_record_path(get_active_plugin_dir(), editor_id, record_type))
+
+
+staging_override_relpath = active_override_relpath
 
 
 def _inspect_glb_metrics(path: Path) -> dict[str, Any] | None:
@@ -444,7 +557,8 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -
     src_info = src_map.get(eid, {})
     rec["defining_file"] = src_info.get("defining_file")
     rec["winning_file"] = src_info.get("winning_file")
-    rec["staging_file"] = staging_override_relpath(eid, rtype)
+    rec["active_file"] = active_override_relpath(eid, rtype)
+    rec["staging_file"] = rec["active_file"]
     resolved_vfs: dict[str, str] = {}
     data = rec.get("data") or {}
     if isinstance(data.get("mesh_path"), str) and data["mesh_path"]:
@@ -474,6 +588,8 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True
     payload = _read_opak_payload()
     sim_rep = run_headless_simulation(cell_id=cell_id, ticks=0) if audit_pools else {}
     src_map = index_record_source_files()
+    plugin_entries, active_plugin_folder = list_loadorder_plugins(payload.get("plugins", []))
+    active_plugin_id = _plugin_id_of(PLUGINS_DIR / active_plugin_folder)
     records: list[dict[str, Any]] = []
     for r in payload.get("records", []):
         if r.get("deleted"):
@@ -485,12 +601,15 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True
             **r,
             "defining_file": src_info.get("defining_file"),
             "winning_file": src_info.get("winning_file"),
-            "staging_file": staging_override_relpath(eid, rtype),
+            "active_file": active_override_relpath(eid, rtype),
+            "staging_file": active_override_relpath(eid, rtype),
         }
         records.append(enriched)
     return {
         "ok": True,
-        "plugins": payload.get("plugins", []),
+        "active_plugin": active_plugin_folder,
+        "active_plugin_id": active_plugin_id,
+        "plugins": plugin_entries,
         "elements": payload.get("elements", {}).get("elements", []),
         "records": records,
         "light_placer_rules": payload.get("light_placer_rules", []),
@@ -520,48 +639,32 @@ def _ensure_plugin_in_loadorder(folder_name: str, manifest: dict[str, Any]) -> N
         LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
 
 
-def _ensure_staging_plugin() -> Path:
-    lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
-    plugins = lo_data.get("plugins", [])
-    earlier_ids: list[str] = []
-    for entry in plugins:
-        if not entry.get("enabled"):
-            continue
-        folder = str(entry.get("path") or "")
-        if not folder or folder == "staging.oesl":
-            continue
-        mpath = PLUGINS_DIR / folder / "plugin.yaml"
-        if mpath.is_file():
-            mdata = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
-            pid = str(mdata.get("id") or "").strip()
-            if pid and pid not in earlier_ids:
-                earlier_ids.append(pid)
-
-    staging_dir = PLUGINS_DIR / "staging.oesl"
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    staging_manifest = {
-        "schema_version": 1,
-        "id": "staging",
-        "kind": "light",
-        "version": "0.1.0",
-        "author": "OasisBuilder",
-        "masters": earlier_ids or ["core", "sanctuary"],
-        "description": "Oasis Builder cell reference and base object edits saved non-destructively.",
-    }
-    (staging_dir / "plugin.yaml").write_text(
-        yaml.safe_dump(staging_manifest, sort_keys=False), encoding="utf-8"
-    )
-    if not any(p.get("path") == "staging.oesl" for p in plugins):
-        plugins.append({"path": "staging.oesl", "enabled": True})
-        lo_data["plugins"] = plugins
-        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
-    return staging_dir
+def _ensure_active_plugin() -> Path:
+    plugin_dir = get_active_plugin_dir()
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    mpath = plugin_dir / "plugin.yaml"
+    if not mpath.is_file():
+        kind = "master" if plugin_dir.name.endswith(".oesm") else ("light" if plugin_dir.name.endswith(".oesl") else "adaptive")
+        mf = {
+            "schema_version": 1,
+            "id": plugin_dir.stem,
+            "kind": kind,
+            "version": "0.1.0",
+            "author": "User",
+            "masters": ["core", "sanctuary"] if plugin_dir.stem not in ("core", "sanctuary") else (["core"] if plugin_dir.stem == "sanctuary" else []),
+            "description": f"Oasis plugin ({plugin_dir.name}).",
+        }
+        mpath.write_text(yaml.safe_dump(mf, sort_keys=False), encoding="utf-8")
+    return plugin_dir
 
 
-def _next_staging_local_id(staging_dir: Path) -> int:
+_ensure_staging_plugin = _ensure_active_plugin
+
+
+def _next_plugin_local_id(plugin_dir: Path) -> int:
     used: set[int] = set()
-    for ypath in list(staging_dir.rglob("*.yaml")) + list(staging_dir.rglob("*.yml")):
-        if ypath.name == "plugin.yaml":
+    for ypath in list(plugin_dir.rglob("*.yaml")) + list(plugin_dir.rglob("*.yml")):
+        if ypath.name in ("plugin.yaml", "elements.yaml"):
             continue
         parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
         docs = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
@@ -571,10 +674,16 @@ def _next_staging_local_id(staging_dir: Path) -> int:
                     used.add(int(doc["local_id"]))
                 except (TypeError, ValueError):
                     pass
-    for candidate in range(0x001, 0x1000):
+    mf = _read_plugin_manifest(plugin_dir)
+    is_pinned_light = str(mf.get("kind") or "").lower() == "light"
+    limit = 0x1000 if is_pinned_light else 0x1000000
+    for candidate in range(0x001, limit):
         if candidate not in used:
             return candidate
-    raise ValueError("staging.oesl light-plugin local_id space (0x001..0xFFF) is exhausted")
+    raise ValueError(f"{plugin_dir.name} local_id space is exhausted")
+
+
+_next_staging_local_id = _next_plugin_local_id
 
 
 def _clean_record_data_for_yaml(data: Any, *, is_root: bool = True) -> Any:
@@ -693,7 +802,8 @@ def _normalize_new_editor_id(raw_id: str) -> str:
     if not cleaned:
         raise ValueError("Missing 'editor_id'")
     if ":" not in cleaned:
-        cleaned = f"staging:{cleaned}"
+        default_ns = _plugin_id_of(get_active_plugin_dir())
+        cleaned = f"{default_ns}:{cleaned}"
     ns, local = cleaned.split(":", 1)
     if not ns or not local:
         raise ValueError(f"Invalid editor_id '{raw_id}': must be '<namespace>:<name>'")
@@ -704,8 +814,8 @@ def _normalize_new_editor_id(raw_id: str) -> str:
     return f"{ns}:{local}"
 
 
-def _unlink_staged_blends(
-    staging_dir: Path,
+def _unlink_plugin_blends(
+    plugin_dir: Path,
     editor_id: str,
     *,
     include_animations: bool = True,
@@ -714,9 +824,9 @@ def _unlink_staged_blends(
     stem = _safe_file_stem(editor_id)
     dirs: list[Path] = []
     if include_animations:
-        dirs.append(staging_dir / "animations")
+        dirs.append(plugin_dir / "animations")
     if include_models:
-        dirs.append(staging_dir / "meshes" / "blends")
+        dirs.append(plugin_dir / "meshes" / "blends")
     for bdir in dirs:
         if bdir.is_dir():
             for blend_cand in bdir.glob(f"{stem}.blend*"):
@@ -724,34 +834,43 @@ def _unlink_staged_blends(
                     blend_cand.unlink()
 
 
-def _revert_staged_record_files(staging_dir: Path, editor_id: str) -> None:
+_unlink_staged_blends = _unlink_plugin_blends
+
+
+def _revert_plugin_record_files(plugin_dir: Path, editor_id: str) -> None:
     stem = _safe_file_stem(editor_id)
-    for sub in ("objects", "cells", "deleted", "animations"):
-        cand = staging_dir / "records" / sub / f"{stem}.yaml"
-        if cand.is_file():
-            cand.unlink()
-    _unlink_staged_blends(staging_dir, editor_id)
+    records_dir = plugin_dir / "records"
+    if records_dir.is_dir():
+        for cand in list(records_dir.rglob(f"{stem}.yaml")) + list(records_dir.rglob(f"{stem}.yml")):
+            if cand.is_file():
+                doc = yaml.safe_load(cand.read_text(encoding="utf-8"))
+                if isinstance(doc, dict) and doc.get("override") == editor_id:
+                    cand.unlink()
+    _unlink_plugin_blends(plugin_dir, editor_id)
 
 
-def _run_staging_tx(mutator_fn):
+_revert_staged_record_files = _revert_plugin_record_files
+
+
+def _run_plugin_tx(mutator_fn, *, target_dir: Path | None = None):
     import shutil
 
     orig_lo = LOADORDER_PATH.read_bytes()
-    staging_dir = PLUGINS_DIR / "staging.oesl"
-    had_staging = staging_dir.exists()
+    pdir = target_dir or get_active_plugin_dir()
+    had_dir = pdir.exists()
     snapshot: dict[Path, bytes] = {}
-    if had_staging:
-        for p in staging_dir.rglob("*"):
+    if had_dir:
+        for p in pdir.rglob("*"):
             if p.is_file():
-                rel = p.relative_to(staging_dir)
+                rel = p.relative_to(pdir)
                 if rel.parts and (rel.parts[0] == "animations" or rel.parts[:2] == ("meshes", "blends")):
                     continue
                 snapshot[rel] = p.read_bytes()
 
     def _restore() -> None:
         LOADORDER_PATH.write_bytes(orig_lo)
-        if staging_dir.exists():
-            for child in list(staging_dir.iterdir()):
+        if pdir.exists():
+            for child in list(pdir.iterdir()):
                 if child.name == "animations":
                     continue
                 if child.name == "meshes":
@@ -767,10 +886,10 @@ def _run_staging_tx(mutator_fn):
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-        if had_staging:
-            staging_dir.mkdir(parents=True, exist_ok=True)
+        if had_dir:
+            pdir.mkdir(parents=True, exist_ok=True)
             for rel, raw in snapshot.items():
-                dest = staging_dir / rel
+                dest = pdir / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(raw)
 
@@ -788,7 +907,12 @@ def _run_staging_tx(mutator_fn):
         raise
 
 
-def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
+_run_staging_tx = _run_plugin_tx
+
+
+def _save_active_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
+    from oasis.forge3d import _load_existing_yaml_doc
+
     cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
     ref_id = str(body.get("ref_id") or "").strip()
     if not ref_id:
@@ -799,10 +923,11 @@ def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
     if not cell_rec:
         raise ValueError(f"Cell '{cell_id}' not found")
 
-    staging_dir = _ensure_staging_plugin()
+    plugin_dir = _ensure_active_plugin()
+    active_id = _plugin_id_of(plugin_dir)
 
     safe_cell = _safe_file_stem(cell_id)
-    cell_file = staging_dir / "records" / "cells" / f"{safe_cell}.yaml"
+    cell_file = plugin_dir / "records" / "cells" / f"{safe_cell}.yaml"
     cell_file.parent.mkdir(parents=True, exist_ok=True)
 
     existing_refs: list[dict[str, Any]] = list(cell_rec.get("data", {}).get("placed_refs", []))
@@ -842,16 +967,30 @@ def _save_staging_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
             new_ref["body_morphs"] = _clean_body_morphs(body["body_morphs"])
         existing_refs.append(new_ref)
 
-    override_doc = {
-        "record_type": "Cell",
-        "override": cell_id,
-        "data": {"placed_refs": existing_refs},
-    }
-    cell_file.write_text(yaml.safe_dump(override_doc, sort_keys=False), encoding="utf-8")
+    if cell_rec.get("defining_plugin") == active_id:
+        prev_doc = _load_existing_yaml_doc(cell_file) or {}
+        full_cell = _clean_record_data_for_yaml(dict(cell_rec.get("data") or {}))
+        full_cell["placed_refs"] = [_clean_record_data_for_yaml(r, is_root=False) for r in existing_refs]
+        cell_doc: dict[str, Any] = {
+            "record_type": "Cell",
+            "local_id": prev_doc.get("local_id") or _next_plugin_local_id(plugin_dir),
+            "editor_id": cell_id,
+            "data": full_cell,
+        }
+    else:
+        cell_doc = {
+            "record_type": "Cell",
+            "override": cell_id,
+            "data": {"placed_refs": [_clean_record_data_for_yaml(r, is_root=False) for r in existing_refs]},
+        }
+    cell_file.write_text(yaml.safe_dump(cell_doc, sort_keys=False), encoding="utf-8")
     build = compile_world()
     if not build.get("ok"):
-        raise RuntimeError(f"Failed to compile staging edit: {build.get('validation', {}).get('errors')}")
+        raise RuntimeError(f"Failed to compile cell edit: {build.get('validation', {}).get('errors')}")
     return build_ck_catalog(cell_id=cell_id, audit_pools=False)
+
+
+_save_staging_cell_ref = _save_active_cell_ref
 
 
 def _mesh_min_y(mesh_path: str) -> float | None:
@@ -871,7 +1010,10 @@ def _rebase_grounded_refs(editor_id: str, old_min_y: float | None, records: list
     if old_min_y is None or abs(old_min_y) <= 1e-4:
         return 0
     changed = 0
-    staging_dir = _ensure_staging_plugin()
+    plugin_dir = _ensure_active_plugin()
+    active_id = _plugin_id_of(plugin_dir)
+    from oasis.forge3d import _load_existing_yaml_doc
+
     for record in records:
         if record.get("record_type") != "Cell" or record.get("deleted"):
             continue
@@ -891,21 +1033,31 @@ def _rebase_grounded_refs(editor_id: str, old_min_y: float | None, records: list
         if not cell_changed:
             continue
         cell_file = (
-            staging_dir
+            plugin_dir
             / "records"
             / "cells"
             / f"{_safe_file_stem(record.get('editor_id'))}.yaml"
         )
         cell_file.parent.mkdir(parents=True, exist_ok=True)
+        clean_refs = [_clean_record_data_for_yaml(r, is_root=False) for r in refs]
+        if record.get("defining_plugin") == active_id:
+            prev_doc = _load_existing_yaml_doc(cell_file) or {}
+            full_cell = _clean_record_data_for_yaml(dict(record.get("data") or {}))
+            full_cell["placed_refs"] = clean_refs
+            cell_doc: dict[str, Any] = {
+                "record_type": "Cell",
+                "local_id": prev_doc.get("local_id") or _next_plugin_local_id(plugin_dir),
+                "editor_id": record.get("editor_id"),
+                "data": full_cell,
+            }
+        else:
+            cell_doc = {
+                "record_type": "Cell",
+                "override": record.get("editor_id"),
+                "data": {"placed_refs": clean_refs},
+            }
         cell_file.write_text(
-            yaml.safe_dump(
-                {
-                    "record_type": "Cell",
-                    "override": record.get("editor_id"),
-                    "data": {"placed_refs": refs},
-                },
-                sort_keys=False,
-            ),
+            yaml.safe_dump(cell_doc, sort_keys=False),
             encoding="utf-8",
         )
     return changed
@@ -918,7 +1070,7 @@ def _save_sparse_shader_override(feature: str, enabled: bool, settings: dict[str
         "kind": "light",
         "version": "0.1.0",
         "author": "User",
-        "masters": ["core", "sanctuary", "shader_preset"],
+        "masters": ["core", "sanctuary"],
         "description": "Live sparse Shaders Dock overrides saved from Oasis Builder.",
     }
     _ensure_plugin_in_loadorder("user_shader_overrides.oesl", manifest)
@@ -1037,17 +1189,18 @@ def oasis_scripts_create():
     try:
         body = request.get_json(silent=True) or {}
         raw_name = str(body.get("name") or "").strip()
-        if raw_name.startswith("staging:"):
-            raw_name = raw_name[len("staging:") :]
+        if ":" in raw_name:
+            raw_name = raw_name.split(":", 1)[1]
         stem = re.sub(r"[^a-z0-9_]+", "_", raw_name.lower()).strip("_")
         if not stem:
             return jsonify({"ok": False, "error": "Script name must contain [a-z0-9_]"}), 400
         cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
 
-        staging_dir = _ensure_staging_plugin()
-        target = (staging_dir / "scripts" / f"{stem}.rhai").resolve()
+        plugin_dir = _ensure_active_plugin()
+        active_id = _plugin_id_of(plugin_dir)
+        target = (plugin_dir / "scripts" / f"{stem}.rhai").resolve()
         if target.exists():
-            return jsonify({"ok": False, "error": f"Script 'staging:{stem}' already exists"}), 409
+            return jsonify({"ok": False, "error": f"Script '{active_id}:{stem}' already exists"}), 409
 
         title = stem.replace("_", " ").title()
         default_source = f"// {title}\nfn on_interact(ctx) {{\n    \n}}\n"
@@ -1069,7 +1222,7 @@ def oasis_scripts_create():
             msg = "; ".join(str(e.get("message") or e) for e in errs[:3]) or "Script compilation failed"
             return jsonify({"ok": False, "error": msg, "report": rep}), 400
 
-        return jsonify({"ok": True, "script_id": f"staging:{stem}", **build_ck_catalog(cell_id=cell_id)})
+        return jsonify({"ok": True, "script_id": f"{active_id}:{stem}", **build_ck_catalog(cell_id=cell_id)})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -1140,12 +1293,12 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         clean_data = _clean_record_data_for_yaml(raw_data)
 
         def _do_create() -> str:
-            staging_dir = _ensure_staging_plugin()
-            del_path = staging_dir / "records" / "deleted" / f"{_safe_file_stem(editor_id)}.yaml"
+            plugin_dir = _ensure_active_plugin()
+            del_path = plugin_dir / "records" / "deleted" / f"{_safe_file_stem(editor_id)}.yaml"
             if del_path.is_file():
                 del_path.unlink()
-            local_id = _next_staging_local_id(staging_dir)
-            obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+            local_id = _next_plugin_local_id(plugin_dir)
+            obj_path = plugin_record_path(plugin_dir, editor_id, record_type)
             obj_path.parent.mkdir(parents=True, exist_ok=True)
             doc = {
                 "record_type": record_type,
@@ -1156,7 +1309,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
             return editor_id
 
-        created_id = _run_staging_tx(_do_create)
+        created_id = _run_plugin_tx(_do_create)
         return {"created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)}
 
     if action == "copy":
@@ -1167,6 +1320,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         if src.get("record_type") == "Cell":
             raise ValueError(f"Cannot copy '{src.get('record_type')}' record from Object Window")
 
+        active_ns = _plugin_id_of(get_active_plugin_dir())
         raw_new = body.get("new_editor_id")
         if raw_new:
             new_editor_id = _normalize_new_editor_id(str(raw_new))
@@ -1174,10 +1328,10 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"Editor ID '{new_editor_id}' already exists; choose a unique Editor ID")
         else:
             short = source_id.split(":", 1)[-1]
-            candidate = _normalize_new_editor_id(f"staging:{short}_copy")
+            candidate = _normalize_new_editor_id(f"{active_ns}:{short}_copy")
             suffix = 2
             while candidate in by_id:
-                candidate = _normalize_new_editor_id(f"staging:{short}_copy_{suffix}")
+                candidate = _normalize_new_editor_id(f"{active_ns}:{short}_copy_{suffix}")
                 suffix += 1
             new_editor_id = candidate
 
@@ -1185,9 +1339,9 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         rec_type = src["record_type"]
 
         def _do_copy() -> str:
-            staging_dir = _ensure_staging_plugin()
-            local_id = _next_staging_local_id(staging_dir)
-            obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(new_editor_id)}.yaml"
+            plugin_dir = _ensure_active_plugin()
+            local_id = _next_plugin_local_id(plugin_dir)
+            obj_path = plugin_record_path(plugin_dir, new_editor_id, rec_type)
             obj_path.parent.mkdir(parents=True, exist_ok=True)
             doc = {
                 "record_type": rec_type,
@@ -1198,7 +1352,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
             return new_editor_id
 
-        created_id = _run_staging_tx(_do_copy)
+        created_id = _run_plugin_tx(_do_copy)
         return {"created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)}
 
     if action == "delete":
@@ -1211,37 +1365,51 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         remove_placed_refs = bool(body.get("remove_placed_refs", True))
 
         def _do_delete() -> str:
-            staging_dir = _ensure_staging_plugin()
+            from oasis.forge3d import _load_existing_yaml_doc
+
+            plugin_dir = _ensure_active_plugin()
+            active_id = _plugin_id_of(plugin_dir)
             if remove_placed_refs:
-                cells_dir = staging_dir / "records" / "cells"
+                cells_dir = plugin_dir / "records" / "cells"
                 cells_dir.mkdir(parents=True, exist_ok=True)
                 for rec in all_records:
                     if rec.get("deleted") or rec.get("record_type") != "Cell":
                         continue
                     refs = list((rec.get("data") or {}).get("placed_refs") or [])
-                    filtered = [pr for pr in refs if pr.get("base") != editor_id]
+                    filtered = [_clean_record_data_for_yaml(pr, is_root=False) for pr in refs if pr.get("base") != editor_id]
                     if len(filtered) != len(refs):
                         cell_file = cells_dir / f"{_safe_file_stem(rec['editor_id'])}.yaml"
-                        override_doc = {
-                            "record_type": "Cell",
-                            "override": rec["editor_id"],
-                            "data": {"placed_refs": filtered},
-                        }
-                        cell_file.write_text(yaml.safe_dump(override_doc, sort_keys=False), encoding="utf-8")
+                        if rec.get("defining_plugin") == active_id:
+                            prev_doc = _load_existing_yaml_doc(cell_file) or {}
+                            full_cell = _clean_record_data_for_yaml(dict(rec.get("data") or {}))
+                            full_cell["placed_refs"] = filtered
+                            cell_doc: dict[str, Any] = {
+                                "record_type": "Cell",
+                                "local_id": prev_doc.get("local_id") or _next_plugin_local_id(plugin_dir),
+                                "editor_id": rec["editor_id"],
+                                "data": full_cell,
+                            }
+                        else:
+                            cell_doc = {
+                                "record_type": "Cell",
+                                "override": rec["editor_id"],
+                                "data": {"placed_refs": filtered},
+                            }
+                        cell_file.write_text(yaml.safe_dump(cell_doc, sort_keys=False), encoding="utf-8")
 
-            obj_dir = staging_dir / "records" / "objects"
-            if obj_dir.is_dir():
-                for ypath in list(obj_dir.glob("*.yaml")) + list(obj_dir.glob("*.yml")):
+            records_dir = plugin_dir / "records"
+            if records_dir.is_dir():
+                for ypath in list(records_dir.rglob("*.yaml")) + list(records_dir.rglob("*.yml")):
                     parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
                     if isinstance(parsed, dict) and (
                         parsed.get("editor_id") == editor_id or parsed.get("override") == editor_id
                     ):
                         ypath.unlink()
 
-            _unlink_staged_blends(staging_dir, editor_id)
+            _unlink_plugin_blends(plugin_dir, editor_id)
 
-            if target.get("defining_plugin") != "staging":
-                del_dir = staging_dir / "records" / "deleted"
+            if target.get("defining_plugin") != active_id:
+                del_dir = plugin_dir / "records" / "deleted"
                 del_dir.mkdir(parents=True, exist_ok=True)
                 del_path = del_dir / f"{_safe_file_stem(editor_id)}.yaml"
                 del_doc = {
@@ -1253,7 +1421,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                 del_path.write_text(yaml.safe_dump(del_doc, sort_keys=False), encoding="utf-8")
             return editor_id
 
-        deleted_id = _run_staging_tx(_do_delete)
+        deleted_id = _run_plugin_tx(_do_delete)
         return {"deleted_editor_id": deleted_id, **build_ck_catalog(cell_id=cell_id)}
 
     if action == "update":
@@ -1278,9 +1446,9 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
         disabled_val = bool(body["disabled"]) if has_disabled else bool(target.get("disabled", False))
 
         def _do_update() -> str:
-            staging_dir = _ensure_staging_plugin()
-            sub = "cells" if rec_type == "Cell" else "objects"
-            obj_path = staging_dir / "records" / sub / f"{_safe_file_stem(editor_id)}.yaml"
+            plugin_dir = _ensure_active_plugin()
+            active_id = _plugin_id_of(plugin_dir)
+            obj_path = plugin_record_path(plugin_dir, editor_id, rec_type)
             obj_path.parent.mkdir(parents=True, exist_ok=True)
             prev_doc = _load_existing_yaml_doc(obj_path)
 
@@ -1289,14 +1457,14 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                 raw_data.get("mesh_path") != target_data.get("mesh_path")
                 or raw_data.get("body_meshes") != target_data.get("body_meshes")
             )
-            _unlink_staged_blends(
-                staging_dir,
+            _unlink_plugin_blends(
+                plugin_dir,
                 editor_id,
                 include_animations=(rec_type == "Animation"),
                 include_models=mesh_changed,
             )
 
-            if target.get("defining_plugin") != "staging":
+            if target.get("defining_plugin") != active_id:
                 clean_patch = _clean_override_data_for_yaml(raw_data, target.get("data") or {})
                 doc: dict[str, Any] = {
                     "record_type": rec_type,
@@ -1306,7 +1474,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
                 }
             else:
                 clean_full = _clean_record_data_for_yaml(raw_data)
-                local_id = (prev_doc or {}).get("local_id") or _next_staging_local_id(staging_dir)
+                local_id = (prev_doc or {}).get("local_id") or _next_plugin_local_id(plugin_dir)
                 doc = {
                     "record_type": rec_type,
                     "local_id": local_id,
@@ -1317,7 +1485,7 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
             return editor_id
 
-        updated_id = _run_staging_tx(_do_update)
+        updated_id = _run_plugin_tx(_do_update)
         return {"updated_editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)}
 
     if action == "rename":
@@ -1332,23 +1500,19 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Editor ID '{new_id}' already exists; choose a unique Editor ID")
         if target.get("record_type") == "Cell":
             raise ValueError(f"Cannot rename '{target.get('record_type')}' record from Object Window")
-        if target.get("defining_plugin") == "staging":
-            defining_file = PLUGINS_DIR / "staging.oesl" / "records" / "objects" / f"{_safe_file_stem(old_id)}.yaml"
-            if not defining_file.is_file():
-                raise ValueError(
-                    f"Staged record '{old_id}' must keep its defining file name aligned; "
-                    "re-save the form from the inspector before renaming"
-                )
+        active_dir = get_active_plugin_dir()
+        active_id = _plugin_id_of(active_dir)
+        defining_file = plugin_record_path(active_dir, old_id, str(target.get("record_type") or ""))
 
         def _do_rename() -> str:
             _rename_editor_id_everywhere(old_id, new_id)
-            if target.get("defining_plugin") == "staging":
+            if target.get("defining_plugin") == active_id and defining_file.is_file():
                 new_defining = defining_file.with_name(f"{_safe_file_stem(new_id)}.yaml")
-                if defining_file.is_file() and new_defining != defining_file:
+                if new_defining != defining_file:
                     defining_file.rename(new_defining)
             return new_id
 
-        renamed_id = _run_staging_tx(_do_rename)
+        renamed_id = _run_plugin_tx(_do_rename)
         return {"renamed_editor_id": renamed_id, **build_ck_catalog(cell_id=cell_id)}
 
     if action == "revert":
@@ -1357,10 +1521,10 @@ def _mutate_ck_object(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Missing 'editor_id'")
 
         def _do_revert_any() -> str:
-            _revert_staged_record_files(PLUGINS_DIR / "staging.oesl", editor_id)
+            _revert_plugin_record_files(get_active_plugin_dir(), editor_id)
             return editor_id
 
-        reverted_id = _run_staging_tx(_do_revert_any)
+        reverted_id = _run_plugin_tx(_do_revert_any)
         return {"reverted_editor_id": reverted_id, **build_ck_catalog(cell_id=cell_id)}
 
     raise ValueError(f"Unsupported ck/object action '{action}'; expected create, copy, update, revert, or delete")
@@ -1466,17 +1630,17 @@ def oasis_ck_forge3d_import_glb():
         )
 
         def _do_import() -> str:
-            staging_dir = _ensure_staging_plugin()
+            plugin_dir = _ensure_active_plugin()
             mesh_vpath: str | None = None
             if glb_raw is not None:
-                _unlink_staged_blends(staging_dir, editor_id, include_animations=False, include_models=True)
+                _unlink_plugin_blends(plugin_dir, editor_id, include_animations=False, include_models=True)
                 mh = short_content_hash(glb_raw)
                 mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
-                mesh_disk = staging_dir / mesh_vpath
+                mesh_disk = plugin_dir / mesh_vpath
                 mesh_disk.parent.mkdir(parents=True, exist_ok=True)
                 mesh_disk.write_bytes(glb_raw)
 
-            vpaths = write_texture_maps_to_staging(staging_dir, slug, maps)
+            vpaths = write_texture_maps_to_staging(plugin_dir, slug, maps)
 
             apply_forged_assets_to_record(
                 editor_id=editor_id,
@@ -1490,14 +1654,14 @@ def oasis_ck_forge3d_import_glb():
                 pbr_vpath=vpaths["pbr"],
                 emissive_vpath=vpaths["e"],
                 existing_records=all_records,
-                ensure_staging_fn=_ensure_staging_plugin,
-                next_local_id_fn=_next_staging_local_id,
+                ensure_staging_fn=_ensure_active_plugin,
+                next_local_id_fn=_next_plugin_local_id,
                 safe_stem_fn=_safe_file_stem,
             )
             _rebase_grounded_refs(editor_id, old_min_y, all_records)
             return editor_id
 
-        created_id = _run_staging_tx(_do_import)
+        created_id = _run_plugin_tx(_do_import)
         return jsonify({"editor_id": created_id, "created_editor_id": created_id, **build_ck_catalog(cell_id=cell_id)})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1550,18 +1714,7 @@ def oasis_ck_forge3d_bake_pbr():
             mesh_rel = str((existing.get("data") or {}).get("mesh_path") or "").replace("\\", "/").lstrip("/")
             if not mesh_rel:
                 raise ValueError(f"Record '{editor_id}' has no mesh_path to bake")
-            src_path = next(
-                (
-                    p
-                    for p in (
-                        PLUGINS_DIR / "staging.oesl" / mesh_rel,
-                        PLUGINS_DIR / "sanctuary.oesp" / mesh_rel,
-                        PLUGINS_DIR / "core.oesm" / mesh_rel,
-                    )
-                    if p.is_file()
-                ),
-                PLUGINS_DIR / "core.oesm" / mesh_rel,
-            )
+            src_path = _resolve_vfs_file(mesh_rel) or (PLUGINS_DIR / "core.oesm" / mesh_rel)
         if not src_path.is_file():
             raise ValueError(f"Mesh/blend source not found: {src_path}")
 
@@ -1589,16 +1742,16 @@ def oasis_ck_forge3d_bake_pbr():
             )
 
         def _do_stage_bake() -> dict[str, Any]:
-            staging_dir = _ensure_staging_plugin()
+            plugin_dir = _ensure_active_plugin()
             mesh_vpath: str | None = None
             if bake_info.get("uvs_generated") or repack_uvs or src_path_raw:
-                _unlink_staged_blends(staging_dir, editor_id, include_animations=False, include_models=True)
+                _unlink_plugin_blends(plugin_dir, editor_id, include_animations=False, include_models=True)
                 mh = short_content_hash(baked_glb_bytes)
                 mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
-                mp = staging_dir / mesh_vpath
+                mp = plugin_dir / mesh_vpath
                 mp.parent.mkdir(parents=True, exist_ok=True)
                 mp.write_bytes(baked_glb_bytes)
-            vpaths = write_texture_maps_to_staging(staging_dir, slug, maps)
+            vpaths = write_texture_maps_to_staging(plugin_dir, slug, maps)
             apply_forged_assets_to_record(
                 editor_id=editor_id,
                 item_class=str((existing.get("data") or {}).get("item_class") or "Furniture"),
@@ -1610,15 +1763,15 @@ def oasis_ck_forge3d_bake_pbr():
                 normal_vpath=vpaths["n"],
                 pbr_vpath=vpaths["pbr"],
                 existing_records=all_records,
-                ensure_staging_fn=_ensure_staging_plugin,
-                next_local_id_fn=_next_staging_local_id,
+                ensure_staging_fn=_ensure_active_plugin,
+                next_local_id_fn=_next_plugin_local_id,
                 safe_stem_fn=_safe_file_stem,
             )
             if mesh_vpath:
                 _rebase_grounded_refs(editor_id, old_min_y, all_records)
             return {"mesh_vpath": mesh_vpath, "texture_vpaths": {k: v for k, v in vpaths.items() if v}}
 
-        staged = _run_staging_tx(_do_stage_bake)
+        staged = _run_plugin_tx(_do_stage_bake)
         return jsonify({
             "ok": True,
             "editor_id": editor_id,
@@ -1672,7 +1825,7 @@ def oasis_ck_forge3d_import_cell_glb():
         payload = _read_opak_payload()
         all_records = payload.get("records", [])
         existing = next((r for r in all_records if r.get("editor_id") == raw_eid and not r.get("deleted")), None)
-        cell_editor_id = raw_eid if existing else _normalize_new_editor_id(raw_eid or "staging:cell_custom")
+        cell_editor_id = raw_eid if existing else _normalize_new_editor_id(raw_eid or "cell_custom")
 
         def _do_cell_import() -> dict[str, Any]:
             return import_cell_glb(
@@ -1681,14 +1834,14 @@ def oasis_ck_forge3d_import_cell_glb():
                 interior=interior,
                 glb_bytes=glb_raw,
                 existing_records=all_records,
-                ensure_staging_fn=_ensure_staging_plugin,
-                next_local_id_fn=_next_staging_local_id,
+                ensure_staging_fn=_ensure_active_plugin,
+                next_local_id_fn=_next_plugin_local_id,
                 safe_stem_fn=_safe_file_stem,
                 primary_element=primary_el,
                 water_pool=water_pool,
             )
 
-        res = _run_staging_tx(_do_cell_import)
+        res = _run_plugin_tx(_do_cell_import)
         return jsonify({"ok": True, **res, **build_ck_catalog(cell_id=res["cell_editor_id"])})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1761,8 +1914,9 @@ def oasis_ck_forge3d_update_light():
             return jsonify({"ok": False, "error": f"Light record '{editor_id}' not found"}), 404
 
         def _do_update() -> str:
-            staging_dir = _ensure_staging_plugin()
-            obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+            plugin_dir = _ensure_active_plugin()
+            active_id = _plugin_id_of(plugin_dir)
+            obj_path = plugin_record_path(plugin_dir, editor_id, "Light")
             obj_path.parent.mkdir(parents=True, exist_ok=True)
             prev_doc = _load_existing_yaml_doc(obj_path)
             prev_data = dict(prev_doc.get("data") or {}) if prev_doc else {}
@@ -1779,23 +1933,23 @@ def oasis_ck_forge3d_update_light():
             if isinstance(body.get("color_rgb"), list) and len(body["color_rgb"]) >= 3:
                 prev_data["color_rgb"] = [max(0, min(255, int(c))) for c in body["color_rgb"][:3]]
 
-            if rec.get("defining_plugin") != "staging":
+            if rec.get("defining_plugin") != active_id:
                 doc = {"record_type": "Light", "override": editor_id, "data": prev_data}
             else:
                 full_data = dict(rec.get("data") or {})
                 full_data.pop("kind", None)
                 full_data.update(prev_data)
-                local_id = (prev_doc or {}).get("local_id") or _next_staging_local_id(staging_dir)
+                local_id = (prev_doc or {}).get("local_id") or _next_plugin_local_id(plugin_dir)
                 doc = {
                     "record_type": "Light",
                     "local_id": local_id,
                     "editor_id": editor_id,
-                    "data": full_data,
+                    "data": _clean_record_data_for_yaml(full_data),
                 }
             obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
             return editor_id
 
-        updated_id = _run_staging_tx(_do_update)
+        updated_id = _run_plugin_tx(_do_update)
         return jsonify({"ok": True, "editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1813,10 +1967,10 @@ def oasis_ck_forge3d_revert():
             return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
 
         def _do_revert() -> str:
-            _revert_staged_record_files(PLUGINS_DIR / "staging.oesl", editor_id)
+            _revert_plugin_record_files(get_active_plugin_dir(), editor_id)
             return editor_id
 
-        reverted_id = _run_staging_tx(_do_revert)
+        reverted_id = _run_plugin_tx(_do_revert)
         return jsonify({"ok": True, "editor_id": reverted_id, **build_ck_catalog(cell_id=cell_id)})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1888,11 +2042,12 @@ def oasis_ck_forge3d_open_dcc():
                     staged_slot_vpaths[part] = f"meshes/actors/edited/{safe_id}/{part}.glb"
 
             def _do_stage_actor() -> tuple[Path, dict[str, Path]]:
-                sdir = _ensure_staging_plugin()
+                pdir = _ensure_active_plugin()
+                active_id = _plugin_id_of(pdir)
                 staged_parts: dict[str, Path] = {}
-                needs_yaml = rec.get("defining_plugin") != "staging"
+                needs_yaml = rec.get("defining_plugin") != active_id
                 for part, s_vp in staged_slot_vpaths.items():
-                    dest = sdir / s_vp
+                    dest = pdir / s_vp
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     if src_parts[part].resolve() != dest.resolve():
                         shutil.copy2(src_parts[part], dest)
@@ -1901,14 +2056,14 @@ def oasis_ck_forge3d_open_dcc():
                 if needs_yaml:
                     from oasis.forge3d import _load_existing_yaml_doc
 
-                    actor_file = sdir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+                    actor_file = plugin_record_path(pdir, editor_id, "Actor")
                     actor_file.parent.mkdir(parents=True, exist_ok=True)
                     prev_doc = _load_existing_yaml_doc(actor_file) or {}
                     actor_data["body_meshes"] = dict(staged_slot_vpaths)
-                    if rec.get("defining_plugin") == "staging":
+                    if rec.get("defining_plugin") == active_id:
                         actor_doc = {
                             "record_type": "Actor",
-                            "local_id": prev_doc.get("local_id") or rec.get("form_id") or _next_staging_local_id(sdir),
+                            "local_id": prev_doc.get("local_id") or _next_plugin_local_id(pdir),
                             "editor_id": editor_id,
                             "data": _clean_record_data_for_yaml(actor_data),
                         }
@@ -1919,10 +2074,10 @@ def oasis_ck_forge3d_open_dcc():
                             "data": {"body_meshes": dict(staged_slot_vpaths)},
                         }
                     actor_file.write_text(yaml.safe_dump(actor_doc, sort_keys=False), encoding="utf-8")
-                return sdir, staged_parts
+                return pdir, staged_parts
 
-            staging_dir, mesh_parts = _run_staging_tx(_do_stage_actor)
-            blend_path = staged_model_blend_path(editor_id, staging_dir)
+            plugin_dir, mesh_parts = _run_plugin_tx(_do_stage_actor)
+            blend_path = staged_model_blend_path(editor_id, plugin_dir)
             res = launch_dcc_for_actor_assembly(
                 mesh_parts,
                 blend_path,
@@ -1942,8 +2097,8 @@ def oasis_ck_forge3d_open_dcc():
                 (rec.get("data") or {}).get("clip_name")
                 or editor_id.split(":", 1)[-1].removeprefix("anim_")
             )
-            staging_dir = _ensure_staging_plugin()
-            blend_path = staged_animation_blend_path(editor_id, staging_dir)
+            plugin_dir = _ensure_active_plugin()
+            blend_path = staged_animation_blend_path(editor_id, plugin_dir)
             res = launch_dcc_for_animation(editor_id, clip_name, OASIS_DIR.parents[1], blend_path)
             ensure_world_compiled(force=bool(res.get("created_blend")))
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
@@ -1957,23 +2112,24 @@ def oasis_ck_forge3d_open_dcc():
 
         slug = _safe_file_stem(editor_id.split(":", 1)[-1])
         staged_vpath = str(mesh_vpath).replace("\\", "/").lstrip("/")
-        staging_dir = _ensure_staging_plugin()
+        plugin_dir = _ensure_active_plugin()
+        active_id = _plugin_id_of(plugin_dir)
         try:
-            in_staging = src_disk.resolve().is_relative_to(staging_dir.resolve())
+            in_active = src_disk.resolve().is_relative_to(plugin_dir.resolve())
         except ValueError:
-            in_staging = False
+            in_active = False
 
-        if rec.get("defining_plugin") != "staging" or not in_staging:
+        if rec.get("defining_plugin") != active_id or not in_active:
             staged_vpath = f"meshes/edited/{slug}.glb"
 
             def _do_stage_mesh() -> Path:
-                sdir = _ensure_staging_plugin()
-                dest = sdir / staged_vpath
+                pdir = _ensure_active_plugin()
+                dest = pdir / staged_vpath
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_disk, dest)
-                obj_path = sdir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+                obj_path = plugin_record_path(pdir, editor_id, str(rec["record_type"]))
                 obj_path.parent.mkdir(parents=True, exist_ok=True)
-                if rec.get("defining_plugin") == "staging":
+                if rec.get("defining_plugin") == active_id:
                     from oasis.forge3d import _load_existing_yaml_doc
 
                     prev_doc = _load_existing_yaml_doc(obj_path) or {}
@@ -1981,7 +2137,7 @@ def oasis_ck_forge3d_open_dcc():
                     full_data["mesh_path"] = staged_vpath
                     obj_doc = {
                         "record_type": rec["record_type"],
-                        "local_id": prev_doc.get("local_id") or rec.get("form_id") or _next_staging_local_id(sdir),
+                        "local_id": prev_doc.get("local_id") or _next_plugin_local_id(pdir),
                         "editor_id": editor_id,
                         "data": _clean_record_data_for_yaml(full_data),
                     }
@@ -1994,11 +2150,11 @@ def oasis_ck_forge3d_open_dcc():
                 obj_path.write_text(yaml.safe_dump(obj_doc, sort_keys=False), encoding="utf-8")
                 return dest
 
-            target_disk = _run_staging_tx(_do_stage_mesh)
+            target_disk = _run_plugin_tx(_do_stage_mesh)
         else:
             target_disk = src_disk
 
-        blend_path = staged_model_blend_path(editor_id, staging_dir)
+        blend_path = staged_model_blend_path(editor_id, plugin_dir)
         res = launch_dcc_for_model(editor_id, target_disk, staged_vpath, OASIS_DIR.parents[1], blend_path)
         if res.get("created_blend") and target_disk.is_file():
             os.utime(target_disk, None)
@@ -2061,21 +2217,33 @@ def oasis_ck_forge3d_import_actor_slot():
         actor_data["body_meshes"] = body_meshes
 
         def _do_import() -> None:
-            staging_dir = _ensure_staging_plugin()
-            _unlink_staged_blends(staging_dir, editor_id, include_animations=False, include_models=True)
-            mesh_file = staging_dir / staged_vpath
+            from oasis.forge3d import _load_existing_yaml_doc
+
+            plugin_dir = _ensure_active_plugin()
+            active_id = _plugin_id_of(plugin_dir)
+            _unlink_plugin_blends(plugin_dir, editor_id, include_animations=False, include_models=True)
+            mesh_file = plugin_dir / staged_vpath
             mesh_file.parent.mkdir(parents=True, exist_ok=True)
             mesh_file.write_bytes(raw)
-            actor_file = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+            actor_file = plugin_record_path(plugin_dir, editor_id, "Actor")
             actor_file.parent.mkdir(parents=True, exist_ok=True)
-            actor_doc = {
-                "record_type": "Actor",
-                "override": editor_id,
-                "data": actor_data,
-            }
+            if rec.get("defining_plugin") == active_id:
+                prev_doc = _load_existing_yaml_doc(actor_file) or {}
+                actor_doc: dict[str, Any] = {
+                    "record_type": "Actor",
+                    "local_id": prev_doc.get("local_id") or _next_plugin_local_id(plugin_dir),
+                    "editor_id": editor_id,
+                    "data": _clean_record_data_for_yaml(actor_data),
+                }
+            else:
+                actor_doc = {
+                    "record_type": "Actor",
+                    "override": editor_id,
+                    "data": {"body_meshes": body_meshes},
+                }
             actor_file.write_text(yaml.safe_dump(actor_doc, sort_keys=False), encoding="utf-8")
 
-        _run_staging_tx(_do_import)
+        _run_plugin_tx(_do_import)
         catalog = build_ck_catalog(cell_id=str(request.form.get("cell_id") or DEFAULT_CELL_ID))
         return jsonify({**catalog, "ok": True, "slot": slot, "mesh_path": staged_vpath})
     except ValueError as exc:
@@ -2098,8 +2266,9 @@ def _write_animation_override_or_record(
     from oasis.forge3d import _load_existing_yaml_doc
 
     editor_id = str(rec["editor_id"])
-    staging_dir = _ensure_staging_plugin()
-    obj_path = staging_dir / "records" / "objects" / f"{_safe_file_stem(editor_id)}.yaml"
+    plugin_dir = _ensure_active_plugin()
+    active_id = _plugin_id_of(plugin_dir)
+    obj_path = plugin_record_path(plugin_dir, editor_id, "Animation")
     obj_path.parent.mkdir(parents=True, exist_ok=True)
     prev_doc = _load_existing_yaml_doc(obj_path)
 
@@ -2117,14 +2286,14 @@ def _write_animation_override_or_record(
     if ex_clip_path:
         data_out["clip_path"] = ex_clip_path
 
-    if rec.get("defining_plugin") != "staging":
+    if rec.get("defining_plugin") != active_id:
         doc = {
             "record_type": "Animation",
             "override": editor_id,
             "data": data_out,
         }
     else:
-        local_id = (prev_doc or {}).get("local_id") or _next_staging_local_id(staging_dir)
+        local_id = (prev_doc or {}).get("local_id") or _next_plugin_local_id(plugin_dir)
         doc = {
             "record_type": "Animation",
             "local_id": local_id,
@@ -2247,13 +2416,13 @@ _PACK_MAX_BYTES = 25 * 1024 * 1024
 _PACK_MAX_ENTRIES = 200
 
 
-def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None) -> bytes:
+def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None, source_plugin: str | None = None) -> bytes:
     clean_id = str(pack_id or "").strip()
-    if not _PACK_ID_RE.match(clean_id) or clean_id in ("core", "sanctuary", "staging"):
-        raise ValueError("Invalid pack_id (must be alphanumeric/underscore/hyphen and not a reserved plugin id)")
-    staging_dir = PLUGINS_DIR / "staging.oesl"
-    if not staging_dir.is_dir():
-        raise ValueError("staging.oesl has no staged edits to export")
+    if not _PACK_ID_RE.match(clean_id) or clean_id in ("core", "sanctuary"):
+        raise ValueError("Invalid pack_id (must be alphanumeric/underscore/hyphen and not a reserved master id)")
+    src_dir = (PLUGINS_DIR / source_plugin).resolve() if source_plugin else get_active_plugin_dir()
+    if not src_dir.is_dir() or os.path.commonpath([str(src_dir), str(PLUGINS_DIR.resolve())]) != str(PLUGINS_DIR.resolve()):
+        raise ValueError("Active plugin directory has no records to export")
 
     filter_stems = {str(eid).split(":", 1)[-1].strip() for eid in (editor_ids or []) if str(eid).strip()}
     manifest = {
@@ -2270,7 +2439,7 @@ def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None) -
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("plugin.yaml", yaml.safe_dump(manifest, sort_keys=False))
         for root_name in ("records", *_ASSET_ROOTS):
-            sub = staging_dir / root_name
+            sub = src_dir / root_name
             if not sub.is_dir():
                 continue
             for fpath in sorted(sub.rglob("*")):
@@ -2280,7 +2449,7 @@ def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None) -
                     continue
                 if root_name == "records" and filter_stems and fpath.stem not in filter_stems:
                     continue
-                rel = fpath.relative_to(staging_dir).as_posix()
+                rel = fpath.relative_to(src_dir).as_posix()
                 zf.write(fpath, rel)
     return buf.getvalue()
 
@@ -2342,15 +2511,10 @@ def _import_oesl_pack_bytes(raw_bytes: bytes) -> dict[str, Any]:
     if LOADORDER_PATH.is_file():
         lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
     else:
-        lo_data = {"plugins": []}
+        lo_data = {"schema_version": 1, "plugins": []}
     plugins = list(lo_data.get("plugins") or [])
     if not any(p.get("path") == folder_name for p in plugins):
-        new_entry = {"path": folder_name, "enabled": True}
-        staging_idx = next((i for i, p in enumerate(plugins) if p.get("path") == "staging.oesl"), None)
-        if staging_idx is not None:
-            plugins.insert(staging_idx, new_entry)
-        else:
-            plugins.append(new_entry)
+        plugins.append({"path": folder_name, "enabled": True})
         lo_data["plugins"] = plugins
         LOADORDER_PATH.parent.mkdir(parents=True, exist_ok=True)
         LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
@@ -2445,6 +2609,107 @@ def oasis_ck_animation_import_glb():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/ck/plugins", methods=["POST"])
+def oasis_ck_plugins_mutate():
+    try:
+        body = request.get_json(silent=True) or {}
+        action = str(body.get("action") or "").strip().lower()
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        orig_lo = LOADORDER_PATH.read_bytes()
+        lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {"schema_version": 1, "plugins": []}
+        plugins: list[dict[str, Any]] = list(lo_data.get("plugins") or [])
+
+        def _find_idx(raw_key: str) -> int:
+            key = str(raw_key or "").strip()
+            for idx, entry in enumerate(plugins):
+                folder = str(entry.get("path") or "")
+                if folder == key or _plugin_id_of(PLUGINS_DIR / folder) == key:
+                    return idx
+            raise ValueError(f"Plugin '{key}' not found in loadorder.yaml")
+
+        if action in ("enable", "disable", "toggle"):
+            idx = _find_idx(str(body.get("plugin") or body.get("path") or ""))
+            folder = str(plugins[idx].get("path") or "")
+            next_enabled = (
+                True if action == "enable"
+                else (False if action == "disable" else not bool(plugins[idx].get("enabled", True)))
+            )
+            if folder == "core.oesm" and not next_enabled:
+                raise ValueError("Master plugin 'core.oesm' cannot be disabled")
+            plugins[idx]["enabled"] = next_enabled
+            if not next_enabled and lo_data.get("active_plugin") == folder:
+                lo_data.pop("active_plugin", None)
+
+        elif action == "set_active":
+            idx = _find_idx(str(body.get("plugin") or body.get("path") or ""))
+            folder = str(plugins[idx].get("path") or "")
+            plugins[idx]["enabled"] = True
+            lo_data["active_plugin"] = folder
+
+        elif action in ("move_up", "move_down"):
+            idx = _find_idx(str(body.get("plugin") or body.get("path") or ""))
+            folder = str(plugins[idx].get("path") or "")
+            if folder == "core.oesm":
+                raise ValueError("Master plugin 'core.oesm' must stay first in load order")
+            swap_idx = idx - 1 if action == "move_up" else idx + 1
+            if swap_idx < 1 or swap_idx >= len(plugins):
+                raise ValueError("Plugin cannot be moved beyond load-order bounds")
+            plugins[idx], plugins[swap_idx] = plugins[swap_idx], plugins[idx]
+
+        elif action == "create":
+            raw_id = str(body.get("id") or body.get("plugin_id") or "").strip().lower()
+            if not _PACK_ID_RE.match(raw_id) or raw_id in ("core", "sanctuary"):
+                raise ValueError("Invalid plugin id (use letters, digits, '_', '-')")
+            raw_kind = str(body.get("kind") or "adaptive").strip().lower()
+            kind = raw_kind if raw_kind in ("adaptive", "plugin", "light") else "adaptive"
+            ext = ".oesl" if kind == "light" else ".oesp"
+            folder = f"{raw_id}{ext}"
+            pdir = (PLUGINS_DIR / folder).resolve()
+            if pdir.exists() or any(str(p.get("path")).split(".", 1)[0] == raw_id for p in plugins):
+                raise ValueError(f"Plugin '{raw_id}' already exists")
+            default_masters = [
+                _plugin_id_of(PLUGINS_DIR / str(e["path"]))
+                for e in plugins
+                if e.get("enabled")
+                and str(e.get("path") or "") in ("core.oesm", "sanctuary.oesp")
+                and (PLUGINS_DIR / str(e.get("path") or "")).is_dir()
+            ]
+            req_masters = body.get("masters")
+            masters = [str(m).strip() for m in req_masters if str(m).strip()] if isinstance(req_masters, list) else (default_masters or ["core"])
+            pdir.mkdir(parents=True, exist_ok=True)
+            manifest = {
+                "schema_version": 1,
+                "id": raw_id,
+                "kind": kind,
+                "version": "0.1.0",
+                "author": str(body.get("author") or "User").strip() or "User",
+                "masters": masters,
+                "description": str(body.get("description") or f"Custom Oasis mod ({folder}).").strip(),
+            }
+            (pdir / "plugin.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+            plugins.append({"path": folder, "enabled": True})
+            if body.get("set_active", True):
+                lo_data["active_plugin"] = folder
+        else:
+            raise ValueError(f"Unsupported plugin action '{action}'")
+
+        lo_data["plugins"] = plugins
+        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+        build = compile_world()
+        if not build.get("ok"):
+            LOADORDER_PATH.write_bytes(orig_lo)
+            compile_world()
+            errs = build.get("validation", {}).get("errors") or []
+            msg = "; ".join(f"{e.get('code', 'ERR')}: {e.get('message', '')}" for e in errs) or "Load order validation failed"
+            return jsonify({"ok": False, "error": msg, "validation": build.get("validation")}), 400
+
+        return jsonify(build_ck_catalog(cell_id=cell_id))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/validate", methods=["POST"])
 def oasis_validate():
     try:
@@ -2456,7 +2721,9 @@ def oasis_validate():
 @oasis_bp.route("/compile", methods=["POST"])
 def oasis_compile():
     try:
-        report = compile_world()
+        body = request.get_json(silent=True) or {}
+        export_blends = bool(body.get("export_blends", True))
+        report = compile_world(export_blends=export_blends)
         return jsonify(report), (200 if report.get("ok") else 400)
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500

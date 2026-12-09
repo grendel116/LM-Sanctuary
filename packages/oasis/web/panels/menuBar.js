@@ -7,7 +7,7 @@ function buildMenus(state, actions) {
       items: [
         { label: 'New Base Object...', shortcut: 'Ctrl+N', onSelect: actions.newObject },
         { label: 'Data (Plugins & VFS)...', shortcut: 'Ctrl+O', onSelect: actions.openPlugins },
-        { label: 'Save Staged Cell Edits (staging.oesl)', shortcut: 'Ctrl+S', onSelect: actions.saveStagedCell },
+        { label: `Save Cell Edits (${state.catalog?.active_plugin || 'Active Plugin'})`, shortcut: 'Ctrl+S', onSelect: actions.saveStagedCell },
         { label: 'Export Pack (.oesl.zip)...', onSelect: actions.exportPack },
         { label: 'Import Pack (.oesl.zip)...', onSelect: actions.importPack },
         { label: 'Validate & Compile Archive (.opak)', shortcut: 'Ctrl+Shift+B', onSelect: actions.compileArchive },

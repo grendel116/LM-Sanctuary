@@ -1,3 +1,5 @@
+import { stripPluginPrefix } from '#oasis/state/oasisStore.js';
+
 export function renderCellView(
   hostEl,
   {
@@ -43,7 +45,7 @@ export function renderCellView(
   const titleRight = doc.createElement('span');
   titleRight.className = 'oasis-muted';
   titleRight.textContent = activeCell
-    ? `${activeCell.data?.display_name || activeCell.editor_id} (${activeCell.editor_id})`
+    ? stripPluginPrefix(activeCell.editor_id)
     : 'No Cell Selected';
   titlebar.append(titleLeft, titleRight);
   wrap.appendChild(titlebar);
@@ -57,7 +59,7 @@ export function renderCellView(
   for (const c of allCells) {
     const opt = doc.createElement('option');
     opt.value = c.editor_id;
-    opt.textContent = c.data?.display_name ? `${c.data.display_name} (${c.editor_id})` : c.editor_id;
+    opt.textContent = stripPluginPrefix(c.editor_id);
     opt.selected = c.editor_id === activeCell?.editor_id;
     cellSel.appendChild(opt);
   }
@@ -279,7 +281,7 @@ export function renderCellView(
       importMeshBtn.className = 'oasis-btn-xs';
       importMeshBtn.dataset.ckAction = 'import-actor-mesh';
       importMeshBtn.textContent = 'Import Edited GLB';
-      importMeshBtn.title = 'Import an exported Blender GLB into this Actor slot via staging.oesl';
+      importMeshBtn.title = 'Import an exported Blender GLB into this Actor slot in the Active Plugin';
       importMeshBtn.addEventListener('click', () => meshFileInput.click());
       grid.append(meshFileInput, importMeshBtn);
     }

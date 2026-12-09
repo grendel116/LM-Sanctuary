@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1795
+editor_id: core:anim_sit_poolside
+data:
+  clip_name: sit_poolside
+  category: Posture & Idle
+  duration_s: 3.0
+  looping: true
+  full_body: true
+  clip_path: meshes/actors/humanoid/animations/sit_poolside.anim.yaml

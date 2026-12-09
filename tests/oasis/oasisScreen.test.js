@@ -274,7 +274,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
               display_name: 'The Sanctuary',
               water_pool: { center: [0, -0.25, 0], size: [4.2, 0.6, 4.2], temp_k: 310.15 },
               placed_refs: [
-                { ref_id: 'cushion_north', base: 'core:item_plush_cushion', position: [-1.3, 0.45, -3.55], rotation_deg: [0, 18, 0], scale: 1.0, disabled: false },
+                { ref_id: 'cushion_north', base: 'sanctuary:item_plush_cushion', position: [-1.3, 0.45, -3.55], rotation_deg: [0, 18, 0], scale: 1.0, disabled: false },
               ],
             },
           },
@@ -341,7 +341,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
           },
           {
             form_id: '0x00000101',
-            editor_id: 'core:item_plush_cushion',
+            editor_id: 'sanctuary:item_plush_cushion',
             record_type: 'Item',
             override_chain: ['core'],
             data: { item_class: 'Furniture', mesh_path: 'meshes/furniture/plush_cushion.obj' },
@@ -384,7 +384,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
               display_name: 'The Sanctuary',
               water_pool: { center: [0, -0.25, 0], size: [4.2, 0.6, 4.2], temp_k: 310.15 },
               placed_refs: [
-                { ref_id: 'cushion_north', base: 'core:item_plush_cushion', position: [-1.3, 0.45, -3.55], rotation_deg: [0, 18, 0], scale: 1.0, disabled: false },
+                { ref_id: 'cushion_north', base: 'sanctuary:item_plush_cushion', position: [-1.3, 0.45, -3.55], rotation_deg: [0, 18, 0], scale: 1.0, disabled: false },
               ],
             },
           },
@@ -401,9 +401,9 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     assert.equal(host.querySelector('[data-oasis-category="Furniture"]'), null);
     assert.equal(host.querySelector('[data-oasis-category="BuildingPiece"]'), null);
     host.querySelector('[data-oasis-category="Prefab"]').click();
-    assert.ok(host.textContent.includes('core:building_piece_window'));
+    assert.ok(host.textContent.includes('building_piece_window'));
     host.querySelector('[data-oasis-category="Object"]').click();
-    assert.ok(host.textContent.includes('core:item_plush_cushion'));
+    assert.ok(host.textContent.includes('item_plush_cushion'));
     host.querySelector('[data-tree-toggle="Objects"]').click();
     assert.equal(host.querySelector('[data-oasis-category="Object"]'), null);
     assert.equal(host.querySelector('[data-tree-toggle="Objects"]').textContent, '[+]');
@@ -486,11 +486,11 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     // Drag-and-drop from Object Window into 3D Preview places new ref
     const viewportWrap = host.querySelector('.oasis-viewport-wrap');
     const dropEvt = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), {
-      dataTransfer: { getData: (k) => (k === 'text/oasis-editor-id' ? 'core:item_plush_cushion' : '') },
+      dataTransfer: { getData: (k) => (k === 'text/oasis-editor-id' ? 'sanctuary:item_plush_cushion' : '') },
     });
     viewportWrap.dispatchEvent(dropEvt);
     await new Promise((r) => setTimeout(r, 10));
-    assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.base === 'core:item_plush_cushion'));
+    assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.base === 'sanctuary:item_plush_cushion'));
 
     // Global staging save (Ctrl+S) persists Cell View edits without per-panel Save button
     assert.equal(
@@ -634,18 +634,18 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
       light_placer_rules: [],
       records: [
         {
-          editor_id: 'core:object_ember_brazier',
+          editor_id: 'sanctuary:object_ember_brazier',
           record_type: 'Object',
           data: {
             mesh_path: 'meshes/furniture/ember_brazier.glb',
-            light: 'core:light_ember_brazier',
+            light: 'sanctuary:light_ember_brazier',
             parts: {
               bowl: { material_mg: { Fe: 1200000 }, pigment_rgb: [0.24, 0.21, 0.2], diffuse_map: 'textures/forged/brazier_d.png' },
             },
           },
         },
         {
-          editor_id: 'core:light_ember_brazier',
+          editor_id: 'sanctuary:light_ember_brazier',
           record_type: 'Light',
           data: {
             light_kind: { type: 'omni' },
@@ -657,7 +657,7 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
           },
         },
         {
-          editor_id: 'core:light_pool_glow',
+          editor_id: 'sanctuary:light_pool_glow',
           record_type: 'Light',
           data: { light_kind: { type: 'omni' }, color_rgb: [56, 148, 255], lumen_fade: 4.8, radius_m: 5.5 },
         },
@@ -686,8 +686,8 @@ test('collectPreviewDraws resolves separate Object geometry and Light+Heat emitt
           record_type: 'Cell',
           data: {
             placed_refs: [
-              { ref_id: 'brazier_nw', base: 'core:object_ember_brazier', position: [-4, 0.5, -4], rotation_deg: [0, 0, 0], scale: 1 },
-              { ref_id: 'pool_glow_01', base: 'core:light_pool_glow', position: [0, 0.22, 0], rotation_deg: [0, 0, 0], scale: 1 },
+              { ref_id: 'brazier_nw', base: 'sanctuary:object_ember_brazier', position: [-4, 0.5, -4], rotation_deg: [0, 0, 0], scale: 1 },
+              { ref_id: 'pool_glow_01', base: 'sanctuary:light_pool_glow', position: [0, 0.22, 0], rotation_deg: [0, 0, 0], scale: 1 },
               { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -3], rotation_deg: [0, 0, 0], scale: 1, body_morphs: { Luscious: 0.4 } },
             ],
           },
@@ -738,12 +738,15 @@ test('shield animation previews resolve referenced equip metadata and attach to 
     bones: [
       { name: 'Root', parent: null, rest_pos: [0, 0, 0] },
       { name: 'Forearm.L', parent: 'Root', rest_pos: [1, 2, 3] },
+      { name: 'ShieldNode.L', parent: 'Forearm.L', rest_pos: [0, 0, 0] },
       { name: 'Hand.L', parent: 'Forearm.L', rest_pos: [10, 0, 0] },
       { name: 'WeaponHand.R', parent: 'Root', rest_pos: [-10, 0, 0] },
+      { name: 'EquipNode.R', parent: 'WeaponHand.R', rest_pos: [0, 0, 0] },
+      { name: 'EquipNode.L', parent: 'Hand.L', rest_pos: [0, 0, 0] },
     ],
   };
   const shield = {
-    editor_id: 'sanctuary:item_aegis_shield',
+    editor_id: 'core:item_aegis_shield',
     record_type: 'Item',
     data: {
       mesh_path: 'meshes/weapons/sanctuary_aegis_shield.glb',
@@ -799,7 +802,7 @@ test('shield animation previews resolve referenced equip metadata and attach to 
 test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, and lights and select by Editor ID in Cell View', async () => {
   const records = [
     {
-      editor_id: 'core:object_stone_chamber_floor',
+      editor_id: 'sanctuary:object_stone_chamber_floor',
       record_type: 'Object',
       data: { mesh_path: 'meshes/architecture/chamber_floor.glb', dimensions_m: [14.0, 6.2, 14.0] },
     },
@@ -809,22 +812,22 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
       data: { mesh_path: 'meshes/architecture/pool_basin_rim.glb', dimensions_m: [6.8, 0.32, 6.8] },
     },
     {
-      editor_id: 'core:object_basalt_pillar',
+      editor_id: 'sanctuary:object_basalt_pillar',
       record_type: 'Object',
       data: { mesh_path: 'meshes/architecture/basalt_pillar.glb', dimensions_m: [0.85, 5.2, 0.85] },
     },
     {
-      editor_id: 'core:object_ember_brazier',
+      editor_id: 'sanctuary:object_ember_brazier',
       record_type: 'Object',
-      data: { mesh_path: 'meshes/furniture/ember_brazier.glb', dimensions_m: [0.65, 1.05, 0.65], light: 'core:light_ember_brazier' },
+      data: { mesh_path: 'meshes/furniture/ember_brazier.glb', dimensions_m: [0.65, 1.05, 0.65], light: 'sanctuary:light_ember_brazier' },
     },
     {
-      editor_id: 'core:light_ember_brazier',
+      editor_id: 'sanctuary:light_ember_brazier',
       record_type: 'Light',
       data: { emit_offset: [0, 0.54, 0] },
     },
     {
-      editor_id: 'core:light_pool_glow',
+      editor_id: 'sanctuary:light_pool_glow',
       record_type: 'Light',
       data: { light_kind: { type: 'omni' }, color_rgb: [56, 148, 255], lumen_fade: 4.8, radius_m: 5.5 },
     },
@@ -839,11 +842,11 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
       data: {
         display_name: 'The Sanctuary',
         placed_refs: [
-          { ref_id: 'floor_01', base: 'core:object_stone_chamber_floor', position: [0, -0.2, 0], rotation_deg: [0, 0, 0], scale: 1 },
+          { ref_id: 'floor_01', base: 'sanctuary:object_stone_chamber_floor', position: [0, -0.2, 0], rotation_deg: [0, 0, 0], scale: 1 },
           { ref_id: 'pool_rim_01', base: 'core:object_pool_basin_rim', position: [0, 0.05, 0], rotation_deg: [0, 0, 0], scale: 1 },
-          { ref_id: 'pillar_nw', base: 'core:object_basalt_pillar', position: [-5.2, 2.5, -5.2], rotation_deg: [0, 0, 0], scale: 1 },
-          { ref_id: 'brazier_nw', base: 'core:object_ember_brazier', position: [-4.2, 0.52, -4.2], rotation_deg: [0, 0, 0], scale: 1 },
-          { ref_id: 'pool_glow_01', base: 'core:light_pool_glow', position: [0, 0.22, 0], rotation_deg: [0, 0, 0], scale: 1 },
+          { ref_id: 'pillar_nw', base: 'sanctuary:object_basalt_pillar', position: [-5.2, 2.5, -5.2], rotation_deg: [0, 0, 0], scale: 1 },
+          { ref_id: 'brazier_nw', base: 'sanctuary:object_ember_brazier', position: [-4.2, 0.52, -4.2], rotation_deg: [0, 0, 0], scale: 1 },
+          { ref_id: 'pool_glow_01', base: 'sanctuary:light_pool_glow', position: [0, 0.22, 0], rotation_deg: [0, 0, 0], scale: 1 },
           { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -3.35], rotation_deg: [0, 0, 0], scale: 1 },
         ],
       },
@@ -854,16 +857,16 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
 
   // 1. Centered AABB fallback checks: brazier at y=0.52, lower half of pillar at y=1.0, sebile at y=0.9, pool_glow at y=0.22
   const brazierHit = pickPlacedRef([-4.2, 0.52, -1.0], [0, 0, -1], placedRefs, byId);
-  assert.deepEqual({ refId: brazierHit?.refId, editorId: brazierHit?.editorId }, { refId: 'brazier_nw', editorId: 'core:object_ember_brazier' });
+  assert.deepEqual({ refId: brazierHit?.refId, editorId: brazierHit?.editorId }, { refId: 'brazier_nw', editorId: 'sanctuary:object_ember_brazier' });
 
   const pillarHit = pickPlacedRef([-5.2, 1.0, -2.0], [0, 0, -1], placedRefs, byId);
-  assert.deepEqual({ refId: pillarHit?.refId, editorId: pillarHit?.editorId }, { refId: 'pillar_nw', editorId: 'core:object_basalt_pillar' });
+  assert.deepEqual({ refId: pillarHit?.refId, editorId: pillarHit?.editorId }, { refId: 'pillar_nw', editorId: 'sanctuary:object_basalt_pillar' });
 
   const sebileHit = pickPlacedRef([0, 0.9, 0], [0, 0, -1], placedRefs, byId);
   assert.deepEqual({ refId: sebileHit?.refId, editorId: sebileHit?.editorId }, { refId: 'sebile_01', editorId: 'sanctuary:actor_sebile' });
 
   const glowHit = pickPlacedRef([0, 2.0, 0], [0, -1, 0], placedRefs, byId);
-  assert.deepEqual({ refId: glowHit?.refId, editorId: glowHit?.editorId }, { refId: 'pool_glow_01', editorId: 'core:light_pool_glow' });
+  assert.deepEqual({ refId: glowHit?.refId, editorId: glowHit?.editorId }, { refId: 'pool_glow_01', editorId: 'sanctuary:light_pool_glow' });
 
   // 2. Ray-triangle picking distinguishes hollow rim from floor inside the opening
   const gpuMeshes = new Map([
@@ -886,7 +889,7 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
     ],
   ]);
   const draws = [
-    { refId: 'floor_01', editorId: 'core:object_stone_chamber_floor', _meshKey: 'meshes/architecture/chamber_floor.glb', pos: [0, -0.2, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1], isWater: 0 },
+    { refId: 'floor_01', editorId: 'sanctuary:object_stone_chamber_floor', _meshKey: 'meshes/architecture/chamber_floor.glb', pos: [0, -0.2, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1], isWater: 0 },
     { refId: 'pool_rim_01', editorId: 'core:object_pool_basin_rim', _meshKey: 'meshes/architecture/pool_basin_rim.glb', pos: [0, 0.05, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1], isWater: 0 },
   ];
   const rimHit = pickRenderedDraw([0, 3.0, -3.2], [0, -1, 0], draws, gpuMeshes, [placedRefs[0], placedRefs[1]], byId);
@@ -895,7 +898,7 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
 
   const centerFloorHit = pickRenderedDraw([0, 3.0, 0], [0, -1, 0], draws, gpuMeshes, [placedRefs[0], placedRefs[1]], byId);
   assert.equal(centerFloorHit?.refId, 'floor_01');
-  assert.equal(centerFloorHit?.editorId, 'core:object_stone_chamber_floor');
+  assert.equal(centerFloorHit?.editorId, 'sanctuary:object_stone_chamber_floor');
 
   // 3. Selecting a Cell View row updates selectedRefId + selectedObjectId and clears blocking refFilter
   const dom = installMockDom();
@@ -912,13 +915,13 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
     });
     // Clicking Cell View row after clearing filter (or calling select via row) selects both refId and Editor ID
     oasisStore.set({ refFilter: '' });
-    const brazierRow = host.querySelector('tr[data-ref-id="brazier_nw"][data-editor-id="core:object_ember_brazier"]');
+    const brazierRow = host.querySelector('tr[data-ref-id="brazier_nw"][data-editor-id="sanctuary:object_ember_brazier"]');
     assert.ok(brazierRow);
     brazierRow.click();
     assert.equal(oasisStore.get().selectedRefId, 'brazier_nw');
-    assert.equal(oasisStore.get().selectedObjectId, 'core:object_ember_brazier');
+    assert.equal(oasisStore.get().selectedObjectId, 'sanctuary:object_ember_brazier');
     const selectedHead = host.querySelector('[data-selected-editor-id]');
-    assert.equal(selectedHead?.textContent, 'core:object_ember_brazier');
+    assert.equal(selectedHead?.textContent, 'sanctuary:object_ember_brazier');
   } finally {
     handle.destroy();
   }
@@ -933,7 +936,7 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
   const baseRecords = [
     {
       form_id: '0x00000104',
-      editor_id: 'core:item_plush_cushion',
+      editor_id: 'sanctuary:item_plush_cushion',
       record_type: 'Item',
       defining_plugin: 'core',
       override_chain: ['core'],
@@ -1041,7 +1044,7 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
     });
 
     host.querySelector('[data-oasis-category="Object"]').click();
-    const row = host.querySelector('[data-editor-id="core:item_plush_cushion"]');
+    const row = host.querySelector('[data-editor-id="sanctuary:item_plush_cushion"]');
     assert.ok(row);
     row.dispatchEvent(Object.assign(new Event('contextmenu', { bubbles: true, cancelable: true }), { clientX: 160, clientY: 220 }));
     const ctx = host.querySelector('.oasis-context-menu');
@@ -1053,7 +1056,7 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
     // Copy
     ctx.querySelector('[data-ctx-action="copy"]').click();
     await new Promise((r) => setTimeout(r, 10));
-    assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'copy' && c.body?.source_editor_id === 'core:item_plush_cushion'));
+    assert.ok(calls.some((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'copy' && c.body?.source_editor_id === 'sanctuary:item_plush_cushion'));
     assert.equal(oasisStore.get().selectedObjectId, 'staging:item_plush_cushion_copy');
 
     // New...
@@ -1070,7 +1073,7 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
     assert.equal(JSON.parse(modal.querySelector('textarea').value).max_distance_m, 14.0);
     categorySel.value = 'Object';
     categorySel.dispatchEvent(new Event('change', { bubbles: true }));
-    assert.equal(JSON.parse(modal.querySelector('textarea').value).display_name, 'Custom Object');
+    assert.equal(JSON.parse(modal.querySelector('textarea').value).mesh_archetype, 'box');
     const idInp = modal.querySelector('[data-field="create-editor-id"]');
     idInp.value = 'staging:object_custom';
     modal.querySelector('[data-ck-action="confirm-create-object"]').click();
@@ -1116,7 +1119,7 @@ test('Dollhouse cutaway ray-picking ignores back-facing chamber_floor triangles 
   const draws = [
     {
       refId: 'floor_01',
-      editorId: 'core:object_stone_chamber_floor',
+      editorId: 'sanctuary:object_stone_chamber_floor',
       _meshKey: 'chamber_floor',
       pos: [0, 0, 0],
       rotDeg: [0, 0, 0],
@@ -1124,7 +1127,7 @@ test('Dollhouse cutaway ray-picking ignores back-facing chamber_floor triangles 
     },
     {
       refId: 'cushion_north',
-      editorId: 'core:item_plush_cushion',
+      editorId: 'sanctuary:item_plush_cushion',
       _meshKey: 'cushion',
       pos: [0, 0, 0],
       rotDeg: [0, 0, 0],
@@ -1171,7 +1174,7 @@ test('Object Forge drawer supports physical Objects and separate Light+Heat Form
           },
           {
             form_id: '0x00000501',
-            editor_id: 'core:light_ember_brazier',
+            editor_id: 'sanctuary:light_ember_brazier',
             record_type: 'Light',
             defining_plugin: 'core',
             winning_plugin: 'core',
@@ -1187,7 +1190,7 @@ test('Object Forge drawer supports physical Objects and separate Light+Heat Form
           },
           {
             form_id: '0x00000506',
-            editor_id: 'core:object_ember_brazier',
+            editor_id: 'sanctuary:object_ember_brazier',
             record_type: 'Object',
             defining_plugin: 'core',
             winning_plugin: 'core',
@@ -1196,7 +1199,7 @@ test('Object Forge drawer supports physical Objects and separate Light+Heat Form
               display_name: 'Iron Brazier',
               mesh_path: 'meshes/furniture/ember_brazier.glb',
               dimensions_m: [0.65, 1.05, 0.65],
-              light: 'core:light_ember_brazier',
+              light: 'sanctuary:light_ember_brazier',
             },
           },
         ],
@@ -1242,7 +1245,7 @@ test('Object Forge drawer supports physical Objects and separate Light+Heat Form
     assert.equal(pickerOpened, true);
 
     // Isolating a Light+Heat object shows Emitter & Heat controls (emit_offset + heat_temp_k)
-    oasisStore.set({ selectedObjectId: 'core:light_ember_brazier', previewMode: 'object', forge3d: { ...oasisStore.get().forge3d, tab: 'emitter' } });
+    oasisStore.set({ selectedObjectId: 'sanctuary:light_ember_brazier', previewMode: 'object', forge3d: { ...oasisStore.get().forge3d, tab: 'emitter' } });
     const lightDrawer = host.querySelector('.oasis-render-pane .oasis-object-forge-drawer');
     assert.ok(lightDrawer);
     assert.equal(lightDrawer.querySelector('[data-forge-field="emit-y"]')?.value, '0.540');
@@ -1293,7 +1296,7 @@ test('Oasis Builder manual compile shows progress bar and save actions show feed
             data: {
               display_name: 'The Sanctuary',
               placed_refs: [
-                { ref_id: 'cushion_north', base: 'core:item_plush_cushion', position: [-1.3, 0.45, -3.55], rotation_deg: [0, 18, 0], scale: 1.0, disabled: false },
+                { ref_id: 'cushion_north', base: 'sanctuary:item_plush_cushion', position: [-1.3, 0.45, -3.55], rotation_deg: [0, 18, 0], scale: 1.0, disabled: false },
               ],
             },
           },
@@ -1340,7 +1343,7 @@ test('Oasis Builder manual compile shows progress bar and save actions show feed
 
     const { saveCellRefEdit } = await import('#oasis/state/oasisStore.js');
     await saveCellRefEdit({ ref_id: 'cushion_north', position: [-1.2, 0.45, -3.55] });
-    assert.ok(pill.textContent.includes('Saved cushion_north to staging.oesl'));
+    assert.ok(pill.textContent.includes('Saved cushion_north to active plugin'));
   } finally {
     resetOasisStoreForTests();
     globalThis.fetch = prevFetch;
@@ -1348,7 +1351,7 @@ test('Oasis Builder manual compile shows progress bar and save actions show feed
   }
 });
 
-test('File > Reload Oasis recompiles, refreshes the catalog, and advances the asset revision', async () => {
+test('File > Reload Oasis recompiles with export_blends, refreshes the catalog, and advances the asset revision', async () => {
   const dom = installMockDom();
   resetOasisStoreForTests();
   const prevFetch = globalThis.fetch;
@@ -1356,7 +1359,7 @@ test('File > Reload Oasis recompiles, refreshes the catalog, and advances the as
 
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url);
-    calls.push({ path, method: options.method || 'GET' });
+    calls.push({ path, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
     if (path.includes('/api/oasis/validate')) {
       return new Response(JSON.stringify({ ok: true, record_count: 1, warnings: [], errors: [] }), {
         status: 200,
@@ -1405,6 +1408,7 @@ test('File > Reload Oasis recompiles, refreshes the catalog, and advances the as
         ['/api/oasis/ck/catalog', 'GET'],
       ]
     );
+    assert.deepEqual(calls[1].body, { export_blends: true });
     assert.equal(oasisStore.get().assetRev, 4);
     assert.equal(oasisStore.get().catalog.records[0].editor_id, 'core:test_object');
     assert.match(oasisStore.get().saveNotice.text, /^Oasis reloaded · 1 record/);
@@ -1414,52 +1418,144 @@ test('File > Reload Oasis recompiles, refreshes the catalog, and advances the as
   }
 });
 
-test('Animation Studio keeps dense keyframes in a compact picker', () => {
+test('Data (Plugins & VFS) modal manages enable/disable, Set Active, load order move, and new plugin creation', async () => {
+  const dom = installMockDom();
+  resetOasisStoreForTests();
+  const prevFetch = globalThis.fetch;
+  const pluginCalls = [];
+
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.includes('/api/oasis/ck/plugins')) {
+        const body = JSON.parse(options.body);
+      pluginCalls.push(body);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          active_plugin: body.action === 'create' ? `${body.id}.oesp` : (body.plugin || 'sanctuary.oesp'),
+          plugins: [
+            { id: 'core', path: 'core.oesm', kind: 'master', enabled: true, is_active: false, slot_display: '0x00', record_count: 97 },
+            { id: 'sanctuary', path: 'sanctuary.oesp', kind: 'plugin', enabled: true, is_active: body.action !== 'create', slot_display: '0x01', record_count: 66 },
+            { id: 'custom_mod', path: 'custom_mod.oesp', kind: 'adaptive', enabled: body.action !== 'disable', is_active: false, slot_display: '0xFE000', record_count: 4 },
+          ],
+          records: [],
+          vfs_assets: [],
+          pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, records: [], plugins: [], vfs_assets: [] }), { status: 200 });
+  };
+
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+
+  try {
+    oasisStore.set({
+      status: 'ready',
+      catalog: {
+        active_plugin: 'sanctuary.oesp',
+        plugins: [
+          { id: 'core', path: 'core.oesm', kind: 'master', enabled: true, is_active: false, slot_display: '0x00', record_count: 97 },
+          { id: 'sanctuary', path: 'sanctuary.oesp', kind: 'plugin', enabled: true, is_active: true, slot_display: '0x01', record_count: 66 },
+          { id: 'custom_mod', path: 'custom_mod.oesp', kind: 'adaptive', enabled: true, is_active: false, slot_display: '0xFE000', record_count: 4 },
+        ],
+        records: [],
+        vfs_assets: [],
+        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
+      },
+    });
+
+    host.querySelector('[data-oasis-menu="file"]').click();
+    const dataItem = [...host.querySelectorAll('.oasis-menu-item')].find((b) =>
+      b.textContent.includes('Data (Plugins & VFS)...')
+    );
+    dataItem.click();
+    const modal = host.querySelector('dialog.oasis-ck-modal');
+    assert.equal(modal.open, true);
+    assert.equal(modal.querySelector('[data-plugin-field="new-plugin-kind"]'), null);
+
+    const setActiveBtn = modal.querySelector('[data-plugin-set-active="custom_mod.oesp"]');
+    assert.ok(setActiveBtn);
+    setActiveBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(pluginCalls[0], { action: 'set_active', plugin: 'custom_mod.oesp', cell_id: 'sanctuary:cell_sanctuary_pool' });
+
+    const toggleBox = modal.querySelector('input[data-plugin-toggle="custom_mod.oesp"]');
+    assert.ok(toggleBox);
+    toggleBox.checked = false;
+    toggleBox.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(pluginCalls[1], { action: 'disable', plugin: 'custom_mod.oesp', cell_id: 'sanctuary:cell_sanctuary_pool' });
+
+    const newIdInput = modal.querySelector('[data-plugin-field="new-plugin-id"]');
+    newIdInput.value = 'my_armor_mod';
+    modal.querySelector('[data-plugin-action="create-plugin"]').click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(pluginCalls[2], { action: 'create', id: 'my_armor_mod', set_active: true, cell_id: 'sanctuary:cell_sanctuary_pool' });
+  } finally {
+    globalThis.fetch = prevFetch;
+    handle.destroy();
+  }
+});
+
+test('Animation Playback bar renders read-only transport, actor/weapon selectors, and Blender button without Studio pose sliders', () => {
   const dom = installMockDom();
   const host = dom.document.createElement('div');
   const editorId = 'core:anim_dense_clip';
-  const keys = Array.from({ length: 600 }, (_, index) => ({
+  const keys = Array.from({ length: 60 }, (_, index) => ({
     time_s: index * 0.033,
     rot_deg: [index % 90, 0, 0],
   }));
   const targetRecord = {
     editor_id: editorId,
     record_type: 'Animation',
-    data: { duration_s: 19.8, tracks: { 'UpperArm.R': keys } },
+    data: { clip_name: 'dense_clip', duration_s: 1.98, preview_weapon: 'core:item_short_sword', tracks: { 'UpperArm.R': keys } },
   };
   const patches = [];
-  const deletions = [];
+  const dccOpens = [];
 
   renderObjectPreviewDrawer(host, {
     state: {
       previewMode: 'object',
       objectForgeOpen: true,
-      catalog: { skeleton: { bones: [] } },
+      catalog: {
+        skeleton: { bones: [] },
+        records: [
+          { editor_id: 'core:actor_visitor', record_type: 'Actor', data: { sex: 'male' } },
+          { editor_id: 'sanctuary:actor_sebile', record_type: 'Actor', data: { sex: 'female' } },
+        ],
+      },
       animEditor: {
         editorId,
         tracks: targetRecord.data.tracks,
-        durationS: 19.8,
+        durationS: 1.98,
         timeS: 0,
-        selectedBone: 'UpperArm.R',
       },
       forge3d: {},
     },
     targetRecord,
     onAnimPatch: (patch) => patches.push(patch),
-    onAnimDeleteKey: (bone, index) => deletions.push([bone, index]),
+    onOpenDcc: (id) => dccOpens.push(id),
   });
 
-  const keyframePicker = host.querySelector('select[data-anim-field="keyframe"]');
-  assert.ok(keyframePicker);
-  assert.equal(keyframePicker.querySelectorAll('option').length, 601);
-  assert.equal(host.querySelectorAll('[data-ck-action="anim-jump-key"]').length, 0);
+  assert.ok(host.querySelector('.oasis-anim-playback'));
+  assert.equal(host.querySelector('.oasis-anim-studio'), null);
+  assert.equal(host.querySelector('select[data-anim-field="keyframe"]'), null);
+  assert.equal(host.querySelector('input[data-anim-field="rx"]'), null);
+  assert.equal(host.querySelector('[data-ck-action="save-animation"]'), null);
 
-  keyframePicker.value = '300';
-  keyframePicker.dispatchEvent(new Event('change'));
-  assert.deepEqual(patches, [{ playing: false, timeS: keys[300].time_s }]);
+  const actorSel = host.querySelector('select[data-anim-field="preview-actor"]');
+  assert.ok(actorSel);
+  assert.equal(actorSel.value, 'sanctuary:actor_sebile');
+  actorSel.value = 'core:actor_visitor';
+  actorSel.dispatchEvent(new Event('change'));
+  assert.deepEqual(patches, [{ previewActor: 'core:actor_visitor' }]);
 
-  host.querySelector('[data-ck-action="anim-del-key"]').click();
-  assert.deepEqual(deletions, [['UpperArm.R', 0]]);
+  host.querySelector('[data-ck-action="anim-open-dcc"]').click();
+  assert.deepEqual(dccOpens, [editorId]);
 });
 
 test('Object Forge sends a model prompt through the headless Blender MCP flow', () => {
@@ -1522,7 +1618,7 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
       duration_s: 0.54,
       looping: false,
       full_body: false,
-      preview_weapon: 'sanctuary:item_short_sword',
+      preview_weapon: 'core:item_short_sword',
       tracks: {
         'UpperArm.R': [
           { time_s: 0.0, rot_deg: [-28, 8, -12] },
@@ -1544,8 +1640,8 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
       },
     },
     {
-      form_id: '0x01000102',
-      editor_id: 'sanctuary:item_short_sword',
+      form_id: '0x00000400',
+      editor_id: 'core:item_short_sword',
       record_type: 'Item',
       data: {
         item_class: 'Weapon',
@@ -1623,13 +1719,13 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
     const animRow = host.querySelector('[data-editor-id="core:anim_attack_rh_swipe_left"]');
     assert.ok(animRow, 'Expected core:anim_attack_rh_swipe_left row');
 
-    // 2. Clicking Animation Form opens 3D Preview Animation Studio drawer and evaluates skinning palette
+    // 2. Clicking Animation Form opens 3D Preview Playback bar and evaluates skinning palette
     animRow.click();
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(oasisStore.get().previewMode, 'object');
-    const studio = host.querySelector('.oasis-anim-studio');
-    assert.ok(studio, 'Expected .oasis-anim-studio drawer in 3D Preview');
-    assert.ok(studio.querySelector('[data-ck-action="export-anim-glb"]'));
+    const playback = host.querySelector('.oasis-anim-playback');
+    assert.ok(playback, 'Expected .oasis-anim-playback drawer in 3D Preview');
+    assert.equal(host.querySelector('.oasis-anim-studio'), null);
 
     const previewOut = collectPreviewDraws(oasisStore.get(), 0.28);
     assert.ok(previewOut.animPaletteFloats instanceof Float32Array);
@@ -1648,22 +1744,12 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
       'Animated swing must move WeaponHand.R relative to rest pose'
     );
 
-    // 3. Mirror L<->R reflects UpperArm.R -> UpperArm.L, and Save posts to /api/oasis/ck/animation/save
-    studio.querySelector('[data-ck-action="anim-mirror-lr"]').click();
-    assert.ok(oasisStore.get().animEditor.tracks['UpperArm.L'], 'Mirror L<->R must create UpperArm.L track');
-    studio.querySelector('[data-ck-action="save-animation"]').click();
-    await new Promise((r) => setTimeout(r, 15));
-    const saveCall = calls.find((c) => c.url.includes('/api/oasis/ck/animation/save'));
-    assert.ok(saveCall, 'Expected POST /api/oasis/ck/animation/save');
-    assert.ok(saveCall.body.tracks['UpperArm.L']);
-
-    // 4. Simplified 3D Render View & Studio drawer button labels
-    assert.equal(host.querySelector('[data-ck-action="toggle-object-forge"]')?.textContent.trim(), 'Studio');
+    // 3. Simplified 3D Render View & Playback bar button labels
+    assert.equal(host.querySelector('[data-ck-action="toggle-object-forge"]')?.textContent.trim(), 'Playback');
     assert.equal(host.querySelector('[data-ck-action="open-object-dcc"]')?.textContent.trim(), 'Blender');
     assert.equal(host.querySelector('[data-ck-action="send-render-to-program"]')?.textContent.trim(), '→ Program');
     assert.equal(host.querySelector('[data-ck-action="return-cell"]')?.textContent.trim(), 'Cell');
-    assert.equal(studio.querySelector('[data-ck-action="export-anim-glb"]')?.textContent.trim(), 'Export .glb');
-    assert.equal(studio.querySelector('[data-ck-action="save-animation"]')?.textContent.trim(), 'Save');
+    assert.equal(playback.querySelector('[data-ck-action="anim-open-dcc"]')?.textContent.trim(), 'Edit in Blender');
 
     oasisStore.set({ previewMode: 'object', selectedObjectId: 'core:actor_visitor_template' });
     await new Promise((r) => setTimeout(r, 15));
@@ -1690,15 +1776,15 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
   const calls = [];
   const sharedCards = [];
   const swordRecord = {
-    form_id: 16778240,
-    editor_id: 'sanctuary:item_short_sword',
+    form_id: 1024,
+    editor_id: 'core:item_short_sword',
     record_type: 'Item',
-    defining_plugin: 'sanctuary',
-    winning_plugin: 'sanctuary',
-    override_chain: ['sanctuary'],
-    defining_file: 'packages/oasis/plugins/sanctuary.oesp/records/items.yaml',
-    winning_file: 'packages/oasis/plugins/sanctuary.oesp/records/items.yaml',
-    staging_file: 'packages/oasis/plugins/staging.oesl/records/objects/sanctuary__item_short_sword.yaml',
+    defining_plugin: 'core',
+    winning_plugin: 'core',
+    override_chain: ['core'],
+    defining_file: 'packages/oasis/plugins/core.oesm/records/items/core_item_short_sword.yaml',
+    winning_file: 'packages/oasis/plugins/core.oesm/records/items/core_item_short_sword.yaml',
+    staging_file: 'packages/oasis/plugins/staging.oesl/records/items/core_item_short_sword.yaml',
     disabled: false,
     data: {
       display_name: 'Sanctuary Short Sword',
@@ -1715,7 +1801,7 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
       const updated = {
         ...swordRecord,
         winning_plugin: 'staging',
-        override_chain: ['sanctuary', 'staging'],
+        override_chain: ['core', 'staging'],
         winning_file: swordRecord.staging_file,
         disabled: body.disabled,
         data: body.data,
@@ -1775,25 +1861,27 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
     });
 
     host.querySelector('[data-oasis-category="Weapon"]').click();
-    const row = host.querySelector('[data-editor-id="sanctuary:item_short_sword"]');
-    assert.ok(row.textContent.includes('Sanctuary Short Sword'), 'Object list should prefer object display name');
-    assert.ok(row.querySelector('.oasis-tree-form-main').title.includes('0x01000400'), 'Tooltip should preserve hex FormID');
+    const row = host.querySelector('[data-editor-id="core:item_short_sword"]');
+    assert.ok(row.textContent.includes('item_short_sword'), 'Object list should render plugin-stripped ID');
+    assert.equal(row.textContent.includes('core:item_short_sword'), false);
+    assert.equal(host.querySelector('[data-oasis-category="Codex"]'), null, 'Codex must not appear in Object Window');
+    assert.ok(row.querySelector('.oasis-tree-form-main').title.includes('0x00000400'), 'Tooltip should preserve hex FormID');
 
     // Row Send to Program button
     row.querySelector('[data-ck-action="send-row-to-program"]').click();
     assert.equal(sharedCards.length, 1);
     assert.equal(sharedCards[0].network, 'oasis');
-    assert.equal(sharedCards[0].oasisForm.editor_id, 'sanctuary:item_short_sword');
+    assert.equal(sharedCards[0].oasisForm.editor_id, 'core:item_short_sword');
 
     const llmFormatted = formatSharedPostForLlm(normalizeSharedPostCard(sharedCards[0]), 'Tune grip_euler_deg');
-    assert.ok(llmFormatted.startsWith('[Shared Oasis Form: sanctuary:item_short_sword (Item · 0x01000400)]'));
+    assert.ok(llmFormatted.startsWith('[Shared Oasis Form: core:item_short_sword (Item · 0x00000400)]'));
     assert.ok(llmFormatted.includes('Staging override YAML: packages/oasis/plugins/staging.oesl/'));
     assert.ok(llmFormatted.includes('"display_name": "Sanctuary Short Sword"'));
     assert.ok(llmFormatted.endsWith('Tune grip_euler_deg'));
 
     const parsedBack = parseInlineSharedPostFallback(llmFormatted);
     assert.equal(parsedBack?.sharedPost?.network, 'oasis');
-    assert.equal(parsedBack?.sharedPost?.authorName, 'sanctuary:item_short_sword');
+    assert.equal(parsedBack?.sharedPost?.authorName, 'core:item_short_sword');
     assert.equal(parsedBack?.userNote, 'Tune grip_euler_deg');
 
     // Open Base Form Properties modal and edit JSON manually + verify modal Send to Program
@@ -1802,7 +1890,7 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
     assert.equal(modal.open, true);
     modal.querySelector('[data-ck-action="send-form-to-program"]').click();
     assert.equal(sharedCards.length, 2);
-    assert.equal(sharedCards[1].oasisForm.editor_id, 'sanctuary:item_short_sword');
+    assert.equal(sharedCards[1].oasisForm.editor_id, 'core:item_short_sword');
 
     const jsonTa = modal.querySelector('[data-form-field="data-json"]');
     assert.ok(jsonTa, 'Expected editable JSON textarea');
@@ -1825,7 +1913,7 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
 
     const renCall = calls.find((c) => c.url.includes('/api/oasis/ck/object') && c.body?.action === 'rename');
     assert.ok(renCall, 'Expected POST /api/oasis/ck/object with action=rename');
-    assert.equal(renCall.body.editor_id, 'sanctuary:item_short_sword');
+    assert.equal(renCall.body.editor_id, 'core:item_short_sword');
     assert.equal(renCall.body.new_editor_id, 'sanctuary:item_starblade');
     assert.equal(oasisStore.get().inspectedFormId, 'sanctuary:item_starblade');
   } finally {
@@ -1906,7 +1994,7 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
   ];
   const records = [
     {
-      editor_id: 'core:object_ember_brazier',
+      editor_id: 'sanctuary:object_ember_brazier',
       form_id: 1,
       record_type: 'Object',
       data: {
@@ -1921,7 +2009,7 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     oasisStore.set({
       catalog: { records, scripts, plugins: [], elements: [], body_morphs: {} },
       activeCellId: 'sanctuary:cell_sanctuary_pool',
-      selectedObjectId: 'core:object_ember_brazier',
+      selectedObjectId: 'sanctuary:object_ember_brazier',
     });
 
     const mainStack = host.querySelector('.oasis-main-stack');
@@ -1936,13 +2024,13 @@ test('full-width 3D Preview stacks above side-by-side Object Window / Scripts Br
     assert.equal(bottomRow.children[2].classList.contains('oasis-cell-pane'), true);
     assert.equal(host.querySelector('[data-oasis-category="Scripts"]'), null);
 
-    oasisStore.set({ activeModal: 'form_inspector', inspectedFormId: 'core:object_ember_brazier' });
+    oasisStore.set({ activeModal: 'form_inspector', inspectedFormId: 'sanctuary:object_ember_brazier' });
     assert.ok(host.querySelector('[data-form-field="data-json"]'));
     assert.equal(host.querySelector('[data-script-param]'), null);
 
     const openFromFormBtn = host.querySelector('[data-script-action="open-script"]');
     assert.ok(openFromFormBtn);
-    assert.equal(openFromFormBtn.textContent, 'Warm Hands at Flame');
+    assert.equal(openFromFormBtn.textContent, 'warm_hands');
     const modalStack = host.querySelector('.oasis-modal-stack');
     assert.ok(modalStack?.children[modalStack.children.length - 1]?.classList.contains('oasis-form-script-links'));
     openFromFormBtn.click();

@@ -351,7 +351,10 @@ class SANCTUARY_OT_bake_pbr_maps(bpy.types.Operator):
         scene = context.scene
         repo = Path(scene.sanctuary_repo_root)
         slug = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in selected_meshes[0].name) or "asset"
-        out_dir = repo / "packages" / "oasis" / "plugins" / "staging.oesl" / "textures" / "forged"
+        from . import oasis_io
+
+        plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
+        out_dir = plugin_dir / "textures" / "forged"
         res = int(getattr(scene, "sanctuary_bake_resolution", "1024"))
         ao_dist = float(getattr(scene, "sanctuary_bake_ao_distance", 0.45))
 

@@ -1,4 +1,4 @@
-import { formatFormIdHex } from '#oasis/state/oasisStore.js';
+import { formatFormIdHex, stripPluginPrefix } from '#oasis/state/oasisStore.js';
 import { TREE_GROUPS } from '#oasis/state/formSchemaRegistry.js';
 import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
@@ -153,8 +153,8 @@ export function renderObjectWindow(
   for (const rec of records) {
     if (activeOnly && !isRecordActivePlugin(rec)) continue;
     const cat = recordCategory(rec);
-    const dispName = rec.data?.display_name || rec.data?.clip_name || '';
-    const hay = `${dispName} ${rec.editor_id} ${formatFormIdHex(rec.form_id)} ${rec.form_id} ${cat}`.toLowerCase();
+    const localId = stripPluginPrefix(rec.editor_id);
+    const hay = `${localId} ${rec.editor_id} ${formatFormIdHex(rec.form_id)} ${rec.form_id} ${cat}`.toLowerCase();
     if (q && !hay.includes(q)) continue;
     let bucket = byCategory.get(cat);
     if (!bucket) {
@@ -312,7 +312,7 @@ export function renderObjectWindow(
             main.title = `${rec.editor_id} · ${formatFormIdHex(rec.form_id)}`;
             const nameSpan = doc.createElement('span');
             nameSpan.className = 'oasis-object-link';
-            nameSpan.textContent = rec.data?.display_name || rec.data?.clip_name || rec.editor_id;
+            nameSpan.textContent = stripPluginPrefix(rec.editor_id);
             main.appendChild(nameSpan);
 
             const actWrap = doc.createElement('div');

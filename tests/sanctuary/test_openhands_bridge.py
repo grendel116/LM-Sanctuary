@@ -1002,13 +1002,13 @@ def verify_post_mutation_build_gate():
 
 def verify_oasis_form_skill_and_mesh_metrics():
     disabled_oasis = openhands_harness.compute_disabled_project_skills(
-        str(REPO_ROOT), "[Shared Oasis Form: sanctuary:item_recurve_bow] fix bow proportions"
+        str(REPO_ROOT), "[Shared Oasis Form: core:item_recurve_bow] fix bow proportions"
     )
     assert "oasis-engine" not in disabled_oasis, disabled_oasis
 
     from oasis.routes.oasis import _inspect_glb_metrics
 
-    bow_path = REPO_ROOT / "packages/oasis/plugins/sanctuary.oesp/meshes/weapons/sanctuary_recurve_bow.glb"
+    bow_path = REPO_ROOT / "packages/oasis/plugins/core.oesm/meshes/weapons/sanctuary_recurve_bow.glb"
     mm = _inspect_glb_metrics(bow_path)
     assert mm is not None
     assert mm["meshes"] == 1
@@ -1397,7 +1397,7 @@ def verify_venv_prefix_inspect_glb_and_readonly() -> None:
     glb_ev = type(
         "ActionEv",
         (),
-        {"tool_name": "terminal", "action": type("Act", (), {"command": "python -m oasis.cli inspect-glb --form core:item_candle_menorah"})()},
+        {"tool_name": "terminal", "action": type("Act", (), {"command": "python -m oasis.cli inspect-glb --form sanctuary:item_candle_menorah"})()},
     )()
     assert openhands_harness.is_readonly_action(glb_ev)
 
@@ -1420,8 +1420,8 @@ def verify_terminal_large_output_and_oasis_action_aliases() -> None:
     from oasis import cli as oasis_cli
 
     p = oasis_cli._build_parser()
-    assert p.parse_args(["inspect", "--editor-id", "core:item_candle_menorah"]).form == "core:item_candle_menorah"
-    assert p.parse_args(["inspect", "--form-id", "core:item_candle_menorah"]).form == "core:item_candle_menorah"
+    assert p.parse_args(["inspect", "--editor-id", "sanctuary:item_candle_menorah"]).form == "sanctuary:item_candle_menorah"
+    assert p.parse_args(["inspect", "--form-id", "sanctuary:item_candle_menorah"]).form == "sanctuary:item_candle_menorah"
 
 
 if __name__ == "__main__":

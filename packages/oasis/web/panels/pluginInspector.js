@@ -1,4 +1,14 @@
-export function renderPluginInspector(hostEl, { catalog, validation, compileProgress, saveNotice, onValidateCompile }) {
+export function renderPluginInspector(
+  hostEl,
+  {
+    catalog,
+    validation,
+    compileProgress,
+    saveNotice,
+    onValidateCompile,
+    onMutatePlugin,
+  }
+) {
   const doc = globalThis.document;
   hostEl.replaceChildren();
 
@@ -52,20 +62,123 @@ export function renderPluginInspector(hostEl, { catalog, validation, compileProg
   wrap.appendChild(bar);
 
   const plugins = catalog?.plugins || [];
+  const activePluginName = catalog?.active_plugin || 'sanctuary.oesp';
   const pTitle = doc.createElement('h3');
   pTitle.className = 'oasis-section-title';
-  pTitle.textContent = `Plugin Load Order (${plugins.length} packages)`;
+  pTitle.textContent = `Plugin Load Order (${plugins.length} packages · Active: ${activePluginName})`;
   wrap.appendChild(pTitle);
 
-  const pList = doc.createElement('ul');
-  pList.className = 'oasis-plugin-list';
-  for (const p of plugins) {
-    const li = doc.createElement('li');
-    li.className = 'oasis-plugin-item';
-    li.textContent = `[${p.slot_display}] ${p.id} (${p.kind}, v${p.version}) — ${p.record_count} records`;
-    pList.appendChild(li);
+  const newRow = doc.createElement('div');
+  newRow.className = 'oasis-panel-toolbar';
+  const newIdInput = doc.createElement('input');
+  newIdInput.type = 'text';
+  newIdInput.className = 'oasis-shader-input oasis-mono';
+  newIdInput.dataset.pluginField = 'new-plugin-id';
+  newIdInput.placeholder = 'my_mod (new plugin id)';
+  const createPluginBtn = doc.createElement('button');
+  createPluginBtn.type = 'button';
+  createPluginBtn.className = 'oasis-btn oasis-btn-xs oasis-btn-accent';
+  createPluginBtn.dataset.pluginAction = 'create-plugin';
+  createPluginBtn.disabled = isCompiling;
+  createPluginBtn.title = 'Creates an adaptive .oesp plugin (compact 0xFE slot up to 4,095 records; auto-promotes to full 24-bit slot when larger)';
+  createPluginBtn.textContent = '+ New Plugin (Set Active)';
+  createPluginBtn.addEventListener('click', () => {
+    const clean = newIdInput.value.trim();
+    if (!clean) return;
+    onMutatePlugin?.({ action: 'create', id: clean, set_active: true });
+    newIdInput.value = '';
+  });
+  newRow.append(newIdInput, createPluginBtn);
+  wrap.appendChild(newRow);
+
+  const pTable = doc.createElement('table');
+  pTable.className = 'oasis-table oasis-plugin-table';
+  const pHead = doc.createElement('thead');
+  const pHRow = doc.createElement('tr');
+  for (const col of ['Enabled', 'Slot', 'Plugin', 'Kind', 'Records', 'Status', 'Order / Active']) {
+    const th = doc.createElement('th');
+    th.textContent = col;
+    pHRow.appendChild(th);
   }
-  wrap.appendChild(pList);
+  pHead.appendChild(pHRow);
+  pTable.appendChild(pHead);
+
+  const pBody = doc.createElement('tbody');
+  plugins.forEach((p, idx) => {
+    const tr = doc.createElement('tr');
+    const folder = p.path || (p.kind === 'master' ? `${p.id}.oesm` : p.kind === 'plugin' ? `${p.id}.oesp` : `${p.id}.oesl`);
+    const isMasterCore = folder === 'core.oesm' || p.id === 'core';
+    const isEnabled = p.enabled !== false;
+    const isActive = Boolean(p.active) || folder === activePluginName;
+
+    const tdChk = doc.createElement('td');
+    const chk = doc.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = isEnabled;
+    chk.disabled = isCompiling || isMasterCore;
+    chk.dataset.pluginToggle = folder;
+    chk.setAttribute('aria-label', `Enable ${folder}`);
+    chk.addEventListener('change', () => {
+      onMutatePlugin?.({ action: chk.checked ? 'enable' : 'disable', plugin: folder });
+    });
+    tdChk.appendChild(chk);
+
+    const tdSlot = doc.createElement('td');
+    tdSlot.className = 'oasis-mono';
+    tdSlot.textContent = p.slot_display || (isEnabled ? '—' : 'OFF');
+
+    const tdName = doc.createElement('td');
+    tdName.className = 'oasis-mono';
+    tdName.textContent = folder;
+
+    const tdKind = doc.createElement('td');
+    const slotLabel = p.kind === 'master' ? 'Master' : (String(p.slot_display || '').startsWith('0xFE') ? 'Adaptive (Compact)' : 'Adaptive (Full)');
+    tdKind.textContent = `${slotLabel} · v${p.version || '0.1.0'}`;
+
+    const tdCount = doc.createElement('td');
+    tdCount.textContent = String(p.record_count ?? 0);
+
+    const tdStatus = doc.createElement('td');
+    tdStatus.textContent = isActive ? 'ACTIVE' : (isEnabled ? 'Loaded' : 'Disabled');
+
+    const tdAct = doc.createElement('td');
+    const actBar = doc.createElement('div');
+    actBar.className = 'oasis-row-gap';
+
+    const setActBtn = doc.createElement('button');
+    setActBtn.type = 'button';
+    setActBtn.className = `oasis-btn-xs ${isActive ? 'oasis-btn-accent' : ''}`;
+    setActBtn.dataset.pluginSetActive = folder;
+    setActBtn.disabled = isCompiling || isActive;
+    setActBtn.textContent = isActive ? 'Active File' : 'Set Active';
+    setActBtn.addEventListener('click', () => onMutatePlugin?.({ action: 'set_active', plugin: folder }));
+
+    const upBtn = doc.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'oasis-btn-xs';
+    upBtn.dataset.pluginMoveUp = folder;
+    upBtn.disabled = isCompiling || isMasterCore || idx <= 1;
+    upBtn.textContent = '↑';
+    upBtn.title = 'Move earlier in load order';
+    upBtn.addEventListener('click', () => onMutatePlugin?.({ action: 'move_up', plugin: folder }));
+
+    const dnBtn = doc.createElement('button');
+    dnBtn.type = 'button';
+    dnBtn.className = 'oasis-btn-xs';
+    dnBtn.dataset.pluginMoveDown = folder;
+    dnBtn.disabled = isCompiling || isMasterCore || idx >= plugins.length - 1;
+    dnBtn.textContent = '↓';
+    dnBtn.title = 'Move later in load order';
+    dnBtn.addEventListener('click', () => onMutatePlugin?.({ action: 'move_down', plugin: folder }));
+
+    actBar.append(setActBtn, upBtn, dnBtn);
+    tdAct.appendChild(actBar);
+
+    tr.append(tdChk, tdSlot, tdName, tdKind, tdCount, tdStatus, tdAct);
+    pBody.appendChild(tr);
+  });
+  pTable.appendChild(pBody);
+  wrap.appendChild(pTable);
 
   const vfsAssets = catalog?.vfs_assets || [];
   const vTitle = doc.createElement('h3');

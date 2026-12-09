@@ -1,0 +1,17 @@
+record_type: Substance
+local_id: 2049
+editor_id: core:substance_water
+data:
+  definition:
+    state: fluid
+    density_kg_m3: 1000.0
+    color_rgba:
+    - 0.22
+    - 0.62
+    - 0.86
+    - 0.72
+    particle_radius_m: 0.04
+    material_mg_per_liter:
+      H2O: 1000000
+    viscosity_pa_s: 0.001
+    surface_tension_n_m: 0.072

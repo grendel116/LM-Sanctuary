@@ -1,0 +1,58 @@
+record_type: Item
+local_id: 1026
+editor_id: core:item_aegis_shield
+data:
+  item_class: Weapon
+  mesh_archetype: aegis_shield_01
+  mesh_path: meshes/weapons/sanctuary_aegis_shield.glb
+  dimensions_m:
+  - 0.54
+  - 0.54
+  - 0.12
+  colliders:
+  - mode: dynamic
+    friction: 0.72
+    restitution: 0.06
+    shape:
+      kind: box
+      half_extents_m:
+      - 0.27
+      - 0.27
+      - 0.06
+  scripts:
+  - id: core:equip_weapon
+    params:
+      id: grip_strap
+      prompt: Sanctuary Aegis Shield
+      equip_slot: left_hand
+      weapon_class: shield
+      grip_euler_deg:
+      - 0.0
+      - 90.0
+      - 0.0
+      attach_offset:
+      - 0.055
+      - -0.13
+      - 0.0
+      offset:
+      - 0.0
+      - 0.0
+      - -0.042
+  parts:
+    body:
+      material_mg:
+        Bio: 1150000
+        Cu: 650000
+      pigment_rgb:
+      - 0.62
+      - 0.48
+      - 0.28
+      finish_roughness: 0.38
+    boss:
+      material_mg:
+        Fe: 820000
+      pigment_rgb:
+      - 0.7
+      - 0.72
+      - 0.78
+      finish_roughness: 0.26

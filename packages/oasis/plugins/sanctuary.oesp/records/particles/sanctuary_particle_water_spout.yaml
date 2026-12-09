@@ -1,0 +1,41 @@
+record_type: Particle
+local_id: 2065
+editor_id: sanctuary:particle_water_spout
+data:
+  definition:
+    emission_rate_hz: 28.0
+    lifetime_s: 1.6
+    initial_velocity_mps:
+    - 0.0
+    - -0.2
+    - 0.4
+    velocity_spread_mps:
+    - 0.12
+    - 0.08
+    - 0.12
+    acceleration_mps2:
+    - 0.0
+    - 0.0
+    - 0.0
+    size_start_m: 0.038
+    size_end_m: 0.022
+    color_start_rgba:
+    - 0.62
+    - 0.84
+    - 0.96
+    - 0.82
+    color_end_rgba:
+    - 0.82
+    - 0.94
+    - 1.0
+    - 0.0
+    emissive: 0.04
+    temperature_k: 294.15
+    collision_policy: collide
+    gravity_scale: 1.0
+    restitution: 0.2
+    friction: 0.3
+    drag: 0.1
+    particle_radius_m: 0.018
+    substance: core:substance_water
+    max_particles: 64

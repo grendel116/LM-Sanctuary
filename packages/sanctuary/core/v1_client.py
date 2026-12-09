@@ -74,6 +74,7 @@ _quota_exhausted_key_fp: str = ""
 _network_offline_until: float = 0.0
 _network_offline_host: str = ""
 _MODEL_INFO_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
+_STREAM_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.5)
 
 _ORIG_POST = requests.post
 _ORIG_GET = requests.get
@@ -1274,27 +1275,44 @@ def chat_completion_step(
             pass
 
     endpoint_url = f"{cfg['base_url']}/chat/completions"
-    try:
-        resp = _http_post(
-            endpoint_url,
-            headers=_auth_headers(cfg["api_key"]),
-            json=payload,
-            stream=True,
-            timeout=(15.0, max(30.0, float(timeout))),
-        )
-    except requests.ConnectionError as exc:
-        mark_endpoint_unreachable(cfg["base_url"])
-        raise RuntimeError(f"POST {endpoint_url} unreachable: {exc}") from exc
-    _check_quota_or_budget(resp, cfg["api_key"])
-    if resp.status_code != 200:
-        raise RuntimeError(f"POST {endpoint_url} HTTP {resp.status_code} (model={chosen_model}): {resp.text[:400]}")
+    stream_attempts = len(_STREAM_RETRY_DELAYS) + 1
+    for attempt in range(stream_attempts):
+        resp = None
+        try:
+            resp = _http_post(
+                endpoint_url,
+                headers=_auth_headers(cfg["api_key"]),
+                json=payload,
+                stream=True,
+                timeout=(15.0, max(30.0, float(timeout))),
+            )
+            _check_quota_or_budget(resp, cfg["api_key"])
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"POST {endpoint_url} HTTP {resp.status_code} (model={chosen_model}): {resp.text[:400]}"
+                )
 
-    ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type") or "").lower()
-    if ctype.startswith("text/event-stream"):
-        choices = _consume_sse_choices(resp)
-    else:
-        body = resp.json() if resp.content else {}
-        choices = body.get("choices") or []
+            ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type") or "").lower()
+            if ctype.startswith("text/event-stream"):
+                choices = _consume_sse_choices(resp)
+            else:
+                body = resp.json() if resp.content else {}
+                choices = body.get("choices") or []
+            break
+        except (
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+        ) as exc:
+            if resp is not None:
+                resp.close()
+            if attempt >= stream_attempts - 1:
+                mark_endpoint_unreachable(cfg["base_url"])
+                raise RuntimeError(
+                    f"POST {endpoint_url} failed after {stream_attempts} attempts: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            time.sleep(_STREAM_RETRY_DELAYS[attempt])
 
     if not choices:
         return {"content": "", "tool_calls": [], "model": chosen_model, "truncated_tool_call": False, "finish_reason": ""}

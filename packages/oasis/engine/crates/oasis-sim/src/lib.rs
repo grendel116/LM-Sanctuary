@@ -869,6 +869,14 @@ fn synthesize_material_from_parts(
     (totals, state, total_mass_kg.max(0.25), displacement_vol_m3)
 }
 
+fn strip_plugin_prefix(editor_id: &str) -> String {
+    editor_id
+        .split_once(':')
+        .map(|(_, rest)| rest)
+        .unwrap_or(editor_id)
+        .to_string()
+}
+
 impl SimWorld {
     pub fn from_archive(archive: &OpakArchive, cell_id: &str, seed: u64) -> Result<Self, String> {
         let elements = archive.payload.elements.clone();
@@ -894,7 +902,9 @@ impl SimWorld {
                     linked_cells,
                     ..
                 } => (
-                    display_name.clone(),
+                    display_name
+                        .clone()
+                        .unwrap_or_else(|| strip_plugin_prefix(&cell_rec.editor_id)),
                     *interior,
                     *ambient_temp_k,
                     weather.clone(),
@@ -1265,7 +1275,9 @@ impl SimWorld {
                         ref_id: pr.ref_id.clone(),
                         base_editor_id: base_rec.editor_id.clone(),
                         form_id: base_rec.form_id,
-                        display_name: display_name.clone().unwrap_or_else(|| pr.ref_id.clone()),
+                        display_name: display_name
+                            .clone()
+                            .unwrap_or_else(|| strip_plugin_prefix(&base_rec.editor_id)),
                         kind: "Object".to_string(),
                         mesh_archetype: mesh_archetype.clone(),
                         mesh_path: mesh_path.clone(),
@@ -1419,7 +1431,9 @@ impl SimWorld {
                         ref_id: pr.ref_id.clone(),
                         base_editor_id: base_rec.editor_id.clone(),
                         form_id: base_rec.form_id,
-                        display_name: display_name.clone().unwrap_or_else(|| pr.ref_id.clone()),
+                        display_name: display_name
+                            .clone()
+                            .unwrap_or_else(|| strip_plugin_prefix(&base_rec.editor_id)),
                         kind: item_class.clone(),
                         mesh_archetype: mesh_archetype.clone(),
                         mesh_path: mesh_path.clone(),
@@ -1519,7 +1533,9 @@ impl SimWorld {
                         ref_id: pr.ref_id.clone(),
                         base_editor_id: base_rec.editor_id.clone(),
                         form_id: base_rec.form_id,
-                        display_name: display_name.clone().unwrap_or_else(|| pr.ref_id.clone()),
+                        display_name: display_name
+                            .clone()
+                            .unwrap_or_else(|| strip_plugin_prefix(&base_rec.editor_id)),
                         kind: format!("Prefab:{:?}", building_role),
                         mesh_archetype: mesh_archetype.clone(),
                         mesh_path: mesh_path.clone(),
@@ -1618,7 +1634,9 @@ impl SimWorld {
                         ref_id: pr.ref_id.clone(),
                         base_editor_id: base_rec.editor_id.clone(),
                         form_id: base_rec.form_id,
-                        display_name: display_name.clone(),
+                        display_name: display_name
+                            .clone()
+                            .unwrap_or_else(|| strip_plugin_prefix(&base_rec.editor_id)),
                         kind: "Actor".to_string(),
                         mesh_archetype: archetype.clone(),
                         mesh_path: None,
@@ -1724,7 +1742,9 @@ impl SimWorld {
                     MonsterRecipeDef::from_record(
                         rec.editor_id.clone(),
                         rec.form_id,
-                        display_name.clone(),
+                        display_name
+                            .clone()
+                            .unwrap_or_else(|| strip_plugin_prefix(&rec.editor_id)),
                         species_kind.clone(),
                         mesh_path.clone(),
                         *dimensions_m,

@@ -953,12 +953,16 @@ const UPPER_BODY_MASK: &[&str] = &[
     "Clavicle.L",
     "UpperArm.L",
     "Forearm.L",
+    "ShieldNode.L",
     "Hand.L",
+    "WeaponHand.L",
+    "EquipNode.L",
     "Clavicle.R",
     "UpperArm.R",
     "Forearm.R",
     "Hand.R",
     "WeaponHand.R",
+    "EquipNode.R",
 ];
 
 /// Layered quaternion animation graph player with smooth cross-fades, upper-body masks,
@@ -1175,6 +1179,13 @@ impl AnimGraphPlayer {
                                 hold_pose.local_rot[bi],
                                 self.hold_weight * share,
                             );
+                            if hc.tracks.contains_key(bname) {
+                                for axis in 0..3 {
+                                    pose.local_pos[bi][axis] +=
+                                        (hold_pose.local_pos[bi][axis] - pose.local_pos[bi][axis])
+                                            * self.hold_weight * share;
+                                }
+                            }
                         }
                     }
                 }
@@ -1221,6 +1232,10 @@ impl AnimGraphPlayer {
                             if let Some(bi) = skel.bone_index(bname) {
                                 pose.local_rot[bi] =
                                     quat_slerp(pose.local_rot[bi], ov_pose.local_rot[bi], w);
+                                for axis in 0..3 {
+                                    pose.local_pos[bi][axis] +=
+                                        (ov_pose.local_pos[bi][axis] - pose.local_pos[bi][axis]) * w;
+                                }
                             }
                         }
                     }
@@ -2226,6 +2241,51 @@ mod tests {
             let i = skel.bone_index(bone).unwrap();
             assert_eq!(pose.local_rot[i], before[i], "{bone} must stay seated");
         }
+    }
+
+    #[test]
+    fn layered_clips_blend_weapon_hand_positions_without_moving_the_pelvis() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0; 3] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.9, 0.0] },
+                BoneDef { name: "WeaponHand.L".into(), parent: Some("Root".into()), rest_pos: [0.0; 3] },
+                BoneDef { name: "WeaponHand.R".into(), parent: Some("Root".into()), rest_pos: [0.0; 3] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+        }).unwrap();
+        let key = |pos_offset| BoneKeyframe {
+            time_s: 0.0,
+            rot_deg: [0.0; 3],
+            rot_quat: None,
+            pos_offset,
+        };
+        let clip = AnimationClip {
+            schema_version: 1,
+            name: "long_carry".into(),
+            duration_s: 1.0,
+            looping: true,
+            tracks: BTreeMap::from([
+                ("WeaponHand.L".into(), vec![key([0.0, 0.4, 0.0])]),
+                ("WeaponHand.R".into(), vec![key([0.2, 0.0, 0.0])]),
+                ("Pelvis".into(), vec![key([0.0, 1.0, 0.0])]),
+            ]),
+        };
+        let clips = BTreeMap::from([(clip.name.clone(), clip)]);
+        let mut player = AnimGraphPlayer::default();
+        player.set_hold_clip(Some("long_carry"));
+        let pose = player.step_and_evaluate(&skel, &clips, 0.075);
+        assert!((pose.local_pos[skel.bone_index("WeaponHand.L").unwrap()][1] - 0.2).abs() < 1e-5);
+        assert!((pose.local_pos[skel.bone_index("WeaponHand.R").unwrap()][0] - 0.1).abs() < 1e-5);
+        assert!((pose.local_pos[skel.bone_index("Pelvis").unwrap()][1] - 0.9).abs() < 1e-5);
+
+        let mut player = AnimGraphPlayer::default();
+        player.trigger_overlay("long_carry", true);
+        let pose = player.step_and_evaluate(&skel, &clips, 0.09);
+        assert!((pose.local_pos[skel.bone_index("WeaponHand.L").unwrap()][1] - 0.4).abs() < 1e-5);
+        assert!((pose.local_pos[skel.bone_index("WeaponHand.R").unwrap()][0] - 0.2).abs() < 1e-5);
+        assert!((pose.local_pos[skel.bone_index("Pelvis").unwrap()][1] - 0.9).abs() < 1e-5);
     }
 
     #[test]

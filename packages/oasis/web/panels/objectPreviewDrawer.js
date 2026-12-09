@@ -1,4 +1,4 @@
-import { sampleAnimBoneTrack } from '#oasis/renderer/webgpuViewport.js';
+import { stripPluginPrefix } from '#oasis/state/oasisStore.js';
 
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
@@ -22,42 +22,14 @@ function readFileAsBase64(file) {
   });
 }
 
-const CORE_EDITABLE_BONES = [
-  'Pelvis',
-  'Spine0',
-  'Spine1',
-  'Chest',
-  'Neck',
-  'Head',
-  'Clavicle.R',
-  'UpperArm.R',
-  'Forearm.R',
-  'Hand.R',
-  'WeaponHand.R',
-  'Clavicle.L',
-  'UpperArm.L',
-  'Forearm.L',
-  'Hand.L',
-  'Thigh.R',
-  'Calf.R',
-  'Foot.R',
-  'Thigh.L',
-  'Calf.L',
-  'Foot.L',
-];
-
-function renderAnimationStudioDrawer(
+function renderAnimationPreviewBar(
   doc,
   hostEl,
   {
     state,
     targetRecord,
     onAnimPatch,
-    onAnimUpsertKey,
-    onAnimDeleteKey,
-    onAnimMirrorLR,
-    onAnimSave,
-    onAnimImportGlb,
+    onOpenDcc,
   }
 ) {
   const ae = state.animEditor || {};
@@ -66,33 +38,19 @@ function renderAnimationStudioDrawer(
   const tracks = (ae.editorId === targetRecord.editor_id ? ae.tracks : targetRecord.data?.tracks) || {};
   const dur = Math.max(0.05, Number(ae.durationS || targetRecord.data?.duration_s || 0.6));
   const curT = Math.max(0, Math.min(dur, Number(ae.timeS || 0)));
-  const bone = ae.selectedBone || 'UpperArm.R';
-  const sampled = sampleAnimBoneTrack(tracks, bone, curT);
-  const boneKeys = Array.isArray(tracks[bone]) ? tracks[bone] : [];
 
-  // Preserve active pointer/keyboard focus when dragging live sliders
-  const existingStudio = hostEl.querySelector?.('.oasis-anim-studio');
+  const existingBar = hostEl.querySelector?.('.oasis-anim-playback');
   const activeEl = doc.activeElement;
   if (
-    existingStudio &&
-    existingStudio.dataset?.targetEditorId === targetRecord.editor_id &&
+    existingBar &&
+    existingBar.dataset?.targetEditorId === targetRecord.editor_id &&
     activeEl &&
-    existingStudio.contains?.(activeEl) &&
+    existingBar.contains?.(activeEl) &&
     activeEl.dataset?.animLive === '1'
   ) {
-    const timeReadout = existingStudio.querySelector?.('[data-anim-role="time-readout"]');
+    const timeReadout = existingBar.querySelector?.('[data-anim-role="time-readout"]');
     if (timeReadout) {
       timeReadout.textContent = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
-    }
-    for (const [idx, axis] of ['rx', 'ry', 'rz'].entries()) {
-      const inp = existingStudio.querySelector?.(`[data-anim-field="${axis}"]`);
-      if (inp && inp !== activeEl) {
-        inp.value = String(Math.round(sampled.rotDeg[idx] || 0));
-      }
-      const badge = existingStudio.querySelector?.(`[data-anim-role="${axis}-val"]`);
-      if (badge) {
-        badge.textContent = `${Math.round(sampled.rotDeg[idx] || 0)}°`;
-      }
     }
     return;
   }
@@ -101,7 +59,7 @@ function renderAnimationStudioDrawer(
   hostEl.replaceChildren();
 
   const drawer = doc.createElement('div');
-  drawer.className = 'oasis-object-forge-drawer oasis-anim-studio';
+  drawer.className = 'oasis-object-forge-drawer oasis-anim-playback';
   drawer.dataset.targetEditorId = targetRecord.editor_id;
 
   const header = doc.createElement('div');
@@ -111,25 +69,24 @@ function renderAnimationStudioDrawer(
   summary.className = 'oasis-forge-summary oasis-mono';
   const trackCount = Object.keys(tracks).length;
   const clipName = ae.clipName || targetRecord.data?.clip_name || 'anim';
-  summary.textContent = `${targetRecord.editor_id} · Clip: ${clipName} · ${dur.toFixed(2)}s · ${trackCount} bones${ae.dirty ? ' *' : ''}`;
+  summary.textContent = `${stripPluginPrefix(targetRecord.editor_id)} · Clip: ${clipName} · ${dur.toFixed(2)}s · ${trackCount} bones`;
 
   const pills = doc.createElement('div');
   pills.className = 'oasis-forge-pills';
-
-  const exportLink = doc.createElement('a');
-  exportLink.className = 'oasis-btn-xs';
-  exportLink.dataset.ckAction = 'export-anim-glb';
-  exportLink.href = `/api/oasis/ck/animation/export_glb?editor_id=${encodeURIComponent(targetRecord.editor_id)}`;
-  exportLink.download = `${targetRecord.editor_id.split(':').pop() || 'animation'}.glb`;
-  exportLink.title = 'Export rigged humanoid .glb animation for Blender / Mixar';
-  exportLink.textContent = 'Export .glb';
-
-  pills.appendChild(exportLink);
   if (st.dcc_ready) {
     const dccPill = doc.createElement('span');
     dccPill.className = 'oasis-forge-pill is-ready';
     dccPill.textContent = 'DCC Ready';
     pills.appendChild(dccPill);
+  }
+  if (onOpenDcc) {
+    const dccBtn = doc.createElement('button');
+    dccBtn.type = 'button';
+    dccBtn.className = 'oasis-btn-xs oasis-btn-accent';
+    dccBtn.dataset.ckAction = 'anim-open-dcc';
+    dccBtn.textContent = 'Edit in Blender';
+    dccBtn.addEventListener('click', () => onOpenDcc(targetRecord.editor_id));
+    pills.appendChild(dccBtn);
   }
   header.append(summary, pills);
   drawer.appendChild(header);
@@ -146,7 +103,6 @@ function renderAnimationStudioDrawer(
     drawer.appendChild(infoEl);
   }
 
-  // Row 1: Playback, Timeline Scrubber, Speed, Duration, Loop, Preview Weapon
   const transportRow = doc.createElement('div');
   transportRow.className = 'oasis-forge-row';
 
@@ -159,7 +115,7 @@ function renderAnimationStudioDrawer(
 
   const scrubWrap = doc.createElement('label');
   scrubWrap.className = 'oasis-forge-num-field';
-  scrubWrap.style.minInlineSize = '190px';
+  scrubWrap.style.minInlineSize = '210px';
   const scrubLbl = doc.createElement('span');
   scrubLbl.dataset.animRole = 'time-readout';
   scrubLbl.textContent = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
@@ -193,33 +149,30 @@ function renderAnimationStudioDrawer(
   speedSel.addEventListener('change', () => onAnimPatch?.({ speed: Number(speedSel.value) || 1.0 }));
   speedLbl.append(speedSpan, speedSel);
 
-  const durLbl = doc.createElement('label');
-  durLbl.className = 'oasis-forge-num-field';
-  const durSpan = doc.createElement('span');
-  durSpan.textContent = 'Dur (s)';
-  const durInp = doc.createElement('input');
-  durInp.type = 'number';
-  durInp.step = '0.02';
-  durInp.min = '0.05';
-  durInp.className = 'oasis-shader-input';
-  durInp.style.inlineSize = '68px';
-  durInp.dataset.animField = 'duration';
-  durInp.value = dur.toFixed(2);
-  durInp.addEventListener('change', () => {
-    onAnimPatch?.({ durationS: Math.max(0.05, Number(durInp.value) || 0.6), dirty: true });
-  });
-  durLbl.append(durSpan, durInp);
-
-  const loopLbl = doc.createElement('label');
-  loopLbl.className = 'oasis-check-field';
-  const loopChk = doc.createElement('input');
-  loopChk.type = 'checkbox';
-  loopChk.dataset.animField = 'looping';
-  loopChk.checked = Boolean(ae.looping);
-  loopChk.addEventListener('change', () => onAnimPatch?.({ looping: loopChk.checked, dirty: true }));
-  const loopTxt = doc.createElement('span');
-  loopTxt.textContent = 'Loop';
-  loopLbl.append(loopChk, loopTxt);
+  const actorRecords = (state.catalog?.records || []).filter((r) => r.record_type === 'Actor');
+  const defaultActorId =
+    ae.previewActor ||
+    actorRecords.find((r) => r.editor_id === 'sanctuary:actor_sebile')?.editor_id ||
+    actorRecords.find((r) => r.data?.sex === 'female')?.editor_id ||
+    actorRecords[0]?.editor_id ||
+    '';
+  const actorLbl = doc.createElement('label');
+  actorLbl.className = 'oasis-forge-num-field';
+  const actorSpan = doc.createElement('span');
+  actorSpan.textContent = 'Actor';
+  const actorSel = doc.createElement('select');
+  actorSel.className = 'glass-select glass-select--sm oasis-shader-input';
+  actorSel.dataset.animField = 'preview-actor';
+  for (const ar of actorRecords) {
+    const o = doc.createElement('option');
+    o.value = ar.editor_id;
+    o.textContent = stripPluginPrefix(ar.editor_id);
+    o.selected = ar.editor_id === defaultActorId;
+    actorSel.appendChild(o);
+  }
+  if (defaultActorId) actorSel.value = defaultActorId;
+  actorSel.addEventListener('change', () => onAnimPatch?.({ previewActor: actorSel.value }));
+  actorLbl.append(actorSpan, actorSel);
 
   const weapLbl = doc.createElement('label');
   weapLbl.className = 'oasis-forge-num-field';
@@ -230,172 +183,25 @@ function renderAnimationStudioDrawer(
   weapSel.dataset.animField = 'preview-weapon';
   const weaponChoices = [
     ['', '(Unarmed)'],
-    ['sanctuary:item_short_sword', 'Short Sword (1H)'],
-    ['core:item_runed_warhammer', 'Runed Warhammer (2H)'],
-    ['sanctuary:item_recurve_bow', 'Recurve Bow'],
-    ['sanctuary:item_aegis_shield', 'Aegis Shield (LH)'],
+    ['core:item_short_sword', 'item_short_sword'],
+    ['core:item_runed_warhammer', 'item_runed_warhammer'],
+    ['core:item_recurve_bow', 'item_recurve_bow'],
+    ['core:item_aegis_shield', 'item_aegis_shield'],
   ];
+  const curWeapon = ae.previewWeapon ?? targetRecord.data?.preview_weapon ?? '';
   for (const [val, label] of weaponChoices) {
     const o = doc.createElement('option');
     o.value = val;
     o.textContent = label;
-    o.selected = (ae.previewWeapon || '') === val;
+    o.selected = curWeapon === val;
     weapSel.appendChild(o);
   }
-  weapSel.addEventListener('change', () => onAnimPatch?.({ previewWeapon: weapSel.value, dirty: true }));
+  weapSel.value = curWeapon;
+  weapSel.addEventListener('change', () => onAnimPatch?.({ previewWeapon: weapSel.value }));
   weapLbl.append(weapSpan, weapSel);
 
-  transportRow.append(playBtn, scrubWrap, speedLbl, durLbl, loopLbl, weapLbl);
+  transportRow.append(playBtn, scrubWrap, speedLbl, actorLbl, weapLbl);
   drawer.appendChild(transportRow);
-
-  // Row 2: Bone Selector, Live Euler XYZ Pose Sliders, Keyframe Picker, Mirror L<->R, Save & .GLB Import
-  const poseRow = doc.createElement('div');
-  poseRow.className = 'oasis-forge-row';
-
-  const skelBones = (state.catalog?.skeleton?.bones || []).map((b) => b.name);
-  const bonePool = Array.from(new Set([...CORE_EDITABLE_BONES, ...Object.keys(tracks), ...skelBones]));
-  const boneLbl = doc.createElement('label');
-  boneLbl.className = 'oasis-forge-num-field';
-  const boneSpan = doc.createElement('span');
-  boneSpan.textContent = 'Bone';
-  const boneSel = doc.createElement('select');
-  boneSel.className = 'glass-select glass-select--sm oasis-shader-input oasis-mono';
-  boneSel.dataset.animField = 'bone';
-  for (const bName of bonePool) {
-    const o = doc.createElement('option');
-    o.value = bName;
-    const hasKeys = Array.isArray(tracks[bName]) && tracks[bName].length > 0;
-    o.textContent = hasKeys ? `${bName} (${tracks[bName].length})` : bName;
-    o.selected = bName === bone;
-    boneSel.appendChild(o);
-  }
-  boneSel.addEventListener('change', () => onAnimPatch?.({ selectedBone: boneSel.value }));
-  boneLbl.append(boneSpan, boneSel);
-  poseRow.appendChild(boneLbl);
-
-  const axisInputs = {};
-  const emitPoseEdit = () => {
-    onAnimUpsertKey?.(bone, curT, [
-      Number(axisInputs.rx.value) || 0,
-      Number(axisInputs.ry.value) || 0,
-      Number(axisInputs.rz.value) || 0,
-    ]);
-  };
-
-  for (const [idx, key, title] of [
-    [0, 'rx', 'Rot X'],
-    [1, 'ry', 'Rot Y'],
-    [2, 'rz', 'Rot Z'],
-  ]) {
-    const wrap = doc.createElement('label');
-    wrap.className = 'oasis-forge-num-field';
-    const top = doc.createElement('span');
-    top.dataset.animRole = `${key}-val`;
-    top.textContent = `${title}: ${Math.round(sampled.rotDeg[idx] || 0)}°`;
-    const rng = doc.createElement('input');
-    rng.type = 'range';
-    rng.min = '-180';
-    rng.max = '180';
-    rng.step = '1';
-    rng.style.inlineSize = '88px';
-    rng.value = String(Math.round(sampled.rotDeg[idx] || 0));
-    rng.dataset.animField = key;
-    rng.dataset.animLive = '1';
-    rng.addEventListener('input', emitPoseEdit);
-    axisInputs[key] = rng;
-    wrap.append(top, rng);
-    poseRow.appendChild(wrap);
-  }
-
-  // A native picker keeps dense clips compact and supports keyboard navigation.
-  const keysWrap = doc.createElement('div');
-  keysWrap.className = 'oasis-forge-tabs';
-  const nearIdx = boneKeys.findIndex((k) => Math.abs(Number(k.time_s || 0) - curT) <= 0.02);
-  const keyframeLbl = doc.createElement('label');
-  keyframeLbl.className = 'oasis-forge-num-field oasis-anim-keyframe-picker';
-  const keyframeSpan = doc.createElement('span');
-  keyframeSpan.textContent = `Keyframe (${boneKeys.length})`;
-  const keyframeSel = doc.createElement('select');
-  keyframeSel.className = 'glass-select glass-select--sm oasis-shader-input oasis-mono';
-  keyframeSel.dataset.animField = 'keyframe';
-  const placeholder = doc.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = boneKeys.length ? 'Select keyframe…' : 'No keyframes';
-  placeholder.selected = nearIdx < 0;
-  keyframeSel.appendChild(placeholder);
-
-  boneKeys.forEach((kf, kIdx) => {
-    const kt = Number(kf.time_s || 0);
-    const option = doc.createElement('option');
-    option.value = String(kIdx);
-    option.textContent = `#${kIdx + 1} · ${kt.toFixed(3)}s`;
-    option.selected = kIdx === nearIdx;
-    keyframeSel.appendChild(option);
-  });
-  keyframeSel.disabled = boneKeys.length === 0;
-  keyframeSel.addEventListener('change', () => {
-    const kf = keyframeSel.value === '' ? null : boneKeys[Number(keyframeSel.value)];
-    if (kf) onAnimPatch?.({ playing: false, timeS: Number(kf.time_s) || 0 });
-  });
-  keyframeLbl.append(keyframeSpan, keyframeSel);
-  keysWrap.appendChild(keyframeLbl);
-
-  const addKeyBtn = doc.createElement('button');
-  addKeyBtn.type = 'button';
-  addKeyBtn.className = 'oasis-btn-xs';
-  addKeyBtn.dataset.ckAction = 'anim-add-key';
-  addKeyBtn.textContent = '+ Key';
-  addKeyBtn.title = 'Insert or update keyframe at current timeline position';
-  addKeyBtn.addEventListener('click', () => emitPoseEdit());
-  keysWrap.appendChild(addKeyBtn);
-
-  if (nearIdx >= 0 && boneKeys.length > 0) {
-    const delKeyBtn = doc.createElement('button');
-    delKeyBtn.type = 'button';
-    delKeyBtn.className = 'oasis-btn-xs';
-    delKeyBtn.dataset.ckAction = 'anim-del-key';
-    delKeyBtn.textContent = 'Del Key';
-    delKeyBtn.addEventListener('click', () => onAnimDeleteKey?.(bone, nearIdx));
-    keysWrap.appendChild(delKeyBtn);
-  }
-
-  const mirrorBtn = doc.createElement('button');
-  mirrorBtn.type = 'button';
-  mirrorBtn.className = 'oasis-btn-xs';
-  mirrorBtn.dataset.ckAction = 'anim-mirror-lr';
-  mirrorBtn.textContent = 'Mirror L↔R';
-  mirrorBtn.title = 'Mirror all bone tracks across Left and Right hands/arms';
-  mirrorBtn.addEventListener('click', () => onAnimMirrorLR?.());
-
-  const saveBtn = doc.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'oasis-btn-xs oasis-btn-accent';
-  saveBtn.dataset.ckAction = 'save-animation';
-  saveBtn.disabled = Boolean(f3d.busy);
-  saveBtn.title = 'Save animation override to staging.oesl';
-  saveBtn.textContent = f3d.busy ? 'Saving…' : 'Save';
-  saveBtn.addEventListener('click', () => onAnimSave?.());
-
-  const glbSlot = doc.createElement('label');
-  glbSlot.className = 'oasis-forge-file-slot';
-  const glbSpan = doc.createElement('span');
-  glbSpan.textContent = 'Import (.glb)';
-  const glbInp = doc.createElement('input');
-  glbInp.type = 'file';
-  glbInp.accept = '.glb,model/gltf-binary';
-  glbInp.dataset.animField = 'import-glb-file';
-  glbInp.addEventListener('change', async () => {
-    const f = glbInp.files?.[0] || null;
-    if (!f) return;
-    const glb_base64 = await readFileAsBase64(f);
-    if (glb_base64) {
-      onAnimImportGlb?.({ editor_id: targetRecord.editor_id, glb_base64 });
-    }
-  });
-  glbSlot.append(glbSpan, glbInp);
-
-  poseRow.append(keysWrap, mirrorBtn, saveBtn, glbSlot);
-  drawer.appendChild(poseRow);
   hostEl.appendChild(drawer);
 }
 
@@ -411,11 +217,7 @@ export function renderObjectPreviewDrawer(
     onPreviewEmitOffset,
     onSaveLightEmitter,
     onAnimPatch,
-    onAnimUpsertKey,
-    onAnimDeleteKey,
-    onAnimMirrorLR,
-    onAnimSave,
-    onAnimImportGlb,
+    onOpenDcc,
   }
 ) {
   const doc = globalThis.document;
@@ -434,15 +236,11 @@ export function renderObjectPreviewDrawer(
   }
 
   if (targetRecord.record_type === 'Animation') {
-    renderAnimationStudioDrawer(doc, hostEl, {
+    renderAnimationPreviewBar(doc, hostEl, {
       state,
       targetRecord,
       onAnimPatch,
-      onAnimUpsertKey,
-      onAnimDeleteKey,
-      onAnimMirrorLR,
-      onAnimSave,
-      onAnimImportGlb,
+      onOpenDcc,
     });
     return;
   }
@@ -502,7 +300,7 @@ function classifyImportFiles(files) {
     : targetRecord.record_type === 'Object'
       ? 'Object'
       : targetRecord.data?.item_class || 'Item';
-  summary.textContent = `${targetRecord.editor_id} · ${kindTxt} · ${dimTxt}`;
+  summary.textContent = `${stripPluginPrefix(targetRecord.editor_id)} · ${kindTxt} · ${dimTxt}`;
 
   const actionsWrap = doc.createElement('div');
   actionsWrap.className = 'oasis-forge-pills';
@@ -569,7 +367,7 @@ function classifyImportFiles(files) {
     prompt.type = 'text';
     prompt.className = 'oasis-shader-input';
     prompt.dataset.forgeField = 'model_prompt';
-    prompt.placeholder = `Describe the ${targetRecord.data?.display_name || targetRecord.editor_id} model`;
+    prompt.placeholder = `Describe the ${stripPluginPrefix(targetRecord.editor_id)} model`;
     const submit = doc.createElement('button');
     submit.type = 'button';
     submit.className = 'oasis-btn-xs oasis-btn-accent';
@@ -650,7 +448,7 @@ function classifyImportFiles(files) {
     saveBtn.className = 'oasis-btn-xs oasis-btn-accent';
     saveBtn.dataset.ckAction = 'save-light-emitter';
     saveBtn.disabled = Boolean(f3d.busy);
-    saveBtn.title = 'Save light emitter override to staging.oesl';
+    saveBtn.title = 'Save light emitter to Active Plugin';
     saveBtn.textContent = f3d.busy ? 'Saving…' : 'Save';
     saveBtn.addEventListener('click', () => {
       onSaveLightEmitter?.({

@@ -9,6 +9,11 @@ pub enum PluginKind {
     Master,
     Plugin,
     Light,
+    Adaptive,
+}
+
+fn default_plugin_kind() -> PluginKind {
+    PluginKind::Adaptive
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -272,6 +277,8 @@ pub struct LoadOrderEntry {
 #[serde(deny_unknown_fields)]
 pub struct LoadOrderFile {
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_plugin: Option<String>,
     pub plugins: Vec<LoadOrderEntry>,
 }
 
@@ -280,6 +287,7 @@ pub struct LoadOrderFile {
 pub struct PluginManifest {
     pub schema_version: u32,
     pub id: String,
+    #[serde(default = "default_plugin_kind")]
     pub kind: PluginKind,
     pub version: String,
     pub author: String,
@@ -966,7 +974,8 @@ pub enum ResolvedRecordData {
         scripts: Vec<crate::scripts::ScriptAttachment>,
     },
     Actor {
-        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         archetype: String,
         height_m: f32,
         mind: MindConfig,
@@ -1031,7 +1040,8 @@ pub enum ResolvedRecordData {
         tracks: BTreeMap<String, Vec<AnimKeyframeRecord>>,
     },
     Monster {
-        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         species_kind: String,
         mesh_path: String,
         dimensions_m: [f32; 3],
@@ -1043,7 +1053,8 @@ pub enum ResolvedRecordData {
         parts: BTreeMap<String, PartComposition>,
     },
     Light {
-        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         #[serde(default)]
         light_kind: LightKind,
         color_rgb: [u8; 3],
@@ -1095,7 +1106,8 @@ pub enum ResolvedRecordData {
         category: String,
     },
     Cell {
-        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         interior: bool,
         ambient_temp_k: f32,
         #[serde(default)]
@@ -1358,14 +1370,14 @@ mod tests {
             "interior": true,
             "ambient_temp_k": 294.15,
             "bounds_m": [14.0, 6.0, 14.0],
-            "soundscape": "core:soundscape_sanctuary_pool",
+            "soundscape": "sanctuary:soundscape_sanctuary_pool",
             "placed_refs": [],
         }))
         .unwrap();
         assert!(matches!(
             cell,
             ResolvedRecordData::Cell { soundscape: Some(id), .. }
-                if id == "core:soundscape_sanctuary_pool"
+                if id == "sanctuary:soundscape_sanctuary_pool"
         ));
     }
 

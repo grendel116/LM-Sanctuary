@@ -1,0 +1,10 @@
+record_type: Shader
+local_id: 3335
+editor_id: core:fx_wetness_effects
+data:
+  feature: WetnessEffects
+  enabled: true
+  settings:
+    wet_roughness_floor: 0.05
+    porosity_darken: 0.42
+    ripple_speed: 1.4

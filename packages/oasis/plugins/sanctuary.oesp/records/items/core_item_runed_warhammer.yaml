@@ -1,0 +1,22 @@
+record_type: Item
+override: core:item_runed_warhammer
+data:
+  scripts:
+  - id: core:equip_weapon
+    params:
+      attach_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      equip_slot: right_hand
+      grip_euler_deg:
+      - 72.0
+      - -0.0
+      - -24.0
+      id: grip_haft
+      offset:
+      - 0.0
+      - 0.08
+      - 0.0
+      prompt: Runed Warhammer
+      weapon_class: long

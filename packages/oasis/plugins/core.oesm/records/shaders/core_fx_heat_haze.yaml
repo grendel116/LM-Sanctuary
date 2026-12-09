@@ -1,0 +1,9 @@
+record_type: Shader
+local_id: 3332
+editor_id: core:fx_heat_haze
+data:
+  feature: HeatHaze
+  enabled: true
+  settings:
+    threshold_k: 450.0
+    refraction_strength: 0.018

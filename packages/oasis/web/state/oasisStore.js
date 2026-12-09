@@ -43,6 +43,7 @@ function createInitialState() {
       durationS: 0.6,
       looping: false,
       fullBody: false,
+      previewActor: '',
       previewWeapon: '',
       tracks: null,
       dirty: false,
@@ -198,6 +199,12 @@ export function toggleTreeCategory(cat) {
   });
 }
 
+export function stripPluginPrefix(editorId) {
+  const s = String(editorId || '');
+  const idx = s.indexOf(':');
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
 export function formatFormIdHex(formId) {
   if (typeof formId === 'string' && formId.startsWith('0x')) return formId;
   const n = Number(formId);
@@ -249,30 +256,31 @@ export function buildOasisScriptShareCard(sc) {
   if (!id) return null;
   const events = (hdr.events || []).join(', ') || 'none';
   const relPath = String(sc.rel_path || '');
-  const pluginId = String(sc.plugin_id || 'staging');
-  return {
-    authorName: id,
-    authorHandle: `Script · ${pluginId}`,
-    authorAvatar: '',
-    text: `Hooks: ${events}${relPath ? ` · File: ${relPath}` : ''}`,
-    mediaUrl: '',
-    mediaAlt: '',
-    url: '',
-    network: 'oasis',
-    oasisForm: {
-      editor_id: id,
-      form_id: null,
-      record_type: 'Script',
-      defining_plugin: pluginId,
-      winning_plugin: pluginId,
-      override_chain: [pluginId],
-      defining_file: relPath,
-      winning_file: relPath,
-      staging_file: `packages/oasis/plugins/staging.oesl/scripts/${id.split(':').pop()}.rhai`,
-      disabled: false,
-      data_json: String(sc.source || '').slice(0, 12000),
-    },
-  };
+    const pluginId = String(sc.plugin_id || oasisStore.get().catalog?.active_plugin_id || 'sanctuary');
+    const activeFolder = String(oasisStore.get().catalog?.active_plugin || 'sanctuary.oesp');
+    return {
+      authorName: id,
+      authorHandle: `Script · ${pluginId}`,
+      authorAvatar: '',
+      text: `Hooks: ${events}${relPath ? ` · File: ${relPath}` : ''}`,
+      mediaUrl: '',
+      mediaAlt: '',
+      url: '',
+      network: 'oasis',
+      oasisForm: {
+        editor_id: id,
+        form_id: null,
+        record_type: 'Script',
+        defining_plugin: pluginId,
+        winning_plugin: pluginId,
+        override_chain: [pluginId],
+        defining_file: relPath,
+        winning_file: relPath,
+        staging_file: `packages/oasis/plugins/${activeFolder}/scripts/${id.split(':').pop()}.rhai`,
+        disabled: false,
+        data_json: String(sc.source || '').slice(0, 12000),
+      },
+    };
 }
 
 export function openScriptInspector(scriptId) {
@@ -685,9 +693,12 @@ export async function validateAndCompileOasis({ reloadAssets = false } = {}) {
     }
     oasisStore.set({
       validation,
-      compileProgress: { active: true, pct: 65, label: 'Packing world.opak…' },
+      compileProgress: { active: true, pct: 65, label: reloadAssets ? 'Exporting .blend edits & packing world.opak…' : 'Packing world.opak…' },
     });
-    const compiled = await apiJson('/api/oasis/compile', { method: 'POST', body: '{}' });
+    const compiled = await apiJson('/api/oasis/compile', {
+      method: 'POST',
+      body: JSON.stringify({ export_blends: Boolean(reloadAssets) }),
+    });
     oasisStore.set({
       compileProgress: {
         active: true,
@@ -737,10 +748,31 @@ export async function saveCellRefEdit(payload) {
       if (finalPayload?.ref_id) delete nextPending[finalPayload.ref_id];
       return { catalog, error: null, liveRefTransform: null, pendingCellRefEdits: nextPending };
     });
-    notifyCkFeedback('ok', `Saved ${finalPayload.ref_id || 'cell ref'} to staging.oesl`);
+    const activePlugin = oasisStore.get().catalog?.active_plugin || 'active plugin';
+    notifyCkFeedback('ok', `Saved ${finalPayload.ref_id || 'cell ref'} to ${activePlugin}`);
     return catalog;
   } catch (err) {
     notifyCkFeedback('error', `Save failed: ${err.message}`);
+    throw err;
+  }
+}
+
+export async function mutateLoadOrderPlugin(payload) {
+  try {
+    const st = oasisStore.get();
+    const catalog = await apiJson('/api/oasis/ck/plugins', {
+      method: 'POST',
+      body: JSON.stringify({ cell_id: st.activeCellId, ...payload }),
+    });
+    oasisStore.set((prev) => ({
+      catalog,
+      assetRev: (prev.assetRev || 0) + 1,
+      error: null,
+    }));
+    notifyCkFeedback('ok', `Updated load order · Active: ${catalog.active_plugin || 'plugin'}`);
+    return catalog;
+  } catch (err) {
+    notifyCkFeedback('error', `Plugin update failed: ${err.message}`);
     throw err;
   }
 }
@@ -1012,7 +1044,7 @@ export async function copyBaseObject(sourceEditorId, newEditorId = null) {
       contextMenu: null,
       error: null,
     });
-    notifyCkFeedback('ok', `Copied to ${res.created_editor_id || 'staging.oesl'}`);
+    notifyCkFeedback('ok', `Copied to ${res.created_editor_id || 'active plugin'}`);
     return res;
   } catch (err) {
     notifyCkFeedback('error', `Copy failed: ${err.message}`);
@@ -1208,7 +1240,7 @@ export async function importActorMeshSlot({ editor_id, slot, file }) {
       forge3d: {
         ...prev.forge3d,
         busy: false,
-        info: `Imported ${slot} mesh to staging.oesl`,
+        info: `Imported ${slot} mesh to ${catalog?.active_plugin || 'active plugin'}`,
         error: null,
       },
       error: null,
@@ -1362,6 +1394,7 @@ export async function loadAnimationForPreview(editorId) {
       durationS: Number(rec?.data?.duration_s) || 0.6,
       looping: Boolean(rec?.data?.looping),
       fullBody: Boolean(rec?.data?.full_body),
+      previewActor: st.animEditor?.previewActor || '',
       previewWeapon: rec?.data?.preview_weapon || '',
       tracks: inlineTracks || {},
       dirty: false,
@@ -1558,7 +1591,7 @@ export async function saveAnimationFormOverride() {
       forge3d: {
         ...prev.forge3d,
         busy: false,
-        info: `Saved Animation Form ${targetId} to staging.oesl`,
+        info: `Saved Animation Form ${targetId} to ${catalog?.active_plugin || 'active plugin'}`,
         error: null,
       },
       error: null,

@@ -682,11 +682,14 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         });
       }
     } else if (rec?.record_type === 'Animation') {
+      const ae = state.animEditor || {};
       const actorRec =
+        (ae.previewActor && byId.get(ae.previewActor)) ||
+        byId.get('sanctuary:actor_sebile') ||
+        records.find((r) => r.record_type === 'Actor' && r.data?.sex === 'female') ||
         byId.get('core:actor_visitor_template') ||
         records.find((r) => r.record_type === 'Actor') ||
         null;
-      const ae = state.animEditor || {};
       const activeTracks =
         ae.editorId === rec.editor_id && ae.tracks
           ? ae.tracks
@@ -787,23 +790,25 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           isShield ||
           pickupAct.equip_slot === 'left_hand';
         const handIdx = isShield
-          ? (animEval.nameToIdx.get('Forearm.L') ?? animEval.nameToIdx.get('Hand.L'))
-          : animEval.nameToIdx.get(useLeftHand ? 'Hand.L' : 'WeaponHand.R');
+          ? (animEval.nameToIdx.get('ShieldNode.L') ?? animEval.nameToIdx.get('Forearm.L') ?? animEval.nameToIdx.get('Hand.L'))
+          : (animEval.nameToIdx.get(useLeftHand ? 'EquipNode.L' : 'EquipNode.R') ??
+             animEval.nameToIdx.get(useLeftHand ? 'WeaponHand.L' : 'WeaponHand.R'));
         if (handIdx !== undefined) {
           const defaultArmOff = isShield
             ? [0.055, -0.13, 0.0]
-            : useLeftHand && pickupAct.weapon_class !== 'bow'
-              ? [0.0, -0.04, 0.04]
-              : [0, 0, 0];
+            : [0, 0, 0];
           const gOff = pickupAct.offset || [0, -0.22, 0];
           const gDeg = pickupAct.grip_euler_deg || [90, 0, 0];
           const aOff = pickupAct.attach_offset || defaultArmOff;
           const aDeg = pickupAct.attach_euler_deg || [0, 0, 0];
-          const nodeM = mat4ModelEuler(aOff, aDeg, [1, 1, 1]);
-          const rotM = mat4ModelEuler([0, 0, 0], useLeftHand && pickupAct.weapon_class !== 'bow' && !isShield ? [gDeg[0], -gDeg[1], -gDeg[2]] : gDeg, [1, 1, 1]);
-          const negOffM = mat4ModelEuler([-gOff[0], -gOff[1], -gOff[2]], [0, 0, 0], [1, 1, 1]);
-          const baseGripM = mat4Mul(rotM, negOffM);
-          const gripM = mat4Mul(nodeM, baseGripM);
+          const rotDeg =
+            useLeftHand && pickupAct.weapon_class !== 'bow' && !isShield
+              ? [gDeg[0], -gDeg[1], -gDeg[2]]
+              : gDeg;
+          const attachM = mat4FromQuatPos(quatFromEulerXyzDeg(aDeg), aOff);
+          const rotM = mat4FromQuatPos(quatFromEulerXyzDeg(rotDeg), [0, 0, 0]);
+          const negOffM = mat4FromQuatPos([0, 0, 0, 1], [-gOff[0], -gOff[1], -gOff[2]]);
+          const gripM = mat4Mul(attachM, mat4Mul(rotM, negOffM));
           const customModelMat = mat4Mul(animEval.worldMats[handIdx], gripM);
           const whints = computePartMaterialHints(weapRec.data?.parts);
           draws.push({
@@ -823,28 +828,6 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             isWing: 0.0,
             matClass: 0.0,
             elemRatios: whints.elemRatios,
-          });
-        }
-      }
-
-      if (animEval && ae.selectedBone) {
-        const sbIdx = animEval.nameToIdx.get(ae.selectedBone);
-        if (sbIdx !== undefined) {
-          const bm = animEval.worldMats[sbIdx];
-          draws.push({
-            meshPath: null,
-            pos: [bm[12], bm[13], bm[14]],
-            rotDeg: [0, 0, 0],
-            scale: [0.055, 0.055, 0.055],
-            albedo: [0.15, 0.95, 1.0],
-            metallic: 0.0,
-            roughness: 0.15,
-            tempK: 1500.0,
-            flux: 2.2,
-            thinFilm: 0.0,
-            isWater: 0.0,
-            isWing: 0.0,
-            matClass: 0.0,
           });
         }
       }

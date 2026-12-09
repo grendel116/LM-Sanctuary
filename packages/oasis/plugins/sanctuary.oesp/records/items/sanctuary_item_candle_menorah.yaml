@@ -1,0 +1,201 @@
+record_type: Item
+local_id: 270
+editor_id: sanctuary:item_candle_menorah
+data:
+  item_class: Clutter
+  mesh_archetype: candle_menorah
+  mesh_path: meshes/furniture/candle_menorah.glb
+  dimensions_m:
+  - 0.55
+  - 0.64
+  - 0.3
+  lights:
+  - id: candle_middle_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - 0.0
+    - 0.68
+    - 0.0
+    enabled: false
+  - id: candle_left_inner_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - -0.08
+    - 0.6
+    - 0.0
+    enabled: false
+  - id: candle_right_inner_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - 0.08
+    - 0.6
+    - 0.0
+    enabled: false
+  - id: candle_left_mid_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - -0.16
+    - 0.6
+    - 0.0
+    enabled: false
+  - id: candle_right_mid_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - 0.16
+    - 0.6
+    - 0.0
+    enabled: false
+  - id: candle_far_left_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - -0.24
+    - 0.6
+    - 0.0
+    enabled: false
+  - id: candle_far_right_light
+    base: sanctuary:light_candle_flame
+    offset_m:
+    - 0.24
+    - 0.6
+    - 0.0
+    enabled: false
+  particles:
+  - id: candle_middle_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - 0.0
+    - 0.64
+    - 0.0
+    enabled: false
+  - id: candle_left_inner_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - -0.08
+    - 0.56
+    - 0.0
+    enabled: false
+  - id: candle_right_inner_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - 0.08
+    - 0.56
+    - 0.0
+    enabled: false
+  - id: candle_left_mid_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - -0.16
+    - 0.56
+    - 0.0
+    enabled: false
+  - id: candle_right_mid_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - 0.16
+    - 0.56
+    - 0.0
+    enabled: false
+  - id: candle_far_left_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - -0.24
+    - 0.56
+    - 0.0
+    enabled: false
+  - id: candle_far_right_emitter
+    base: sanctuary:particle_candle_flame
+    offset_m:
+    - 0.24
+    - 0.56
+    - 0.0
+    enabled: false
+  scripts:
+  - id: core:light_candle
+    params:
+      id: light_middle_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - 0.0
+      - 0.68
+      - 0.0
+      target_light_ref_id: candle_middle_light
+      target_emitter_ref_id: candle_middle_emitter
+  - id: core:light_candle
+    params:
+      id: light_left_inner_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - -0.08
+      - 0.6
+      - 0.0
+      target_light_ref_id: candle_left_inner_light
+      target_emitter_ref_id: candle_left_inner_emitter
+  - id: core:light_candle
+    params:
+      id: light_right_inner_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - 0.08
+      - 0.6
+      - 0.0
+      target_light_ref_id: candle_right_inner_light
+      target_emitter_ref_id: candle_right_inner_emitter
+  - id: core:light_candle
+    params:
+      id: light_left_middle_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - -0.16
+      - 0.6
+      - 0.0
+      target_light_ref_id: candle_left_mid_light
+      target_emitter_ref_id: candle_left_mid_emitter
+  - id: core:light_candle
+    params:
+      id: light_right_middle_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - 0.16
+      - 0.6
+      - 0.0
+      target_light_ref_id: candle_right_mid_light
+      target_emitter_ref_id: candle_right_mid_emitter
+  - id: core:light_candle
+    params:
+      id: light_far_left_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - -0.24
+      - 0.6
+      - 0.0
+      target_light_ref_id: candle_far_left_light
+      target_emitter_ref_id: candle_far_left_emitter
+  - id: core:light_candle
+    params:
+      id: light_far_right_candle
+      prompt: Toggle Menorah Candle
+      offset:
+      - 0.24
+      - 0.6
+      - 0.0
+      target_light_ref_id: candle_far_right_light
+      target_emitter_ref_id: candle_far_right_emitter
+  parts:
+    gilded_frame:
+      material_mg:
+        Au: 850000
+        Cu: 150000
+      pigment_rgb:
+      - 0.88
+      - 0.66
+      - 0.24
+      finish_roughness: 0.22
+    wax:
+      material_mg:
+        Bio: 85000
+        HC: 15000
+      pigment_rgb:
+      - 0.91
+      - 0.84
+      - 0.67
+      finish_roughness: 0.76

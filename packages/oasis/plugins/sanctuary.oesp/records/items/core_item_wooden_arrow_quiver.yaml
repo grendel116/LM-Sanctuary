@@ -1,0 +1,8 @@
+record_type: Item
+override: core:item_wooden_arrow_quiver
+data:
+  mesh_path: meshes/forged/item_wooden_arrow_quiver_ff8c0a55.glb
+  dimensions_m:
+  - 0.144
+  - 0.574
+  - 0.144

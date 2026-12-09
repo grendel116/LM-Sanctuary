@@ -1,0 +1,91 @@
+record_type: Actor
+local_id: 257
+editor_id: core:actor_visitor
+data:
+  archetype: humanoid_visitor
+  sex: male
+  body_morphs:
+    Regular: 0.4
+    Muscular: 0.6
+  height_m: 1.76
+  skeleton_path: meshes/actors/humanoid/skeleton.yaml
+  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
+  skin_albedo_path: textures/actors/humanoid/male_skin_albedo.png
+  skin_normal_path: textures/actors/humanoid/skin_detail_normal.png
+  skin_sss_path: textures/actors/humanoid/skin_sss_roughness.png
+  body_meshes:
+    body: meshes/actors/humanoid/male_body.glb
+    genital: meshes/actors/humanoid/male_genitals.glb
+    head: meshes/actors/humanoid/male_head.glb
+    eyes: meshes/actors/humanoid/male_eyes.glb
+    lashes: meshes/actors/humanoid/male_lashes.glb
+    brows: meshes/actors/humanoid/male_brows.glb
+    mouth: meshes/actors/humanoid/male_mouth.glb
+    hair: meshes/actors/visitor/asym_fringe_hair.glb
+    facial_hair: meshes/actors/visitor/chevron_goatee.glb
+  mind:
+    controller: player
+    default_posture: standing
+  body_parts:
+    body:
+      material_mg:
+        Bio: 52000000
+        H2O: 14000000
+        Ca: 3800000
+      pigment_rgb:
+      - 0.94
+      - 0.82
+      - 0.76
+      finish_roughness: 0.44
+    eyes:
+      material_mg:
+        Bio: 40000
+        H2O: 80000
+      pigment_rgb:
+      - 1.0
+      - 1.0
+      - 1.0
+      finish_roughness: 0.05
+      diffuse_map: textures/actors/visitor/amber_eye_d.png
+    lashes:
+      material_mg:
+        Bio: 3000
+      pigment_rgb:
+      - 0.015
+      - 0.01
+      - 0.008
+      finish_roughness: 0.4
+    hair:
+      material_mg:
+        Bio: 220000
+        S: 14000
+      pigment_rgb:
+      - 0.055
+      - 0.025
+      - 0.012
+      finish_roughness: 0.38
+    facial_hair:
+      material_mg:
+        Bio: 45000
+        S: 3000
+      pigment_rgb:
+      - 0.028
+      - 0.013
+      - 0.007
+      finish_roughness: 0.44
+    brows:
+      material_mg:
+        Bio: 10000
+      pigment_rgb:
+      - 0.028
+      - 0.013
+      - 0.007
+      finish_roughness: 0.44
+    mouth:
+      material_mg:
+        Bio: 22000
+      pigment_rgb:
+      - 0.38
+      - 0.16
+      - 0.14
+      finish_roughness: 0.35

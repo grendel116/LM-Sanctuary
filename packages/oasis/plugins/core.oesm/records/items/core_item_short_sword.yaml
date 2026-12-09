@@ -1,0 +1,45 @@
+record_type: Item
+local_id: 1024
+editor_id: core:item_short_sword
+data:
+  item_class: Weapon
+  mesh_archetype: short_sword_01
+  mesh_path: meshes/weapons/sanctuary_short_sword.glb
+  dimensions_m:
+  - 0.18
+  - 0.72
+  - 0.08
+  scripts:
+  - id: core:equip_weapon
+    params:
+      id: grip_hilt
+      prompt: Sanctuary Short Sword
+      equip_slot: right_hand
+      weapon_class: short
+      grip_euler_deg:
+      - 90.0
+      - 0.0
+      - 0.0
+      offset:
+      - 0.0
+      - -0.22
+      - 0.0
+  parts:
+    blade:
+      material_mg:
+        Fe: 1850000
+        C: 65000
+      pigment_rgb:
+      - 0.68
+      - 0.7
+      - 0.75
+      finish_roughness: 0.25
+    hilt:
+      material_mg:
+        Cu: 320000
+        Bio: 180000
+      pigment_rgb:
+      - 0.58
+      - 0.42
+      - 0.2
+      finish_roughness: 0.55

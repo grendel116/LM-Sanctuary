@@ -1,0 +1,29 @@
+record_type: Item
+local_id: 3096
+editor_id: core:item_potion_magic
+data:
+  item_class: Potion
+  mesh_archetype: potion_magic
+  dimensions_m:
+  - 0.09
+  - 0.18
+  - 0.09
+  parts:
+    flask:
+      material_mg:
+        AlSi: 120000
+        H2O: 150000
+        Ex: 5000
+      pigment_rgb:
+      - 0.24
+      - 0.45
+      - 0.96
+  scripts:
+  - id: core:restore_pool
+    params:
+      pool: magicka
+      magnitude: 40.0
+  consumable:
+    kind: potion
+    max_hold_stack: 3
+    effects: []

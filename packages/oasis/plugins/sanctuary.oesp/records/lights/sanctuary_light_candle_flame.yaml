@@ -1,0 +1,34 @@
+record_type: Light
+local_id: 1288
+editor_id: sanctuary:light_candle_flame
+data:
+  light_kind:
+    type: omni
+  color_rgb:
+  - 255
+  - 174
+  - 80
+  lumen_fade: 3.8
+  radius_m: 2.8
+  size_bias: 0.015
+  source_radius_m: 0.025
+  flags:
+  - inverse_square
+  flicker:
+    period_s: 2.1
+    keys:
+    - time_s: 0.0
+      value: 0.95
+    - time_s: 0.42
+      value: 1.04
+    - time_s: 1.05
+      value: 0.91
+    - time_s: 1.62
+      value: 1.08
+    - time_s: 2.1
+      value: 0.95
+  emit_offset:
+  - 0.0
+  - 0.0
+  - 0.0
+  heat_temp_k: 760.0

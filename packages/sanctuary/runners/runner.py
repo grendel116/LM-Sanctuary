@@ -3318,7 +3318,10 @@ class OpenSourceRunner(BaseProgramRunner):
                             mem_meta.pop("last_turn_checkpoint", None)
                             if rb is not None:
                                 rb_store[session_id] = rb
-                            openhands_harness.evict_cached_conversation(session_id)
+
+                        # Cached OpenHands conversation keeps its own event log; any deletion invalidates it.
+                        from sanctuary.core import openhands_harness as _oh
+                        _oh.evict_cached_conversation(session_id)
 
                         was_user_dialogue = (
                             msg.get("role") == "user"

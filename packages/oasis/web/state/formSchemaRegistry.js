@@ -33,11 +33,6 @@ export const TREE_GROUPS = [
     label: 'Effects',
     children: ['Particle', 'Substance', 'Shader'],
   },
-  {
-    id: 'Codex',
-    label: 'Codex',
-    children: ['Article', 'Map', 'Board'],
-  },
 ];
 
 export const PLACEABLE_RECORD_TYPES = new Set([
@@ -72,9 +67,6 @@ export const CREATE_CATEGORIES = [
   'Grade',
   'Wind',
   'Shader',
-  'Article',
-  'Map',
-  'Board',
 ];
 
 const f = (key, type, doc, opts = {}) => ({ key, type, doc, ...opts });
@@ -206,18 +198,17 @@ export const FORM_SCHEMAS = {
   },
   Monster: {
     summary: 'Spawnable creature definition.',
-    template: { display_name: 'Sanctuary Wisp', max_hp: 40, speed_mps: 2.4 },
-    fields: [f('display_name', 'string', 'Creature name', { required: true })],
+    template: { max_hp: 40, speed_mps: 2.4 },
+    fields: [f('max_hp', 'number', 'Maximum hit points', { required: true })],
   },
   Skeleton: {
     summary: 'Rig bone hierarchy definition.',
-    template: { display_name: 'Custom Skeleton', skeleton_path: 'meshes/actors/humanoid/skeleton.yaml' },
+    template: { skeleton_path: 'meshes/actors/humanoid/skeleton.yaml' },
     fields: [f('skeleton_path', 'string', 'VFS path to skeleton.yaml', { required: true })],
   },
   Physics: {
     summary: 'XPBD softbody, wing, and cloth simulation parameters.',
     template: {
-      display_name: 'Body Physics',
       schema_version: 1,
       clothed_multipliers: { amplitude_scale: 0.56, stiffness_scale: 1.52, damping_scale: 1.24 },
       regions: {},
@@ -227,51 +218,7 @@ export const FORM_SCHEMAS = {
       cloth: { spring_stiffness: 55.0, damping: 5.0, wet_damping: 9.0, gravity_y: -9.81, wet_gravity_y: -11.0, wind_gain: 0.25 },
     },
     fields: [
-      f('display_name', 'string', 'Display name in Object Window'),
       f('schema_version', 'number', 'Schema version (1)', { required: true }),
-    ],
-  },
-  Article: {
-    summary: 'Structured Codex lore/note article with visibility-scoped blocks.',
-    template: {
-      display_name: 'New Codex Article',
-      codex_id: '',
-      summary: '',
-      tags: [],
-      blocks: [
-        { id: 'intro', kind: 'paragraph', text: '', mentions: [], visibility: ['player'] },
-      ],
-    },
-    fields: [
-      f('display_name', 'string', 'Article title'),
-      f('codex_id', 'string', 'Optional linked Codex ID'),
-      f('summary', 'string', 'Short article summary'),
-    ],
-  },
-  Map: {
-    summary: 'Cell atlas map with world-meter bounds and interactive Codex pins.',
-    template: {
-      display_name: 'Cell Atlas Map',
-      cell_id: '',
-      image_path: '',
-      bounds_world_m: [-16, -16, 16, 16],
-      pins: [],
-    },
-    fields: [
-      f('display_name', 'string', 'Map display title'),
-      f('cell_id', 'form_ref', 'Covered Cell editor_id', { refType: 'Cell' }),
-      f('image_path', 'string', 'Optional VFS map image path'),
-    ],
-  },
-  Board: {
-    summary: 'Visual investigation/relationship board with nodes and edges.',
-    template: {
-      display_name: 'New Investigation Board',
-      nodes: [],
-      edges: [],
-    },
-    fields: [
-      f('display_name', 'string', 'Board display title'),
     ],
   },
 };

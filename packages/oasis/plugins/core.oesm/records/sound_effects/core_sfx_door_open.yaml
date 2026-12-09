@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2578
+editor_id: core:sfx_door_open
+data:
+  clip_path: sound/effects/door_open.wav
+  pitch_jitter: 0.0
+  max_distance_m: 22.0
+  volume: 0.62
+  category: door

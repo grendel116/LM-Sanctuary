@@ -151,13 +151,9 @@ def _export_mesh_objects_to_glb(
 
 
 def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
-    """Export staged model or actor slot GLB(s) from a tracked .blend scene."""
+    """Export model or actor slot GLB(s) from a tracked .blend scene into its owning plugin."""
     repo = Path(scene.sanctuary_repo_root)
-    blend_fp = str(bpy.data.filepath or "").replace("\\", "/")
-    if "/staging.oesl/" in blend_fp:
-        staging_dir = Path(blend_fp.split("/staging.oesl/", 1)[0]) / "staging.oesl"
-    else:
-        staging_dir = repo / "packages" / "oasis" / "plugins" / "staging.oesl"
+    plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
     skel_yaml = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
     ctx = bpy.context
     exported: list[Path] = []
@@ -179,7 +175,7 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
             targets = visible or meshes
             if not targets:
                 continue
-            out_path = staging_dir / str(rel).strip().lstrip("/\\")
+            out_path = plugin_dir / str(rel).strip().lstrip("/\\")
             exported.append(_export_mesh_objects_to_glb(ctx, targets, out_path, skel_yaml))
         return exported
 
@@ -194,7 +190,7 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
     targets = visible or meshes
     if not targets:
         raise ValueError("No MESH objects in scene to export")
-    exported.append(_export_mesh_objects_to_glb(ctx, targets, staging_dir / rel, skel_yaml))
+    exported.append(_export_mesh_objects_to_glb(ctx, targets, plugin_dir / rel, skel_yaml))
     return exported
 
 
@@ -227,7 +223,8 @@ class SANCTUARY_OT_export_glb(bpy.types.Operator):
             rel = scene.sanctuary_mesh_export_relpath.strip().lstrip("/\\")
             if not rel:
                 rel = f"meshes/custom/{selected_meshes[0].name}.glb"
-            out_path = repo / "packages" / "oasis" / "plugins" / "staging.oesl" / rel
+            plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
+            out_path = plugin_dir / rel
 
         skel_yaml = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
         _export_mesh_objects_to_glb(context, selected_meshes, out_path, skel_yaml)

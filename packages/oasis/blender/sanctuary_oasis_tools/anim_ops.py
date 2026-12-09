@@ -51,6 +51,7 @@ class SANCTUARY_OT_import_clip(bpy.types.Operator):
             return {"CANCELLED"}
 
         repo = Path(context.scene.sanctuary_repo_root)
+        rig_ops.ensure_rig_mount_bones_and_ik(context, rig, repo)
         target_key = str(self.editor_id_override or context.scene.sanctuary_clip_name).strip()
         try:
             clip = oasis_io.load_animation_clip_resolved(repo, target_key)
@@ -102,18 +103,21 @@ class SANCTUARY_OT_import_clip(bpy.types.Operator):
             if pb is None:
                 continue
             pb.rotation_mode = "QUATERNION"
-            prev_q: tuple[float, float, float, float] | None = None
+            prev_q_bl: Quaternion | None = None
+            is_connected = bool(rig.data.bones[bone_name].use_connect)
             for kf in kfs:
                 t_s = float(kf.get("time_s", 0.0))
                 frame = 1 + int(round(t_s * FPS))
-                q_xyzw = oasis_io.align_quat_hemisphere(_kf_to_quat_xyzw(kf), prev_q)
-                prev_q = q_xyzw
-                # Blender Quaternion constructor is (w, x, y, z)
-                pb.rotation_quaternion = Quaternion((q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]))
+                q_xyzw = _kf_to_quat_xyzw(kf)
+                po = kf.get("pos_offset") or [0.0, 0.0, 0.0]
+                q_bl, loc_bl = rig_ops.oasis_local_to_pose_basis(rig, bone_name, q_xyzw, po)
+                if prev_q_bl is not None and q_bl.dot(prev_q_bl) < 0.0:
+                    q_bl = -q_bl
+                prev_q_bl = q_bl
+                pb.rotation_quaternion = q_bl
                 pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
-                po = kf.get("pos_offset")
-                if po and (abs(po[0]) > 1e-6 or abs(po[1]) > 1e-6 or abs(po[2]) > 1e-6):
-                    pb.location = Vector((float(po[0]), float(po[1]), float(po[2])))
+                if not is_connected and (abs(loc_bl.x) > 1e-6 or abs(loc_bl.y) > 1e-6 or abs(loc_bl.z) > 1e-6):
+                    pb.location = loc_bl
                     pb.keyframe_insert(data_path="location", frame=frame)
                 key_count += 1
 
@@ -161,6 +165,7 @@ def export_clip_from_scene(scene: bpy.types.Scene, filepath_override: str = "") 
     override_id = str(action.get("oasis_override") or "") or editor_id
     def_plugin = str(action.get("oasis_defining_plugin") or "core")
     preview_weapon = str(action.get("oasis_preview_weapon") or "").strip()
+    repo = Path(scene.sanctuary_repo_root)
     fps = float(scene.render.fps or 30)
     f_start = int(scene.frame_start)
     f_end = max(f_start + 1, int(scene.frame_end))
@@ -180,15 +185,12 @@ def export_clip_from_scene(scene: bpy.types.Scene, filepath_override: str = "") 
         scene.frame_set(f)
         t_s = ((f - f_start) / max(1, f_end - f_start)) * duration_s
         for pb in rig.pose.bones:
-            if pb.rotation_mode == "QUATERNION":
-                bq = pb.rotation_quaternion
-            else:
-                bq = pb.rotation_euler.to_quaternion()
-            q_xyzw = oasis_io.quat_normalize((bq.x, bq.y, bq.z, bq.w))
+            q_xyzw, loc = rig_ops.pose_basis_to_oasis_local(rig, pb)
+            if rig.data.bones[pb.name].use_connect:
+                loc = (0.0, 0.0, 0.0)
             q_xyzw = oasis_io.align_quat_hemisphere(q_xyzw, prev_quats[pb.name])
             prev_quats[pb.name] = q_xyzw
             deg = oasis_io.euler_xyz_deg_from_quat(q_xyzw)
-            loc = (float(pb.location.x), float(pb.location.y), float(pb.location.z))
             raw_samples[pb.name].append(
                 {
                     "time_s": t_s,
@@ -218,21 +220,20 @@ def export_clip_from_scene(scene: bpy.types.Scene, filepath_override: str = "") 
         raise ValueError("No animated bones detected in active Action")
 
     warnings = oasis_io.validate_clip_sanity(tracks, clip_name)
-    repo = Path(scene.sanctuary_repo_root)
+    plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
     if filepath_override:
         out_path = Path(filepath_override)
     else:
-        out_path = (
-            repo
-            / "packages"
-            / "oasis"
-            / "plugins"
-            / "staging.oesl"
-            / "records"
-            / "objects"
-            / f"{oasis_io.safe_file_stem(editor_id)}.yaml"
-        )
+        from oasis.record_io import plugin_record_path
 
+        out_path = plugin_record_path(
+            plugin_dir,
+            editor_id,
+            "Animation",
+        )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    target_plugin_id = oasis_io._plugin_manifest_id(plugin_dir)
     meta = {
         "editor_id": editor_id,
         "override": override_id,
@@ -243,7 +244,7 @@ def export_clip_from_scene(scene: bpy.types.Scene, filepath_override: str = "") 
         "full_body": bool(action.get("oasis_full_body", True)),
         "preview_weapon": preview_weapon,
     }
-    oasis_io.write_animation_override_yaml(out_path, meta, tracks, is_override=(def_plugin != "staging"))
+    oasis_io.write_animation_override_yaml(out_path, meta, tracks, is_override=(def_plugin != target_plugin_id))
     return out_path, len(tracks), warnings
 
 

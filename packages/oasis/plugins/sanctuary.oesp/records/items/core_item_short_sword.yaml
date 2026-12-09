@@ -1,0 +1,13 @@
+record_type: "Item"
+override: "core:item_short_sword"
+data:
+  scripts:
+    - id: "core:equip_weapon"
+      params:
+        attach_offset: [0.0, 0.0, 0.0]
+        equip_slot: "right_hand"
+        grip_euler_deg: [90.0, -0.0, 0.0]
+        id: "grip_hilt"
+        offset: [0.0, -0.22, 0.0]
+        prompt: "Sanctuary Short Sword"
+        weapon_class: "short"

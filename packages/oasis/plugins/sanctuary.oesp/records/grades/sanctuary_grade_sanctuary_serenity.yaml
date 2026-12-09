@@ -1,0 +1,25 @@
+record_type: Grade
+local_id: 512
+editor_id: sanctuary:grade_sanctuary_serenity
+data:
+  exposure: 1.0
+  bloom_threshold: 0.95
+  bloom_intensity: 0.42
+  fog_density: 0.014
+  ambient_rgb:
+  - 0.004
+  - 0.005
+  - 0.01
+  interior_top_lux:
+  - 0.006
+  - 0.007
+  - 0.014
+  interior_bottom_lux:
+  - 0.002
+  - 0.003
+  - 0.006
+  accent_rgb:
+  - 0.66
+  - 0.33
+  - 0.97
+  contrast: 1.06

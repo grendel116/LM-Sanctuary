@@ -4,47 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import bpy  # type: ignore[import-not-found]
-from bpy.app.handlers import persistent  # type: ignore[import-not-found]
-
 from . import anim_ops, mesh_ops, oasis_io, rig_ops, tex_ops
 
-
-_SAVING_YAML_GUARD = False
-
-
-@persistent
-def _on_blend_saved(_dummy) -> None:
-    global _SAVING_YAML_GUARD
-    if _SAVING_YAML_GUARD:
-        return
-    blend_fp = str(bpy.data.filepath or "").replace("\\", "/")
-    scene = getattr(bpy.context, "scene", None) or (bpy.data.scenes[0] if bpy.data.scenes else None)
-    if scene is None:
-        return
-    if "/staging.oesl/animations/" in blend_fp:
-        rig = bpy.data.objects.get("OasisHumanoid")
-        if rig is None or not rig.animation_data or not rig.animation_data.action:
-            return
-        if not rig.animation_data.action.get("oasis_editor_id"):
-            return
-        _SAVING_YAML_GUARD = True
-        try:
-            anim_ops.export_clip_from_scene(scene)
-            rig_ops.export_attach_node_from_scene(scene)
-        except Exception:
-            pass
-        finally:
-            _SAVING_YAML_GUARD = False
-    elif "/staging.oesl/meshes/blends/" in blend_fp and (
-        scene.get("oasis_model_glb_relpath") or scene.get("oasis_actor_slot_paths")
-    ):
-        _SAVING_YAML_GUARD = True
-        try:
-            mesh_ops.export_model_from_scene(scene)
-        except Exception as exc:
-            print(f"[sanctuary_oasis_tools] Model auto-export failed: {exc}")
-        finally:
-            _SAVING_YAML_GUARD = False
 
 _CLIP_ENUM_CACHE: list[tuple[str, str, str]] = [("idle_breathe", "idle_breathe", "Default idle clip")]
 
@@ -86,6 +47,9 @@ class SANCTUARY_PT_main_panel(bpy.types.Panel):
         box_repo.label(text="1. Repo & Rig", icon="ARMATURE_DATA")
         box_repo.prop(scene, "sanctuary_repo_root", text="Repo")
         box_repo.operator("sanctuary.import_rig", icon="OUTLINER_OB_ARMATURE")
+        rig = rig_ops.find_or_check_rig(context)
+        if rig is not None and rig.pose is not None and hasattr(rig.pose, "use_auto_ik"):
+            box_repo.prop(rig.pose, "use_auto_ik", text="Auto IK (Hands / Feet / Spine)")
         row = box_repo.row(align=True)
         row.prop(scene, "sanctuary_actor_preset", text="")
         row.operator("sanctuary.import_actor_meshes", text="Import Meshes", icon="MESH_DATA")
@@ -95,14 +59,14 @@ class SANCTUARY_PT_main_panel(bpy.types.Panel):
         box_anim.prop(scene, "sanctuary_clip_name", text="Clip")
         row_a = box_anim.row(align=True)
         row_a.operator("sanctuary.import_clip", text="Import Clip", icon="IMPORT")
-        row_a.operator("sanctuary.export_clip", text="Export Override", icon="EXPORT")
+        row_a.operator("sanctuary.export_clip", text="Export Clip", icon="EXPORT")
         box_anim.operator("sanctuary.offset_bone_keys", text="Apply Relative Offset (Shift+I)", icon="KEYFRAME_HLT")
-        box_anim.operator("sanctuary.save_attach_node", text="Save Attachment to Staging", icon="EMPTY_ARROWS")
+        box_anim.operator("sanctuary.save_attach_node", text="Save Attachment to Plugin", icon="EMPTY_ARROWS")
         box_anim.prop(scene, "sanctuary_sample_step", text="Sample Step (frames)")
 
         box_mesh = layout.box()
         box_mesh.label(text="3. Meshes & PBR Textures", icon="MESH_CUBE")
-        box_mesh.prop(scene, "sanctuary_mesh_export_relpath", text="Staging Path")
+        box_mesh.prop(scene, "sanctuary_mesh_export_relpath", text="Asset Path")
         box_mesh.operator("sanctuary.export_glb", icon="EXPORT")
         row_b = box_mesh.row(align=True)
         row_b.prop(scene, "sanctuary_bake_resolution", text="Size")
@@ -157,8 +121,8 @@ def register() -> None:
         max=10,
     )
     bpy.types.Scene.sanctuary_mesh_export_relpath = bpy.props.StringProperty(
-        name="Staging GLB Path",
-        description="Relative path inside packages/oasis/plugins/staging.oesl/",
+        name="Plugin GLB Path",
+        description="Relative path inside the active Oasis plugin/",
         default="meshes/actors/humanoid/female_body.glb",
     )
     bpy.types.Scene.sanctuary_bake_resolution = bpy.props.EnumProperty(
@@ -178,13 +142,9 @@ def register() -> None:
         min=0.05,
         max=5.0,
     )
-    if _on_blend_saved not in bpy.app.handlers.save_post:
-        bpy.app.handlers.save_post.append(_on_blend_saved)
 
 
 def unregister() -> None:
-    if _on_blend_saved in bpy.app.handlers.save_post:
-        bpy.app.handlers.save_post.remove(_on_blend_saved)
     for prop in (
         "sanctuary_bake_ao_distance",
         "sanctuary_bake_resolution",

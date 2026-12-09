@@ -13,6 +13,78 @@ from . import oasis_io
 
 RIG_NAME = "OasisHumanoid"
 
+# Basis change C: Oasis Y-up (x, y, z) -> Blender Z-up (x, -z, y) (proper +90 deg X rotation)
+OASIS_TO_BLENDER_MAT = Matrix((
+    (1.0, 0.0, 0.0, 0.0),
+    (0.0, 0.0, -1.0, 0.0),
+    (0.0, 1.0, 0.0, 0.0),
+    (0.0, 0.0, 0.0, 1.0),
+))
+BLENDER_TO_OASIS_MAT = Matrix((
+    (1.0, 0.0, 0.0, 0.0),
+    (0.0, 0.0, 1.0, 0.0),
+    (0.0, -1.0, 0.0, 0.0),
+    (0.0, 0.0, 0.0, 1.0),
+))
+
+HELD_ITEM_BONES = frozenset({
+    "WeaponHand.R",
+    "WeaponHand.L",
+    "EquipNode.R",
+    "EquipNode.L",
+    "ShieldNode.L",
+})
+
+# Primary anatomical continuation child when a bone branches (Pelvis/Chest/Forearm/Hand)
+_CONTINUATION_CHILD = {
+    "Pelvis": "Spine0",
+    "Spine0": "Spine1",
+    "Spine1": "Chest",
+    "Chest": "Neck",
+    "Neck": "Head",
+    "Clavicle.L": "UpperArm.L",
+    "UpperArm.L": "Forearm.L",
+    "Forearm.L": "Hand.L",
+    "Clavicle.R": "UpperArm.R",
+    "UpperArm.R": "Forearm.R",
+    "Forearm.R": "Hand.R",
+    "Thigh.L": "Calf.L",
+    "Calf.L": "Foot.L",
+    "Thigh.R": "Calf.R",
+    "Calf.R": "Foot.R",
+}
+
+# Branch roots where `use_connect` stays False so Auto-IK stops cleanly at hips, spine base, shoulders, and chain roots
+_IK_CHAIN_ROOTS = frozenset({
+    "Root",
+    "Pelvis",
+    "Spine0",
+    "Clavicle.L",
+    "Clavicle.R",
+    "Thigh.L",
+    "Thigh.R",
+    "WingRoot.L",
+    "WingRoot.R",
+    "Breast.L",
+    "Breast.R",
+    "Glute.L",
+    "Glute.R",
+    "Belly",
+    "ThighSoft.L",
+    "ThighSoft.R",
+    "Scrotum",
+    "Anatomy.1",
+    "HairFront.L.1",
+    "HairFront.R.1",
+    "HairSide.L.1",
+    "HairSide.R.1",
+    "HairBack.1",
+    "ClothFront.L.1",
+    "ClothFront.R.1",
+    "ClothBack.L.1",
+    "ClothBack.R.1",
+})
+
 _SECONDARY_PREFIXES = (
     "Hair",
     "Cloth",
@@ -42,6 +114,235 @@ def find_or_check_rig(context: bpy.types.Context) -> bpy.types.Object | None:
     if context.active_object and context.active_object.type == "ARMATURE":
         return context.active_object
     return None
+
+
+def bone_oasis_conjugator(arm_obj: bpy.types.Object, bone_name: str) -> Matrix:
+    """Return orthogonal 3x3-in-4x4 matrix S_i = Q_rest_bl[i]^T @ C mapping Oasis local delta -> Blender pose matrix_basis."""
+    q_rest = arm_obj.data.bones[bone_name].matrix_local.to_3x3().to_4x4()
+    return q_rest.transposed() @ OASIS_TO_BLENDER_MAT
+
+
+def oasis_local_to_pose_basis(
+    arm_obj: bpy.types.Object,
+    bone_name: str,
+    q_xyzw: tuple[float, float, float, float],
+    pos_off: tuple[float, float, float] | list[float] = (0.0, 0.0, 0.0),
+) -> tuple[Quaternion, Vector]:
+    """Convert Oasis Y-up local bone (rot_quat xyzw, pos_offset) into Blender PoseBone (rotation_quaternion, location)."""
+    s = bone_oasis_conjugator(arm_obj, bone_name)
+    q_oa = Quaternion((float(q_xyzw[3]), float(q_xyzw[0]), float(q_xyzw[1]), float(q_xyzw[2]))).normalized()
+    m_oa = Matrix.Translation((float(pos_off[0]), float(pos_off[1]), float(pos_off[2]))) @ q_oa.to_matrix().to_4x4()
+    m_bl = s @ m_oa @ s.transposed()
+    return m_bl.to_quaternion().normalized(), m_bl.to_translation()
+
+
+def pose_basis_to_oasis_local(
+    arm_obj: bpy.types.Object,
+    pb: bpy.types.PoseBone,
+) -> tuple[tuple[float, float, float, float], tuple[float, float, float]]:
+    """Convert Blender PoseBone matrix_basis into Oasis Y-up local (rot_quat xyzw, pos_offset)."""
+    s = bone_oasis_conjugator(arm_obj, pb.name)
+    m_oa = s.transposed() @ pb.matrix_basis @ s
+    q = m_oa.to_quaternion().normalized()
+    loc = m_oa.to_translation()
+    return oasis_io.quat_normalize((float(q.x), float(q.y), float(q.z), float(q.w))), (
+        float(loc.x),
+        float(loc.y),
+        float(loc.z),
+    )
+
+
+def apply_edit_bones_ik_layout(edit_bones: bpy.types.ArmatureEditBones) -> None:
+    """Point anatomical edit_bone tails to their continuation child and connect IK chains (excluding held item bones)."""
+    ebs = list(edit_bones)
+    by_name = {eb.name: eb for eb in ebs}
+    for eb in ebs:
+        if eb.name in HELD_ITEM_BONES or eb.name == "Root":
+            eb.tail = eb.head + Vector((0.0, 0.0, 0.08))
+            eb.roll = 0.0
+            eb.use_connect = False
+            continue
+        cname = _CONTINUATION_CHILD.get(eb.name)
+        if cname is None:
+            non_held = [ch for ch in eb.children if ch.name not in HELD_ITEM_BONES]
+            if len(non_held) == 1:
+                cname = non_held[0].name
+        child_eb = by_name.get(cname) if cname else None
+        if child_eb is not None and (child_eb.head - eb.head).length > 1e-4:
+            eb.tail = child_eb.head.copy()
+        elif eb.name.startswith("Hand."):
+            eb.tail = eb.head + Vector((0.0, -0.01, -0.09))
+        elif eb.name.startswith("Foot."):
+            eb.tail = eb.head + Vector((0.0, -0.12, -0.04))
+        elif eb.name == "Head":
+            eb.tail = eb.head + Vector((0.0, 0.0, 0.16))
+        elif eb.parent is not None and (eb.head - eb.parent.head).length > 1e-4:
+            eb.tail = eb.head + (eb.head - eb.parent.head).normalized() * 0.08
+        else:
+            eb.tail = eb.head + Vector((0.0, 0.0, 0.08))
+        eb.roll = 0.0
+
+    for eb in ebs:
+        if eb.name in HELD_ITEM_BONES or eb.name in _IK_CHAIN_ROOTS or eb.parent is None:
+            eb.use_connect = False
+        elif (eb.parent.tail - eb.head).length < 1e-5:
+            eb.use_connect = True
+        else:
+            eb.use_connect = False
+
+
+def compute_attach_node_parent_inverse(rig: bpy.types.Object, bone_name: str) -> Matrix:
+    """Return matrix_parent_inverse so AttachNode.matrix_basis stays in Oasis Y-up coordinates regardless of bone orientation."""
+    bone = rig.data.bones[bone_name]
+    q_rest = bone.matrix_local.to_3x3().to_4x4()
+    return Matrix.Translation((0.0, -bone.length, 0.0)) @ q_rest.transposed() @ OASIS_TO_BLENDER_MAT
+
+
+def ensure_rig_mount_bones_and_ik(context: bpy.types.Context, rig: bpy.types.Object, repo_root: Path) -> bool:
+    """Ensure existing .blend OasisHumanoid rigs have all skeleton.yaml bones, connected IK chains, and Auto-IK enabled without altering poses."""
+    skel_path = repo_root / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
+    if not skel_path.is_file() or rig is None or rig.type != "ARMATURE":
+        return False
+    bones_def = oasis_io.parse_skeleton_yaml(skel_path)
+    if not bones_def:
+        return False
+
+    needs_missing = any(str(b["name"]) not in rig.data.bones for b in bones_def)
+    needs_connect = not bool(rig.data.bones.get("Hand.R") and rig.data.bones["Hand.R"].use_connect)
+    held_wrong = any(bool(rig.data.bones.get(hb) and rig.data.bones[hb].use_connect) for hb in HELD_ITEM_BONES)
+    if not needs_missing and not needs_connect and not held_wrong:
+        if hasattr(rig.pose, "use_auto_ik"):
+            rig.pose.use_auto_ik = True
+        return False
+
+    scene = context.scene
+    action = rig.animation_data.action if rig.animation_data else None
+    saved_frame = int(scene.frame_current)
+
+    # Sample existing Action into rig-orientation-independent Oasis Y-up local keyframes before changing edit_bones!
+    sampled_frames: list[int] = []
+    sampled_oasis: dict[int, dict[str, tuple[tuple[float, float, float, float], tuple[float, float, float]]]] = {}
+    bone_keyed_frames: dict[str, tuple[set[int], set[int]]] = {}
+    if action is not None:
+        from . import anim_ops
+
+        fcs = anim_ops._iter_action_fcurves(action)
+        all_frs: set[int] = {int(scene.frame_start), int(scene.frame_end)}
+        for pb in rig.pose.bones:
+            r_path = f'pose.bones["{pb.name}"].rotation_quaternion'
+            e_path = f'pose.bones["{pb.name}"].rotation_euler'
+            l_path = f'pose.bones["{pb.name}"].location'
+            r_frs = {int(round(kp.co.x)) for fc in fcs if fc.data_path in (r_path, e_path) for kp in fc.keyframe_points}
+            l_frs = {int(round(kp.co.x)) for fc in fcs if fc.data_path == l_path for kp in fc.keyframe_points}
+            has_unkeyed_rot = not r_frs and (
+                (pb.rotation_mode == "QUATERNION" and pb.rotation_quaternion.normalized().angle > 1e-5)
+                or (pb.rotation_mode != "QUATERNION" and pb.rotation_euler.to_quaternion().normalized().angle > 1e-5)
+            )
+            has_unkeyed_loc = not l_frs and pb.location.length > 1e-5
+            if has_unkeyed_rot:
+                r_frs = {saved_frame}
+            if has_unkeyed_loc:
+                l_frs = {saved_frame}
+            if r_frs or l_frs:
+                bone_keyed_frames[pb.name] = (r_frs, l_frs, has_unkeyed_rot, has_unkeyed_loc)
+                all_frs.update(r_frs)
+                all_frs.update(l_frs)
+        sampled_frames = sorted(all_frs)
+        for fr in sampled_frames:
+            scene.frame_set(fr)
+            sampled_oasis[fr] = {pb.name: pose_basis_to_oasis_local(rig, pb) for pb in rig.pose.bones}
+    else:
+        sampled_oasis[saved_frame] = {pb.name: pose_basis_to_oasis_local(rig, pb) for pb in rig.pose.bones}
+
+    prev_active = context.view_layer.objects.active
+    prev_mode = rig.mode
+    context.view_layer.objects.active = rig
+    rig.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    world_heads: dict[str, Vector] = {}
+    for b in bones_def:
+        bname = str(b["name"])
+        pname = b.get("parent")
+        rest_local = oasis_to_blender_pos(b.get("rest_pos", [0.0, 0.0, 0.0]))
+        head = world_heads[pname] + rest_local if pname and pname in world_heads else rest_local
+        world_heads[bname] = head
+        eb = rig.data.edit_bones.get(bname) or rig.data.edit_bones.new(bname)
+        eb.head = head
+        if pname and pname in rig.data.edit_bones:
+            eb.parent = rig.data.edit_bones[pname]
+    apply_edit_bones_ik_layout(rig.data.edit_bones)
+
+    bpy.ops.object.mode_set(mode="POSE")
+    if hasattr(rig.pose, "use_auto_ik"):
+        rig.pose.use_auto_ik = True
+
+    sec_col = rig.data.collections.get("Physics / Secondary") or rig.data.collections.new("Physics / Secondary")
+    main_col = rig.data.collections.get("Core Rig") or rig.data.collections.new("Core Rig")
+    for pb in rig.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+        bone = rig.data.bones[pb.name]
+        target_col = sec_col if _is_secondary_bone(pb.name) else main_col
+        if pb.name not in [b.name for b in target_col.bones]:
+            target_col.assign(bone)
+
+    # Re-write fcurves in the connected bone basis so every posed frame stays 100% identical in world/mesh space
+    if action is not None and bone_keyed_frames:
+        from . import anim_ops
+
+        for fc in list(anim_ops._iter_action_fcurves(action)):
+            if fc.data_path.startswith('pose.bones["'):
+                try:
+                    action.fcurves.remove(fc)
+                except Exception:
+                    for layer in getattr(action, "layers", ()):
+                        for strip in getattr(layer, "strips", ()):
+                            for cb in getattr(strip, "channelbags", ()):
+                                if fc in list(getattr(cb, "fcurves", ())):
+                                    cb.fcurves.remove(fc)
+        for bname, (r_frs, l_frs, unkeyed_rot, unkeyed_loc) in bone_keyed_frames.items():
+            pb = rig.pose.bones.get(bname)
+            if pb is None:
+                continue
+            pb.rotation_mode = "QUATERNION"
+            prev_q: Quaternion | None = None
+            for fr in sorted(r_frs | l_frs):
+                q_oa, p_oa = sampled_oasis[fr][bname]
+                q_bl, loc_bl = oasis_local_to_pose_basis(rig, bname, q_oa, p_oa)
+                if prev_q is not None and q_bl.dot(prev_q) < 0.0:
+                    q_bl = -q_bl
+                prev_q = q_bl
+                if fr in r_frs:
+                    pb.rotation_quaternion = q_bl
+                    if not unkeyed_rot:
+                        pb.keyframe_insert(data_path="rotation_quaternion", frame=fr)
+                if fr in l_frs and not rig.data.bones[bname].use_connect:
+                    pb.location = loc_bl
+                    if not unkeyed_loc:
+                        pb.keyframe_insert(data_path="location", frame=fr)
+        scene.frame_set(saved_frame)
+    else:
+        for bname, (q_oa, p_oa) in sampled_oasis[saved_frame].items():
+            pb = rig.pose.bones.get(bname)
+            if pb is not None:
+                q_bl, loc_bl = oasis_local_to_pose_basis(rig, bname, q_oa, p_oa)
+                pb.rotation_quaternion = q_bl
+                if not rig.data.bones[bname].use_connect:
+                    pb.location = loc_bl
+
+    # Refresh AttachNode parent inverse if parented to a bone whose orientation/length changed
+    for obj in bpy.data.objects:
+        if obj.get("oasis_attach_node") and obj.parent == rig and obj.parent_type == "BONE" and obj.parent_bone in rig.data.bones:
+            obj.matrix_parent_inverse = compute_attach_node_parent_inverse(rig, obj.parent_bone)
+
+    if prev_active is not None:
+        context.view_layer.objects.active = prev_active
+    if prev_mode in ("OBJECT", "POSE") and context.view_layer.objects.active == rig:
+        try:
+            bpy.ops.object.mode_set(mode=prev_mode)
+        except Exception:
+            pass
+    context.view_layer.update()
+    return True
 
 
 class SANCTUARY_OT_import_rig(bpy.types.Operator):
@@ -89,7 +390,6 @@ class SANCTUARY_OT_import_rig(bpy.types.Operator):
 
             eb = arm_data.edit_bones.new(name)
             eb.head = head
-            # Uniform +Z tail with roll=0 keeps every bone's local frame 1:1 with Oasis (X, Y, Z)
             eb.tail = head + Vector((0.0, 0.0, 0.08))
             eb.roll = 0.0
             eb.use_connect = False
@@ -97,7 +397,11 @@ class SANCTUARY_OT_import_rig(bpy.types.Operator):
                 eb.parent = ebones[parent_name]
             ebones[name] = eb
 
+        apply_edit_bones_ik_layout(arm_data.edit_bones)
+
         bpy.ops.object.mode_set(mode="POSE")
+        if hasattr(arm_obj.pose, "use_auto_ik"):
+            arm_obj.pose.use_auto_ik = True
 
         # Separate primary animation bones from secondary physics/hair/cloth chains
         sec_col = arm_data.collections.get("Physics / Secondary") or arm_data.collections.new("Physics / Secondary")
@@ -316,22 +620,18 @@ def attach_preview_weapon_prop(
     node.parent = rig
     node.parent_type = "BONE"
     node.parent_bone = bone_name
-    node.matrix_parent_inverse = Matrix.Translation((0.0, -rig.data.bones[bone_name].length, 0.0))
+    node.matrix_parent_inverse = compute_attach_node_parent_inverse(rig, bone_name)
+    attach_rot = Euler(tuple(math.radians(v) for v in spec.get("attach_euler_deg", [0.0, 0.0, 0.0])), "XYZ").to_quaternion()
+    grip_rot = Euler(tuple(math.radians(v) for v in spec["grip_euler_deg"]), "XYZ").to_quaternion()
     node.location = Vector(spec["arm_offset"])
-    node.rotation_euler = Euler(tuple(math.radians(v) for v in spec["grip_euler_deg"]), "XYZ")
+    node.rotation_euler = (attach_rot @ grip_rot).to_euler("XYZ")
 
     neg_off_m = Matrix.Translation(-Vector(spec["grip_offset"]))
-    c_inv = Matrix((
-        (1.0, 0.0, 0.0, 0.0),
-        (0.0, 0.0, 1.0, 0.0),
-        (0.0, -1.0, 0.0, 0.0),
-        (0.0, 0.0, 0.0, 1.0),
-    ))
 
     prop_obj.parent = node
     prop_obj.parent_type = "OBJECT"
     prop_obj.matrix_parent_inverse = Matrix.Identity(4)
-    prop_obj.matrix_basis = neg_off_m @ c_inv
+    prop_obj.matrix_basis = neg_off_m @ BLENDER_TO_OASIS_MAT
 
     context.view_layer.objects.active = rig if prev_active == rig or prev_active is None else prev_active
     if prev_mode != "OBJECT" and context.view_layer.objects.active == rig:
@@ -347,9 +647,12 @@ def ensure_editable_attach_node(
     rig: bpy.types.Object,
     repo_root: Path,
 ) -> bpy.types.Object | None:
-    """Ensure legacy locked PreviewProp objects are upgraded to selectable AttachNode empties."""
+    """Ensure rig has connected IK chains + Auto-IK and legacy locked PreviewProp objects are upgraded to selectable AttachNode empties."""
+    ensure_rig_mount_bones_and_ik(context, rig, repo_root)
     existing_node = next((o for o in bpy.data.objects if o.get("oasis_attach_node")), None)
     if existing_node is not None:
+        if existing_node.parent == rig and existing_node.parent_type == "BONE" and existing_node.parent_bone in rig.data.bones:
+            existing_node.matrix_parent_inverse = compute_attach_node_parent_inverse(rig, existing_node.parent_bone)
         existing_node.hide_select = False
         for child in existing_node.children:
             child.hide_select = False
@@ -368,11 +671,7 @@ def ensure_editable_attach_node(
 
 
 def export_attach_node_from_scene(scene: bpy.types.Scene) -> Path | None:
-    """Export the moved/rotated AttachNode_* transform back to staging.oesl.
-
-    Resolves the attach-anchor's owning record via the equip-script id and routes
-    every save through the modern Item/Object override writer (no Activator
-    records) so the add_activator script carries the updated grip params."""
+    """Export the moved/rotated AttachNode_* transform to the active/owning plugin."""
     node = next((o for o in bpy.data.objects if o.get("oasis_attach_node")), None)
     if node is None:
         return None
@@ -382,21 +681,22 @@ def export_attach_node_from_scene(scene: bpy.types.Scene) -> Path | None:
     if not script_id and not act_id:
         return None
     repo = Path(getattr(scene, "sanctuary_repo_root", r"c:\LLM\LM-Sanctuary")).resolve()
+    plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
     attach_offset = [float(node.location.x), float(node.location.y), float(node.location.z)]
     euler_xyz = node.matrix_basis.to_euler("XYZ")
     deg = [math.degrees(euler_xyz.x), math.degrees(euler_xyz.y), math.degrees(euler_xyz.z)]
     if bool(node.get("oasis_mirror_grip_yz")):
         deg = [deg[0], -deg[1], -deg[2]]
     if script_id:
-        return oasis_io.write_weapon_grip_override(repo, gun_id, script_id, attach_offset, deg)
-    return oasis_io.write_activator_script_override(repo, act_id, script_id, attach_offset, deg)
+        return oasis_io.write_weapon_grip_override(repo, gun_id, script_id, attach_offset, deg, plugin_dir=plugin_dir)
+    return oasis_io.write_activator_script_override(repo, act_id, script_id, attach_offset, deg, plugin_dir=plugin_dir)
 
 
 class SANCTUARY_OT_save_attach_node(bpy.types.Operator):
-    """Save the active weapon/shield attachment node offset and rotation to staging.oesl"""
+    """Save the active weapon/shield attachment node offset and rotation to the active plugin"""
 
     bl_idname = "sanctuary.save_attach_node"
-    bl_label = "Save Attachment to Staging"
+    bl_label = "Save Attachment to Active Plugin"
     bl_options = {"REGISTER"}
 
     def execute(self, context: bpy.types.Context):

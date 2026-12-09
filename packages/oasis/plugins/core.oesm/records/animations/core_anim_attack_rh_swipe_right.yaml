@@ -1,0 +1,344 @@
+record_type: Animation
+local_id: 1857
+editor_id: core:anim_attack_rh_swipe_right
+data:
+  clip_name: attack_rh_swipe_right
+  category: Combat 1H (Right Hand)
+  duration_s: 0.54
+  looping: false
+  full_body: false
+  preview_weapon: core:item_short_sword
+  tracks:
+    Spine0:
+    - time_s: 0.0
+      rot_deg:
+      - -0.9
+      - 0.0
+      - 0.0
+    - time_s: 0.077
+      rot_deg:
+      - -4.3
+      - 5.5
+      - -0.3
+    - time_s: 0.154
+      rot_deg:
+      - -5.7
+      - 5.0
+      - -0.1
+    - time_s: 0.231
+      rot_deg:
+      - -3.7
+      - 5.1
+      - 3.4
+    - time_s: 0.309
+      rot_deg:
+      - -2.6
+      - 2.1
+      - 4.0
+    - time_s: 0.386
+      rot_deg:
+      - -2.9
+      - -6.8
+      - -1.1
+    - time_s: 0.463
+      rot_deg:
+      - -0.9
+      - -6.7
+      - -0.8
+    - time_s: 0.54
+      rot_deg:
+      - -0.9
+      - 0.0
+      - 0.0
+    Spine1:
+    - time_s: 0.0
+      rot_deg:
+      - 2.6
+      - -1.5
+      - 0.8
+    - time_s: 0.077
+      rot_deg:
+      - 1.6
+      - 5.5
+      - 2.9
+    - time_s: 0.154
+      rot_deg:
+      - 2.6
+      - 6.2
+      - -0.2
+    - time_s: 0.231
+      rot_deg:
+      - 3.9
+      - 0.4
+      - -2.2
+    - time_s: 0.309
+      rot_deg:
+      - 5.9
+      - -4.5
+      - -2.3
+    - time_s: 0.386
+      rot_deg:
+      - 10.0
+      - -8.8
+      - 1.7
+    - time_s: 0.463
+      rot_deg:
+      - 8.1
+      - -9.1
+      - 1.5
+    - time_s: 0.54
+      rot_deg:
+      - 2.6
+      - -1.5
+      - 0.8
+    Chest:
+    - time_s: 0.0
+      rot_deg:
+      - 2.1
+      - -0.8
+      - 1.1
+    - time_s: 0.077
+      rot_deg:
+      - -1.4
+      - 8.3
+      - 0.2
+    - time_s: 0.154
+      rot_deg:
+      - -3.0
+      - 8.7
+      - -1.1
+    - time_s: 0.231
+      rot_deg:
+      - 2.6
+      - 0.9
+      - -0.6
+    - time_s: 0.309
+      rot_deg:
+      - 4.9
+      - -5.2
+      - -1.0
+    - time_s: 0.386
+      rot_deg:
+      - -0.5
+      - -6.9
+      - -2.2
+    - time_s: 0.463
+      rot_deg:
+      - 2.4
+      - -8.6
+      - -0.4
+    - time_s: 0.54
+      rot_deg:
+      - 2.1
+      - -0.8
+      - 1.1
+    Clavicle.R:
+    - time_s: 0.0
+      rot_deg:
+      - 1.4
+      - 5.5
+      - -2.1
+    - time_s: 0.077
+      rot_deg:
+      - 1.2
+      - 20.7
+      - -5.9
+    - time_s: 0.154
+      rot_deg:
+      - -0.1
+      - 26.6
+      - -11.6
+    - time_s: 0.231
+      rot_deg:
+      - -2.3
+      - 25.9
+      - -8.3
+    - time_s: 0.309
+      rot_deg:
+      - -3.1
+      - 19.6
+      - -6.0
+    - time_s: 0.386
+      rot_deg:
+      - -3.7
+      - -1.4
+      - -1.0
+    - time_s: 0.463
+      rot_deg:
+      - -1.1
+      - -3.1
+      - -3.5
+    - time_s: 0.54
+      rot_deg:
+      - 1.4
+      - 5.5
+      - -2.1
+    UpperArm.R:
+    - time_s: 0.0
+      rot_deg:
+      - -27.3
+      - 6.1
+      - -19.0
+    - time_s: 0.077
+      rot_deg:
+      - -50.1
+      - -13.7
+      - -62.2
+    - time_s: 0.154
+      rot_deg:
+      - -50.5
+      - -39.9
+      - -61.4
+    - time_s: 0.231
+      rot_deg:
+      - -66.7
+      - -50.1
+      - -13.6
+    - time_s: 0.309
+      rot_deg:
+      - -73.7
+      - -57.0
+      - 29.0
+    - time_s: 0.386
+      rot_deg:
+      - -44.3
+      - -62.9
+      - 42.9
+    - time_s: 0.463
+      rot_deg:
+      - -20.7
+      - -48.8
+      - 7.3
+    - time_s: 0.54
+      rot_deg:
+      - -27.3
+      - 6.1
+      - -19.0
+    Forearm.R:
+    - time_s: 0.0
+      rot_deg:
+      - -51.1
+      - -3.7
+      - -7.4
+    - time_s: 0.077
+      rot_deg:
+      - -42.0
+      - -2.1
+      - -11.8
+    - time_s: 0.154
+      rot_deg:
+      - -23.4
+      - 5.3
+      - -13.0
+    - time_s: 0.231
+      rot_deg:
+      - -37.5
+      - 9.9
+      - -15.5
+    - time_s: 0.309
+      rot_deg:
+      - -33.4
+      - 11.6
+      - -14.0
+    - time_s: 0.386
+      rot_deg:
+      - -17.5
+      - -24.4
+      - 7.3
+    - time_s: 0.463
+      rot_deg:
+      - -29.7
+      - -27.0
+      - 14.9
+    - time_s: 0.54
+      rot_deg:
+      - -51.1
+      - -3.7
+      - -7.4
+    Hand.R:
+    - time_s: 0.0
+      rot_deg:
+      - 2.9
+      - -9.2
+      - 3.7
+    - time_s: 0.077
+      rot_deg:
+      - -9.2
+      - -15.5
+      - 1.9
+    - time_s: 0.154
+      rot_deg:
+      - -4.9
+      - -20.3
+      - -2.7
+    - time_s: 0.231
+      rot_deg:
+      - 8.1
+      - -28.1
+      - -1.3
+    - time_s: 0.309
+      rot_deg:
+      - 23.1
+      - -27.9
+      - -3.5
+    - time_s: 0.386
+      rot_deg:
+      - 32.1
+      - -11.3
+      - -2.4
+    - time_s: 0.463
+      rot_deg:
+      - 29.6
+      - -11.2
+      - 0.1
+    - time_s: 0.54
+      rot_deg:
+      - 2.9
+      - -9.2
+      - 3.7
+    WeaponHand.R:
+    - time_s: 0.0
+      rot_deg:
+      - 19.0
+      - 24.0
+      - 0.0
+    - time_s: 0.077
+      rot_deg:
+      - 19.0
+      - -10.8
+      - 0.0
+    - time_s: 0.154
+      rot_deg:
+      - 25.6
+      - -57.7
+      - 8.7
+    - time_s: 0.231
+      rot_deg:
+      - 25.3
+      - -84.3
+      - 54.0
+      rot_quat:
+      - 0.442352
+      - -0.509767
+      - 0.459634
+      - 0.577234
+    - time_s: 0.309
+      rot_deg:
+      - -103.0
+      - -77.0
+      - -150.0
+    - time_s: 0.386
+      rot_deg:
+      - -103.0
+      - -77.0
+      - -150.0
+    - time_s: 0.463
+      rot_deg:
+      - -103.0
+      - -77.0
+      - -150.0
+    - time_s: 0.54
+      rot_deg:
+      - -103.0
+      - -77.0
+      - -150.0

@@ -733,12 +733,12 @@ def extract_glb_textures(raw: bytes) -> dict[str, bytes]:
     return out
 
 
-def write_texture_maps_to_staging(
-    staging_dir: Path,
+def write_texture_maps_to_plugin(
+    plugin_dir: Path,
     slug: str,
     maps: dict[str, bytes],
 ) -> dict[str, str | None]:
-    """Write normalized PNG maps (`d`, `n`, `pbr`, `e`) into `staging_dir/textures/forged/`."""
+    """Write normalized PNG maps (`d`, `n`, `pbr`, `e`) into `plugin_dir/textures/forged/`."""
     vpaths: dict[str, str | None] = {"d": None, "n": None, "pbr": None, "e": None}
     for suffix in ("d", "n", "pbr", "e"):
         raw_png = maps.get(suffix)
@@ -746,11 +746,23 @@ def write_texture_maps_to_staging(
             continue
         th = short_content_hash(raw_png)
         vp = f"textures/forged/{slug}_{th}_{suffix}.png"
-        tp = staging_dir / vp
+        tp = plugin_dir / vp
         tp.parent.mkdir(parents=True, exist_ok=True)
         tp.write_bytes(raw_png)
         vpaths[suffix] = vp
     return vpaths
+
+
+write_texture_maps_to_staging = write_texture_maps_to_plugin
+
+
+def _read_plugin_manifest_id(plugin_dir: Path) -> str:
+    mpath = plugin_dir / "plugin.yaml"
+    if mpath.is_file():
+        mdata = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
+        if isinstance(mdata, dict) and mdata.get("id"):
+            return str(mdata["id"]).strip()
+    return plugin_dir.stem
 
 
 def normalize_rgba_png_bytes(raw: bytes, label: str = "image") -> bytes:
@@ -797,9 +809,13 @@ def apply_forged_assets_to_record(
     next_local_id_fn,
     safe_stem_fn,
 ) -> None:
-    staging_dir = ensure_staging_fn()
+    from oasis.record_io import plugin_record_path
+
+    plugin_dir = ensure_staging_fn()
+    target_plugin_id = _read_plugin_manifest_id(plugin_dir)
     existing = next((r for r in existing_records if r.get("editor_id") == editor_id and not r.get("deleted")), None)
-    obj_path = staging_dir / "records" / "objects" / f"{safe_stem_fn(editor_id)}.yaml"
+    record_type = str((existing or {}).get("record_type") or "Item")
+    obj_path = plugin_record_path(plugin_dir, editor_id, record_type)
     obj_path.parent.mkdir(parents=True, exist_ok=True)
 
     map_updates: dict[str, str] = {}
@@ -838,7 +854,7 @@ def apply_forged_assets_to_record(
                 prev_parts[target_part] = merged_part
             prev_data["parts"] = prev_parts
 
-        if existing.get("defining_plugin") != "staging":
+        if existing.get("defining_plugin") != target_plugin_id:
             doc = {
                 "record_type": rec_type,
                 "override": editor_id,
@@ -848,7 +864,7 @@ def apply_forged_assets_to_record(
             full_data = dict(existing.get("data") or {})
             full_data.pop("kind", None)
             full_data.update(prev_data)
-            local_id = (prev_doc or {}).get("local_id") or next_local_id_fn(staging_dir)
+            local_id = (prev_doc or {}).get("local_id") or next_local_id_fn(plugin_dir)
             doc = {
                 "record_type": rec_type,
                 "local_id": local_id,
@@ -872,7 +888,7 @@ def apply_forged_assets_to_record(
         "dimensions_m": [max(0.05, float(x)) for x in dims[:3]],
         "parts": {"primary": part},
     }
-    local_id = next_local_id_fn(staging_dir)
+    local_id = next_local_id_fn(plugin_dir)
     doc = {
         "record_type": "Item",
         "local_id": local_id,
@@ -885,7 +901,7 @@ def apply_forged_assets_to_record(
 def import_cell_glb(
     *,
     cell_editor_id: str,
-    display_name: str,
+    display_name: str = "",
     interior: bool,
     glb_bytes: bytes,
     existing_records: list[dict[str, Any]],
@@ -896,24 +912,25 @@ def import_cell_glb(
     mass_mg: int = 250_000_000,
     water_pool: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Normalize a room/terrain GLB and stage a Prefab Item + Cell record."""
+    """Normalize a room/terrain GLB and write a Prefab + Cell record into the active plugin."""
     clean_cell_id = str(cell_editor_id or "").strip()
     if not clean_cell_id or ":" not in clean_cell_id:
-        raise ValueError("cell_editor_id must be a namespaced id like 'staging:cell_study'")
-    clean_name = str(display_name or "").strip() or clean_cell_id.split(":", 1)[-1]
+        raise ValueError("cell_editor_id must be a namespaced id like 'sanctuary:cell_study'")
+    _ = display_name
 
     extracted_maps = extract_glb_textures(glb_bytes)
     norm_bytes, vert_count, dims = normalize_glb_bytes(glb_bytes)
-    staging_dir = ensure_staging_fn()
+    plugin_dir = ensure_staging_fn()
+    target_ns = clean_cell_id.split(":", 1)[0]
     slug = _slug(clean_cell_id)
     mesh_name = f"{slug}_{short_content_hash(norm_bytes)}.glb"
     mesh_vpath = f"meshes/cells/{mesh_name}"
-    mesh_abs = staging_dir / mesh_vpath
+    mesh_abs = plugin_dir / mesh_vpath
     mesh_abs.parent.mkdir(parents=True, exist_ok=True)
     mesh_abs.write_bytes(norm_bytes)
-    tex_vpaths = write_texture_maps_to_staging(staging_dir, slug, extracted_maps)
+    tex_vpaths = write_texture_maps_to_plugin(plugin_dir, slug, extracted_maps)
 
-    shell_editor_id = f"staging:arch_{slug}"
+    shell_editor_id = f"{target_ns}:arch_{slug}"
     apply_forged_assets_to_record(
         editor_id=shell_editor_id,
         item_class="Prefab",
@@ -931,7 +948,7 @@ def import_cell_glb(
         safe_stem_fn=safe_stem_fn,
     )
 
-    cell_file = staging_dir / "records" / "cells" / f"{safe_stem_fn(clean_cell_id)}.yaml"
+    cell_file = plugin_dir / "records" / "cells" / f"{safe_stem_fn(clean_cell_id)}.yaml"
     cell_file.parent.mkdir(parents=True, exist_ok=True)
     prev_doc = _load_existing_yaml_doc(cell_file)
     existing_cell = next(
@@ -941,17 +958,16 @@ def import_cell_glb(
     local_id = (
         (prev_doc or {}).get("local_id")
         or (existing_cell or {}).get("form_id")
-        or next_local_id_fn(staging_dir)
+        or next_local_id_fn(plugin_dir)
     )
 
     dx, dy, dz = [float(x) for x in dims[:3]]
     cell_data: dict[str, Any] = {
-        "display_name": clean_name,
         "interior": bool(interior),
         "ambient_temp_k": 294.15,
-        "weather": "core:weather_still_sanctuary",
+        "weather": "sanctuary:weather_still_sanctuary",
         "location_grade": "sanctuary:grade_sanctuary_serenity",
-        "soundscape": "core:soundscape_sanctuary_pool",
+        "soundscape": "sanctuary:soundscape_sanctuary_pool",
         "world_origin_m": [0.0, 0.0, 0.0],
         "bounds_m": [round(max(8.0, dx), 3), round(max(4.5, dy + 1.5), 3), round(max(8.0, dz), 3)],
         "placed_refs": [
@@ -1016,10 +1032,15 @@ def _sanctuary_tools_bootstrap_lines(repo_root: Path) -> list[str]:
     return [
         "import sys",
         f"_bd = {json.dumps(blender_dir)}",
-        "_bd in sys.path or sys.path.insert(0, _bd)",
-        "if not hasattr(bpy.types.Scene, 'sanctuary_repo_root'):",
-        "    import sanctuary_oasis_tools",
-        "    sanctuary_oasis_tools.register()",
+        "while _bd in sys.path: sys.path.remove(_bd)",
+        "sys.path.insert(0, _bd)",
+        "for _k in [k for k in list(sys.modules) if k == 'sanctuary_oasis_tools' or k.startswith('sanctuary_oasis_tools.')]:",
+        "    if _k == 'sanctuary_oasis_tools':",
+        "        try: sys.modules[_k].unregister()",
+        "        except Exception: pass",
+        "    sys.modules.pop(_k, None)",
+        "import sanctuary_oasis_tools",
+        "sanctuary_oasis_tools.register()",
         f"bpy.context.scene.sanctuary_repo_root = {json.dumps(str(repo_root.resolve()))}",
     ]
 
@@ -1059,14 +1080,18 @@ def launch_dcc_with_mcp(blend_path: Path | None = None, *, background: bool = Fa
     return {"ok": True, "pid": pid, "dcc_exe": str(dcc_exe)}
 
 
-def staged_animation_blend_path(editor_id: str, staging_dir: Path) -> Path:
+def plugin_animation_blend_path(editor_id: str, plugin_dir: Path) -> Path:
     stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in editor_id) or "clip"
-    return staging_dir / "animations" / f"{stem}.blend"
+    return plugin_dir / "animations" / f"{stem}.blend"
 
 
-def staged_model_blend_path(editor_id: str, staging_dir: Path) -> Path:
+def plugin_model_blend_path(editor_id: str, plugin_dir: Path) -> Path:
     stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in editor_id) or "model"
-    return staging_dir / "meshes" / "blends" / f"{stem}.blend"
+    return plugin_dir / "meshes" / "blends" / f"{stem}.blend"
+
+
+staged_animation_blend_path = plugin_animation_blend_path
+staged_model_blend_path = plugin_model_blend_path
 
 
 def _launch_blender_gui(
@@ -1346,7 +1371,8 @@ def compile_animation_blend_to_yaml(
     lines = [
         "import bpy",
         *_sanctuary_tools_bootstrap_lines(repo_root),
-        "from sanctuary_oasis_tools import anim_ops",
+        "from sanctuary_oasis_tools import anim_ops, rig_ops",
+        "rig_ops.export_attach_node_from_scene(bpy.context.scene)",
         f"anim_ops.export_clip_from_scene(bpy.context.scene, filepath_override={json.dumps(str(yaml_out_path))})",
     ]
     compile_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1439,6 +1465,8 @@ def launch_dcc_for_actor_assembly(
             f"bones = {bones!r}",
             "bpy.ops.wm.read_factory_settings(use_empty=True)",
             *_sanctuary_tools_bootstrap_lines(Path(__file__).resolve().parents[2]),
+            "from sanctuary_oasis_tools import rig_ops",
+            "from mathutils import Vector",
             "arm_data = bpy.data.armatures.new('OasisHumanoid')",
             "arm_obj = bpy.data.objects.new('OasisHumanoid', arm_data)",
             "bpy.context.scene.collection.objects.link(arm_obj)",
@@ -1456,11 +1484,13 @@ def launch_dcc_for_actor_assembly(
             "    bone_heads[bone['name']] = head",
             "    edit_bone = arm_data.edit_bones.new(bone['name'])",
             "    edit_bone.head = head",
-            "    child = next((item for item in bones if item.get('parent') == bone['name']), None)",
-            "    edit_bone.tail = vadd(head, vconvert(child['rest_pos'])) if child else vadd(head, (0.0, 0.0, 0.04))",
+            "    edit_bone.tail = vadd(head, (0.0, 0.0, 0.08))",
             "    if parent_name:",
             "        edit_bone.parent = edit_bones[parent_name]",
             "    edit_bones[bone['name']] = edit_bone",
+            "rig_ops.apply_edit_bones_ik_layout(arm_data.edit_bones)",
+            "bpy.ops.object.mode_set(mode='POSE')",
+            "if hasattr(arm_obj.pose, 'use_auto_ik'): arm_obj.pose.use_auto_ik = True",
             "bpy.ops.object.mode_set(mode='OBJECT')",
             "arm_obj.show_in_front = True",
             "bone_names = [bone['name'] for bone in bones]",

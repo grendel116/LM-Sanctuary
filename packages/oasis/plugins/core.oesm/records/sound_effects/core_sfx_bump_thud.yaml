@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2593
+editor_id: core:sfx_bump_thud
+data:
+  clip_path: sound/effects/bump_thud.wav
+  pitch_jitter: 0.06
+  max_distance_m: 18.0
+  volume: 0.55
+  category: bump

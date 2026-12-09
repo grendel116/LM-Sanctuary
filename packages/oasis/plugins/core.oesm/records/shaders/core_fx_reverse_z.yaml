@@ -1,0 +1,9 @@
+record_type: Shader
+local_id: 3333
+editor_id: core:fx_reverse_z
+data:
+  feature: ReverseZ
+  enabled: true
+  settings:
+    depth_format: depth32float
+    near_plane_m: 0.08

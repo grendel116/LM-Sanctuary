@@ -1,0 +1,9 @@
+record_type: Wind
+local_id: 770
+editor_id: core:wind_calm_indoor
+data:
+  mesh_archetype: cushion_tassel
+  bend_sensitivity: 0.4
+  trunk_gust_influence: 0.2
+  transient_wind_influence: 0.8
+  leaf_transient_flutter_max: 4.0

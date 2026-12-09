@@ -1,0 +1,27 @@
+record_type: Item
+local_id: 3100
+editor_id: core:item_poison_venom
+data:
+  item_class: Potion
+  mesh_archetype: poison_vial
+  dimensions_m:
+  - 0.07
+  - 0.15
+  - 0.07
+  parts:
+    vial:
+      material_mg:
+        AlSi: 80000
+        Bio: 60000
+      pigment_rgb:
+      - 0.42
+      - 0.88
+      - 0.18
+  scripts:
+  - id: core:venom_coat
+    params:
+      damage: 14.0
+  consumable:
+    kind: poison
+    max_hold_stack: 3
+    effects: []

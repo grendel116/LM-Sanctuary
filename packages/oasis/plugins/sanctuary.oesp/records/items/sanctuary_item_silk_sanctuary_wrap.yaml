@@ -1,0 +1,30 @@
+record_type: Item
+local_id: 264
+editor_id: sanctuary:item_silk_sanctuary_wrap
+data:
+  item_class: Armor
+  mesh_archetype: silk_wrap_folded
+  mesh_path: meshes/armor/silk_wrap_folded.glb
+  dimensions_m:
+  - 0.42
+  - 0.09
+  - 0.32
+  scripts:
+  - id: core:wear_garment
+    params:
+      id: toggle_silk_wrap
+      prompt: Wear Silk Sanctuary Wrap
+      offset:
+      - 0.0
+      - 0.04
+      - 0.0
+  parts:
+    silk:
+      material_mg:
+        Bio: 120000
+        HC: 60000
+      pigment_rgb:
+      - 0.68
+      - 0.56
+      - 0.88
+      finish_roughness: 0.32

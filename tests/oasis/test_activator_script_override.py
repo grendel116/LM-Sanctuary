@@ -28,23 +28,25 @@ import unittest
 
 class TestActivatorScriptOverride(unittest.TestCase):
     def test_activator_script_override_writes_modern_item_record(self):
-        target = "sanctuary:item_short_sword"
-        script = "core:equip_weapon"
-        out = oasis_io.write_activator_script_override(
-            REPO, target, script, [0.03, 0.0113, 0.0], [90.00001, 0.0039, -0.0039]
-        )
-        # File must land in records/objects/, never records/activators/
-        assert out.parent.name == "objects"
-        assert out.is_file()
+        import tempfile
 
-        rec = yaml.safe_load(out.read_text(encoding="utf-8"))
-        assert rec["record_type"] == "Item"
-        assert rec["override"] == target
-        script_params = next(s for s in rec["data"]["scripts"] if s["id"] == script)["params"]
-        # %.2f float artifacts must be gone (round(f, 2) keeps sub-hundredth precision honest)
-        assert script_params["attach_offset"] == [0.03, 0.0113, 0.0]
-        assert script_params["grip_euler_deg"] == [90.0, 0.0, 0.0]
-        # A real forge-pack build must accept the override (this is what failed before)
+        target = "core:item_short_sword"
+        script = "core:equip_weapon"
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = Path(tmp) / "test_mod.oesl"
+            out = oasis_io.write_activator_script_override(
+                REPO, target, script, [0.03, 0.0113, 0.0], [90.00001, 0.0039, -0.0039], plugin_dir=plugin_dir
+            )
+            assert out.parent.name == "items"
+            assert out.is_file()
+
+            rec = yaml.safe_load(out.read_text(encoding="utf-8"))
+            assert rec["record_type"] == "Item"
+            assert rec["override"] == target
+            script_params = next(s for s in rec["data"]["scripts"] if s["id"] == script)["params"]
+            assert script_params["attach_offset"] == [0.03, 0.0113, 0.0]
+            assert script_params["grip_euler_deg"] == [90.0, 0.0, 0.0]
+
         res = subprocess.run(
             [
                 str(REPO / "packages" / "oasis" / "engine" / "target" / "release" / "forge-pack.exe"),

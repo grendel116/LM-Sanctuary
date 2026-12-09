@@ -28,6 +28,7 @@ import {
 import { cleanThreadsAuthCode } from '#fediverse/queries/threads.js';
 import {
   authStore,
+  getAccountCredentials,
   lockSocialVaultSession,
   removeSocialAccount,
   setKeePassVaultMode,
@@ -335,6 +336,30 @@ export function openUserModal({
   let closed = false;
   let kxcStatus = null;
   let kxcBusy = false;
+  const missingSecretIds = new Set();
+
+  async function refreshAccountCredentialPresence() {
+    const s = authStore.get();
+    if (s.vaultLocked) {
+      missingSecretIds.clear();
+      return;
+    }
+    const nextMissing = new Set();
+    for (const acc of s.accounts || []) {
+      if (!acc?.id) continue;
+      const creds = await getAccountCredentials(acc.id).catch(() => null);
+      if (!creds || Object.keys(creds).length === 0) {
+        nextMissing.add(acc.id);
+      }
+    }
+    const changed = nextMissing.size !== missingSecretIds.size
+      || [...nextMissing].some((id) => !missingSecretIds.has(id));
+    if (changed && !closed) {
+      missingSecretIds.clear();
+      for (const id of nextMissing) missingSecretIds.add(id);
+      renderBody();
+    }
+  }
 
   const modal = createClassicModalDialog({
     id: 'user-accounts-dialog',
@@ -420,7 +445,10 @@ export function openUserModal({
         const platformLabel = acc.platform === 'bluesky'
           ? 'Bluesky'
           : (acc.platform === 'matrix' ? 'Matrix' : (acc.platform === 'threads' ? 'Threads' : 'Mastodon'));
-        protoBadge.textContent = acc.platform === 'fediverse' ? 'Mastodon · Primary' : `${platformLabel} · Connected`;
+        const needsReconnect = !s.vaultLocked && missingSecretIds.has(acc.id);
+        protoBadge.textContent = needsReconnect
+          ? `${platformLabel} · Reconnect needed`
+          : (acc.platform === 'fediverse' ? 'Mastodon · Primary' : `${platformLabel} · Connected`);
         titleRow.append(name, protoBadge);
 
         const sub = doc.createElement('span');
@@ -987,9 +1015,11 @@ export function openUserModal({
     const matrixH = doc.createElement('h4');
     matrixH.style.margin = '0';
     matrixH.textContent = 'Matrix Chat';
+    const matrixAcc = accounts.find((a) => a.platform === 'matrix');
+    const matrixMissingToken = Boolean(matrixAcc && !s.vaultLocked && missingSecretIds.has(matrixAcc.id));
     const matrixBadge = doc.createElement('span');
-    matrixBadge.className = `status-badge ${s.isMatrixConnected ? 'status-online' : ''}`;
-    matrixBadge.textContent = s.isMatrixConnected ? 'Connected' : 'Optional';
+    matrixBadge.className = `status-badge ${s.isMatrixConnected ? (matrixMissingToken ? 'status-offline' : 'status-online') : ''}`;
+    matrixBadge.textContent = s.isMatrixConnected ? (matrixMissingToken ? 'Reconnect needed' : 'Connected') : 'Optional';
     matrixHead.append(matrixH, matrixBadge);
 
     const matrixHint = doc.createElement('p');
@@ -1091,14 +1121,19 @@ export function openUserModal({
   }
 
   const unsubAuth = authStore.subscribe(() => {
-    if (!closed) renderBody();
+    if (!closed) {
+      renderBody();
+      void refreshAccountCredentialPresence();
+    }
   });
   const offVault = onSanctuaryEvent('sanctuary:vault-changed', () => {
     void refreshModalVaultStatus();
+    void refreshAccountCredentialPresence();
   });
 
   renderBody();
   void refreshModalVaultStatus();
+  void refreshAccountCredentialPresence();
   void fetchSocialBridgeStatus().catch(() => {});
   if (authStore.get().isThreadsConnected) {
     void refreshConnectedThreadsProfile().catch(() => {});

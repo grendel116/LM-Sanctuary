@@ -116,9 +116,12 @@ class TestModelingPipeline(unittest.TestCase):
 
     def test_apply_forged_assets_supports_prefab_and_object_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / "staging.oesl"
-            staging.mkdir(parents=True)
-            for rec_type, eid in (("Prefab", "core:object_stone_chamber_floor"), ("Object", "core:object_lounge")):
+            plugin = Path(tmp) / "custom.oesl"
+            plugin.mkdir(parents=True)
+            for rec_type, expected_folder, eid in (
+                ("Prefab", "prefabs", "sanctuary:object_stone_chamber_floor"),
+                ("Object", "objects", "sanctuary:object_lounge"),
+            ):
                 forge3d.apply_forged_assets_to_record(
                     editor_id=eid,
                     item_class="Prefab",
@@ -127,11 +130,11 @@ class TestModelingPipeline(unittest.TestCase):
                     dimensions_m=[14.0, 6.2, 14.0],
                     mesh_vpath=f"meshes/forged/{forge3d._slug(eid)}.glb",
                     existing_records=[{"editor_id": eid, "record_type": rec_type, "defining_plugin": "core", "data": {}}],
-                    ensure_staging_fn=lambda: staging,
-                    next_local_id_fn=lambda _d: 0x3000,
+                    ensure_staging_fn=lambda: plugin,
+                    next_local_id_fn=lambda _d: 0x0100,
                     safe_stem_fn=lambda s: s.replace(":", "_"),
                 )
-                out = staging / "records" / "objects" / f"{eid.replace(':', '_')}.yaml"
+                out = plugin / "records" / expected_folder / f"{eid.replace(':', '_')}.yaml"
                 self.assertTrue(out.is_file())
                 self.assertIn(f"record_type: {rec_type}", out.read_text(encoding="utf-8"))
 
@@ -165,25 +168,25 @@ class TestModelingPipeline(unittest.TestCase):
     def test_import_cell_glb_stages_architecture_and_cell_yaml(self):
         raw = _make_minimal_glb(omit_byte_offset=True)
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / "staging.oesl"
-            staging.mkdir(parents=True)
-            counter = iter(range(0x1000, 0x1010))
+            plugin = Path(tmp) / "custom.oesl"
+            plugin.mkdir(parents=True)
+            counter = iter(range(0x0100, 0x0110))
 
             res = forge3d.import_cell_glb(
-                cell_editor_id="staging:cell_study",
+                cell_editor_id="custom:cell_study",
                 display_name="Stone Study",
                 interior=True,
                 glb_bytes=raw,
                 existing_records=[],
-                ensure_staging_fn=lambda: staging,
+                ensure_staging_fn=lambda: plugin,
                 next_local_id_fn=lambda _d: next(counter),
                 safe_stem_fn=lambda s: s.replace(":", "_"),
             )
-            self.assertEqual(res["cell_editor_id"], "staging:cell_study")
-            self.assertEqual(res["shell_editor_id"], "staging:arch_cell_study")
-            self.assertTrue((staging / res["mesh_vpath"]).is_file())
-            self.assertTrue((staging / "records" / "cells" / "staging_cell_study.yaml").is_file())
-            arch_yaml = staging / "records" / "objects" / "staging_arch_cell_study.yaml"
+            self.assertEqual(res["cell_editor_id"], "custom:cell_study")
+            self.assertEqual(res["shell_editor_id"], "custom:arch_cell_study")
+            self.assertTrue((plugin / res["mesh_vpath"]).is_file())
+            self.assertTrue((plugin / "records" / "cells" / "custom_cell_study.yaml").is_file())
+            arch_yaml = plugin / "records" / "items" / "custom_arch_cell_study.yaml"
             self.assertTrue(arch_yaml.is_file())
             self.assertIn("AlSi:", arch_yaml.read_text(encoding="utf-8"))
 
@@ -200,20 +203,20 @@ class TestModelingPipeline(unittest.TestCase):
         raw = _make_minimal_glb()
         b64 = base64.b64encode(raw).decode("ascii")
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / "staging.oesl"
-            staging.mkdir(parents=True)
+            active_plugin = Path(tmp) / "sanctuary.oesp"
+            active_plugin.mkdir(parents=True)
             counter = iter(range(0x2000, 0x2010))
             with (
                 mock.patch("oasis.routes.oasis._read_opak_payload", return_value={"records": []}),
-                mock.patch("oasis.routes.oasis._ensure_staging_plugin", return_value=staging),
-                mock.patch("oasis.routes.oasis._next_staging_local_id", side_effect=lambda _d: next(counter)),
-                mock.patch("oasis.routes.oasis._run_staging_tx", side_effect=lambda fn: fn()),
+                mock.patch("oasis.routes.oasis._ensure_active_plugin", return_value=active_plugin),
+                mock.patch("oasis.routes.oasis._next_plugin_local_id", side_effect=lambda _d: next(counter)),
+                mock.patch("oasis.routes.oasis._run_plugin_tx", side_effect=lambda fn: fn()),
                 mock.patch("oasis.routes.oasis.build_ck_catalog", return_value={"records": []}),
             ):
                 resp = client.post(
                     "/api/oasis/ck/forge3d/import_cell_glb",
                     json={
-                        "cell_editor_id": "staging:cell_garden",
+                        "cell_editor_id": "sanctuary:cell_garden",
                         "display_name": "Outdoor Garden",
                         "interior": False,
                         "glb_base64": b64,
@@ -232,41 +235,50 @@ class TestModelingPipeline(unittest.TestCase):
         b64 = base64.b64encode(raw).decode("ascii")
         existing = [{
             "record_type": "Item",
-            "editor_id": "staging:item_test",
-            "data": {"parts": {"primary": {}}},
+            "editor_id": "sanctuary:item_test",
+            "defining_plugin": "sanctuary",
+            "local_id": 0x101,
+            "data": {
+                "item_class": "Clutter",
+                "mesh_archetype": "item_test",
+                "dimensions_m": [0.5, 0.5, 0.5],
+                "parts": {"primary": {"material_mg": {"AlSi": 100000}}},
+            },
         }, {
             "record_type": "Cell",
-            "editor_id": "staging:cell_test",
-            "data": {"placed_refs": [{
+            "editor_id": "sanctuary:cell_test",
+            "defining_plugin": "sanctuary",
+            "local_id": 0x102,
+            "data": {"display_name": "Test Cell", "placed_refs": [{
                 "ref_id": "test_01",
-                "base": "staging:item_test",
+                "base": "sanctuary:item_test",
                 "position": [0.0, 2.5, 0.0],
                 "rotation_deg": [0.0, 0.0, 0.0],
                 "scale": 1.0,
             }]},
         }]
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / "staging.oesl"
-            staging.mkdir(parents=True)
+            active_plugin = Path(tmp) / "sanctuary.oesp"
+            active_plugin.mkdir(parents=True)
             with (
                 mock.patch("oasis.routes.oasis._read_opak_payload", return_value={"records": existing}),
-                mock.patch("oasis.routes.oasis._ensure_staging_plugin", return_value=staging),
-                mock.patch("oasis.routes.oasis._run_staging_tx", side_effect=lambda fn: fn()),
+                mock.patch("oasis.routes.oasis._ensure_active_plugin", return_value=active_plugin),
+                mock.patch("oasis.routes.oasis._run_plugin_tx", side_effect=lambda fn: fn()),
                 mock.patch("oasis.routes.oasis.build_ck_catalog", return_value={"records": []}),
                 mock.patch("oasis.routes.oasis._mesh_min_y", return_value=-2.5),
             ):
                 resp = client.post(
                     "/api/oasis/ck/forge3d/import_glb",
-                    json={"editor_id": "staging:item_test", "glb_base64": b64},
+                    json={"editor_id": "sanctuary:item_test", "glb_base64": b64},
                 )
             self.assertEqual(resp.status_code, 200, msg=resp.get_data(as_text=True))
             override = forge3d._load_existing_yaml_doc(
-                staging / "records" / "objects" / "staging_item_test.yaml"
+                active_plugin / "records" / "items" / "sanctuary_item_test.yaml"
             )
-            grounded = staging / override["data"]["mesh_path"]
+            grounded = active_plugin / override["data"]["mesh_path"]
             self.assertTrue(forge3d.inspect_glb_bytes(grounded.read_bytes())["grounded_y"])
             cell_override = forge3d._load_existing_yaml_doc(
-                staging / "records" / "cells" / "staging_cell_test.yaml"
+                active_plugin / "records" / "cells" / "sanctuary_cell_test.yaml"
             )
             self.assertEqual(
                 cell_override["data"]["placed_refs"][0]["position"][1],
@@ -276,7 +288,9 @@ class TestModelingPipeline(unittest.TestCase):
     def test_cell_ref_save_skips_resource_pool_simulation(self):
         records = [{
             "record_type": "Cell",
-            "editor_id": "staging:cell_test",
+            "editor_id": "sanctuary:cell_test",
+            "defining_plugin": "sanctuary",
+            "local_id": 0x102,
             "data": {"placed_refs": [{
                 "ref_id": "prop_01",
                 "base": "core:item_test",
@@ -284,20 +298,20 @@ class TestModelingPipeline(unittest.TestCase):
             }]},
         }]
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / "staging.oesl"
-            staging.mkdir(parents=True)
+            active_plugin = Path(tmp) / "sanctuary.oesp"
+            active_plugin.mkdir(parents=True)
             with (
                 mock.patch.object(oasis_routes, "_read_opak_payload", return_value={"records": records}),
-                mock.patch.object(oasis_routes, "_ensure_staging_plugin", return_value=staging),
+                mock.patch.object(oasis_routes, "_ensure_active_plugin", return_value=active_plugin),
                 mock.patch.object(oasis_routes, "compile_world", return_value={"ok": True}),
                 mock.patch.object(oasis_routes, "build_ck_catalog", return_value={"ok": True}) as catalog,
             ):
-                oasis_routes._save_staging_cell_ref({
-                    "cell_id": "staging:cell_test",
+                oasis_routes._save_active_cell_ref({
+                    "cell_id": "sanctuary:cell_test",
                     "ref_id": "prop_01",
                     "position": [0.0, 0.0, 0.0],
                 })
-        catalog.assert_called_once_with(cell_id="staging:cell_test", audit_pools=False)
+        catalog.assert_called_once_with(cell_id="sanctuary:cell_test", audit_pools=False)
 
     def test_openhands_harness_resolves_mcp_safely(self):
         with mock.patch("oasis.modeling_bridge.get_active_mcp_servers", return_value={"newera_3d": {"url": "http://127.0.0.1:7878/mcp"}}):
@@ -436,11 +450,11 @@ class TestModelingPipeline(unittest.TestCase):
             self.assertEqual(pbr_im.getpixel((0, 0)), (162, 90, 180, 255))
 
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / "staging.oesl"
-            staging.mkdir(parents=True)
-            vpaths = forge3d.write_texture_maps_to_staging(staging, "candle_menorah", maps)
+            active_plugin = Path(tmp) / "sanctuary.oesp"
+            active_plugin.mkdir(parents=True)
+            vpaths = forge3d.write_texture_maps_to_staging(active_plugin, "candle_menorah", maps)
             forge3d.apply_forged_assets_to_record(
-                editor_id="core:item_candle_menorah",
+                editor_id="sanctuary:item_candle_menorah",
                 item_class="Clutter",
                 primary_element="Au",
                 mass_mg=1000000,
@@ -451,9 +465,9 @@ class TestModelingPipeline(unittest.TestCase):
                 pbr_vpath=vpaths["pbr"],
                 existing_records=[
                     {
-                        "editor_id": "core:item_candle_menorah",
+                        "editor_id": "sanctuary:item_candle_menorah",
                         "record_type": "Item",
-                        "defining_plugin": "core",
+                        "defining_plugin": "sanctuary",
                         "data": {
                             "parts": {
                                 "gilded_frame": {"material_mg": {"Au": 850000}},
@@ -462,11 +476,11 @@ class TestModelingPipeline(unittest.TestCase):
                         },
                     }
                 ],
-                ensure_staging_fn=lambda: staging,
+                ensure_staging_fn=lambda: active_plugin,
                 next_local_id_fn=lambda _d: 0x3001,
                 safe_stem_fn=lambda s: s.replace(":", "_"),
             )
-            doc_txt = (staging / "records" / "objects" / "core_item_candle_menorah.yaml").read_text(encoding="utf-8")
+            doc_txt = (active_plugin / "records" / "items" / "sanctuary_item_candle_menorah.yaml").read_text(encoding="utf-8")
             self.assertEqual(doc_txt.count("diffuse_map:"), 2)
             self.assertEqual(doc_txt.count("pbr_map:"), 2)
 

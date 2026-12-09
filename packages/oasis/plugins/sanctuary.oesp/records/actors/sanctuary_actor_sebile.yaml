@@ -1,0 +1,100 @@
+record_type: Actor
+local_id: 256
+editor_id: sanctuary:actor_sebile
+data:
+  archetype: winged_program
+  height_m: 1.68
+  mind:
+    controller: program
+    program_id: sebile
+    default_posture: sitting_poolside
+    packages: []
+  body_parts:
+    body:
+      material_mg:
+        Bio: 44000000
+        Ca: 3200000
+        H2O: 11000000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.98
+      - 0.88
+      - 0.86
+      finish_roughness: 0.4
+    brows:
+      material_mg:
+        Bio: 8000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.36
+      - 0.4
+      - 0.52
+      finish_roughness: 0.42
+    eyes:
+      material_mg:
+        Bio: 40000
+        H2O: 80000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 1.0
+      - 1.0
+      - 1.0
+      finish_roughness: 0.05
+      diffuse_map: textures/actors/sebile/violet_eye_d.png
+      emissive_map: textures/actors/sebile/violet_eye_e.png
+    hair:
+      material_mg:
+        Bio: 320000
+        S: 18000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.74
+      - 0.8
+      - 0.94
+      finish_roughness: 0.34
+    lashes:
+      material_mg:
+        Bio: 4000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.02
+      - 0.014
+      - 0.035
+      finish_roughness: 0.35
+    mouth:
+      material_mg:
+        Bio: 22000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.54
+      - 0.16
+      - 0.22
+      finish_roughness: 0.3
+    wings:
+      material_mg:
+        Bio: 180000
+      surface_coat_mg:
+        Ex: 24000
+  sex: female
+  body_morphs:
+    Athletic: 0.65
+    Regular: 0.35
+  skin_albedo_path: textures/actors/humanoid/female_skin_albedo.png
+  skin_normal_path: textures/actors/humanoid/skin_detail_normal.png
+  skin_sss_path: textures/actors/humanoid/skin_sss_roughness.png
+  skeleton_path: meshes/actors/humanoid/skeleton.yaml
+  body_meshes:
+    body: meshes/actors/edited/actor_sebile/body_de210eec.glb
+    brows: meshes/actors/edited/actor_sebile/brows.glb
+    ears: meshes/actors/edited/actor_sebile/ears.glb
+    eyes: meshes/actors/edited/actor_sebile/eyes.glb
+    hair: meshes/actors/edited/actor_sebile/hair.glb
+    head: meshes/actors/edited/actor_sebile/head.glb
+    lashes: meshes/actors/edited/actor_sebile/lashes.glb
+    mouth: meshes/actors/edited/actor_sebile/mouth.glb
+    wings: meshes/actors/edited/actor_sebile/wings.glb
+  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
+  wing_span_m: 1.45
+  accent_hex: '#A855F7'
+  scripts:
+  - id: sanctuary:sebile_mind

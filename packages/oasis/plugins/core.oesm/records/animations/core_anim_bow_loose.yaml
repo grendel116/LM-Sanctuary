@@ -1,0 +1,631 @@
+record_type: Animation
+local_id: 1817
+editor_id: core:anim_bow_loose
+data:
+  clip_name: bow_loose
+  category: Archery
+  duration_s: 0.4
+  looping: false
+  full_body: false
+  preview_weapon: core:item_recurve_bow
+  tracks:
+    Pelvis:
+    - time_s: 0.0
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    - time_s: 0.08
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    - time_s: 0.16
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    - time_s: 0.24
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    - time_s: 0.32
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    - time_s: 0.4
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    Spine0:
+    - time_s: 0.0
+      rot_deg:
+      - -3.4
+      - 5.3
+      - 3.4
+    - time_s: 0.08
+      rot_deg:
+      - -5.9
+      - 1.4
+      - 0.9
+    - time_s: 0.16
+      rot_deg:
+      - -6.8
+      - -0.2
+      - -0.1
+    - time_s: 0.24
+      rot_deg:
+      - -6.8
+      - -0.2
+      - -0.2
+    - time_s: 0.32
+      rot_deg:
+      - -6.7
+      - -0.1
+      - -0.2
+    - time_s: 0.4
+      rot_deg:
+      - -6.6
+      - 0.0
+      - -0.2
+    Spine1:
+    - time_s: 0.0
+      rot_deg:
+      - 2.4
+      - 0.1
+      - -2.0
+    - time_s: 0.08
+      rot_deg:
+      - 2.2
+      - 0.0
+      - -0.5
+    - time_s: 0.16
+      rot_deg:
+      - 2.2
+      - 0.0
+      - 0.1
+    - time_s: 0.24
+      rot_deg:
+      - 3.0
+      - 0.0
+      - 0.1
+    - time_s: 0.32
+      rot_deg:
+      - 4.0
+      - 0.0
+      - 0.1
+    - time_s: 0.4
+      rot_deg:
+      - 4.3
+      - -0.1
+      - 0.0
+    Chest:
+    - time_s: 0.0
+      rot_deg:
+      - 1.9
+      - -7.4
+      - -0.7
+    - time_s: 0.08
+      rot_deg:
+      - -4.3
+      - -1.5
+      - -1.7
+    - time_s: 0.16
+      rot_deg:
+      - -6.5
+      - -0.3
+      - -2.2
+    - time_s: 0.24
+      rot_deg:
+      - -3.9
+      - 0.1
+      - -1.7
+    - time_s: 0.32
+      rot_deg:
+      - -0.9
+      - 0.4
+      - -1.1
+    - time_s: 0.4
+      rot_deg:
+      - 0.3
+      - 0.9
+      - -0.8
+    Neck:
+    - time_s: 0.0
+      rot_deg:
+      - 3.3
+      - 22.6
+      - -0.6
+    - time_s: 0.08
+      rot_deg:
+      - 9.0
+      - 5.2
+      - 3.1
+    - time_s: 0.16
+      rot_deg:
+      - 10.4
+      - -1.9
+      - 4.0
+    - time_s: 0.24
+      rot_deg:
+      - 8.8
+      - -0.8
+      - 3.4
+    - time_s: 0.32
+      rot_deg:
+      - 6.8
+      - 0.7
+      - 2.6
+    - time_s: 0.4
+      rot_deg:
+      - 6.0
+      - 1.6
+      - 2.3
+    Head:
+    - time_s: 0.0
+      rot_deg:
+      - 0.0
+      - 5.2
+      - 0.0
+    - time_s: 0.08
+      rot_deg:
+      - 0.0
+      - 1.9
+      - 0.0
+    - time_s: 0.16
+      rot_deg:
+      - 0.0
+      - 1.4
+      - 0.0
+    - time_s: 0.24
+      rot_deg:
+      - 0.0
+      - 1.0
+      - 0.0
+    - time_s: 0.32
+      rot_deg:
+      - 0.0
+      - 0.5
+      - 0.0
+    - time_s: 0.4
+      rot_deg:
+      - 0.0
+      - 0.0
+      - 0.0
+    Clavicle.L:
+    - time_s: 0.0
+      rot_deg:
+      - -0.3
+      - -13.1
+      - 5.1
+    - time_s: 0.08
+      rot_deg:
+      - 0.4
+      - -17.6
+      - 11.5
+    - time_s: 0.16
+      rot_deg:
+      - 0.4
+      - -19.6
+      - 13.6
+    - time_s: 0.24
+      rot_deg:
+      - -1.1
+      - -20.3
+      - 9.5
+    - time_s: 0.32
+      rot_deg:
+      - -2.6
+      - -21.0
+      - 4.6
+    - time_s: 0.4
+      rot_deg:
+      - -3.1
+      - -21.1
+      - 2.8
+    UpperArm.L:
+    - time_s: 0.0
+      rot_deg:
+      - -47.6
+      - 14.7
+      - 25.1
+    - time_s: 0.08
+      rot_deg:
+      - -42.9
+      - 5.7
+      - 39.1
+    - time_s: 0.16
+      rot_deg:
+      - -36.3
+      - -1.4
+      - 42.7
+    - time_s: 0.24
+      rot_deg:
+      - -38.7
+      - 0.2
+      - 32.3
+    - time_s: 0.32
+      rot_deg:
+      - -42.7
+      - 0.9
+      - 20.6
+    - time_s: 0.4
+      rot_deg:
+      - -38.6
+      - -0.2
+      - 16.9
+    Forearm.L:
+    - time_s: 0.0
+      rot_deg:
+      - -6.7
+      - 0.8
+      - 3.7
+    - time_s: 0.08
+      rot_deg:
+      - -8.5
+      - -0.4
+      - 2.5
+    - time_s: 0.16
+      rot_deg:
+      - -12.3
+      - -0.1
+      - 1.8
+    - time_s: 0.24
+      rot_deg:
+      - -17.0
+      - 5.0
+      - -0.3
+    - time_s: 0.32
+      rot_deg:
+      - -22.6
+      - 10.6
+      - -3.3
+    - time_s: 0.4
+      rot_deg:
+      - -27.4
+      - 12.5
+      - -4.8
+    Hand.L:
+    - time_s: 0.0
+      rot_deg:
+      - 1.7
+      - 0.1
+      - 3.2
+    - time_s: 0.08
+      rot_deg:
+      - -1.4
+      - 22.4
+      - -2.4
+    - time_s: 0.16
+      rot_deg:
+      - -3.2
+      - 31.0
+      - -5.1
+    - time_s: 0.24
+      rot_deg:
+      - -0.1
+      - 29.2
+      - -2.3
+    - time_s: 0.32
+      rot_deg:
+      - 3.4
+      - 26.7
+      - 0.6
+    - time_s: 0.4
+      rot_deg:
+      - 4.5
+      - 25.2
+      - 1.7
+    Clavicle.R:
+    - time_s: 0.0
+      rot_deg:
+      - -2.2
+      - 20.7
+      - -5.6
+    - time_s: 0.08
+      rot_deg:
+      - -0.1
+      - 15.1
+      - -8.2
+    - time_s: 0.16
+      rot_deg:
+      - 0.6
+      - 12.9
+      - -8.7
+    - time_s: 0.24
+      rot_deg:
+      - -0.5
+      - 12.8
+      - -4.8
+    - time_s: 0.32
+      rot_deg:
+      - -1.7
+      - 12.9
+      - -0.4
+    - time_s: 0.4
+      rot_deg:
+      - -2.2
+      - 13.0
+      - 1.2
+    UpperArm.R:
+    - time_s: 0.0
+      rot_deg:
+      - -46.8
+      - 18.3
+      - -73.3
+    - time_s: 0.08
+      rot_deg:
+      - -20.8
+      - 51.6
+      - -78.4
+    - time_s: 0.16
+      rot_deg:
+      - -5.3
+      - 46.7
+      - -58.8
+    - time_s: 0.24
+      rot_deg:
+      - -10.6
+      - 29.0
+      - -46.4
+    - time_s: 0.32
+      rot_deg:
+      - -20.7
+      - 11.8
+      - -31.4
+    - time_s: 0.4
+      rot_deg:
+      - -25.4
+      - -1.1
+      - -19.9
+    Forearm.R:
+    - time_s: 0.0
+      rot_deg:
+      - -94.1
+      - -3.7
+      - -7.3
+    - time_s: 0.08
+      rot_deg:
+      - -37.9
+      - 0.2
+      - -3.7
+    - time_s: 0.16
+      rot_deg:
+      - -27.0
+      - -0.1
+      - -1.4
+    - time_s: 0.24
+      rot_deg:
+      - -24.5
+      - -3.6
+      - -0.3
+    - time_s: 0.32
+      rot_deg:
+      - -22.4
+      - -7.7
+      - 0.7
+    - time_s: 0.4
+      rot_deg:
+      - -20.4
+      - -9.2
+      - 0.8
+    Hand.R:
+    - time_s: 0.0
+      rot_deg:
+      - 1.7
+      - -24.6
+      - 1.7
+    - time_s: 0.08
+      rot_deg:
+      - -2.1
+      - -29.7
+      - 4.6
+    - time_s: 0.16
+      rot_deg:
+      - -2.9
+      - -30.1
+      - 4.8
+    - time_s: 0.24
+      rot_deg:
+      - 2.5
+      - -18.5
+      - -1.7
+    - time_s: 0.32
+      rot_deg:
+      - 6.2
+      - -4.5
+      - -7.0
+    - time_s: 0.4
+      rot_deg:
+      - 7.1
+      - 0.7
+      - -8.4
+    Thigh.L:
+    - time_s: 0.0
+      rot_deg:
+      - 3.3
+      - 1.4
+      - 15.1
+    - time_s: 0.08
+      rot_deg:
+      - -0.5
+      - 0.5
+      - 5.5
+    - time_s: 0.16
+      rot_deg:
+      - -1.9
+      - 0.0
+      - 1.7
+    - time_s: 0.24
+      rot_deg:
+      - -1.9
+      - 0.0
+      - 1.7
+    - time_s: 0.32
+      rot_deg:
+      - -1.9
+      - 0.0
+      - 1.9
+    - time_s: 0.4
+      rot_deg:
+      - -1.8
+      - 0.0
+      - 2.1
+    Calf.L:
+    - time_s: 0.0
+      rot_deg:
+      - 0.3
+      - 0.5
+      - -0.5
+    - time_s: 0.08
+      rot_deg:
+      - 0.9
+      - 0.1
+      - -0.5
+    - time_s: 0.16
+      rot_deg:
+      - 1.1
+      - 0.0
+      - -0.5
+    - time_s: 0.24
+      rot_deg:
+      - 1.0
+      - 0.0
+      - -0.4
+    - time_s: 0.32
+      rot_deg:
+      - 0.9
+      - 0.0
+      - -0.3
+    - time_s: 0.4
+      rot_deg:
+      - 0.9
+      - 0.0
+      - -0.2
+    Foot.L:
+    - time_s: 0.0
+      rot_deg:
+      - -7.1
+      - 2.9
+      - -13.2
+    - time_s: 0.08
+      rot_deg:
+      - -4.4
+      - -1.8
+      - -4.9
+    - time_s: 0.16
+      rot_deg:
+      - -3.5
+      - -3.7
+      - -1.6
+    - time_s: 0.24
+      rot_deg:
+      - -3.7
+      - -3.8
+      - -1.6
+    - time_s: 0.32
+      rot_deg:
+      - -4.0
+      - -3.8
+      - -1.8
+    - time_s: 0.4
+      rot_deg:
+      - -4.1
+      - -3.7
+      - -2.0
+    Thigh.R:
+    - time_s: 0.0
+      rot_deg:
+      - -18.1
+      - 2.4
+      - -12.4
+    - time_s: 0.08
+      rot_deg:
+      - -6.0
+      - 0.9
+      - -4.8
+    - time_s: 0.16
+      rot_deg:
+      - -1.3
+      - -0.1
+      - -1.8
+    - time_s: 0.24
+      rot_deg:
+      - -1.3
+      - -0.1
+      - -1.8
+    - time_s: 0.32
+      rot_deg:
+      - -1.5
+      - -0.1
+      - -1.9
+    - time_s: 0.4
+      rot_deg:
+      - -1.8
+      - 0.0
+      - -2.1
+    Calf.R:
+    - time_s: 0.0
+      rot_deg:
+      - 21.6
+      - -2.6
+      - 7.4
+    - time_s: 0.08
+      rot_deg:
+      - 6.5
+      - -0.5
+      - 2.4
+    - time_s: 0.16
+      rot_deg:
+      - 0.5
+      - 0.0
+      - 0.3
+    - time_s: 0.24
+      rot_deg:
+      - 0.4
+      - 0.0
+      - 0.2
+    - time_s: 0.32
+      rot_deg:
+      - 0.5
+      - 0.0
+      - 0.1
+    - time_s: 0.4
+      rot_deg:
+      - 0.9
+      - 0.0
+      - 0.2
+    Foot.R:
+    - time_s: 0.0
+      rot_deg:
+      - -9.4
+      - 1.0
+      - 4.1
+    - time_s: 0.08
+      rot_deg:
+      - -5.1
+      - 2.8
+      - 2.5
+    - time_s: 0.16
+      rot_deg:
+      - -3.5
+      - 3.6
+      - 1.9
+    - time_s: 0.24
+      rot_deg:
+      - -3.6
+      - 3.7
+      - 1.9
+    - time_s: 0.32
+      rot_deg:
+      - -3.9
+      - 3.7
+      - 1.9
+    - time_s: 0.4
+      rot_deg:
+      - -4.1
+      - 3.7
+      - 2.0

@@ -52,12 +52,12 @@ test('screenPointToWorldRay unprojects Reverse-Z NDC center to camera forward di
 test('pickPlacedRef selects props over chamber floor and skips disabled refs', () => {
   const recordsById = new Map([
     ['core:arch_floor', { record_type: 'Item', data: { item_class: 'Prefab', mesh_path: 'meshes/arch/chamber_floor.obj' } }],
-    ['core:item_plush_cushion', { record_type: 'Item', data: { item_class: 'Furniture', mesh_path: 'meshes/furniture/plush_cushion.obj' } }],
+    ['sanctuary:item_plush_cushion', { record_type: 'Item', data: { item_class: 'Furniture', mesh_path: 'meshes/furniture/plush_cushion.obj' } }],
   ]);
   const refs = [
     { ref_id: 'floor_01', base: 'core:arch_floor', position: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 1.0, disabled: false },
-    { ref_id: 'cushion_disabled', base: 'core:item_plush_cushion', position: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 1.0, disabled: true },
-    { ref_id: 'cushion_active', base: 'core:item_plush_cushion', position: [0, 0, 0], rotation_deg: [0, 35, 0], scale: 1.0, disabled: false },
+    { ref_id: 'cushion_disabled', base: 'sanctuary:item_plush_cushion', position: [0, 0, 0], rotation_deg: [0, 0, 0], scale: 1.0, disabled: true },
+    { ref_id: 'cushion_active', base: 'sanctuary:item_plush_cushion', position: [0, 0, 0], rotation_deg: [0, 35, 0], scale: 1.0, disabled: false },
   ];
 
   const hit = pickPlacedRef([0, 4, 0], [0, -1, 0], refs, recordsById);

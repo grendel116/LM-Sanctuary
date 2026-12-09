@@ -1,0 +1,9 @@
+record_type: Shader
+local_id: 3329
+editor_id: core:fx_camera_fx
+data:
+  feature: CameraFX
+  enabled: true
+  settings:
+    lens_bloom: 0.48
+    vignette: 0.22

@@ -8,9 +8,19 @@ import {
   isMatrixHandleOrRoom,
   listMatrixConversations,
   resolveMatrixHomeserver,
+  searchMatrixUsers,
   startMatrixOidcLogin,
 } from '#fediverse/queries/matrix.js';
-import { resetAuthStoreForTests, upsertSocialAccount } from '#fediverse/state/authStore.js';
+import {
+  authStore,
+  getAuthenticatedAccount,
+  resetAuthStoreForTests,
+  setKeePassVaultMode,
+  syncSocialAccountsWithServer,
+  upsertSocialAccount,
+} from '#fediverse/state/authStore.js';
+import { connectionStore, resetConnectionStoreForTests } from '#sanctuary/state/connection.js';
+import { resetMemoryStorageForTests } from '#shell/storage/kvStorage.js';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -248,7 +258,9 @@ test('Matrix Direct Messages: /sync room/DM/invite filtering, accept invite, and
     await new Promise((r) => setTimeout(r, 40));
 
     const rowButtons = [...host.querySelectorAll('.convo-row--human')];
-    assert.equal(rowButtons.length, 3);
+    assert.equal(rowButtons.length, 2, 'Only active joined Matrix DMs and channels appear in inbox list');
+    assert.ok(!rowButtons.some((btn) => btn.textContent.includes('Inference Cooperative (Space)')));
+    assert.ok(rowButtons.some((btn) => btn.textContent.includes('General')));
     const dmRow = rowButtons.find((btn) => btn.textContent.includes('Co-op Steward'));
     assert.ok(dmRow, 'Expected Co-op Steward Matrix DM row');
     dmRow.click();
@@ -271,6 +283,176 @@ test('Matrix Direct Messages: /sync room/DM/invite filtering, accept invite, and
     screen.destroy?.();
   } finally {
     globalThis.fetch = prevFetch;
+    dom.cleanup?.();
+  }
+});
+
+test('Matrix Space hierarchy channels, room-member user fallback, and KeePassXC vault promotion preserve tokens and discover rooms/users', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetConnectionStoreForTests();
+
+  // Simulate OAuth callback saving locally before .kdbx vault mode activates
+  await upsertSocialAccount(
+    {
+      id: 'matrix:coop1234567890abcdef',
+      platform: 'matrix',
+      instanceUrl: 'https://matrix.inference.coop',
+      serviceUrl: 'https://matrix.inference.coop',
+      userId: '@davy:inference.coop',
+      handle: '@davy:inference.coop',
+      acct: '@davy:inference.coop',
+      displayName: 'Davy',
+    },
+    { accessToken: 'mdat_oidc_live', refreshToken: 'mref_oidc_live' }
+  );
+
+  await setKeePassVaultMode(true);
+  const promoted = await getAuthenticatedAccount('matrix');
+  assert.equal(promoted?.secrets?.accessToken, 'mdat_oidc_live');
+
+  let serverPutPayload = null;
+  let joinedTargets = [];
+  connectionStore.set({ mode: 'online', nodeUrl: 'http://127.0.0.1:5000' });
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u === 'http://127.0.0.1:5000/api/social/accounts' && method === 'GET') {
+      return jsonResponse({ accounts: [] });
+    }
+    if (u.startsWith('http://127.0.0.1:5000/api/social/accounts/') && method === 'PUT') {
+      serverPutPayload = JSON.parse(init.body);
+      return jsonResponse(serverPutPayload);
+    }
+    if (u.includes('/_matrix/client/v3/sync')) {
+      return jsonResponse({
+        next_batch: 's_space_1',
+        rooms: {
+          join: {
+            '!coop_space:inference.coop': {
+              state: {
+                events: [
+                  { type: 'm.room.create', content: { type: 'm.space' } },
+                  { type: 'm.room.name', content: { name: 'Inference Co-op' } },
+                  {
+                    type: 'm.space.child',
+                    state_key: '!models_room:inference.coop',
+                    content: { via: ['inference.coop'] },
+                  },
+                ],
+              },
+              timeline: { events: [] },
+            },
+          },
+        },
+      });
+    }
+    if (u.includes('/_matrix/client/v1/rooms/') && u.includes('/hierarchy')) {
+      return jsonResponse({
+        rooms: [
+          { room_id: '!coop_space:inference.coop', room_type: 'm.space', name: 'Inference Co-op' },
+          {
+            room_id: '!models_room:inference.coop',
+            canonical_alias: '#models:inference.coop',
+            name: 'Models & Inference',
+            topic: 'Co-op GPU cluster coordination',
+            num_joined_members: 18,
+          },
+        ],
+      });
+    }
+    if (u.includes('/joined_members')) {
+      return jsonResponse({
+        joined: {
+          '@davy:inference.coop': { display_name: 'Davy' },
+          '@maya:inference.coop': { display_name: 'Maya Chen' },
+        },
+      });
+    }
+    if (u.includes('/_matrix/client/v3/user_directory/search')) {
+      return jsonResponse({ results: [] });
+    }
+    if (u.includes('/_matrix/client/v3/join/') && method === 'POST') {
+      joinedTargets.push(u);
+      return jsonResponse({ room_id: '!models_room:inference.coop' });
+    }
+    if (u.includes('/_matrix/client/v3/rooms/') && u.includes('/messages')) {
+      return jsonResponse({ chunk: [] });
+    }
+    return jsonResponse({});
+  };
+
+  try {
+    assert.equal(await syncSocialAccountsWithServer(), true);
+    assert.equal(serverPutPayload?.secrets?.accessToken, 'mdat_oidc_live');
+
+    const users = await searchMatrixUsers({
+      homeserverUrl: 'https://matrix.inference.coop',
+      query: 'maya',
+      ownUserId: '@davy:inference.coop',
+      fallbackRoomIds: ['!coop_space:inference.coop'],
+      accessToken: 'mdat_oidc_live',
+    });
+    assert.deepEqual(users, [{ userId: '@maya:inference.coop', displayName: 'Maya Chen' }]);
+
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    const screen = mountMessagesScreen(host, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Unjoined Space channels stay out of MATRIX CHANNELS until engaged/joined via search
+    assert.doesNotMatch(host.textContent, /Matrix Channels/);
+    assert.doesNotMatch(host.textContent, /Models & Inference/);
+
+    // Typing or submitting #models:inference.coop in the search bar discovers and joins the Space channel with viaServers
+    const searchInp = host.querySelector('.messages-new-dm-form input');
+    assert.ok(searchInp);
+    searchInp.value = '#models:inference.coop';
+    host.querySelector('.messages-new-dm-form').dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(joinedTargets.length, 1);
+    assert.match(joinedTargets[0], /server_name=inference\.coop/);
+
+    // Once joined, returning to the Direct list now renders the engaged channel under MATRIX CHANNELS
+    host.querySelector('.dm-dock-back-btn')?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(host.textContent, /Matrix Channels/);
+    assert.match(host.textContent, /Models & Inference/);
+    screen.destroy?.();
+
+    // Also verify missing vault token renders an actionable Reconnect Matrix notice instead of silent blank state
+    resetAuthStoreForTests();
+    authStore.set({
+      accounts: [
+        {
+          id: 'matrix:missingtok1234567890',
+          platform: 'matrix',
+          instanceUrl: 'https://matrix.inference.coop',
+          handle: '@davy:inference.coop',
+          acct: '@davy:inference.coop',
+        },
+      ],
+      activeMatrixId: 'matrix:missingtok1234567890',
+      isMatrixConnected: true,
+      hydrated: true,
+    });
+    const host2 = dom.document.createElement('div');
+    dom.document.body.appendChild(host2);
+    const screen2 = mountMessagesScreen(host2, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.match(host2.textContent, /Matrix session token is missing from the vault/);
+    screen2.destroy?.();
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
     dom.cleanup?.();
   }
 });

@@ -1,7 +1,7 @@
 import { renderPluginInspector } from '#oasis/panels/pluginInspector.js';
 import { renderPoolMonitor } from '#oasis/panels/poolMonitor.js';
 import { CREATE_CATEGORIES, getFormSchema, validateFormData } from '#oasis/state/formSchemaRegistry.js';
-import { formatFormIdHex } from '#oasis/state/oasisStore.js';
+import { formatFormIdHex, stripPluginPrefix } from '#oasis/state/oasisStore.js';
 import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
 
 const OASIS_CUBE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`;
@@ -17,7 +17,7 @@ const MODAL_TITLES = {
   controls_map: 'Control Map (interface/controls.yaml)',
   slm_sidecar: 'Actor SLM Brain Sidecar (127.0.0.1:8082)',
   modeling_pipeline: '3D Modeling Pipeline (MCP, Terrain Studio & TRELLIS)',
-  object_create: 'New Base Object (staging.oesl)',
+  object_create: 'New Base Object (Active Plugin)',
   object_delete: 'Delete Base Object',
 };
 
@@ -108,7 +108,8 @@ export function renderOasisFormSurface(
   }
 
   const isEditable = true;
-  const canRevert = rec.winning_plugin === 'staging' && rec.defining_plugin !== 'staging';
+  const activePluginId = record?.active_plugin_id || 'sanctuary';
+  const canRevert = rec.winning_plugin !== rec.defining_plugin && (rec.winning_plugin === activePluginId || (rec.override_chain || []).length > 1);
   const cleanData = { ...(rec.data || {}) };
   delete cleanData.kind;
 
@@ -283,7 +284,7 @@ export function renderOasisFormSurface(
     saveBtn.className = 'oasis-btn oasis-btn-accent edit-btn edit-save-btn';
     saveBtn.dataset.ckAction = 'save-form-override';
     saveBtn.disabled = Boolean(busy);
-    saveBtn.title = 'Save manual Form edits to staging.oesl and recompile world.opak (Ctrl+S)';
+    saveBtn.title = 'Save Form edits to Active Plugin and recompile world.opak (Ctrl+S)';
     saveBtn.textContent = busy ? 'Saving…' : 'Save Form';
     saveBtn.addEventListener('click', () => void commitSave());
     actions.appendChild(saveBtn);
@@ -342,7 +343,7 @@ export function renderOasisFormSurface(
       linkBtn.dataset.scriptAction = 'open-script';
       linkBtn.dataset.scriptId = att.id;
       linkBtn.title = att.id;
-      linkBtn.textContent = scAsset?.header?.display_name || att.id;
+      linkBtn.textContent = stripPluginPrefix(att.id);
       linkBtn.addEventListener('click', () => onInspectScript?.(att.id));
       scriptsRow.appendChild(linkBtn);
     }
@@ -403,7 +404,7 @@ export function renderOasisScriptSurface(
 
   const titleEl = doc.createElement('div');
   titleEl.className = 'oasis-form-editor-id oasis-mono';
-  titleEl.textContent = h.display_name || h.id || 'Rhai Script';
+  titleEl.textContent = stripPluginPrefix(h.id) || 'rhai_script';
 
   const pills = doc.createElement('div');
   pills.className = 'oasis-form-pills';
@@ -725,16 +726,17 @@ function normalizeCreateCategory(cat) {
   return 'Object';
 }
 
-function suggestEditorId(cat, existingRecords = []) {
+function suggestEditorId(cat, existingRecords = [], activePluginId = 'sanctuary') {
   const used = new Set(existingRecords.map((r) => r.editor_id));
+  const ns = String(activePluginId || 'sanctuary').trim() || 'sanctuary';
   const slug = String(cat || 'item')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase();
   for (let i = 1; i < 1000; i += 1) {
-    const candidate = `staging:${slug}_${String(i).padStart(2, '0')}`;
+    const candidate = `${ns}:${slug}_${String(i).padStart(2, '0')}`;
     if (!used.has(candidate)) return candidate;
   }
-  return `staging:${slug}_${Date.now().toString(36)}`;
+  return `${ns}:${slug}_${Date.now().toString(36)}`;
 }
 
 const ITEM_CLASSES = new Set(['Weapon', 'Armor', 'Potion', 'Book', 'Ammo']);
@@ -742,7 +744,6 @@ const ITEM_CLASSES = new Set(['Weapon', 'Armor', 'Potion', 'Book', 'Ammo']);
 function starterTemplateFor(cat, editorId) {
   if (cat === 'Object') {
     return {
-      display_name: 'Custom Object',
       mesh_archetype: 'box',
       dimensions_m: [1.0, 1.0, 1.0],
       collision_flags: 3,
@@ -752,7 +753,6 @@ function starterTemplateFor(cat, editorId) {
   }
   if (cat === 'Prefab') {
     return {
-      display_name: 'Custom Prefab',
       building_role: 'wall',
       collision_flags: 135,
       tile_span: [1, 1],
@@ -763,7 +763,6 @@ function starterTemplateFor(cat, editorId) {
   }
   if (cat === 'Light') {
     return {
-      display_name: 'Staged Light',
       light_kind: { type: 'omni' },
       color_rgb: [255, 190, 120],
       lumen_fade: 12.0,
@@ -773,7 +772,6 @@ function starterTemplateFor(cat, editorId) {
   }
   if (cat === 'Actor') {
     return {
-      display_name: 'Staged Actor',
       archetype: 'humanoid',
       height_m: 1.72,
       sex: 'female',
@@ -833,7 +831,7 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   idInp.type = 'text';
   idInp.className = 'oasis-shader-input oasis-mono';
   idInp.dataset.field = 'create-editor-id';
-  idInp.value = suggestEditorId(currentCat, records);
+  idInp.value = suggestEditorId(currentCat, records, state.catalog?.active_plugin_id || 'sanctuary');
   idRow.append(idSpan, idInp);
 
   const fieldsHost = doc.createElement('div');
@@ -866,7 +864,7 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
 
   catSel.addEventListener('change', () => {
     currentCat = catSel.value;
-    idInp.value = suggestEditorId(currentCat, records);
+    idInp.value = suggestEditorId(currentCat, records, state.catalog?.active_plugin_id || 'sanctuary');
     renderCategoryFields(currentCat);
   });
   renderCategoryFields(currentCat);
@@ -935,17 +933,19 @@ function renderObjectDelete(doc, bodyEl, state, { onConfirmDeleteObject, onClose
     }
   }
 
-  const isStaged = rec.defining_plugin === 'staging';
+  const activePluginFolder = state.catalog?.active_plugin || 'active plugin';
+  const activePluginId = state.catalog?.active_plugin_id || 'sanctuary';
+  const isOwnedByActive = rec.defining_plugin === activePluginId;
   const msg = doc.createElement('p');
-  msg.textContent = isStaged
-    ? `Delete staged object '${editorId}' (${rec.record_type})? This removes its YAML file from staging.oesl.`
-    : `Delete master/plugin object '${editorId}' (${rec.record_type})? This writes a non-destructive deleted override into staging.oesl (original plugin untouched).`;
+  msg.textContent = isOwnedByActive
+    ? `Delete object '${editorId}' (${rec.record_type})? This removes its YAML file from ${activePluginFolder}.`
+    : `Delete master/plugin object '${editorId}' (${rec.record_type})? This writes a non-destructive deleted override into ${activePluginFolder} (original plugin untouched).`;
   wrap.appendChild(msg);
 
   if (refCount > 0) {
     const warn = doc.createElement('p');
     warn.className = 'oasis-muted';
-    warn.textContent = `This will also remove ${refCount} placed reference(s) using '${editorId}' from cell(s) in staging.oesl.`;
+    warn.textContent = `This will also remove ${refCount} placed reference(s) using '${editorId}' from cell(s) in ${activePluginFolder}.`;
     wrap.appendChild(warn);
   }
 
@@ -1164,8 +1164,10 @@ function renderModelingPipelineModal(
   const sep = doc.createElement('hr');
   wrap.appendChild(sep);
 
+  const activeNs = state.catalog?.active_plugin_id || 'sanctuary';
+  const activeFolder = state.catalog?.active_plugin || 'sanctuary.oesp';
   const importTitle = doc.createElement('h4');
-  importTitle.textContent = 'Import Room / Outdoor Cell (.glb -> staging.oesl)';
+  importTitle.textContent = `Import Room / Outdoor Cell (.glb -> ${activeFolder})`;
   wrap.appendChild(importTitle);
 
   const form = doc.createElement('div');
@@ -1173,8 +1175,8 @@ function renderModelingPipelineModal(
 
   const idInput = doc.createElement('input');
   idInput.type = 'text';
-  idInput.placeholder = 'staging:cell_study_room';
-  idInput.value = 'staging:cell_custom_room';
+  idInput.placeholder = `${activeNs}:cell_study_room`;
+  idInput.value = `${activeNs}:cell_custom_room`;
 
   const nameInput = doc.createElement('input');
   nameInput.type = 'text';
@@ -1227,6 +1229,7 @@ export function syncCkModalDialog(
     state,
     onClose,
     onValidateCompile,
+    onMutatePlugin,
     onIsolateMesh,
     onPlaceInCell,
     onSaveForm,
@@ -1292,6 +1295,7 @@ export function syncCkModalDialog(
       compileProgress: state.compileProgress,
       saveNotice: state.saveNotice,
       onValidateCompile,
+      onMutatePlugin,
     });
   } else if (active === 'pools') {
     renderPoolMonitor(body, state.catalog?.pools);

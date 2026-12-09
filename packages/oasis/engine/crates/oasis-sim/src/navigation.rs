@@ -265,7 +265,7 @@ impl NavGrid {
         let min_z = -half_z;
 
         // Flag-driven blockers, plane-filtered and padded for actor clearance.
-        // Replaces the hardcoded `core:object_basalt_pillar` / `core:object_lounge`
+        // Replaces the hardcoded `sanctuary:object_basalt_pillar` / `sanctuary:object_lounge`
         // editor-id checks: any Form carrying SOLID_OBJECT/BLOCKS_ACTORS_ONLY now blocks.
         let collision = CollisionMap::from_entities(entities, mover_ref_id);
         let mut obstacles = collision.nav_obstacles_on(plane);

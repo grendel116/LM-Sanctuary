@@ -1,0 +1,43 @@
+record_type: Object
+local_id: 267
+editor_id: sanctuary:object_display_mount
+data:
+  mesh_archetype: display_mount
+  mesh_path: meshes/furniture/display_mount.glb
+  dimensions_m:
+  - 0.8
+  - 1.2
+  - 0.35
+  parts:
+    backing:
+      material_mg:
+        Bio: 3600000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.28
+      - 0.2
+      - 0.15
+      finish_roughness: 0.72
+    brackets:
+      material_mg:
+        Fe: 900000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.46
+      - 0.42
+      - 0.35
+      finish_roughness: 0.38
+  activators: []
+  lights: []
+  particles: []
+  collision_flags: 0
+  colliders: []
+  scripts:
+  - id: core:display_mount
+    params:
+      id: display_slot
+      offset:
+      - 0
+      - 0
+      - 0
+      prompt: Hang Equipped Weapon

@@ -1,0 +1,99 @@
+record_type: Object
+local_id: 263
+editor_id: sanctuary:object_lounge
+data:
+  mesh_archetype: lounge
+  mesh_path: meshes/furniture/lounge.glb
+  dimensions_m:
+  - 2.56
+  - 0.86
+  - 1.02
+  collision_flags: 1
+  colliders:
+  - offset_m:
+    - 0.0
+    - -0.168
+    - 0.02
+    shape:
+      kind: box
+      half_extents_m:
+      - 1.28
+      - 0.2125
+      - 0.51
+  - offset_m:
+    - 0.0
+    - 0.2
+    - -0.3325
+    shape:
+      kind: box
+      half_extents_m:
+      - 1.26
+      - 0.25
+      - 0.1475
+  - offset_m:
+    - -1.17
+    - 0.12
+    - 0.06
+    shape:
+      kind: box
+      half_extents_m:
+      - 0.11
+      - 0.11
+      - 0.36
+  - offset_m:
+    - 1.17
+    - 0.12
+    - 0.06
+    shape:
+      kind: box
+      half_extents_m:
+      - 0.11
+      - 0.11
+      - 0.36
+  scripts:
+  - id: core:sit
+    params:
+      id: seat_left
+      posture: sitting_lounge
+      prompt: Sit on Velvet Lounge
+      offset:
+      - -0.8
+      - 0.11
+      - 0.16
+  - id: core:sit
+    params:
+      id: seat_center
+      posture: sitting_lounge
+      prompt: Sit on Velvet Lounge
+      offset:
+      - 0.0
+      - 0.11
+      - 0.16
+  - id: core:sit
+    params:
+      id: seat_right
+      posture: sitting_lounge
+      prompt: Sit on Velvet Lounge
+      offset:
+      - 0.8
+      - 0.11
+      - 0.16
+  parts:
+    upholstery:
+      material_mg:
+        Bio: 9600000
+        HC: 2400000
+      pigment_rgb:
+      - 0.36
+      - 0.16
+      - 0.56
+      finish_roughness: 0.78
+    frame:
+      material_mg:
+        Bio: 6500000
+        AlSi: 3500000
+      pigment_rgb:
+      - 0.24
+      - 0.19
+      - 0.26
+      finish_roughness: 0.68

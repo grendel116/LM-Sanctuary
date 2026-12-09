@@ -30,6 +30,16 @@ const serverSyncedSecrets = new Map();
 export async function setKeePassVaultMode(enabled) {
   const next = Boolean(enabled);
   const changed = keepassVaultMode !== next;
+  if (next && changed) {
+    const accounts = authStore.get().accounts || [];
+    for (const acc of accounts) {
+      if (!acc?.id || serverSyncedSecrets.has(String(acc.id))) continue;
+      const localSecret = await loadVaultSecret(acc.id);
+      if (localSecret && typeof localSecret === 'object' && Object.keys(localSecret).length > 0) {
+        serverSyncedSecrets.set(String(acc.id), localSecret);
+      }
+    }
+  }
   keepassVaultMode = next;
   if (keepassVaultMode && changed) {
     await clearAllLocalVaultSecrets();

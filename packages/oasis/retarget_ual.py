@@ -666,9 +666,9 @@ def retarget_ual_clip_to_yaml(
 
 
 def retarget_batch_to_staging(glb_path: Path, staging_dir: Path) -> list[dict[str, Any]]:
-    """Batch-retarget all curated UAL1 clips into `staging_dir/records/objects/`."""
+    """Batch-retarget curated UAL1 clips into one staging file per animation."""
     parsed = _parse_glb(Path(glb_path).read_bytes())
-    out_dir = Path(staging_dir) / "records" / "objects"
+    out_dir = Path(staging_dir) / "records" / "animations"
     out_dir.mkdir(parents=True, exist_ok=True)
     anim_blend_dir = Path(staging_dir) / "animations"
     results: list[dict[str, Any]] = []

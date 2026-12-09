@@ -1,0 +1,342 @@
+record_type: Physics
+override: core:physics_humanoid
+disabled: false
+data:
+  anatomy_chain:
+    buoyancy_acc: 11.5
+    damping: 0.89
+    gravity_y: -9.6
+    spring_stiffness: 28
+  cloth:
+    damping: 0.92
+    gravity_y: -9.4
+    spring_stiffness: 12
+    wet_damping: 0.8
+    wet_gravity_y: -13.2
+    wind_gain: 1.35
+  clothed_multipliers:
+    amplitude_scale: 0.56
+    damping_scale: 1.24
+    stiffness_scale: 1.52
+  morph_scores:
+    Athletic:
+    - 0.58
+    - 0.68
+    - 0.34
+    - 0.65
+    Chubby:
+    - 0.8
+    - 0.85
+    - 0.92
+    - 0.86
+    Heroic:
+    - 1
+    - 1
+    - 0.52
+    - 0.9
+    Large:
+    - 0.88
+    - 0.86
+    - 0.85
+    - 0.88
+    Luscious:
+    - 1
+    - 1
+    - 0.52
+    - 0.9
+    Lusty:
+    - 0.62
+    - 0.68
+    - 0.32
+    - 0.58
+    Muscular:
+    - 0.75
+    - 0.72
+    - 0.35
+    - 0.78
+    Petite:
+    - 0.1
+    - 0.12
+    - 0.08
+    - 0.12
+    Regular:
+    - 0.37
+    - 0.42
+    - 0.225
+    - 0.415
+    Small:
+    - 0.15
+    - 0.16
+    - 0.1
+    - 0.18
+    Toned:
+    - 0.62
+    - 0.68
+    - 0.32
+    - 0.58
+  regions:
+    belly:
+      large:
+        collider_radius_m: 0.074
+        damping: 6.2
+        gravity_sag: 0.38
+        max_offset_m:
+        - 0.022
+        - 0.034
+        - 0.032
+        min_offset_m:
+        - 0.018
+        - 0.032
+        - 0.012
+        squish_gain: 3.4
+        stiffness_lin:
+        - 88
+        - 72
+        - 85
+        stiffness_quad:
+        - 1950
+        - 1750
+        - 1950
+      small:
+        collider_radius_m: 0.054
+        damping: 8.8
+        gravity_sag: 0.08
+        max_offset_m:
+        - 0.012
+        - 0.016
+        - 0.016
+        min_offset_m:
+        - 0.01
+        - 0.014
+        - 0.008
+        squish_gain: 2.2
+        stiffness_lin:
+        - 185
+        - 155
+        - 170
+        stiffness_quad:
+        - 2600
+        - 2400
+        - 2600
+    chest_female:
+      large:
+        collider_radius_m: 0.074
+        damping: 4.8
+        gravity_sag: 0.46
+        max_offset_m:
+        - 0.04
+        - 0.052
+        - 0.044
+        min_offset_m:
+        - 0.02
+        - 0.046
+        - 0.018
+        squish_gain: 3.6
+        stiffness_lin:
+        - 58
+        - 42
+        - 78
+        stiffness_quad:
+        - 1850
+        - 1650
+        - 2350
+      small:
+        collider_radius_m: 0.052
+        damping: 6.4
+        gravity_sag: 0.16
+        max_offset_m:
+        - 0.024
+        - 0.028
+        - 0.024
+        min_offset_m:
+        - 0.012
+        - 0.022
+        - 0.012
+        squish_gain: 2.5
+        stiffness_lin:
+        - 115
+        - 88
+        - 145
+        stiffness_quad:
+        - 2400
+        - 2100
+        - 2800
+    chest_male:
+      large:
+        collider_radius_m: 0.066
+        damping: 8.2
+        gravity_sag: 0.15
+        max_offset_m:
+        - 0.02
+        - 0.024
+        - 0.022
+        min_offset_m:
+        - 0.014
+        - 0.02
+        - 0.01
+        squish_gain: 2.2
+        stiffness_lin:
+        - 155
+        - 125
+        - 185
+        stiffness_quad:
+        - 2500
+        - 2300
+        - 2800
+      small:
+        collider_radius_m: 0.052
+        damping: 10.5
+        gravity_sag: 0.06
+        max_offset_m:
+        - 0.012
+        - 0.014
+        - 0.014
+        min_offset_m:
+        - 0.008
+        - 0.012
+        - 0.008
+        squish_gain: 1.7
+        stiffness_lin:
+        - 240
+        - 200
+        - 270
+        stiffness_quad:
+        - 3100
+        - 2900
+        - 3400
+    glutes:
+      large:
+        collider_radius_m: 0.078
+        damping: 5.4
+        gravity_sag: 0.36
+        max_offset_m:
+        - 0.03
+        - 0.038
+        - 0.016
+        min_offset_m:
+        - 0.02
+        - 0.036
+        - 0.042
+        squish_gain: 3.8
+        stiffness_lin:
+        - 72
+        - 56
+        - 82
+        stiffness_quad:
+        - 1900
+        - 1700
+        - 2100
+      small:
+        collider_radius_m: 0.058
+        damping: 7.2
+        gravity_sag: 0.14
+        max_offset_m:
+        - 0.018
+        - 0.022
+        - 0.01
+        min_offset_m:
+        - 0.012
+        - 0.02
+        - 0.022
+        squish_gain: 2.7
+        stiffness_lin:
+        - 135
+        - 105
+        - 145
+        stiffness_quad:
+        - 2500
+        - 2200
+        - 2600
+    scrotum:
+      large:
+        collider_radius_m: 0.052
+        damping: 6.5
+        gravity_sag: 0.56
+        max_offset_m:
+        - 0.024
+        - 0.03
+        - 0.028
+        min_offset_m:
+        - 0.022
+        - 0.034
+        - 0.02
+        squish_gain: 3.2
+        stiffness_lin:
+        - 68
+        - 54
+        - 68
+        stiffness_quad:
+        - 1750
+        - 1600
+        - 1750
+      small:
+        collider_radius_m: 0.045
+        damping: 7.4
+        gravity_sag: 0.38
+        max_offset_m:
+        - 0.018
+        - 0.024
+        - 0.022
+        min_offset_m:
+        - 0.016
+        - 0.026
+        - 0.016
+        squish_gain: 2.6
+        stiffness_lin:
+        - 98
+        - 76
+        - 98
+        stiffness_quad:
+        - 2050
+        - 1850
+        - 2050
+    thighs:
+      large:
+        collider_radius_m: 0.074
+        damping: 6.4
+        gravity_sag: 0.28
+        max_offset_m:
+        - 0.024
+        - 0.026
+        - 0.022
+        min_offset_m:
+        - 0.016
+        - 0.024
+        - 0.026
+        squish_gain: 3.2
+        stiffness_lin:
+        - 98
+        - 84
+        - 98
+        stiffness_quad:
+        - 2050
+        - 1850
+        - 2050
+      small:
+        collider_radius_m: 0.056
+        damping: 8.2
+        gravity_sag: 0.09
+        max_offset_m:
+        - 0.014
+        - 0.016
+        - 0.014
+        min_offset_m:
+        - 0.01
+        - 0.014
+        - 0.014
+        squish_gain: 2.3
+        stiffness_lin:
+        - 175
+        - 150
+        - 170
+        stiffness_quad:
+        - 2600
+        - 2400
+        - 2600
+  schema_version: 1
+  wings:
+    damping: 0.88
+    flutter_amp_m: 0.018
+    flutter_hz: 1.6
+    gravity_y: -1.6
+    spring_stiffness: 44

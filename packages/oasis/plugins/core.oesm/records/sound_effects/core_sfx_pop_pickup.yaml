@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2592
+editor_id: core:sfx_pop_pickup
+data:
+  clip_path: sound/effects/pop_pickup.wav
+  pitch_jitter: 0.08
+  max_distance_m: 18.0
+  volume: 0.48
+  category: pop

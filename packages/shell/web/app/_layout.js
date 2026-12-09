@@ -1214,11 +1214,11 @@ export function createAppShell(
           isSanctuaryCollapsed = true;
           syncSanctuaryCollapseUi();
         }
-        const handledOAuth = await handlePendingOAuthCallback();
         void fetchSocialBridgeStatus().catch(() => {});
         detachOutbox = attachOutboxAutoFlush();
         await initSanctuaryConnection();
         await refreshKeePassStatus().catch(() => {});
+        const handledOAuth = await handlePendingOAuthCallback();
         try {
           await syncSocialAccountsWithServer();
         } catch (err) {

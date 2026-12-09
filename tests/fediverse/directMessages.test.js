@@ -263,3 +263,27 @@ test('Direct Messages: local suggestions, unread badges, mark-as-read, getLog po
     dom.restore();
   }
 });
+
+test('Messages Direct tab does not re-render on a health-poll tick that changes only lastCheckedAt', async () => {
+  const dom = installMockDom();
+  const { connectionStore } = await import('#sanctuary/state/connection.js');
+  let ctrl = null;
+  try {
+    resetAuthStoreForTests();
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    ctrl = mountMessagesScreen(host, { onOpenCompose: () => {}, onOpenAccounts: () => {} });
+    await new Promise((r) => setTimeout(r, 40));
+
+    const pane = host.querySelector('.messages-direct-pane');
+    assert.ok(pane);
+    connectionStore.set({ lastCheckedAt: Date.now() + 1, programs: [...connectionStore.get().programs], generatingSessions: [] });
+    assert.equal(host.querySelector('.messages-direct-pane'), pane, 'pane must survive a no-op health tick');
+
+    connectionStore.set({ activeProgram: 'changed_prog' });
+    assert.notEqual(host.querySelector('.messages-direct-pane'), pane, 'real change still re-renders');
+  } finally {
+    ctrl?.destroy?.();
+    dom.restore?.();
+  }
+});

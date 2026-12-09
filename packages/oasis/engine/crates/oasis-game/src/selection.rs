@@ -633,7 +633,7 @@ fn evaluate_selection_with_ammo(
                 }
             }
 
-            let is_armor_wrap = ent.base_editor_id == "core:item_silk_sanctuary_wrap";
+            let is_armor_wrap = ent.base_editor_id == "sanctuary:item_silk_sanctuary_wrap";
             if act.kind == ActivatorKind::LightCandle
                 && (act.target_light_ref_id.is_none() || act.target_emitter_ref_id.is_none())
             {
@@ -834,7 +834,7 @@ fn evaluate_selection_with_ammo(
                                 SelectionAction::PickupWearable(ent.ref_id.clone()),
                             )
                         } else if ent.kind == "Architecture"
-                            || ent.base_editor_id == "core:object_stone_door"
+                            || ent.base_editor_id == "sanctuary:object_stone_door"
                         {
                             let verb = if ent.state_open { "Close" } else { "Open" };
                             let clean_title = act
@@ -1309,7 +1309,7 @@ target_emitter_ref_ids: Vec::new(),
             make_entity(
                 3,
                 "lounge_north",
-                "core:object_lounge",
+                "sanctuary:object_lounge",
                 "Furniture",
                 [0.0, 0.38, -4.65],
                 65.0,
@@ -1353,7 +1353,7 @@ target_emitter_ref_ids: Vec::new(),
             make_entity(
                 4,
                 "silk_wrap_01",
-                "core:item_silk_sanctuary_wrap",
+                "sanctuary:item_silk_sanctuary_wrap",
                 "Armor",
                 [0.78, 0.50, -4.55],
                 0.2,
@@ -1378,7 +1378,7 @@ target_emitter_ref_ids: Vec::new(),
             make_entity(
                 5,
                 "cushion_north",
-                "core:item_plush_cushion",
+                "sanctuary:item_plush_cushion",
                 "Furniture",
                 [0.90, 0.56, -4.55],
                 0.4,
@@ -1434,7 +1434,7 @@ target_emitter_ref_ids: Vec::new(),
         let mount = make_entity(
             2,
             "display_mount",
-            "core:object_display_mount",
+            "sanctuary:object_display_mount",
             "Furniture",
             [0.0, 1.45, -1.4],
             1.0,
@@ -1459,7 +1459,7 @@ target_emitter_ref_ids: Vec::new(),
         let weapon_entity = make_entity(
             3,
             "picked_sword",
-            "sanctuary:item_short_sword",
+            "core:item_short_sword",
             "Weapon",
             [0.0, 0.0, 0.0],
             1.0,
@@ -1775,7 +1775,7 @@ target_emitter_ref_ids: Vec::new(),
         entities.push(make_entity(
             99,
             "hidden_cushion",
-            "core:item_plush_cushion",
+            "sanctuary:item_plush_cushion",
             "Furniture",
             [-6.0, 0.45, -5.2],
             0.4,

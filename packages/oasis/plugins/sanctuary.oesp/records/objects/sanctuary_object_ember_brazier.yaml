@@ -1,0 +1,93 @@
+record_type: Object
+local_id: 1286
+editor_id: sanctuary:object_ember_brazier
+data:
+  mesh_archetype: brazier_pedestal
+  mesh_path: meshes/furniture/ember_brazier.glb
+  dimensions_m:
+  - 0.65
+  - 1.05
+  - 0.65
+  parts:
+    bowl:
+      material_mg:
+        Cu: 1500000
+        Fe: 12000000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.24
+      - 0.21
+      - 0.2
+      finish_roughness: 0.42
+    embers:
+      material_mg:
+        C: 3500000
+        S: 120000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.92
+      - 0.34
+      - 0.08
+  activators: []
+  lights:
+  - id: light
+    base: sanctuary:light_ember_brazier
+    offset_m:
+    - 0.0
+    - 0.535
+    - 0.0
+    enabled: true
+  particles:
+  - id: flame_center
+    base: sanctuary:particle_brazier_flame
+    offset_m:
+    - 0.0
+    - 0.475
+    - 0.0
+    enabled: true
+  - id: flame_left
+    base: sanctuary:particle_brazier_flame
+    offset_m:
+    - -0.12
+    - 0.455
+    - 0.0
+    enabled: true
+  - id: flame_right
+    base: sanctuary:particle_brazier_flame
+    offset_m:
+    - 0.12
+    - 0.455
+    - 0.0
+    enabled: true
+  - id: flame_front
+    base: sanctuary:particle_brazier_flame
+    offset_m:
+    - 0.0
+    - 0.455
+    - 0.12
+    enabled: true
+  - id: flame_back
+    base: sanctuary:particle_brazier_flame
+    offset_m:
+    - 0.0
+    - 0.455
+    - -0.12
+    enabled: true
+  collision_flags: 0
+  colliders: []
+  scripts:
+  - id: core:toggle_brazier
+    params:
+      id: brazier_toggle
+      offset:
+      - 0.0
+      - 0.4
+      - 0.0
+      prompt: Toggle Brazier Flame
+      target_emitter_refs:
+      - flame_center
+      - flame_left
+      - flame_right
+      - flame_front
+      - flame_back
+      target_light_ref_id: light

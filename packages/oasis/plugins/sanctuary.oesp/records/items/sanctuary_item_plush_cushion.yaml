@@ -1,0 +1,42 @@
+record_type: Item
+local_id: 260
+editor_id: sanctuary:item_plush_cushion
+data:
+  item_class: Furniture
+  mesh_archetype: cushion_round
+  mesh_path: meshes/furniture/plush_cushion.glb
+  dimensions_m:
+  - 0.66
+  - 0.22
+  - 0.66
+  parts:
+    cover:
+      material_mg:
+        Bio: 160000
+        HC: 80000
+      surface_coat_mg:
+        Ex: 3500
+      pigment_rgb:
+      - 0.42
+      - 0.2
+      - 0.58
+      finish_roughness: 0.84
+    filling:
+      material_mg:
+        Bio: 180000
+        O2: 10000
+      surface_coat_mg: {}
+  activators: []
+  collision_flags: 0
+  colliders: []
+  lights: []
+  particles: []
+  scripts:
+  - id: core:pickup
+    params:
+      id: grab_pillow
+      offset:
+      - 0
+      - 0
+      - 0
+      prompt: Plush Cushion

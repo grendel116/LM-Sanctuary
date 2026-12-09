@@ -1,0 +1,11 @@
+record_type: Shader
+local_id: 3331
+editor_id: core:fx_fur_shells
+data:
+  feature: FurShells
+  enabled: true
+  settings:
+    ShellCount: 10
+    Length: 1.24
+    BodyLength: 0.44
+    Droop: 0.12

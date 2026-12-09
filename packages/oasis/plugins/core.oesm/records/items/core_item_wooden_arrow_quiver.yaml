@@ -1,0 +1,43 @@
+record_type: Item
+local_id: 3088
+editor_id: core:item_wooden_arrow_quiver
+data:
+  item_class: Ammo
+  mesh_archetype: arrow_quiver_01
+  mesh_path: meshes/weapons/arrow_quiver.glb
+  dimensions_m:
+  - 0.18
+  - 0.56
+  - 0.18
+  scripts:
+  - id: core:pickup
+    params:
+      id: pickup_quiver
+      prompt: Quiver of Wooden Arrows
+      pickup_sfx: core:sfx_weapon_equip
+      offset:
+      - 0.0
+      - 0.25
+      - 0.0
+  parts:
+    quiver:
+      material_mg:
+        Bio: 350000
+      pigment_rgb:
+      - 0.38
+      - 0.22
+      - 0.12
+      finish_roughness: 0.72
+    arrows:
+      material_mg:
+        Bio: 500000
+        Fe: 200000
+      pigment_rgb:
+      - 0.62
+      - 0.48
+      - 0.3
+      finish_roughness: 0.55
+  ammo:
+    projectile_id: core:proj_wooden_arrow
+    count: 20
+    recovery_chance: 0.1

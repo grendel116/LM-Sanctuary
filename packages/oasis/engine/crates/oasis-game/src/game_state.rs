@@ -758,7 +758,12 @@ impl LoadedAssets {
                             ConsumableAsset {
                                 display_name: display_name
                                     .clone()
-                                    .unwrap_or_else(|| rec.editor_id.clone()),
+                                    .unwrap_or_else(|| {
+                                        rec.editor_id
+                                            .split_once(':')
+                                            .map(|(_, r)| r.to_string())
+                                            .unwrap_or_else(|| rec.editor_id.clone())
+                                    }),
                                 spec: cons_spec.clone(),
                                 scripts: scripts.clone(),
                             },
@@ -1189,19 +1194,19 @@ impl GameSession {
                         }
                     }
                 }
-            } else if ent.base_editor_id == "core:object_basalt_pillar" {
+            } else if ent.base_editor_id == "sanctuary:object_basalt_pillar" {
                 xpbd.static_obstacles.push(StaticObstacle::Cylinder {
                     center: ent.position,
                     radius: 0.48 * ent.scale,
                     half_height: 2.6 * ent.scale,
                 });
-            } else if ent.base_editor_id == "core:object_ember_brazier" {
+            } else if ent.base_editor_id == "sanctuary:object_ember_brazier" {
                 xpbd.static_obstacles.push(StaticObstacle::Cylinder {
                     center: ent.position,
                     radius: 0.36 * ent.scale,
                     half_height: 0.52 * ent.scale,
                 });
-            } else if ent.base_editor_id == "core:object_stone_door" {
+            } else if ent.base_editor_id == "sanctuary:object_stone_door" {
                 let p = ent.position;
                 let s = ent.scale;
                 // Flanking stone jambs always block; the gate leaves block only
@@ -1251,7 +1256,7 @@ impl GameSession {
                         ent.volume_m3,
                         xmat,
                     );
-                } else if ent.base_editor_id == "core:item_plush_cushion"
+                } else if ent.base_editor_id == "sanctuary:item_plush_cushion"
                     || ent.dimensions_m[1] < ent.dimensions_m[0] * 0.55
                 {
                     let radius = (ent.dimensions_m[0] * 0.5 * ent.scale).max(0.12);
@@ -1306,7 +1311,7 @@ impl GameSession {
         let door_open_states_init: BTreeMap<String, bool> = world
             .entities
             .iter()
-            .filter(|e| e.base_editor_id == "core:object_stone_door" && e.state_open)
+            .filter(|e| e.base_editor_id == "sanctuary:object_stone_door" && e.state_open)
             .map(|e| (e.ref_id.clone(), true))
             .collect();
         Ok(Self {
@@ -4741,7 +4746,7 @@ impl GameSession {
                         let hw = mat4_mul(&equip_actor_m, &wm[wh_i]);
                         self.last_player_hand_world = [hw[12], hw[13], hw[14]];
                     }
-                    if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                    if let Some(hl_i) = self.assets.skeleton.bone_index("WeaponHand.L") {
                         let hlw = mat4_mul(&equip_actor_m, &wm[hl_i]);
                         self.last_player_left_hand_world = [hlw[12], hlw[13], hlw[14]];
                     }
@@ -4781,7 +4786,7 @@ impl GameSession {
                         if let Some(eq) = &self.hands.two_handed {
                             match eq.class {
                                 WeaponClass::Bow => {
-                                    if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                                    if let Some(hl_i) = self.assets.skeleton.bone_index("WeaponHand.L") {
                                         let world_mat = if self.tdm.bow_aim_weight > 0.12 {
                                             // Sight-aligned upright Recurve Bow riser (+Z toward crosshair, +Y upright with 9 deg archer cant)
                                             let f = exact_arrow_dir;
@@ -4817,6 +4822,16 @@ impl GameSession {
                                                 hp[0],     hp[1],     hp[2],     1.0,
                                             ]
                                         } else {
+                                            let mount_i = self
+                                                .assets
+                                                .skeleton
+                                                .bone_index("EquipNode.L")
+                                                .unwrap_or(hl_i);
+                                            let a_m = mat4_from_trs(
+                                                eq.attach_offset,
+                                                quat_from_euler_xyz_deg(eq.attach_euler_deg),
+                                                [1.0, 1.0, 1.0],
+                                            );
                                             let rot_m = mat4_from_trs(
                                                 [0.0, 0.0, 0.0],
                                                 quat_from_euler_xyz_deg(eq.grip_euler_deg),
@@ -4827,8 +4842,8 @@ impl GameSession {
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let grip_m = mat4_mul(&rot_m, &neg_grip_t);
-                                            mat4_mul(&equip_actor_m, &mat4_mul(&wm[hl_i], &grip_m))
+                                            let grip_m = mat4_mul(&a_m, &mat4_mul(&rot_m, &neg_grip_t));
+                                            mat4_mul(&equip_actor_m, &mat4_mul(&wm[mount_i], &grip_m))
                                         };
                                         self.actor_equipped_draws.push(EquippedDraw {
                                             ref_id: eq.ref_id.clone(),
@@ -4840,15 +4855,11 @@ impl GameSession {
                                 WeaponClass::Long | WeaponClass::Short | WeaponClass::Shield => {
                                     if let (Some(wh_i), Some(hl_i)) = (
                                         self.assets.skeleton.bone_index("WeaponHand.R"),
-                                        self.assets.skeleton.bone_index("Hand.L"),
+                                        self.assets.skeleton.bone_index("WeaponHand.L"),
                                     ) {
                                         let p_r = [wm[wh_i][12], wm[wh_i][13], wm[wh_i][14]];
                                         let hl_m = &wm[hl_i];
-                                        let p_l = [
-                                            hl_m[4] * -0.04 + hl_m[8] * 0.04 + hl_m[12],
-                                            hl_m[5] * -0.04 + hl_m[9] * 0.04 + hl_m[13],
-                                            hl_m[6] * -0.04 + hl_m[10] * 0.04 + hl_m[14],
-                                        ];
+                                        let p_l = [hl_m[12], hl_m[13], hl_m[14]];
                                         let norm3_safe = |v: [f32; 3], fallback: [f32; 3]| -> [f32; 3] {
                                             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
                                             if l > 1e-4 { [v[0] / l, v[1] / l, v[2] / l] } else { fallback }
@@ -4899,16 +4910,15 @@ impl GameSession {
                             if let Some(item_r) = &self.hands.right {
                                 match item_r {
                                     HandItem::Weapon(rw) => {
-                                        if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
-                                            let (rw_node_pos, rw_node_rot) = self.actor_equip_node_transform(
-                                                &ref_id,
-                                                "EquipNode.R",
+                                        let mount_opt = self
+                                            .assets
+                                            .skeleton
+                                            .bone_index("EquipNode.R")
+                                            .or_else(|| self.assets.skeleton.bone_index("WeaponHand.R"));
+                                        if let Some(wh_i) = mount_opt {
+                                            let a_m = mat4_from_trs(
                                                 rw.attach_offset,
                                                 quat_from_euler_xyz_deg(rw.attach_euler_deg),
-                                            );
-                                            let node_m = mat4_from_trs(
-                                                rw_node_pos,
-                                                rw_node_rot,
                                                 [1.0, 1.0, 1.0],
                                             );
                                             let rot_m = mat4_from_trs(
@@ -4921,7 +4931,7 @@ impl GameSession {
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let grip_m = mat4_mul(&node_m, &mat4_mul(&rot_m, &neg_grip_t));
+                                            let grip_m = mat4_mul(&a_m, &mat4_mul(&rot_m, &neg_grip_t));
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: rw.ref_id.clone(),
                                                 mesh_path: rw.mesh_path.clone(),
@@ -4952,10 +4962,10 @@ impl GameSession {
                                             let attach_i = self
                                                 .assets
                                                 .skeleton
-                                                .bone_index("Forearm.L")
+                                                .bone_index("ShieldNode.L")
+                                                .or_else(|| self.assets.skeleton.bone_index("Forearm.L"))
                                                 .or_else(|| self.assets.skeleton.bone_index("Hand.L"));
                                             if let Some(bi) = attach_i {
-                                                // Equip placement node: strap position/rotation is data on the item attachment
                                                 let arm_t = mat4_from_trs(
                                                     lw.attach_offset,
                                                     quat_from_euler_xyz_deg(lw.attach_euler_deg),
@@ -4978,10 +4988,15 @@ impl GameSession {
                                                     world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[bi], &grip_m)),
                                                 });
                                             }
-                                        } else if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
-                                            let palm_t = mat4_from_trs(
-                                                [0.0, -0.04, 0.04],
-                                                [0.0, 0.0, 0.0, 1.0],
+                                        } else if let Some(hl_i) = self
+                                            .assets
+                                            .skeleton
+                                            .bone_index("EquipNode.L")
+                                            .or_else(|| self.assets.skeleton.bone_index("WeaponHand.L"))
+                                        {
+                                            let a_m = mat4_from_trs(
+                                                lw.attach_offset,
+                                                quat_from_euler_xyz_deg(lw.attach_euler_deg),
                                                 [1.0, 1.0, 1.0],
                                             );
                                             let rot_m = mat4_from_trs(
@@ -4998,17 +5013,7 @@ impl GameSession {
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let (node_pos, node_rot) = self.actor_equip_node_transform(
-                                                &ref_id,
-                                                "EquipNode.L",
-                                                lw.attach_offset,
-                                                quat_from_euler_xyz_deg(lw.attach_euler_deg),
-                                            );
-                                            let node_m = mat4_from_trs(node_pos, node_rot, [1.0, 1.0, 1.0]);
-                                            let grip_m = mat4_mul(
-                                                &palm_t,
-                                                &mat4_mul(&node_m, &mat4_mul(&rot_m, &neg_grip_t)),
-                                            );
+                                            let grip_m = mat4_mul(&a_m, &mat4_mul(&rot_m, &neg_grip_t));
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: lw.ref_id.clone(),
                                                 mesh_path: lw.mesh_path.clone(),
@@ -5038,36 +5043,6 @@ impl GameSession {
             }
             self.actor_palettes.insert(ref_id, pal);
         }
-    }
-
-    /// Equip placement node layer: if the actor's active clip keys a pseudo-bone
-    /// `EquipNode.<L|R>` (rot_deg / pos_offset like any bone track), those keys
-    /// modify the item attachment transform on top of the activator's data-driven
-    /// `attach_offset` / `attach_euler_deg`. Clips without the track are unaffected.
-    fn actor_equip_node_transform(
-        &self,
-        ref_id: &str,
-        node_bone: &str,
-        base_offset: [f32; 3],
-        base_rot: Quat,
-    ) -> ([f32; 3], Quat) {
-        let Some(player) = self.anim_players.get(ref_id) else {
-            return (base_offset, base_rot);
-        };
-        let Some(clip) = self.assets.clips.get(player.active_clip_name()) else {
-            return (base_offset, base_rot);
-        };
-        let Some((q, p)) = clip.sample_bone_quat(node_bone, player.active_clip_time()) else {
-            return (base_offset, base_rot);
-        };
-        (
-            [
-                base_offset[0] + p[0],
-                base_offset[1] + p[1],
-                base_offset[2] + p[2],
-            ],
-            quat_mul(base_rot, q),
-        )
     }
 
     pub fn evaluate_actor_palette(
@@ -6017,6 +5992,16 @@ mod tests {
         )
         .expect("GameSession::new");
 
+        // Check the shipped ready pose independently of user-edited staging animations.
+        let master = std::fs::read_to_string(
+            root.join("packages/oasis/plugins/core.oesm/records/animations/core_anim_long_carry.yaml"),
+        ).expect("read base long_carry animation");
+        let master: serde_yaml::Value = serde_yaml::from_str(&master).expect("parse base animation");
+        let clip = sess.assets.clips.get_mut("long_carry").expect("long_carry clip");
+        clip.tracks = serde_yaml::from_value(master["data"]["tracks"].clone()).expect("base tracks");
+        clip.duration_s = serde_yaml::from_value(master["data"]["duration_s"].clone()).expect("base duration");
+        clip.looping = serde_yaml::from_value(master["data"]["looping"].clone()).expect("base looping");
+
         // 1. Remove the mounted warhammer and drop it so the physics check starts on the floor.
         let floor_pos = [0.0, 0.25, -7.5];
         let floor_rot = quat_from_euler_xyz_deg([-90.0, -60.0, -30.0]);
@@ -6924,7 +6909,7 @@ mod tests {
             attach_offset: [0.0, 0.0, 0.0],
             attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "aegis_shield_display".to_string(),
-            base_editor_id: "sanctuary:item_aegis_shield".to_string(),
+            base_editor_id: "core:item_aegis_shield".to_string(),
             mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb".to_string(),
             slot: EquipSlot::LeftHand,
             class: WeaponClass::Shield,
@@ -6936,7 +6921,7 @@ mod tests {
             attach_offset: [0.0, 0.0, 0.0],
             attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "short_sword_display".to_string(),
-            base_editor_id: "sanctuary:item_short_sword".to_string(),
+            base_editor_id: "core:item_short_sword".to_string(),
             mesh_path: "meshes/weapons/sanctuary_short_sword.glb".to_string(),
             slot: EquipSlot::RightHand,
             class: WeaponClass::Short,
@@ -7150,7 +7135,7 @@ mod tests {
             attach_offset: [0.0, 0.0, 0.0],
             attach_euler_deg: [0.0, 0.0, 0.0],
             ref_id: "recurve_bow_display".to_string(),
-            base_editor_id: "sanctuary:item_recurve_bow".to_string(),
+            base_editor_id: "core:item_recurve_bow".to_string(),
             mesh_path: "meshes/weapons/sanctuary_recurve_bow.glb".to_string(),
             slot: EquipSlot::LeftHand,
             class: WeaponClass::Bow,

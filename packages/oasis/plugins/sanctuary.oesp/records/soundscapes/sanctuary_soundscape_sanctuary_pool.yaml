@@ -1,0 +1,8 @@
+record_type: Soundscape
+local_id: 2560
+editor_id: sanctuary:soundscape_sanctuary_pool
+data:
+  ambient_clip_path: sound/ambience/pool_water.wav
+  music_clip_path: sound/music/8bit-song-78bpm-4bars.wav
+  volume: 0.58
+  crossfade_s: 2.5

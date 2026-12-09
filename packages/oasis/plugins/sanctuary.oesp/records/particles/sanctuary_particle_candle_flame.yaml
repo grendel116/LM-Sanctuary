@@ -1,0 +1,35 @@
+record_type: Particle
+local_id: 269
+editor_id: sanctuary:particle_candle_flame
+data:
+  definition:
+    emission_rate_hz: 32.0
+    lifetime_s: 0.36
+    initial_velocity_mps:
+    - 0.0
+    - 0.42
+    - 0.0
+    velocity_spread_mps:
+    - 0.08
+    - 0.18
+    - 0.08
+    acceleration_mps2:
+    - 0.0
+    - 0.1
+    - 0.0
+    size_start_m: 0.035
+    size_end_m: 0.008
+    color_start_rgba:
+    - 1.0
+    - 0.56
+    - 0.18
+    - 0.95
+    color_end_rgba:
+    - 1.0
+    - 0.18
+    - 0.015
+    - 0.0
+    emissive: 3.2
+    temperature_k: 760.0
+    collision_policy: none
+    max_particles: 24

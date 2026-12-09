@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2583
+editor_id: core:sfx_barefoot_step_4
+data:
+  clip_path: sound/effects/footstep_stone_4.wav
+  pitch_jitter: 0.04
+  max_distance_m: 14.0
+  volume: 0.28
+  category: footstep

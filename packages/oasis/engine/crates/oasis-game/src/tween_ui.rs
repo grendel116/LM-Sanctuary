@@ -117,10 +117,10 @@ impl TweenUiState {
 pub fn weapon_display_name(base_editor_id: &str, ref_id: &str) -> String {
     match base_editor_id {
         "core:item_runed_warhammer" => "Runed Warhammer".to_string(),
-        "sanctuary:item_short_sword" => "Sanctuary Short Sword".to_string(),
-        "sanctuary:item_recurve_bow" => "Sanctuary Recurve Bow".to_string(),
-        "sanctuary:item_aegis_shield" => "Sanctuary Aegis Shield".to_string(),
-        "core:item_silk_sanctuary_wrap" => "Silk Sanctuary Wrap".to_string(),
+        "core:item_short_sword" => "Sanctuary Short Sword".to_string(),
+        "core:item_recurve_bow" => "Sanctuary Recurve Bow".to_string(),
+        "core:item_aegis_shield" => "Sanctuary Aegis Shield".to_string(),
+        "sanctuary:item_silk_sanctuary_wrap" => "Silk Sanctuary Wrap".to_string(),
         _ => ref_id.to_string(),
     }
 }
@@ -2340,7 +2340,7 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
             draw_flat(verts, ex - 5.0, ey - 5.0, 10.0, 10.0, [0.76, 0.42, 0.98, 0.98], sw, sh);
         } else if ent.ref_id == "door_interior_castle" {
             draw_flat(verts, ex - 18.0, ey - 4.0, 36.0, 8.0, [0.98, 0.72, 0.24, 0.98], sw, sh);
-        } else if ent.base_editor_id == "core:object_ember_brazier" {
+        } else if ent.base_editor_id == "sanctuary:object_ember_brazier" {
             draw_flat(verts, ex - 4.0, ey - 4.0, 8.0, 8.0, [0.98, 0.48, 0.16, 0.95], sw, sh);
         } else if ent.kind == "Monster" {
             draw_flat(verts, ex - 4.5, ey - 4.5, 9.0, 9.0, [0.32, 0.88, 0.96, 0.98], sw, sh);
@@ -2767,7 +2767,7 @@ mod tests {
         // Add Sword + Shield to Bag
         sess.inventory_weapons.push(EquippedWeapon {
             ref_id: "short_sword_display".to_string(),
-            base_editor_id: "sanctuary:item_short_sword".to_string(),
+            base_editor_id: "core:item_short_sword".to_string(),
             mesh_path: "meshes/weapons/sanctuary_short_sword.glb".to_string(),
             slot: oasis_core::records::EquipSlot::RightHand,
             class: WeaponClass::Short,
@@ -2779,7 +2779,7 @@ mod tests {
         });
         sess.inventory_weapons.push(EquippedWeapon {
             ref_id: "aegis_shield_display".to_string(),
-            base_editor_id: "sanctuary:item_aegis_shield".to_string(),
+            base_editor_id: "core:item_aegis_shield".to_string(),
             mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb".to_string(),
             slot: oasis_core::records::EquipSlot::LeftHand,
             class: WeaponClass::Shield,

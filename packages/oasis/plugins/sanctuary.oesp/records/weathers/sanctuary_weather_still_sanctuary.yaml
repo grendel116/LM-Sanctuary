@@ -1,0 +1,11 @@
+record_type: Weather
+local_id: 769
+editor_id: sanctuary:weather_still_sanctuary
+data:
+  sky_rayleigh: 0.45
+  sky_mie: 0.35
+  precipitation_element: null
+  precipitation_phase: null
+  precipitation_rate: 0.0
+  wind_speed_mps: 0.35
+  gust_variance: 0.08

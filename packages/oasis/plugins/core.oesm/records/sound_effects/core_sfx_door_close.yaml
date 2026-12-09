@@ -1,0 +1,9 @@
+record_type: Sound
+local_id: 2579
+editor_id: core:sfx_door_close
+data:
+  clip_path: sound/effects/door_close.wav
+  pitch_jitter: 0.035
+  max_distance_m: 22.0
+  volume: 0.62
+  category: door

@@ -1,0 +1,45 @@
+record_type: Item
+local_id: 1025
+editor_id: core:item_recurve_bow
+data:
+  item_class: Weapon
+  mesh_archetype: recurve_bow_01
+  mesh_path: meshes/weapons/sanctuary_recurve_bow.glb
+  dimensions_m:
+  - 0.22
+  - 1.15
+  - 0.28
+  scripts:
+  - id: core:equip_weapon
+    params:
+      id: grip_riser
+      prompt: Sanctuary Recurve Bow
+      equip_slot: left_hand
+      weapon_class: bow
+      grip_euler_deg:
+      - 42.0
+      - 0.0
+      - 0.0
+      loose_sfx: core:sfx_bow_loose
+      offset:
+      - 0.0
+      - 0.0
+      - 0.0
+  parts:
+    limbs:
+      material_mg:
+        Bio: 1100000
+        H2O: 95000
+      pigment_rgb:
+      - 0.42
+      - 0.26
+      - 0.14
+      finish_roughness: 0.52
+    tips:
+      material_mg:
+        Cu: 240000
+      pigment_rgb:
+      - 0.76
+      - 0.58
+      - 0.26
+      finish_roughness: 0.3

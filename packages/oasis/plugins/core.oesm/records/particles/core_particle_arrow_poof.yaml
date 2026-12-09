@@ -1,0 +1,40 @@
+record_type: Particle
+local_id: 2066
+editor_id: core:particle_arrow_poof
+data:
+  definition:
+    emission_rate_hz: 0.0
+    lifetime_s: 0.38
+    initial_velocity_mps:
+    - 0.0
+    - 0.3
+    - 0.0
+    velocity_spread_mps:
+    - 1.0
+    - 0.9
+    - 1.0
+    acceleration_mps2:
+    - 0.0
+    - 0.0
+    - 0.0
+    size_start_m: 0.075
+    size_end_m: 0.012
+    color_start_rgba:
+    - 0.95
+    - 0.88
+    - 1.0
+    - 0.92
+    color_end_rgba:
+    - 0.75
+    - 0.55
+    - 1.0
+    - 0.0
+    emissive: 1.6
+    temperature_k: 310.0
+    collision_policy: collide
+    gravity_scale: 0.15
+    restitution: 0.3
+    friction: 0.4
+    drag: 2.8
+    particle_radius_m: 0.02
+    max_particles: 64

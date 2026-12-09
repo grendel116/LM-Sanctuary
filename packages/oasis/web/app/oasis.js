@@ -14,14 +14,12 @@ import {
   copyBaseObject,
   createBaseObject,
   createNewScript,
-  deleteAnimKeyframe,
   deleteBaseObject,
   downloadSlmModel,
   dropSelectedRefToFloor,
   duplicateSelectedRef,
   getActiveCellRecord,
   getEffectivePlacedRefs,
-  importAnimationGlbFile,
   importActorMeshSlot,
   importCellGlb,
   importExternalGlbObject,
@@ -29,7 +27,7 @@ import {
   issueCameraCommand,
   launchOasisGame,
   loadAnimationForPreview,
-  mirrorAnimationLR,
+  mutateLoadOrderPlugin,
   notifyCkFeedback,
   oasisStore,
   bakePbrMapsForObject,
@@ -48,7 +46,6 @@ import {
   refreshSlmStatus,
   renameBaseObject,
   revertObjectOverride,
-  saveAnimationFormOverride,
   saveBaseFormOverride,
   saveScriptSource,
   saveCellRefEdit,
@@ -62,10 +59,10 @@ import {
   startSlmSidecar,
   stopOasisGame,
   stopSlmSidecar,
+  stripPluginPrefix,
   toggleDisableSelectedRef,
   toggleTreeCategory,
   toggleTreeGroup,
-  upsertAnimKeyframe,
   validateAndCompileOasis,
 } from '#oasis/state/oasisStore.js';
 
@@ -813,8 +810,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
     renderModeLbl.textContent =
       st.previewMode === 'object'
-        ? `Isolated: ${st.selectedObjectId || 'None'}`
-        : `Cell: ${st.activeCellId}`;
+        ? `Isolated: ${st.selectedObjectId ? stripPluginPrefix(st.selectedObjectId) : 'None'}`
+        : `Cell: ${stripPluginPrefix(st.activeCellId)}`;
     const isoRec = st.previewMode === 'object' && st.selectedObjectId
       ? records.find((r) => r.editor_id === st.selectedObjectId) || null
       : null;
@@ -826,8 +823,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
           isoRec.record_type === 'Light' ||
           isoRec.record_type === 'Animation')
     );
-    toggleForgeBtn.textContent = isoRec?.record_type === 'Animation' ? 'Studio' : 'Forge';
-    toggleForgeBtn.title = isoRec?.record_type === 'Animation' ? 'Toggle Animation Studio' : 'Toggle 3D Forge & Properties';
+    toggleForgeBtn.textContent = isoRec?.record_type === 'Animation' ? 'Playback' : 'Forge';
+    toggleForgeBtn.title = isoRec?.record_type === 'Animation' ? 'Toggle Animation Playback Bar' : 'Toggle 3D Forge & Properties';
     toggleForgeBtn.hidden = !isIsoForgeable;
     toggleForgeBtn.classList.toggle('is-active', Boolean(st.objectForgeOpen && isIsoForgeable));
     openDccBtn.hidden = !(
@@ -859,11 +856,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onPreviewEmitOffset: (offset) => oasisStore.set({ liveEmitOffset: offset }),
       onSaveLightEmitter: (payload) => void saveLightEmitterOverride(payload).catch(() => {}),
       onAnimPatch: (patch) => setAnimEditorPatch(patch),
-      onAnimUpsertKey: (bone, timeS, rotDeg, posOff) => upsertAnimKeyframe(bone, timeS, rotDeg, posOff),
-      onAnimDeleteKey: (bone, kIdx) => deleteAnimKeyframe(bone, kIdx),
-      onAnimMirrorLR: () => mirrorAnimationLR(),
-      onAnimSave: () => void saveAnimationFormOverride().catch(() => {}),
-      onAnimImportGlb: (payload) => void importAnimationGlbFile(payload).catch(() => {}),
+      onOpenDcc: (edId) => void openObjectInDcc(edId).catch(() => {}),
     });
 
     if (showObj) {
@@ -969,6 +962,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       state: st,
       onClose: () => closeModal(),
       onValidateCompile: () => void validateAndCompileOasis(),
+      onMutatePlugin: (payload) => void mutateLoadOrderPlugin(payload).catch(() => {}),
       onIsolateMesh: (rec) => void isolateObjectForForge(rec.editor_id),
       onPlaceInCell: (rec) => void placeObjectInActiveCell(rec.editor_id, [0.0, 0.0, 2.2]),
       onSaveForm: (payload) => saveBaseFormOverride(payload),

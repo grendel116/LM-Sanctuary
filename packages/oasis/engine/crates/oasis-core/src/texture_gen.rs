@@ -648,7 +648,7 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
         &build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], true, 128),
     )?;
 
-    let visitor_tex = plugins_dir.join("sanctuary.oesp/textures/actors/visitor");
+    let visitor_tex = plugins_dir.join("core.oesm/textures/actors/visitor");
     fs::create_dir_all(&visitor_tex)
         .map_err(|e| format!("Failed creating {}: {e}", visitor_tex.display()))?;
     write_if_changed_atomic(

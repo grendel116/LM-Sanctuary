@@ -1,0 +1,28 @@
+record_type: Item
+local_id: 3099
+editor_id: core:item_spellbook_mend
+data:
+  item_class: Book
+  mesh_archetype: spell_tome
+  dimensions_m:
+  - 0.22
+  - 0.05
+  - 0.28
+  parts:
+    tome:
+      material_mg:
+        Bio: 220000
+        Au: 10000
+      pigment_rgb:
+      - 0.46
+      - 0.24
+      - 0.78
+  scripts:
+  - id: core:teach_spell
+    params:
+      spell_id: core:sanctuary_mend
+  consumable:
+    kind: spell_book
+    teaches_spell_id: core:sanctuary_mend
+    max_hold_stack: 1
+    effects: []

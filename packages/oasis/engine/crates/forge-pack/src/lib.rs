@@ -102,6 +102,34 @@ fn collect_rhai_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> 
     Ok(())
 }
 
+fn scan_max_local_id(plugin_dir: &Path) -> u32 {
+    let mut yaml_files = Vec::new();
+    let records_root = plugin_dir.join("records");
+    let is_records_root = records_root.is_dir();
+    let scan_root = if is_records_root { &records_root } else { plugin_dir };
+    if collect_yaml_files(scan_root, is_records_root, &mut yaml_files).is_err() {
+        return 0;
+    }
+    let mut max_id = 0u32;
+    for file in yaml_files {
+        let Ok(raw) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let docs: Vec<AuthoringRecord> = serde_yaml::from_str::<AuthoringRecord>(&raw)
+            .map(|single| vec![single])
+            .or_else(|_| serde_yaml::from_str::<Vec<AuthoringRecord>>(&raw))
+            .unwrap_or_default();
+        for rec in docs {
+            if rec.override_target.is_none() {
+                if let Some(lid) = rec.local_id {
+                    max_id = max_id.max(lid);
+                }
+            }
+        }
+    }
+    max_id
+}
+
 fn collect_yaml_files(dir: &Path, is_records_root: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|e| format!("Failed to read directory {}: {e}", dir.display()))?
@@ -516,7 +544,7 @@ pub fn compile_plugins(
                     );
                 }
             }
-            PluginKind::Plugin | PluginKind::Light => {
+            PluginKind::Plugin | PluginKind::Light | PluginKind::Adaptive => {
                 seen_non_master = true;
             }
         }
@@ -545,7 +573,18 @@ pub fn compile_plugins(
             }
         }
 
-        let (full_slot, light_slot, slot_display) = match manifest.kind {
+        let effective_kind = match manifest.kind {
+            PluginKind::Adaptive => {
+                if scan_max_local_id(&plugin_dir) <= 0xFFF {
+                    PluginKind::Light
+                } else {
+                    PluginKind::Plugin
+                }
+            }
+            other => other,
+        };
+
+        let (full_slot, light_slot, slot_display) = match effective_kind {
             PluginKind::Master | PluginKind::Plugin => {
                 if next_full_slot > 0xFD {
                     push_err(
@@ -561,7 +600,7 @@ pub fn compile_plugins(
                 next_full_slot += 1;
                 (Some(s), None, format!("0x{s:02X}"))
             }
-            PluginKind::Light => {
+            PluginKind::Light | PluginKind::Adaptive => {
                 if next_light_slot > 0xFFF {
                     push_err(
                         &mut errors,
@@ -661,6 +700,7 @@ pub fn compile_plugins(
             continue;
         }
         let mut seen_local_ids = BTreeSet::new();
+        let mut seen_overrides = BTreeSet::new();
 
         for file in yaml_files {
             let raw = match fs::read_to_string(&file) {
@@ -701,6 +741,19 @@ pub fn compile_plugins(
 
             for rec in docs {
                 if let Some(target_editor_id) = &rec.override_target {
+                    if !seen_overrides.insert(target_editor_id.clone()) {
+                        push_err(
+                            &mut errors,
+                            "E_DUPLICATE_OVERRIDE",
+                            &lp.manifest.id,
+                            &file,
+                            format!(
+                                "Duplicate override for '{target_editor_id}' in plugin '{}'",
+                                lp.manifest.id
+                            ),
+                        );
+                        continue;
+                    }
                     let Some(&idx) = editor_to_idx.get(target_editor_id) else {
                         push_err(
                             &mut errors,
@@ -1813,7 +1866,7 @@ pub fn build_opak(loadorder_path: &Path, output_opak: &Path) -> BuildReport {
 }
 
 pub fn init_audio_assets(plugins_dir: &Path) -> Result<(), String> {
-    let ambience_dir = plugins_dir.join("core.oesm/sound/ambience");
+    let ambience_dir = plugins_dir.join("sanctuary.oesp/sound/ambience");
     let effects_dir = plugins_dir.join("core.oesm/sound/effects");
     fs::create_dir_all(&ambience_dir)
         .map_err(|e| format!("Failed creating {}: {e}", ambience_dir.display()))?;
@@ -2106,7 +2159,7 @@ mod tests {
         let root = temp_workspace("audio_assets");
         init_audio_assets(&root).unwrap();
         let paths = [
-            root.join("core.oesm/sound/ambience/pool_water.wav"),
+            root.join("sanctuary.oesp/sound/ambience/pool_water.wav"),
             root.join("core.oesm/sound/effects/barefoot_slap.wav"),
             root.join("core.oesm/sound/effects/water_wade.wav"),
             root.join("core.oesm/sound/effects/door_latch_creak.wav"),
@@ -2302,6 +2355,44 @@ mod tests {
             "expected E_GM_ONLY_LEAK for article_secret, map_secret, and board_secret node/edge, got: {:?}",
             rep.errors
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn adaptive_plugin_uses_compact_0xfe_slot_then_promotes_to_full_slot_automatically() {
+        let root = temp_workspace("adaptive_slot");
+        write_minimal_core(&root);
+
+        let mod_a = root.join("mod_a.oesp");
+        fs::create_dir_all(&mod_a).unwrap();
+        fs::write(
+            mod_a.join("plugin.yaml"),
+            "schema_version: 1\nid: mod_a\nversion: '0.1.0'\nauthor: test\nmasters: [core]\ndescription: adaptive mod\n",
+        )
+        .unwrap();
+        fs::write(
+            mod_a.join("small.yaml"),
+            "record_type: Shader\nlocal_id: 0x001\neditor_id: mod_a:fx_small\ndata:\n  feature: Small\n  enabled: true\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n  - path: mod_a.oesp\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let (rep_small, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(rep_small.ok, "{:?}", rep_small.errors);
+        assert_eq!(rep_small.plugins[1].slot_display, "0xFE000");
+
+        fs::write(
+            mod_a.join("big.yaml"),
+            "record_type: Shader\nlocal_id: 0x1000\neditor_id: mod_a:fx_big\ndata:\n  feature: Big\n  enabled: true\n",
+        )
+        .unwrap();
+        let (rep_big, _) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(rep_big.ok, "{:?}", rep_big.errors);
+        assert_eq!(rep_big.plugins[1].slot_display, "0x01");
         let _ = fs::remove_dir_all(root);
     }
 }

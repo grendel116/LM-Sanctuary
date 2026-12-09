@@ -1,0 +1,24 @@
+record_type: Object
+local_id: 258
+editor_id: sanctuary:object_basalt_pillar
+data:
+  mesh_archetype: pillar_octagonal
+  mesh_path: meshes/forged/object_basalt_pillar_3e66cff3.glb
+  dimensions_m:
+  - 0.742
+  - 5.173
+  - 0.656
+  parts:
+    column:
+      material_mg:
+        AlSi: 45000000
+        Si: 15000000
+      surface_coat_mg: {}
+      diffuse_map: textures/forged/object_basalt_pillar_adc72acc_d.png
+      normal_map: textures/forged/object_basalt_pillar_b7f0f9c7_n.png
+      pbr_map: textures/forged/object_basalt_pillar_0dd5b044_pbr.png
+  activators: []
+  lights: []
+  particles: []
+  collision_flags: 3
+  colliders: []

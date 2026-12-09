@@ -163,7 +163,8 @@ export function attachSearchSuggestions(
     }
 
     const localItems = typeof getLocalSuggestions === 'function' ? (getLocalSuggestions(q) || []) : [];
-    renderList(localItems);
+    // Keep the open list while remote results load; closing it here causes flicker.
+    if (localItems.length > 0 || typeof fetchRemoteSuggestions !== 'function') renderList(localItems);
 
     if (typeof fetchRemoteSuggestions === 'function') {
       timer = setTimeout(async () => {

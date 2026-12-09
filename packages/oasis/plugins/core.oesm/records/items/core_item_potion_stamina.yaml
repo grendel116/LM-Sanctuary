@@ -1,0 +1,29 @@
+record_type: Item
+local_id: 3097
+editor_id: core:item_potion_stamina
+data:
+  item_class: Potion
+  mesh_archetype: potion_stamina
+  dimensions_m:
+  - 0.09
+  - 0.18
+  - 0.09
+  parts:
+    flask:
+      material_mg:
+        AlSi: 120000
+        H2O: 150000
+        Bio: 30000
+      pigment_rgb:
+      - 0.22
+      - 0.84
+      - 0.36
+  scripts:
+  - id: core:restore_pool
+    params:
+      pool: stamina
+      magnitude: 45.0
+  consumable:
+    kind: potion
+    max_hold_stack: 3
+    effects: []

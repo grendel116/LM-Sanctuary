@@ -3405,7 +3405,7 @@ mod tests {
 
     fn load_core_softbody_presets() -> SoftbodyPresetsDef {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../plugins/core.oesm/records/actors/physics_humanoid.yaml");
+            .join("../../../plugins/core.oesm/records/physics/core_physics_humanoid.yaml");
         let doc: serde_yaml::Value =
             serde_yaml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         serde_yaml::from_value(doc["data"].clone()).unwrap()
