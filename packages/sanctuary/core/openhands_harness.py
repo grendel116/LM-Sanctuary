@@ -4705,11 +4705,14 @@ def run_coding_turn(
     current_uttr_requires_mutation = _requires_workspace_mutation(
         task_query.strip() or clean_task
     )
+    # A preflight decision (LLM-classified coding vs conversational) is authoritative:
+    # loose keyword matches must not override a "no implementation required" verdict,
+    # otherwise purely conversational replies get rejected for lacking an edit.
     requires_workspace_mutation = bool(
         eff_band == "coding"
         and not is_plan_turn
         and (
-            (preflight_requires_mutation or current_uttr_requires_mutation)
+            preflight_requires_mutation
             if has_preflight_decision
             else (
                 current_uttr_requires_mutation
@@ -4726,6 +4729,11 @@ def run_coding_turn(
             )
         )
     )
+    # Preflight "conversational" verdicts must also disarm the keyword-based
+    # workspace-action gate, so zero-tool-call conversational turns in coding
+    # band aren't nudged/rejected for missing edits (L5888/L5920 gates).
+    if has_preflight_decision and not preflight_requires_mutation:
+        requires_workspace_action = False
     if is_continuation and eff_band == "coding" and requires_workspace_mutation:
         turn_directive = (
             f"{turn_directive}\n\nIMPLEMENTATION CONTINUATION: The pinned objective requires "
