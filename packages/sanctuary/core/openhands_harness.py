@@ -24,9 +24,9 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from pydantic import Field, PrivateAttr, create_model, model_validator
+from pydantic import Field, PrivateAttr, create_model
 
 from openhands.sdk import LLM, Agent, AgentContext, Conversation, Tool, register_tool
 from openhands.sdk.context.view import View
@@ -664,6 +664,61 @@ def _path_within_roots(candidate: str, roots: Sequence[str]) -> bool:
     return False
 
 
+def _run_bounded_subprocess(
+    argv: Sequence[str],
+    cwd: str,
+    *,
+    timeout: float,
+    out_f: BinaryIO,
+    err_f: BinaryIO | None,
+    wait_grace: float = 3.0,
+    poll_interval: float = 0.15,
+    cancel_check: Callable[[], bool] | None = None,
+    on_spawn: Callable[[subprocess.Popen], None] | None = None,
+) -> tuple[subprocess.Popen, bool, bool]:
+    """Shared bounded subprocess runner for the [Subprocess Execution] helpers.
+
+    Spawns `argv` in `cwd`, polls until exit while checking `cancel_check`,
+    kills the process tree on cancel or timeout, and releases stdin.
+    Output bytes are read by the caller from the temp files it provided.
+    Returns (proc, cancelled, timed_out) so callers keep their own result
+    formats and deadlines ownership.
+    """
+    proc = subprocess.Popen(
+        list(argv),
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=out_f,
+        stderr=subprocess.STDOUT if err_f is None else err_f,
+        **lifecycle.group_popen_kwargs(),
+    )
+    if on_spawn is not None:
+        on_spawn(proc)
+
+    deadline = time.monotonic() + timeout
+    cancelled = False
+    timed_out = False
+    try:
+        while proc.poll() is None:
+            if cancel_check is not None and cancel_check():
+                cancelled = True
+                lifecycle.kill_process_tree(proc)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                lifecycle.kill_process_tree(proc)
+                break
+            time.sleep(poll_interval)
+        try:
+            proc.wait(timeout=wait_grace)
+        except Exception:
+            pass
+    finally:
+        if proc.poll() is None:
+            lifecycle.kill_process_tree(proc)
+    return proc, cancelled, timed_out
+
+
 class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation]):
     """In-process headless terminal executor using Git Bash (or POSIX bash) with persistent cwd."""
 
@@ -682,6 +737,15 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
         self._cancelled = cancelled_event or threading.Event()
         self._proc_lock = threading.Lock()
         self._active_proc: subprocess.Popen | None = None
+
+    def _set_active_proc(self, proc: subprocess.Popen) -> None:
+        with self._proc_lock:
+            self._active_proc = proc
+
+    def _clear_active_proc(self, proc: subprocess.Popen) -> None:
+        with self._proc_lock:
+            if self._active_proc is proc:
+                self._active_proc = None
 
     def interrupt(self) -> None:
         with self._proc_lock:
@@ -770,50 +834,30 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
             uniq_pkg = list(dict.fromkeys([*pkg_dirs, *(p for p in cur_py_path.split(os.pathsep) if p)]))
             proc_env["PYTHONPATH"] = os.pathsep.join(uniq_pkg)
 
-        deadline = time.monotonic() + eff_timeout
-        cancelled = False
-        timed_out = False
+        try:
+            from sanctuary.runners.runner import cancelled_sessions
+        except Exception:
+            cancelled_sessions = set()
+
+        def _cancel_check() -> bool:
+            return bool(self._cancelled.is_set() or (
+                self._session_id and self._session_id in cancelled_sessions
+            ))
+
         with tempfile.TemporaryFile() as out_f:
-            proc = subprocess.Popen(
-                shell_argv + [wrapped],
-                cwd=self._cwd,
-                env=proc_env,
-                stdin=subprocess.DEVNULL,
-                stdout=out_f,
-                stderr=subprocess.STDOUT,
-                **lifecycle.group_popen_kwargs(),
-            )
-            with self._proc_lock:
-                self._active_proc = proc
-
             try:
-                from sanctuary.runners.runner import cancelled_sessions
-            except Exception:
-                cancelled_sessions = set()
-
-            try:
-                while proc.poll() is None:
-                    if self._cancelled.is_set() or (
-                        self._session_id and self._session_id in cancelled_sessions
-                    ):
-                        cancelled = True
-                        lifecycle.kill_process_tree(proc)
-                        break
-                    if time.monotonic() >= deadline:
-                        timed_out = True
-                        lifecycle.kill_process_tree(proc)
-                        break
-                    time.sleep(0.15)
-                if proc.poll() is None:
-                    lifecycle.kill_process_tree(proc)
-                try:
-                    proc.wait(timeout=3)
-                except Exception:
-                    pass
+                proc, cancelled, timed_out = _run_bounded_subprocess(
+                    [*shell_argv, wrapped],
+                    self._cwd,
+                    timeout=eff_timeout,
+                    out_f=out_f,
+                    err_f=None,
+                    poll_interval=0.15,
+                    cancel_check=_cancel_check,
+                    on_spawn=self._set_active_proc,
+                )
             finally:
-                with self._proc_lock:
-                    if self._active_proc is proc:
-                        self._active_proc = None
+                self._clear_active_proc(proc)
 
             out_f.seek(0)
             raw_out = out_f.read()
@@ -958,39 +1002,22 @@ def _run_bounded_git(
     except Exception:
         cancelled_sessions = set()
 
-    deadline = time.monotonic() + max(1.0, float(timeout))
-    cancelled = False
-    timed_out = False
+    def _cancel_check() -> bool:
+        return bool((cancelled_event is not None and cancelled_event.is_set()) or (
+            session_id and session_id in cancelled_sessions
+        ))
 
     with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
-        proc = subprocess.Popen(
+        proc, cancelled, timed_out = _run_bounded_subprocess(
             ["git", *args],
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=out_f,
-            stderr=err_f,
-            **lifecycle.group_popen_kwargs(),
+            cwd,
+            timeout=max(1.0, float(timeout)),
+            out_f=out_f,
+            err_f=err_f,
+            wait_grace=2.0,
+            poll_interval=0.05,
+            cancel_check=_cancel_check,
         )
-        try:
-            while proc.poll() is None:
-                if (cancelled_event is not None and cancelled_event.is_set()) or (
-                    session_id and session_id in cancelled_sessions
-                ):
-                    cancelled = True
-                    lifecycle.kill_process_tree(proc)
-                    break
-                if time.monotonic() >= deadline:
-                    timed_out = True
-                    lifecycle.kill_process_tree(proc)
-                    break
-                time.sleep(0.05)
-            try:
-                proc.wait(timeout=2)
-            except Exception:
-                pass
-        finally:
-            if proc.poll() is None:
-                lifecycle.kill_process_tree(proc)
 
         out_f.seek(0)
         err_f.seek(0)
@@ -4692,7 +4719,6 @@ def run_coding_turn(
     )
     persisted_handoff = (coding_meta or {}).get("last_coding_turn") or {}
     persisted_direction = str(persisted_handoff.get("latest_direction") or "")
-    persisted_progress = str(persisted_handoff.get("technical_summary") or "")
     coding_preflight = (coding_meta or {}).get("coding_preflight") or {}
     has_preflight_decision = (
         isinstance(coding_preflight, dict)
