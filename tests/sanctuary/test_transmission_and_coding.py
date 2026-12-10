@@ -355,6 +355,31 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         self._final_patcher.stop()
         self._preflight_patcher.stop()
 
+    def test_local_request_reports_loaded_model(self) -> None:
+        runner = BaseProgramRunner.__new__(BaseProgramRunner)
+        session_id = "local_model_status"
+        openhands_harness._set_session_harness_state(session_id, "starting", phase="preflight", model="")
+        seen = []
+
+        async def post(*args, **kwargs):
+            with tools_mod.session_tool_calls_lock:
+                seen.append(tools_mod.session_harness_states[session_id]["model"])
+            return mock.Mock(status_code=200)
+
+        client = mock.Mock()
+        client.post = post
+        try:
+            with (
+                mock.patch("sanctuary.adapters.vram_orchestrator.start_llm_async", new=AsyncMock(return_value=True)),
+                mock.patch("sanctuary.runners.local_server.get_loaded_model_name", return_value="loaded-model.gguf"),
+                mock.patch("sanctuary.runners.runner.get_http_client", return_value=client),
+            ):
+                asyncio.run(runner._post_llm_request("http://local", {}, {}, session_id=session_id))
+            self.assertEqual(seen, ["loaded-model.gguf"])
+        finally:
+            with tools_mod.session_tool_calls_lock:
+                tools_mod.session_harness_states.pop(session_id, None)
+
     def test_in_process_openhands_coding_loop_via_mock_v1(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="runner_oh_e2e_"))
         target = tmp / "hello.py"
@@ -642,8 +667,9 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="baton_e2e_"))
         target = tmp / "calc.py"
         target.write_text("VAL = 1\n", encoding="utf-8")
-        mode = {"name": "kickdown"}
+        mode = {"name": "kickdown", "session": "baton_kick"}
         seen_models: list[str] = []
+        seen_active_models: list[str] = []
 
         class MockBatonHandler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -653,6 +679,8 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0") or "0")
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 seen_models.append(str(body.get("model") or ""))
+                with tools_mod.session_tool_calls_lock:
+                    seen_active_models.append(tools_mod.session_harness_states[mode["session"]]["model"])
                 step = len(seen_models)
                 if mode["name"] == "kickdown":
                     if step in (1, 2):
@@ -749,9 +777,12 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 )
                 self.assertIn("Recovered on deep model", out1)
                 self.assertEqual(seen_models[:3], ["glm-5.3-flash", "glm-5.3-flash", "glm-5.3"])
+                self.assertEqual(seen_active_models[:3], seen_models[:3])
 
                 seen_models.clear()
+                seen_active_models.clear()
                 mode["name"] = "handoff"
+                mode["session"] = "baton_auto_stay"
                 out_auto, _ = openhands_harness.run_turn(
                     "Update VAL to 2",
                     session_id="baton_auto_stay",
@@ -762,8 +793,11 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 )
                 self.assertIn("Finished on fast executor", out_auto)
                 self.assertEqual(seen_models[:2], ["glm-5.3", "glm-5.3-flash"])
+                self.assertEqual(seen_active_models[:2], seen_models[:2])
 
                 seen_models.clear()
+                seen_active_models.clear()
+                mode["session"] = "baton_hand"
                 target.write_text("VAL = 1\n", encoding="utf-8")
                 ps.write_text(
                     json.dumps({
@@ -786,6 +820,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 )
                 self.assertIn("Finished on fast executor", out2)
                 self.assertEqual(seen_models[:2], ["glm-5.3", "glm-5.3-flash"])
+                self.assertEqual(seen_active_models[:2], seen_models[:2])
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1560,6 +1595,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={"routing_policy": "auto", "api_key": "sk-test"}),
             mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
             mock.patch("sanctuary.core.openhands_harness.run_turn", side_effect=_fake_run_turn),
+            mock.patch("sanctuary.core.openhands_harness._set_session_harness_state") as state_updates,
         ):
             asyncio.run(
                 runner._execute_local_llm_loop(
@@ -1573,6 +1609,7 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 )
             )
 
+        state_updates.assert_any_call("s_cont", "starting", phase="coding", model="", detail="Checklist complete.")
         self.assertEqual(len(captured_oh), 1)
         inst = captured_oh[0]["instruction"]
         self.assertEqual(captured_oh[0]["tool_band"], "coding")
@@ -1837,6 +1874,28 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             captured_oh[0]["coding_meta"]["last_coding_turn"]["technical_summary"],
         )
 
+        report = "I had to stop after reaching the step limit. I did not complete a workspace edit."
+
+        def _interrupted_run(instruction: str, **kwargs):
+            kwargs["checkpoint_sink"]["run_report"] = {"user_report": report}
+            return report, []
+
+        self._final_mock.reset_mock()
+        with (
+            mock.patch("sanctuary.core.v1_client.get_v1_settings", return_value={"routing_policy": "auto", "api_key": "sk-test"}),
+            mock.patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value=""),
+            mock.patch("sanctuary.core.openhands_harness.run_turn", side_effect=_interrupted_run),
+        ):
+            result, _, _ = asyncio.run(
+                runner._execute_local_llm_loop(
+                    session_id="s_tech", adapter=_StubAdapter(), model="",
+                    inversion_directive="", rag_context="",
+                    new_message_text="Make the base slightly wider.", invocation_id="inv_stop",
+                )
+            )
+        self.assertEqual(result, report)
+        self._final_mock.assert_not_awaited()
+
     def test_persona_coding_preflight_is_validated_and_drives_handoff(self) -> None:
         parsed = BaseProgramRunner._parse_coding_preflight(
             json.dumps({
@@ -1925,6 +1984,12 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         )
         runner._post_llm_request.return_value = response
 
+        def fail_cloud(*args, **kwargs):
+            self.assertEqual(kwargs["model"], "cloud-fast")
+            with tools_mod.session_tool_calls_lock:
+                self.assertEqual(tools_mod.session_harness_states["fallback_preflight"]["model"], "cloud-fast")
+            raise RuntimeError("HTTP 401 Unauthorized")
+
         with (
             mock.patch(
                 "sanctuary.core.program_config.compile_runtime_instructions",
@@ -1932,8 +1997,13 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             ),
             mock.patch(
                 "sanctuary.core.v1_client.chat_completion_step",
-                side_effect=RuntimeError("HTTP 401 Unauthorized"),
+                side_effect=fail_cloud,
             ),
+            mock.patch("sanctuary.core.v1_client.resolve_v1_tier_model", return_value="cloud-fast"),
+            mock.patch.object(
+                openhands_harness, "_set_session_harness_state",
+                wraps=openhands_harness._set_session_harness_state,
+            ) as state_updates,
         ):
             result = asyncio.run(
                 build_preflight(
@@ -1968,7 +2038,11 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         state = tools_mod.session_harness_states["fallback_preflight"]
         self.assertEqual(state["state"], "starting")
         self.assertEqual(state["phase"], "preflight")
-        self.assertIn("Edit friendly_sandbox.rhai", state["detail"])
+        self.assertEqual(state["detail"], "Checklist complete.")
+        self.assertEqual(
+            [call.kwargs["detail"] for call in state_updates.call_args_list],
+            ["Planning on cloud.", "Cloud unavailable. Planning locally.", "Checklist complete."],
+        )
 
     def test_persona_coding_preflight_repairs_invalid_local_json(self) -> None:
         build_preflight = self._preflight_patcher.temp_original
@@ -1999,9 +2073,15 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             ),
         ])
 
-        with mock.patch(
-            "sanctuary.core.program_config.compile_runtime_instructions",
-            return_value="full persona",
+        with (
+            mock.patch(
+                "sanctuary.core.program_config.compile_runtime_instructions",
+                return_value="full persona",
+            ),
+            mock.patch.object(
+                openhands_harness, "_set_session_harness_state",
+                wraps=openhands_harness._set_session_harness_state,
+            ) as state_updates,
         ):
             result = asyncio.run(
                 build_preflight(
@@ -2016,6 +2096,10 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
 
         self.assertEqual(result, payload)
         self.assertEqual(runner._post_llm_request.await_count, 2)
+        self.assertEqual(
+            [call.kwargs["detail"] for call in state_updates.call_args_list],
+            ["Planning locally.", "Formatting checklist.", "Checklist complete."],
+        )
 
     def test_coding_final_uses_full_persona_without_changing_facts(self) -> None:
         build_final = self._final_patcher.temp_original

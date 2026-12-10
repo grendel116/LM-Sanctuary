@@ -23,6 +23,7 @@
   - `packages/oasis/{routes/oasis.py, anim_io.py, forge3d.py, slm_sidecar.py}` & `packages/oasis/web/` (`app/oasis.js`, `panels/`, `renderer/`, `state/oasisStore.js`)
 - **`data/`, `dist/`, `android/`, `scripts/`, `tests/`:**
   - `data/{vault,sanctuary,browser,oasis}/` — gitignored runtime vaults (`sanctuary.kdbx`, `accounts.sqlite3`), model weights, `llama-bin`, compiled `world.opak`, logs, certs, Gecko/WebView2 profiles
+  - Coding metrics and debug run traces are written to `data/sanctuary/logs/sanctuary_harness.log`. Debug entries (`kind: debug_run`) carry error traces, including prompts, tool arguments, the working model's final response, and the same factual result shown to the user, alongside the plain run summaries in the same file. Keep these private logs off shared or synced storage. Windows trace directories are restricted to the current account and require a local fixed drive.
   - `dist/{web,browser}/` — gitignored Vite web bundle (`npm.cmd run build`) and packaged Gecko desktop binaries
   - `capacitor.config.ts` (`webDir: 'dist/web'`), `android/`, `scripts/{buildWeb.js, buildAndroid.js}`, `tests/{mocks,shell,sanctuary,browser,fediverse,oasis}/`
 

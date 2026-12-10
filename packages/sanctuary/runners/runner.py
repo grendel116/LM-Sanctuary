@@ -663,6 +663,21 @@ class BaseProgramRunner:
         if not server_ready:
             raise RuntimeError(f"Local LLM server is offline or failed to start (model: {target_model or 'default'}). Check logs/llama_server.log for details.")
 
+        if session_id:
+            from sanctuary.tools import tools as tools_mod
+
+            with tools_mod.session_tool_calls_lock:
+                harness_state = tools_mod.session_harness_states.get(session_id, {})
+                show_model = (
+                    harness_state.get("phase") in ("preflight", "coding")
+                    and harness_state.get("state") in ("starting", "running", "settling")
+                )
+            if show_model:
+                from sanctuary.core.openhands_harness import _set_session_harness_model
+                from sanctuary.runners.local_server import get_loaded_model_name
+
+                _set_session_harness_model(session_id, get_loaded_model_name() or "")
+
         start_time = time.time()
         max_retry_time, retry_interval = 180.0, 2.0
 
@@ -829,7 +844,7 @@ class BaseProgramRunner:
         use_local: bool,
     ) -> dict:
         from sanctuary.core import program_config, v1_client
-        from sanctuary.core.openhands_harness import _set_session_harness_state
+        from sanctuary.core.openhands_harness import _set_session_harness_model, _set_session_harness_state
 
         visible = [
             message
@@ -904,6 +919,7 @@ class BaseProgramRunner:
                 target_model = active_model
             if target_model:
                 payload["model"] = target_model
+            _set_session_harness_model(session_id, "")
             response = await self._post_llm_request(
                 LOCAL_SERVER_URL,
                 payload,
@@ -923,16 +939,19 @@ class BaseProgramRunner:
             session_id,
             "starting",
             phase="preflight",
+            model="",
             detail=(
-                "Planning locally with the full persona."
+                "Planning locally."
                 if use_local
-                else "Preparing an implementation checklist with the persona cloud model."
+                else "Planning on cloud."
             ),
         )
         if use_local:
             raw = await _request_local_preflight()
         else:
             try:
+                cloud_model = v1_client.resolve_v1_tier_model(tier="fast")
+                _set_session_harness_model(session_id, cloud_model)
                 result = await asyncio.get_running_loop().run_in_executor(
                     None,
                     lambda: v1_client.chat_completion_step(
@@ -941,6 +960,7 @@ class BaseProgramRunner:
                             {"role": "user", "content": prompt},
                         ],
                         tier="fast",
+                        model=cloud_model,
                         max_tokens=700,
                         temperature=0.2,
                     ),
@@ -952,7 +972,7 @@ class BaseProgramRunner:
                         session_id,
                         "starting",
                         phase="preflight",
-                        detail="Formatting the implementation checklist.",
+                        detail="Formatting checklist.",
                     )
                     repaired = await _request_local_preflight(raw)
                     parsed = self._parse_coding_preflight(repaired)
@@ -962,7 +982,7 @@ class BaseProgramRunner:
                     session_id,
                     "starting",
                     phase="preflight",
-                    detail=f"Next: {parsed['next_action']}",
+                    detail="Checklist complete.",
                 )
                 return parsed
             except Exception as cloud_exc:
@@ -975,7 +995,7 @@ class BaseProgramRunner:
                     session_id,
                     "starting",
                     phase="preflight",
-                    detail="Cloud checklist unavailable. Preparing the checklist locally.",
+                    detail="Cloud unavailable. Planning locally.",
                 )
                 try:
                     raw = await _request_local_preflight()
@@ -989,7 +1009,7 @@ class BaseProgramRunner:
                 session_id,
                 "starting",
                 phase="preflight",
-                detail="Formatting the implementation checklist.",
+                detail="Formatting checklist.",
             )
             repaired = await _request_local_preflight(raw)
             parsed = self._parse_coding_preflight(repaired)
@@ -999,7 +1019,7 @@ class BaseProgramRunner:
             session_id,
             "starting",
             phase="preflight",
-            detail=f"Next: {parsed['next_action']}",
+            detail="Checklist complete.",
         )
         return parsed
 
@@ -1070,7 +1090,8 @@ class BaseProgramRunner:
             session_id,
             "settling",
             phase="coding",
-            detail="Presenting the completed work in the full persona.",
+            detail="Presenting result.",
+            model="",
         )
         try:
             response = await self._post_llm_request(
@@ -1551,29 +1572,17 @@ class BaseProgramRunner:
             saver = getattr(self, "_save_session_to_disk", None)
             if callable(saver):
                 saver(session_id)
-            if coding_gear != "local" and not cloud_reason:
-                deep_model = str(
-                    cloud_cfg.get("default_model")
-                    or cloud_cfg.get("openhands_model")
-                    or "deep model"
-                )
-                _set_session_harness_state(
-                    session_id,
-                    "starting",
-                    phase="coding",
-                    detail=f"Checklist ready. Running on Cloud ({deep_model}).",
-                )
-            else:
-                _set_session_harness_state(
-                    session_id,
-                    "starting",
-                    phase="coding",
-                    detail=(
-                        f"Cloud unavailable ({cloud_reason}). Running locally."
-                        if cloud_reason and transmission.routing_policy != "local_only"
-                        else "Checklist ready locally. Running locally."
-                    ),
-                )
+            _set_session_harness_state(
+                session_id,
+                "starting",
+                phase="coding",
+                model="",
+                detail=(
+                    f"Cloud unavailable ({cloud_reason}). Running locally."
+                    if cloud_reason and transmission.routing_policy != "local_only"
+                    else "Checklist complete."
+                ),
+            )
         eff_directive = (
             f"{turn_directive}\n\n{shift.directive}".strip()
             if shift.directive and turn_directive
@@ -1596,7 +1605,9 @@ class BaseProgramRunner:
             clean_req = str(new_message_text or "").strip()
             is_rev_turn = bool(transmission.prior_coding_turn and not is_plan_turn and shift.tool_band == "coding")
 
-            oh_max_iters = 50 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
+            # Coding turns run uncapped in the harness (0 disables step/tool limits);
+            # assistant turns keep their small budgets.
+            oh_max_iters = 0 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
 
             def _on_oh_progress(tc_pairs: list[dict]) -> None:
                 adapter.append_assistant_message("", all_tool_calls + tc_pairs, invocation_id, intermediate=True, speaker_id=speaker_id)
@@ -1661,7 +1672,8 @@ class BaseProgramRunner:
                         session_id,
                         "starting",
                         phase="coding",
-                        detail="Cloud coding unavailable; shifted to local.",
+                        detail="Cloud unavailable. Running locally.",
+                        model="",
                     )
                     final_response_text, oh_tool_calls = await loop.run_in_executor(
                         None,
@@ -1722,7 +1734,9 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if (
+            if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
+                pass
+            elif (
                 shift.phase == "coding"
                 and final_response_text
                 and not final_response_text.startswith("Error:")

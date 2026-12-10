@@ -8,19 +8,19 @@ os.environ.setdefault("OPENHANDS_SUPPRESS_BANNER", "1")
 os.environ.setdefault("OH_TELEMETRY_CONSENT", "false")
 
 import contextvars
+import csv
 import difflib
 import fnmatch
 import json
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import uuid
-from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections import OrderedDict, deque
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -117,6 +117,20 @@ _CMD_LOG_FILTER_TOKENS = (
     "traceback",
     "passed",
     "failed",
+)
+_INTENT_COMPLETE_MARKERS = (
+    "intent complete:",
+    "intents complete:",
+    "intent wrapped:",
+    "intent done:",
+)
+_INTENT_TURN_PROMPT = (
+    "Track your work as a chain of named intents. "
+    "Open with your current intent on its own line, named in Sebile's first-person "
+    "program voice: `Intent A: <short first-person vow of work>.` "
+    "Advance letters in order (A, B, C ...) as the work moves. "
+    "When an intent's work is verified, mark it on its own line: `Intent complete: <same words>.` "
+    "The harness reads only these intent lines to record progress. Keep each intent short and concrete."
 )
 _PROJECT_SETTINGS_PATH = os.path.join(SANCTUARY_DIR, "variables", "project_settings.json")
 
@@ -502,6 +516,7 @@ class StateVectorCondenser(CondenserBase):
     keep_first: int = Field(default=2, ge=0)
     objective: str = ""
     recent_vectors: list[str] = Field(default_factory=list)
+    recent_reads: dict[str, str] = Field(default_factory=dict)
     seen_vector_event_ids: set[str] = Field(default_factory=set)
 
     def _extract_action_vectors(self, view: View) -> None:
@@ -521,6 +536,8 @@ class StateVectorCondenser(CondenserBase):
                 action = action_event.action
                 obs = event.observation
                 if action.command != "view" and isinstance(obs, FileEditorObservation):
+                    if not obs.is_error:
+                        self.recent_reads.clear()
                     path = str(obs.path or action.path or "").replace("\\", "/")
                     detail = (
                         "FAILED"
@@ -533,6 +550,8 @@ class StateVectorCondenser(CondenserBase):
                 obs = event.observation
                 if isinstance(obs, TerminalObservation):
                     command = " ".join(str(action.command or "").split()).replace("`", "'")
+                    if not obs.is_error and not _is_readonly_shell_cmd(command):
+                        self.recent_reads.clear()
                     failure_count = _command_failure_count(obs.text)
                     failure_suffix = (
                         f" ({failure_count} failed)" if failure_count is not None else ""
@@ -541,6 +560,30 @@ class StateVectorCondenser(CondenserBase):
                         f"[CMD] `{command}` -> EXIT: {obs.exit_code}{failure_suffix} "
                         f"| REF: {event.id}"
                     )
+            tool_name = str(action_event.tool_name or "")
+            if (
+                not getattr(event.observation, "is_error", False)
+                and (
+                    (tool_name == "file_editor" and getattr(action_event.action, "command", "") == "view")
+                    or tool_name in ("grep", "glob")
+                )
+            ):
+                args = _summarize_action_args(tool_name, action_event.action)
+                key = _action_signature(tool_name, args)
+                result = _compact_context_text(_extract_observation_text(event), limit=500)
+                thought = " ".join(
+                    part.text for part in action_event.thought if isinstance(part, TextContent)
+                )
+                thought = _compact_context_text(thought[-300:], limit=300)
+                detail = f"[READ] {tool_name} {json.dumps(args, ensure_ascii=False)} | REF: {event.id} | {result}"
+                if thought:
+                    detail += f" | MODEL NOTE (unverified): {thought}"
+                self.recent_reads.pop(key, None)
+                self.recent_reads[key] = detail
+                # shortcut: retain 16 recent reads; revisit if long tasks need a larger evidence index.
+                while len(self.recent_reads) > 16:
+                    self.recent_reads.pop(next(iter(self.recent_reads)))
+                self.seen_vector_event_ids.add(event.id)
             if vector is not None:
                 self.seen_vector_event_ids.add(event.id)
                 self.recent_vectors.append(vector)
@@ -571,11 +614,14 @@ class StateVectorCondenser(CondenserBase):
     def _state_text(self) -> str:
         objective = self.objective or "[No initial user objective available]"
         vectors = "\n".join(f"- {vector}" for vector in self.recent_vectors) or "- (none)"
+        reads = "\n".join(f"- {read}" for read in self.recent_reads.values()) or "- (none)"
         return (
             "=== GOAL STATE ===\n"
             f"OBJECTIVE: {objective}\n"
             "RECENT VECTORS:\n"
-            f"{vectors}"
+            f"{vectors}\n"
+            "RECENT EXPLORATION (model notes are unverified):\n"
+            f"{reads}"
         )
 
     def _pin_state(self, view: View) -> View:
@@ -2148,7 +2194,6 @@ _OASIS_CLI_READONLY_SUBCMDS = frozenset({
 })
 
 _HARNESS_LOG_PATH = str(SANCTUARY_DATA_DIR / "logs" / "sanctuary_harness.log")
-_DEFAULT_HARNESS_LOG_PATH = _HARNESS_LOG_PATH
 _HARNESS_LOG_MAX_BYTES = 1024 * 1024
 _HARNESS_LOG_BACKUPS = 3
 _HARNESS_LOG_LOCK = threading.Lock()
@@ -2850,6 +2895,9 @@ def build_openhands_llms(
         "supports_responses_api": False,
         "supports_reasoning_effort": deep_re is not None,
     }
+    is_glm_deep = "glm" in (raw_deep or "").lower()
+    deep_extra = {"thinking": {"type": "enabled", "clear_thinking": False}} if is_glm_deep else {}
+    deep_temp = 1.0 if (is_glm_deep and (temperature is None or temperature < 0.6)) else temperature
 
     deep_llm = LLM(
         usage_id="deep_llm",
@@ -2860,9 +2908,10 @@ def build_openhands_llms(
         stream=False,
         max_input_tokens=deep_info["context_tokens"],
         max_output_tokens=None if deep_info.get("output_uncapped") else deep_info["max_output_tokens"],
-        temperature=temperature,
+        temperature=deep_temp,
         reasoning_effort=deep_re,
         capability_overrides=deep_caps,
+        litellm_extra_body=deep_extra,
         timeout=_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS,
         num_retries=0,
         log_completions_to_file=False,
@@ -2877,6 +2926,9 @@ def build_openhands_llms(
             "supports_responses_api": False,
             "supports_reasoning_effort": fast_re is not None,
         }
+        is_glm_fast = "glm" in (raw_fast or "").lower()
+        fast_extra = {"thinking": {"type": "enabled", "clear_thinking": False}} if is_glm_fast else {}
+        fast_temp = 1.0 if (is_glm_fast and (temperature is None or temperature < 0.6)) else temperature
         fast_llm = LLM(
             usage_id="fast_llm",
             model=fast_litellm,
@@ -2886,15 +2938,17 @@ def build_openhands_llms(
             stream=False,
             max_input_tokens=fast_info["context_tokens"],
             max_output_tokens=None if fast_info.get("output_uncapped") else fast_info["max_output_tokens"],
-            temperature=temperature,
+            temperature=fast_temp,
             reasoning_effort=fast_re,
             capability_overrides=fast_caps,
+            litellm_extra_body=fast_extra,
             timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
             num_retries=0,
             log_completions_to_file=False,
         )
     else:
         fast_llm = deep_llm
+
 
     vision_litellm = (cfg.get("vision_litellm_model") or "").strip()
     if eff_gear == "vision" and vision_litellm:
@@ -3874,18 +3928,38 @@ def _set_session_harness_state(
     *,
     detail: str = "",
     phase: str = "coding",
+    model: str | None = None,
+    intent: str | None = None,
 ) -> None:
     if not session_id:
         return
     from sanctuary.tools import tools as tools_mod
 
     with tools_mod.session_tool_calls_lock:
+        previous = tools_mod.session_harness_states.get(session_id, {})
         tools_mod.session_harness_states[session_id] = {
             "state": state,
             "detail": detail[:120],
             "phase": str(phase or "coding")[:24],
+            "model": previous.get("model", "") if model is None else model,
+            "intent": previous.get("intent", "") if intent is None else str(intent)[:120],
             "updated_at": time.time(),
         }
+
+
+def _set_session_harness_model(session_id: str | None, model: str) -> None:
+    if not session_id:
+        return
+    from sanctuary.tools import tools as tools_mod
+
+    name = str(model or "").strip()
+    if name.startswith("openai/"):
+        name = name[len("openai/"):]
+    with tools_mod.session_tool_calls_lock:
+        current = tools_mod.session_harness_states.get(session_id)
+        if current is not None:
+            current["model"] = name
+            current["updated_at"] = time.time()
 
 
 def steer_active_run(session_id: str, message: str) -> bool:
@@ -4115,11 +4189,270 @@ def _resolve_harness_log_target(log_path: str | None) -> Path:
     env_override = os.environ.get("SANCTUARY_HARNESS_LOG_PATH", "").strip()
     if env_override:
         return Path(env_override)
-    if _HARNESS_LOG_PATH != _DEFAULT_HARNESS_LOG_PATH:
-        return Path(_HARNESS_LOG_PATH)
-    if "unittest" in sys.modules or "pytest" in sys.modules:
-        return Path(tempfile.gettempdir()) / "sanctuary_harness_unittest.log"
     return Path(_HARNESS_LOG_PATH)
+
+
+_HARDEN_LOCK = threading.Lock()
+_HARDENED_LOG_PATHS: set[str] = set()
+
+
+def _harden_harness_log_file(path: Path) -> Path:
+    """Keep the harness log on the local fixed drive and locked to the current user (once per process)."""
+    key = str(path.resolve())
+    with _HARDEN_LOCK:
+        if key in _HARDENED_LOG_PATHS:
+            return path
+        if os.name == "nt":
+            import ctypes
+
+            drive = path.resolve().anchor
+            if not drive or ctypes.windll.kernel32.GetDriveTypeW(drive) != 3:
+                raise OSError("Harness logs require a local fixed drive")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "nt":
+            if not path.exists():
+                path.touch()
+            identity = subprocess.run(
+                ["whoami", "/user", "/fo", "csv", "/nh"],
+                check=True, capture_output=True, text=True,
+            )
+            sid = next(csv.reader(identity.stdout.splitlines()))[1]
+            # (OI)(CI) flags only propagate to children; on a file they grant nothing.
+            # Files need a plain (F) grant or /inheritance:r strips all real access.
+            grant = f"*{sid}:F" if path.is_file() else f"*{sid}:(OI)(CI)F"
+            subprocess.run(
+                ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+                check=True, capture_output=True, text=True,
+            )
+        else:
+            path.parent.chmod(0o700)
+        _HARDENED_LOG_PATHS.add(key)
+    return path
+
+
+def _write_harness_debug(
+    run_report: dict[str, Any],
+    events: list[dict[str, Any]],
+    *,
+    log_path: str | None = None,
+) -> Path:
+    """Append the full run debug record (report + events) as one entry in the single harness log file."""
+    target = _harden_harness_log_file(_resolve_harness_log_target(log_path))
+    entry = {
+        **run_report,
+        "kind": "debug_run",
+        "logged_at": int(time.time()),
+        "events": events,
+    }
+    with _HARNESS_LOG_LOCK:
+        _rotate_harness_log(target)
+        with target.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+    return target
+
+
+def _working_model_report(events: list[dict[str, Any]]) -> str:
+    for event in reversed(events):
+        if event.get("kind") == "MessageEvent" and event.get("source") == "agent":
+            message = event.get("llm_message") or {}
+            text = "\n".join(
+                str(part.get("text") or "")
+                for part in message.get("content") or ()
+                if isinstance(part, dict)
+            ).strip()
+            if text:
+                return text
+        if event.get("kind") == "ActionEvent" and event.get("tool_name") == "finish":
+            action = event.get("action") or {}
+            text = str(action.get("message") or "").strip()
+            if text:
+                return text
+    return ""
+
+
+def _parse_intent_line(line: str) -> tuple[str, str] | None:
+    """Read one model line as an intent marker. Zero regex.
+
+    Returns ("started" or "complete", the intent's name) for intent lines, None otherwise.
+    """
+    text = line.strip()
+    while text.startswith("*"):
+        text = text[1:].lstrip()
+    while text.endswith("*"):
+        text = text[:-1].rstrip()
+    low = text.lower()
+    for marker in _INTENT_COMPLETE_MARKERS:
+        if low.startswith(marker):
+            name = text[len(marker):].strip().rstrip(".").strip()
+            return ("complete", name) if name else None
+    if not low.startswith("intent "):
+        return None
+    rest = text[len("intent "):].strip()
+    if len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":":
+        name = rest[2:].strip().rstrip(".").strip()
+        if name:
+            return ("started", name)
+    return None
+
+
+def _iter_agent_text_lines(events: list[dict[str, Any]]) -> Iterator[str]:
+    """Yield agent-authored text, one line at a time, in event order (messages, then finish actions)."""
+    for event in events:
+        if event.get("kind") == "MessageEvent" and event.get("source") == "agent":
+            message = event.get("llm_message") or {}
+            for part in message.get("content") or ():
+                if not isinstance(part, dict):
+                    continue
+                blob = str(part.get("text") or "")
+                if blob:
+                    yield from blob.splitlines()
+        elif event.get("kind") == "ActionEvent" and event.get("tool_name") == "finish":
+            action = event.get("action") or {}
+            blob = str(action.get("message") or "")
+            if blob:
+                yield from blob.splitlines()
+
+
+def _extract_intent_chain(events: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Ordered intent chain the model voiced: started, completed, and still-current intents."""
+    started: list[str] = []
+    completed: list[str] = []
+    for line in _iter_agent_text_lines(events):
+        parsed = _parse_intent_line(line)
+        if parsed is None:
+            continue
+        state, name = parsed
+        if state == "started":
+            if not any(name.lower() == open_name.lower() for open_name in started):
+                started.append(name)
+        elif not any(name.lower() == done_name.lower() for done_name in completed):
+            completed.append(name)
+    current = [
+        name
+        for name in started
+        if not any(name.lower() == done_name.lower() for done_name in completed)
+    ]
+    return {"started": started, "completed": completed, "current": current}
+
+
+def _strip_intent_lines(text: str) -> str:
+    """Drop `Intent A:` / `Intent complete:` marker lines from user-facing text.
+
+    The live `Working -` label reads the chain from tracker events, so these
+    bookkeeping lines never need to reach the final response Davy reads.
+    """
+    if not text:
+        return text
+    kept: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip().lower()
+        if not line:
+            kept.append(raw_line)
+            continue
+        if any(line.startswith(marker) for marker in _INTENT_COMPLETE_MARKERS):
+            continue
+        if (
+            line.startswith("intent ")
+            and len(line) >= 9
+            and "a" <= line[7] <= "z"
+            and line[8] == ":"
+        ):
+            continue
+        kept.append(raw_line)
+    stripped = "\n".join(kept).strip()
+    return stripped if stripped else text
+
+
+def _update_intent_state(tr: "_TurnTracker", event: Any) -> None:
+    """Live-update the intent chain from one agent event (message or finish action).
+
+    Runs the same zero-regex parsers as `_extract_intent_chain`, so the live
+    tracker and the end-of-run turn report can never drift apart.
+    """
+    if not hasattr(event, "model_dump"):
+        return
+    try:
+        dumped = event.model_dump(mode="json", exclude_none=True)
+    except Exception:
+        return
+    if not isinstance(dumped, dict):
+        return
+    done_lower = [name.lower() for name in tr.intents_complete]
+    for line in _iter_agent_text_lines([dumped]):
+        parsed = _parse_intent_line(line)
+        if parsed is None:
+            continue
+        state, name = parsed
+        if state == "started":
+            if name.lower() not in done_lower:
+                tr.current_intent = name
+            continue
+        if name.lower() not in done_lower:
+            done_lower.append(name.lower())
+            tr.intents_complete.append(name)
+        if name.lower() == tr.current_intent.lower():
+            tr.current_intent = ""
+
+
+def _interrupted_run_report(
+    reason: str, *, turns: int, tool_calls: int, mutated_files: Sequence[str], has_mutated_files: bool,
+    is_plan_turn: bool = False, plan: str = "", intents_complete: Sequence[str] = (),
+) -> tuple[str, str]:
+    """(spoken, factual) split: Sebile's voice for the user, plain facts for the log."""
+    spoken_by_reason = {
+        "goal_complete": "I finished the goal",
+        "deadlock": "I had to stop because I was stuck with no new progress",
+        "cancelled": "You stopped the run, so I paused it and kept everything as it was",
+        "timeout": "I had to stop because my model timed out",
+        "tool_limit": "I had to stop after reaching the tool-call limit",
+        "step_limit": "I had to stop after reaching the step limit",
+        "step_or_tool_limit": "I had to stop after reaching the step limit",
+        "repeated_action_loop": "I had to stop because I kept repeating tool calls",
+    }
+    factual_by_reason = {
+        "goal_complete": "goal complete",
+        "deadlock": "stopped on deadlock",
+        "cancelled": "stopped on user cancellation; workspace preserved, no revert",
+        "timeout": "stopped on model timeout",
+        "tool_limit": "stopped at hard tool-call limit",
+        "step_limit": "stopped at step limit",
+        "step_or_tool_limit": "stopped at step limit",
+        "repeated_action_loop": "stopped on repeated action loop",
+    }
+    facts = [f"{factual_by_reason.get(reason, 'stopped: ' + reason)} ({turns} turns, {tool_calls} tool calls)."]
+    spoken = [
+        f"{spoken_by_reason.get(reason, 'I had to stop (' + reason + ')')} "
+        f"({turns} turns, {tool_calls} tool calls)."
+    ]
+    if intents_complete:
+        facts.append(f"Intents complete: {', '.join(intents_complete)}.")
+        spoken.append(f"Intents I wrapped up: {', '.join(intents_complete)}.")
+    if is_plan_turn:
+        if plan:
+            facts.append(f"Plan produced before stopping:\n{plan}")
+            spoken.append(f"I wrote out a plan before I stopped:\n{plan}")
+        else:
+            facts.append("No final plan produced.")
+            spoken.append("I couldn't put together a final plan.")
+        return "\n\n".join(spoken), "\n\n".join(facts)
+    if mutated_files:
+        facts.append(f"Edits completed on: {', '.join(mutated_files)}.")
+        spoken.append(f"I finished the edits on: {', '.join(mutated_files)}.")
+    elif has_mutated_files:
+        facts.append("A mutating command ran; see workspace diff for changes.")
+        spoken.append("I ran a command that changed things. The diff shows what moved.")
+    else:
+        facts.append("No workspace edit completed.")
+        spoken.append("I did not complete a workspace edit.")
+    if reason == "goal_complete":
+        return "\n\n".join(spoken), "\n\n".join(facts)
+    if reason == "cancelled":
+        facts.append("Nothing was reverted; revert is reserved for message deletion only. Next: resume and verify the completed work.")
+        spoken.append("I didn't undo anything. Deleting one of your messages is the only thing that reverts work. I can pick this back up and verify it whenever you want.")
+        return "\n\n".join(spoken), "\n\n".join(facts)
+    facts.append("Task not verified. Next: continue the requested work and verify it.")
+    spoken.append("I haven't checked the whole task yet. I can pick it up and check it when you're ready.")
+    return "\n\n".join(spoken), "\n\n".join(facts)
 
 
 def _write_harness_log(
@@ -4260,9 +4593,14 @@ class _TurnTracker:
     completed_action_results: dict[str, str] = field(default_factory=dict)
     repeated_action_rejections: int = 0
     repeated_signature_counts: dict[str, int] = field(default_factory=dict)
+    recent_exploration: deque[bool] = field(default_factory=lambda: deque(maxlen=12))
     unverified_finish_rejections: int = 0
     tool_counts: dict[str, int] = field(default_factory=dict)
     stop_reason: str = ""
+    current_intent: str = ""
+    intents_complete: list[str] = field(default_factory=list)
+    goal_complete: bool = False
+    deadlock_declared: str = ""
     pending_args: dict[str, dict[str, Any]] = field(default_factory=dict)
     pending_start_times: dict[str, float] = field(default_factory=dict)
     recorded_pairs: list[dict[str, Any]] = field(default_factory=list)
@@ -4336,6 +4674,8 @@ def run_coding_turn(
     from sanctuary.tools import tools as tools_mod
     from sanctuary.utils.utils import _build_tool_calls_pair
 
+    if isinstance(checkpoint_sink, dict):
+        checkpoint_sink.pop("run_report", None)
     clean_task = str(instruction or "").strip()
     if not clean_task:
         return "Error: Empty instruction.", []
@@ -4524,7 +4864,7 @@ def run_coding_turn(
     turn_started_monotonic = time.monotonic()
 
     turn_context_tokens = _turn_context_tokens(cfg)
-    turn_readonly_limit = 8 if cfg.get("is_local") else 24
+    turn_readonly_limit = 12
     if eff_band == "assistant":
         agent_tools = _build_assistant_tools(matched_skills, active_story_mode)
         suffix_parts: list[str] = [
@@ -4572,6 +4912,8 @@ def run_coding_turn(
             suffix_parts.append(f"Primary focus path: `{focus_rel}`.")
         if path_warning:
             suffix_parts.append(f"Note: {path_warning}")
+        if not is_plan_turn:
+            suffix_parts.append(_INTENT_TURN_PROMPT)
         if is_plan_turn:
             suffix_parts.append(
                 "PLAN MODE IS ACTIVE: Inspect the codebase read-only using `file_editor` (`view`), `grep`, `glob`, "
@@ -4719,6 +5061,7 @@ def run_coding_turn(
         else ("fast" if (fast_llm.model != deep_llm.model and active_llm is fast_llm) else "deep")
     )
     tr = _TurnTracker(current_llm_role=initial_llm_role)
+    debug_events: list[dict[str, Any]] = []
     exploration_file_limit = _exploration_file_budget(turn_context_tokens)
     conversation: Any = None
     checkpoint_box: dict[str, Any] = {"ckpt": None, "rollback": None, "attempted": False}
@@ -4726,7 +5069,13 @@ def run_coding_turn(
         with _ACTIVE_LOCK:
             _LAST_ROLLBACK_RESULTS.pop(session_id, None)
 
+    def switch_working_llm(llm: LLM, role: str) -> None:
+        conversation.switch_llm(llm)
+        tr.current_llm_role = role
+        _set_session_harness_model(session_id, llm.model)
+
     def on_event(event: Any) -> None:
+        debug_events.append(event.model_dump(mode="json", exclude_none=True))
         _offload_observation_event(event, cwd)
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
             _signal_conversation_cancel(conversation)
@@ -4744,6 +5093,12 @@ def run_coding_turn(
             return
         if isinstance(event, MessageEvent) and event.source == "agent":
             turn_key = str(getattr(event, "llm_response_id", "") or event.id)
+            previous_intent = tr.current_intent
+            _update_intent_state(tr, event)
+            if tr.current_intent and tr.current_intent != previous_intent and session_id:
+                _set_session_harness_state(
+                    session_id, "running", phase="coding", intent=tr.current_intent
+                )
             if turn_key not in tr.seen_llm_turns:
                 tr.seen_llm_turns.add(turn_key)
                 tr.agent_action_turns += 1
@@ -4787,6 +5142,7 @@ def run_coding_turn(
             tr.live_call_ids[call_id] = live_call_id
             if t_name == "finish":
                 tr.finish_called = True
+                _update_intent_state(tr, event)
             else:
                 tr.total_tool_calls += 1
                 tr.tool_counts[t_name] = tr.tool_counts.get(t_name, 0) + 1
@@ -4834,14 +5190,14 @@ def run_coding_turn(
                 and not tr.final_wrapup_attempted
                 and not tr.tool_cap_nudge_pending
                 and not tr.ro_nudge_pending
-                and tr.ro_nudges_sent < 1
+                and tr.ro_nudges_sent < 2
                 and _exploration_budget_reached(
                     tr.readonly_action_total,
                     tr.explored_files,
                     exploration_file_limit,
                     readonly_limit=turn_readonly_limit,
                 )
-                and tr.readonly_action_total >= turn_readonly_limit
+                and tr.readonly_action_total >= turn_readonly_limit * (tr.ro_nudges_sent + 1)
                 and conversation is not None
             ):
                 tr.ro_nudge_pending = True
@@ -4857,8 +5213,7 @@ def run_coding_turn(
                 and conversation is not None
                 and tr.readonly_action_streak >= 12
             ):
-                conversation.switch_llm(deep_llm)
-                tr.current_llm_role = "deep"
+                switch_working_llm(deep_llm, "deep")
                 tr.kicked_down = True
 
             if session_id:
@@ -4915,6 +5270,17 @@ def run_coding_turn(
                     tr.error_signatures.append((t_name, sig))
             args = tr.pending_args.pop(call_id, {})
             tr.pending_start_times.pop(call_id, None)
+            if isinstance(event, UserRejectObservation) and (
+                "That action already completed" in out_text
+                or "STOP REPEATING THE SAME TOOL" in out_text
+            ):
+                tr.recent_exploration.append(True)
+            elif not is_err and (
+                t_name in ("grep", "glob")
+                or (t_name == "file_editor" and args.get("command") == "view")
+                or (t_name == "terminal" and _is_readonly_shell_cmd(str(args.get("command") or "")))
+            ):
+                tr.recent_exploration.append(False)
             if not is_err and t_name:
                 signature = _action_signature(t_name, args)
                 tr.completed_action_signatures.add(signature)
@@ -4939,8 +5305,7 @@ def run_coding_turn(
                         and tr.consecutive_errors >= 2
                         and conversation is not None
                     ):
-                        conversation.switch_llm(deep_llm)
-                        tr.current_llm_role = "deep"
+                        switch_working_llm(deep_llm, "deep")
                         tr.kicked_down = True
                 else:
                     tr.consecutive_errors = 0
@@ -4957,6 +5322,7 @@ def run_coding_turn(
                         tr.completed_action_results.clear()
                         tr.repeated_signature_counts.clear()
                         tr.repeated_action_rejections = 0
+                        tr.recent_exploration.clear()
                         _reset_exploration_budget(tr.explored_files)
                         tr.readonly_action_streak = 0
                         tr.readonly_action_total = 0
@@ -4981,8 +5347,7 @@ def run_coding_turn(
                             )
                         )
                     ):
-                        conversation.switch_llm(fast_llm)
-                        tr.current_llm_role = "fast"
+                        switch_working_llm(fast_llm, "fast")
 
             if (
                 eff_band == "assistant"
@@ -5027,7 +5392,9 @@ def run_coding_turn(
                 except Exception:
                     pass
 
-    max_steps = max(5, int(max_iterations))
+    # Non-positive max_iterations (0) disables the step and tool-call caps;
+    # stuck detection, cancellation, and the finish nudge remain the safety nets.
+    max_steps = 100_000 if int(max_iterations) <= 0 else max(5, int(max_iterations))
     max_tool_calls = max(24, int(max_steps * 2))
     mcp_key = tuple(sorted((k, str(v.get("url") or "")) for k, v in active_mcp_servers.items()))
     can_cache = bool(reuse_session and session_id and eff_band == "coding" and not subagent and not persistence_dir)
@@ -5111,9 +5478,10 @@ def run_coding_turn(
         t_name = str(getattr(act_ev, "tool_name", "") or "")
         if t_name in ("finish", "ask_user", "think"):
             return False
-        sig = _action_signature(t_name, _summarize_action_args(t_name, getattr(act_ev, "action", None)))
-        if sig in tr.completed_action_signatures:
-            return True
+        if cfg.get("is_local"):
+            sig = _action_signature(t_name, _summarize_action_args(t_name, getattr(act_ev, "action", None)))
+            if sig in tr.completed_action_signatures:
+                return True
         if is_readonly_action(act_ev):
             return False
         return use_confirm_mutations
@@ -5126,10 +5494,7 @@ def run_coding_turn(
     try:
         if reused_conv and conversation is not None:
             conversation.max_iteration_per_run = max_steps
-            try:
-                conversation.switch_llm(active_llm)
-            except Exception:
-                pass
+            conversation.switch_llm(active_llm)
         else:
             conversation = Conversation(**conv_kwargs)
         if hasattr(conversation, "set_security_analyzer"):
@@ -5159,11 +5524,13 @@ def run_coding_turn(
         _register_run(session_id, run_entry)
         turn_msg = ((followup_instruction or "").strip() or clean_task) if reused_conv else clean_task
         conversation.send_message(turn_msg)
-        _set_session_harness_state(session_id, "running")
+        _set_session_harness_state(session_id, "running", model="")
+        _set_session_harness_model(session_id, active_llm.model)
         transient_retries = 0
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
             if tr.agent_action_turns >= max_steps and not tr.final_wrapup_attempted:
                 tr.final_wrapup_attempted = True
+                tr.stop_reason = "step_limit"
                 _set_session_harness_state(session_id, "settling", detail="step limit wrap-up")
                 tr.no_tool_nudge_pending = False
                 if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
@@ -5171,13 +5538,13 @@ def run_coding_turn(
                 conversation.max_iteration_per_run = 3
                 conversation.send_message(
                     (
-                        "Hard step limit reached. Stop analysis and call `finish` immediately. "
+                        "Hard step limit reached. State that you had to stop, then call `finish` immediately. "
                         "Use exactly this shape and no surrounding text: "
                         "<function=finish><parameter=message>Completed work, verification status, and remaining work.</parameter></function>"
                     )
                     if cfg.get("is_local")
                     else (
-                        "Hard step limit reached. Do NOT call any exploration or shell tools — "
+                        "Hard step limit reached. State in first person that you had to stop. Do NOT call any exploration or shell tools — "
                         "call `finish` immediately with a concise summary of completed work, modified files, verification status, and remaining steps."
                     )
                 )
@@ -5245,8 +5612,7 @@ def run_coding_turn(
                         and tr.current_llm_role == "deep"
                         and fast_llm.model != deep_llm.model
                     ):
-                        conversation.switch_llm(fast_llm)
-                        tr.current_llm_role = "fast"
+                        switch_working_llm(fast_llm, "fast")
                     continue
                 if (
                     is_timeout
@@ -5255,6 +5621,7 @@ def run_coding_turn(
                     and (len(tr.recorded_pairs) > 0 or tr.has_mutated_files or is_plan_turn)
                 ):
                     tr.final_wrapup_attempted = True
+                    tr.stop_reason = "timeout"
                     _set_session_harness_state(session_id, "settling", detail="timeout wrap-up")
                     if conversation.state.execution_status == ConversationExecutionStatus.ERROR:
                         conversation.state.execution_status = ConversationExecutionStatus.IDLE
@@ -5264,11 +5631,10 @@ def run_coding_turn(
                     except Exception:
                         pass
                     if tr.current_llm_role == "deep" and fast_llm.model != deep_llm.model:
-                        conversation.switch_llm(fast_llm)
-                        tr.current_llm_role = "fast"
+                        switch_working_llm(fast_llm, "fast")
                     conversation.max_iteration_per_run = 2
                     conversation.send_message(
-                        "An upstream LLM timeout occurred after substantial progress. Do NOT call any exploration or shell tools — "
+                        "An upstream LLM timeout occurred. State in first person that you had to stop. Do NOT call any exploration or shell tools — "
                         "call `finish` immediately with a concise summary of the work completed so far, any files modified, "
                         "verification status, and what remains."
                     )
@@ -5289,13 +5655,13 @@ def run_coding_turn(
                 tr.tool_cap_nudge_pending = False
                 tr.ro_nudge_pending = False
                 tr.final_wrapup_attempted = True
+                tr.stop_reason = "tool_limit"
                 _set_session_harness_state(session_id, "settling", detail="tool cap wrap-up")
                 if tr.current_llm_role == "fast" and deep_llm.model != fast_llm.model:
-                    conversation.switch_llm(deep_llm)
-                    tr.current_llm_role = "deep"
+                    switch_working_llm(deep_llm, "deep")
                 conversation.max_iteration_per_run = 3
                 conversation.send_message(
-                    f"Hard tool-call limit reached ({tr.total_tool_calls}/{max_tool_calls}). Do NOT call any exploration or shell tools — "
+                    f"Hard tool-call limit reached ({tr.total_tool_calls}/{max_tool_calls}). State in first person that you had to stop. Do NOT call any exploration or shell tools — "
                     "call `finish` immediately with a concise summary of the work completed, files modified, and what remains."
                 )
                 continue
@@ -5322,8 +5688,8 @@ def run_coding_turn(
                 tr.ro_nudges_sent += 1
                 conversation.send_message(
                     f"You have inspected {len(tr.explored_files)} files ({tr.readonly_action_total} read-only calls). "
-                    "If you have enough evidence, apply the target edit or call `finish` with your root-cause diagnosis; "
-                    "otherwise inspect only the specific remaining file needed."
+                    "If you have enough evidence, apply the target edit or call `finish` with your diagnosis. "
+                    "Otherwise identify the specific missing fact and inspect only what is needed to resolve it."
                 )
                 tr.readonly_action_streak = 0
                 continue
@@ -5356,21 +5722,20 @@ def run_coding_turn(
                     and (len(tr.recorded_pairs) > 0 or tr.has_mutated_files or is_plan_turn)
                 ):
                     tr.final_wrapup_attempted = True
+                    tr.stop_reason = "step_limit"
                     tr.conversation_error_detail = ""
                     if tr.current_llm_role == "fast" and deep_llm.model != fast_llm.model:
-                        conversation.switch_llm(deep_llm)
-                        tr.current_llm_role = "deep"
+                        switch_working_llm(deep_llm, "deep")
                     conversation.max_iteration_per_run = 3
                     conversation.send_message(
-                        "Step budget reached. Do NOT call any exploration or shell tools — call `finish` immediately "
+                        "Step budget reached. State in first person that you had to stop. Do NOT call any exploration or shell tools — call `finish` immediately "
                         "with a concise summary of the changes applied (or your plan if in plan mode)."
                     )
                     continue
 
             if exec_status == ConversationExecutionStatus.STUCK:
                 if baton_enabled and tr.current_llm_role == "fast" and not tr.kicked_down:
-                    conversation.switch_llm(deep_llm)
-                    tr.current_llm_role = "deep"
+                    switch_working_llm(deep_llm, "deep")
                     tr.kicked_down = True
                     conversation.send_message(
                         "Execution got stuck on the fast model. Diagnose the root cause, verify carefully, and call `finish` with your response."
@@ -5420,6 +5785,12 @@ def run_coding_turn(
                     conversation.reject_pending_actions(
                         _duplicate_action_rejection(prior_result)
                     )
+                    if sum(tr.recent_exploration) >= 3:
+                        tr.recent_exploration.clear()
+                        conversation.send_message(
+                            "Several recent reads repeated completed actions. Use the prior observations; "
+                            "apply the next edit if supported, or identify the specific missing fact before reading more."
+                        )
                     continue
                 mutating = [act for act in pending if not is_readonly_action(act)]
                 if not mutating:
@@ -5483,7 +5854,7 @@ def run_coding_turn(
                     )
                     continue
 
-            final_text = get_agent_final_response(conversation.state.events).strip()
+            final_text = _strip_intent_lines(get_agent_final_response(conversation.state.events).strip())
             if (
                 not is_plan_turn
                 and "```sanctuary-plan" in final_text.lower()
@@ -5562,7 +5933,8 @@ def run_coding_turn(
                 )
             ):
                 exec_status = ConversationExecutionStatus.ERROR
-                tr.stop_reason = "no_tool_calls" if tr.total_tool_calls == 0 else "unverified_finish"
+                if not tr.stop_reason:
+                    tr.stop_reason = "no_tool_calls" if tr.total_tool_calls == 0 else "unverified_finish"
                 final_text = (
                     "Coding harness completed without a required workspace change; "
                     "no implementation edit is verified."
@@ -5579,22 +5951,23 @@ def run_coding_turn(
     except Exception as exc:
         turn_failed_or_cancelled = True
         tr.stop_reason = f"exception:{type(exc).__name__}"
+        debug_events.append({"kind": "HarnessException", "type": type(exc).__name__, "detail": str(exc)})
+        exec_status = ConversationExecutionStatus.ERROR
         if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
+            tr.stop_reason = "cancelled"
             raise InterruptedError("Coding session cancelled by user request.") from exc
         if not cfg.get("is_local") and cfg.get("api_key") and _is_quota_error_text(str(exc)):
             v1_client.mark_quota_exhausted(cfg["api_key"])
         if _is_transient_llm_error(exc) and (tr.recorded_pairs or tr.has_mutated_files):
-            return _format_partial_progress_on_error(exc, tr.recorded_pairs, has_mutated_files=tr.has_mutated_files), tr.recorded_pairs
-        return f"Error: [OpenHands] {type(exc).__name__}: {exc}", tr.recorded_pairs
+            final_text = _format_partial_progress_on_error(exc, tr.recorded_pairs, has_mutated_files=tr.has_mutated_files)
+        else:
+            final_text = f"Error: [OpenHands] {type(exc).__name__}: {exc}"
     finally:
         _ACTIVE_TURN_CONTEXT_TOKENS.reset(_ctx_token)
         callback_box["fn"] = None
-        _in_temp_settings = bool(
-            settings_path
-            and _path_within_roots(settings_path, (tempfile.gettempdir(),))
-            and _HARNESS_LOG_PATH == _DEFAULT_HARNESS_LOG_PATH
-        )
-        if eff_band == "coding" and not subagent and not _in_temp_settings:
+        log_error: Exception | None = None
+        factual_stop_report = ""
+        if eff_band == "coding" and not subagent:
             try:
                 eff_stop = tr.stop_reason
                 if not eff_stop:
@@ -5608,52 +5981,101 @@ def run_coding_turn(
                         eff_stop = "step_or_tool_limit"
                     else:
                         eff_stop = str(getattr(exec_status, "value", exec_status) or "unknown").lower()
-                _write_harness_log(
-                    {
-                        "ts": int(time.time()),
-                        "session_id": str(session_id or "")[:64],
-                        "routing_policy": str(cfg.get("routing_policy") or "auto"),
-                        "provider": "local" if cfg.get("is_local") else str(cfg.get("provider") or "custom"),
-                        "requested_gear": requested_gear or eff_gear,
-                        "effective_gear": "local" if cfg.get("is_local") else eff_gear,
-                        "model": str(cfg.get("raw_model") or active_llm.model or ""),
-                        "downshift_reason": downshift_reason,
-                        "initial_role": initial_llm_role,
-                        "final_role": tr.current_llm_role,
-                        "turns": int(tr.agent_action_turns),
-                        "tool_calls": int(tr.total_tool_calls),
-                        "tool_counts": dict(tr.tool_counts),
-                        "ro_streak_max": int(tr.max_ro_streak_seen),
-                        "no_tool_turn_streak_max": int(tr.max_no_tool_turn_streak),
-                        "tool_errors": int(tr.total_tool_errors),
-                        "duplicate_tool_call_ids": int(tr.duplicate_tool_call_ids),
-                        "context_overflow_recovered": bool(tr.overflow_recovery_attempted),
-                        "verified": (
-                            bool(tr.post_edit_verified)
-                            if tr.has_mutated_files
-                            else None
-                        ),
-                        "status": str(getattr(exec_status, "value", exec_status) or "unknown").lower(),
-                        "stop_reason": eff_stop,
-                        "duration_s": round(time.monotonic() - turn_started_monotonic, 2),
-                        "mutated_files": bool(tr.has_mutated_files),
-                        "error_tools": [[t, s] for t, s in tr.error_signatures[:8]],
+                if eff_stop in ("step_limit", "tool_limit", "repeated_action_loop", "timeout", "step_or_tool_limit"):
+                    spoken_stop, factual_stop_report = _interrupted_run_report(
+                        eff_stop,
+                        turns=tr.agent_action_turns,
+                        tool_calls=tr.total_tool_calls,
+                        mutated_files=tr.mutated_files,
+                        has_mutated_files=tr.has_mutated_files,
+                        is_plan_turn=is_plan_turn,
+                        plan=final_text,
+                        intents_complete=tr.intents_complete,
+                    )
+                    final_text = spoken_stop
+                elif exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK):
+                    if not final_text.startswith("Error:") and not (tr.final_wrapup_attempted and final_text):
+                        detail = final_text or tr.conversation_error_detail or tr.last_error or "Agent stopped before finishing."
+                        final_text = f"Error: [OpenHands {exec_status.value}] {detail}"
+                elif not final_text:
+                    final_text = tr.assistant_media_output or (
+                        f"Error: [OpenHands {exec_status.value}] "
+                        f"{tr.conversation_error_detail or tr.last_error or 'No final response produced before iteration limit.'}"
+                    )
+                log_summary = {
+                    "ts": int(time.time()),
+                    "session_id": str(session_id or "")[:64],
+                    "routing_policy": str(cfg.get("routing_policy") or "auto"),
+                    "provider": "local" if cfg.get("is_local") else str(cfg.get("provider") or "custom"),
+                    "requested_gear": requested_gear or eff_gear,
+                    "effective_gear": "local" if cfg.get("is_local") else eff_gear,
+                    "model": str(cfg.get("raw_model") or active_llm.model or ""),
+                    "downshift_reason": downshift_reason,
+                    "initial_role": initial_llm_role,
+                    "final_role": tr.current_llm_role,
+                    "turns": int(tr.agent_action_turns),
+                    "tool_calls": int(tr.total_tool_calls),
+                    "tool_counts": dict(tr.tool_counts),
+                    "ro_streak_max": int(tr.max_ro_streak_seen),
+                    "no_tool_turn_streak_max": int(tr.max_no_tool_turn_streak),
+                    "tool_errors": int(tr.total_tool_errors),
+                    "duplicate_tool_call_ids": int(tr.duplicate_tool_call_ids),
+                    "context_overflow_recovered": bool(tr.overflow_recovery_attempted),
+                    "verified": (
+                        bool(tr.post_edit_verified)
+                        if tr.has_mutated_files
+                        else None
+                    ),
+                    "status": (
+                        "stopped" if eff_stop in ("step_limit", "tool_limit", "repeated_action_loop", "timeout")
+                        else str(getattr(exec_status, "value", exec_status) or "unknown").lower()
+                    ),
+                    "stop_reason": eff_stop,
+                    "duration_s": round(time.monotonic() - turn_started_monotonic, 2),
+                    "mutated_files": bool(tr.has_mutated_files),
+                    "error_tools": [[t, s] for t, s in tr.error_signatures[:8]],
+                }
+                if factual_stop_report:
+                    log_summary["factual_report"] = factual_stop_report[:2048]
+                _write_harness_log(log_summary)
+                if eff_stop != "cancelled" and (
+                    turn_failed_or_cancelled
+                    or exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK)
+                    or tr.total_tool_errors
+                    or tr.final_wrapup_attempted
+                    or final_text.startswith("Error:")
+                ):
+                    debug_events.insert(0, {"kind": "StaticSystemPrompt", "text": agent.static_system_message})
+                    debug_events.append({
+                        "kind": "HarnessResult",
+                        "text": final_text,
+                        "last_error": tr.last_error,
+                        "conversation_error": tr.conversation_error_detail,
+                    })
+                    model_report = _working_model_report(debug_events)
+                    run_report = {
+                        "summary": log_summary,
+                        "model_report": model_report,
+                        "model_report_error": "" if model_report else "No final working-model response was produced.",
+                        "user_report": final_text,
                     }
-                )
-            except Exception:
-                pass
+                    _write_harness_debug(run_report, debug_events)
+                    if isinstance(checkpoint_sink, dict):
+                        checkpoint_sink["run_report"] = run_report
+            except Exception as exc:
+                log_error = exc
         if run_entry is not None:
             _unregister_run(session_id, run_entry)
         if session_id:
             if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
-                _set_session_harness_state(session_id, "cancelled")
+                _set_session_harness_state(session_id, "cancelled", model="")
             elif turn_failed_or_cancelled or exec_status in (
                 ConversationExecutionStatus.ERROR,
                 ConversationExecutionStatus.STUCK,
             ):
-                _set_session_harness_state(session_id, "error", detail=str(tr.last_error or tr.conversation_error_detail))
+                _set_session_harness_state(session_id, "error", detail=str(tr.last_error or tr.conversation_error_detail), model="")
             else:
-                _set_session_harness_state(session_id, "settled")
+                _set_session_harness_state(session_id, "settled", model="")
         keep_cached = bool(
             can_cache
             and conversation is not None
@@ -5710,10 +6132,14 @@ def run_coding_turn(
                     checkpoint_sink["checkpoint"] = finalized_ckpt
             else:
                 turn_checkpoint.discard_workspace_checkpoint(checkpoint_box["ckpt"])
+        if log_error is not None:
+            raise RuntimeError(f"Failed to write harness diagnostics: {type(log_error).__name__}: {log_error}") from log_error
 
     if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
         raise InterruptedError("Coding session cancelled by user request.")
 
+    if exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK) and final_text.startswith("Error:"):
+        return final_text, tr.recorded_pairs
     if exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK):
         if tr.final_wrapup_attempted and final_text:
             return final_text, tr.recorded_pairs

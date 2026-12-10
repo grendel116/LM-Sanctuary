@@ -1,0 +1,13 @@
+record_type: "Item"
+override: "core:item_aegis_shield"
+data:
+  scripts:
+    - id: "core:equip_weapon"
+      params:
+        attach_offset: [0.055, -0.13, 0.0]
+        equip_slot: "left_hand"
+        grip_euler_deg: [-0.0, 90.0, 0.0]
+        id: "grip_strap"
+        offset: [0.0, 0.0, -0.042]
+        prompt: "Sanctuary Aegis Shield"
+        weapon_class: "shield"

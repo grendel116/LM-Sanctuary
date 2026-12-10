@@ -395,7 +395,7 @@ class HarnessGearingTests(unittest.TestCase):
 
     def test_single_agents_md_loader_and_in_app_injection(self):
         loaded = program_config.load_agents_md()
-        self.assertIn("No financial building", loaded)
+        self.assertIn("Material conditions first", loaded)
         self.assertNotIn("<!-- Tip:", loaded)
         self.assertNotIn("argument-hint:", loaded)
 
@@ -932,6 +932,43 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertNotIn("args", record)
             self.assertNotIn("output", record)
 
+    def test_harness_log_target_does_not_depend_on_imported_test_modules(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = str(Path(tmpdir) / "harness.log")
+            with patch.object(openhands_harness, "_HARNESS_LOG_PATH", target), patch.dict(
+                os.environ, {"SANCTUARY_HARNESS_LOG_PATH": ""}
+            ):
+                self.assertEqual(openhands_harness._resolve_harness_log_target(None), Path(target))
+                openhands_harness._write_harness_log({"status": "error"})
+                self.assertEqual(json.loads(Path(target).read_text(encoding="utf-8"))["status"], "error")
+
+    def test_harness_debug_keeps_events_and_model_report_together(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            events = [
+                {"kind": "MessageEvent", "prompt": "private prompt"},
+                {"kind": "ActionEvent", "action": {"command": "private tool argument"}},
+                {
+                    "kind": "MessageEvent", "source": "agent",
+                    "llm_message": {"content": [{"text": "I had to stop."}]},
+                },
+            ]
+            model_report = openhands_harness._working_model_report(events)
+            run_report = {
+                "summary": {"status": "stopped", "stop_reason": "step_limit"},
+                "model_report": model_report,
+                "user_report": "I had to stop after reaching the step limit.",
+            }
+            path = openhands_harness._write_harness_debug(
+                run_report, events, log_path=str(Path(tmpdir) / "harness.log"),
+            )
+            result = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(result["events"], events)
+            self.assertEqual(result["model_report"], "I had to stop.")
+            self.assertEqual(result["user_report"], run_report["user_report"])
+            if os.name != "nt":
+                self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(openhands_harness._working_model_report(events[:2]), "")
+
     def test_cloud_exploration_budget_scales_with_model_context(self) -> None:
         self.assertEqual(openhands_harness._exploration_file_budget(131072), 8)
         self.assertEqual(openhands_harness._exploration_file_budget(4096), 2)
@@ -1224,6 +1261,89 @@ class HarnessGearingTests(unittest.TestCase):
         )
         self.assertEqual(restored.objective, condenser.objective)
         self.assertEqual(restored.recent_vectors, condenser.recent_vectors)
+
+    def test_state_vector_preserves_read_evidence_after_condensation(self):
+        from openhands.sdk import LLM
+        from openhands.sdk.agent.utils import prepare_llm_messages
+        from openhands.sdk.context.view import View
+        from openhands.sdk.event import ActionEvent, Condensation, MessageEvent, ObservationEvent
+        from openhands.sdk.llm import Message, MessageToolCall, TextContent
+        from openhands.tools.file_editor.definition import FileEditorObservation
+
+        user = MessageEvent(
+            id="objective", source="user",
+            llm_message=Message(role="user", content=[TextContent(text="Fix the parser")]),
+        )
+        action = ActionEvent(
+            id="read-action", thought=[TextContent(text="This parser handles the input.")],
+            action=openhands_harness.SanctuaryFileEditorAction(
+                command="view", path="src/parser.py", view_range=[10, 20],
+            ),
+            tool_name="file_editor", tool_call_id="read-call",
+            tool_call=MessageToolCall(id="read-call", name="file_editor", arguments="{}", origin="completion"),
+            llm_response_id="read-response",
+        )
+        observation = ObservationEvent(
+            id="read-result", action_id="read-action", tool_name="file_editor", tool_call_id="read-call",
+            observation=FileEditorObservation.from_text(
+                "L12: def parse_input(value):", command="view", path="src/parser.py",
+            ),
+        )
+        condenser = openhands_harness.StateVectorCondenser(keep_first=0)
+        condenser.condense(View(events=[user, action, observation]))
+        condensed = condenser.condense(View(events=[user]))
+        state = next(e.state_text for e in condensed.events if isinstance(e, openhands_harness.StateVectorObservationEvent))
+        self.assertIn("src/parser.py", state)
+        self.assertIn("L12: def parse_input(value):", state)
+        self.assertIn("REF: read-result", state)
+        self.assertIn("MODEL NOTE (unverified): This parser handles the input.", state)
+
+        llm = LLM(model="openai/test", api_key="test", base_url="https://example.invalid/v1", stream=False)
+        pipeline = openhands_harness._build_compaction_pipeline(
+            {"is_local": True, "api_key": "test"}, llm, keep_first=0,
+        )
+        events = [user, action, observation] + [
+            MessageEvent(
+                id=f"message-{i}", source="user",
+                llm_message=Message(role="user", content=[TextContent(text=f"Continue {i}")]),
+            )
+            for i in range(10)
+        ]
+        response = MagicMock(id="summary-response")
+        response.message.content = [TextContent(text="Summary without read details.")]
+        with patch.object(LLM, "generate", return_value=response):
+            result = prepare_llm_messages(View(events=events), condenser=pipeline, llm=llm)
+        self.assertIsInstance(result, Condensation)
+        self.assertIn("read-result", result.forgotten_event_ids)
+        view = View(events=events)
+        view.append_event(result)
+        messages = prepare_llm_messages(view, condenser=pipeline, llm=llm)
+        self.assertIsInstance(messages, list)
+        self.assertTrue(any(
+            "L12: def parse_input(value):" in part.text
+            for message in messages for part in message.content
+            if isinstance(part, TextContent)
+        ))
+
+        edit_action = ActionEvent(
+            id="edit-action", thought=[],
+            action=openhands_harness.SanctuaryFileEditorAction(
+                command="str_replace", path="src/parser.py", old_str="old", new_str="new",
+            ),
+            tool_name="file_editor", tool_call_id="edit-call",
+            tool_call=MessageToolCall(id="edit-call", name="file_editor", arguments="{}", origin="completion"),
+            llm_response_id="edit-response",
+        )
+        edit_result = ObservationEvent(
+            id="edit-result", action_id="edit-action", tool_name="file_editor", tool_call_id="edit-call",
+            observation=FileEditorObservation.from_text(
+                "Updated", command="str_replace", path="src/parser.py", old_content="old", new_content="new",
+            ),
+        )
+        result = condenser.condense(View(events=[user, action, observation, edit_action, edit_result]))
+        state = next(e.state_text for e in result.events if isinstance(e, openhands_harness.StateVectorObservationEvent))
+        self.assertNotIn("L12: def parse_input(value):", state)
+        self.assertIn("[EDIT] src/parser.py", state)
 
     def test_harness_compiles_raw_turn_state(self):
         initial, followup = openhands_harness._compile_turn_input(
@@ -1581,6 +1701,7 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
                 patch.object(openhands_harness, "_HARNESS_LOG_PATH", trace_path),
                 patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "_write_harness_debug"),
                 patch.object(openhands_harness, "get_agent_final_response", return_value="Wrapped up."),
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
                 patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
@@ -1594,11 +1715,37 @@ class HarnessGearingTests(unittest.TestCase):
                     max_iterations=5,
                     settings_path=str(ps),
                 )
+                sink = {}
+                with patch.object(FakeConv, "run", side_effect=RuntimeError("test failure")):
+                    error, _ = openhands_harness.run_turn(
+                        "Inspect the bug", session_id="oh_exception_test", gear="deep",
+                        tool_band="coding", path=str(repo), settings_path=str(ps),
+                        checkpoint_sink=sink,
+                    )
+                self.assertIn("RuntimeError: test failure", error)
+                self.assertEqual(sink["run_report"]["user_report"], error)
+                self.assertEqual(sink["run_report"]["summary"]["stop_reason"], "exception:RuntimeError")
 
-            self.assertEqual(captured["max_iters_seen"], [5, 3])
+                def finish_without_response(conv):
+                    conv.state.execution_status = ConversationExecutionStatus.FINISHED
+
+                sink = {}
+                with (
+                    patch.object(FakeConv, "run", finish_without_response),
+                    patch.object(openhands_harness, "get_agent_final_response", return_value=""),
+                ):
+                    empty, _ = openhands_harness.run_turn(
+                        "Plan the fix", session_id="oh_empty_test", gear="deep",
+                        tool_band="coding", path=str(repo), settings_path=str(ps),
+                        checkpoint_sink=sink, is_plan_turn=True,
+                    )
+                self.assertIn("No final response produced", empty)
+                self.assertEqual(sink["run_report"]["user_report"], empty)
+
+            self.assertEqual(captured["max_iters_seen"][:2], [5, 3])
             self.assertTrue(any("Hard tool-call limit reached" in s for s in captured["sent"]))
             self.assertTrue(os.path.isfile(trace_path))
-            self.assertEqual(out, "Wrapped up.")
+            self.assertIn("I had to stop after reaching the tool-call limit", out)
 
     def test_finish_without_required_edit_is_compact_error(self) -> None:
         self.assertTrue(
@@ -1980,8 +2127,8 @@ class HarnessGearingTests(unittest.TestCase):
 
                 def run(self):
                     self.run_calls += 1
-                    if self.run_calls == 1:
-                        for i in range(6):
+                    if self.run_calls <= 2:
+                        for i in range((self.run_calls - 1) * 12, self.run_calls * 12):
                             act = MagicMock(spec=ActionEvent)
                             act.tool_name = "file_editor"
                             act.tool_call_id = f"tc_{i}"
@@ -2020,6 +2167,7 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(ps)),
                 patch.object(openhands_harness, "_HARNESS_LOG_PATH", trace_path),
                 patch.object(openhands_harness, "Conversation", FakeConv),
+                patch.object(openhands_harness, "_write_harness_debug"),
                 patch.object(openhands_harness, "get_agent_final_response", return_value="Done."),
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(repo), "", "")),
                 patch.object(tools_mod, "get_project_folders", return_value=[str(repo)]),
@@ -2031,10 +2179,12 @@ class HarnessGearingTests(unittest.TestCase):
                     gear="fast",
                     tool_band="coding",
                     path=str(repo),
-                    max_iterations=20,
+                    max_iterations=50,
                     settings_path=str(ps),
                 )
 
+            self.assertTrue(any("12 read-only calls" in message for message in sent_messages))
+            self.assertTrue(any("24 read-only calls" in message for message in sent_messages))
             self.assertTrue(
                 openhands_harness._exploration_budget_reached(
                     6,
@@ -2506,10 +2656,18 @@ class HarnessGearingTests(unittest.TestCase):
                             6: "<function=file_editor><parameter=command>view</parameter><parameter=path>f5.txt</parameter></function>",
                             # Duplicate #2 AFTER progress -> must replay, NOT abort!
                             7: "<function=file_editor><parameter=command>view</parameter><parameter=path>f2.txt</parameter></function>",
-                            8: "<function=file_editor><parameter=command>str_replace</parameter><parameter=path>pillar_gen.py</parameter><parameter=old_str>READY = False</parameter><parameter=new_str>READY = True</parameter></function>",
-                            9: "<function=finish><parameter=message>Updated pillar_gen.py cleanly.</parameter></function>",
+                            8: "<function=file_editor><parameter=command>view</parameter><parameter=path>f3.txt</parameter></function>",
+                            9: "<function=file_editor><parameter=command>str_replace</parameter><parameter=path>pillar_gen.py</parameter><parameter=old_str>READY = False</parameter><parameter=new_str>READY = True</parameter></function>",
+                            10: "<function=finish><parameter=message>Updated pillar_gen.py cleanly.</parameter></function>",
                         }
-                        xml = scripted.get(s, scripted[9])
+                        xml = scripted.get(s, scripted[10])
+                    elif state["mode"] in ("step_limit", "plan_step_limit"):
+                        if s <= 5:
+                            xml = f"<function=file_editor><parameter=command>view</parameter><parameter=path>f{s}.txt</parameter></function>"
+                        elif state["mode"] == "plan_step_limit":
+                            xml = "<function=finish><parameter=message>Plan: update the parser and run the test.</parameter></function>"
+                        else:
+                            xml = "<function=finish><parameter=message>I had to stop at the step limit without making an edit.</parameter></function>"
                     else:
                         # Consecutive duplicates without progress -> stops on 2nd consecutive duplicate
                         xml = "<function=file_editor><parameter=command>view</parameter><parameter=path>f1.txt</parameter></function>"
@@ -2539,6 +2697,7 @@ class HarnessGearingTests(unittest.TestCase):
                 patch.dict(os.environ, {"LOCAL_SERVER_URL": f"http://127.0.0.1:{port}/v1/chat/completions", "LOCAL_CONTEXT": "65536"}),
                 patch("sanctuary.adapters.vram_orchestrator.start_llm", return_value=True),
                 patch.object(tools_mod, "resolve_coding_workspace", return_value=(str(ws), "", "")),
+                patch.object(openhands_harness, "_HARNESS_LOG_PATH", str(tmp / "logs" / "harness.log")),
             ):
                 out_ok, _ = openhands_harness.run_coding_turn(
                     "Update pillar_gen.py for sanctuary:object_basalt_pillar",
@@ -2558,6 +2717,43 @@ class HarnessGearingTests(unittest.TestCase):
                     any("content of f4.txt" in dump for dump in state["prompt_dumps"]),
                     "Post-condensation observation was dropped from View!",
                 )
+                self.assertTrue(any("Several recent reads repeated completed actions" in dump for dump in state["prompt_dumps"]))
+
+                state["mode"] = "step_limit"
+                state["xml_step"] = 0
+                sink = {}
+                out_limit, _ = openhands_harness.run_coding_turn(
+                    "Update pillar_gen.py", session_id="local_step_limit", gear="local",
+                    path=str(ws), settings_path=str(ps), reuse_session=False,
+                    max_iterations=5, checkpoint_sink=sink,
+                )
+                self.assertIn("I had to stop after reaching the step limit", out_limit)
+                self.assertIn("I did not complete a workspace edit.", out_limit)
+                self.assertEqual(sink["run_report"]["summary"]["stop_reason"], "step_limit")
+                self.assertEqual(sink["run_report"]["user_report"], out_limit)
+                limit_report = next(
+                    item for item in (
+                        json.loads(line)
+                        for line in (tmp / "logs" / "harness.log").read_text(encoding="utf-8").splitlines()
+                    )
+                    if item.get("kind") == "debug_run" and item["summary"]["stop_reason"] == "step_limit"
+                )
+                self.assertEqual(limit_report["user_report"], out_limit)
+                self.assertIn("I had to stop at the step limit", limit_report["model_report"])
+                self.assertTrue(any(event.get("kind") == "ActionEvent" for event in limit_report["events"]))
+
+                state["mode"] = "plan_step_limit"
+                state["xml_step"] = 0
+                sink = {}
+                plan, _ = openhands_harness.run_coding_turn(
+                    "Plan the update", session_id="local_plan_step_limit", gear="local",
+                    path=str(ws), settings_path=str(ps), reuse_session=False,
+                    max_iterations=5, checkpoint_sink=sink, is_plan_turn=True,
+                )
+                self.assertIn("I had to stop after reaching the step limit", plan)
+                self.assertIn("Plan: update the parser and run the test.", plan)
+                self.assertNotIn("workspace edit", plan)
+                self.assertEqual(sink["run_report"]["user_report"], plan)
 
                 # Consecutive duplicates with zero progress in between still halt cleanly
                 state["mode"] = "consecutive_stuck"
@@ -2571,7 +2767,33 @@ class HarnessGearingTests(unittest.TestCase):
                     reuse_session=False,
                     max_iterations=10,
                 )
-                self.assertIn("stopped a repeated-action loop", out_stuck)
+                self.assertIn("I had to stop because I kept repeating tool calls", out_stuck)
+                log_entries = [
+                    json.loads(line)
+                    for line in (tmp / "logs" / "harness.log").read_text(encoding="utf-8").splitlines()
+                ]
+                summaries = [entry for entry in log_entries if entry.get("kind") != "debug_run"]
+                self.assertEqual(summaries[-1]["stop_reason"], "repeated_action_loop")
+                report = next(
+                    item for item in log_entries
+                    if item.get("kind") == "debug_run" and item["summary"]["stop_reason"] == "repeated_action_loop"
+                )
+                self.assertEqual(report["user_report"], out_stuck)
+                self.assertEqual(report["model_report_error"], "No final working-model response was produced.")
+                self.assertTrue(any(event.get("kind") == "ActionEvent" for event in report["events"]))
+                self.assertTrue(any("Inspect f1.txt" in json.dumps(event) for event in report["events"]))
+                self.assertTrue(any(
+                    event.get("action", {}).get("path") == "f1.txt"
+                    for event in report["events"]
+                    if event.get("kind") == "ActionEvent"
+                ))
+                with patch.object(openhands_harness, "_write_harness_log", side_effect=OSError("test log write")):
+                    with self.assertRaisesRegex(RuntimeError, "Failed to write harness diagnostics.*test log write"):
+                        openhands_harness.run_coding_turn(
+                            "Inspect f1.txt", session_id="log_write_failure", gear="local",
+                            path=str(ws), settings_path=str(ps), reuse_session=False, max_iterations=10,
+                        )
+                self.assertNotIn("log_write_failure", openhands_harness._ACTIVE_RUNS)
         finally:
             srv.shutdown()
             srv.server_close()

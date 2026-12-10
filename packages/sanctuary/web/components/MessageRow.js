@@ -1706,7 +1706,11 @@ export function renderLiveToolLogs(typingBubble, toolCalls = []) {
     .reverse()
     .map((t) => String(t?.phase || '').trim())
     .find(Boolean) || '';
-  label.textContent = `${activePhase || 'Working'}... · ${countLabel}`;
+  const harnessLabel = String(card.dataset?.harnessLabel || '').trim();
+  label.textContent = harnessLabel
+    ? `${harnessLabel} · ${countLabel}`
+    : `${activePhase || 'Working'}... · ${countLabel}`;
+  if (card.dataset) card.dataset.logsCount = countLabel;
 
   const descriptors = paired.map((tool) => formatToolLogDescriptor(tool, { live: true }));
   const openIds = new Set();
@@ -1743,27 +1747,37 @@ export function renderLiveToolLogs(typingBubble, toolCalls = []) {
 
 export function renderHarnessState(typingBubble, state = {}) {
   if (!typingBubble || typeof globalThis.document?.createElement !== 'function') return;
-  const detail = String(state?.detail || '').trim();
-  if (!detail) return;
+  const isError = state?.state === 'error';
+  const intentText = String(state?.intent || '').trim();
+  const detail = String(isError ? state?.detail || '' : state?.model || state?.detail || '').trim();
+  if (!detail && !intentText) {
+    typingBubble.querySelector('.harness-state-entry')?.remove();
+    return;
+  }
   const doc = globalThis.document;
   const { card, label, body } = ensureActivityLogsCard(doc, typingBubble);
   const phase = String(state?.phase || 'coding');
   const isPreflight = phase === 'preflight';
-  const labelText = isPreflight ? 'Planning...' : 'Working...';
-  if (label.textContent !== labelText) label.textContent = labelText;
+  const labelText = intentText
+    ? `${isPreflight ? 'Planning' : 'Working'} — ${intentText}`
+    : (isPreflight ? 'Planning...' : 'Working...');
+  const liveCount = String(card.dataset?.logsCount || '').trim();
+  const fullLabel = liveCount ? `${labelText} · ${liveCount}` : labelText;
+  if (card.dataset) card.dataset.harnessLabel = labelText;
+  if (label.textContent !== fullLabel) label.textContent = fullLabel;
   const descriptor = formatToolLogDescriptor({
     id: 'coding-preflight',
     name: 'coding_preflight',
     args: {},
     response: detail,
-    status: state?.state === 'error' ? 'error' : 'running',
+    status: isError ? 'error' : 'running',
   }, { live: true });
-  descriptor.action = state?.state === 'error'
+  descriptor.action = isError
     ? (isPreflight ? 'Planning failed' : 'Harness error')
-    : (isPreflight ? 'Preparing' : 'Working');
-  descriptor.target = detail;
+    : '';
+  descriptor.target = detail || intentText;
   descriptor.isMutation = false;
-  descriptor.isRunning = state?.state !== 'error';
+  descriptor.isRunning = !isError;
   let entry = card.querySelector('.harness-state-entry');
   if (!entry) {
     entry = doc.createElement('div');

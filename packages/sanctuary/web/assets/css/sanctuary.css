@@ -1550,6 +1550,16 @@ details.antigravity-log-entry[open] > summary .ag-item-chevron {
     min-inline-size: 0;
 }
 
+.harness-state-entry .ag-log-target {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+.harness-state-entry .ag-log-action:empty {
+    display: none;
+}
+
 .ag-log-suffix {
     display: inline-flex;
     align-items: center;

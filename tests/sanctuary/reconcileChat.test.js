@@ -250,6 +250,7 @@ test('renderHarnessState appears inside the live activity log card', () => {
       state: 'starting',
       phase: 'preflight',
       detail: 'Preparing the checklist locally.',
+      model: 'local-model.gguf',
     });
 
     const card = bubble.querySelector('details.antigravity-logs-card');
@@ -258,9 +259,10 @@ test('renderHarnessState appears inside the live activity log card', () => {
     assert.equal(card.querySelector('.ag-timer-text')?.textContent, 'Planning...');
     assert.equal(
       card.querySelector('.harness-state-entry .ag-log-target')?.textContent,
-      'Preparing the checklist locally.'
+      'local-model.gguf'
     );
     const entry = card.querySelector('.harness-state-entry');
+    assert.equal(entry.querySelector('.ag-log-action')?.textContent, '');
     assert.equal(entry.tagName.toLowerCase(), 'div');
     assert.equal(entry.querySelector('.ag-item-chevron'), null);
     card.open = false;
@@ -268,8 +270,10 @@ test('renderHarnessState appears inside the live activity log card', () => {
       state: 'settling',
       phase: 'coding',
       detail: 'Presenting the completed work in the full persona.',
+      model: 'cloud-model',
     });
     assert.equal(card.querySelector('.harness-state-entry'), entry);
+    assert.equal(entry.querySelector('.ag-log-target')?.textContent, 'cloud-model');
     assert.equal(card.open, false);
 
     renderHarnessState(bubble, {
@@ -281,6 +285,11 @@ test('renderHarnessState appears inside the live activity log card', () => {
       card.querySelector('.harness-state-entry .ag-log-action')?.textContent,
       'Harness error'
     );
+    assert.equal(entry.querySelector('.ag-log-target')?.textContent, 'litellm.InternalServerError: Connection error.');
+    renderHarnessState(bubble, { state: 'running', phase: 'coding', detail: 'Checklist complete.', model: '' });
+    const runningEntry = card.querySelector('.harness-state-entry');
+    assert.ok(runningEntry);
+    assert.equal(runningEntry.querySelector('.ag-log-target')?.textContent, 'Checklist complete.');
   } finally {
     dom.restore();
   }

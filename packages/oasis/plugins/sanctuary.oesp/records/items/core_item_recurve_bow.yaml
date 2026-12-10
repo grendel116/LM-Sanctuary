@@ -1,23 +1,14 @@
-record_type: Item
-override: core:item_recurve_bow
+record_type: "Item"
+override: "core:item_recurve_bow"
 data:
   scripts:
-  - id: core:equip_weapon
-    params:
-      attach_offset:
-      - 0.0
-      - 0.0
-      - 0.0
-      equip_slot: left_hand
-      grip_euler_deg:
-      - 42.0
-      - -0.0
-      - 0.0
-      id: grip_riser
-      loose_sfx: core:sfx_bow_loose
-      offset:
-      - 0.0
-      - 0.0
-      - 0.0
-      prompt: Sanctuary Recurve Bow
-      weapon_class: bow
+    - id: "core:equip_weapon"
+      params:
+        attach_offset: [0.0, 0.0, 0.0]
+        equip_slot: "left_hand"
+        grip_euler_deg: [42.0, -0.0, 0.0]
+        id: "grip_riser"
+        loose_sfx: "core:sfx_bow_loose"
+        offset: [0.0, 0.0, 0.0]
+        prompt: "Sanctuary Recurve Bow"
+        weapon_class: "bow"

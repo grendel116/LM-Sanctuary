@@ -141,7 +141,10 @@ def _diff_git_trees(cwd: str, from_tree: str, to_tree: str) -> list[tuple[str, s
 
 
 def _oasis_staging_dir(cwd: str) -> Path | None:
-    return None
+    plugins_dir = Path(cwd) / "packages" / "oasis" / "plugins"
+    if not plugins_dir.is_dir():
+        return None
+    return plugins_dir / "staging.oesl"
 
 
 def _file_sha256(path: Path) -> str:
