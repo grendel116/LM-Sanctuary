@@ -1402,6 +1402,82 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         self.assertTrue(
             any("no edit or mutating command was observed" in message for message in sent_messages)
         )
+    def test_preflight_conversational_verdict_overrides_mutation_keywords(self) -> None:
+        from openhands.sdk.conversation.state import ConversationExecutionStatus
+
+        sent_messages: list[str] = []
+
+        class _FakeState:
+            def __init__(self) -> None:
+                self.execution_status = ConversationExecutionStatus.IDLE
+                self.events: list = []
+
+            def walk_back(self):
+                return reversed(self.events)
+
+        class _FakeConv:
+            def __init__(self, **kwargs) -> None:
+                self.state = _FakeState()
+                self.max_iteration_per_run = kwargs.get("max_iteration_per_run", 20)
+                self.run_calls = 0
+
+            def set_confirmation_policy(self, _policy) -> None:
+                pass
+
+            def send_message(self, message: str) -> None:
+                sent_messages.append(message)
+
+            def close(self) -> None:
+                pass
+
+            def run(self) -> None:
+                self.run_calls += 1
+                self.state.execution_status = ConversationExecutionStatus.FINISHED
+
+        with (
+            mock.patch.object(
+                openhands_harness,
+                "resolve_v1_config",
+                return_value={
+                    "is_local": False,
+                    "api_key": "sk-test",
+                    "base_url": "https://api.example.com/v1",
+                    "raw_model": "glm-5.3",
+                    "litellm_model": "openai/glm-5.3",
+                    "fast_litellm_model": "openai/glm-5.3-flash",
+                    "routing_policy": "auto",
+                    "security_preset": "auto",
+                },
+            ),
+            mock.patch.object(openhands_harness, "register_sanctuary_openhands_tools"),
+            mock.patch.object(openhands_harness, "register_sanctuary_subagents"),
+            mock.patch.object(openhands_harness, "Conversation", _FakeConv),
+            mock.patch.object(
+                openhands_harness,
+                "get_agent_final_response",
+                return_value="That fix landed last turn — the workspace is already correct.",
+            ),
+        ):
+            final_text, pairs = openhands_harness.run_coding_turn(
+                "Fix the bug in friendly_sandbox.rhai and update the tests, please",
+                coding_meta={
+                    "last_coding_turn": {
+                        "objective": "Improve friendly_sandbox.rhai",
+                        "technical_summary": "Inspected the script and identified the next edit.",
+                    },
+                    "coding_preflight": {"implementation_required": False},
+                },
+                prior_coding_turn=True,
+                is_revision_turn=True,
+                tool_band="coding",
+                max_iterations=10,
+            )
+
+        self.assertEqual(pairs, [])
+        self.assertIn("already correct", final_text)
+        self.assertFalse(
+            any("no edit or mutating command was observed" in message for message in sent_messages)
+        )
 
     def test_run_coding_turn_interrupts_repeated_no_tool_model_turns(self) -> None:
         from openhands.sdk.conversation.state import ConversationExecutionStatus

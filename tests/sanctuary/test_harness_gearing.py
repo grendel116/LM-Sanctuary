@@ -1747,9 +1747,9 @@ class HarnessGearingTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(trace_path))
             self.assertIn("I had to stop after reaching the tool-call limit", out)
 
-    def test_finish_without_required_edit_is_compact_error(self) -> None:
+    def test_unverified_finish_is_observed_not_blocked(self) -> None:
         self.assertTrue(
-            openhands_harness._should_reject_unverified_finish(
+            openhands_harness._is_unverified_finish(
                 "finish",
                 requires_workspace_mutation=True,
                 has_mutated_files=False,
@@ -3007,7 +3007,7 @@ class HarnessGearingTests(unittest.TestCase):
                     max_iterations=10,
                     coding_meta={"coding_preflight": {"objective": "Fix why client caches old world.opak", "implementation_required": True}},
                 )
-                self.assertIn("no workspace edit required; restart client to reload world.opak", out_diag)
+                self.assertIn("No edit required: client caches world.opak until restarted.", out_diag)
                 self.assertNotIn("completed without a required workspace change", out_diag)
         finally:
             srv.shutdown()

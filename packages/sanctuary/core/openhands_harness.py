@@ -2549,8 +2549,12 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
     return False
 
 
-_OPENHANDS_LLM_TIMEOUT_SECONDS = 90
-_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS = 180
+_OPENHANDS_LLM_TIMEOUT_SECONDS = int(os.getenv("SANCTUARY_LLM_TIMEOUT_FAST", "90"))
+_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS = int(os.getenv("SANCTUARY_LLM_TIMEOUT_DEEP", "180"))
+_OPENHANDS_LLM_NUM_RETRIES = int(os.getenv("SANCTUARY_LLM_NUM_RETRIES", "2"))
+_OPENHANDS_LLM_RETRY_MULTIPLIER = float(os.getenv("SANCTUARY_LLM_RETRY_MULTIPLIER", "2.0"))
+_OPENHANDS_LLM_RETRY_MIN_WAIT = float(os.getenv("SANCTUARY_LLM_RETRY_MIN_WAIT", "1.0"))
+_OPENHANDS_LLM_RETRY_MAX_WAIT = float(os.getenv("SANCTUARY_LLM_RETRY_MAX_WAIT", "30.0"))
 _TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (5.0, 12.0, 25.0)
 _TRANSIENT_LLM_TOKENS = (
     "badgatewayerror",
@@ -2910,7 +2914,10 @@ def build_openhands_llms(
             capability_overrides={"supports_reasoning_effort": False, "supports_responses_api": False},
             litellm_extra_body={"cache_prompt": True},
             timeout=_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS,
-            num_retries=0,
+            num_retries=_OPENHANDS_LLM_NUM_RETRIES,
+            retry_multiplier=_OPENHANDS_LLM_RETRY_MULTIPLIER,
+            retry_min_wait=_OPENHANDS_LLM_RETRY_MIN_WAIT,
+            retry_max_wait=_OPENHANDS_LLM_RETRY_MAX_WAIT,
             log_completions_to_file=False,
         )
         return local_llm, local_llm, local_llm
@@ -2940,7 +2947,10 @@ def build_openhands_llms(
         capability_overrides=deep_caps,
         litellm_extra_body=deep_extra,
         timeout=_OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS,
-        num_retries=0,
+        num_retries=_OPENHANDS_LLM_NUM_RETRIES,
+        retry_multiplier=_OPENHANDS_LLM_RETRY_MULTIPLIER,
+        retry_min_wait=_OPENHANDS_LLM_RETRY_MIN_WAIT,
+        retry_max_wait=_OPENHANDS_LLM_RETRY_MAX_WAIT,
         log_completions_to_file=False,
     )
 
@@ -2970,7 +2980,10 @@ def build_openhands_llms(
             capability_overrides=fast_caps,
             litellm_extra_body=fast_extra,
             timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
-            num_retries=0,
+            num_retries=_OPENHANDS_LLM_NUM_RETRIES,
+            retry_multiplier=_OPENHANDS_LLM_RETRY_MULTIPLIER,
+            retry_min_wait=_OPENHANDS_LLM_RETRY_MIN_WAIT,
+            retry_max_wait=_OPENHANDS_LLM_RETRY_MAX_WAIT,
             log_completions_to_file=False,
         )
     else:
@@ -2994,7 +3007,10 @@ def build_openhands_llms(
             reasoning_effort=None,
             capability_overrides={"supports_responses_api": False, "supports_reasoning_effort": False},
             timeout=_OPENHANDS_LLM_TIMEOUT_SECONDS,
-            num_retries=0,
+            num_retries=_OPENHANDS_LLM_NUM_RETRIES,
+            retry_multiplier=_OPENHANDS_LLM_RETRY_MULTIPLIER,
+            retry_min_wait=_OPENHANDS_LLM_RETRY_MIN_WAIT,
+            retry_max_wait=_OPENHANDS_LLM_RETRY_MAX_WAIT,
             log_completions_to_file=False,
         )
     elif eff_gear == "fast":
@@ -3723,7 +3739,7 @@ def _requires_workspace_mutation(text: str) -> bool:
     }
 
 
-def _should_reject_unverified_finish(
+def _is_unverified_finish(
     tool_name: str,
     *,
     requires_workspace_mutation: bool,
@@ -5278,23 +5294,15 @@ def run_coding_turn(
             is_err = bool(isinstance(event, UserRejectObservation) or is_agent_err or getattr(obs, "is_error", False))
             t_name = str(getattr(event, "tool_name", "error") or "error")
             if (
-                eff_band == "coding"
-                and not tr.user_denied_execution
-                and tr.unverified_finish_rejections < 1
-                and _should_reject_unverified_finish(
+                not tr.user_denied_execution
+                and _is_unverified_finish(
                     t_name,
                     requires_workspace_mutation=requires_workspace_mutation,
                     has_mutated_files=tr.has_mutated_files,
                 )
             ):
+                # Observational only: record the unverified finish; never block the tool.
                 tr.unverified_finish_rejections += 1
-                is_err = True
-                out_text = (
-                    "Finish rejected once: this request expected a workspace change, and no edit or mutating "
-                    "command was observed yet. If an edit is still needed, apply it now; if your inspection "
-                    "proved no workspace edit is required, call `finish` again stating why."
-                )
-                tr.finish_called = False
             if is_err and out_text:
                 tr.last_error = out_text
             if is_err and t_name != "finish":

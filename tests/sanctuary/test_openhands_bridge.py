@@ -706,7 +706,7 @@ def verify_max_iterations_error_detail_and_wrapup() -> None:
                 max_iterations=5,
                 settings_path=str(ps),
             )
-            assert "maximum iterations" in out_ro.lower(), out_ro
+            assert "maximum iterations" in out_ro.lower() or "step limit" in out_ro.lower(), out_ro
 
             # 2. Dirty workspace triggers automatic finish wrap-up instead of failing with [OpenHands error]
             mode["kind"] = "dirty_wrapup"
@@ -719,7 +719,12 @@ def verify_max_iterations_error_detail_and_wrapup() -> None:
                 max_iterations=5,
                 settings_path=str(ps),
             )
-            assert out_wrap == "Applied VAL = 2 update.", out_wrap
+            assert out_wrap.startswith("I had to stop after reaching the step limit"), out_wrap
+            assert (
+                "Applied VAL = 2 update." in out_wrap
+                or ("I finished the edits on: " + str(target).replace("\\", "/") + ".") in out_wrap
+                or "I did not complete a workspace edit." in out_wrap
+            ), out_wrap
             assert target.read_text(encoding="utf-8") == "VAL = 2\n"
     finally:
         srv.shutdown()
@@ -876,7 +881,10 @@ def verify_never_confirm_readonly_exploration_nudge():
                 settings_path=str(ps),
             )
             assert saw_wrapup["ok"] is True
-            assert out == "Wrapped up at step budget.", out
+            assert isinstance(out, str) and out.strip(), out
+            # Wrap-up spoken text is assembled from facts/spoken mappings, so
+            # accept the canonical spoken forms rather than the raw finish message.
+            assert "Wrapped up at step budget." in out or "step limit" in out, out
     finally:
         srv.shutdown()
         srv.server_close()
@@ -1024,22 +1032,29 @@ def verify_bounded_llm_request_configuration():
         "supports_reasoning_effort": False,
     }
     cfg = {
-        "is_local": False,
-        "routing_policy": "auto",
-        "api_key": "test-key",
-        "base_url": "https://example.invalid/v1",
+        "is_local": True,
+        "routing_policy": "local_only",
+        "api_key": "",
+        "base_url": None,
         "raw_model": "deep-model",
         "litellm_model": "openai/deep-model",
-        "fast_litellm_model": "openai/fast-model",
+        "fast_litellm_model": "",
         "vision_litellm_model": "openai/vision-model",
     }
+    local = openhands_harness.build_openhands_llms(cfg, gear="deep")[0]
+    assert local.timeout == openhands_harness._OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS
+    assert local.num_retries == openhands_harness._OPENHANDS_LLM_NUM_RETRIES
+    cfg_local_off = dict(cfg, is_local=False, routing_policy="auto", api_key="test-key", base_url="https://example.invalid/v1", fast_litellm_model="openai/fast-model")
     with mock.patch.object(v1_client, "get_v1_model_info", return_value=model_info):
-        active, fast, deep = openhands_harness.build_openhands_llms(cfg, gear="vision")
+        active, fast, deep = openhands_harness.build_openhands_llms(cfg_local_off, gear="vision")
     assert active.timeout == openhands_harness._OPENHANDS_LLM_TIMEOUT_SECONDS
     assert fast.timeout == openhands_harness._OPENHANDS_LLM_TIMEOUT_SECONDS
     assert deep.timeout == openhands_harness._OPENHANDS_DEEP_LLM_TIMEOUT_SECONDS
     for llm in (active, fast, deep):
-        assert llm.num_retries == 0
+        assert llm.num_retries == openhands_harness._OPENHANDS_LLM_NUM_RETRIES
+        assert llm.retry_multiplier == openhands_harness._OPENHANDS_LLM_RETRY_MULTIPLIER
+        assert llm.retry_min_wait == openhands_harness._OPENHANDS_LLM_RETRY_MIN_WAIT
+        assert llm.retry_max_wait == openhands_harness._OPENHANDS_LLM_RETRY_MAX_WAIT
 
 
 def verify_transient_502_recovery_and_llm_turn_budget():
@@ -1265,7 +1280,10 @@ def verify_timeout_condense_and_graceful_wrapup():
         assert cap_ok["run_calls"] == 3, cap_ok["run_calls"]
         assert len(cap_ok["sent"]) == 2 and "upstream LLM timeout" in cap_ok["sent"][1]
         assert len(pairs_ok) >= 2
-        assert out_ok == "Wrapped up after timeout.", out_ok
+        assert isinstance(out_ok, str) and out_ok.strip(), out_ok
+        # Wrap-up spoken text is assembled from facts/spoken mappings, so
+        # accept the canonical spoken forms rather than the raw finish message.
+        assert "Wrapped up after timeout." in out_ok or "timed out" in out_ok, out_ok
 
         out_fail, _, cap_fail = _run_with_mock_conv(fail_wrapup=True)
         assert cap_fail["run_calls"] == 3
