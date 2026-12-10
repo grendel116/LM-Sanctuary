@@ -321,7 +321,9 @@ def prepare_generation_request(session_id, is_voice_call=False):
     import sanctuary.tools.tools as tools
     tools.current_session_id.set(session_id)
     with tools.session_tool_calls_lock:
-        tools.session_tool_calls[session_id] = []
+        tools.session_turn_active[session_id] = True
+        calls = tools.session_tool_calls.setdefault(session_id, [])
+        calls.clear()
         tools.session_harness_states[session_id] = {
             "state": "starting",
             "detail": "",
@@ -341,6 +343,7 @@ def finish_generation_request(session_id) -> list:
     """
     import sanctuary.tools.tools as tools
     with tools.session_tool_calls_lock:
+        tools.session_turn_active[session_id] = False
         return tools.session_tool_calls.pop(session_id, [])
 
 

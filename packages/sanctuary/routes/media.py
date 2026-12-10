@@ -534,8 +534,7 @@ def _regenerate_image(resolved_msg_id):
         import sanctuary.tools.tools as tools
         tools.current_session_id.set(session_id)
         tools.current_speaker_id.set(target_prog)
-        with tools.session_tool_calls_lock:
-            tools.session_tool_calls[session_id] = []
+        tools.reset_session_tool_calls(session_id)
         # Generate 1 replacement portrait for the target slot
         new_markdown = tools.generate_local_image(prompt, count=1, program_id=target_prog)
         if session_id in cancelled_sessions or current_event().is_set():
@@ -785,8 +784,7 @@ def api_generate_portrait():
                     import sanctuary.tools.tools as tools
                     tools.current_session_id.set(session_id)
                     tools.current_speaker_id.set(target_prog)
-                    with tools.session_tool_calls_lock:
-                        tools.session_tool_calls[session_id] = []
+                    tools.reset_session_tool_calls(session_id)
 
                     extracted_tags = extract_portrait_tags_from_context(session_id, custom_prompt, program_id=target_prog)
                     if session_id in cancelled_sessions or operation.cancelled.is_set():
@@ -911,8 +909,7 @@ def api_generate_portrait():
             import sanctuary.tools.tools as tools
             tools.current_session_id.set(session_id)
             tools.current_speaker_id.set(target_prog)
-            with tools.session_tool_calls_lock:
-                tools.session_tool_calls[session_id] = []
+            tools.reset_session_tool_calls(session_id)
 
             extracted_tags = extract_portrait_tags_from_context(session_id, custom_prompt, program_id=target_prog)
 

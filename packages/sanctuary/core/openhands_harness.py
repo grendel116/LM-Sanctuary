@@ -5363,27 +5363,22 @@ def run_coding_turn(
                     pass
 
             if session_id:
+                # Fix tool-count flash: if the live list was popped/replaced
+                # (turn finished), drop the late result instead of resurrecting
+                # a residual list between turns.
                 with tools_mod.session_tool_calls_lock:
-                    lst = tools_mod.session_tool_calls.setdefault(session_id, [])
-                    matched = next((item for item in reversed(lst) if item.get("id") == live_call_id), None)
-                    status_label = "error" if is_err else "done"
-                    if matched is not None:
-                        matched["status"] = status_label
-                        matched["response"] = out_text[:1500]
-                        matched["duration"] = round(
-                            time.time() - float(matched.get("start_time") or time.time()), 2
-                        )
+                    lst = tools_mod.session_tool_calls.get(session_id)
+                    if lst is None:
+                        pass
                     else:
-                        lst.append(
-                            {
-                                "id": live_call_id,
-                                "name": t_name,
-                                "args": args,
-                                "status": status_label,
-                                "response": out_text[:1500],
-                                "duration": 0.0,
-                            }
-                        )
+                        matched = next((item for item in reversed(lst) if item.get("id") == live_call_id), None)
+                        status_label = "error" if is_err else "done"
+                        if matched is not None:
+                            matched["status"] = status_label
+                            matched["response"] = out_text[:1500]
+                            matched["duration"] = round(
+                                time.time() - float(matched.get("start_time") or time.time()), 2
+                            )
 
             tr.recorded_pairs.extend(_build_tool_calls_pair(t_name, args, out_text[:1500], idx=len(tr.recorded_pairs)))
             if on_progress is not None:

@@ -30,6 +30,25 @@ current_runner = contextvars.ContextVar('current_runner', default=None)
 session_tool_calls = {}
 session_tool_calls_lock = threading.Lock()
 session_harness_states = {}
+session_turn_active = {}
+
+
+def reset_session_tool_calls(session_id):
+    """Atomically clear a session's live tool call list for this turn.
+
+    Mutates the list in place (never rebinds the dict value) so polling clients
+    that hold a reference, and readers using setdefault, always observe the
+    same list object — preventing count flashing during polls.
+
+    Skips the reset when a Program generation turn is already streaming for
+    this session (e.g., image-regeneration routes), so a side task cannot wipe
+    the live call log of the active turn mid-poll.
+    """
+    with session_tool_calls_lock:
+        if session_turn_active.get(session_id):
+            return
+        calls = session_tool_calls.setdefault(session_id, [])
+        calls.clear()
 
 tools_dir = os.path.dirname(os.path.abspath(__file__))
 root_dir = os.path.dirname(tools_dir)  # This correctly sets the root directory
