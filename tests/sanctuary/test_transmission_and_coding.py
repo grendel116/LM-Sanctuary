@@ -1238,16 +1238,19 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
             mock.patch.object(openhands_harness, "Conversation", _FakeConv),
             mock.patch.object(openhands_harness, "get_agent_final_response", side_effect=lambda _ev: next(fake_responses)),
         ):
+            # The intent chain replaced step limits: with an unlimited budget
+            # (max_iterations <= 0) no wrap-up fires, so the nudge alone drives
+            # the re-run and `finish` ends the turn with its own message.
             final_text, pairs = openhands_harness.run_coding_turn(
                 "Inspect candles in the Menorah",
                 tool_band="coding",
-                max_iterations=5,
+                max_iterations=0,
             )
 
         self.assertEqual(run_calls, 2)
-        self.assertEqual(len(sent_messages), 3)
+        self.assertEqual(len(sent_messages), 2)
         self.assertIn("without calling `finish`", sent_messages[1])
-        self.assertIn("Hard step limit reached", sent_messages[2])
+        self.assertNotIn("Hard step limit reached", "\n".join(sent_messages))
         self.assertEqual(final_text, "Restored the candles to the Menorah and verified world.opak.")
         self.assertEqual(len(pairs), 10)
 

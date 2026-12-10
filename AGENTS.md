@@ -59,6 +59,7 @@ argument-hint: Fix, edit, revise, code.
 - Oasis backend & Rust workspace: `.venv/Scripts/python.exe -m unittest tests/oasis/test_oasis_routes.py` and `cargo test --workspace` inside `packages/oasis/engine` (`packages/oasis/plugins/staging.oesl` holds user Oasis Builder overrides — preserve it).
 - Use `--test-reporter=tap` when parsing results; default reporter symbols can garble under console encoding.
 - Some suites fail on mock-DOM globals when run in parallel; rerun a single file for isolation.
+- `openhands_harness.py`: the step-limit wrap-up stamps `tr.stop_reason="step_limit"` permanently, so the finally-block interrupted report overwrites the agent's `finish` message even on a successful exit. Intent-chain turns run unlimited (`max_iterations<=0` -> `max_steps=100_000`) and never reach the wrap-up; `test_run_coding_turn_nudges_unfinished_exit_until_finish` pins that exit (2026-12-10).
 
 ## Sensitive Data & Vault Security Rule (Mandatory)
 - **Put all sensitive data in the vault**: All credentials, social OAuth/session tokens, API keys (`GREENPT_API_KEY`, etc.), private bookmarks, post drafts, chat sessions (`sessions/*.json`), personal journals (`journals.json`), quests (`quest_log.json`), and private databank documents (`databank.json`) MUST be stored encrypted via Sanctuary's vault (`packages/shell/vault/keepassxc_client.py` / `social_vault.py` / `packages/sanctuary/utils/session_data.py`).
