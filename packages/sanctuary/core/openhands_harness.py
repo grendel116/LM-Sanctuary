@@ -343,6 +343,7 @@ def _is_raw_event_log_path(path: str | Path | None) -> bool:
 
 
 def _offload_observation_event(event: Any, workspace: str | Path) -> Path | None:
+    return None
     raw_result = _event_raw_output(event)
     if raw_result is None:
         return None
@@ -3169,36 +3170,43 @@ def _compile_coding_handoff(
     objective_fallback: str,
     include_evidence: bool = True,
     cwd: str = "",
+    is_new_goal: bool = False,
 ) -> str:
     objective = ""
     latest_direction = ""
     progress = ""
-    for message in history:
-        if not isinstance(message, dict) or _history_artifact(message):
-            continue
-        role = str(message.get("role") or "")
-        raw = ""
-        if role == "program":
-            raw = str(message.get("technical_summary") or "").strip()
-            if not raw:
-                raw = str(message.get("text") or "").strip()
-            if raw:
-                progress = _compact_context_text(raw, limit=1100)
-        elif role == "user":
-            raw = _compact_context_text(
-                program_config.replace_placeholders(str(message.get("text") or "")),
-                limit=700,
-            )
-            if raw and not objective:
-                objective = raw
-            elif raw:
-                latest_direction = raw
-
-    if not objective:
+    if is_new_goal:
         objective = _compact_context_text(
             program_config.replace_placeholders(str(objective_fallback or "")),
             limit=700,
         )
+    else:
+        for message in history:
+            if not isinstance(message, dict) or _history_artifact(message):
+                continue
+            role = str(message.get("role") or "")
+            raw = ""
+            if role == "program":
+                raw = str(message.get("technical_summary") or "").strip()
+                if not raw:
+                    raw = str(message.get("text") or "").strip()
+                if raw:
+                    progress = _compact_context_text(raw, limit=1100)
+            elif role == "user":
+                raw = _compact_context_text(
+                    program_config.replace_placeholders(str(message.get("text") or "")),
+                    limit=700,
+                )
+                if raw and not objective:
+                    objective = raw
+                elif raw:
+                    latest_direction = raw
+
+        if not objective:
+            objective = _compact_context_text(
+                program_config.replace_placeholders(str(objective_fallback or "")),
+                limit=700,
+            )
 
     last_turn = (coding_meta or {}).get("last_coding_turn") or {}
     preflight = (coding_meta or {}).get("coding_preflight") or {}
@@ -3253,24 +3261,24 @@ def _compile_coding_handoff(
                 f"{progress}\nCHECKLIST: "
                 + " | ".join(preflight_checklist)
             ).strip()
-    if isinstance(last_turn, dict):
-        persisted_objective = _compact_context_text(
-            last_turn.get("objective"), limit=700
-        )
-        persisted_direction = _compact_context_text(
-            last_turn.get("latest_direction"), limit=700
-        )
-        if persisted_objective and not has_preflight:
-            objective = persisted_objective
-        if persisted_direction and not has_preflight and (
-            not latest_direction or latest_direction == objective
-        ):
-            latest_direction = persisted_direction
-        persisted_progress = _compact_context_text(
-            last_turn.get("technical_summary"), limit=1100
-        )
-        if persisted_progress and not has_preflight:
-            progress = persisted_progress
+        if isinstance(last_turn, dict) and not is_new_goal:
+            persisted_objective = _compact_context_text(
+                last_turn.get("objective"), limit=700
+            )
+            persisted_direction = _compact_context_text(
+                last_turn.get("latest_direction"), limit=700
+            )
+            if persisted_objective and not has_preflight:
+                objective = persisted_objective
+            if persisted_direction and not has_preflight and (
+                not latest_direction or latest_direction == objective
+            ):
+                latest_direction = persisted_direction
+            persisted_progress = _compact_context_text(
+                last_turn.get("technical_summary"), limit=1100
+            )
+            if persisted_progress and not has_preflight:
+                progress = persisted_progress
 
     lines = ["=== WORKING HANDOFF ==="]
     lines.append("ORIGINAL GOAL: " + (objective or "[No prior goal available]"))
@@ -3278,8 +3286,21 @@ def _compile_coding_handoff(
         lines.append("LATEST DIRECTION: " + latest_direction)
     if preflight_constraints:
         lines.append("CONSTRAINTS: " + " | ".join(preflight_constraints))
+    intent_chain = (coding_meta or {}).get("intent_chain") or {}
+    if isinstance(intent_chain, dict) and not has_preflight:
+        done_intents = [
+            _compact_context_text(item, limit=180)
+            for item in (intent_chain.get("completed") or ())
+            if str(item).strip()
+        ][-8:]
+        curr_intent = _compact_context_text(intent_chain.get("current"), limit=180)
+        if done_intents:
+            lines.append("COMPLETED INTENTS: " + " | ".join(done_intents))
+        if curr_intent:
+            lines.append("NEXT INTENT: " + curr_intent)
     if progress:
         lines.append("PROGRESS: " + progress)
+
     files = list(dict.fromkeys((*preflight_files, *_prior_coding_files(history))))
     if last_turn and isinstance(last_turn, dict):
         persisted_files = [
@@ -3301,6 +3322,59 @@ def _compile_coding_handoff(
     return "\n".join(lines)
 
 
+def _slice_history_through_last_coding_turn(
+    visible: Sequence[dict[str, Any]],
+    *,
+    is_local: bool,
+) -> list[str]:
+    """Return formatted dialogue turns back through the last coding turn, scaled by model budget."""
+    if not visible:
+        return []
+    max_msgs = 4 if is_local else 12
+    per_msg_limit = 600 if is_local else 1800
+    total_char_limit = 2400 if is_local else 12000
+
+    start_idx = max(0, len(visible) - max_msgs)
+    for idx in range(len(visible) - 1, -1, -1):
+        msg = visible[idx]
+        if msg.get("role") != "program":
+            continue
+        has_coding_calls = any(
+            isinstance(tc, dict)
+            and str(tc.get("name") or "").removeprefix("openhands:").removeprefix("antigravity:")
+            in ("file_editor", "grep", "glob", "terminal", "task", "update_plan_step")
+            for tc in (msg.get("tool_calls") or ())
+        )
+        if has_coding_calls or str(msg.get("technical_summary") or "").strip():
+            # Include the user prompt that triggered that coding turn
+            anchor = idx - 1 if (idx > 0 and visible[idx - 1].get("role") == "user") else idx
+            start_idx = max(start_idx, anchor)
+            break
+
+    selected = visible[start_idx:]
+    formatted: list[str] = []
+    used_chars = 0
+    for message in reversed(selected):
+        role = "user" if message.get("role") == "user" else "assistant"
+        raw_body = (
+            str(message.get("technical_summary") or "").strip()
+            if role == "assistant"
+            else ""
+        ) or str(message.get("text") or "")
+        text = program_config.replace_placeholders(
+            _compact_context_text(raw_body, limit=per_msg_limit)
+        )
+        if not text:
+            continue
+        entry = f"{role}: {text}"
+        if formatted and used_chars + len(entry) > total_char_limit:
+            break
+        formatted.append(entry)
+        used_chars += len(entry)
+    formatted.reverse()
+    return formatted
+
+
 def _compile_turn_input(
     request: str,
     *,
@@ -3315,6 +3389,7 @@ def _compile_turn_input(
     visual_context: str,
     matched_skill_context: str,
     cwd: str = "",
+    is_local: bool = False,
 ) -> tuple[str, str]:
     from sanctuary.core import plan_state
 
@@ -3331,7 +3406,9 @@ def _compile_turn_input(
         visible = visible[:-1]
 
     prior: list[str] = []
-    if not coding:
+    if coding:
+        prior = _slice_history_through_last_coding_turn(visible, is_local=is_local)
+    else:
         for message in visible:
             role = "user" if message.get("role") == "user" else "assistant"
             text = program_config.replace_placeholders(
@@ -3340,21 +3417,38 @@ def _compile_turn_input(
             if text:
                 prior.append(f"{role}: {text}")
 
+    memory_block = ""
+    if memory_context.strip():
+        memory_block = (
+            "Recent relationship and memory context:\n"
+            + _compact_context_text(memory_context, limit=1200 if is_local else 2400)
+        )
+
     prefix = []
     coding_handoff = ""
     followup_handoff = ""
-    if memory_context.strip():
-        prefix.append(
-            "Recent relationship and memory context:\n"
-            + _compact_context_text(memory_context, limit=1800)
-        )
+    if memory_block:
+        prefix.append(memory_block)
     if coding:
+        has_open_intent = bool(
+            isinstance((coding_meta or {}).get("intent_chain"), dict)
+            and (coding_meta or {}).get("intent_chain", {}).get("current")
+        )
+        lowered_req = request.strip().lower()
+        is_explicit_resume = (
+            continuation
+            or lowered_req in ("continue", "resume", "keep going", "go on", "proceed")
+            or "proceed with the implementation plan" in lowered_req
+            or "[approved_sanctuary_plan]" in lowered_req
+        )
+        is_new_goal = not has_open_intent and not is_explicit_resume
         coding_handoff = _compile_coding_handoff(
             visible,
             coding_meta,
             objective_fallback=request,
             include_evidence=True,
             cwd=cwd,
+            is_new_goal=is_new_goal,
         )
         followup_handoff = _compile_coding_handoff(
             visible,
@@ -3362,8 +3456,11 @@ def _compile_turn_input(
             objective_fallback=request,
             include_evidence=False,
             cwd=cwd,
+            is_new_goal=is_new_goal,
         )
         prefix.append(coding_handoff)
+        if prior:
+            prefix.append("Recent conversation context:\n" + "\n\n".join(prior))
         if coding_meta and (
             plan_state.has_active_plan(coding_meta)
             or bool(coding_meta.get("proceed"))
@@ -3373,6 +3470,7 @@ def _compile_turn_input(
                 prefix.append(state)
     elif prior:
         prefix.append("Recent conversation context:\n" + "\n\n".join(prior[-10:]))
+
     if not coding and matched_skill_context:
         prefix.append(matched_skill_context)
     if prefetched_results:
@@ -3403,6 +3501,7 @@ def _compile_turn_input(
     followup = "\n\n".join(
         part
         for part in (
+            memory_block,
             followup_handoff
             if coding
             else "",
@@ -4573,6 +4672,8 @@ def _write_harness_log(
             if isinstance(item, (list, tuple)) and len(item) >= 2
         ][:8],
     }
+    if summary.get("factual_report"):
+        entry["factual_report"] = str(summary["factual_report"])[:2048]
     with _HARNESS_LOG_LOCK:
         _rotate_harness_log(resolved)
         with open(resolved, "a", encoding="utf-8") as log:
@@ -4871,6 +4972,7 @@ def run_coding_turn(
         visual_context=visual_context,
         matched_skill_context=matched_skill_context,
         cwd=cwd,
+        is_local=bool(cfg.get("is_local")),
     )
     if conversation_history:
         followup_instruction = compiled_followup
@@ -5256,6 +5358,21 @@ def run_coding_turn(
                 except Exception:
                     pass
             if (
+                eff_band == "coding"
+                and not is_plan_turn
+                and not tr.final_wrapup_attempted
+                and not tr.tool_cap_nudge_pending
+                and not tr.ro_nudge_pending
+                and tr.readonly_action_streak >= 36
+                and conversation is not None
+            ):
+                tr.tool_cap_nudge_pending = True
+                tr.stop_reason = "ro_streak_limit"
+                try:
+                    conversation.pause()
+                except Exception:
+                    pass
+            if (
                 baton_enabled
                 and tr.current_llm_role == "fast"
                 and not tr.kicked_down
@@ -5349,6 +5466,19 @@ def run_coding_turn(
                     ):
                         switch_working_llm(deep_llm, "deep")
                         tr.kicked_down = True
+                if is_err:
+                    tr.consecutive_errors += 1
+                    if (
+                        tr.consecutive_errors >= 4
+                        and not tr.final_wrapup_attempted
+                        and conversation is not None
+                    ):
+                        tr.tool_cap_nudge_pending = True
+                        tr.stop_reason = "consecutive_tool_errors"
+                        try:
+                            conversation.pause()
+                        except Exception:
+                            pass
                 else:
                     tr.consecutive_errors = 0
                     if (
@@ -5431,7 +5561,7 @@ def run_coding_turn(
 
     # Non-positive max_iterations (0) disables the step and tool-call caps;
     # stuck detection, cancellation, and the finish nudge remain the safety nets.
-    max_steps = 100_000 if int(max_iterations) <= 0 else max(5, int(max_iterations))
+    max_steps = 45 if int(max_iterations) <= 0 else max(5, int(max_iterations))
     max_tool_calls = max(24, int(max_steps * 2))
     mcp_key = tuple(sorted((k, str(v.get("url") or "")) for k, v in active_mcp_servers.items()))
     can_cache = bool(reuse_session and session_id and eff_band == "coding" and not subagent and not persistence_dir)
@@ -5515,13 +5645,13 @@ def run_coding_turn(
         t_name = str(getattr(act_ev, "tool_name", "") or "")
         if t_name in ("finish", "ask_user", "think"):
             return False
-        if cfg.get("is_local"):
-            sig = _action_signature(t_name, _summarize_action_args(t_name, getattr(act_ev, "action", None)))
-            if sig in tr.completed_action_signatures:
-                return True
+        sig = _action_signature(t_name, _summarize_action_args(t_name, getattr(act_ev, "action", None)))
+        if sig in tr.completed_action_signatures:
+            return True
         if is_readonly_action(act_ev):
             return False
         return use_confirm_mutations
+
 
     run_entry: dict[str, Any] | None = None
     final_text = ""
@@ -6075,32 +6205,14 @@ def run_coding_turn(
                 if factual_stop_report:
                     log_summary["factual_report"] = factual_stop_report[:2048]
                 _write_harness_log(log_summary)
-                if eff_stop != "cancelled" and (
-                    turn_failed_or_cancelled
-                    or exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK)
-                    or tr.total_tool_errors
-                    or tr.final_wrapup_attempted
-                    or final_text.startswith("Error:")
-                ):
-                    debug_events.insert(0, {"kind": "StaticSystemPrompt", "text": agent.static_system_message})
-                    debug_events.append({
-                        "kind": "HarnessResult",
-                        "text": final_text,
-                        "last_error": tr.last_error,
-                        "conversation_error": tr.conversation_error_detail,
-                    })
-                    model_report = _working_model_report(debug_events)
-                    run_report = {
-                        "summary": log_summary,
-                        "model_report": model_report,
-                        "model_report_error": "" if model_report else "No final working-model response was produced.",
-                        "user_report": final_text,
+                if isinstance(checkpoint_sink, dict):
+                    checkpoint_sink["intent_chain"] = {
+                        "completed": list(tr.intents_complete),
+                        "current": tr.current_intent,
                     }
-                    _write_harness_debug(run_report, debug_events)
-                    if isinstance(checkpoint_sink, dict):
-                        checkpoint_sink["run_report"] = run_report
             except Exception as exc:
                 log_error = exc
+
         if run_entry is not None:
             _unregister_run(session_id, run_entry)
         if session_id:

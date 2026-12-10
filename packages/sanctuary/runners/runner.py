@@ -379,8 +379,8 @@ _CODING_META_KEYS = (
     "active_plan",
     "staged_plan",
     "proceed",
+    "intent_chain",
 )
-
 
 def _snapshot_coding_meta(mem_meta: dict | None) -> dict:
     if not isinstance(mem_meta, dict):
@@ -1139,7 +1139,7 @@ class BaseProgramRunner:
             prompt_parts.append("Ensure the new summary advances the timeline without repeating the prior memory chapters above.\n")
 
         prompt_parts.append(f"NEW CHAT HISTORY FOR INCREMENTAL SUMMARY (NEW CHAPTER):\n{text_to_summarize}\n")
-        
+
         return await self._run_llm_summary_task(
             prompt="\n".join(prompt_parts),
             active_model=active_model,
@@ -1506,11 +1506,8 @@ class BaseProgramRunner:
             if callable(saver_fn):
                 saver_fn(session_id)
 
-        needs_coding_preflight = bool(
-            shift.phase in ("planning", "coding")
-            and not active_story_mode
-            and not vault_locked
-        )
+        needs_coding_preflight = False
+
         coding_gear = shift.gear
         requested_coding_gear = (
             (transmission.throttle_tier or "deep")
@@ -1607,7 +1604,7 @@ class BaseProgramRunner:
 
             # Coding turns run uncapped in the harness (0 disables step/tool limits);
             # assistant turns keep their small budgets.
-            oh_max_iters = 0 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
+            oh_max_iters = 35 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
 
             def _on_oh_progress(tc_pairs: list[dict]) -> None:
                 adapter.append_assistant_message("", all_tool_calls + tc_pairs, invocation_id, intermediate=True, speaker_id=speaker_id)
@@ -1817,7 +1814,14 @@ class BaseProgramRunner:
                     edited_files=edited_files,
                     read_files=read_files,
                 )
+                mem_meta.pop("coding_preflight", None)
+                ic = checkpoint_sink.get("intent_chain")
+                if isinstance(ic, dict) and ic.get("current"):
+                    mem_meta["intent_chain"] = dict(ic)
+                else:
+                    mem_meta.pop("intent_chain", None)
                 saved_meta = True
+
             if saved_meta:
                 saver = getattr(self, "_save_session_to_disk", None)
                 if callable(saver):
