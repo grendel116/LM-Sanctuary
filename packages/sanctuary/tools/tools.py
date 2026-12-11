@@ -67,12 +67,18 @@ def track_tool_activity(func):
             args_rep.extend([f"{k}={repr(v)}" for k, v in kwargs.items()])
         args_str = ", ".join(args_rep)
         
+        try:
+            current_intent = str(session_harness_states.get(sess_id, {}).get('intent', '')).strip()
+        except Exception:
+            current_intent = ''
+
         tool_call_info = {
             'id': call_id,
             'name': func.__name__,
             'args': args_str,
             'status': 'running',
             'response': '',
+            'intent': current_intent,
             'start_time': time.time(),
             'duration': 0.0
         }

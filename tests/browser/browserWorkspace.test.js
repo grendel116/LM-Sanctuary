@@ -280,11 +280,11 @@ test('Browser stage handles no-default search setup, 2-pane split view, JS shiel
     const stripActions = stageHeader?.querySelector('.browser-tabstrip-actions');
     const tablistEl = stageHeader?.querySelector('.browser-tablist');
     assert.ok(stripActions && tablistEl);
-    assert.equal(stageHeader.children[1] === stripActions, true, 'Private Window button sits after tabs');
+    const headerChildren = Array.from(stageHeader.children);
     assert.equal(
-      host.querySelector('.browser-new-tab-btn').parentElement === tablistEl,
+      headerChildren.indexOf(stripActions) < headerChildren.indexOf(tablistEl),
       true,
-      'New Tab button lives inside the tab strip, right after the most recent tab'
+      'Private Window button sits before tabs'
     );
     host.querySelector('.browser-back-btn').click();
     await new Promise((r) => setTimeout(r, 30));
@@ -340,11 +340,11 @@ test('Browser stage handles no-default search setup, 2-pane split view, JS shiel
     process.stdout.write("S2c-c\n");
     const privTabItem = host.querySelector(`.browser-tab-item[data-tab-id="${privTab.id}"]`);
     assert.ok(privTabItem, 'Tab item wraps tab button and per-tab close button as siblings');
-const mem = (tag) => process.stdout.write(`${tag} heap=${(process.memoryUsage().heapUsed / 1048576).toFixed(1)}MB tabs=${browserStore.get().tabs.length}\n`);
-    process.stdout.write("S2c-d\n");
-    mem("M-d");
-    assert.equal(privTabItem.querySelector('[role="tab"] .browser-tab-close-btn'), null, 'Close button is not nested inside [role="tab"] button');
-    process.stdout.write("S2c-e\n");
+    assert.equal(
+      privTabItem.querySelector('.browser-tab-btn .browser-tab-close-btn'),
+      null,
+      'Close button is not nested inside tab button'
+    );
 
     // Tabs are draggable and reorderable: dragging a tab onto another's left half inserts before it
     process.stdout.write("S2d\n");

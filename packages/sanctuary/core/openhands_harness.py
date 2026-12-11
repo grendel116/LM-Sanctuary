@@ -126,8 +126,9 @@ _INTENT_COMPLETE_MARKERS = (
 )
 _INTENT_TURN_PROMPT = (
     "Track your work as a chain of named intents. "
-    "Open with your current intent on its own line, named in Sebile's first-person "
-    "program voice: `Intent A: <short first-person vow of work>.` "
+    "Right after any `RESUME:` summary line (or as your opening line on a fresh turn) and BEFORE your first tool call, "
+    "emit your current intent on its own line in Sebile's first-person program voice: "
+    "`Intent A: <short first-person vow of work>.` "
     "Advance letters in order (A, B, C ...) as the work moves. "
     "When an intent's work is verified, mark it on its own line: `Intent complete: <same words>.` "
     "The harness reads only these intent lines to record progress. Keep each intent short and concrete."
@@ -1266,6 +1267,15 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
     def __init__(self, working_dir: str) -> None:
         self._working_dir = Path(working_dir).resolve()
         self._inner = FileEditorExecutor(workspace_root=str(self._working_dir))
+        self._view_cache: dict[tuple[str, int, int], FileEditorObservation] = {}
+        self._cache_lock = threading.Lock()
+
+    def _invalidate_path(self, target: Path) -> None:
+        key_prefix = str(target.resolve())
+        with self._cache_lock:
+            for k in [k for k in self._view_cache if k[0] == key_prefix]:
+                self._view_cache.pop(k, None)
+
 
     def _resolve_target(self, raw_path: str) -> Path:
         cleaned = str(raw_path or "").strip().strip('"').strip("'").replace("\\", "/")
@@ -1277,6 +1287,9 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
             target = self._resolve_target(action.path)
             note_prefix = ""
             cmd = action.command
+            if cmd != "view":
+                self._invalidate_path(target)
+
 
             if cmd != "create" and not target.exists():
                 matches = _find_workspace_basename_matches(target.name, self._working_dir)
@@ -1453,37 +1466,46 @@ class SanctuaryFileEditorExecutor(ToolExecutor[FileEditorAction, FileEditorObser
                                 f"NOTE: We only show up to {num_lines} since there are only "
                                 f"{num_lines} lines in this file.\n"
                             )
-                        if end_line >= start_line >= 1:
-                            full_text = self._inner.editor.read_file(
-                                target,
-                                start_line=start_line,
-                                end_line=end_line,
-                            )
-                            numbered = _format_numbered_lines(full_text.split("\n"), start_line)
-                            if len(numbered) > view_char_limit:
-                                kept: list[str] = []
-                                kept_chars = 0
-                                for line in numbered.splitlines():
-                                    if kept and kept_chars + len(line) + 1 > view_char_limit:
-                                        break
-                                    kept.append(line)
-                                    kept_chars += len(line) + 1
-                                numbered = "\n".join(kept)
-                                shown_end = start_line + max(0, len(kept) - 1)
-                                note_prefix += (
-                                    f"[Output character budget reached after line {shown_end}. "
-                                    f"Continue with view_range [{shown_end + 1}, {end_line}].]\n"
+                            if end_line >= start_line >= 1:
+                                cache_key = (str(target), start_line, end_line)
+                                with self._cache_lock:
+                                    cached_obs = self._view_cache.get(cache_key)
+                                if cached_obs is not None:
+                                    return cached_obs
+                                full_text = self._inner.editor.read_file(
+                                    target,
+                                    start_line=start_line,
+                                    end_line=end_line,
                                 )
-                            return FileEditorObservation.from_text(
-                                text=(
-                                    note_prefix
-                                    + f"Here's the result of running `cat -n` on {target}:\n"
-                                    + numbered
-                                ),
-                                command="view",
-                                path=str(target),
-                                prev_exist=True,
-                            )
+                                numbered = _format_numbered_lines(full_text.split("\n"), start_line)
+                                if len(numbered) > view_char_limit:
+                                    kept: list[str] = []
+                                    kept_chars = 0
+                                    for line in numbered.splitlines():
+                                        if kept and kept_chars + len(line) + 1 > view_char_limit:
+                                            break
+                                        kept.append(line)
+                                        kept_chars += len(line) + 1
+                                    numbered = "\n".join(kept)
+                                    shown_end = start_line + max(0, len(kept) - 1)
+                                    note_prefix += (
+                                        f"[Output character budget reached after line {shown_end}. "
+                                        f"Continue with view_range [{shown_end + 1}, {end_line}].]\n"
+                                    )
+                                obs_out = FileEditorObservation.from_text(
+                                    text=(
+                                        note_prefix
+                                        + f"Here's the result of running `cat -n` on {target}:\n"
+                                        + numbered
+                                    ),
+                                    command="view",
+                                    path=str(target),
+                                    prev_exist=True,
+                                )
+                                with self._cache_lock:
+                                    self._view_cache[cache_key] = obs_out
+                                return obs_out
+
                     else:
                         full_text = self._inner.editor.read_file(target)
                         numbered = _format_numbered_lines(full_text.split("\n"), 1)
@@ -2365,8 +2387,8 @@ def _compact_non_native_tool_prefix(tools: list[dict[str, Any]]) -> str:
         "LOCAL TOOL PROTOCOL (MANDATORY). Emit exactly one XML function block and nothing else "
         "when a tool is needed. Do not emit JSON tool_calls, markdown fences, prose before a call, "
         "analysis after a call, <tool_call>, or a guessed function name. Stop after </function>. "
-        "The sole exception is a current `CONTINUATION SUMMARY` instruction, which permits one "
-        "exact `RESUME: ... NEXT: ...` line immediately before the function block.\n"
+        "The only exceptions before the function block are an optional `RESUME: ... NEXT: ...` line "
+        "followed by your `Intent <Letter>: <short vow>.` line.\n"
         + example
         + "COMPLETION EXAMPLE (required after the work is verified):\n"
         "<function=finish>\n"
@@ -3508,8 +3530,9 @@ def _compile_turn_input(
             (
                 "CONTINUATION SUMMARY (mandatory): Start the response with one concise line in this form: "
                 "`RESUME: <objective and completed state> NEXT: <the next concrete action>.` "
-                "Then immediately emit the one tool call for that next action, or `finish` if the "
-                "hand-off shows no work remains. Do not invent a new objective or switch to an unrelated audit."
+                "Immediately on the next line, state your current intent (`Intent A: <short first-person vow of work>.`), "
+                "then emit the tool call for that next action (or `finish` if no work remains). "
+                "Do not invent a new objective or switch to an unrelated audit."
             )
             if coding and coding_handoff and prior_coding_turn
             else "",
@@ -3895,7 +3918,12 @@ def _summarize_action_args(tool_name: str, action: Any) -> dict[str, Any]:
         if key in raw and raw[key] is not None:
             val = raw[key]
             summary[key] = val[:400] if isinstance(val, str) and len(val) > 400 else val
+
     if tool_name == "file_editor":
+        if "path" in summary:
+            summary["path"] = str(summary["path"]).replace("\\", "/").strip()
+        if isinstance(summary.get("view_range"), (list, tuple)):
+            summary["view_range"] = [int(x) for x in summary["view_range"]]
         for text_key, line_key in (("old_str", "old_lines"), ("new_str", "new_lines"), ("file_text", "file_lines")):
             val = raw.get(text_key)
             if isinstance(val, str):
@@ -4448,11 +4476,17 @@ def _iter_agent_text_lines(events: list[dict[str, Any]]) -> Iterator[str]:
                 blob = str(part.get("text") or "")
                 if blob:
                     yield from blob.splitlines()
-        elif event.get("kind") == "ActionEvent" and event.get("tool_name") == "finish":
-            action = event.get("action") or {}
-            blob = str(action.get("message") or "")
-            if blob:
-                yield from blob.splitlines()
+        elif event.get("kind") == "ActionEvent":
+            for part in event.get("thought") or ():
+                if isinstance(part, dict):
+                    blob = str(part.get("text") or "")
+                    if blob:
+                        yield from blob.splitlines()
+            if event.get("tool_name") == "finish":
+                action = event.get("action") or {}
+                blob = str(action.get("message") or "")
+                if blob:
+                    yield from blob.splitlines()
 
 
 def _extract_intent_chain(events: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -4490,6 +4524,8 @@ def _strip_intent_lines(text: str) -> str:
         line = raw_line.strip().lower()
         if not line:
             kept.append(raw_line)
+            continue
+        if line.startswith("resume:") and " next:" in line:
             continue
         if any(line.startswith(marker) for marker in _INTENT_COMPLETE_MARKERS):
             continue
@@ -5148,7 +5184,7 @@ def run_coding_turn(
                 "When using a tool, output exactly one `<function=NAME>...</function>` block with "
                 "`<parameter=KEY>VALUE</parameter>` fields. Never output JSON tool_calls, markdown "
                 "fences, `<tool_call>`, prose before/after the call, or a function-shaped example, "
-                "except the one `RESUME: ... NEXT: ...` line required by a continuation summary. "
+                "except an optional `RESUME: ... NEXT: ...` line followed by your `Intent <Letter>: <short vow>.` line. "
                 "After verification, call `<function=finish>` with one `message` parameter."
             )
         if cfg.get("is_local"):
@@ -5249,7 +5285,11 @@ def run_coding_turn(
             _update_intent_state(tr, event)
             if tr.current_intent and tr.current_intent != previous_intent and session_id:
                 _set_session_harness_state(
-                    session_id, "running", phase="coding", intent=tr.current_intent
+                    session_id,
+                    "running",
+                    phase="coding",
+                    detail=tr.current_intent,
+                    intent=tr.current_intent,
                 )
             if turn_key not in tr.seen_llm_turns:
                 tr.seen_llm_turns.add(turn_key)
@@ -5273,7 +5313,14 @@ def run_coding_turn(
                         conversation.pause()
                     except Exception:
                         pass
-        if isinstance(event, ActionEvent) and event.action is not None:
+
+        elif isinstance(event, ActionEvent) and event.action is not None:
+            previous_intent = tr.current_intent
+            _update_intent_state(tr, event)
+            if tr.current_intent and tr.current_intent != previous_intent and session_id:
+                _set_session_harness_state(
+                    session_id, "running", phase="coding", intent=tr.current_intent
+                )
             call_id = str(event.tool_call_id or event.id)
             turn_key = str(getattr(event, "llm_response_id", "") or call_id)
             if turn_key not in tr.seen_llm_turns:
@@ -5326,6 +5373,7 @@ def run_coding_turn(
                     cwd,
                     session_id=session_id or "",
                 )
+
             if is_readonly_action(event):
                 tr.readonly_action_streak += 1
                 tr.readonly_action_total += 1
@@ -5336,6 +5384,8 @@ def run_coding_turn(
                     tr.max_ro_streak_seen = tr.readonly_action_streak
             else:
                 tr.readonly_action_streak = 0
+
+            # Nudge at 8 consecutive read-only calls, and again at 14, to force an edit
             if (
                 eff_band == "coding"
                 and not is_plan_turn
@@ -5343,13 +5393,7 @@ def run_coding_turn(
                 and not tr.tool_cap_nudge_pending
                 and not tr.ro_nudge_pending
                 and tr.ro_nudges_sent < 2
-                and _exploration_budget_reached(
-                    tr.readonly_action_total,
-                    tr.explored_files,
-                    exploration_file_limit,
-                    readonly_limit=turn_readonly_limit,
-                )
-                and tr.readonly_action_total >= turn_readonly_limit * (tr.ro_nudges_sent + 1)
+                and tr.readonly_action_streak >= (8 if tr.ro_nudges_sent == 0 else 6)
                 and conversation is not None
             ):
                 tr.ro_nudge_pending = True
@@ -5357,13 +5401,15 @@ def run_coding_turn(
                     conversation.pause()
                 except Exception:
                     pass
+
+            # Only abort if it STILL ignores two nudges and hits 20 consecutive read-only calls
             if (
                 eff_band == "coding"
                 and not is_plan_turn
                 and not tr.final_wrapup_attempted
                 and not tr.tool_cap_nudge_pending
                 and not tr.ro_nudge_pending
-                and tr.readonly_action_streak >= 36
+                and tr.readonly_action_streak >= 20
                 and conversation is not None
             ):
                 tr.tool_cap_nudge_pending = True
@@ -5372,6 +5418,7 @@ def run_coding_turn(
                     conversation.pause()
                 except Exception:
                     pass
+
             if (
                 baton_enabled
                 and tr.current_llm_role == "fast"
@@ -5394,9 +5441,11 @@ def run_coding_turn(
                                 "args": args,
                                 "status": "running",
                                 "response": "",
+                                "intent": tr.current_intent,
                                 "start_time": time.time(),
                             }
                         )
+
         elif isinstance(event, _RESULT_EVENT_TYPES):
             call_id = str(getattr(event, "tool_call_id", "") or getattr(event, "action_id", "") or event.id)
             if call_id in tr.seen_results:
@@ -5466,8 +5515,6 @@ def run_coding_turn(
                     ):
                         switch_working_llm(deep_llm, "deep")
                         tr.kicked_down = True
-                if is_err:
-                    tr.consecutive_errors += 1
                     if (
                         tr.consecutive_errors >= 4
                         and not tr.final_wrapup_attempted
@@ -5489,6 +5536,15 @@ def run_coding_turn(
                         )
                     ):
                         tr.has_mutated_files = True
+                        try:
+                            fe_tool = (getattr(agent, "tools_map", None) or {}).get(FileEditorTool.name)
+                            fe_exec = getattr(fe_tool, "executor", None)
+                            if fe_exec is not None and hasattr(fe_exec, "_view_cache"):
+                                with fe_exec._cache_lock:
+                                    fe_exec._view_cache.clear()
+                        except Exception:
+                            pass
+
                         # Workspace changed: invalidate cached pre-mutation observations so verification re-runs fresh!
                         tr.completed_action_signatures.clear()
                         tr.completed_action_results.clear()
@@ -5645,13 +5701,15 @@ def run_coding_turn(
         t_name = str(getattr(act_ev, "tool_name", "") or "")
         if t_name in ("finish", "ask_user", "think"):
             return False
-        sig = _action_signature(t_name, _summarize_action_args(t_name, getattr(act_ev, "action", None)))
+        action_obj = getattr(act_ev, "action", None)
+        if t_name == "file_editor" and getattr(action_obj, "command", "") == "view":
+            return False
+        sig = _action_signature(t_name, _summarize_action_args(t_name, action_obj))
         if sig in tr.completed_action_signatures:
             return True
         if is_readonly_action(act_ev):
             return False
         return use_confirm_mutations
-
 
     run_entry: dict[str, Any] | None = None
     final_text = ""
@@ -5853,13 +5911,21 @@ def run_coding_turn(
             if tr.ro_nudge_pending and exec_status == ConversationExecutionStatus.PAUSED:
                 tr.ro_nudge_pending = False
                 tr.ro_nudges_sent += 1
-                conversation.send_message(
-                    f"You have inspected {len(tr.explored_files)} files ({tr.readonly_action_total} read-only calls). "
-                    "If you have enough evidence, apply the target edit or call `finish` with your diagnosis. "
-                    "Otherwise identify the specific missing fact and inspect only what is needed to resolve it."
-                )
                 tr.readonly_action_streak = 0
+                if tr.ro_nudges_sent == 1:
+                    conversation.send_message(
+                        f"EXPLORATION LIMIT REACHED ({len(tr.explored_files)} files inspected, "
+                        f"{tr.readonly_action_total} read-only calls). Stop searching and reading files. "
+                        "Apply your target edit using `file_editor` (`str_replace` / `create`) right now, "
+                        "or call `ask_user` if you are missing required information."
+                    )
+                else:
+                    conversation.send_message(
+                        "FINAL WARNING: Do NOT call `grep`, `glob`, or `file_editor(view)` again. "
+                        "Either apply an edit immediately or call `finish` with your findings."
+                    )
                 continue
+
 
             if exec_status == ConversationExecutionStatus.ERROR:
                 if (

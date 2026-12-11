@@ -585,7 +585,9 @@ export class MockElement extends MockNode {
       if (!matchesSimpleSegment(this, chain[chain.length - 1])) continue;
       let cur = this.parentElement;
       let idx = chain.length - 2;
-      while (idx >= 0 && cur) {
+      const seen = new Set([this]);
+      while (idx >= 0 && cur && !seen.has(cur)) {
+        seen.add(cur);
         if (matchesSimpleSegment(cur, chain[idx])) {
           idx -= 1;
         }

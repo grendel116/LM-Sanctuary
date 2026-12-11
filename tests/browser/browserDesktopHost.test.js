@@ -226,15 +226,19 @@ test('gecko-desktop host bridge drives native viewports, modal suppression, spli
     assert.equal(themeUpdates.at(-1)?.primary_accent, '#10b981');
     assert.equal(themeUpdates.at(-1)?.bg_canvas, '#121214');
 
-    // 6. Privacy toggle syncs & KeePassXC connect action invokes host handler
+    // 6. Privacy toggle syncs & Vault setup button opens Sanctuary Vault settings modal
     host.querySelector('.browser-shield-btn').click();
     const shieldPopover = host.querySelector('#browser-shield-popover');
     const kpBtn = shieldPopover.querySelector('.browser-keepass-connect-btn');
     assert.ok(kpBtn);
     await kpBtn.click();
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(kpConnectCalls, 1);
+    const vaultSettingsDialog = doc.getElementById('connection-settings-dialog');
+    assert.ok(vaultSettingsDialog && vaultSettingsDialog.open, 'Set Up Vault button opens Settings modal');
+    vaultSettingsDialog.querySelector('.close-modal-btn').click();
+    await new Promise((r) => setTimeout(r, 10));
 
+    host.querySelector('.browser-shield-btn').click();
     const jsCheckbox = host.querySelector('#browser-shield-popover .browser-js-toggle-input');
     jsCheckbox.checked = false;
     jsCheckbox.dispatchEvent(new Event('change', { bubbles: true }));

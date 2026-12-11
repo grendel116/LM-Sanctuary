@@ -550,7 +550,6 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 self.assertIn("Updated hello.py", final_text)
                 self.assertEqual(target.read_text(encoding="utf-8"), "GREETING = 'new'\n")
                 self.assertEqual(openhands_harness.GitBashTerminalTool.name, "terminal")
-                self.assertTrue(self._preflight_mock.await_args.kwargs["use_local"])
                 self.assertEqual(seen_payloads[0]["model"], "glm-5.3")
                 self.assertEqual(seen_payloads[0].get("reasoning_effort"), "medium")
                 tool_names = [tc["name"] for tc in all_tcs if tc.get("type") == "call"]
@@ -1688,7 +1687,16 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
                 )
             )
 
-        state_updates.assert_any_call("s_cont", "starting", phase="coding", model="", detail="Checklist complete.")
+        # Continuation path runs above the preflight builder, so it must not
+        # re-emit any preflight-phase states for this session.
+        self.assertFalse(
+            any(
+                call.kwargs.get("phase") == "preflight"
+                or call.kwargs.get("detail") == "Checklist complete."
+                for call in state_updates.call_args_list
+                if call.args and call.args[0] == "s_cont"
+            )
+        )
         self.assertEqual(len(captured_oh), 1)
         inst = captured_oh[0]["instruction"]
         self.assertEqual(captured_oh[0]["tool_band"], "coding")

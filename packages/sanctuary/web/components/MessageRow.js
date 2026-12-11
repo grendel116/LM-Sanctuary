@@ -1687,6 +1687,36 @@ function populateLogsBody(doc, body, descriptors) {
 }
 
 /**
+ * Stamp each tool log entry with the harness intent that was active for it,
+ * as a small muted label so the live cards stay quiet.
+ */
+function applyEntryIntents(body, toolCalls = []) {
+  const intentsById = new Map();
+  for (const tc of Array.isArray(toolCalls) ? toolCalls : []) {
+    const id = String(tc?.id || '').trim();
+    const intent = String(tc?.intent || '').trim();
+    if (id && intent && !intentsById.has(id)) intentsById.set(id, intent);
+  }
+  if (intentsById.size === 0) return;
+  const doc = globalThis.document;
+  for (const entryEl of body.querySelectorAll('details.antigravity-log-entry')) {
+    const cid = entryEl.dataset?.callId;
+    const intent = cid ? intentsById.get(cid) : '';
+    if (!intent) continue;
+    let chip = entryEl.querySelector('.ag-log-intent');
+    if (!chip) {
+      chip = doc.createElement('span');
+      chip.className = 'ag-log-intent';
+      chip.setAttribute('aria-label', `Active intent: ${intent}`);
+      chip.style.cssText = 'font-size:11px;font-style:italic;opacity:.7;margin-left:8px;white-space:normal;overflow-wrap:anywhere;';
+      const summary = entryEl.querySelector('summary');
+      (summary || entryEl).appendChild(chip);
+    }
+    if (chip.textContent !== intent) chip.textContent = intent;
+  }
+}
+
+/**
  * Render live polling tool activity inside the typing indicator bubble,
  * preserving the card's open/closed toggle state across updates.
  */
@@ -1725,6 +1755,7 @@ export function renderLiveToolLogs(typingBubble, toolCalls = []) {
     }
   }
   populateLogsBody(doc, body, descriptors);
+  applyEntryIntents(body, toolCalls);
   const exploreEl = body.querySelector('details.antigravity-explore-container');
   if (exploreEl && wasExploreOpen) {
     exploreEl.open = true;
@@ -1817,6 +1848,7 @@ function renderToolLogsAndMusic(bubble, toolCalls = [], duration = null) {
 
     const descriptors = paired.map((tool) => formatToolLogDescriptor(tool));
     populateLogsBody(doc, body, descriptors);
+    applyEntryIntents(body, toolCalls);
   }
 
   const musicItems = parseMusicDiscoveryItems(paired);

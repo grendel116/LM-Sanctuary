@@ -1,7 +1,9 @@
 schema_version: 1
-active_plugin: sanctuary.oesp
+active_plugin: test_active.oesp
 plugins:
 - path: core.oesm
   enabled: true
 - path: sanctuary.oesp
+  enabled: true
+- path: test_active.oesp
   enabled: true
