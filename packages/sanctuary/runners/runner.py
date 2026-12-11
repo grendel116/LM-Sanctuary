@@ -1665,12 +1665,13 @@ class BaseProgramRunner:
                         "shifting the baton to local.",
                         flush=True,
                     )
+                    _local_model_name = openhands_harness.resolve_v1_config(force_local=True).get("raw_model", "")
                     openhands_harness._set_session_harness_state(
                         session_id,
                         "starting",
                         phase="coding",
-                        detail="Cloud unavailable. Running locally.",
-                        model="",
+                        detail="",
+                        model=_local_model_name,
                     )
                     final_response_text, oh_tool_calls = await loop.run_in_executor(
                         None,

@@ -3518,15 +3518,6 @@ def _compile_turn_input(
             followup_handoff
             if coding
             else "",
-            (
-                "CONTINUATION SUMMARY (mandatory): Start the response with one concise line in this form: "
-                "`RESUME: <objective and completed state> NEXT: <the next concrete action>.` "
-                "Immediately on the next line, state your current intent (`Intent A: <short first-person vow of work>.`), "
-                "then emit the tool call for that next action (or `finish` if no work remains). "
-                "Do not invent a new objective or switch to an unrelated audit."
-            )
-            if coding and coding_handoff and prior_coding_turn
-            else "",
             visual_context,
             "\n\n".join(
                 f"[Prefetched {name}]\n{output[:3000]}"
@@ -5110,7 +5101,7 @@ def run_coding_turn(
                 "(`node scripts/buildWeb.js` for `packages/*/web/`; "
                 "`.venv/Scripts/python.exe packages/browser/gecko/bootstrap_gecko.py --rebrand-dist dist/browser/lm-sanctuary` "
                 "+ clear `data/browser/gecko_profile/startupCache` for `packages/browser/gecko/`), "
-                "and call `finish` with your concise user-facing response in character."
+                "and call `finish` with your concise user-facing response in Sebile's first-person voice (never refer to yourself in third person as 'the harness', 'the coding run', or 'the next concrete action')."
             )
             if has_active_plan:
                 suffix_parts.append(
@@ -5279,7 +5270,6 @@ def run_coding_turn(
                     session_id,
                     "running",
                     phase="coding",
-                    detail=tr.current_intent,
                     intent=tr.current_intent,
                 )
             if turn_key not in tr.seen_llm_turns:
@@ -5310,7 +5300,7 @@ def run_coding_turn(
             _update_intent_state(tr, event)
             if tr.current_intent and tr.current_intent != previous_intent and session_id:
                 _set_session_harness_state(
-                    session_id, "running", phase="coding", intent=tr.current_intent
+                    session_id, "running", phase="coding", detail=tr.current_intent, intent=tr.current_intent
                 )
             call_id = str(event.tool_call_id or event.id)
             turn_key = str(getattr(event, "llm_response_id", "") or call_id)
@@ -5432,7 +5422,6 @@ def run_coding_turn(
                                 "args": args,
                                 "status": "running",
                                 "response": "",
-                                "intent": tr.current_intent,
                                 "start_time": time.time(),
                             }
                         )
@@ -5740,7 +5729,7 @@ def run_coding_turn(
         _register_run(session_id, run_entry)
         turn_msg = ((followup_instruction or "").strip() or clean_task) if reused_conv else clean_task
         conversation.send_message(turn_msg)
-        _set_session_harness_state(session_id, "running", model="")
+        _set_session_harness_state(session_id, "running")
         _set_session_harness_model(session_id, active_llm.model)
         transient_retries = 0
         while not cancel_event.is_set() and not (session_id and session_id in cancelled_sessions):
@@ -6106,7 +6095,7 @@ def run_coding_turn(
                 conversation.send_message(
                     "This request expected a workspace change, and no edit or mutating command was observed yet. "
                     "If an edit is still needed, apply it now; if your inspection proved no workspace edit is required, "
-                    "call `finish` explaining the root-cause diagnosis."
+                    "call `finish` and explain the root-cause diagnosis directly to the user in Sebile's first-person voice (never refer to yourself in third person as 'the harness' running or 'the coding run')."
                 )
                 continue
             if (
@@ -6300,7 +6289,7 @@ def run_coding_turn(
             ):
                 _set_session_harness_state(session_id, "error", detail=str(tr.last_error or tr.conversation_error_detail), model="")
             else:
-                _set_session_harness_state(session_id, "settled", model="")
+                _set_session_harness_state(session_id, "settled")
         keep_cached = bool(
             can_cache
             and conversation is not None

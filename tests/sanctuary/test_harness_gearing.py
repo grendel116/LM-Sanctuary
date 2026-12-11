@@ -1471,8 +1471,6 @@ class HarnessGearingTests(unittest.TestCase):
         self.assertNotIn("verbose roleplay", initial)
         self.assertLess(len(initial), 5000)
         self.assertIn("=== WORKING HANDOFF ===", followup)
-        self.assertIn("CONTINUATION SUMMARY (mandatory)", followup)
-        self.assertIn("RESUME: <objective and completed state> NEXT:", followup)
         self.assertIn("ORIGINAL GOAL: Fix the parser.", followup)
         self.assertNotIn("Raw assistant transcript", followup)
 

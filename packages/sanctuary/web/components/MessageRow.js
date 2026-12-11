@@ -1775,7 +1775,13 @@ export function renderHarnessState(typingBubble, state = {}) {
   descriptor.action = isError
     ? (isPreflight ? 'Planning failed' : 'Harness error')
     : '';
-  descriptor.target = detail || intentText;
+  if (!detail) {
+    card.querySelector('.harness-state-entry')?.remove();
+    if (!card.dataset?.harnessWasOpened && card.open === false) card.open = true;
+    if (card.dataset) card.dataset.harnessWasOpened = '1';
+    return;
+  }
+  descriptor.target = detail;
   descriptor.isMutation = false;
   descriptor.isRunning = !isError;
   let entry = card.querySelector('.harness-state-entry');

@@ -2026,7 +2026,6 @@ class TestRunnerEndToEndInProcessOpenHands(unittest.TestCase):
         self.assertIn("FILES: packages/oasis/plugins/core.oesm/scripts/friendly_sandbox.rhai", initial)
         self.assertIn("NEXT ACTION: Edit friendly_sandbox.rhai", initial)
         self.assertIn("CHECKLIST: Confirm the ctx API", initial)
-        self.assertIn("RESUME:", followup)
         self.assertNotIn("ORIGINAL GOAL: Inspect the pipeline.", initial)
         self.assertNotIn("PROGRESS: Both pipeline files verified.", initial)
         self.assertIsNone(
