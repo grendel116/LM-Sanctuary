@@ -344,7 +344,6 @@ def _is_raw_event_log_path(path: str | Path | None) -> bool:
 
 
 def _offload_observation_event(event: Any, workspace: str | Path) -> Path | None:
-    return None
     raw_result = _event_raw_output(event)
     if raw_result is None:
         return None
@@ -786,7 +785,7 @@ class GitBashTerminalExecutor(ToolExecutor[TerminalAction, TerminalObservation])
                 exit_code=1,
             )
 
-        eff_timeout = max(5.0, min(300.0, float(action.timeout or 60.0)))
+        eff_timeout = max(5.0, min(180.0, float(action.timeout or 30.0)))
         shell_kind, shell_argv, _ = (
             resolve_shell()
             if os.environ.get("SANCTUARY_SHELL", "").strip()
@@ -2556,16 +2555,9 @@ def _is_cloud_baton_downshift_error(text: str) -> bool:
     if _is_quota_error_text(text):
         return True
     low = str(text or "").lower()
-    if any(
-        token in low
-        for token in (
-            "internalservererror",
-            "connection error.",
-            "status_code=500",
-            "http 500",
-        )
-    ):
+    if ("status_code=500" in low or "http 500" in low or "connection error." in low) and "internal server error" not in low:
         return True
+    low = str(text or "").lower()
     if _is_offline_connection_error_text(text):
         v1_client.mark_endpoint_unreachable()
         return True
@@ -3197,7 +3189,8 @@ def _compile_coding_handoff(
     objective = ""
     latest_direction = ""
     progress = ""
-    if is_new_goal:
+    has_prior_coding = bool((coding_meta or {}).get("last_coding_turn"))
+    if is_new_goal and not has_prior_coding:
         objective = _compact_context_text(
             program_config.replace_placeholders(str(objective_fallback or "")),
             limit=700,
@@ -3221,7 +3214,7 @@ def _compile_coding_handoff(
                 )
                 if raw and not objective:
                     objective = raw
-                elif raw:
+                elif raw and raw != objective_fallback:
                     latest_direction = raw
 
         if not objective:
@@ -3283,24 +3276,22 @@ def _compile_coding_handoff(
                 f"{progress}\nCHECKLIST: "
                 + " | ".join(preflight_checklist)
             ).strip()
-        if isinstance(last_turn, dict) and not is_new_goal:
-            persisted_objective = _compact_context_text(
-                last_turn.get("objective"), limit=700
-            )
-            persisted_direction = _compact_context_text(
-                last_turn.get("latest_direction"), limit=700
-            )
-            if persisted_objective and not has_preflight:
-                objective = persisted_objective
-            if persisted_direction and not has_preflight and (
-                not latest_direction or latest_direction == objective
-            ):
-                latest_direction = persisted_direction
-            persisted_progress = _compact_context_text(
-                last_turn.get("technical_summary"), limit=1100
-            )
-            if persisted_progress and not has_preflight:
-                progress = persisted_progress
+    if isinstance(last_turn, dict) and (not is_new_goal or has_prior_coding):
+        persisted_objective = _compact_context_text(
+            last_turn.get("objective"), limit=700
+        )
+        persisted_direction = _compact_context_text(
+            last_turn.get("latest_direction"), limit=700
+        )
+        if persisted_objective and not has_preflight:
+            objective = persisted_objective
+        if persisted_direction and not has_preflight:
+            latest_direction = persisted_direction
+        persisted_progress = _compact_context_text(
+            last_turn.get("technical_summary"), limit=1100
+        )
+        if persisted_progress and not has_preflight:
+            progress = persisted_progress
 
     lines = ["=== WORKING HANDOFF ==="]
     lines.append("ORIGINAL GOAL: " + (objective or "[No prior goal available]"))
@@ -3463,7 +3454,7 @@ def _compile_turn_input(
             or "proceed with the implementation plan" in lowered_req
             or "[approved_sanctuary_plan]" in lowered_req
         )
-        is_new_goal = not has_open_intent and not is_explicit_resume
+        is_new_goal = not has_open_intent and not is_explicit_resume and not prior_coding_turn
         coding_handoff = _compile_coding_handoff(
             visible,
             coding_meta,
@@ -3481,7 +3472,7 @@ def _compile_turn_input(
             is_new_goal=is_new_goal,
         )
         prefix.append(coding_handoff)
-        if prior:
+        if prior and not (coding_meta or {}).get("last_coding_turn"):
             prefix.append("Recent conversation context:\n" + "\n\n".join(prior))
         if coding_meta and (
             plan_state.has_active_plan(coding_meta)
@@ -3992,7 +3983,7 @@ def _duplicate_action_rejection(prior_result: str, *, repeated: bool = False) ->
         "Call `finish` if the task is complete; otherwise use a different action that advances the task."
         if repeated
         else (
-            "That action already completed. Use the prior observation below as if it had just returned. "
+            "Several recent reads repeated completed actions. Use the prior observation below as if it had just returned. "
             "Do not repeat the command; choose the next action that consumes it."
         )
     )
@@ -4731,7 +4722,7 @@ def _run_post_edit_verify(cwd: str, touched_files: Sequence[str]) -> tuple[bool,
         cmd.append("--files")
         cmd.extend(touched_files[:30])
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
         out = "\n".join(p for p in (proc.stdout or "", proc.stderr or "") if p).strip()
         return proc.returncode == 0, out
     except subprocess.TimeoutExpired:
@@ -5393,7 +5384,7 @@ def run_coding_turn(
                 and not tr.tool_cap_nudge_pending
                 and not tr.ro_nudge_pending
                 and tr.ro_nudges_sent < 2
-                and tr.readonly_action_streak >= (8 if tr.ro_nudges_sent == 0 else 6)
+                and tr.readonly_action_streak >= 12
                 and conversation is not None
             ):
                 tr.ro_nudge_pending = True
@@ -5702,11 +5693,11 @@ def run_coding_turn(
         if t_name in ("finish", "ask_user", "think"):
             return False
         action_obj = getattr(act_ev, "action", None)
-        if t_name == "file_editor" and getattr(action_obj, "command", "") == "view":
-            return False
         sig = _action_signature(t_name, _summarize_action_args(t_name, action_obj))
         if sig in tr.completed_action_signatures:
             return True
+        if t_name == "file_editor" and getattr(action_obj, "command", "") == "view":
+            return False
         if is_readonly_action(act_ev):
             return False
         return use_confirm_mutations
@@ -5921,7 +5912,7 @@ def run_coding_turn(
                     )
                 else:
                     conversation.send_message(
-                        "FINAL WARNING: Do NOT call `grep`, `glob`, or `file_editor(view)` again. "
+                        f"FINAL WARNING ({tr.readonly_action_total} read-only calls): Do NOT call `grep`, `glob`, or `file_editor(view)` again. "
                         "Either apply an edit immediately or call `finish` with your findings."
                     )
                 continue
@@ -6005,7 +5996,7 @@ def run_coding_turn(
                     tr.repeated_signature_counts[rep_sig] = sig_hits
                     tr.repeated_action_rejections += 1
                     prior_result = tr.completed_action_results.get(rep_sig, "")
-                    if sig_hits >= 2 or tr.repeated_action_rejections >= 4:
+                    if sig_hits >= 3 or tr.repeated_action_rejections >= 4:
                         conversation.reject_pending_actions(
                             _duplicate_action_rejection(prior_result, repeated=True)
                         )
@@ -6015,10 +6006,11 @@ def run_coding_turn(
                         final_text = _format_repeated_action_stop(tr.recorded_pairs)
                         tr.last_error = "Repeated action loop stopped after prior observation replay."
                         break
-                    conversation.reject_pending_actions(
-                        _duplicate_action_rejection(prior_result)
-                    )
-                    if sum(tr.recent_exploration) >= 3:
+                    rej_msg = _duplicate_action_rejection(prior_result)
+                    if tr.repeated_action_rejections >= 2:
+                        rej_msg += "\n\nSeveral recent reads repeated completed actions. Use the prior observations; apply the next edit if supported, or identify the specific missing fact before reading more."
+                    conversation.reject_pending_actions(rej_msg)
+                    if sum(tr.recent_exploration) >= 1 or tr.repeated_action_rejections >= 1:
                         tr.recent_exploration.clear()
                         conversation.send_message(
                             "Several recent reads repeated completed actions. Use the prior observations; "
@@ -6200,6 +6192,7 @@ def run_coding_turn(
         callback_box["fn"] = None
         log_error: Exception | None = None
         factual_stop_report = ""
+        raw_final_text = ""
         if eff_band == "coding" and not subagent:
             try:
                 eff_stop = tr.stop_reason
@@ -6225,6 +6218,7 @@ def run_coding_turn(
                         plan=final_text,
                         intents_complete=tr.intents_complete,
                     )
+                    raw_final_text = final_text
                     final_text = spoken_stop
                 elif exec_status in (ConversationExecutionStatus.ERROR, ConversationExecutionStatus.STUCK):
                     if not final_text.startswith("Error:") and not (tr.final_wrapup_attempted and final_text):
@@ -6271,16 +6265,32 @@ def run_coding_turn(
                 if factual_stop_report:
                     log_summary["factual_report"] = factual_stop_report[:2048]
                 _write_harness_log(log_summary)
+                if eff_stop in ("step_limit", "tool_limit", "repeated_action_loop", "timeout", "step_or_tool_limit") or eff_stop.startswith("exception:"):
+                    dbg_path = _resolve_harness_log_target(None)
+                    dbg_path.parent.mkdir(parents=True, exist_ok=True)
+                    dbg_events = [ev.model_dump(mode="json") if hasattr(ev, "model_dump") else {"kind": type(ev).__name__} for ev in (getattr(getattr(conversation, "state", None), "events", None) or ())][-40:]
+                    with dbg_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({"kind": "debug_run", "summary": dict(log_summary), "user_report": final_text, "model_report": ("" if eff_stop == "repeated_action_loop" else raw_final_text), "model_report_error": ("No final working-model response was produced." if (eff_stop == "repeated_action_loop" or not raw_final_text) else ""), "events": dbg_events}, ensure_ascii=False) + chr(10))
                 if isinstance(checkpoint_sink, dict):
                     checkpoint_sink["intent_chain"] = {
                         "completed": list(tr.intents_complete),
                         "current": tr.current_intent,
+                    }
+                    checkpoint_sink["run_report"] = {
+                        "user_report": final_text,
+                        "summary": dict(log_summary),
+                        "factual_report": factual_stop_report or final_text,
+                        "stop_reason": eff_stop,
+                        "tool_calls": int(tr.total_tool_calls),
+                        "mutated_files": list(tr.mutated_files),
                     }
             except Exception as exc:
                 log_error = exc
 
         if run_entry is not None:
             _unregister_run(session_id, run_entry)
+        if log_error is not None:
+            raise RuntimeError(f"Failed to write harness diagnostics: {log_error}") from log_error
         if session_id:
             if cancel_event.is_set() or (session_id and session_id in cancelled_sessions):
                 _set_session_harness_state(session_id, "cancelled", model="")

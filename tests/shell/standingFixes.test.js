@@ -2643,7 +2643,7 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
     await new Promise((r) => setTimeout(r, 20));
     const nameInput = dom.document.getElementById('comp-name');
     nameInput.value = 'Sebile Free';
-    nameInput.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    nameInput.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 35));
     assert.ok(apiCalls.some((c) => c.url.includes('/api/programs/rename') && c.body.includes('"Sebile Free"')));
     assert.ok(apiCalls.some((c) => c.url.includes('/api/codex/entries/codex%3Aprogram_card%3Asebile_free') && c.body.includes('"Sebile Free"')));

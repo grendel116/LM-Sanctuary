@@ -1520,11 +1520,11 @@ export function mountFeedScreen(containerEl, {
     const effectiveDiscoveryTaste = isDiscovery
       ? mergeTasteMemoryWithFollowing(state.tasteMemory, state.streams?.following?.items)
       : undefined;
-    if (!order || order.generation !== gen || order.userTuningEpoch !== curUserEpoch) {
+    if (!order || order.generation !== gen || (isReRank && order.tuningSig !== tuningSig)) {
       if (isReRank && scrollTarget) {
         scrollTarget.scrollTop = 0;
       }
-      const ranked = rankFeedItems(rawItems, state.tuning, {
+      const ranked = (isReRank || streamName !== 'feed') ? rankFeedItems(rawItems, state.tuning, {
         nowMs: bucket.updatedAt || Date.now(),
         shuffleSeed: isDiscovery ? (bucket.shuffleSeed || '') : '',
         deprioritizeIds: isDiscovery ? bucket.deprioritizeIds : undefined,
@@ -1535,7 +1535,7 @@ export function mountFeedScreen(containerEl, {
         semanticScores: state.semanticScores,
         tasteScores: isDiscovery ? state.tasteScores : undefined,
         tasteMemory: effectiveDiscoveryTaste,
-      });
+      }) : rawItems;
       order = {
         generation: gen,
         userTuningEpoch: curUserEpoch,

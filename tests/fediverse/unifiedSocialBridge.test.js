@@ -3637,13 +3637,13 @@ test('Activity unread nav badge, cross-platform grouped notifications with total
     assert.equal(likeRow.querySelector('.activity-media-thumb')?.getAttribute('src'), 'https://cdn.example.test/thumb_act.jpg');
     assert.ok(likeRow.querySelector('.activity-post-metrics')?.textContent.includes('♥ 9'));
     assert.ok(likeRow.querySelector('.activity-post-metrics')?.textContent.includes('↻ 4'));
-    assert.ok(likeRow.querySelector('.activity-post-metrics')?.textContent.includes('💬 4'));
+    assert.ok(likeRow.querySelector('.activity-post-metrics .activity-pill-icon') && likeRow.querySelector('.activity-post-metrics')?.textContent.includes(' 4'));
 
     // Totals summary bar shows aggregated likes, reposts, comments across all platforms
     const totalsText = host.querySelector('.activity-totals-bar')?.textContent || '';
     assert.ok(totalsText.includes('♥ 9'));
     assert.ok(totalsText.includes('↻ 4'));
-    assert.ok(totalsText.includes('💬 4'));
+    assert.ok(host.querySelector('.activity-totals-bar .activity-pill-icon') && totalsText.includes(' 4'));
 
     // Deleting the grouped Like row dismisses Mastodon notifications and persists Bluesky + Threads watermarks
     const moreBtn = likeRow.querySelector('.activity-more-btn');

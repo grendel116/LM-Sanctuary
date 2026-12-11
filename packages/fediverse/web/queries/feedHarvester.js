@@ -508,6 +508,7 @@ export async function fetchDiscoveryInstanceTimeline({
   limit = 40,
   accessToken = '',
   stream = 'federated',
+  allowLocalFallback = true,
   onlyMedia = false,
   cache,
   timeoutMs,
@@ -541,6 +542,7 @@ export async function fetchDiscoveryInstanceTimeline({
           nextCursor: res.nextOffset ? String(res.nextOffset) : null,
         };
       }
+      if (!allowLocalFallback) return { items: [], nextCursor: null };
       return await getTimeline({
         instanceUrl,
         accessToken,
@@ -1070,6 +1072,7 @@ export async function harvestSanctuaryFeed({
         maxId,
         limit: isMediaMode ? 40 : 30,
         stream: isMediaMode ? 'federated' : 'trends',
+        allowLocalFallback: !(tuning.updatedBy === 'default' && tuning.discoveryInstances.length === 0 && !isMediaMode),
         onlyMedia: isMediaMode,
         accessToken: host === fediHost ? tagToken : '',
         ...(reqCache ? { cache: reqCache } : {}),
@@ -1347,7 +1350,6 @@ export async function harvestSanctuaryFeed({
       timeoutMs: legTimeoutMs || 3500,
       ...(WebSocketImpl ? { WebSocketImpl } : {}),
       fetchImpl,
-      ...bskyReadOpts,
     })
       .then((resItems) => ({
         kind: 'jetstream',

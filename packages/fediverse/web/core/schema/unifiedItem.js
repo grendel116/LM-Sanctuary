@@ -1752,6 +1752,8 @@ export function resolveContextualStreamItems(items = [], { streamMode = 'feed' }
   const absorbedRootIds = new Set();
   const resolved = normalized.map((u) => {
     if (!isReplyUnifiedItem(u)) return u;
+    const bMeta = u._meta?.bluesky;
+    if (bMeta?.reply?.parent?.uri && bMeta?.reply?.root?.uri && String(bMeta.reply.parent.uri) !== String(bMeta.reply.root.uri)) return null;
 
     const existingCtx = u._meta?.replyContext;
     if (existingCtx && (existingCtx.text || existingCtx.authorHandle || existingCtx.authorName)) {

@@ -270,7 +270,10 @@ class TestWebToolsGrounding(unittest.TestCase):
                 }
                 with (
                     patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.36, "casual": 0.31}),
+                    patch("sanctuary.core.transmission.has_explicit_coding_action", return_value=False),
                     patch("requests.post", return_value=metis_resp),
+                    patch("sanctuary.core.v1_client.is_v1_enabled", return_value=True),
+                    patch("sanctuary.core.v1_client.supports_systemone", return_value=True),
                 ):
                     tc = TransmissionController(utterance="Check why the pool shader flickers", routing_policy="auto")
                     self.assertTrue(tc.coding_engaged)
