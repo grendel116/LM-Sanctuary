@@ -14,8 +14,8 @@ if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
 from sanctuary.adapters.history_adapters import OsHistoryAdapter  # noqa: E402
-import sanctuary.runners.runner as runner_mod  # noqa: E402
-from sanctuary.runners.runner import OpenSourceRunner  # noqa: E402
+import sebile.runner as runner_mod  # noqa: E402
+from sebile.runner import OpenSourceRunner  # noqa: E402
 
 
 class _TestRunner(OpenSourceRunner):

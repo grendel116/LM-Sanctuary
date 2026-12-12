@@ -606,7 +606,7 @@ export async function downloadSlmModel(modelId) {
   }
 }
 
-async function apiJson(url, opts = {}) {
+export async function apiJson(url, opts = {}) {
   const { timeoutMs = 25000, ...fetchOpts } = opts;
   const isFormData = typeof FormData === 'function' && fetchOpts.body instanceof FormData;
   const canAbort = typeof AbortController === 'function' && !fetchOpts.signal && timeoutMs > 0;

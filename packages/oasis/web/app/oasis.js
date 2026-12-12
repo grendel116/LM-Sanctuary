@@ -7,6 +7,7 @@ import { renderObjectWindow } from '#oasis/panels/objectWindow.js';
 import { renderScriptBrowser } from '#oasis/panels/scriptBrowser.js';
 import { mountWebGpuViewport } from '#oasis/renderer/webgpuViewport.js';
 import {
+  apiJson,
   buildOasisFormShareCard,
   buildOasisScriptShareCard,
   closeModal,
@@ -105,34 +106,33 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   };
 
   const generateModelWithProgram = async ({ editor_id: editorId, prompt }) => {
-    const rec = (oasisStore.get().catalog?.records || []).find((r) => r.editor_id === editorId);
-    const card = buildOasisFormShareCard(rec);
-    if (!card || !prompt?.trim()) return;
+    const targetId = editorId || oasisStore.get().selectedObjectId;
+    if (!targetId || !prompt?.trim()) return;
     oasisStore.set((prev) => ({
-      forge3d: { ...prev.forge3d, busy: true, error: null, info: 'Starting headless Blender MCP…' },
+      forge3d: { ...prev.forge3d, busy: true, error: null, info: 'Generating concept image & 3D mesh via TRELLIS.2…' },
     }));
-    const status = await startModelingService('blender_mcp', true, true);
-    if (!status?.services?.blender_mcp?.reachable) {
-      oasisStore.set((prev) => ({
-        forge3d: { ...prev.forge3d, busy: false, error: 'Blender MCP did not become reachable.' },
-      }));
-      return;
+    try {
+      const st = oasisStore.get();
+      const res = await apiJson('/api/oasis/ck/forge3d/trellis', {
+        method: 'POST',
+        timeoutMs: 600000,
+        body: JSON.stringify({ editor_id: targetId, prompt: prompt.trim(), cell_id: st.activeCellId }),
+      });
+      const catalog = res.records ? res : (res.catalog || st.catalog);
+      oasisStore.set({
+        catalog,
+        selectedObjectId: res.editor_id || targetId,
+        previewMode: 'object',
+        assetRev: (oasisStore.get().assetRev || 0) + 1,
+        forge3d: { ...oasisStore.get().forge3d, busy: false, error: null, info: 'Generated 3D mesh via TRELLIS.2.' },
+      });
+      notifyCkFeedback('ok', `Forged 3D model · ${res.editor_id || targetId}`);
+    } catch (err) {
+      oasisStore.set({
+        forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
+      });
+      notifyCkFeedback('error', `TRELLIS.2 forge failed: ${err.message}`);
     }
-    card.text = [
-      `Create or revise the Oasis ${rec.record_type} model for ${editorId} through the connected Blender MCP.`,
-      `User request: ${prompt.trim()}`,
-      'Use the attached Oasis Form. Keep Blender headless. Produce Y-up, grounded geometry with UVs and the existing part/material names.',
-      'Bake Oasis diffuse/normal/PBR maps, import through the Forge 3D pipeline, compile world.opak, and run a headless smoke test.',
-      'Do not create a parallel Item or Object or change the record identity.',
-    ].join('\n\n');
-    sendCardToProgram(card);
-    oasisStore.set((prev) => ({
-      forge3d: {
-        ...prev.forge3d,
-        busy: false,
-        info: 'Modeling request prepared in the connected Program.',
-      },
-    }));
   };
 
   const sendScriptToProgram = (sc) => {

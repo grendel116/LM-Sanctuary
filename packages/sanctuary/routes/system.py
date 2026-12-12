@@ -15,8 +15,8 @@ from flask import Blueprint, Response, jsonify, make_response, request, send_fil
 
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
-from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import (
+from sebile.runner import cancelled_sessions, voice_call_sessions
+from sebile.runner import (
     get_active_program,
     get_active_session,
     get_active_user,
@@ -24,6 +24,7 @@ from sanctuary.runners.program import (
     set_active_session,
 )
 from sanctuary.models.models import fetch_local_models
+from shell.v1_client import DEFAULT_V1_BASE_URL
 
 system_bp = Blueprint("system_bp", __name__)
 
@@ -83,10 +84,10 @@ def _normalize_browser_search_engine(raw: object) -> str:
     return val if val in _VALID_BROWSER_SEARCH_ENGINES else ""
 
 
-_OPENHANDS_ENV_FIELDS = (
+_CLOUD_V1_ENV_FIELDS = (
     ("greenpt_api_key", "GREENPT_API_KEY", ""),
-    ("greenpt_base_url", "GREENPT_BASE_URL", "https://api.greenpt.ai/v1"),
-    ("openhands_model", "OPENHANDS_MODEL", "glm-5.3"),
+    ("greenpt_base_url", "GREENPT_BASE_URL", DEFAULT_V1_BASE_URL),
+    ("sebile_model", "SEBILE_MODEL", "glm-5.3"),
     ("cloud_fast_model", "CLOUD_FAST_MODEL", ""),
     ("cloud_vision_model", "CLOUD_VISION_MODEL", ""),
     ("cloud_private_model", "CLOUD_PRIVATE_MODEL", ""),
@@ -96,9 +97,9 @@ _OPENHANDS_ENV_FIELDS = (
 )
 
 
-def _sync_openhands_env(settings: dict) -> None:
-    """Propagate OpenHands + GreenPT settings into process environment."""
-    for field_key, env_key, default_val in _OPENHANDS_ENV_FIELDS:
+def _sync_cloud_v1_env(settings: dict) -> None:
+    """Propagate Sebile + Cloud `/v1` settings into process environment."""
+    for field_key, env_key, default_val in _CLOUD_V1_ENV_FIELDS:
         val = str(settings.get(field_key) or "").strip() or default_val
         if field_key == "greenpt_api_key" and not val:
             vault_key, _init, unlocked = _read_vault_greenpt_key()
@@ -117,8 +118,6 @@ def _sync_openhands_env(settings: dict) -> None:
             os.environ[env_key] = opt_val
         else:
             os.environ.pop(env_key, None)
-    for stale_env in ("OPENHANDS_MODE", "OPENHANDS_SERVER_PORT", "OPENHANDS_AUTO_START_SERVER"):
-        os.environ.pop(stale_env, None)
 
 
 def _read_vault_greenpt_key() -> tuple[str, bool, bool]:
@@ -155,7 +154,7 @@ def sync_vault_api_keys_to_env() -> None:
 
 
 def clear_vault_api_keys_from_env() -> None:
-    settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+    settings_path = vs.PROJECT_SETTINGS_PATH
     try:
         if os.path.exists(settings_path):
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -171,7 +170,7 @@ def mark_greenpt_key_in_vault(in_vault: bool, secret: str = "") -> None:
         os.environ["GREENPT_API_KEY"] = secret
     else:
         os.environ.pop("GREENPT_API_KEY", None)
-    settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+    settings_path = vs.PROJECT_SETTINGS_PATH
     if not os.path.exists(settings_path):
         return
     try:
@@ -179,7 +178,7 @@ def mark_greenpt_key_in_vault(in_vault: bool, secret: str = "") -> None:
             settings = json.load(f)
         settings["greenpt_api_key"] = ""
         settings["greenpt_api_key_in_vault"] = bool(in_vault)
-        from sanctuary.runners.program import _save_settings
+        from sebile.runner import _save_settings
 
         _save_settings(settings)
     except Exception:
@@ -187,7 +186,7 @@ def mark_greenpt_key_in_vault(in_vault: bool, secret: str = "") -> None:
 
 
 def migrate_plaintext_api_keys_to_vault() -> None:
-    settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+    settings_path = vs.PROJECT_SETTINGS_PATH
     if not os.path.exists(settings_path):
         return
     try:
@@ -197,7 +196,7 @@ def migrate_plaintext_api_keys_to_vault() -> None:
         if plain and _write_vault_greenpt_key(plain):
             settings["greenpt_api_key"] = ""
             settings["greenpt_api_key_in_vault"] = True
-            from sanctuary.runners.program import _save_settings
+            from sebile.runner import _save_settings
 
             _save_settings(settings)
             os.environ["GREENPT_API_KEY"] = plain
@@ -209,12 +208,12 @@ def migrate_plaintext_api_keys_to_vault() -> None:
 @st.requires_auth
 def project_settings():
     import json
-    settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+    settings_path = vs.PROJECT_SETTINGS_PATH
     
     # Get active program
-    from sanctuary.runners.program import get_active_program
+    from sebile.runner import get_active_program
     active_prog = get_active_program()
-    default_folder = os.path.normpath(os.path.join(str(st.base_dir), 'core', 'programs', active_prog))
+    default_folder = os.path.normpath(os.path.join(vs.PROGRAMS_DIR, active_prog))
     
     # Define default settings
     default_settings = {
@@ -222,9 +221,9 @@ def project_settings():
         "security_preset": "ask_always",
         "artifact_review_policy": "ask_always",
         "greenpt_api_key": os.getenv("GREENPT_API_KEY", "").strip(),
-        "greenpt_base_url": (os.getenv("GREENPT_BASE_URL", "https://api.greenpt.ai/v1").strip() or "https://api.greenpt.ai/v1"),
+        "greenpt_base_url": (os.getenv("GREENPT_BASE_URL", DEFAULT_V1_BASE_URL).strip() or DEFAULT_V1_BASE_URL),
         "routing_policy": (os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() if os.getenv("SANCTUARY_ROUTING_POLICY", "auto").strip().lower() in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr") else "auto"),
-        "openhands_model": (os.getenv("OPENHANDS_MODEL", "glm-5.3").strip() or "glm-5.3"),
+        "sebile_model": (os.getenv("SEBILE_MODEL", "glm-5.3").strip() or "glm-5.3"),
         "cloud_fast_model": os.getenv("CLOUD_FAST_MODEL", "").strip(),
         "cloud_vision_model": os.getenv("CLOUD_VISION_MODEL", "").strip(),
         "cloud_private_model": os.getenv("CLOUD_PRIVATE_MODEL", "").strip(),
@@ -240,7 +239,7 @@ def project_settings():
     if request.method == 'GET':
         if not os.path.exists(settings_path):
             try:
-                from sanctuary.runners.program import _save_settings
+                from sebile.runner import _save_settings
 
                 _save_settings(default_settings)
                 return jsonify(default_settings)
@@ -261,7 +260,7 @@ def project_settings():
                 # Only remap folders[0] automatically if it points to another managed program dir
                 if "folders" in settings and len(settings["folders"]) > 0:
                     first_folder = os.path.normpath(settings["folders"][0])
-                    programs_root = os.path.normpath(os.path.join(str(st.base_dir), 'core', 'programs'))
+                    programs_root = os.path.normpath(vs.PROGRAMS_DIR)
                     norm_first = os.path.normcase(first_folder)
                     norm_root = os.path.normcase(programs_root)
                     is_managed_prog = norm_first == norm_root or norm_first.startswith(norm_root + os.sep)
@@ -282,7 +281,7 @@ def project_settings():
                     settings.pop("gemini_api_key", None)
                     dirty = True
 
-                for stale_key in ("openhands_mode", "openhands_server_port", "openhands_auto_start_server", "honey_mode"):
+                for stale_key in ("honey_mode",):
                     if stale_key in settings:
                         settings.pop(stale_key, None)
                         dirty = True
@@ -294,7 +293,7 @@ def project_settings():
                     settings.pop("cloud_max_output_tokens", None)
                     dirty = True
 
-                for field_key, env_key, default_val in _OPENHANDS_ENV_FIELDS:
+                for field_key, env_key, default_val in _CLOUD_V1_ENV_FIELDS:
                     if field_key == "greenpt_api_key" and settings.get("greenpt_api_key_in_vault"):
                         continue
                     saved_val = str(settings.get(field_key) or "").strip()
@@ -308,7 +307,7 @@ def project_settings():
                     settings["routing_policy"] = "auto"
                     dirty = True
 
-                _sync_openhands_env(settings)
+                _sync_cloud_v1_env(settings)
 
                 vault_key, vault_init, vault_unlocked = _read_vault_greenpt_key()
                 if vault_unlocked and str(settings.get("greenpt_api_key") or "").strip():
@@ -319,7 +318,7 @@ def project_settings():
                         dirty = True
 
                 if dirty:
-                    from sanctuary.runners.program import _save_settings
+                    from sebile.runner import _save_settings
 
                     _save_settings(settings)
 
@@ -416,37 +415,46 @@ def project_settings():
                 elif str(settings.get(opt_key) or "").strip() == default_stamped:
                     settings.pop(opt_key, None)
 
-            oh_updates = {}
-            for field_key, _env_key, default_val in _OPENHANDS_ENV_FIELDS:
-                if field_key in data:
-                    val = str(data.get(field_key) or "").strip()
+            v1_updates = {}
+            for field_key, _env_key, default_val in _CLOUD_V1_ENV_FIELDS:
+                has_key = field_key in data or (field_key == "greenpt_base_url" and "v1_base_url" in data)
+                if has_key:
+                    raw_val = data.get(field_key) if field_key in data else data.get("v1_base_url")
+                    val = str(raw_val or "").strip()
                     allow_empty = field_key in ("greenpt_api_key", "cloud_fast_model", "cloud_vision_model", "cloud_private_model", "cloud_checkpoint_model", "cloud_image_model")
-                    oh_updates[field_key] = val if (val or allow_empty) else default_val
+                    v1_updates[field_key] = val if (val or allow_empty) else default_val
+                    if field_key == "greenpt_base_url":
+                        settings.pop("v1_base_url", None)
                 else:
-                    oh_updates[field_key] = (
-                        str(settings.get(field_key) or "").strip()
+                    fallback_saved = (
+                        settings.get("greenpt_base_url") or settings.get("v1_base_url")
+                        if field_key == "greenpt_base_url"
+                        else settings.get(field_key)
+                    )
+                    v1_updates[field_key] = (
+                        str(fallback_saved or "").strip()
                         or default_val
                     )
 
-            if oh_updates["routing_policy"].lower() not in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr"):
-                oh_updates["routing_policy"] = "auto"
+            if v1_updates["routing_policy"].lower() not in ("auto", "local_only", "eco_flash", "private_tee", "sovereign_zdr"):
+                v1_updates["routing_policy"] = "auto"
             else:
-                oh_updates["routing_policy"] = oh_updates["routing_policy"].lower()
+                v1_updates["routing_policy"] = v1_updates["routing_policy"].lower()
 
             try:
-                from sanctuary.core import v1_client
+                from shell import v1_client
                 v1_client.clear_quota_cooldown()
             except Exception:
                 pass
 
-            for stale_key in ("openhands_mode", "openhands_server_port", "openhands_auto_start_server", "honey_mode"):
+            for stale_key in ("honey_mode",):
                 settings.pop(stale_key, None)
 
             settings.update({
                 "folders": cleaned_folders,
                 "security_preset": security_preset,
                 "artifact_review_policy": artifact_review_policy,
-                **oh_updates,
+                **v1_updates,
                 "search_engine": search_engine,
                 "searxng_url": searxng_url,
                 "browser_search_engine": browser_search_engine,
@@ -456,7 +464,7 @@ def project_settings():
 
             vault_key_before, vault_init, vault_unlocked = _read_vault_greenpt_key()
             if "greenpt_api_key" in data and vault_init:
-                submitted_key = str(oh_updates.get("greenpt_api_key") or "").strip()
+                submitted_key = str(v1_updates.get("greenpt_api_key") or "").strip()
                 if vault_unlocked:
                     _write_vault_greenpt_key(submitted_key)
                     settings["greenpt_api_key"] = ""
@@ -469,11 +477,11 @@ def project_settings():
 
             # Keep environment variables and cached settings in sync
             os.environ["TTS_VOICE"] = tts_voice
-            _sync_openhands_env(settings)
+            _sync_cloud_v1_env(settings)
             if vault_unlocked and vault_key_before:
                 os.environ["GREENPT_API_KEY"] = vault_key_before
 
-            from sanctuary.runners.program import _save_settings
+            from sebile.runner import _save_settings
 
             _save_settings(settings)
             resp_settings = dict(settings)
@@ -494,7 +502,7 @@ def project_settings():
 @st.requires_auth
 def list_v1_endpoint_models():
     """Query the active OpenAI-compatible `/v1/models` endpoint for live model discovery."""
-    from sanctuary.core import v1_client
+    from shell import v1_client
 
     refresh = str(request.args.get('refresh', '')).strip().lower() in ('1', 'true', 'yes')
     result = v1_client.list_v1_models(force_refresh=refresh)
@@ -557,7 +565,7 @@ def browse_folder():
 def save_generation_params():
     try:
         pass
-        settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+        settings_path = vs.PROJECT_SETTINGS_PATH
         
         data = request.get_json() or {}
         temperature = data.get("temperature")

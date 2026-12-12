@@ -6,7 +6,11 @@ files created, modified, or deleted by an interrupted or deleted coding turn.
 
 from __future__ import annotations
 
+import asyncio
+import atexit
+from collections.abc import Callable
 import hashlib
+import inspect
 import os
 import shutil
 import subprocess
@@ -17,7 +21,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from shell.paths import SANCTUARY_DATA_DIR
+from shell import paths as _shell_paths
+from shell.paths import ROOT_DIR, SANCTUARY_DATA_DIR, WORKTREES_DIR, _clear_readonly
+
+_INITIAL_ROOT_DIR = ROOT_DIR
+_INITIAL_WORKTREES_DIR = WORKTREES_DIR
 
 _CHECKPOINT_ROOT = SANCTUARY_DATA_DIR / "state" / "turn_checkpoints"
 _CHECKPOINT_LOCK = threading.Lock()
@@ -28,7 +36,6 @@ _SKIP_NONGIT_DIRS = frozenset({
     "data",
     "dist",
     "__pycache__",
-    ".openhands",
     ".pytest_cache",
     ".ruff_cache",
 })
@@ -103,12 +110,6 @@ def _write_worktree_tree(cwd: str) -> tuple[str, str]:
         )
         if rc_add != 0:
             raise RuntimeError(f"git add -A failed in temp index: {err_add}")
-        _run_git(
-            ["rm", "-r", "--cached", "--ignore-unmatch", "-q", "--", ".openhands"],
-            cwd=cwd,
-            env=env,
-            timeout=10.0,
-        )
         rc_wt, out_wt, err_wt = _run_git(["write-tree"], cwd=cwd, env=env, timeout=15.0)
         if rc_wt != 0:
             raise RuntimeError(f"git write-tree failed in temp index: {err_wt}")
@@ -134,7 +135,7 @@ def _diff_git_trees(cwd: str, from_tree: str, to_tree: str) -> list[tuple[str, s
     while idx + 1 < len(tokens):
         status = tokens[idx][:1]
         rel_path = tokens[idx + 1].replace("\\", "/")
-        if rel_path and not rel_path.startswith(".openhands/"):
+        if rel_path:
             pairs.append((status, rel_path))
         idx += 2
     return pairs
@@ -401,6 +402,52 @@ def finalize_workspace_checkpoint(
         return None
 
 
+def _apply_tree_delta(cwd_path: Path, from_tree: str, to_tree: str) -> tuple[list[str], list[str]]:
+    """Apply tree delta `from_tree -> to_tree` onto `cwd_path` via a temp index (preserving `.git/index`)."""
+    cwd = str(cwd_path)
+    diffs = _diff_git_trees(cwd, from_tree, to_tree)
+    updated: list[str] = []
+    removed: list[str] = []
+    to_checkout: list[str] = []
+    for status, rel_path in diffs:
+        target = (cwd_path / rel_path).resolve()
+        if cwd_path not in target.parents:
+            continue
+        if status == "D":
+            if target.is_file() or target.is_symlink():
+                try:
+                    target.unlink()
+                    _prune_empty_parents(target, cwd_path)
+                    removed.append(rel_path)
+                except OSError:
+                    pass
+        else:
+            to_checkout.append(rel_path)
+
+    if to_checkout:
+        fd, tmp_idx_str = tempfile.mkstemp(prefix="sanctuary_restore_idx_")
+        os.close(fd)
+        tmp_idx = Path(tmp_idx_str)
+        tmp_idx.unlink(missing_ok=True)
+        try:
+            env = dict(os.environ, GIT_INDEX_FILE=str(tmp_idx))
+            rc_rt, _, _ = _run_git(["read-tree", to_tree], cwd=cwd, env=env, timeout=10.0)
+            if rc_rt == 0:
+                payload = b"\0".join(p.encode("utf-8") for p in to_checkout) + b"\0"
+                rc_co, _, _ = _run_git(
+                    ["checkout-index", "-f", "--stdin", "-z"],
+                    cwd=cwd,
+                    env=env,
+                    stdin_bytes=payload,
+                    timeout=20.0,
+                )
+                if rc_co == 0:
+                    updated.extend(to_checkout)
+        finally:
+            tmp_idx.unlink(missing_ok=True)
+    return updated, removed
+
+
 def restore_workspace_checkpoint(
     ckpt: dict[str, Any] | None,
     *,
@@ -433,44 +480,9 @@ def restore_workspace_checkpoint(
                     after_tree, _ = _write_worktree_tree(cwd)
                 else:
                     after_tree = str(ckpt["post_tree"])
-                diffs = _diff_git_trees(cwd, after_tree, pre_tree)
-                to_checkout: list[str] = []
-                for status, rel_path in diffs:
-                    target = (cwd_path / rel_path).resolve()
-                    if cwd_path not in target.parents:
-                        continue
-                    if status == "D":
-                        if target.is_file() or target.is_symlink():
-                            try:
-                                target.unlink()
-                                _prune_empty_parents(target, cwd_path)
-                                removed.append(rel_path)
-                            except OSError:
-                                pass
-                    else:
-                        to_checkout.append(rel_path)
-
-                if to_checkout:
-                    fd, tmp_idx_str = tempfile.mkstemp(prefix="sanctuary_restore_idx_")
-                    os.close(fd)
-                    tmp_idx = Path(tmp_idx_str)
-                    tmp_idx.unlink(missing_ok=True)
-                    try:
-                        env = dict(os.environ, GIT_INDEX_FILE=str(tmp_idx))
-                        rc_rt, _, _ = _run_git(["read-tree", pre_tree], cwd=cwd, env=env, timeout=10.0)
-                        if rc_rt == 0:
-                            payload = b"\0".join(p.encode("utf-8") for p in to_checkout) + b"\0"
-                            rc_co, _, _ = _run_git(
-                                ["checkout-index", "-f", "--stdin", "-z"],
-                                cwd=cwd,
-                                env=env,
-                                stdin_bytes=payload,
-                                timeout=20.0,
-                            )
-                            if rc_co == 0:
-                                restored.extend(to_checkout)
-                    finally:
-                        tmp_idx.unlink(missing_ok=True)
+                delta_restored, delta_removed = _apply_tree_delta(cwd_path, after_tree, pre_tree)
+                restored.extend(delta_restored)
+                removed.extend(delta_removed)
 
                 staged_tree = str(ckpt.get("staged_tree") or "").strip()
                 if staged_tree:
@@ -549,3 +561,334 @@ def restore_workspace_checkpoint(
         "oasis_restored": oasis_restored,
         "count": len(restored) + len(removed),
     }
+
+
+_WORKTREE_LOCK = threading.RLock()
+_ACTIVE_WORKTREES: dict[str, "WorktreeSandbox"] = {}
+_MERGED_WORKTREE_CHECKPOINTS: dict[str, dict[str, Any]] = {}
+_MAX_MERGED_CHECKPOINTS = 64
+
+
+class WorktreeMergeError(RuntimeError):
+    """Raised when merging an isolated git worktree back into the workspace fails."""
+
+
+def _resolve_repo_dir(override: str | os.PathLike[str] | None = None) -> Path:
+    if override is not None:
+        return Path(override)
+    if ROOT_DIR != _INITIAL_ROOT_DIR:
+        return Path(ROOT_DIR)
+    return Path(_shell_paths.ROOT_DIR)
+
+
+def _resolve_worktrees_dir(override: str | os.PathLike[str] | None = None) -> Path:
+    if override is not None:
+        return Path(override)
+    if WORKTREES_DIR != _INITIAL_WORKTREES_DIR:
+        return Path(WORKTREES_DIR)
+    return Path(_shell_paths.WORKTREES_DIR)
+
+
+def validate_worktree_task_id(task_id: str) -> str:
+    """Validate an ephemeral worktree `task_id` as a safe single directory component."""
+    if not isinstance(task_id, str):
+        raise ValueError(f"task_id must be a string, got {type(task_id).__name__}")
+    clean = task_id.strip()
+    if not clean or clean in (".", "..", ".gitkeep"):
+        raise ValueError(f"Invalid worktree task_id: {task_id!r}")
+    if any(ch in ("/", "\\", ":", "\x00") or ord(ch) < 32 for ch in clean):
+        raise ValueError(f"Invalid path characters in worktree task_id: {task_id!r}")
+    return clean
+
+
+def _force_remove_worktree(repo_dir: Path, wt_path: Path) -> None:
+    cwd = str(repo_dir)
+    if wt_path.exists():
+        _run_git(["worktree", "remove", "--force", str(wt_path)], cwd=cwd, timeout=15.0)
+    if wt_path.exists():
+        shutil.rmtree(wt_path, onexc=_clear_readonly)
+    if _is_git_worktree(cwd):
+        _run_git(["worktree", "prune"], cwd=cwd, timeout=15.0)
+
+
+def _record_merged_checkpoint(task_id: str, ckpt: dict[str, Any]) -> None:
+    with _WORKTREE_LOCK:
+        _MERGED_WORKTREE_CHECKPOINTS.pop(task_id, None)
+        _MERGED_WORKTREE_CHECKPOINTS[task_id] = ckpt
+        while len(_MERGED_WORKTREE_CHECKPOINTS) > _MAX_MERGED_CHECKPOINTS:
+            oldest_key = next(iter(_MERGED_WORKTREE_CHECKPOINTS))
+            evicted = _MERGED_WORKTREE_CHECKPOINTS.pop(oldest_key, None)
+            if evicted is not None:
+                discard_workspace_checkpoint(evicted)
+
+
+class WorktreeSandbox:
+    """Ephemeral `git worktree` sandbox under `WORKTREES_DIR` with diff extraction, 3-way merge & rollback."""
+
+    def __init__(
+        self,
+        task_id: str,
+        *,
+        repo_dir: str | os.PathLike[str] | None = None,
+        worktrees_dir: str | os.PathLike[str] | None = None,
+        session_id: str = "",
+        sync_dirty: bool = True,
+        merge_on_verify: bool = True,
+        merge_on_close: bool = False,
+    ) -> None:
+        self.task_id = validate_worktree_task_id(task_id)
+        self.repo_dir = _resolve_repo_dir(repo_dir).expanduser().resolve()
+        self.worktrees_dir = _resolve_worktrees_dir(worktrees_dir).expanduser().resolve()
+        self.path = (self.worktrees_dir / self.task_id).resolve()
+        if not self.path.is_relative_to(self.worktrees_dir) or self.path == self.worktrees_dir:
+            raise ValueError(f"Worktree path {self.path} escapes {self.worktrees_dir}")
+        self.session_id = str(session_id or self.task_id).strip() or self.task_id
+        self.sync_dirty = bool(sync_dirty)
+        self.merge_on_verify = bool(merge_on_verify)
+        self.merge_on_close = bool(merge_on_close)
+        self.baseline_tree = ""
+        self.verified = False
+        self.merged = False
+        self.pruned = False
+        self.checkpoint: dict[str, Any] | None = None
+        self._merge_result: dict[str, Any] | None = None
+
+    def open(self) -> "WorktreeSandbox":
+        if not _is_git_worktree(str(self.repo_dir)):
+            raise RuntimeError(f"Repository is not a git worktree: {self.repo_dir}")
+        rc_top, out_top, err_top = _run_git(["rev-parse", "--show-toplevel"], cwd=str(self.repo_dir), timeout=5.0)
+        if rc_top != 0 or not out_top.strip():
+            raise RuntimeError(f"Could not resolve git repository root for {self.repo_dir}: {err_top}")
+        self.repo_dir = Path(out_top.decode("utf-8", errors="replace").strip()).resolve()
+        rc_head, _, err_head = _run_git(["rev-parse", "--verify", "HEAD"], cwd=str(self.repo_dir), timeout=5.0)
+        if rc_head != 0:
+            raise RuntimeError(f"Repository has no valid HEAD commit for worktree creation: {err_head}")
+
+        self.worktrees_dir.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            _force_remove_worktree(self.repo_dir, self.path)
+        else:
+            _run_git(["worktree", "prune"], cwd=str(self.repo_dir), timeout=10.0)
+
+        rc_add, _, err_add = _run_git(
+            ["worktree", "add", "--detach", str(self.path), "HEAD"],
+            cwd=str(self.repo_dir),
+            timeout=25.0,
+        )
+        if rc_add != 0:
+            raise RuntimeError(f"git worktree add failed for {self.path}: {err_add}")
+
+        try:
+            if self.sync_dirty:
+                base_tree, _ = _write_worktree_tree(str(self.repo_dir))
+                rc_rst, _, err_rst = _run_git(
+                    ["read-tree", "--reset", "-u", base_tree],
+                    cwd=str(self.path),
+                    timeout=20.0,
+                )
+                if rc_rst != 0:
+                    raise RuntimeError(f"Failed to sync working tree snapshot into {self.path}: {err_rst}")
+                self.baseline_tree = base_tree
+            else:
+                rc_ht, out_ht, err_ht = _run_git(
+                    ["rev-parse", "HEAD^{tree}"],
+                    cwd=str(self.repo_dir),
+                    timeout=5.0,
+                )
+                if rc_ht != 0 or not out_ht.strip():
+                    raise RuntimeError(f"Failed to resolve HEAD tree: {err_ht}")
+                self.baseline_tree = out_ht.decode("utf-8", errors="replace").strip()
+        except Exception:
+            _force_remove_worktree(self.repo_dir, self.path)
+            raise
+
+        self.pruned = False
+        with _WORKTREE_LOCK:
+            _ACTIVE_WORKTREES[self.task_id] = self
+        return self
+
+    def extract_diff_sync(self) -> str:
+        if not self.path.is_dir() or not self.baseline_tree:
+            raise RuntimeError(f"Worktree '{self.task_id}' is not open at {self.path}")
+        wt_tree, _ = _write_worktree_tree(str(self.path))
+        if wt_tree == self.baseline_tree:
+            return ""
+        rc_diff, out_diff, err_diff = _run_git(
+            ["diff", "--no-ext-diff", "--full-index", self.baseline_tree, wt_tree],
+            cwd=str(self.repo_dir),
+            timeout=20.0,
+        )
+        if rc_diff != 0:
+            raise RuntimeError(f"git diff failed for worktree '{self.task_id}': {err_diff}")
+        return out_diff.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+    async def extract_diff(self) -> str:
+        return await asyncio.to_thread(self.extract_diff_sync)
+
+    def mark_verified(self, verified: bool = True) -> None:
+        self.verified = bool(verified)
+
+    async def verify(
+        self,
+        check: Callable[[Path], Any] | None = None,
+        *,
+        merge: bool | None = None,
+    ) -> bool:
+        if check is None:
+            ok = True
+        elif inspect.iscoroutinefunction(check):
+            ok = bool(await check(self.path))
+        else:
+            res = await asyncio.to_thread(check, self.path)
+            if inspect.isawaitable(res):
+                res = await res
+            ok = bool(res)
+        self.verified = ok
+        should_merge = self.merge_on_verify if merge is None else bool(merge)
+        if ok and should_merge and not self.merged:
+            await self.merge()
+        return self.verified
+
+    def merge_sync(self) -> dict[str, Any]:
+        with _WORKTREE_LOCK:
+            if self.merged and self._merge_result is not None:
+                return dict(self._merge_result)
+            if not self.path.is_dir() or not self.baseline_tree:
+                raise RuntimeError(f"Worktree '{self.task_id}' is not open at {self.path}")
+
+            wt_tree, _ = _write_worktree_tree(str(self.path))
+            if wt_tree == self.baseline_tree:
+                self.merged = True
+                self._merge_result = {
+                    "merged": True,
+                    "changed": False,
+                    "diff": "",
+                    "touched_paths": [],
+                    "checkpoint": None,
+                }
+                return dict(self._merge_result)
+
+            diff_text = self.extract_diff_sync()
+            repo_now_tree, _ = _write_worktree_tree(str(self.repo_dir))
+            rc_mt, out_mt, err_mt = _run_git(
+                ["merge-tree", "--write-tree", f"--merge-base={self.baseline_tree}", repo_now_tree, wt_tree],
+                cwd=str(self.repo_dir),
+                timeout=20.0,
+            )
+            mt_stdout = out_mt.decode("utf-8", errors="replace").strip()
+            if rc_mt != 0 or not mt_stdout:
+                detail = mt_stdout or err_mt or "unknown merge-tree conflict"
+                raise WorktreeMergeError(f"Merge conflict in worktree '{self.task_id}': {detail}")
+
+            merged_tree = mt_stdout.splitlines()[0].strip()
+            expected_diffs = _diff_git_trees(str(self.repo_dir), repo_now_tree, merged_tree)
+            ckpt = capture_workspace_checkpoint(str(self.repo_dir), session_id=self.session_id)
+            updated, removed = _apply_tree_delta(self.repo_dir, repo_now_tree, merged_tree)
+            if expected_diffs and not (updated or removed):
+                if ckpt is not None:
+                    discard_workspace_checkpoint(ckpt)
+                raise WorktreeMergeError(f"Failed to check out merged files for worktree '{self.task_id}'")
+            final_ckpt = finalize_workspace_checkpoint(ckpt)
+            self.checkpoint = final_ckpt
+            if final_ckpt is not None:
+                _record_merged_checkpoint(self.task_id, final_ckpt)
+            touched = sorted(set(updated) | set(removed))
+            self.merged = True
+            self._merge_result = {
+                "merged": True,
+                "changed": bool(touched),
+                "diff": diff_text,
+                "touched_paths": touched,
+                "checkpoint": final_ckpt,
+            }
+            return dict(self._merge_result)
+
+    async def merge(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self.merge_sync)
+
+    def rollback_sync(self) -> dict[str, Any] | None:
+        return rollback_worktree_merge(self.checkpoint or self.task_id)
+
+    async def rollback(self) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self.rollback_sync)
+
+    def prune_sync(self) -> None:
+        with _WORKTREE_LOCK:
+            if _ACTIVE_WORKTREES.get(self.task_id) is self:
+                _ACTIVE_WORKTREES.pop(self.task_id, None)
+        if not self.pruned:
+            _force_remove_worktree(self.repo_dir, self.path)
+            self.pruned = True
+
+    async def prune(self) -> None:
+        await asyncio.to_thread(self.prune_sync)
+
+    def _exit_sync(self, had_exception: bool) -> None:
+        try:
+            if (
+                not had_exception
+                and not self.merged
+                and self.path.is_dir()
+                and ((self.verified and self.merge_on_verify) or self.merge_on_close)
+            ):
+                self.merge_sync()
+        finally:
+            self.prune_sync()
+
+    def __enter__(self) -> "WorktreeSandbox":
+        return self.open()
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._exit_sync(exc_type is not None)
+
+    async def __aenter__(self) -> "WorktreeSandbox":
+        return await asyncio.to_thread(self.open)
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await asyncio.to_thread(self._exit_sync, exc_type is not None)
+
+
+def rollback_worktree_merge(target: str | dict[str, Any] | None) -> dict[str, Any] | None:
+    """Roll back files merged from a `WorktreeSandbox` by `task_id` or finalized checkpoint dict."""
+    if target is None:
+        return None
+    with _WORKTREE_LOCK:
+        if isinstance(target, str):
+            ckpt = _MERGED_WORKTREE_CHECKPOINTS.pop(target.strip(), None)
+        elif isinstance(target, dict):
+            ckpt = target
+            target_id = ckpt.get("id")
+            if target_id:
+                for key in [k for k, v in _MERGED_WORKTREE_CHECKPOINTS.items() if v.get("id") == target_id]:
+                    _MERGED_WORKTREE_CHECKPOINTS.pop(key, None)
+        else:
+            return None
+    if not isinstance(ckpt, dict):
+        return None
+    return restore_workspace_checkpoint(ckpt, mid_turn=False)
+
+
+def close_active_worktrees(*, merge_unverified: bool = False) -> list[dict[str, Any]]:
+    """Merge verified or `merge_on_close` worktrees and prune all active ephemeral worktrees."""
+    with _WORKTREE_LOCK:
+        active = list(_ACTIVE_WORKTREES.values())
+    outcomes: list[dict[str, Any]] = []
+    for sb in active:
+        outcome: dict[str, Any] = {"task_id": sb.task_id, "merged": False, "pruned": False}
+        try:
+            if not sb.merged and sb.path.is_dir() and (sb.verified or sb.merge_on_close or merge_unverified):
+                res = sb.merge_sync()
+                outcome.update(res)
+        except Exception as exc:
+            outcome["error"] = str(exc)
+        finally:
+            try:
+                sb.prune_sync()
+                outcome["pruned"] = True
+            except Exception as exc:
+                outcome.setdefault("error", str(exc))
+        outcomes.append(outcome)
+    return outcomes
+
+
+atexit.register(close_active_worktrees)

@@ -17,15 +17,24 @@ from flask import Blueprint, Response, jsonify, make_response, request, send_fil
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
 from sanctuary.variables.settings import get_local_server_headers
-from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import (
+from sebile.runner import cancelled_sessions, voice_call_sessions
+from sebile.runner import (
     get_active_program,
     get_active_session,
     get_active_user,
     set_active_program,
     set_active_session,
 )
-from sanctuary.utils.session_data import read_session_data, write_session_data
+from sanctuary.utils.session_data import (
+    delete_program_codex_data,
+    delete_session_data,
+    has_session_data,
+    list_program_sessions,
+    list_programs_with_sessions,
+    read_session_data,
+    session_updated_at,
+    write_session_data,
+)
 from shell.vault.social_vault import VaultLockedError
 
 programs_bp = Blueprint("programs_bp", __name__)
@@ -49,18 +58,13 @@ def _derive_session_entry(
     default_first_mes: str = '',
 ) -> dict:
     safe_id = ''.join(c for c in str(session_id or 'default') if c.isalnum() or c in '-_') or 'default'
-    sessions_dir = os.path.join(st.base_dir, 'core', 'programs', program_id, 'sessions')
+    sessions_dir = os.path.join(vs.PROGRAMS_DIR, program_id, 'sessions')
     fpath = os.path.join(sessions_dir, f'{safe_id}.json')
 
     messages = []
     memory_state = {}
     group_meta = None
-    mtime = 0.0
-    if os.path.exists(fpath):
-        try:
-            mtime = os.path.getmtime(fpath)
-        except OSError:
-            mtime = 0.0
+    mtime = session_updated_at(fpath)
 
     loaded_from_mem = False
     if program_id == get_active_program() and getattr(st, 'runner', None) is not None:
@@ -73,7 +77,7 @@ def _derive_session_entry(
                 group_meta = dict(gm) if isinstance(gm, dict) else None
 
     vault_locked = False
-    if not loaded_from_mem and os.path.exists(fpath):
+    if not loaded_from_mem and has_session_data(fpath):
         try:
             raw = read_session_data(fpath)
             if isinstance(raw, dict):
@@ -191,31 +195,30 @@ def list_sessions():
         active_program = get_active_program()
         target_program = req_prog or active_program
         active_session = get_active_session()
-        sessions_dir = os.path.join(st.base_dir, 'core', 'programs', target_program, 'sessions')
+        sessions_dir = os.path.join(vs.PROGRAMS_DIR, target_program, 'sessions')
 
         card = st.read_program_card(target_program)
         program_name = str(card.get('name') or target_program.title())
         default_first_mes = str(card.get('first_mes') or '')
 
         session_ids = []
-        if os.path.exists(sessions_dir):
-            for file in os.listdir(sessions_dir):
-                if file.endswith('.json') and not file.endswith('_voice.json'):
-                    session_name = file[:-5]
-                    if session_name.startswith('group_'):
-                        fpath = os.path.join(sessions_dir, file)
+        for session_name in list_program_sessions(target_program, vs.PROGRAMS_DIR):
+            if session_name.endswith('_voice'):
+                continue
+            if session_name.startswith('group_'):
+                fpath = os.path.join(sessions_dir, f'{session_name}.json')
+                try:
+                    sdata = read_session_data(fpath)
+                    gm = sdata.get('group_meta')
+                    if not gm or not gm.get('is_group') or not gm.get('host_id') or gm.get('host_id') != target_program or not gm.get('guest_ids'):
                         try:
-                            sdata = read_session_data(fpath)
-                            gm = sdata.get('group_meta')
-                            if not gm or not gm.get('is_group') or not gm.get('host_id') or gm.get('host_id') != target_program or not gm.get('guest_ids'):
-                                try:
-                                    os.remove(fpath)
-                                except Exception:
-                                    pass
-                                continue
+                            delete_session_data(fpath)
                         except Exception:
                             pass
-                    session_ids.append(session_name)
+                        continue
+                except Exception:
+                    pass
+            session_ids.append(session_name)
 
         if target_program == active_program and active_session and not active_session.endswith('_voice'):
             if active_session not in session_ids:
@@ -250,7 +253,7 @@ def create_session_route():
         target_program = req_prog or get_active_program()
         clean_title = str(data.get('title') or '').strip()[:80]
 
-        program_path = os.path.join(st.base_dir, 'core', 'programs', target_program)
+        program_path = os.path.join(vs.PROGRAMS_DIR, target_program)
         if not os.path.exists(program_path):
             return jsonify({'error': f"Program '{target_program}' does not exist"}), 404
 
@@ -298,7 +301,7 @@ def rename_session_route():
         req_prog = re.sub(r'[^a-zA-Z0-9_-]', '', str(data.get('program_id') or '').strip())
         target_program = req_prog or get_active_program()
 
-        program_path = os.path.join(st.base_dir, 'core', 'programs', target_program)
+        program_path = os.path.join(vs.PROGRAMS_DIR, target_program)
         if not os.path.exists(program_path):
             return jsonify({'error': f"Program '{target_program}' does not exist"}), 404
 
@@ -316,10 +319,9 @@ def rename_session_route():
             else:
                 safe_id = ''.join(c for c in session_id if c.isalnum() or c in '-_') or 'default'
                 sessions_dir = os.path.join(program_path, 'sessions')
-                os.makedirs(sessions_dir, exist_ok=True)
                 fpath = os.path.join(sessions_dir, f'{safe_id}.json')
                 sdata = {}
-                if os.path.exists(fpath):
+                if has_session_data(fpath):
                     try:
                         loaded = read_session_data(fpath)
                         if isinstance(loaded, dict):
@@ -365,12 +367,11 @@ def delete_session_route():
             if target_program == get_active_program() and getattr(st, 'runner', None) is not None:
                 st.run_async(st.runner.reset_session(session_id))
             safe_id = ''.join(c for c in session_id if c.isalnum() or c in '-_') or 'default'
-            fpath = os.path.join(st.base_dir, 'core', 'programs', target_program, 'sessions', f'{safe_id}.json')
-            if os.path.exists(fpath):
-                try:
-                    os.remove(fpath)
-                except OSError:
-                    pass
+            fpath = os.path.join(vs.PROGRAMS_DIR, target_program, 'sessions', f'{safe_id}.json')
+            try:
+                delete_session_data(fpath)
+            except OSError:
+                pass
         finally:
             cancelled_sessions.discard(session_id)
 
@@ -445,7 +446,7 @@ def select_program():
         if not program_id:
             return jsonify({'error': 'Missing program_id'}), 400
             
-        program_path = os.path.join(st.base_dir, 'core', 'programs', program_id)
+        program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         if not os.path.exists(program_path):
             return jsonify({'error': f"Program '{program_id}' does not exist"}), 404
             
@@ -509,14 +510,14 @@ def start_group_session():
         if not host_id:
             return jsonify({'error': 'Missing host_id'}), 400
 
-        host_path = os.path.join(st.base_dir, 'core', 'programs', host_id)
+        host_path = os.path.join(vs.PROGRAMS_DIR, host_id)
         if not os.path.exists(host_path):
             return jsonify({'error': f"Host program '{host_id}' does not exist"}), 404
 
         # Validate guest programs exist
         valid_guests = []
         for gid in guest_ids:
-            if gid != host_id and os.path.exists(os.path.join(st.base_dir, 'core', 'programs', gid)):
+            if gid != host_id and os.path.exists(os.path.join(vs.PROGRAMS_DIR, gid)):
                 if gid not in valid_guests:
                     valid_guests.append(gid)
 
@@ -525,7 +526,7 @@ def start_group_session():
         # global migrated to st
         st._cached_active_program = host_id
         try:
-            from sanctuary.runners.program import set_active_program
+            from sebile.runner import set_active_program
             set_active_program(host_id)
         except Exception as e:
             print(f"Error persisting ACTIVE_PROGRAM to host: {e}")
@@ -585,7 +586,7 @@ def update_group_session_members():
         curr_host_id = group_meta.get("host_id")
         target_host_id = new_host_id if new_host_id else curr_host_id
 
-        programs_dir = os.path.join(st.base_dir, 'core', 'programs')
+        programs_dir = vs.PROGRAMS_DIR
         if not os.path.isdir(os.path.join(programs_dir, target_host_id)):
             return jsonify({'error': f"Host program '{target_host_id}' does not exist"}), 404
 
@@ -607,7 +608,7 @@ def update_group_session_members():
             # global migrated to st
             st._cached_active_program = target_host_id
             try:
-                from sanctuary.runners.program import set_active_program
+                from sebile.runner import set_active_program
                 set_active_program(target_host_id)
             except Exception:
                 pass
@@ -632,7 +633,7 @@ def update_group_session_members():
 @st.requires_auth
 def get_program_theme_route():
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.core.mood_inversion import get_program_mood_metadata
         program_id = request.args.get('program_id') or get_active_program()
         theme_data = st.load_theme(program_id)
@@ -664,7 +665,7 @@ def update_program_palette():
         if not re.match(r'^#[0-9a-fA-F]{6}$', color):
             return jsonify({'error': 'Invalid hex color format. Must be #RRGGBB'}), 400
             
-        program_path = os.path.join(st.base_dir, 'core', 'programs', program_id)
+        program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         if not os.path.exists(program_path):
             return jsonify({'error': f"Program '{program_id}' does not exist"}), 404
             
@@ -703,47 +704,42 @@ def delete_program():
         from sanctuary.utils import image_cancellation
         image_cancellation.cancel(program_id=program_id)
             
-        program_path = os.path.join(st.base_dir, 'core', 'programs', program_id)
+        program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         to_remove = set()
 
-        # 1. Collect own sessions from disk (if folder still exists)
-        own_sessions_dir = os.path.join(program_path, 'sessions')
-        if os.path.isdir(own_sessions_dir):
-            for fname in os.listdir(own_sessions_dir):
-                if fname.endswith('.json'):
-                    to_remove.add(os.path.splitext(fname)[0])
-            
+        # 1. Collect own sessions from Codex vault_store / legacy folder
+        for sid in list_program_sessions(program_id, vs.PROGRAMS_DIR):
+            to_remove.add(sid)
+
         # 2. Clean up all group sessions hosted by or involving this program across other programs
-        programs_dir = os.path.join(st.base_dir, 'core', 'programs')
-        if os.path.isdir(programs_dir):
-            for other_prog in os.listdir(programs_dir):
-                other_sessions = os.path.join(programs_dir, other_prog, 'sessions')
-                if not os.path.isdir(other_sessions):
-                    continue
-                for fname in list(os.listdir(other_sessions)):
-                    if fname.startswith('group_') and fname.endswith('.json'):
-                        fpath = os.path.join(other_sessions, fname)
-                        sid = os.path.splitext(fname)[0]
-                        try:
-                            sdata = read_session_data(fpath)
-                            gm = sdata.get('group_meta', {})
-                            if gm.get('host_id') == program_id or not gm.get('host_id'):
+        programs_dir = vs.PROGRAMS_DIR
+        for other_prog in list_programs_with_sessions(programs_dir):
+            other_sessions = os.path.join(programs_dir, other_prog, 'sessions')
+            for sid in list_program_sessions(other_prog, programs_dir):
+                if sid.startswith('group_'):
+                    fpath = os.path.join(other_sessions, f'{sid}.json')
+                    try:
+                        sdata = read_session_data(fpath)
+                        gm = sdata.get('group_meta', {})
+                        if gm.get('host_id') == program_id or not gm.get('host_id'):
+                            to_remove.add(sid)
+                            st.cancel_session_image_work(sid)
+                            delete_session_data(fpath)
+                        elif program_id in gm.get('guest_ids', []):
+                            st.cancel_session_image_work(sid)
+                            gm['guest_ids'] = [g for g in gm['guest_ids'] if g != program_id]
+                            if not gm['guest_ids']:
                                 to_remove.add(sid)
-                                st.cancel_session_image_work(sid)
-                                os.remove(fpath)
-                            elif program_id in gm.get('guest_ids', []):
-                                st.cancel_session_image_work(sid)
-                                gm['guest_ids'] = [g for g in gm['guest_ids'] if g != program_id]
-                                if not gm['guest_ids']:
-                                    to_remove.add(sid)
-                                    os.remove(fpath)
-                                else:
-                                    sdata['group_meta'] = gm
-                                    write_session_data(fpath, sdata)
-                        except RuntimeError:
-                            raise
-                        except Exception as ex:
-                            print(f"Error inspecting/cleaning group session {fname}: {ex}")
+                                delete_session_data(fpath)
+                            else:
+                                sdata['group_meta'] = gm
+                                write_session_data(fpath, sdata)
+                    except RuntimeError:
+                        raise
+                    except Exception as ex:
+                        print(f"Error inspecting/cleaning group session {sid}: {ex}")
+
+        delete_program_codex_data(program_id)
 
         # 3. Stop image work for affected sessions before removing their state.
         with st.runner._lock:
@@ -776,13 +772,13 @@ def delete_program():
                 voice_call_sessions.discard(sid)
 
         # 4. If active session belongs to deleted program or was a deleted group session, reset to default
-        from sanctuary.runners.program import get_active_session, set_active_session
+        from sebile.runner import get_active_session, set_active_session
         curr_session = get_active_session()
         if curr_session in to_remove:
             set_active_session('default')
 
         # 5. If the deleted program is currently active, switch to another remaining program (or clear)
-        from sanctuary.runners.program import get_active_program, set_active_program
+        from sebile.runner import get_active_program, set_active_program
         # global migrated to st
         active_program = get_active_program()
         is_active = (
@@ -822,7 +818,7 @@ def delete_program():
                     st.runner.program_id = ""
 
         # 6. Clean project_settings.json (active_program, folders, and program_voices)
-        from sanctuary.runners.program import _load_settings, _save_settings
+        from sebile.runner import _load_settings, _save_settings
         settings = _load_settings()
         settings_changed = False
         if is_active and not fallback_prog and settings.get("active_program") != "":
@@ -901,7 +897,7 @@ def rename_program():
             return jsonify({'error': 'Invalid new name (must contain letters, numbers, or underscores)'}), 400
             
         pass
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         old_path = os.path.normpath(os.path.join(vs.PROGRAMS_DIR, program_id))
         new_path = os.path.normpath(os.path.join(vs.PROGRAMS_DIR, new_id))
         
@@ -953,7 +949,7 @@ def rename_program():
                         print(f"Error updating JSON after rename: {e}")
 
                 # Update settings (active_program, folders, program_voices)
-                from sanctuary.runners.program import _load_settings, _save_settings
+                from sebile.runner import _load_settings, _save_settings
                 settings = _load_settings()
 
                 current_folders = settings.get("folders", [])
@@ -1035,7 +1031,7 @@ def rename_program():
 @st.requires_auth
 def get_program_profile():
     try:
-        from sanctuary.runners.program import get_active_program, _load_settings
+        from sebile.runner import get_active_program, _load_settings
         pass
         import json
 
@@ -1066,7 +1062,7 @@ def get_program_profile():
 @st.requires_auth
 def save_program_profile():
     try:
-        from sanctuary.runners.program import set_tts_voice_for_program
+        from sebile.runner import set_tts_voice_for_program
         pass
         import json
 
@@ -1166,7 +1162,7 @@ def save_program_profile():
 def list_user_profiles():
     try:
         from sanctuary.variables.settings import USER_PROFILES_DIR
-        from sanctuary.runners.program import get_active_user
+        from sebile.runner import get_active_user
         if not os.path.exists(USER_PROFILES_DIR):
             os.makedirs(USER_PROFILES_DIR, exist_ok=True)
         
@@ -1216,7 +1212,7 @@ def select_user_profile():
             return jsonify({"error": "Missing profile_id"}), 400
         
         from sanctuary.variables.settings import USER_PROFILES_DIR
-        from sanctuary.runners.program import set_active_user
+        from sebile.runner import set_active_user
         profile_path = os.path.join(USER_PROFILES_DIR, f"{profile_id}.md")
         if not os.path.exists(profile_path):
             return jsonify({"error": f"Profile '{profile_id}' does not exist"}), 404
@@ -1251,7 +1247,7 @@ def save_user_profile():
             return jsonify({"error": "Invalid profile name"}), 400
             
         from sanctuary.variables.settings import USER_PROFILES_DIR
-        from sanctuary.runners.program import get_active_user
+        from sebile.runner import get_active_user
         if not os.path.exists(USER_PROFILES_DIR):
             os.makedirs(USER_PROFILES_DIR, exist_ok=True)
             
@@ -1323,7 +1319,7 @@ def _normalize_recent_social_posts(raw_posts) -> list[dict[str, str]]:
 def sync_mastodon_profile_markdown(profile: dict) -> dict:
     """Persist a token-free public Mastodon profile snapshot in USER_PROFILES_DIR and reload programs."""
     from sanctuary.variables.settings import USER_PROFILES_DIR
-    from sanctuary.runners.program import set_active_user
+    from sebile.runner import set_active_user
 
     acct = str(profile.get("acct") or profile.get("handle") or "").strip().lstrip("@")
     username = str(profile.get("username") or (acct.split("@")[0] if acct else "") or "user").strip()
@@ -1422,7 +1418,7 @@ def delete_user_profile():
             return jsonify({"error": "Cannot delete the default 'builder' profile"}), 400
             
         from sanctuary.variables.settings import USER_PROFILES_DIR
-        from sanctuary.runners.program import get_active_user, set_active_user
+        from sebile.runner import get_active_user, set_active_user
         profile_path = os.path.join(USER_PROFILES_DIR, f"{profile_id}.md")
         if not os.path.exists(profile_path):
             return jsonify({"error": f"Profile '{profile_id}' does not exist"}), 404
@@ -1472,7 +1468,7 @@ def rename_user_profile():
             return jsonify({"status": "success", "profile_id": new_profile_id})
             
         from sanctuary.variables.settings import USER_PROFILES_DIR
-        from sanctuary.runners.program import get_active_user, set_active_user
+        from sebile.runner import get_active_user, set_active_user
         old_path = os.path.join(USER_PROFILES_DIR, f"{old_profile_id}.md")
         new_path = os.path.join(USER_PROFILES_DIR, f"{new_profile_id}.md")
         
@@ -1820,7 +1816,7 @@ Directives:
 
         if not parsed or not str(parsed.get("description") or "").strip():
             try:
-                from sanctuary.core import v1_client
+                from shell import v1_client
                 if not v1_client.v1_unavailable_reason():
                     step = v1_client.chat_completion_step(
                         payload["messages"],
@@ -2162,7 +2158,7 @@ def import_tavern_program():
 
         name = card_v3["data"].get("name", "Program").strip()
         program_id = re.sub(r'[^a-zA-Z0-9_\-]', '', name).lower() or ("program_" + str(int(time.time())))
-        program_path = os.path.join(st.base_dir, 'core', 'programs', program_id)
+        program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         if os.path.exists(program_path):
             return jsonify({'error': f"Program folder '{program_id}' already exists"}), 400
 
@@ -2226,7 +2222,7 @@ def import_describe_program():
         if not program_id:
             program_id = "program_" + str(int(time.time()))
             
-        program_path = os.path.join(st.base_dir, 'core', 'programs', program_id)
+        program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         if os.path.exists(program_path):
             return jsonify({'error': f"Program folder '{program_id}' already exists"}), 400
             

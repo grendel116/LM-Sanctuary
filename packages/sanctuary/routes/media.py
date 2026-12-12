@@ -15,8 +15,8 @@ from flask import Blueprint, Response, jsonify, make_response, request, send_fil
 
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
-from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import (
+from sebile.runner import cancelled_sessions, voice_call_sessions
+from sebile.runner import (
     get_active_program,
     get_active_session,
     get_active_user,
@@ -50,7 +50,7 @@ def _default_avatar_response() -> Response:
 @media_bp.route('/profile.png')
 def profile_png():
     import io
-    from sanctuary.runners.program import get_active_program
+    from sebile.runner import get_active_program
     active_program = get_active_program()
     path_png = os.path.join(st.get_program_dir(active_program), 'portraits', 'profile.png')
     if os.path.exists(path_png):
@@ -86,7 +86,7 @@ def crop_profile_picture():
     """Server-side crop: receives source image path and crop coordinates, uses PIL to crop and resize."""
     try:
         pass
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from PIL import Image
         from urllib.parse import unquote
         
@@ -195,7 +195,7 @@ def crop_profile_picture():
 @st.requires_auth
 def serve_image(filename):
     import mimetypes
-    from sanctuary.runners.program import get_active_program
+    from sebile.runner import get_active_program
     from sanctuary.utils import media_pool
     from shell.vault.social_vault import VaultLockedError
 
@@ -214,7 +214,7 @@ def serve_image(filename):
     if requested_program and not st.PROGRAM_ID_RE.match(requested_program):
         requested_program = ''
     active_program = get_active_program() or os.getenv("ACTIVE_PROGRAM", "sebile")
-    programs_root = os.path.join(st.base_dir, 'core', 'programs')
+    programs_root = vs.PROGRAMS_DIR
 
     def _resolve_in_program(prog_name):
         if not prog_name:
@@ -285,7 +285,7 @@ def get_image_prompt():
         
     try:
         import json
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         active_program = get_active_program()
         
         if image_url.startswith('/images/'):
@@ -463,7 +463,7 @@ def _regenerate_image(resolved_msg_id):
 
         if filename:
             try:
-                from sanctuary.runners.program import get_active_program
+                from sebile.runner import get_active_program
                 active_program = target_prog or get_active_program()
                 json_path = st.find_image_sidecar_json(filename, active_program)
                 if json_path and os.path.exists(json_path):
@@ -585,8 +585,8 @@ def _regenerate_image(resolved_msg_id):
 
 def resolve_portrait_speaker_id(session_id: str, chat_history: list = None, requested_speaker_id: str = None, custom_prompt: str = None) -> str:
     """Determines which character is the active subject for portrait generation in solo or group sessions."""
-    from sanctuary.runners.program import get_active_program
-    from sanctuary.runners.runner import detect_addressed_speaker
+    from sebile.runner import get_active_program
+    from sebile.runner import detect_addressed_speaker
 
     group_meta = getattr(st.runner, "sessions_group_meta", {}).get(session_id)
     if group_meta and group_meta.get("is_group") and custom_prompt and custom_prompt.strip():
@@ -634,7 +634,7 @@ def extract_portrait_tags_from_context(session_id: str, custom_prompt: str = "",
 
     from sanctuary.adapters.vram_orchestrator import get_current_mode, start_llm
     from sanctuary.core.program_config import _load_card_data, replace_placeholders
-    from sanctuary.runners.program import get_active_user
+    from sebile.runner import get_active_user
 
     chat_history = []
     try:
@@ -973,7 +973,7 @@ def _run_background_video_gen(task_id, session_id, image_url, local_path, prompt
     import sanctuary.tools.tools as tools
     from sanctuary.utils.image_cancellation import current_event
     tools.current_session_id.set(session_id)
-    relative_image = os.path.relpath(os.path.abspath(local_path), os.path.join(st.base_dir, "core", "programs"))
+    relative_image = os.path.relpath(os.path.abspath(local_path), vs.PROGRAMS_DIR)
     owner_parts = Path(relative_image).parts
     if len(owner_parts) >= 3 and owner_parts[0] != os.pardir:
         tools.current_speaker_id.set(owner_parts[0])
@@ -1027,7 +1027,7 @@ def animate_image():
         return jsonify({'error': 'Missing image_url'}), 400
         
     try:
-        from sanctuary.runners.runner import _get_safe_local_path
+        from sebile.runner import _get_safe_local_path
         
         # Resolve to safe local path
         local_path = _get_safe_local_path(image_url)
@@ -1054,7 +1054,7 @@ def animate_image():
         # Register before spawning so a deletion can cancel even a queued task.
         from sanctuary.utils.image_cancellation import begin_message_operation, use_message_operation
         message_id = request.json.get('msg_id') or find_image_message_id(session_id, image_url)
-        relative_image = os.path.relpath(os.path.abspath(local_path), os.path.join(st.base_dir, "core", "programs"))
+        relative_image = os.path.relpath(os.path.abspath(local_path), vs.PROGRAMS_DIR)
         owner_parts = Path(relative_image).parts
         owner = owner_parts[0] if len(owner_parts) >= 3 and owner_parts[0] != os.pardir else None
         operation = begin_message_operation(session_id, message_id, owner)
@@ -1094,10 +1094,10 @@ def list_generations():
 @st.requires_auth
 def list_images():
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         requested_program = request.args.get('program_id')
         active_program = requested_program or get_active_program() or os.getenv("ACTIVE_PROGRAM", "sebile")
-        programs_root = os.path.join(st.base_dir, 'core', 'programs')
+        programs_root = vs.PROGRAMS_DIR
         valid_exts = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.webm')
 
         items_by_owner = {}

@@ -81,7 +81,7 @@ class CodexAdaptersTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         for p in reversed(getattr(self, "_patches", [])):
             p.stop()
-        for name in ("browser", "fediverse", "sanctuary", "oasis"):
+        for name in ("browser", "fediverse", "sanctuary", "oasis", "sebile"):
             unregister_adapter_provider(name)
         codex_graph.clear()
         social_vault.clear_cached_vault_key()

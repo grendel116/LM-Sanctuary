@@ -84,7 +84,7 @@ def _plan_checks(root: Path, files: list[str]) -> tuple[list[tuple[str, list[str
                 oasis_crates.add(parts[4])
         if p.startswith("packages/shell/codex/") or p == "tests/shell/test_codex_adapters.py" or p == "tests/shell/test_codex_core_and_vault.py":
             needs_codex_py = True
-        if p in ("packages/sanctuary/core/openhands_harness.py", "packages/sanctuary/core/transmission.py", "packages/sanctuary/runners/runner.py"):
+        if p == "packages/sanctuary/core/transmission.py" or p.startswith("packages/sebile/"):
             sanctuary_py_tests.update([
                 "tests/sanctuary/test_harness_gearing.py",
                 "tests/sanctuary/test_transmission_and_coding.py",

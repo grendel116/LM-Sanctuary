@@ -8,6 +8,7 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sanctuary.variables.settings import BANNED_WORDS_FILE
+from shell.paths import BANNED_TOKENS_CACHE_PATH
 
 DEFAULT_BIAS_WEIGHT = -100.0
 
@@ -149,8 +150,7 @@ def get_banned_words_regex() -> Optional[re.Pattern]:
     return _cached_regex
 
 def _get_token_cache_path() -> str:
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base_dir, "variables", ".banned_tokens_cache.json")
+    return str(BANNED_TOKENS_CACHE_PATH)
 
 def _load_token_cache(model_key: str = None) -> set[int]:
     cache_path = _get_token_cache_path()

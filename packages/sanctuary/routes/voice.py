@@ -15,8 +15,8 @@ from flask import Blueprint, Response, jsonify, make_response, request, send_fil
 
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
-from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import (
+from sebile.runner import cancelled_sessions, voice_call_sessions
+from sebile.runner import (
     get_active_program,
     get_active_session,
     get_active_user,
@@ -30,8 +30,8 @@ voice_bp = Blueprint("voice_bp", __name__)
 @voice_bp.route('/sparkle.mp3')
 @st.requires_auth
 def serve_sparkle_mp3():
-    core_dir = os.path.join(st.base_dir, 'core')
-    return send_from_directory(core_dir, 'sparkle.mp3')
+    from shell.paths import SHELL_DIR
+    return send_from_directory(SHELL_DIR / 'web' / 'assets' / 'sound', 'sparkle.mp3')
 
 
 @voice_bp.route('/speech_cache/<path:filename>')
@@ -56,7 +56,7 @@ def api_tts():
         from sanctuary.core.program_config import replace_placeholders
         text = replace_placeholders(text)
         
-        from sanctuary.core.skills.speech_generation.speech import SpeechManager
+        from sanctuary.skills.speech_generation.speech import SpeechManager
         manager = SpeechManager()
         audio_url = manager.get_speech_file(text, message_id)
         if audio_url:

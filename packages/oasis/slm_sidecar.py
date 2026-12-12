@@ -19,8 +19,8 @@ from typing import Any
 import requests
 
 from sanctuary.runners.local_server import SERVER_EXE, _win_no_window_kwargs
-from sanctuary.variables.settings import PROGRAMS_DIR
-from shell.paths import SANCTUARY_DATA_DIR
+from sanctuary.variables import settings as _vs
+from shell.paths import SANCTUARY_DATA_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR
 
 SLM_PORT = int(os.getenv("OASIS_SLM_PORT", "8082"))
 SLM_HOST = "127.0.0.1"
@@ -86,9 +86,14 @@ def _validate_slug(raw_id: str) -> str:
 def load_public_card_and_theme(card_id: str, user_name: str = "Visitor") -> tuple[dict[str, Any], dict[str, str]]:
     """Loads public chara_card_v3 JSON and theme.json without touching KDBX vault or sessions."""
     slug = _validate_slug(card_id)
-    card_dir = Path(PROGRAMS_DIR) / slug
-    card_path = card_dir / f"{slug}.json"
-    theme_path = card_dir / "theme.json"
+    user_dir = Path(_vs.PROGRAMS_DIR) / slug
+    builtin_card_dir = SANCTUARY_DEFAULT_PROGRAMS_DIR / slug
+    card_path = user_dir / f"{slug}.json"
+    if not card_path.is_file():
+        card_path = builtin_card_dir / f"{slug}.json"
+    theme_path = user_dir / "theme.json"
+    if not theme_path.is_file():
+        theme_path = builtin_card_dir / "theme.json"
 
     card_data: dict[str, Any] = {}
     if card_path.is_file():

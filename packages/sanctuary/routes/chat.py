@@ -15,8 +15,8 @@ from flask import Blueprint, Response, jsonify, make_response, request, send_fil
 
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
-from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import (
+from sebile.runner import cancelled_sessions, voice_call_sessions
+from sebile.runner import (
     get_active_program,
     get_active_session,
     get_active_user,
@@ -179,36 +179,136 @@ def _format_shared_post_llm_text(sp: dict, user_note: str = "") -> str:
 @chat_bp.route("/v1/chat/completions", methods=["POST"])
 @chat_bp.route("/chat/completions", methods=["POST"])
 def open_ai_chat_completions():
+    from sanctuary.core.program_config import load_program
+    from sebile import runner as sebile_runner
+    from sebile.types import ProgramPayload
+    from shell.paths import ROOT_DIR
+
     data = request.get_json(force=True) or {}
     messages = data.get("messages", [])
-    
-    user_prompt = messages[-1].get("content", "") if messages else ""
-    session_id = data.get("user") or "vscode_session"
+
+    user_prompt = str(messages[-1].get("content") or "") if messages else ""
+    if not user_prompt.strip():
+        return jsonify({"error": {"message": "messages[-1].content is required", "type": "invalid_request_error"}}), 400
+    if len(messages) > 1:
+        prior = "\n".join(
+            f"{m.get('role', 'user')}: {str(m.get('content') or '')[:1200]}"
+            for m in messages[:-1][-8:]
+            if isinstance(m, dict) and str(m.get("content") or "").strip()
+        )
+        if prior:
+            user_prompt = f"# CONVERSATION CONTEXT\n{prior}\n\n# REQUEST\n{user_prompt}"
+
+    session_id = str(data.get("user") or "vscode_session").strip() or "vscode_session"
+    program_id = str(data.get("program_id") or get_active_program() or "sebile").strip() or "sebile"
 
     try:
-        response_text, tool_calls, user_msg_id, program_msg_id = st.run_async(
-            st.runner.run_async(
-                session_id=session_id,
-                new_message_text=user_prompt
-            )
+        payload = load_program(program_id)
+    except Exception:
+        payload = ProgramPayload(id=program_id, allowed_tools=["*"])
+
+    requested_model = str(data.get("model") or "").strip()
+    if requested_model and requested_model != "lm-sanctuary":
+        payload = ProgramPayload(
+            id=payload.id,
+            name=payload.name,
+            description=payload.description,
+            persona_prompt=payload.persona_prompt,
+            model_tier=requested_model,
+            allowed_tools=payload.allowed_tools or ["*"],
+            skills=payload.skills,
+            max_iterations=payload.max_iterations,
+            token_budget=payload.token_budget,
+            requires_worktree=payload.requires_worktree,
         )
+
+    raw_workdir = str(data.get("workdir") or "").strip()
+    if raw_workdir and os.path.isdir(raw_workdir):
+        workdir = Path(raw_workdir).resolve()
+    else:
+        try:
+            from sanctuary.tools import tools as tools_mod
+
+            ws_root, _, _ = tools_mod.resolve_coding_workspace("")
+            workdir = Path(ws_root).resolve() if (ws_root and os.path.isdir(ws_root)) else Path(ROOT_DIR).resolve()
+        except Exception:
+            workdir = Path(ROOT_DIR).resolve()
+
+    try:
+        res = sebile_runner.run_program(payload, user_prompt, workdir, session_id=session_id)
+    except VaultLockedError as vle:
+        return jsonify({"error": {"message": str(vle), "type": "vault_locked"}}), 503
     except Exception as e:
         return jsonify({"error": {"message": str(e), "type": "server_error"}}), 500
 
+    if res.status == "failed" and not res.summary:
+        return jsonify({"error": {"message": res.error or "Program execution failed", "type": "server_error"}}), 500
+
     return jsonify({
-        "id": f"chatcmpl-{program_msg_id or 'vscode'}",
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
         "object": "chat.completion",
-        "created": 1700000000,
-        "model": data.get("model", "lm-sanctuary"),
+        "created": int(time.time()),
+        "model": requested_model or payload.model_tier or "lm-sanctuary",
         "choices": [{
             "index": 0,
             "message": {
                 "role": "assistant",
-                "content": response_text
+                "content": res.summary,
             },
-            "finish_reason": "stop"
-        }]
+            "finish_reason": "stop",
+        }],
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": res.tokens_used,
+        },
     })
+
+
+@chat_bp.route("/api/run_program", methods=["POST"])
+@st.requires_auth
+def run_program_route():
+    """Execute a Sanctuary ProgramPayload via `sebile.runner.run_program`."""
+    from sanctuary.core.program_config import load_program
+    from sebile import runner as sebile_runner
+    from sebile.types import ProgramPayload
+    from shell.paths import ROOT_DIR
+
+    body = request.get_json(silent=True) or {}
+    task = str(body.get("task") or "").strip()
+    if not task:
+        return jsonify({"error": "task is required"}), 400
+
+    if isinstance(body.get("program_payload"), dict):
+        try:
+            payload = ProgramPayload.from_dict(body["program_payload"])
+        except (TypeError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+    else:
+        prog_id = str(body.get("program_id") or get_active_program() or "sebile").strip() or "sebile"
+        try:
+            payload = load_program(prog_id)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 404
+
+    raw_workdir = str(body.get("workdir") or "").strip()
+    if raw_workdir:
+        workdir = Path(raw_workdir).resolve()
+        if not workdir.is_dir():
+            return jsonify({"error": f"workdir does not exist: {workdir}"}), 400
+    else:
+        workdir = Path(ROOT_DIR).resolve()
+
+    session_id = str(body.get("session_id") or "default").strip() or "default"
+    read_only = bool(body.get("read_only", False))
+    result = sebile_runner.run_program(
+        payload,
+        task,
+        workdir,
+        session_id=session_id,
+        read_only=read_only,
+    )
+    return jsonify(result.to_dict())
 
 
 @chat_bp.route('/api/proactive_action', methods=['POST'])
@@ -257,7 +357,7 @@ def proactive_action():
         scenario = op.get('scenario', '')
                     
         # Get active user profile
-        from sanctuary.runners.program import get_active_user
+        from sebile.runner import get_active_user
         active_user = get_active_user()
         user_display_name = active_user.replace("_", " ").title()
 
@@ -514,11 +614,11 @@ def chat():
         return jsonify({'error': str(exc)}), 409
 
     if delivery == 'steer':
-        from sanctuary.core import openhands_harness
+        from sebile import runner as sebile_runner
 
-        if not openhands_harness.steer_active_run(session_id, str(user_message or '')):
+        if not sebile_runner.steer_active_run(session_id, str(user_message or '')):
             return jsonify({
-                'error': 'No active coding harness run accepts steering input.',
+                'error': 'No active Sebile runner accepts steering input.',
                 'accepted': False,
             }), 409
         user_msg_id = str(payload_json.get('msg_id') or f'usr_{uuid.uuid4().hex}')
@@ -589,7 +689,7 @@ def chat():
         return jsonify({'error': str(e)}), 500
     finally:
         st.finish_generation_request(session_id)
-        from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
+        from sebile.runner import cancelled_sessions, voice_call_sessions
         cancelled_sessions.discard(session_id)
         voice_call_sessions.discard(session_id)
 
@@ -671,7 +771,7 @@ def edit():
         return jsonify({'error': str(e)}), 500
     finally:
         st.finish_generation_request(session_id)
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
         cancelled_sessions.discard(session_id)
 
 
@@ -729,7 +829,7 @@ def generate_user_message():
         # Load active user profile file
         try:
             from sanctuary.variables.settings import USER_PROFILES_DIR
-            from sanctuary.runners.program import get_active_user
+            from sebile.runner import get_active_user
             active_user = get_active_user()
             profile_path = os.path.join(USER_PROFILES_DIR, f"{active_user}.md")
             if os.path.exists(profile_path):
@@ -1001,7 +1101,7 @@ def continue_generation():
         return jsonify({'error': str(e)}), 500
     finally:
         st.finish_generation_request(session_id)
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
         cancelled_sessions.discard(session_id)
 
 
@@ -1121,9 +1221,9 @@ def cancel_chat():
             print(f"[CANCEL] Wait for session idle failed for {session_id}: {exc}", flush=True)
     rolled_back = None
     try:
-        from sanctuary.core import openhands_harness
+        from sebile import runner as sebile_runner
 
-        rolled_back = openhands_harness.rollback_cancelled_session(session_id)
+        rolled_back = sebile_runner.rollback_cancelled_session(session_id)
     except Exception as exc:
         print(f"[CANCEL] Rollback check failed for {session_id}: {exc}", flush=True)
     if st.runner is not None and hasattr(st.runner, 'clear_generating'):

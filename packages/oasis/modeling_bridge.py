@@ -24,7 +24,6 @@ _SERVICE_SPECS: dict[str, dict[str, str]] = {
     "blender_mcp": {"env": "BLENDER_MCP_URL", "default_url": "http://127.0.0.1:9191/", "subdir": "blender_mcp"},
     "newera_3d": {"env": "NEWERA_MCP_URL", "default_url": "http://127.0.0.1:7878/mcp", "subdir": "3d-new-era-ai"},
     "terrain_studio": {"env": "TERRAIN_STUDIO_URL", "default_url": "http://127.0.0.1:5179", "subdir": "terrain-studio"},
-    "trellis": {"env": "TRELLIS_SERVER_URL", "default_url": "http://127.0.0.1:8090", "subdir": "blender-tools"},
 }
 
 
@@ -89,6 +88,26 @@ def _managed_pid(name: str) -> int | None:
     return None
 
 
+def _service_log_path(name: str) -> Path:
+    return OASIS_DATA_DIR / "logs" / f"{name}.log"
+
+
+def _wait_for_managed(name: str, host: str, port: int, timeout_s: float) -> None:
+    """Wait for a spawned sidecar to listen; raise with its exit code and log tail if it dies first."""
+    proc = _MANAGED_PROCS[name]
+    log_path = _service_log_path(name)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _tcp_reachable(host, port, timeout_s=0.2):
+            return
+        code = proc.poll()
+        if code is not None:
+            tail = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:])
+            raise RuntimeError(f"{name} exited with code {code} before listening on {host}:{port}. Log {log_path}:\n{tail}")
+        time.sleep(0.1)
+    raise RuntimeError(f"{name} did not become reachable at {host}:{port} within {timeout_s:.0f}s (log: {log_path})")
+
+
 def _wait_for_tcp(host: str, port: int, timeout_s: float) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -121,7 +140,7 @@ def probe_modeling_services(timeout_s: float = 0.15) -> dict[str, Any]:
 
 
 def get_active_mcp_servers(timeout_s: float = 0.15) -> dict[str, dict[str, Any]]:
-    """Return OpenHands mcp_config entries for currently reachable 3D HTTP MCP servers."""
+    """Return MCP server config entries for currently reachable 3D HTTP MCP servers."""
     active: dict[str, dict[str, Any]] = {}
     for name in ("blender_mcp", "newera_3d"):
         url = _service_url(name)
@@ -132,15 +151,18 @@ def get_active_mcp_servers(timeout_s: float = 0.15) -> dict[str, dict[str, Any]]
 
 
 def _spawn_managed(name: str, cmd: list[str], cwd: Path | None = None) -> int:
-    popen_kwargs: dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "cwd": str(cwd) if cwd else None,
-    }
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = lifecycle.track(subprocess.Popen(cmd, **popen_kwargs))
+    log_path = _service_log_path(name)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "w", encoding="utf-8") as log:
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": log,
+            "stderr": subprocess.STDOUT,
+            "cwd": str(cwd) if cwd else None,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = lifecycle.track(subprocess.Popen(cmd, **popen_kwargs))
     _MANAGED_PROCS[name] = proc
     return proc.pid
 
@@ -185,8 +207,7 @@ def start_service(name: str, *, with_blender: bool = False, headless: bool = Fal
                 py_exe = str(venv_py) if venv_py.is_file() else sys.executable
                 cmd = [py_exe, "-m", "blmcp", "--transport", "http", "--port", str(port)]
             pid = _spawn_managed(name, cmd, cwd=mcp_dir)
-            if not _wait_for_tcp(host, port, 20.0):
-                raise RuntimeError(f"blender_mcp did not become reachable at {host}:{port}")
+            _wait_for_managed(name, host, port, 20.0)
             extra = (
                 forge3d.launch_dcc_with_mcp(background=headless)
                 if with_blender and not _tcp_reachable("127.0.0.1", 9876, timeout_s=0.2)
@@ -208,30 +229,14 @@ def start_service(name: str, *, with_blender: bool = False, headless: bool = Fal
             pid = _spawn_managed(name, cmd, cwd=service_dir)
             return {"ok": True, "service": name, "url": url, "pid": pid}
 
-        if name == "newera_3d":
-            exe = _detect_newera_exe()
-            if not exe:
-                raise FileNotFoundError(
-                    "3D New Era AI executable not found. Install from https://github.com/leandrodaf/3d-new-era-ai/releases "
-                    f"into '{service_dir}' or set NEWERA_3D_EXE."
-                )
-            pid = _spawn_managed(name, [str(exe)], cwd=exe.parent)
-            return {"ok": True, "service": name, "url": url, "pid": pid}
-
-        # name == "trellis"
-        if not service_dir.is_dir():
+        # name == "newera_3d"
+        exe = _detect_newera_exe()
+        if not exe:
             raise FileNotFoundError(
-                f"snowzurfer/blender-tools not found at '{service_dir}'. Run setup_modeling_stack.ps1 -WithTrellis."
+                "3D New Era AI executable not found. Install from https://github.com/leandrodaf/3d-new-era-ai/releases "
+                f"into '{service_dir}' or set NEWERA_3D_EXE."
             )
-        from sanctuary.adapters import vram_orchestrator
-
-        vram_orchestrator.start_3d()
-        venv_py = service_dir / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        py_exe = str(venv_py) if venv_py.is_file() else sys.executable
-        server_script = next((p for p in (service_dir / "server.py", service_dir / "trellis_server.py") if p.is_file()), None)
-        if not server_script:
-            raise FileNotFoundError(f"No TRELLIS server entrypoint found in '{service_dir}'.")
-        pid = _spawn_managed(name, [py_exe, str(server_script), "--port", str(port)], cwd=service_dir)
+        pid = _spawn_managed(name, [str(exe)], cwd=exe.parent)
         return {"ok": True, "service": name, "url": url, "pid": pid}
 
 
@@ -248,9 +253,3 @@ def stop_service(name: str) -> dict[str, Any]:
         except subprocess.TimeoutExpired:
             proc.kill()
         return {"ok": True, "service": name, "stopped": True}
-
-
-def stop_trellis_server() -> bool:
-    """Stop managed TRELLIS server if running (called by VRAM orchestrator)."""
-    res = stop_service("trellis")
-    return bool(res.get("stopped"))

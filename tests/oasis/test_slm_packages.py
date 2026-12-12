@@ -111,7 +111,7 @@ class OasisSlmPackagesTests(unittest.TestCase):
         app.register_blueprint(oasis_bp)
         client = app.test_client()
         with mock.patch(
-            "sanctuary.runners.program.set_active_program",
+            "sebile.runner.set_active_program",
             return_value=None,
         ) as set_mock:
             res = client.post(

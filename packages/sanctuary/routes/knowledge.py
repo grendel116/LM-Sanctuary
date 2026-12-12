@@ -15,16 +15,16 @@ from flask import Blueprint, Response, jsonify, make_response, request, send_fil
 
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
-from sanctuary.runners.runner import cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import (
+from sebile.runner import cancelled_sessions, voice_call_sessions
+from sebile.runner import (
     get_active_program,
     get_active_session,
     get_active_user,
     set_active_program,
     set_active_session,
 )
-from sanctuary.core.skills.vectorized_databank.databank import DataBankManager
-from sanctuary.utils.session_data import read_session_data
+from sanctuary.skills.vectorized_databank.databank import DataBankManager
+from sanctuary.utils.session_data import has_session_data, read_session_data
 from shell.vault.social_vault import VaultLockedError
 
 knowledge_bp = Blueprint("knowledge_bp", __name__)
@@ -178,7 +178,7 @@ def databank_purge():
 @st.requires_auth
 def list_lorebooks_route():
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.tools.lorebook import list_lorebooks
         pass
         program_id = get_active_program()
@@ -196,7 +196,7 @@ def list_lorebooks_route():
 @st.requires_auth
 def import_lorebook_route():
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.tools.lorebook import import_lorebook
         pass
         program_id = get_active_program()
@@ -218,14 +218,13 @@ def import_lorebook_route():
 @st.requires_auth
 def export_lorebook_route(filename):
     try:
-        from sanctuary.runners.program import get_active_program
-        pass
+        from sebile.runner import get_active_program
+        from sanctuary.tools.lorebook import get_lorebook
+
         program_id = get_active_program()
-        fpath = os.path.join(vs.PROGRAMS_DIR, program_id, 'lorebooks', filename)
-        if not os.path.exists(fpath):
+        book_data = get_lorebook(program_id, filename, vs.PROGRAMS_DIR)
+        if book_data is None:
             return jsonify({'error': 'Lorebook not found'}), 404
-        with open(fpath, encoding='utf-8') as lf:
-            book_data = json.load(lf)
         resp = make_response(json.dumps(book_data, indent=2, ensure_ascii=False))
         resp.headers['Content-Type'] = 'application/json'
         resp.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
@@ -240,7 +239,7 @@ def export_lorebook_route(filename):
 @st.requires_auth
 def delete_lorebook_route(filename):
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.tools.lorebook import delete_lorebook
         pass
         program_id = get_active_program()
@@ -257,7 +256,7 @@ def delete_lorebook_route(filename):
 def get_card_lorebook_entries():
     """Return entries from the embedded character_book in the active program card."""
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         pass
         program_id = get_active_program()
         card_path = os.path.join(vs.PROGRAMS_DIR, program_id, f'{program_id}.json')
@@ -281,7 +280,7 @@ def get_card_lorebook_entries():
 def save_card_lorebook_entries():
     """Write updated entries back into character_book in the active program card."""
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         pass
         program_id = get_active_program()
         card_path = os.path.join(vs.PROGRAMS_DIR, program_id, f'{program_id}.json')
@@ -310,14 +309,13 @@ def save_card_lorebook_entries():
 def get_lorebook_entries(filename):
     """Return the raw entry list for a lorebook file so the UI can render an editor."""
     try:
-        from sanctuary.runners.program import get_active_program
-        pass
+        from sebile.runner import get_active_program
+        from sanctuary.tools.lorebook import get_lorebook
+
         program_id = get_active_program()
-        fpath = os.path.join(vs.PROGRAMS_DIR, program_id, 'lorebooks', filename)
-        if not os.path.exists(fpath):
+        book = get_lorebook(program_id, filename, vs.PROGRAMS_DIR)
+        if book is None:
             return jsonify({'error': 'Lorebook not found'}), 404
-        with open(fpath, encoding='utf-8') as lf:
-            book = json.load(lf)
         # Normalise entries to list form
         entries = book.get('entries', [])
         if isinstance(entries, dict):
@@ -332,24 +330,22 @@ def get_lorebook_entries(filename):
 @knowledge_bp.route('/api/lorebooks/<filename>/save', methods=['POST'])
 @st.requires_auth
 def save_lorebook_entries(filename):
-    """Overwrite a lorebook file with updated entries from the editor."""
+    """Overwrite a lorebook entry in Universal Codex with updated entries from the editor."""
     try:
-        from sanctuary.runners.program import get_active_program
-        pass
+        from sebile.runner import get_active_program
+        from sanctuary.tools.lorebook import get_lorebook, import_lorebook
+
         program_id = get_active_program()
-        fpath = os.path.join(vs.PROGRAMS_DIR, program_id, 'lorebooks', filename)
-        if not os.path.exists(fpath):
+        book = get_lorebook(program_id, filename, vs.PROGRAMS_DIR)
+        if book is None:
             return jsonify({'error': 'Lorebook not found'}), 404
         data = request.get_json(silent=True) or {}
-        with open(fpath, encoding='utf-8') as lf:
-            book = json.load(lf)
         if 'entries' in data:
             # Store as list (v3 format)
             book['entries'] = data['entries']
         if 'name' in data:
             book['name'] = data['name']
-        with open(fpath, 'w', encoding='utf-8') as lf:
-            json.dump(book, lf, indent=2, ensure_ascii=False)
+        import_lorebook(program_id, book, filename, vs.PROGRAMS_DIR)
         return jsonify({'success': True})
     except VaultLockedError:
         raise
@@ -483,7 +479,7 @@ END:VCALENDAR"""
 @st.requires_auth
 def get_program_journals():
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.tools.journals import get_journal_entries
         pass
         
@@ -495,7 +491,7 @@ def get_program_journals():
         safe_session_id = "".join(c for c in session_id if c.isalnum() or c in "-_")
         session_path = os.path.join(vs.PROGRAMS_DIR, program_id, "sessions", f"{safe_session_id}.json")
         memory_meta = None
-        if os.path.exists(session_path):
+        if has_session_data(session_path):
             try:
                 sdata = read_session_data(session_path)
                 memory_meta = sdata.get("memory_state")
@@ -528,7 +524,7 @@ def get_program_journals():
 @st.requires_auth
 def delete_program_journals():
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.tools.journals import delete_journal_entry
         
         data = request.get_json(silent=True) or {}

@@ -2,13 +2,12 @@ record_type: Object
 local_id: 1286
 editor_id: sanctuary:object_ember_brazier
 data:
-  display_name: null
   mesh_archetype: brazier_pedestal
-  mesh_path: meshes/forged/object_ember_brazier_e089e366.glb
+  mesh_path: meshes/furniture/ember_brazier.glb
   dimensions_m:
-  - 0.84
-  - 1.01
-  - 0.827
+  - 0.65
+  - 1.05
+  - 0.65
   parts:
     bowl:
       material_mg:
@@ -20,10 +19,6 @@ data:
       - 0.21
       - 0.2
       finish_roughness: 0.42
-      diffuse_map: textures/forged/object_ember_brazier_88ab10ce_d.png
-      normal_map: textures/forged/object_ember_brazier_b7f0f9c7_n.png
-      pbr_map: textures/forged/object_ember_brazier_11fa9bce_pbr.png
-      emissive_map: null
     embers:
       material_mg:
         C: 3500000
@@ -33,13 +28,7 @@ data:
       - 0.92
       - 0.34
       - 0.08
-      finish_roughness: null
-      diffuse_map: textures/forged/object_ember_brazier_88ab10ce_d.png
-      normal_map: textures/forged/object_ember_brazier_b7f0f9c7_n.png
-      pbr_map: textures/forged/object_ember_brazier_11fa9bce_pbr.png
-      emissive_map: null
   activators: []
-  light: null
   lights:
   - id: light
     base: sanctuary:light_ember_brazier

@@ -12,9 +12,11 @@ keyword-scans recent chat messages to return triggered content.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import random
+import sys
 
 
 # Common conversational words that appear in everyday non-clinical / non-lore chat;
@@ -223,15 +225,105 @@ DEFAULT_LORE_MAX_CHARS = 2400
 DEFAULT_LORE_MAX_ENTRIES = 3
 
 
+def _invalidate_codex_cache() -> None:
+    routes_mod = sys.modules.get("shell.codex.routes")
+    if routes_mod is not None:
+        fn = getattr(routes_mod, "invalidate_codex_cache", None)
+        if callable(fn):
+            fn()
+
+
+def _safe_lorebook_filename(filename: str) -> str:
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(filename or "lorebook"))
+    if not safe.endswith(".json"):
+        safe += ".json"
+    return safe
+
+
+def _lorebook_entry_id(program_id: str, filename: str) -> str:
+    pid = "".join("_" if ch.isspace() else ch for ch in str(program_id or "sebile").strip()) or "sebile"
+    return f"codex:lorebook:{pid}:{_safe_lorebook_filename(filename)}"
+
+
+def _migrate_legacy_lorebooks_if_needed(
+    program_id: str,
+    programs_dir: str | None = None,
+    *,
+    strict: bool = False,
+) -> None:
+    if programs_dir is None:
+        from sanctuary.variables.settings import PROGRAMS_DIR
+
+        programs_dir = PROGRAMS_DIR
+    lorebooks_dir = os.path.join(programs_dir, program_id, "lorebooks")
+    if not os.path.isdir(lorebooks_dir):
+        return
+    files = [f for f in sorted(os.listdir(lorebooks_dir)) if f.endswith(".json")]
+    if not files:
+        return
+
+    from shell.codex import vault_store
+    from shell.vault.social_vault import VaultLockedError
+
+    try:
+        vault_store.require_unlocked()
+    except VaultLockedError:
+        if strict:
+            raise
+        return
+
+    for fname in files:
+        fpath = os.path.join(lorebooks_dir, fname)
+        try:
+            with open(fpath, encoding="utf-8") as f:
+                book_data = json.load(f)
+            if isinstance(book_data, dict):
+                import_lorebook(program_id, book_data, fname, programs_dir)
+        except VaultLockedError:
+            if strict:
+                raise
+            return
+        except Exception as e:
+            print(f"[lorebook] Error migrating {fname}: {e}")
+
+
 def _codex_lore_entries(program_id: str) -> list[dict]:
     try:
-        from shell.codex import vault_store
+        from shell.codex import codex_graph, vault_store
         from shell.codex.schema import filter_for_principal
+        from shell.vault import social_vault
+
+        if (
+            getattr(vault_store.list_entries, "__module__", "") == "shell.codex.vault_store"
+            and not (social_vault.DATA_DIR / "codex.sqlite3").is_file()
+        ):
+            return []
 
         principal = f"program:{program_id}"
         out: list[dict] = []
-        for raw in vault_store.list_entries():
-            if raw.get("kind") != "article":
+        included_ids: set[str] = set()
+        by_id: dict[str, dict] = {}
+        lore_prefix = f"codex:lorebook:{program_id}:"
+
+        for raw in vault_store.list_entries(exclude_kinds=("session",)):
+            eid = str(raw.get("id") or "")
+            if eid:
+                by_id[eid] = raw
+            kind = raw.get("kind")
+
+            if kind == "lorebook":
+                if not eid.startswith(lore_prefix):
+                    continue
+                filtered = filter_for_principal(raw, principal)
+                if filtered is None:
+                    continue
+                book = (filtered.get("payload") or {}).get("book")
+                if isinstance(book, dict):
+                    out.extend(_parse_lorebook(book))
+                    included_ids.add(eid)
+                continue
+
+            if kind != "article":
                 continue
             kps = [str(k).strip().lower() for k in (raw.get("keyphrases") or ()) if str(k).strip()]
             if not kps:
@@ -247,6 +339,7 @@ def _codex_lore_entries(program_id: str) -> list[dict]:
             content = "\n".join(text_parts).strip() or str(filtered.get("subtitle") or filtered.get("title") or "").strip()
             if not content:
                 continue
+            included_ids.add(eid)
             out.append({
                 "keys": kps,
                 "secondary_keys": [],
@@ -258,6 +351,44 @@ def _codex_lore_entries(program_id: str) -> list[dict]:
                 "scan_depth": None,
                 "probability": 100,
             })
+
+        # Also enrich with visible graph backlinks mentioning this Program's card
+        if by_id and codex_graph.entries:
+            for target_id in (f"codex:program_card:{program_id}", f"codex:program:{program_id}"):
+                for link in codex_graph.get_backlinks(target_id, principal=principal):
+                    src_id = str(link.get("id") or "")
+                    if not src_id or src_id in included_ids or src_id not in by_id:
+                        continue
+                    filtered = filter_for_principal(by_id[src_id], principal)
+                    if filtered is None:
+                        continue
+                    kps = [str(k).strip().lower() for k in (filtered.get("keyphrases") or ()) if str(k).strip()]
+                    if not kps:
+                        title_key = str(filtered.get("title") or "").strip().lower()
+                        if title_key:
+                            kps = [title_key]
+                    if not kps:
+                        continue
+                    text_parts = [
+                        str(b.get("text") or "").strip()
+                        for b in (filtered.get("blocks") or ())
+                        if isinstance(b, dict) and b.get("text")
+                    ]
+                    content = "\n".join(text_parts).strip() or str(filtered.get("subtitle") or "").strip()
+                    if not content:
+                        continue
+                    included_ids.add(src_id)
+                    out.append({
+                        "keys": kps,
+                        "secondary_keys": [],
+                        "content": content,
+                        "constant": False,
+                        "selective": False,
+                        "position": "before",
+                        "order": 100,
+                        "scan_depth": None,
+                        "probability": 100,
+                    })
         return out
     except Exception:
         return []
@@ -365,7 +496,13 @@ def get_active_lore(
 def list_lorebooks(program_id: str, programs_dir: str | None = None) -> list[dict]:
     if programs_dir is None:
         from sanctuary.variables.settings import PROGRAMS_DIR
+
         programs_dir = PROGRAMS_DIR
+
+    from shell.codex import vault_store
+
+    _migrate_legacy_lorebooks_if_needed(program_id, programs_dir, strict=True)
+    vault_store.require_unlocked()
 
     results = []
 
@@ -385,48 +522,112 @@ def list_lorebooks(program_id: str, programs_dir: str | None = None) -> list[dic
         except Exception:
             pass
 
-    lorebooks_dir = os.path.join(programs_dir, program_id, "lorebooks")
-    if os.path.isdir(lorebooks_dir):
-        for fname in sorted(os.listdir(lorebooks_dir)):
-            if not fname.endswith(".json"):
-                continue
-            try:
-                with open(os.path.join(lorebooks_dir, fname), encoding="utf-8") as f:
-                    book = json.load(f)
-                results.append({
-                    "id": fname,
-                    "name": book.get("name") or fname.replace(".json", ""),
-                    "source": "file",
-                    "entry_count": len(_parse_lorebook(book)),
-                    "filename": fname,
-                })
-            except Exception:
-                pass
+    prefix = f"codex:lorebook:{program_id}:"
+    codex_books = [
+        e
+        for e in vault_store.list_entries(domain="sanctuary", kind="lorebook")
+        if e["id"].startswith(prefix)
+    ]
+    codex_books.sort(key=lambda item: str((item.get("payload") or {}).get("filename") or item["id"]))
+    for entry in codex_books:
+        payload = entry.get("payload") or {}
+        fname = str(payload.get("filename") or entry["id"][len(prefix) :])
+        book = payload.get("book") or {}
+        results.append({
+            "id": fname,
+            "name": (book.get("name") if isinstance(book, dict) else None) or fname.replace(".json", ""),
+            "source": "codex",
+            "entry_count": len(_parse_lorebook(book)) if isinstance(book, dict) else 0,
+            "filename": fname,
+        })
 
     return results
+
+
+def get_lorebook(program_id: str, filename: str, programs_dir: str | None = None) -> dict | None:
+    if programs_dir is None:
+        from sanctuary.variables.settings import PROGRAMS_DIR
+
+        programs_dir = PROGRAMS_DIR
+
+    from shell.codex import vault_store
+
+    _migrate_legacy_lorebooks_if_needed(program_id, programs_dir, strict=True)
+    vault_store.require_unlocked()
+    entry = vault_store.get_entry(_lorebook_entry_id(program_id, filename))
+    if entry is None:
+        return None
+    book = (entry.get("payload") or {}).get("book")
+    return copy.deepcopy(book) if isinstance(book, dict) else None
 
 
 def import_lorebook(program_id: str, book_data: dict, filename: str, programs_dir: str | None = None) -> str:
     if programs_dir is None:
         from sanctuary.variables.settings import PROGRAMS_DIR
+
         programs_dir = PROGRAMS_DIR
+
+    from shell.codex import vault_store
+
+    safe = _safe_lorebook_filename(filename)
+    eid = _lorebook_entry_id(program_id, safe)
+    book_name = str((book_data or {}).get("name") or safe[:-5]).strip() or safe[:-5]
+    vis = [f"program:{program_id}", "gm_only"]
+    vault_store.put_entry({
+        "id": eid,
+        "kind": "lorebook",
+        "domain": "sanctuary",
+        "parent_id": f"codex:program_card:{program_id}",
+        "sort_order": 0,
+        "title": book_name,
+        "subtitle": safe,
+        "hero_image": "",
+        "tags": [program_id],
+        "keyphrases": [],
+        "properties": {},
+        "visibility": vis,
+        "source_ref": {"adapter": "sanctuary_lorebook", "native_id": f"{program_id}:{safe}"},
+        "payload": {
+            "program_id": program_id,
+            "filename": safe,
+            "name": book_name,
+            "book": copy.deepcopy(book_data) if isinstance(book_data, dict) else {},
+        },
+        "blocks": [],
+    })
+
     lorebooks_dir = os.path.join(programs_dir, program_id, "lorebooks")
-    os.makedirs(lorebooks_dir, exist_ok=True)
-    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in filename)
-    if not safe.endswith(".json"):
-        safe += ".json"
-    dest = os.path.join(lorebooks_dir, safe)
-    with open(dest, "w", encoding="utf-8") as f:
-        json.dump(book_data, f, indent=2, ensure_ascii=False)
-    return dest
+    legacy_path = os.path.join(lorebooks_dir, safe)
+    if os.path.isfile(legacy_path):
+        try:
+            os.remove(legacy_path)
+            if os.path.isdir(lorebooks_dir) and not os.listdir(lorebooks_dir):
+                os.rmdir(lorebooks_dir)
+        except OSError:
+            pass
+    _invalidate_codex_cache()
+    return eid
 
 
 def delete_lorebook(program_id: str, filename: str, programs_dir: str | None = None) -> bool:
     if programs_dir is None:
         from sanctuary.variables.settings import PROGRAMS_DIR
+
         programs_dir = PROGRAMS_DIR
-    fpath = os.path.join(programs_dir, program_id, "lorebooks", filename)
-    if os.path.exists(fpath):
-        os.remove(fpath)
-        return True
-    return False
+
+    from shell.codex import vault_store
+
+    vault_store.require_unlocked()
+    safe = _safe_lorebook_filename(filename)
+    removed = vault_store.delete_entry(_lorebook_entry_id(program_id, safe))
+    for candidate in dict.fromkeys((filename, safe)):
+        fpath = os.path.join(programs_dir, program_id, "lorebooks", candidate)
+        if os.path.isfile(fpath):
+            try:
+                os.remove(fpath)
+                removed = True
+            except OSError:
+                pass
+    if removed:
+        _invalidate_codex_cache()
+    return removed

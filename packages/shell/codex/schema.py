@@ -8,13 +8,17 @@ from typing import Any
 
 VALID_KINDS = frozenset({
     "article",
+    "artifact",
     "folder",
     "bookmark",
+    "program",
     "program_card",
     "journal",
     "databank_doc",
     "lore_entry",
+    "lorebook",
     "quest",
+    "session",
     "saved_post",
     "social_draft",
     "oasis_form",

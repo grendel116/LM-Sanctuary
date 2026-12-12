@@ -1,7 +1,20 @@
 import os
+import shutil
+from pathlib import Path
 from dotenv import load_dotenv
 
-from shell.paths import DIST_WEB_DIR, REPO_ROOT as _REPO_ROOT, SANCTUARY_DATA_DIR, SANCTUARY_DIR
+from shell.paths import (
+    DIST_WEB_DIR,
+    ROOT_DIR as _REPO_ROOT,
+    SANCTUARY_DATA_DIR,
+    SANCTUARY_DEFAULT_PROGRAMS_DIR,
+    SANCTUARY_DIR,
+    SANCTUARY_PROGRAMS_DIR,
+    SANCTUARY_PROJECT_SETTINGS_PATH,
+    SANCTUARY_USER_MD_PATH,
+    SANCTUARY_USER_PROFILES_DIR,
+    SANCTUARY_VARIABLES_DIR,
+)
 
 # Base directory of the Sanctuary package (packages/sanctuary/) and repository root
 BASE_DIR = str(SANCTUARY_DIR)
@@ -11,13 +24,14 @@ for _candidate_env in (os.path.join(REPO_ROOT, ".env"), os.path.join(BASE_DIR, "
     if os.path.exists(_candidate_env):
         load_dotenv(_candidate_env, override=True)
 
-# Variables directory path
+# Tracked config source (banned_words.json); runtime state resolves through shell.paths
 VARIABLES_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Configuration and data file paths
 BANNED_WORDS_FILE = os.path.join(VARIABLES_DIR, "banned_words.json")
-USER_MD_FILE = os.path.join(VARIABLES_DIR, "user.md")
-USER_PROFILES_DIR = os.path.join(VARIABLES_DIR, "user_profiles")
+USER_MD_FILE = str(SANCTUARY_USER_MD_PATH)
+USER_PROFILES_DIR = str(SANCTUARY_USER_PROFILES_DIR)
+PROJECT_SETTINGS_PATH = str(SANCTUARY_PROJECT_SETTINGS_PATH)
 
 DISABLED_THINKING = {"thinking": {"type": "disabled"}}
 
@@ -58,7 +72,7 @@ COMFYUI_VAE = os.getenv("COMFYUI_VAE", "sdxl_vae.safetensors")
 COMFYUI_IMAGE_WORKFLOW = os.getenv("COMFYUI_IMAGE_WORKFLOW", "ImageWorkflow.json")
 
 # Shared directory paths
-PROGRAMS_DIR = os.path.join(BASE_DIR, "core", "programs")
+PROGRAMS_DIR = str(SANCTUARY_PROGRAMS_DIR)
 LOGS_DIR = str(SANCTUARY_DATA_DIR / "logs")
 
 # Centralized Models directory hierarchy (runtime weights in data/sanctuary/models/)
@@ -69,8 +83,41 @@ LORAS_DIR = os.path.join(MODELS_DIR, "loras")
 VAE_DIR = os.path.join(MODELS_DIR, "vae")
 WORKFLOWS_DIR = os.path.join(MODELS_DIR, "workflows")
 
-for _dir in (MODELS_DIR, LLM_MODELS_DIR, CHECKPOINTS_DIR, LORAS_DIR, VAE_DIR, WORKFLOWS_DIR, PROGRAMS_DIR, LOGS_DIR):
+for _dir in (
+    SANCTUARY_VARIABLES_DIR,
+    SANCTUARY_USER_PROFILES_DIR,
+    MODELS_DIR,
+    LLM_MODELS_DIR,
+    CHECKPOINTS_DIR,
+    LORAS_DIR,
+    VAE_DIR,
+    WORKFLOWS_DIR,
+    PROGRAMS_DIR,
+    LOGS_DIR,
+):
     os.makedirs(_dir, exist_ok=True)
+
+
+def _seed_runtime_defaults() -> None:
+    """Seed missing starter builder profile and default Sebile card assets into data/ on boot."""
+    starter_builder = Path(VARIABLES_DIR) / "user_profiles" / "builder.md"
+    target_builder = SANCTUARY_USER_PROFILES_DIR / "builder.md"
+    if starter_builder.is_file() and not target_builder.exists():
+        shutil.copy2(starter_builder, target_builder)
+
+    src_sebile = SANCTUARY_DEFAULT_PROGRAMS_DIR / "sebile"
+    dst_sebile = SANCTUARY_PROGRAMS_DIR / "sebile"
+    if src_sebile.is_dir():
+        for src_file in src_sebile.rglob("*"):
+            if not src_file.is_file():
+                continue
+            dest_file = dst_sebile / src_file.relative_to(src_sebile)
+            if not dest_file.exists():
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dest_file)
+
+
+_seed_runtime_defaults()
 
 
 def get_workflow_path(kind: str) -> str:

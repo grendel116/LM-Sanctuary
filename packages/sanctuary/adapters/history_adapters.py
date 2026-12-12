@@ -78,7 +78,7 @@ class OsHistoryAdapter:
         # Conversational turns stay within LOCAL_CHAT_BUDGET so memory + vectors replace long-context prefill.
         # Active tool-loop iterations expand into the allocated KV context; Cloud Gears unlock 32K.
         if cloud_gear:
-            from sanctuary.core import v1_client
+            from shell import v1_client
 
             cfg = v1_client.get_v1_settings()
             return v1_client.get_v1_model_info(cfg["default_model"])["context_tokens"]
@@ -322,8 +322,8 @@ class OsHistoryAdapter:
         self, sys_inst: str, rag_context: str, memory_context: str = "", turn_directive: str = "", cloud_gear: bool = False
     ) -> list[dict]:
         from sanctuary.core.program_config import is_story_mode, replace_placeholders
-        from sanctuary.runners.program import get_active_program
-        from sanctuary.runners.runner import _get_safe_local_path, prune_orphan_turn_artifacts
+        from sebile.runner import get_active_program
+        from sebile.runner import _get_safe_local_path, prune_orphan_turn_artifacts
 
         _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
         _MEDIA_SKIP_DOC_EXTS = _IMAGE_EXTS + (".mp4", ".webm")
@@ -507,7 +507,7 @@ class OsHistoryAdapter:
                         ]
                         content_text += f"\n[{tc.get('name')}({', '.join(args_list)})]"
             elif role == "assistant" and not msg_id.startswith("itm_") and msg.get("tool_calls"):
-                # Completed OpenHands turns attach tool_calls directly to prgm_*/img_* messages.
+                # Completed Sebile turns attach tool_calls directly to prgm_*/img_* messages.
                 # Preserve unemitted tool call+response summaries as <tool_context> without call-tag syntax.
                 paired: dict[str, dict] = {}
                 for tc in msg["tool_calls"]:
@@ -715,7 +715,7 @@ class OsHistoryAdapter:
 
         if not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
             try:
-                from sanctuary.core.plan_state import format_coding_state_block
+                from sebile.artifacts import format_coding_state_block
 
                 meta = self.runner_obj._get_memory_meta(self.session_id)
                 coding_block = format_coding_state_block(meta)
@@ -761,7 +761,7 @@ class OsHistoryAdapter:
 
         if retrieval_query:
             try:
-                from sanctuary.core.skill_retriever import (
+                from sebile.skill_retriever import (
                     format_skill_records,
                     retrieve_matched_skill_records,
                 )
@@ -812,7 +812,7 @@ class OsHistoryAdapter:
 
     def append_assistant_message(self, text: str, tool_calls_data: list, invocation_id: str, intermediate: bool = False, speaker_id: str = None):
         from sanctuary.core.mood_inversion import extract_and_strip_mood
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         from sanctuary.core.program_config import _load_card_data
 
         sender_id = speaker_id or getattr(self.runner_obj, "sessions_program", {}).get(self.session_id) or get_active_program()

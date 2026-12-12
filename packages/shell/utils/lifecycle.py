@@ -47,19 +47,105 @@ def group_popen_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+def _kill_windows_process_tree(root_pid: int, grace: float = 1.5) -> None:
+    """Terminate `root_pid` and all descendant processes via Win32 Toolhelp32 APIs."""
+    if root_pid <= 0:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_TERMINATE = 0x0001
+        SYNCHRONIZE = 0x00100000
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        children: dict[int, list[int]] = {}
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        invalid_handle = ctypes.c_void_p(-1).value
+        if snap and snap != invalid_handle:
+            try:
+                entry = PROCESSENTRY32W()
+                entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+                while ok:
+                    pid = int(entry.th32ProcessID)
+                    ppid = int(entry.th32ParentProcessID)
+                    if pid and pid != ppid:
+                        children.setdefault(ppid, []).append(pid)
+                    ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+            finally:
+                kernel32.CloseHandle(snap)
+
+        tree_pids: list[int] = []
+        seen: set[int] = set()
+        queue: list[int] = [int(root_pid)]
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen or cur <= 0:
+                continue
+            seen.add(cur)
+            tree_pids.append(cur)
+            queue.extend(children.get(cur, ()))
+
+        handles: list[int] = []
+        try:
+            for pid in reversed(tree_pids):
+                handle = kernel32.OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, False, pid)
+                if not handle:
+                    handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+                if handle:
+                    handles.append(handle)
+            for handle in handles:
+                kernel32.TerminateProcess(handle, 1)
+            deadline = time.monotonic() + max(0.2, grace)
+            for handle in handles:
+                rem_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                if rem_ms:
+                    kernel32.WaitForSingleObject(handle, rem_ms)
+        finally:
+            for handle in handles:
+                kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def kill_process_tree(proc: subprocess.Popen, grace: float = 1.0) -> None:
     """Terminate a child and all its descendants; never raises."""
     if proc is None or proc.poll() is not None:
         return
     try:
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=5,
-                creationflags=_CREATE_NO_WINDOW,
-            )
+            _kill_windows_process_tree(int(proc.pid), grace=max(1.0, grace))
         else:
             try:
                 pgid = os.getpgid(proc.pid)
@@ -74,7 +160,8 @@ def kill_process_tree(proc: subprocess.Popen, grace: float = 1.0) -> None:
     except Exception:
         pass
     try:
-        proc.kill()
+        if proc.poll() is None:
+            proc.kill()
     except Exception:
         pass
     try:
@@ -167,16 +254,23 @@ def shutdown():
         _shutdown_done = True
 
     try:
-        from sanctuary.core import scheduler
+        from sebile import scheduler
 
         scheduler.stop_scheduler()
     except Exception:
         pass
 
     try:
-        from sanctuary.core import openhands_harness
+        from sebile import runner as sebile_runner
 
-        openhands_harness.cancel_all_coding_sessions()
+        sebile_runner.cancel_all_program_sessions()
+    except Exception:
+        pass
+
+    try:
+        from sebile import worktrees as sebile_worktrees
+
+        sebile_worktrees.close_active_worktrees()
     except Exception:
         pass
 

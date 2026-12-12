@@ -13,7 +13,7 @@ if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
 from sanctuary.adapters.history_adapters import OsHistoryAdapter  # noqa: E402
-from sanctuary.core.plan_state import (  # noqa: E402
+from sebile.artifacts import (  # noqa: E402
     activate_plan,
     extract_plan_steps,
     format_coding_state_block,
@@ -21,9 +21,9 @@ from sanctuary.core.plan_state import (  # noqa: E402
     stage_plan,
 )
 from sanctuary.core.transmission import TransmissionController  # noqa: E402
-import sanctuary.runners.runner as runner_mod  # noqa: E402
-from sanctuary.runners.runner import OpenSourceRunner  # noqa: E402
-from sanctuary.tools import coding_tools  # noqa: E402
+import sebile.runner as runner_mod  # noqa: E402
+from sebile.runner import OpenSourceRunner  # noqa: E402
+from sebile import tools as coding_tools  # noqa: E402
 import sanctuary.tools.tools as tools_mod  # noqa: E402
 
 
@@ -152,7 +152,7 @@ class PlanPersistenceTests(unittest.TestCase):
             self.assertNotIn("# ACTIVE IMPLEMENTATION PLAN (Persisted Across Turns)", joined)
             self.assertEqual(format_coding_state_block({}), "")
 
-    def test_transmission_shifts_active_plan_continue_to_openhands(self):
+    def test_transmission_shifts_active_plan_continue_to_coding(self):
         ctrl = TransmissionController(utterance="continue", has_active_plan=True)
         self.assertTrue(ctrl.coding_engaged)
         decision = ctrl.shift(

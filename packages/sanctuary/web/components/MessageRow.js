@@ -1194,7 +1194,7 @@ function buildInlineDiffText(args) {
 
 export function formatToolLogDescriptor(tool, { live = false } = {}) {
   const rawName = String(tool?.name || 'tool');
-  const name = rawName.replace(/^(?:openhands|antigravity):/i, '');
+  const name = rawName.replace(/^(?:sebile|antigravity):/i, '');
   const args = tool?.args || {};
   let category = 'other';
   let icon = getLogIconSvg('gear');
@@ -1270,7 +1270,7 @@ export function formatToolLogDescriptor(tool, { live = false } = {}) {
     action = live && (!tool.status || tool.status === 'running') ? 'Exploring' : 'Explored';
     target = args.path || args.DirectoryPath || args.pattern || 'workspace';
     isMutation = false;
-  } else if (name === 'grep') {
+  } else if (name === 'grep' || name === 'search_code') {
     category = 'search';
     icon = getLogIconSvg('search');
     action = live && (!tool.status || tool.status === 'running') ? 'Searching' : 'Searched';
@@ -1409,7 +1409,7 @@ export function formatToolLogDescriptor(tool, { live = false } = {}) {
     target = formatToolTargetPath(args.path || args.TargetFile || '') || name;
     const contentVal = String(args.content || args.CodeContent || '');
     if (contentVal) lineChanges = { added: contentVal.split('\n').length, removed: 0 };
-  } else if (name === 'edit_file' || name === 'replace_in_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
+  } else if (name === 'edit_file' || name === 'apply_patch' || name === 'replace_in_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
     category = 'edit';
     icon = getLogIconSvg('edit');
     action = live && (!tool.status || tool.status === 'running') ? 'Editing' : 'Edited';
@@ -1745,11 +1745,37 @@ export function renderLiveToolLogs(typingBubble, toolCalls = []) {
   if (card.dataset) card.dataset.logsSig = nextSig;
 }
 
+export function formatHarnessModelLabel(rawModel) {
+  let s = String(rawModel ?? '').trim();
+  if (!s) return '';
+  if (s.startsWith('openai/')) {
+    s = s.slice('openai/'.length).trim();
+  }
+  const hasBackslash = s.includes('\\');
+  const isPosixOrRelPath =
+    s.startsWith('/') ||
+    s.startsWith('./') ||
+    s.startsWith('../') ||
+    s.startsWith('data/') ||
+    s.startsWith('llm/') ||
+    s.startsWith('models/');
+  const isDrivePath = /^[A-Za-z]:[\\/]/.test(s);
+  const hasWeightExt = /\.(gguf|bin|safetensors)$/i.test(s);
+  if (hasBackslash || isPosixOrRelPath || isDrivePath || hasWeightExt) {
+    const normalized = s.replace(/\\/g, '/').replace(/\/+$/, '');
+    const parts = normalized.split('/');
+    s = parts[parts.length - 1] || s;
+    s = s.replace(/\.(gguf|bin|safetensors)$/i, '');
+  }
+  return s;
+}
+
 export function renderHarnessState(typingBubble, state = {}) {
   if (!typingBubble || typeof globalThis.document?.createElement !== 'function') return;
   const isError = state?.state === 'error';
   const intentText = String(state?.intent || '').trim();
-  const detail = String(isError ? state?.detail || '' : state?.model || state?.detail || '').trim();
+  const modelLabel = formatHarnessModelLabel(state?.model);
+  const detail = String(isError ? state?.detail || '' : modelLabel || state?.detail || '').trim();
   if (!detail && !intentText) {
     typingBubble.querySelector('.harness-state-entry')?.remove();
     return;

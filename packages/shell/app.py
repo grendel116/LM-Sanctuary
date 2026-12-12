@@ -25,6 +25,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 from flask import Flask, jsonify, make_response, request, send_file, send_from_directory
 
 import sanctuary.state as st
+import sanctuary.variables.settings as vs
 from sanctuary.core.program_config import get_program_name
 from browser.routes.browser_vault import browser_vault_bp
 from sanctuary.routes.chat import chat_bp
@@ -34,7 +35,7 @@ from sanctuary.routes.media import media_bp
 from sanctuary.routes.programs import programs_bp
 from sanctuary.routes.system import system_bp
 from sanctuary.routes.voice import voice_bp
-from sanctuary.runners.program import get_active_program, get_active_user
+from sebile.runner import get_active_program, get_active_user
 from fediverse.routes.social_accounts import social_accounts_bp
 from fediverse.routes.social_bridge import social_bridge_bp
 from fediverse.routes.social_drafts import social_drafts_bp
@@ -101,9 +102,7 @@ app.register_blueprint(codex_bp)
 register_codex_ws(app)
 register_all_adapters()
 
-migrated_sessions, session_migration_errors = migrate_session_files(
-    os.path.join(st.base_dir, "core", "programs")
-)
+migrated_sessions, session_migration_errors = migrate_session_files(vs.PROGRAMS_DIR)
 if migrated_sessions:
     print(f"[security] Encrypted {migrated_sessions} existing session file(s) at rest.")
 for migration_error in session_migration_errors:

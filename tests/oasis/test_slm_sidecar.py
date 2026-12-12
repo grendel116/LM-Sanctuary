@@ -103,7 +103,7 @@ class SlmSidecarDialogueTests(unittest.TestCase):
         }
         with (
             patch(
-                "sanctuary.runners.program.get_active_program",
+                "sebile.runner.get_active_program",
                 return_value="sebile",
             ),
             patch.object(slm_sidecar, "check_slm_health", return_value=True),

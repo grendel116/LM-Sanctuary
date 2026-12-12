@@ -96,11 +96,19 @@ function renderAnimationPreviewBar(
     errEl.className = 'oasis-form-error';
     errEl.textContent = f3d.error;
     drawer.appendChild(errEl);
-  } else if (f3d.info) {
-    const infoEl = doc.createElement('div');
-    infoEl.className = 'oasis-muted oasis-forge-info';
-    infoEl.textContent = f3d.info;
-    drawer.appendChild(infoEl);
+  } else if (f3d.busy || f3d.info) {
+    if (f3d.busy) {
+      const prog = doc.createElement('progress');
+      prog.className = 'oasis-forge-progress';
+      prog.style.width = '100%';
+      drawer.appendChild(prog);
+    }
+    if (f3d.info) {
+      const infoEl = doc.createElement('div');
+      infoEl.className = 'oasis-muted oasis-forge-info';
+      infoEl.textContent = f3d.info;
+      drawer.appendChild(infoEl);
+    }
   }
 
   const transportRow = doc.createElement('div');
@@ -357,7 +365,7 @@ function classifyImportFiles(files) {
     aiBtn.className = 'oasis-btn-xs';
     aiBtn.dataset.ckAction = 'forge-generate-model';
     aiBtn.disabled = Boolean(f3d.busy);
-    aiBtn.title = 'Ask the connected Program to create or revise this model through headless Blender MCP';
+    aiBtn.title = 'Generate or revise this 3D model via TRELLIS.2';
     aiBtn.textContent = f3d.busy ? 'Forging…' : 'Run Forge';
 
     const promptRow = doc.createElement('div');
@@ -371,7 +379,7 @@ function classifyImportFiles(files) {
     const submit = doc.createElement('button');
     submit.type = 'button';
     submit.className = 'oasis-btn-xs oasis-btn-accent';
-    submit.textContent = 'Send to Program';
+    submit.textContent = 'Generate 3D';
     submit.disabled = Boolean(f3d.busy);
     submit.addEventListener('click', () => {
       const value = prompt.value.trim();

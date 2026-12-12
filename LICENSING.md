@@ -11,7 +11,7 @@ Original LM-Sanctuary code and clean-room assets are dedicated to the public dom
 ## 1. License Matrix
 
 - **Original LM-Sanctuary Core, Oasis Engine, Oasis Builder, Web/Mobile Client & Sanctuary Browser Host (`CC0-1.0` standalone; `AGPL-3.0-or-later` as combined work)**:
-  - Original code in `packages/{shell,sanctuary,browser,fediverse,oasis}/` (excluding `packages/sanctuary/core/comfy_engine/`), `packages/oasis/engine/crates/{oasis-core,forge-pack,oasis-sim,oasis-mcp,oasis-game}/`, `android/`, and Sanctuary's native Gecko host modules (`packages/browser/gecko/chrome/`) is dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)). The combined distribution integrating `comfy_engine/`, Gecko, and optional `ultralytics` is distributed under the **GNU Affero General Public License, version 3 or (at your option) any later version** ([LICENSE](./LICENSE)).
+  - Original code in `packages/{shell,sanctuary,sebile,browser,fediverse,oasis}/` (excluding `packages/sanctuary/core/comfy_engine/`), `packages/oasis/engine/crates/{oasis-core,forge-pack,oasis-sim,oasis-mcp,oasis-game}/`, `android/`, and Sanctuary's native Gecko host modules (`packages/browser/gecko/chrome/`) is dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)). The combined distribution integrating `comfy_engine/`, Gecko, and optional `ultralytics` is distributed under the **GNU Affero General Public License, version 3 or (at your option) any later version** ([LICENSE](./LICENSE)).
 - **Embedded ComfyUI Diffusion Engine (`GPL-3.0`)**:
   - The embedded diffusion workflow engine in `packages/sanctuary/core/comfy_engine/` is derived from [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and remains licensed under the **GNU General Public License v3.0** ([LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt)), combined with LM-Sanctuary's AGPLv3 node under **GNU AGPLv3 Section 13, paragraph 2**.
 - **Ultralytics Vision Detector (`AGPL-3.0`)**:
@@ -26,6 +26,7 @@ Original LM-Sanctuary code and clean-room assets are dedicated to the public dom
   - `wgpu` & `naga` (`MIT OR Apache-2.0`, Copyright (c) gfx-rs developers)
   - `winit` (`Apache-2.0`, Copyright (c) The winit contributors)
   - `blake3` (`CC0-1.0 OR Apache-2.0`, Jack O'Connor & Samuel Neves)
+  - `rhai` (`MIT OR Apache-2.0`, Jonathan Turner & Stephen Chung)
   - `serde`, `serde_json`, `serde_yaml` (`MIT OR Apache-2.0`, Erickson & Tolnay)
   - `rand_core`, `rand_chacha` (`MIT OR Apache-2.0`, The Rand Project Developers)
   - `rodio` (`MIT OR Apache-2.0`, the Rodio contributors)
@@ -35,12 +36,11 @@ Original LM-Sanctuary code and clean-room assets are dedicated to the public dom
   - `marked` (`packages/shell/web/assets/vendor/marked.min.js`): `MIT` — Copyright (c) 2011–2025, Christopher Jeffrey and contributors ([LICENSES/MIT.txt](./LICENSES/MIT.txt)).
   - `Cropper.js` (`packages/shell/web/assets/vendor/cropper.min.js`): `MIT` — Copyright (c) 2015–present, Chen Fengyuan ([LICENSES/MIT.txt](./LICENSES/MIT.txt)).
   - `Highlight.js` (`packages/shell/web/assets/vendor/highlight.min.js`): `BSD-3-Clause` — Copyright (c) 2006–2023, Ivan Sagalaev and Highlight.js contributors ([LICENSES/BSD-3-Clause.txt](./LICENSES/BSD-3-Clause.txt)).
-  - `OpenHands` (`openhands-sdk`, `openhands-tools`, `openhands-agent-server`): `MIT` — Copyright (c) All Hands AI ([LICENSES/MIT.txt](./LICENSES/MIT.txt)).
   - `llama.cpp` / `llama-server`: `MIT` — Copyright (c) Georgi Gerganov and contributors.
   - `Kokoro ONNX` (`kokoro-onnx` / Kokoro TTS): `MIT` / `Apache-2.0`; `faster-whisper`: `MIT` (SYSTRAN).
   - `PyTorch`, `torchvision`, `torchaudio`, `Flask` (Pallets), `NumPy`, `SciPy`, `scikit-image`, `pywebview`: `BSD-3-Clause` ([LICENSES/BSD-3-Clause.txt](./LICENSES/BSD-3-Clause.txt)).
   - `Hugging Face Transformers`, `Diffusers`, `Safetensors`, `Accelerate`, `Sentence-Transformers`, `Kornia`, `OpenCV`, `Segment Anything`: `Apache-2.0` ([LICENSES/Apache-2.0.txt](./LICENSES/Apache-2.0.txt)).
-  - `Cryptography` & `pyOpenSSL` (`Apache-2.0 OR BSD-3-Clause`), `Pillow` (`MIT-CMU`), `BeautifulSoup4` & `PyYAML` (`MIT`), `MusicBrainzNGS` (`BSD-2-Clause`), `@capacitor/*` (`MIT`, Ionic / Drifty Co.).
+  - `Cryptography` & `pyOpenSSL` (`Apache-2.0 OR BSD-3-Clause`), `Pillow` (`MIT-CMU`), `BeautifulSoup4` & `PyYAML` (`MIT`), `pycrdt` (`MIT`), `flask-sock` & `simple-websocket` (`MIT`), `websockets` (`BSD-3-Clause`), `pytest` (`MIT`), `MusicBrainzNGS` (`BSD-2-Clause`), `@capacitor/*` (`MIT`, Ionic / Drifty Co.).
   - Workspace engineering skill `.agents/skills/modern-web-guidance`: `Apache-2.0` / `CC-BY-4.0`.
 - **Optional Local 3D Modeling Toolchain (User-Installed, Not Redistributed)**:
   - Installed on demand by `packages/oasis/blender/setup_modeling_stack.ps1` into gitignored `data/oasis/tools/` and never vendored or redistributed in LM-Sanctuary:
@@ -68,7 +68,7 @@ Original LM-Sanctuary code and clean-room assets are dedicated to the public dom
 LM-Sanctuary, Sanctuary Browser, Oasis Engine, and **Oasis Builder** are independent open-source projects and are **not affiliated with, endorsed by, or sponsored by**:
 - The Mozilla Foundation (*Firefox*, *Gecko*, *GeckoView*)
 - SillyTavern or ComfyUI
-- All Hands AI (*OpenHands*) or Ultralytics Inc.
+- Ultralytics Inc.
 - Blender Foundation (*Blender*)
 - Blender Lab (`blender_mcp`), `leandrodaf/3d-new-era-ai`, `ZyFou/ProceduralTerrains` (*Terrain Studio*), or `snowzurfer/blender-tools` (*TRELLIS* integration)
 - The Matrix.org Foundation (*Matrix*), Mastodon gGmbH (*Mastodon*), Bluesky Social PBC (*Bluesky*, *AT Protocol*), or Meta Platforms, Inc. (*Threads*)

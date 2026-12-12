@@ -105,9 +105,9 @@ def run_tests():
         # 4. Shared project_settings partial POST preserves security_preset while saving browser_search_engine
         import base64
         import json
-        original_vars_dir = vs.VARIABLES_DIR
+        original_settings_path = vs.PROJECT_SETTINGS_PATH
         try:
-            vs.VARIABLES_DIR = str(temp_dir)
+            vs.PROJECT_SETTINGS_PATH = str(temp_dir / "project_settings.json")
             (temp_dir / "project_settings.json").write_text(
                 json.dumps({"security_preset": "auto", "search_engine": "web_crawling"}),
                 encoding="utf-8",
@@ -126,7 +126,7 @@ def run_tests():
             assert saved_cfg["security_preset"] == "auto"
             assert saved_cfg["browser_search_engine"] == "ecosia"
         finally:
-            vs.VARIABLES_DIR = original_vars_dir
+            vs.PROJECT_SETTINGS_PATH = original_settings_path
 
         # 5. open_in_browser tool emits client_action into session_tool_calls
         sess_id = "test_browser_tool_sess"
@@ -155,7 +155,7 @@ def run_tests():
         assert "AGPL-3.0" in readme_text
 
         # 6. DataBankManager.clean_html extracts page title & scopes Google Docs /pub to #contents
-        from sanctuary.core.skills.vectorized_databank.databank import DataBankManager
+        from sanctuary.skills.vectorized_databank.databank import DataBankManager
 
         dbm = DataBankManager.__new__(DataBankManager)
         cleaned = dbm.clean_html(

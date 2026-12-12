@@ -19,8 +19,8 @@ if str(SANCTUARY_DIR) not in sys.path:
 from sanctuary.adapters.history_adapters import OsHistoryAdapter  # noqa: E402
 import sanctuary.core.program_config as program_config  # noqa: E402
 import sanctuary.routes.programs as programs_routes  # noqa: E402
-import sanctuary.runners.runner as runner_mod  # noqa: E402
-from sanctuary.runners.runner import OpenSourceRunner  # noqa: E402
+import sebile.runner as runner_mod  # noqa: E402
+from sebile.runner import OpenSourceRunner  # noqa: E402
 
 
 class _TestRunner(OpenSourceRunner):
@@ -145,7 +145,7 @@ class ProgramGenerationAndStoryModeTests(unittest.TestCase):
         with (
             patch("sanctuary.adapters.vram_orchestrator.start_llm"),
             patch.object(programs_routes.httpx, "post", side_effect=httpx.ConnectError("down")),
-            patch("sanctuary.core.v1_client.v1_unavailable_reason", return_value="disabled"),
+            patch("shell.v1_client.v1_unavailable_reason", return_value="disabled"),
         ):
             with self.assertRaises(RuntimeError):
                 programs_routes.generate_character_json("Nova", "A pilot", "", "", "", "")
@@ -186,7 +186,7 @@ class ProgramGenerationAndStoryModeTests(unittest.TestCase):
                 "sebile": {"name": "Sebile", "description": "{{char}}'s identity"},
             }
             with (
-                patch("sanctuary.runners.program.get_active_program", return_value="sebile"),
+                patch("sebile.runner.get_active_program", return_value="sebile"),
                 patch("sanctuary.core.program_config._load_card_data", side_effect=lambda pid: cards[pid]),
                 patch("sanctuary.core.program_config.is_story_mode", return_value=False),
                 patch("sanctuary.core.program_config.load_user_instructions", return_value=""),

@@ -24,7 +24,7 @@ android/capacitor-cordova-android-plugins/
 packages/sanctuary/variables/project_settings.json
 
 # Runtime state, vaults, logs, models, and compiled outputs
-data/
+# data/ rules live at end of file (must follow generic scratch/ etc. patterns)
 dist/
 packages/oasis/engine/target/
 packages/oasis/plugins/local_bodies.oesp/
@@ -69,8 +69,6 @@ Thumbs.db
 # Recursive defense-in-depth for chat/assistant histories, personal profiles & browser profiles
 **/sessions/
 **/trajectories/
-**/openhands/
-**/.openhands/
 journals.json
 quest_log.json
 databank.json
@@ -95,8 +93,8 @@ logins.json
 sessionstore.jsonlz4
 **/sessionstore-backups/
 
-# Ignore all runtime and user variables except code dependencies, template examples, and default builder profile
-packages/fediverse/variables/*
+# Ignore legacy runtime/variable dirs if ever re-created, while keeping tracked source configs
+packages/fediverse/variables/
 packages/sanctuary/variables/*
 !packages/sanctuary/variables/settings.py
 !packages/sanctuary/variables/__init__.py
@@ -105,23 +103,6 @@ packages/sanctuary/variables/*
 !packages/sanctuary/variables/banned_words.json
 packages/sanctuary/variables/user_profiles/*
 !packages/sanctuary/variables/user_profiles/builder.md
-
-# Ignore all program profiles under packages/sanctuary/core/programs except explicit default Sebile template files
-packages/sanctuary/core/programs/*
-!packages/sanctuary/core/programs/sparkle.mp3
-!packages/sanctuary/core/programs/sebile/
-packages/sanctuary/core/programs/sebile/*
-!packages/sanctuary/core/programs/sebile/sebile.json
-!packages/sanctuary/core/programs/sebile/theme.json
-!packages/sanctuary/core/programs/sebile/inversion.json
-!packages/sanctuary/core/programs/sebile/portraits/
-packages/sanctuary/core/programs/sebile/portraits/*
-!packages/sanctuary/core/programs/sebile/portraits/profile.png
-!packages/sanctuary/core/programs/sebile/lorebooks/
-packages/sanctuary/core/programs/sebile/lorebooks/*
-!packages/sanctuary/core/programs/sebile/lorebooks/marxist_theory.json
-!packages/sanctuary/core/programs/sebile/lorebooks/therapy_master.json
-!packages/sanctuary/core/programs/sebile/lorebooks/twelve_steps.json
 packages/sanctuary/core/embeddings.pkl
 
 # Local model weights, TTS speech weights, and binary checkpoints
@@ -131,14 +112,12 @@ packages/sanctuary/core/embeddings.pkl
 *.pth
 *.ckpt
 *.onnx
-packages/sanctuary/core/skills/speech_generation/speech_model/*.bin
-packages/sanctuary/core/skills/speech_generation/speech_model/*.onnx
 
 # Runtime logs
 *.log
 comfy_server.log
 
-# Comfy Engine runtime temp, IO, and custom nodes
+# Comfy Engine runtime temp, IO, and custom nodes (relocated to data/sanctuary/comfy/)
 temp/
 **/temp/
 packages/sanctuary/core/comfy_engine/temp/
@@ -151,3 +130,19 @@ packages/sanctuary/core/comfy_engine/**/*.jpeg
 packages/sanctuary/core/comfy_engine/**/*.webp
 packages/sanctuary/core/comfy_engine/**/*.gif
 packages/sanctuary/core/comfy_engine/**/*.bmp
+
+# Runtime data: everything under data/ is ignored; only the skeleton .gitkeep files are tracked.
+# Kept last so these negations win over generic patterns above (e.g. scratch/).
+data/*
+!data/.gitkeep
+!data/tmp/
+!data/sanctuary/
+!data/oasis/
+!data/vault/
+data/*/*
+!data/*/.gitkeep
+!data/tmp/scratch/
+!data/tmp/worktrees/
+!data/tmp/artifacts/
+data/tmp/*/*
+!data/tmp/*/.gitkeep

@@ -18,11 +18,9 @@ def get_embedding_model():
 class DataBankManager:
     def __init__(self, db_dir=None):
         if db_dir is None:
-            # Go up 3 levels to get from core/skills/vectorized_databank to core
-            base_core = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            from sanctuary.runners.program import get_active_program
-            active_program = get_active_program()
-            db_dir = os.path.join(base_core, "programs", active_program)
+            from shell.paths import SANCTUARY_PROGRAMS_DIR
+            from sebile.runner import get_active_program
+            db_dir = os.path.join(SANCTUARY_PROGRAMS_DIR, get_active_program())
         
         self.db_path = os.path.join(db_dir, "databank.json")
         prog_name = os.path.basename(os.path.normpath(db_dir))
@@ -30,25 +28,19 @@ class DataBankManager:
             self._init_db()
 
     def _init_db(self):
-        if not os.path.exists(self.db_path):
-            from shell.vault.social_vault import VaultLockedError
-
-            try:
-                self._save_data(self.db_path, {"documents": [], "chunks": []})
-            except VaultLockedError:
-                pass
+        pass
 
     def _load_data(self, path):
-        from sanctuary.utils.session_data import read_session_data
+        from sanctuary.utils.session_data import has_session_data, read_session_data
         from shell.vault.social_vault import VaultLockedError
 
         try:
-            if os.path.exists(path):
+            if has_session_data(path):
                 return read_session_data(path)
         except VaultLockedError:
             raise
         except Exception as e:
-            print(f"Error loading JSON file at {path}: {e}")
+            print(f"Error loading databank data at {path}: {e}")
         return {"documents": [], "chunks": []}
 
     def _save_data(self, path, data):
@@ -56,15 +48,11 @@ class DataBankManager:
         from shell.vault.social_vault import VaultLockedError
 
         try:
-            parent_dir = os.path.dirname(os.path.abspath(path))
-            prog_name = os.path.basename(parent_dir)
-            if not os.path.isdir(parent_dir) or (prog_name != "sebile" and not os.path.isfile(os.path.join(parent_dir, f"{prog_name}.json"))):
-                return
             write_session_data(path, data)
         except VaultLockedError:
             raise
         except Exception as e:
-            print(f"Error saving JSON file to {path}: {e}")
+            print(f"Error saving databank data to {path}: {e}")
 
     def clean_html(self, html_content: str) -> str:
         """Parses HTML and extracts clean readable text, removing boilerplate markup."""
@@ -149,7 +137,7 @@ class DataBankManager:
             return static_text
 
         try:
-            from sanctuary.core import v1_client
+            from shell import v1_client
 
             cloud_md = v1_client.scrape_markdown(clean_url)
             if cloud_md:
@@ -290,7 +278,7 @@ class DataBankManager:
                 clean_text = ""
             if len(clean_text.strip()) < 80:
                 try:
-                    from sanctuary.core import v1_client
+                    from shell import v1_client
 
                     ocr_md = v1_client.convert_document(file_path, original_filename)
                     if ocr_md:
@@ -300,7 +288,7 @@ class DataBankManager:
             return self.ingest_text(clean_text, original_filename, "file")
 
         if ext in ('.docx', '.pptx', '.xlsx', '.png', '.jpg', '.jpeg', '.webp', '.tiff'):
-            from sanctuary.core import v1_client
+            from shell import v1_client
 
             converted = v1_client.convert_document(file_path, original_filename)
             if not converted:
@@ -401,7 +389,7 @@ class DataBankManager:
 
         if len(results) > 1 and (results[0][0] - results[1][0]) < 0.08:
             try:
-                from sanctuary.core import v1_client
+                from shell import v1_client
 
                 if v1_client.is_v1_enabled(require_coop_extensions=True):
                     candidates = results[: max(top_k, min(12, len(results)))]

@@ -1558,7 +1558,7 @@ test('Animation Playback bar renders read-only transport, actor/weapon selectors
   assert.deepEqual(dccOpens, [editorId]);
 });
 
-test('Object Forge sends a model prompt through the headless Blender MCP flow', () => {
+test('Object Forge sends a model prompt through the TRELLIS.2 forge', () => {
   const dom = installMockDom();
   const host = dom.document.createElement('div');
   const requests = [];
@@ -1576,7 +1576,7 @@ test('Object Forge sends a model prompt through the headless Blender MCP flow', 
   const prompt = host.querySelector('[data-forge-field="model_prompt"]');
   assert.ok(prompt);
   prompt.value = 'Seven-prism volcanic basalt with a broken crown';
-  const sendBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Send to Program');
+  const sendBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Generate 3D');
   sendBtn.click();
   assert.deepEqual(requests, [{
     editor_id: 'core:object_test_pillar',
@@ -2189,7 +2189,6 @@ test('Oasis Builder World menu opens Modeling Pipeline modal', async () => {
               blender_mcp: { url: 'http://127.0.0.1:9191/mcp', reachable: false, installed: true },
               newera_3d: { url: 'http://127.0.0.1:7878/mcp', reachable: false, installed: false },
               terrain_studio: { url: 'http://127.0.0.1:5179', reachable: false, installed: true },
-              trellis: { url: 'http://127.0.0.1:8090', reachable: false, installed: false },
             },
           }),
       };

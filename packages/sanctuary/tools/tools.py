@@ -9,6 +9,8 @@ import concurrent.futures
 
 import requests
 
+import sanctuary.variables.settings as vs
+
 from sanctuary.adapters.vram_orchestrator import serialized_gpu_operation
 from sanctuary.utils.image_cancellation import register_image_operation, activate_image_operation, current_event
 
@@ -124,15 +126,15 @@ def track_tool_activity(func):
 
 def get_project_folders() -> list:
     try:
-        from sanctuary.runners.program import get_active_program, _load_settings
+        from sebile.runner import get_active_program, _load_settings
         active_prog = get_active_program()
         settings = _load_settings()
     except Exception:
         active_prog = "sebile"
         settings = {}
 
-    default_folder = os.path.normpath(os.path.join(os.getcwd(), 'core', 'programs', active_prog))
-    programs_root = os.path.normcase(os.path.normpath(os.path.join(os.getcwd(), 'core', 'programs')))
+    default_folder = os.path.normpath(os.path.join(vs.PROGRAMS_DIR, active_prog))
+    programs_root = os.path.normcase(os.path.normpath(vs.PROGRAMS_DIR))
     folders = [default_folder]
     try:
         loaded_folders = settings.get("folders", [])
@@ -228,7 +230,7 @@ def _find_git_root(start_dir: str) -> str:
 
 
 def _is_managed_program_subdir(path: str) -> bool:
-    programs_dir = os.path.normcase(os.path.normpath(os.path.join(root_dir, "core", "programs")))
+    programs_dir = os.path.normcase(os.path.normpath(vs.PROGRAMS_DIR))
     cand = os.path.normcase(os.path.normpath(path))
     return cand == programs_dir or cand.startswith(programs_dir + os.sep)
 
@@ -323,14 +325,14 @@ def cancel_pending_tool_confirmations(session_id: str | None = None) -> int:
 def confirm_tool_execution(tool_name: str, details: str) -> bool:
     sess_id = current_session_id.get()
     try:
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
         if sess_id and sess_id in cancelled_sessions:
             return False
     except Exception:
         pass
 
     try:
-        from sanctuary.runners.program import _load_settings
+        from sebile.runner import _load_settings
         settings = _load_settings()
         if settings.get("security_preset") in ("auto", "turbo", "auto_approve"):
             print(f"[AUTO MODE] Auto-approving tool execution for '{tool_name}'", flush=True)
@@ -376,7 +378,7 @@ def request_user_choice(
     """Surface an interactive multiple-choice question card in the active Sanctuary chat session."""
     sess_id = current_session_id.get()
     try:
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
         if sess_id and sess_id in cancelled_sessions:
             return {"status": "cancelled", "option_index": None, "answer_text": ""}
     except Exception:
@@ -456,7 +458,7 @@ def read_webpage(url: str) -> str:
     # Escalate to Cloud crawl/scrape when static fetch failed or returned a JS shell (< 240 chars)
     if len(markdown_text) < 240:
         try:
-            from sanctuary.core import v1_client
+            from shell import v1_client
             scraped_md = v1_client.scrape_markdown(clean_url)
             if scraped_md and len(scraped_md) > len(markdown_text):
                 markdown_text = scraped_md
@@ -725,7 +727,7 @@ def web_search(query: str) -> str:
     searxng_url = ""
     browser_search_engine = ""
     try:
-        from sanctuary.runners.program import _load_settings
+        from sebile.runner import _load_settings
         settings = _load_settings()
         search_engine = settings.get("search_engine", "web_crawling")
         searxng_url = str(settings.get("searxng_url") or "").strip()
@@ -1000,7 +1002,7 @@ def web_search(query: str) -> str:
         if search_engine == "wikipedia" or browser_search_engine == "wikipedia":
             results_pool = run_wikipedia(query)
         elif search_engine == "web_crawling":
-            from sanctuary.core import v1_client
+            from shell import v1_client
 
             collected_hits = []
             used_greenpt = False
@@ -1062,7 +1064,7 @@ def google_search(query: str) -> str:
 @track_tool_activity
 def list_tools(topic: str = "") -> str:
     """Load exact `[tool_name(...)]` tags and usage rules for a capability topic on demand."""
-    from sanctuary.core.skill_retriever import _get_skill_registry, format_skill_records, retrieve_matched_skill_records
+    from sebile.skill_retriever import _get_skill_registry, format_skill_records, retrieve_matched_skill_records
 
     clean_topic = str(topic or "").strip()
     if clean_topic:
@@ -1088,7 +1090,7 @@ def consult_cloud(prompt: str, tier: str = "fast", context: str = "") -> str:
         tier: 'fast' (`glm-5.3-flash`, default) or 'deep' (`glm-5.3` / configured default).
         context: Optional supporting facts, excerpts, or constraints.
     """
-    from sanctuary.core import v1_client
+    from shell import v1_client
 
     clean_prompt = str(prompt or "").strip()
     if not clean_prompt:
@@ -1196,7 +1198,7 @@ def apply_comfy_workflow(workflow_path: str, parameters: dict, save_path: str, s
     try:
         from sanctuary.adapters.vram_orchestrator import start_img
         from sanctuary.core.engine_diffusion import generate_portrait_image
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
 
         start_img(cancel_event=cancel_event)
         sess_id = session_id or current_session_id.get()
@@ -1245,7 +1247,7 @@ def generate_local_image(prompt: str, count: int = MAX_IMAGES_PER_ROW, program_i
     import time
     import json
     
-    from sanctuary.runners.program import get_active_program
+    from sebile.runner import get_active_program
     active_program = program_id or current_speaker_id.get() or get_active_program()
 
     # Load image prompt tags from program details
@@ -1253,7 +1255,7 @@ def generate_local_image(prompt: str, count: int = MAX_IMAGES_PER_ROW, program_i
     neg_details_val = ""
     
     program_json_path = os.path.normpath(os.path.join(
-        root_dir, "core", "programs", active_program, f"{active_program}.json"
+        vs.PROGRAMS_DIR, active_program, f"{active_program}.json"
     ))
     if os.path.exists(program_json_path):
         try:
@@ -1285,7 +1287,7 @@ def generate_local_image(prompt: str, count: int = MAX_IMAGES_PER_ROW, program_i
         final_negative = base_negative
 
     base_timestamp = int(time.time() * 1000)
-    portraits_dir = os.path.normpath(os.path.join(root_dir, "core", "programs", active_program, "portraits"))
+    portraits_dir = os.path.normpath(os.path.join(vs.PROGRAMS_DIR, active_program, "portraits"))
     os.makedirs(portraits_dir, exist_ok=True)
     num_images = max(1, min(MAX_IMAGES_PER_ROW, int(count or MAX_IMAGES_PER_ROW)))
     budget_ref = current_turn_image_budget.get()
@@ -1309,7 +1311,7 @@ def generate_local_image(prompt: str, count: int = MAX_IMAGES_PER_ROW, program_i
     try:
         from sanctuary.adapters.vram_orchestrator import start_img
         from sanctuary.core.engine_diffusion import generate_portrait_image
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
         from sanctuary.utils import media_events
 
         cancel_event = current_event()
@@ -1728,7 +1730,7 @@ def add_quest(
         f"{due_dt.strftime('%A, %B %d at %I:%M %p')}{rec_suffix} with {len(objectives)} objectives."
     )
 
-from sanctuary.tools import coding_tools as _coding_tools
+from sebile import tools as _coding_tools
 
 http_probe = track_tool_activity(_coding_tools.http_probe)
 update_plan_step = track_tool_activity(_coding_tools.update_plan_step)
@@ -1743,7 +1745,7 @@ def add_journal_entry(keyphrases: str, content: str) -> str:
     """
     try:
         from sanctuary.tools.journals import add_journal_entry as add_entry
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         active_prog = get_active_program()
         entry = add_entry(keyphrases, content, active_prog)
         return f"Successfully saved memory journal entry: {entry.get('content')}"
@@ -1917,7 +1919,7 @@ def tune_feed_algorithm(
         format_feed_profile_summary,
         load_feed_profile,
     )
-    from sanctuary.runners.program import get_active_program
+    from sebile.runner import get_active_program
     import sanctuary.state as st
 
     act = str(action or "update").strip().lower()
@@ -1950,7 +1952,7 @@ def tune_feed_algorithm(
 def set_working_folder(path: str = "", folder: str = "", **kwargs) -> str:
     """Set the default workspace folder (folders[0]) in project_settings.json."""
     import json
-    from sanctuary.runners import program as rp
+    from sebile import runner as rp
 
     raw_target = str(path or folder or kwargs.get("directory") or "").strip()
     if not raw_target:
@@ -1962,7 +1964,7 @@ def set_working_folder(path: str = "", folder: str = "", **kwargs) -> str:
     if not confirm_tool_execution("set_working_folder", f"Set default workspace folder to: {target}"):
         return "Action cancelled by user."
 
-    settings_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "variables", "project_settings.json")
+    settings_path = vs.PROJECT_SETTINGS_PATH
     settings: dict = {}
     if os.path.isfile(settings_path):
         try:
@@ -2005,8 +2007,8 @@ def generate_v1_image(prompt: str, size: str = "1024x1024", model: str = "") -> 
     """
     import uuid
     import time
-    from sanctuary.core import v1_client
-    from sanctuary.runners.program import get_active_program
+    from shell import v1_client
+    from sebile.runner import get_active_program
     import sanctuary.state as st
 
     clean_prompt = str(prompt or "").strip()

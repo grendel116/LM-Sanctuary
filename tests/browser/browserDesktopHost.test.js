@@ -736,8 +736,8 @@ test('SanctuaryWindowHost uses real gBrowser tabs with Sanctuary managed panels,
     assert.ok(typeof SanctuaryWindowHost.stepHistory === 'function');
 
     // addTabsProgressListener updates URL even if currentURI lags, ignores subframes, and forwards canGoBack/canGoForward
-    primaryBrowser.currentURI = { spec: 'https://openhands.dev/' };
-    primaryBrowser.contentTitle = 'OpenHands API docs';
+    primaryBrowser.currentURI = { spec: 'https://inference.coop/' };
+    primaryBrowser.contentTitle = 'Inference Co-op docs';
     primaryBrowser.canGoBack = true;
     primaryBrowser.canGoForward = false;
     for (const l of tabsProgressListeners) {
@@ -752,12 +752,12 @@ test('SanctuaryWindowHost uses real gBrowser tabs with Sanctuary managed panels,
         primaryBrowser,
         { isTopLevel: true },
         null,
-        { spec: 'https://docs.openhands.dev/api' },
+        { spec: 'https://docs.inference.coop/api' },
         0
       );
     }
     assert.equal(hostEvents.some((e) => e.url === 'https://accounts.google.com/preload'), false);
-    const docsLocEvt = hostEvents.find((e) => e.type === 'location-change' && e.url === 'https://docs.openhands.dev/api');
+    const docsLocEvt = hostEvents.find((e) => e.type === 'location-change' && e.url === 'https://docs.inference.coop/api');
     assert.ok(docsLocEvt);
     assert.equal(docsLocEvt.canGoBack, true);
     assert.equal(docsLocEvt.canGoForward, false);

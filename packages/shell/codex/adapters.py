@@ -318,7 +318,7 @@ class SanctuaryAdapter:
                 img_details = ((data.get("extensions") or {}).get("sanctuary") or {}).get("image_details") or {}
                 tts_voice = str(raw_card.get("tts_voice") or data.get("tts_voice") or "af_heart")
                 try:
-                    from sanctuary.runners.program import _load_settings
+                    from sebile.runner import _load_settings
 
                     settings = _load_settings() or {}
                     tts_voice = str(
@@ -391,151 +391,71 @@ class SanctuaryAdapter:
             except Exception:
                 pass
 
-        # 2. Standalone lorebooks
-        lore_dir = os.path.join(prog_path, "lorebooks")
-        if os.path.isdir(lore_dir):
-            for fname in sorted(os.listdir(lore_dir)):
-                if not fname.endswith(".json"):
-                    continue
-                try:
-                    with open(os.path.join(lore_dir, fname), "r", encoding="utf-8") as f:
-                        out.extend(self._project_lorebook(prog_id, fname, json.load(f), vis))
-                except Exception:
-                    pass
-
-        # 3. Journals
-        from sanctuary.tools import journals
-
-        for j in journals.get_journal_entries(prog_id):
-            jid = str(j.get("id") or "")
-            if not jid:
-                continue
-            content = str(j.get("content") or "")
-            kps = [str(k) for k in (j.get("keyphrases") or ()) if str(k).strip()]
-            out.append({
-                "id": f"codex:journal:{jid}",
-                "kind": "journal",
-                "domain": "sanctuary",
-                "parent_id": f"codex:program_card:{prog_id}",
-                "sort_order": 0,
-                "title": (content or jid)[:80],
-                "subtitle": ", ".join(kps[:4]),
-                "hero_image": "",
-                "tags": [prog_id],
-                "keyphrases": kps,
-                "properties": {},
-                "visibility": list(vis),
-                "source_ref": {"adapter": "sanctuary_journal", "native_id": f"{prog_id}:{jid}"},
-                "payload": {
-                    "program_id": prog_id,
-                    "id": jid,
-                    "keyphrases": kps,
-                    "content": content,
-                    "timestamp": j.get("timestamp", 0),
-                },
-                "blocks": [{"id": "content", "kind": "paragraph", "text": content, "locked": True, "mentions": [], "visibility": []}] if content else [],
-                "updated_at": int(float(j.get("timestamp") or 0) * 1000),
-            })
-
-        # 4. Databank document metadata
+        # Legacy one-way migration for any remaining on-disk Program files:
+        # collect migrated vault entries on the transition pass so _collect_all_entries()
+        # does not miss records written after its initial vault_store.list_entries() scan.
         db_path = os.path.join(prog_path, "databank.json")
         if os.path.isfile(db_path):
             from sanctuary.utils.session_data import read_session_data
 
-            try:
-                db_data = read_session_data(db_path)
-            except VaultLockedError:
-                raise
-            except Exception:
-                db_data = {}
-            chunks_by_doc: dict[str, list[tuple[int, str]]] = {}
-            for ch in (db_data.get("chunks") or ()) if isinstance(db_data, dict) else ():
-                if not isinstance(ch, dict):
-                    continue
-                cdoc_id = str(ch.get("doc_id") or "")
-                ctext = str(ch.get("text") or "").strip()
-                if cdoc_id and ctext:
-                    chunks_by_doc.setdefault(cdoc_id, []).append((int(ch.get("chunk_index") or 0), ctext))
-            for doc in (db_data.get("documents") or ()) if isinstance(db_data, dict) else ():
-                did = str(doc.get("id") or "")
-                if not did:
-                    continue
-                doc_chunks = sorted(chunks_by_doc.get(did, ()), key=lambda item: item[0])
-                full_text = "\n\n".join(txt for _, txt in doc_chunks)
-                out.append({
-                    "id": f"codex:databank_doc:{prog_id}:{did}",
-                    "kind": "databank_doc",
-                    "domain": "sanctuary",
-                    "parent_id": f"codex:program_card:{prog_id}",
-                    "sort_order": 0,
-                    "title": str(doc.get("name") or did),
-                    "subtitle": str(doc.get("source_type") or ""),
-                    "hero_image": "",
-                    "tags": [prog_id],
-                    "keyphrases": [],
-                    "properties": {},
-                    "visibility": list(vis),
-                    "source_ref": {"adapter": "sanctuary_databank", "native_id": f"{prog_id}:{did}"},
-                    "payload": {
-                        "program_id": prog_id,
-                        "doc_id": did,
-                        "name": doc.get("name", ""),
-                        "source_type": doc.get("source_type", ""),
-                        "timestamp": doc.get("timestamp", 0),
-                        "chunk_count": len(doc_chunks),
-                        "content": full_text,
-                    },
-                    "blocks": [
-                        {
-                            "id": "content",
-                            "kind": "paragraph",
-                            "text": full_text,
-                            "locked": True,
-                            "editable": False,
-                            "mentions": [],
-                            "visibility": list(vis),
-                        }
-                    ] if full_text else [],
-                    "updated_at": int(float(doc.get("timestamp") or 0) * 1000),
-                })
+            read_session_data(db_path)
+            for doc_entry in vault_store.list_entries(domain="sanctuary", kind="databank_doc"):
+                if doc_entry["id"].startswith(f"codex:databank_doc:{prog_id}:"):
+                    out.append(doc_entry)
 
-        # 5. Quests
+        j_path = os.path.join(prog_path, "journals.json")
+        if os.path.isfile(j_path):
+            from sanctuary.tools import journals
+
+            journals.get_journal_entries(prog_id)
+            for j_entry in vault_store.list_entries(domain="sanctuary", kind="journal"):
+                if j_entry.get("parent_id") == f"codex:program_card:{prog_id}":
+                    out.append(j_entry)
+
         q_path = os.path.join(prog_path, "quest_log.json")
         if os.path.isfile(q_path):
             from sanctuary.core.quest_manager import load_quests
 
-            try:
-                quests = load_quests(prog_id)
-            except VaultLockedError:
-                raise
-            except Exception:
-                quests = []
-            for q in quests or ():
-                qid = str(q.get("id") or "")
-                if not qid:
-                    continue
-                objectives = q.get("objectives") or []
-                obj_text = "\n".join(f"- {o}" for o in objectives)
-                out.append({
-                    "id": f"codex:quest:{prog_id}:{qid}",
-                    "kind": "quest",
-                    "domain": "sanctuary",
-                    "parent_id": f"codex:program_card:{prog_id}",
-                    "sort_order": 0,
-                    "title": str(q.get("title") or qid),
-                    "subtitle": str(q.get("location") or ""),
-                    "hero_image": "",
-                    "tags": [prog_id],
-                    "keyphrases": [],
-                    "properties": {},
-                    "visibility": list(vis),
-                    "source_ref": {"adapter": "sanctuary_quest", "native_id": f"{prog_id}:{qid}"},
-                    "payload": {**q, "program_id": prog_id},
-                    "blocks": [{"id": "obj", "kind": "paragraph", "text": obj_text, "locked": True, "mentions": [], "visibility": []}] if obj_text else [],
-                    "updated_at": int(os.path.getmtime(q_path) * 1000),
-                })
+            load_quests(prog_id)
+            for q_entry in vault_store.list_entries(domain="sanctuary", kind="quest"):
+                if q_entry["id"].startswith(f"codex:quest:{prog_id}:"):
+                    out.append(q_entry)
+
+        lore_dir = os.path.join(prog_path, "lorebooks")
+        if os.path.isdir(lore_dir) and any(f.endswith(".json") for f in os.listdir(lore_dir)):
+            from sanctuary.tools import lorebook
+
+            lorebook._migrate_legacy_lorebooks_if_needed(prog_id, _programs_dir(), strict=True)
 
         return out
+
+    def list_entries(self) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        pdir = _programs_dir()
+        if os.path.isdir(pdir):
+            for prog_id in sorted(os.listdir(pdir)):
+                prog_path = os.path.join(pdir, prog_id)
+                if not os.path.isdir(prog_path):
+                    continue
+                entries.extend(self._project_program(prog_id, prog_path))
+
+        # Project lore_entry items from Universal Codex lorebook records
+        for lb_entry in vault_store.list_entries(domain="sanctuary", kind="lorebook"):
+            payload = lb_entry.get("payload") or {}
+            book = payload.get("book")
+            if not isinstance(book, dict):
+                continue
+            prog_id = str(payload.get("program_id") or "").strip()
+            if not prog_id:
+                parts = str(lb_entry.get("id") or "").split(":", 3)
+                prog_id = parts[2] if len(parts) >= 4 else ""
+            if not prog_id:
+                continue
+            fname = str(payload.get("filename") or lb_entry.get("subtitle") or "lorebook.json")
+            vis = lb_entry.get("visibility") or _program_vis(prog_id)
+            entries.extend(self._project_lorebook(prog_id, fname, book, vis))
+
+        return entries
 
     def _project_lorebook(
         self, prog_id: str, source_name: str, book: dict[str, Any], vis: list[str]
@@ -598,7 +518,7 @@ class SanctuaryAdapter:
                 voice_val = str(payload["tts_voice"])
                 target["tts_voice"] = voice_val
                 try:
-                    from sanctuary.runners.program import set_tts_voice_for_program
+                    from sebile.runner import set_tts_voice_for_program
 
                     set_tts_voice_for_program(prog_id, voice_val)
                 except Exception:
@@ -636,7 +556,7 @@ class SanctuaryAdapter:
                 os.fsync(f.fileno())
             os.replace(tmp_path, card_path)
             try:
-                from sanctuary.runners import program as prog_runner
+                from sebile import runner as prog_runner
 
                 updated_name = str(target.get("name") or "").strip()
                 if updated_name and hasattr(prog_runner, "_update_program_references"):
@@ -648,52 +568,28 @@ class SanctuaryAdapter:
             return
 
         if eid.startswith("codex:journal:"):
-            from sanctuary.tools import journals
-
-            jid = eid[len("codex:journal:") :]
-            prog_id = str(payload.get("program_id") or (entry.get("properties") or {}).get("program_id") or "").strip()
-            if not prog_id:
-                native = str((entry.get("source_ref") or {}).get("native_id") or "")
-                if ":" in native:
-                    prog_id = native.split(":", 1)[0]
-            if not prog_id:
-                for scope in entry.get("visibility") or ():
-                    if str(scope).startswith("program:"):
-                        prog_id = str(scope)[len("program:") :]
-                        break
-            if not prog_id:
-                return
             blocks = entry.get("blocks") or []
-            content = str(blocks[0]["text"]) if (blocks and isinstance(blocks[0], dict) and "text" in blocks[0]) else str(payload.get("content") or entry.get("title") or "")
+            content = (
+                str(blocks[0]["text"])
+                if (blocks and isinstance(blocks[0], dict) and "text" in blocks[0])
+                else str(payload.get("content") or entry.get("title") or "")
+            ).strip()[:300]
             kps = [str(k).strip().lower() for k in (entry.get("keyphrases") or payload.get("keyphrases") or ()) if str(k).strip()]
-            entries = journals.get_journal_entries(prog_id)
-            updated = False
-            for item in entries:
-                if item.get("id") == jid:
-                    item["content"] = content.strip()[:300]
-                    item["keyphrases"] = kps
-                    updated = True
-                    break
-            if not updated:
-                entries.append({
-                    "id": jid,
-                    "keyphrases": kps,
-                    "content": content.strip()[:300],
-                    "timestamp": float(payload.get("timestamp") or (int(entry.get("updated_at") or 0) / 1000.0)),
-                })
-            journals.save_journal_entries(entries, prog_id)
+            new_payload = dict(payload)
+            changed = False
+            if new_payload.get("content") != content:
+                new_payload["content"] = content
+                changed = True
+            if new_payload.get("keyphrases") != kps:
+                new_payload["keyphrases"] = kps
+                changed = True
+            if changed:
+                synced = dict(entry)
+                synced["payload"] = new_payload
+                vault_store.put_entry(synced)
             return
 
         if eid.startswith("codex:quest:"):
-            parts = eid.split(":", 3)
-            if len(parts) < 4:
-                return
-            prog_id, qid = parts[2], parts[3]
-            from sanctuary.core.quest_manager import load_quests
-            from sanctuary.utils.session_data import write_session_data
-
-            q_path = os.path.join(_programs_dir(), prog_id, "quest_log.json")
-            quests = load_quests(prog_id) or []
             blocks = entry.get("blocks") or []
             obj_blk = next((b for b in blocks if isinstance(b, dict) and b.get("id") == "obj"), None)
             new_objectives = None
@@ -703,20 +599,18 @@ class SanctuaryAdapter:
                     for line in str(obj_blk.get("text") or "").splitlines()
                     if line.strip()
                 ]
-            for q in quests:
-                if str(q.get("id") or "") == qid:
-                    if entry.get("title"):
-                        q["title"] = str(entry["title"])
-                    if "location" in payload:
-                        q["location"] = str(payload.get("location") or "")
-                    if "due" in payload:
-                        q["due"] = payload.get("due")
-                    if new_objectives is not None:
-                        q["objectives"] = new_objectives
-                    elif isinstance(payload.get("objectives"), list):
-                        q["objectives"] = list(payload["objectives"])
-                    write_session_data(q_path, quests)
-                    break
+            new_payload = dict(payload)
+            changed = False
+            if entry.get("title") and new_payload.get("title") != str(entry["title"]):
+                new_payload["title"] = str(entry["title"])
+                changed = True
+            if new_objectives is not None and new_payload.get("objectives") != new_objectives:
+                new_payload["objectives"] = new_objectives
+                changed = True
+            if changed:
+                synced = dict(entry)
+                synced["payload"] = new_payload
+                vault_store.put_entry(synced)
             return
 
         if eid.startswith("codex:lore_entry:"):
@@ -760,39 +654,22 @@ class SanctuaryAdapter:
                             os.fsync(f.fileno())
                         os.replace(tmp_path, card_path)
             elif source_name:
-                lore_path = os.path.join(_programs_dir(), prog_id, "lorebooks", source_name)
-                if os.path.isfile(lore_path):
-                    with open(lore_path, "r", encoding="utf-8") as f:
-                        book = json.load(f)
-                    raw_entries = book.get("entries") if isinstance(book, dict) else None
-                    if isinstance(raw_entries, list) and 0 <= target_idx < len(raw_entries):
-                        item = raw_entries[target_idx]
-                        if entry.get("title"):
-                            item["comment" if "comment" in item else "name"] = str(entry["title"])
-                        if new_content is not None:
-                            item["content"] = new_content
-                        if new_keys:
-                            item["keys"] = new_keys
-                        tmp_path = f"{lore_path}.tmp"
-                        with open(tmp_path, "w", encoding="utf-8") as f:
-                            json.dump(book, f, indent=2, ensure_ascii=False)
-                            f.flush()
-                            os.fsync(f.fileno())
-                        os.replace(tmp_path, lore_path)
+                from sanctuary.tools import lorebook
+
+                book = lorebook.get_lorebook(prog_id, source_name, _programs_dir())
+                raw_entries = book.get("entries") if isinstance(book, dict) else None
+                entry_list = list(raw_entries.values()) if isinstance(raw_entries, dict) else raw_entries
+                if isinstance(entry_list, list) and 0 <= target_idx < len(entry_list):
+                    item = entry_list[target_idx]
+                    if entry.get("title"):
+                        item["comment" if "comment" in item else "name"] = str(entry["title"])
+                    if new_content is not None:
+                        item["content"] = new_content
+                    if new_keys:
+                        item["keys"] = new_keys
+                    lorebook.import_lorebook(prog_id, book, source_name, _programs_dir())
 
     def delete_entry(self, entry_id: str) -> bool:
-        if not entry_id.startswith("codex:journal:"):
-            return False
-        from sanctuary.tools import journals
-
-        jid = entry_id[len("codex:journal:") :]
-        pdir = _programs_dir()
-        if not os.path.isdir(pdir):
-            return False
-        for prog_id in sorted(os.listdir(pdir)):
-            if os.path.isdir(os.path.join(pdir, prog_id)):
-                if journals.delete_journal_entry(jid, prog_id):
-                    return True
         return False
 
 
@@ -977,9 +854,40 @@ class OasisAdapter:
         return False
 
 
+class SebileArtifactAdapter:
+    """Projects active Sebile working artifacts into Codex and writes block edits back to disk."""
+
+    def list_entries(self) -> list[dict[str, Any]]:
+        from sebile.artifacts import list_codex_artifacts
+
+        return list_codex_artifacts()
+
+    def get_entry(self, entry_id: str) -> dict[str, Any] | None:
+        if not str(entry_id or "").startswith("codex:artifact:"):
+            return None
+        from sebile.artifacts import get_codex_artifact
+
+        return get_codex_artifact(entry_id)
+
+    def put_entry(self, entry: dict[str, Any]) -> None:
+        if not str(entry.get("id") or "").startswith("codex:artifact:"):
+            return
+        from sebile.artifacts import write_codex_artifact_edit
+
+        write_codex_artifact_edit(entry)
+
+    def delete_entry(self, entry_id: str) -> bool:
+        if not str(entry_id or "").startswith("codex:artifact:"):
+            return False
+        from sebile.artifacts import delete_codex_artifact
+
+        return delete_codex_artifact(entry_id)
+
+
 def register_all_adapters() -> None:
-    """Register all 4 domain adapters with shell.codex."""
+    """Register all 5 domain adapters with shell.codex."""
     register_adapter_provider("browser", BrowserAdapter())
     register_adapter_provider("fediverse", FediverseAdapter())
     register_adapter_provider("sanctuary", SanctuaryAdapter())
     register_adapter_provider("oasis", OasisAdapter())
+    register_adapter_provider("sebile", SebileArtifactAdapter())

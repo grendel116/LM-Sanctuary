@@ -223,7 +223,7 @@ data:
     base: sanctuary:object_ember_brazier
     position:
     - -4.25
-    - 0.525
+    - 0.0
     - -4.25
     rotation_deg:
     - 0.0
@@ -238,7 +238,7 @@ data:
     base: sanctuary:object_ember_brazier
     position:
     - 4.25
-    - 0.525
+    - 0.0
     - -4.25
     rotation_deg:
     - 0.0
@@ -253,7 +253,7 @@ data:
     base: sanctuary:object_ember_brazier
     position:
     - -4.25
-    - 0.525
+    - 0.0
     - 4.25
     rotation_deg:
     - 0.0
@@ -268,7 +268,7 @@ data:
     base: sanctuary:object_ember_brazier
     position:
     - 4.25
-    - 0.525
+    - 0.0
     - 4.25
     rotation_deg:
     - 0.0

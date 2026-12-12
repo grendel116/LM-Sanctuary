@@ -10,7 +10,7 @@ SANCTUARY_DIR = PACKAGES_DIR / "sanctuary"
 if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
-from sanctuary.tools.coding_tools import http_probe  # noqa: E402
+from sebile.tools import http_probe  # noqa: E402
 
 
 class HttpProbeTests(unittest.TestCase):
@@ -44,12 +44,14 @@ class HttpProbeTests(unittest.TestCase):
         self.assertIn("MethodNotImplemented", out)
         self.assertFalse(out.startswith("Error:"))
 
-    def test_registered_in_web_band_and_tools_module(self):
-        from sanctuary.core import openhands_harness
+    def test_registered_in_clean_room_tools_and_sanctuary_module(self):
+        from sebile import tools as sebile_tools
         import sanctuary.tools.tools as tools_mod
 
-        openhands_harness.register_sanctuary_openhands_tools()
-        self.assertEqual(openhands_harness.HttpProbeTool.name, "http_probe")
+        sebile_tools.ensure_extensions_loaded()
+        spec = sebile_tools.get_tool_spec("http_probe")
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.name, "http_probe")
         self.assertTrue(callable(getattr(tools_mod, "http_probe", None)))
 
 

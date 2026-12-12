@@ -6,7 +6,7 @@ from flask import Blueprint, Response, jsonify
 
 import sanctuary.state as st
 import sanctuary.variables.settings as vs
-from sanctuary.runners.program import get_active_program, get_active_session, get_active_user
+from sebile.runner import get_active_program, get_active_session, get_active_user
 
 health_bp = Blueprint("health_bp", __name__)
 
@@ -28,7 +28,7 @@ def get_runtime_config():
         active_user = request_user_fallback()
 
     from sanctuary.core.mood_inversion import get_program_mood_metadata
-    from sanctuary.runners.program import _load_settings
+    from sebile.runner import _load_settings
 
     settings = _load_settings()
     return jsonify({
@@ -48,7 +48,7 @@ def get_runtime_config():
 
 def request_user_fallback():
     from flask import request
-    from sanctuary.runners.program import get_active_user
+    from sebile.runner import get_active_user
     if request.authorization and get_active_user() == "builder":
         return request.authorization.username
     return None

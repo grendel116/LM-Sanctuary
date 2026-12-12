@@ -21,6 +21,10 @@ ddgs
 musicbrainzngs
 pywebview
 faster-whisper
+pycrdt
+flask-sock
+websockets
+pytest
 torch
 torchvision
 torchaudio
@@ -43,6 +47,3 @@ opencv-python-headless
 piexif
 dill
 matplotlib
-openhands-sdk
-openhands-tools
-openhands-agent-server

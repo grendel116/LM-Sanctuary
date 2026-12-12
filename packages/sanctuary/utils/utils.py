@@ -8,7 +8,6 @@ import uuid
 from pathlib import Path
 
 import sanctuary.tools.tools as tools
-from sanctuary.runners.program import get_active_program
 
 # Constants
 VECTOR_QUERY_MESSAGES = 2
@@ -318,7 +317,7 @@ def _get_databank_contexts(query_text: str) -> tuple[str, object]:
         return "", None
 
     try:
-        from sanctuary.core.skills.vectorized_databank.databank import DataBankManager, get_embedding_model
+        from sanctuary.skills.vectorized_databank.databank import DataBankManager, get_embedding_model
         db = DataBankManager()
         if not db._load_data(db.db_path).get("chunks"):
             return "", None
@@ -473,6 +472,7 @@ def _execute_emulated_tool(tool_name: str, args_str: str) -> tuple[dict, str]:
 
 def _get_safe_local_path(image_url: str, program_id: str = None) -> str | None:
     """Converts an image URL into a safe relative local path for active workspace."""
+    from sebile.runner import get_active_program
     if not image_url or "/images/" not in image_url:
         return None
 
@@ -694,7 +694,7 @@ def extract_uploaded_file_content(file_path: str | Path, max_chars: int = 8000) 
             content = "\n\n".join(extracted_pages)[:max_chars]
             if len(content.strip()) < 80:
                 try:
-                    from sanctuary.core import v1_client
+                    from shell import v1_client
                     ocr_md = v1_client.convert_document(str(p), filename)
                     if ocr_md:
                         content = ocr_md[:max_chars]
@@ -709,7 +709,7 @@ def extract_uploaded_file_content(file_path: str | Path, max_chars: int = 8000) 
 
     if ext in {".docx", ".pptx", ".xlsx"}:
         try:
-            from sanctuary.core import v1_client
+            from shell import v1_client
             converted = v1_client.convert_document(str(p), filename)
             if converted:
                 snippet = converted[:max_chars]

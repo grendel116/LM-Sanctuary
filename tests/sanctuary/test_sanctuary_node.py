@@ -1,6 +1,7 @@
 """Phase 1 verification suite for the relocated sanctuary/ Blueprints and web/ static serving."""
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -25,8 +26,8 @@ if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
 import sanctuary.variables.settings as vs
-import sanctuary.runners.program as rp
-import sanctuary.runners.runner as rr
+import sebile.runner as rp
+import sebile.runner as rr
 import sanctuary.core.program_config as cpc
 import sanctuary.core.mood_inversion as cmi
 from sanctuary.utils.utils import _get_safe_local_path
@@ -34,7 +35,9 @@ from sanctuary.utils.utils import _get_safe_local_path
 
 def verify_default_paths_and_guardrails():
     assert os.path.normpath(vs.WEB_DIR) == os.path.normpath(REPO_ROOT / "dist" / "web"), vs.WEB_DIR
-    assert os.path.normpath(vs.PROGRAMS_DIR) == os.path.normpath(SANCTUARY_DIR / "core" / "programs"), vs.PROGRAMS_DIR
+    # shell.paths, not vs.PROGRAMS_DIR: other test modules reassign vs.PROGRAMS_DIR at import time.
+    from shell.paths import SANCTUARY_PROGRAMS_DIR
+    assert os.path.normpath(SANCTUARY_PROGRAMS_DIR) == os.path.normpath(REPO_ROOT / "data" / "sanctuary" / "programs"), SANCTUARY_PROGRAMS_DIR
     if not os.getenv("COMFYUI_DIR"):
         assert os.path.normpath(vs.COMFYUI_DIR) == os.path.normpath(REPO_ROOT.parent / "ComfyUI"), vs.COMFYUI_DIR
 
@@ -78,79 +81,85 @@ def verify_default_paths_and_guardrails():
         assert (explicit_console["creationflags"] & subprocess.CREATE_NO_WINDOW) == 0
 
 
-verify_default_paths_and_guardrails()
-
-# Isolate storage into a clean temp workspace before importing state / app
-TMPDIR = tempfile.mkdtemp(prefix="sanctuary_p1_")
-TMP_SANCTUARY = Path(TMPDIR) / "sanctuary"
-TMP_PROGS = TMP_SANCTUARY / "core" / "programs"
-TMP_VARS = TMP_SANCTUARY / "variables"
-TMP_FEDIVERSE_VARS = Path(TMPDIR) / "fediverse" / "variables"
-TMP_PROGS.mkdir(parents=True, exist_ok=True)
-TMP_VARS.mkdir(parents=True, exist_ok=True)
-TMP_FEDIVERSE_VARS.mkdir(parents=True, exist_ok=True)
-
-for pid, pname, accent in (("sebile", "Sebile", "#85b9eb"), ("aria", "Aria", "#f472b6")):
-    pdir = TMP_PROGS / pid
-    (pdir / "sessions").mkdir(parents=True, exist_ok=True)
-    (pdir / "portraits").mkdir(parents=True, exist_ok=True)
-    card = {
-        "spec": "chara_card_v3",
-        "data": {
-            "name": pname,
-            "description": f"{pname} desc",
-            "personality": "calm",
-            "scenario": "sanctuary",
-            "first_mes": f"Hello from {pname}.",
-            "system_prompt": "",
-            "post_history_instructions": "",
-            "extensions": {
-                "sanctuary": {
-                    "program_id": pid,
-                    "story_mode": False,
-                    "image_details": {"positive": "", "negative": ""},
-                }
-            },
-        },
-    }
-    (pdir / f"{pid}.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
-    (pdir / "theme.json").write_text(json.dumps({"primary_accent": accent}), encoding="utf-8")
-
-legacy_settings = {
-    "active_program": "aria",
-    "active_session": "default",
-    "active_user": "builder",
-    "folders": [str(REPO_ROOT / "packages" / "sanctuary" / "core" / "programs" / "sebile")],
-}
-(TMP_VARS / "project_settings.json").write_text(json.dumps(legacy_settings), encoding="utf-8")
-
-import shell.paths as _paths
-_paths.FEDIVERSE_VARIABLES_DIR = TMP_FEDIVERSE_VARS
-vs.BASE_DIR = str(TMP_SANCTUARY)
-vs.VARIABLES_DIR = str(TMP_VARS)
-vs.PROGRAMS_DIR = str(TMP_PROGS)
-rp.PARENT_DIR = str(TMP_SANCTUARY)
-rp._settings_cache = None
-rp._settings_mtime = 0.0
-rr.project_root = TMP_SANCTUARY
-rr.PROGRAMS_DIR = TMP_PROGS
-cpc.PROGRAMS_DIR = str(TMP_PROGS)
-cmi.PROGRAMS_DIR = str(TMP_PROGS)
-
-import sanctuary.state as st
-st.base_dir = TMP_SANCTUARY
-st.project_root = Path(TMPDIR)
-st.env_path = Path(TMPDIR) / ".env"
-from shell.vault import social_vault
-social_vault.DATA_DIR = TMP_SANCTUARY / "data" / "social_vault"
-
-import shell.app as app_mod
-
-os.environ.pop("AUTH_USER", None)
-os.environ.pop("AUTH_PASS", None)
-
-
 def run_tests():
+    verify_default_paths_and_guardrails()
+
+    # Isolate storage into a clean temp workspace before importing state / app
+    TMPDIR = tempfile.mkdtemp(prefix="sanctuary_p1_")
+    TMP_SANCTUARY = Path(TMPDIR) / "sanctuary"
+    TMP_PROGS = TMP_SANCTUARY / "core" / "programs"
+    TMP_VARS = TMP_SANCTUARY / "variables"
+    TMP_FEDIVERSE_VARS = Path(TMPDIR) / "fediverse" / "variables"
+    TMP_PROGS.mkdir(parents=True, exist_ok=True)
+    TMP_VARS.mkdir(parents=True, exist_ok=True)
+    TMP_FEDIVERSE_VARS.mkdir(parents=True, exist_ok=True)
+
+    for pid, pname, accent in (("sebile", "Sebile", "#85b9eb"), ("aria", "Aria", "#f472b6")):
+        pdir = TMP_PROGS / pid
+        (pdir / "sessions").mkdir(parents=True, exist_ok=True)
+        (pdir / "portraits").mkdir(parents=True, exist_ok=True)
+        card = {
+            "spec": "chara_card_v3",
+            "data": {
+                "name": pname,
+                "description": f"{pname} desc",
+                "personality": "calm",
+                "scenario": "sanctuary",
+                "first_mes": f"Hello from {pname}.",
+                "system_prompt": "",
+                "post_history_instructions": "",
+                "extensions": {
+                    "sanctuary": {
+                        "program_id": pid,
+                        "story_mode": False,
+                        "image_details": {"positive": "", "negative": ""},
+                    }
+                },
+            },
+        }
+        (pdir / f"{pid}.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
+        (pdir / "theme.json").write_text(json.dumps({"primary_accent": accent}), encoding="utf-8")
+
+    legacy_settings = {
+        "active_program": "aria",
+        "active_session": "default",
+        "active_user": "builder",
+        "folders": [str(REPO_ROOT / "packages" / "sanctuary" / "core" / "programs" / "sebile")],
+    }
+    (TMP_VARS / "project_settings.json").write_text(json.dumps(legacy_settings), encoding="utf-8")
+
+    import shell.paths as _paths
+    import sanctuary.state as st
+    from shell.vault import social_vault
+    import shell.app as app_mod
+
+    with contextlib.ExitStack() as _env_stack:
+        _env_stack.enter_context(mock.patch.object(_paths, "FEDIVERSE_VARIABLES_DIR", TMP_FEDIVERSE_VARS))
+        _env_stack.enter_context(mock.patch.object(vs, "BASE_DIR", str(TMP_SANCTUARY)))
+        _env_stack.enter_context(mock.patch.object(vs, "PROJECT_SETTINGS_PATH", str(TMP_VARS / "project_settings.json")))
+        _env_stack.enter_context(mock.patch.object(vs, "PROGRAMS_DIR", str(TMP_PROGS)))
+        _env_stack.enter_context(mock.patch.object(rp, "PARENT_DIR", str(TMP_SANCTUARY)))
+        _env_stack.enter_context(mock.patch.object(rp, "_settings_cache", None))
+        _env_stack.enter_context(mock.patch.object(rp, "_settings_mtime", 0.0))
+        _env_stack.enter_context(mock.patch.object(rr, "project_root", TMP_SANCTUARY))
+        _env_stack.enter_context(mock.patch.object(rr, "PROGRAMS_DIR", TMP_PROGS))
+        _env_stack.enter_context(mock.patch.object(cpc, "PROGRAMS_DIR", str(TMP_PROGS)))
+        _env_stack.enter_context(mock.patch.object(cpc, "USER_PROFILES_DIR", str(TMP_VARS / "user_profiles")))
+        _env_stack.enter_context(mock.patch.object(cmi, "PROGRAMS_DIR", str(TMP_PROGS)))
+        _env_stack.enter_context(mock.patch.object(st, "base_dir", TMP_SANCTUARY))
+        _env_stack.enter_context(mock.patch.object(st, "project_root", Path(TMPDIR)))
+        _env_stack.enter_context(mock.patch.object(st, "env_path", Path(TMPDIR) / ".env"))
+        _env_stack.enter_context(mock.patch.object(social_vault, "DATA_DIR", TMP_SANCTUARY / "data" / "social_vault"))
+
+        os.environ.pop("AUTH_USER", None)
+        os.environ.pop("AUTH_PASS", None)
+        try:
+            _run_node_suite_body(TMPDIR, TMP_SANCTUARY, TMP_PROGS, TMP_VARS, _paths, st, social_vault, app_mod)
+        finally:
+            shutil.rmtree(TMPDIR, ignore_errors=True)
+
+
+def _run_node_suite_body(TMPDIR, TMP_SANCTUARY, TMP_PROGS, TMP_VARS, _paths, st, social_vault, app_mod):
     # Test _migrate_legacy_folders remaps <REPO_ROOT>/core/programs/... -> <PARENT_DIR>/core/programs/...
     stale_path = os.path.normpath(os.path.join(os.path.dirname(str(TMP_SANCTUARY)), "core", "programs", "aria"))
     os.makedirs(os.path.dirname(stale_path), exist_ok=True)
@@ -670,7 +679,4 @@ def run_tests():
 
 
 if __name__ == "__main__":
-    try:
-        run_tests()
-    finally:
-        shutil.rmtree(TMPDIR, ignore_errors=True)
+    run_tests()

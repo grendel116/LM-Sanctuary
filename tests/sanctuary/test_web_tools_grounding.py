@@ -12,7 +12,7 @@ if str(PACKAGES_DIR) not in sys.path:
 
 class TestWebToolsGrounding(unittest.TestCase):
     def test_resolve_turn_webpage_urls_and_followup_recovery(self):
-        from sanctuary.runners.runner import _resolve_turn_webpage_urls
+        from sebile.runner import _resolve_turn_webpage_urls
 
         history = [
             {
@@ -50,7 +50,7 @@ class TestWebToolsGrounding(unittest.TestCase):
         )
 
     def test_web_browsing_keyword_match(self):
-        from sanctuary.core.skill_retriever import _keyword_match, _get_skill_registry
+        from sebile.skill_retriever import _keyword_match, _get_skill_registry
 
         records = {r["name"]: r for r in _get_skill_registry()}
         self.assertIn("web_browsing", records)
@@ -114,7 +114,7 @@ class TestWebToolsGrounding(unittest.TestCase):
         self.assertIn("# WEB & RESEARCH GROUNDING DIRECTIVE", joined)
 
     def test_cloud_gear_escalation_for_urgency_upset_complexity_and_accuracy(self):
-        from sanctuary.runners.runner import _assess_cloud_gear_escalation
+        from sebile.runner import _assess_cloud_gear_escalation
 
         # Upset / urgency / error correction -> deep
         self.assertEqual(
@@ -172,9 +172,12 @@ class TestWebToolsGrounding(unittest.TestCase):
         import json
         import os
         import tempfile
-        from sanctuary.core import program_config, v1_client
+        from sanctuary.core import program_config
+        from shell import v1_client
         from sanctuary.tools.tools import list_tools
-        from sanctuary.core.openhands_harness import compute_disabled_project_skills as _compute_disabled_project_skills
+        from sebile.runner import _is_cloud_baton_downshift_error
+        from sebile.skill_retriever import resolve_program_context
+        from sebile.types import ProgramPayload
         from sanctuary.adapters.history_adapters import _extract_retrieval_query
 
         # 1. Inference Co-op role-slot resolution (normal, sensitive/TEE, vision, custom override)
@@ -182,7 +185,7 @@ class TestWebToolsGrounding(unittest.TestCase):
             "greenpt_api_key": "sk-coop",
             "greenpt_base_url": "https://gateway.inference.coop/v1",
             "routing_policy": "auto",
-            "openhands_model": "glm-5.3",
+            "sebile_model": "glm-5.3",
         }
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
             json.dump(coop_cfg, tmp)
@@ -200,17 +203,12 @@ class TestWebToolsGrounding(unittest.TestCase):
                 self.assertEqual(v1_client.resolve_v1_tier_model("vision", has_vision=True, sensitive=True), "deepseek-flash-tee")
                 self.assertTrue(v1_client.supports_systemone())
 
-                # Inference Co-op private_tee keeps deep, fast (Tinfoil low gear), vision, and subagents strictly on TEE aliases
-                from sanctuary.core import openhands_harness as _oh
-
+                # Inference Co-op private_tee keeps deep, fast (Tinfoil low gear), and vision strictly on TEE aliases
                 with open(tmp_path, "w", encoding="utf-8") as f:
                     json.dump({**coop_cfg, "routing_policy": "private_tee"}, f)
-                oh_tee = _oh.resolve_v1_config(model="auto", settings_path=tmp_path)
-                self.assertEqual(oh_tee["raw_model"], "glm-tee")
-                self.assertEqual(oh_tee["fast_litellm_model"], "openai/tinfoil/gpt-oss-120b")
-                self.assertEqual(oh_tee["vision_litellm_model"], "openai/deepseek-flash-tee")
-                oh_tee_sub = _oh.resolve_v1_config(model="auto", subagent="researcher", settings_path=tmp_path)
-                self.assertEqual(oh_tee_sub["raw_model"], "tinfoil/gpt-oss-120b")
+                self.assertEqual(v1_client.resolve_v1_tier_model("deep"), "glm-tee")
+                self.assertEqual(v1_client.resolve_v1_tier_model("fast"), "tinfoil/gpt-oss-120b")
+                self.assertEqual(v1_client.resolve_v1_tier_model("vision", has_vision=True), "deepseek-flash-tee")
                 # Metis is strictly skipped under private_tee
                 with patch("requests.post") as m_skip_metis:
                     self.assertIsNone(v1_client.systemone_decide("state", {"q": {"type": "noul"}}))
@@ -222,16 +220,13 @@ class TestWebToolsGrounding(unittest.TestCase):
                 self.assertEqual(v1_client.resolve_v1_tier_model("deep"), "regolo/apertus-70b")
                 self.assertEqual(v1_client.resolve_v1_tier_model("fast"), "regolo/mistral-small-4-119b")
                 self.assertEqual(v1_client.resolve_v1_tier_model("vision", has_vision=True), "regolo/gemma4-31b")
-                oh_zdr = _oh.resolve_v1_config(model="auto", settings_path=tmp_path)
-                self.assertEqual(oh_zdr["raw_model"], "regolo/apertus-70b")
-                self.assertEqual(oh_zdr["fast_litellm_model"], "openai/regolo/mistral-small-4-119b")
                 self.assertIsNone(v1_client.systemone_decide("state", {"q": {"type": "noul"}}))
 
-                # LiteLLM BudgetExceeded & offline ConnectionError trigger downshift, while 401/500 fail loud
-                self.assertTrue(_oh._is_cloud_baton_downshift_error("HTTP 400: Budget has been exceeded! Max budget: 15.0"))
-                self.assertTrue(_oh._is_cloud_baton_downshift_error("APIConnectionError: [Errno 11001] getaddrinfo failed"))
-                self.assertFalse(_oh._is_cloud_baton_downshift_error("APIError status_code=401: invalid api key"))
-                self.assertFalse(_oh._is_cloud_baton_downshift_error("APIError status_code=500: internal server error"))
+                # BudgetExceeded & offline ConnectionError trigger downshift, while 401/500 fail loud
+                self.assertTrue(_is_cloud_baton_downshift_error("HTTP 400: Budget has been exceeded! Max budget: 15.0"))
+                self.assertTrue(_is_cloud_baton_downshift_error("APIConnectionError: [Errno 11001] getaddrinfo failed"))
+                self.assertFalse(_is_cloud_baton_downshift_error("APIError status_code=401: invalid api key"))
+                self.assertFalse(_is_cloud_baton_downshift_error("APIError status_code=500: internal server error"))
                 v1_client.clear_quota_cooldown()
 
                 # Dedicated /v1/images/generations (`regolo/qwen-image`) + alias separation from generate_local_image
@@ -272,8 +267,8 @@ class TestWebToolsGrounding(unittest.TestCase):
                     patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.36, "casual": 0.31}),
                     patch("sanctuary.core.transmission.has_explicit_coding_action", return_value=False),
                     patch("requests.post", return_value=metis_resp),
-                    patch("sanctuary.core.v1_client.is_v1_enabled", return_value=True),
-                    patch("sanctuary.core.v1_client.supports_systemone", return_value=True),
+                    patch("shell.v1_client.is_v1_enabled", return_value=True),
+                    patch("shell.v1_client.supports_systemone", return_value=True),
                 ):
                     tc = TransmissionController(utterance="Check why the pool shader flickers", routing_policy="auto")
                     self.assertTrue(tc.coding_engaged)
@@ -300,7 +295,7 @@ class TestWebToolsGrounding(unittest.TestCase):
                         "greenpt_api_key": "sk-regolo",
                         "greenpt_base_url": "https://api.regolo.ai/v1",
                         "routing_policy": "auto",
-                        "openhands_model": "apertus-70b",
+                        "sebile_model": "apertus-70b",
                         "cloud_fast_model": "qwen3.5-122b",
                         "cloud_vision_model": "gemma4-31b",
                     }, f)
@@ -314,7 +309,7 @@ class TestWebToolsGrounding(unittest.TestCase):
                         "greenpt_api_key": "sk-regolo",
                         "greenpt_base_url": "https://api.regolo.ai/v1",
                         "routing_policy": "private_tee",
-                        "openhands_model": "apertus-70b",
+                        "sebile_model": "apertus-70b",
                         "cloud_fast_model": "qwen3.5-122b",
                         "cloud_vision_model": "gemma4-31b",
                     }, f)
@@ -345,18 +340,22 @@ class TestWebToolsGrounding(unittest.TestCase):
         self.assertNotIn("music", q)
         self.assertIn("What do you think of this?", q)
 
-        # 4. OpenHands project skill scoping
-        repo_root = str(SANCTUARY_DIR.parents[1])
-        disabled_py = _compute_disabled_project_skills(repo_root, "Fix python runner bug", "packages/sanctuary/runners/runner.py")
-        self.assertIn("browser-extensions", disabled_py)
-        self.assertIn("modern-web-guidance", disabled_py)
-        self.assertNotIn("sanctuary-architecture", disabled_py)
+        # 4. Sebile ProgramPayload project skill scoping
+        py_payload = ProgramPayload(
+            id="sebile-py",
+            skills=["sanctuary-architecture"],
+            allowed_tools=["file_editor"],
+        )
+        compiled_ctx = resolve_program_context(py_payload, strict=True)
+        self.assertIn("sanctuary-architecture", compiled_ctx)
+        self.assertNotIn("browser-extensions", compiled_ctx)
+        self.assertNotIn("modern-web-guidance", compiled_ctx)
 
     def test_v1_models_discovery_and_loud_400_error(self):
         import json
         import os
         import tempfile
-        from sanctuary.core import v1_client
+        from shell import v1_client
 
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
             json.dump({"v1_api_key": "sk-test", "v1_base_url": "https://api.example.com/v1", "routing_policy": "auto"}, tmp)

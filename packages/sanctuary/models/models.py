@@ -32,7 +32,11 @@ def fetch_local_models(force_refresh=False) -> list:
                 # Filter out embedding models
                 if "embed" in model_id_lower or "nomic" in model_id_lower:
                     continue
-                display_name = model_id.split("/")[-1] if "/" in model_id else model_id
+                display_name = str(model_id).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                for ext in (".gguf", ".bin", ".safetensors"):
+                    if display_name.lower().endswith(ext):
+                        display_name = display_name[: -len(ext)]
+                        break
                 local_models.append({"value": model_id, "label": f"{display_name} (Local)"})
         _local_models_cache = local_models
         _last_fetch_time = now

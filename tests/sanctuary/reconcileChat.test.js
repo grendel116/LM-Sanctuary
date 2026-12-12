@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { installMockDom } from '#mocks/mockDom.js';
 import {
   LIVE_ROW_SELECTOR,
+  formatHarnessModelLabel,
   formatToolLogDescriptor,
   highlightSlashCommands,
   pairToolCalls,
@@ -259,7 +260,7 @@ test('renderHarnessState appears inside the live activity log card', () => {
     assert.equal(card.querySelector('.ag-timer-text')?.textContent, 'Planning...');
     assert.equal(
       card.querySelector('.harness-state-entry .ag-log-target')?.textContent,
-      'local-model.gguf'
+      'local-model'
     );
     const entry = card.querySelector('.harness-state-entry');
     assert.equal(entry.querySelector('.ag-log-action')?.textContent, '');
@@ -295,17 +296,17 @@ test('renderHarnessState appears inside the live activity log card', () => {
   }
 });
 
-test('renderLiveToolLogs formats OpenHands file_editor, terminal, and task sub-steps', () => {
+test('renderLiveToolLogs formats Sebile file_editor, terminal, and task sub-steps', () => {
   const dom = installMockDom();
   try {
     const bubble = dom.document.createElement('div');
     bubble.className = 'message program';
 
     renderLiveToolLogs(bubble, [
-      { id: 'oh_1', name: 'openhands:file_editor', args: { command: 'view', path: 'sanctuary/tools/openhands_job.py', view_range: [1, 40] }, status: 'done', duration: 0.3 },
-      { id: 'oh_2', name: 'openhands:file_editor', args: { command: 'str_replace', path: 'sanctuary/tools/openhands_job.py', old_str: 'a\nb', new_str: 'x\ny\nz' }, status: 'done', duration: 0.4 },
-      { id: 'oh_3', name: 'openhands:terminal', args: { command: 'pytest -q' }, status: 'done', duration: 1.2 },
-      { id: 'oh_4', name: 'openhands:task', args: { subagent_type: 'verifier', description: 'Run smoke tests' }, status: 'running' },
+      { id: 'oh_1', name: 'sebile:file_editor', args: { command: 'view', path: 'sanctuary/tools/worker_job.py', view_range: [1, 40] }, status: 'done', duration: 0.3 },
+      { id: 'oh_2', name: 'sebile:file_editor', args: { command: 'str_replace', path: 'sanctuary/tools/worker_job.py', old_str: 'a\nb', new_str: 'x\ny\nz' }, status: 'done', duration: 0.4 },
+      { id: 'oh_3', name: 'sebile:terminal', args: { command: 'pytest -q' }, status: 'done', duration: 1.2 },
+      { id: 'oh_4', name: 'sebile:task', args: { subagent_type: 'verifier', description: 'Run smoke tests' }, status: 'running' },
     ]);
 
     const card = bubble.querySelector('details.antigravity-logs-card');
@@ -315,7 +316,7 @@ test('renderLiveToolLogs formats OpenHands file_editor, terminal, and task sub-s
     const targets = Array.from(bubble.querySelectorAll('.ag-log-target')).map((el) => el.textContent);
     const suffixes = Array.from(bubble.querySelectorAll('.ag-log-suffix')).map((el) => el.textContent);
     assert.deepEqual(actions, ['Analyzed', 'Subagent', 'Edited', 'Ran']);
-    assert.ok(targets[0].includes('openhands_job.py'));
+    assert.ok(targets[0].includes('worker_job.py'));
     assert.equal(targets[1], 'verifier: Run smoke tests');
     assert.ok(targets[3].includes('pytest -q'));
     assert.ok(suffixes.some((d) => d.includes('#L1-40')));
@@ -629,7 +630,7 @@ test('ToolApprovalCard renders interactive choice buttons when ask_user escalate
     const card = createToolApprovalCard({
       callId: 'choice_99',
       kind: 'choice',
-      toolName: 'openhands:ask_user',
+      toolName: 'sebile:ask_user',
       details: 'Which cooperative forge should we push to?',
       options: ['Codeberg', 'Self-hosted Forgejo'],
       onResolved: (st) => {
@@ -656,7 +657,7 @@ test('ToolApprovalCard renders interactive choice buttons when ask_user escalate
     const termCard = createToolApprovalCard({
       callId: 'term_42',
       kind: 'approval',
-      toolName: 'openhands:terminal',
+      toolName: 'sebile:terminal',
       details: JSON.stringify({ command: 'pytest -q', kind: 'TerminalAction' }),
     });
     assert.equal(termCard.querySelector('.tool-approval-name')?.textContent, 'Terminal');
@@ -668,7 +669,7 @@ test('ToolApprovalCard renders interactive choice buttons when ask_user escalate
   }
 });
 
-test('renderLiveToolLogs formats grep, glob, invoke_skill, sed, and strips openhands: prefix', () => {
+test('renderLiveToolLogs formats grep, glob, invoke_skill, sed, and strips sebile: prefix', () => {
   const dom = installMockDom();
   try {
     const bubble = dom.document.createElement('div');
@@ -693,7 +694,7 @@ test('renderLiveToolLogs formats grep, glob, invoke_skill, sed, and strips openh
       },
       {
         id: 'sk1',
-        name: 'openhands:invoke_skill',
+        name: 'sebile:invoke_skill',
         args: { name: 'sanctuary-architecture' },
         status: 'done',
         duration: 0.04,
@@ -714,7 +715,7 @@ test('renderLiveToolLogs formats grep, glob, invoke_skill, sed, and strips openh
       },
     ]);
 
-    assert.doesNotMatch(bubble.textContent, /openhands:/i);
+    assert.doesNotMatch(bubble.textContent, /sebile:/i);
     const actions = Array.from(bubble.querySelectorAll('.ag-log-action')).map((el) => el.textContent);
     const targets = Array.from(bubble.querySelectorAll('.ag-log-target')).map((el) => el.textContent);
     const suffixes = Array.from(bubble.querySelectorAll('.ag-log-suffix')).map((el) => el.textContent);
@@ -741,11 +742,11 @@ test('renderLiveToolLogs renders file-type badges and single-line terminal summa
     bubble.className = 'message program';
 
     renderLiveToolLogs(bubble, [
-      { id: 'f1', name: 'openhands:file_editor', phase: 'Implementing', args: { command: 'view', path: 'web/queries/threads.js', view_range: [1, 140] }, status: 'done', duration: 0.2 },
-      { id: 'f2', name: 'openhands:file_editor', phase: 'Implementing', args: { command: 'view', path: 'sanctuary/routes/social_bridge.py', view_range: [1, 110] }, status: 'done', duration: 0.2 },
+      { id: 'f1', name: 'sebile:file_editor', phase: 'Implementing', args: { command: 'view', path: 'web/queries/threads.js', view_range: [1, 140] }, status: 'done', duration: 0.2 },
+      { id: 'f2', name: 'sebile:file_editor', phase: 'Implementing', args: { command: 'view', path: 'sanctuary/routes/social_bridge.py', view_range: [1, 110] }, status: 'done', duration: 0.2 },
       {
         id: 'c1',
-        name: 'openhands:terminal',
+        name: 'sebile:terminal',
         phase: 'Implementing',
         args: { command: 'Select-String -Path C:\\LLM\\LM-Sanctuary\\sanctuary\\state.py -Pattern "SANCTUARY_DIR|base_dir" | ForEach-Object { $_.Line }' },
         status: 'done',
@@ -959,7 +960,7 @@ test('renderLiveToolLogs renders red and green diff lines for file_editor edits'
     renderLiveToolLogs(bubble, [
       {
         id: 'edit_diff_1',
-        name: 'openhands:file_editor',
+        name: 'sebile:file_editor',
         phase: 'Implementing',
         args: {
           command: 'str_replace',
@@ -1006,13 +1007,13 @@ test('MessageRow summarizes oasis.cli commands, ls flag paths, bounded file_edit
   );
 
   const boundedRead = formatToolLogDescriptor({
-    name: 'openhands:file_editor',
+    name: 'sebile:file_editor',
     status: 'done',
-    args: { command: 'view', path: 'packages/sanctuary/core/openhands_harness.py' },
+    args: { command: 'view', path: 'packages/sebile/runner.py' },
     response: '[Whole-file view bounded to 80 lines of 5450; pass view_range [81, 160] to continue.]\n1\t"""...',
   });
   assert.equal(boundedRead.action, 'Analyzed');
-  assert.equal(boundedRead.target, 'openhands_harness.py');
+  assert.equal(boundedRead.target, 'runner.py');
   assert.equal(boundedRead.suffix, ' #L1-80');
 
   const bodyDesc = formatToolLogDescriptor({
@@ -1023,4 +1024,16 @@ test('MessageRow summarizes oasis.cli commands, ls flag paths, bounded file_edit
   });
   assert.equal(bodyDesc.action, 'Embodied');
   assert.equal(bodyDesc.target, 'wade_in_pool (sebile_01)');
+});
+
+test('formatHarnessModelLabel strips filesystem paths and weight extensions while keeping Cloud provider prefixes', () => {
+  assert.equal(
+    formatHarnessModelLabel(
+      'C:\\LLM\\LM-Sanctuary\\data\\sanctuary\\models\\llm\\Huihui-Qwen3.8-27B-abliterated-Q5_K.gguf'
+    ),
+    'Huihui-Qwen3.8-27B-abliterated-Q5_K'
+  );
+  assert.equal(formatHarnessModelLabel('openai/greenpt/glm-5.3'), 'greenpt/glm-5.3');
+  assert.equal(formatHarnessModelLabel('greenpt/glm-5.3'), 'greenpt/glm-5.3');
+  assert.equal(formatHarnessModelLabel('/models/Qwen3.safetensors'), 'Qwen3');
 });

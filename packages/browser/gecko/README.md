@@ -10,16 +10,16 @@ This directory overlays stock Mozilla **Firefox ESR 153** (`FIREFOX_153_7_0esr_R
 
 | Mode | Command | Purpose |
 | :--- | :--- | :--- |
-| Template verification | `python browser-desktop/bootstrap_gecko.py --verify-templates` | Validates `upstream.json`, branding, actor security gates, and packaging templates. |
-| Fast Artifact build | `python browser-desktop/bootstrap_gecko.py --mode artifact` | Downloads prebuilt Gecko binaries and compiles LM-Sanctuary's chrome & branding into `omni.ja`. |
-| Full Gecko release | `python browser-desktop/bootstrap_gecko.py --mode gecko` | Compiles C++ / Rust `libxul` (`MOZ_APP_VENDOR=LMSanctuary`, `MOZ_APP_NAME=lm-sanctuary`). |
+| Template verification | `python packages/browser/gecko/bootstrap_gecko.py --verify-templates` | Validates `upstream.json`, branding, actor security gates, and packaging templates. |
+| Fast Artifact build | `python packages/browser/gecko/bootstrap_gecko.py --mode artifact` | Downloads prebuilt Gecko binaries and compiles LM-Sanctuary's chrome & branding into `omni.ja`. |
+| Full Gecko release | `python packages/browser/gecko/bootstrap_gecko.py --mode gecko` | Compiles C++ / Rust `libxul` (`MOZ_APP_VENDOR=LMSanctuary`, `MOZ_APP_NAME=lm-sanctuary`). |
 
 - **Windows**: Run inside MozillaBuild bash shell (for `artifact` or `gecko` compilation).
 - **Linux**: Ensure `python3`, `git`, `dpkg-buildpackage`, `debhelper`, and `rpmbuild` (plus optional `appimagetool`) are installed.
 
 ## KeePassXC-Browser Integration
 
-Because LM-Sanctuary sets its own Gecko vendor and Linux profile directory (`LMSanctuary` / `.lm-sanctuary`), `browser-desktop/keepassxc_nmh.py` automatically discovers an existing KeePassXC proxy (`keepassxc-proxy`) and registers `org.keepassxc.keepassxc_browser` (`keepassxc-browser@keepassxc.org`):
+Because LM-Sanctuary sets its own Gecko vendor and Linux profile directory (`LMSanctuary` / `.lm-sanctuary`), `packages/browser/gecko/keepassxc_nmh.py` automatically discovers an existing KeePassXC proxy (`keepassxc-proxy`) and registers `org.keepassxc.keepassxc_browser` (`keepassxc-browser@keepassxc.org`):
 
 - **Windows**: `HKCU\Software\LMSanctuary\NativeMessagingHosts\org.keepassxc.keepassxc_browser` -> `%APPDATA%\LMSanctuary\NativeMessagingHosts\org.keepassxc.keepassxc_browser.json`
 - **Linux**: `~/.lm-sanctuary/native-messaging-hosts/org.keepassxc.keepassxc_browser.json`
@@ -28,9 +28,9 @@ Because LM-Sanctuary sets its own Gecko vendor and Linux profile directory (`LMS
 
 - **Windows (`.zip` & optional NSIS `.exe`):**
   ```powershell
-  powershell -ExecutionPolicy Bypass -File browser-desktop/packaging/package_windows.ps1 -Mode gecko
+  powershell -ExecutionPolicy Bypass -File packages/browser/gecko/packaging/package_windows.ps1 -Mode gecko
   ```
 - **Linux (`.deb`, `.rpm`, `.AppImage`):**
   ```bash
-  ./browser-desktop/packaging/package_linux.sh browser-desktop/build/firefox/objdir-sanctuary-gecko/dist/lm-sanctuary-*.tar.xz 2.0.0 1
+  ./packages/browser/gecko/packaging/package_linux.sh data/browser/gecko-build/firefox/objdir-sanctuary-gecko/dist/lm-sanctuary-*.tar.xz 2.0.0 1
   ```

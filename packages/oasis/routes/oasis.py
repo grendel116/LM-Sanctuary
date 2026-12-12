@@ -19,12 +19,13 @@ import requests
 import yaml
 from flask import Blueprint, Response, jsonify, request
 
-from shell.paths import OASIS_DATA_DIR, OASIS_DIR
+from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR
 from oasis.record_io import plugin_record_path
 
 oasis_bp = Blueprint("oasis", __name__, url_prefix="/api/oasis")
 
-PLUGINS_DIR = OASIS_DIR / "plugins"
+# Module attributes (not default args) so callers/tests can redirect them; functions read them at call time.
+PLUGINS_DIR = OASIS_PLUGINS_DIR
 LOADORDER_PATH = PLUGINS_DIR / "loadorder.yaml"
 ENGINE_DIR = OASIS_DIR / "engine"
 TARGET_RELEASE_DIR = ENGINE_DIR / "target" / "release"
@@ -79,11 +80,12 @@ def _run_cli_json(binary_name: str, args: list[str], timeout: float = 30.0) -> d
     return data
 
 
-def validate_plugins(loadorder_path: Path = LOADORDER_PATH) -> dict[str, Any]:
-    return _run_cli_json("forge-pack", ["validate", str(loadorder_path), "--json"])
+def validate_plugins(loadorder_path: Path | None = None) -> dict[str, Any]:
+    return _run_cli_json("forge-pack", ["validate", str(loadorder_path or LOADORDER_PATH), "--json"])
 
 
-def _enabled_plugin_dirs(loadorder_path: Path = LOADORDER_PATH) -> list[Path]:
+def _enabled_plugin_dirs(loadorder_path: Path | None = None) -> list[Path]:
+    loadorder_path = loadorder_path or LOADORDER_PATH
     if not loadorder_path.is_file():
         return []
     lo = yaml.safe_load(loadorder_path.read_text(encoding="utf-8")) or {}
@@ -169,12 +171,14 @@ compile_staged_models = compile_plugin_models
 
 
 def compile_world(
-    loadorder_path: Path = LOADORDER_PATH,
-    output_opak: Path = OPAK_PATH,
+    loadorder_path: Path | None = None,
+    output_opak: Path | None = None,
     *,
     export_blends: bool = False,
 ) -> dict[str, Any]:
-    OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    loadorder_path = loadorder_path or LOADORDER_PATH
+    output_opak = output_opak or OPAK_PATH
+    output_opak.parent.mkdir(parents=True, exist_ok=True)
     if export_blends and loadorder_path == LOADORDER_PATH:
         compile_plugin_animations()
         compile_plugin_models()
@@ -184,16 +188,16 @@ def compile_world(
 compile_world_pack = compile_world
 
 
-def inspect_form(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -> dict[str, Any]:
+def inspect_form(form_or_editor_id: str, opak_path: Path | None = None) -> dict[str, Any]:
     ensure_world_compiled()
-    return _run_cli_json("forge-pack", ["inspect", str(opak_path), form_or_editor_id, "--json"])
+    return _run_cli_json("forge-pack", ["inspect", str(opak_path or OPAK_PATH), form_or_editor_id, "--json"])
 
 
 def run_headless_simulation(
     cell_id: str = DEFAULT_CELL_ID,
     ticks: int = 120,
     seed: int = 42,
-    opak_path: Path = OPAK_PATH,
+    opak_path: Path | None = None,
 ) -> dict[str, Any]:
     ensure_world_compiled()
     return _run_cli_json(
@@ -201,7 +205,7 @@ def run_headless_simulation(
         [
             "run",
             "--opak",
-            str(opak_path),
+            str(opak_path or OPAK_PATH),
             "--cell",
             cell_id,
             "--ticks",
@@ -237,7 +241,8 @@ def ensure_world_compiled(force: bool = False, *, export_blends: bool = False) -
     return report
 
 
-def _read_opak_payload(opak_path: Path = OPAK_PATH) -> dict[str, Any]:
+def _read_opak_payload(opak_path: Path | None = None) -> dict[str, Any]:
+    opak_path = opak_path or OPAK_PATH
     ensure_world_compiled()
     raw = opak_path.read_bytes()
     if len(raw) < 44 or raw[:4] != b"OPAK":
@@ -549,7 +554,7 @@ def _inspect_glb_metrics(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def inspect_form_detailed(form_or_editor_id: str, opak_path: Path = OPAK_PATH) -> dict[str, Any]:
+def inspect_form_detailed(form_or_editor_id: str, opak_path: Path | None = None) -> dict[str, Any]:
     rec = inspect_form(form_or_editor_id, opak_path=opak_path)
     eid = str(rec.get("editor_id") or "")
     rtype = str(rec.get("record_type") or "Item")
@@ -1669,6 +1674,85 @@ def oasis_ck_forge3d_import_glb():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/ck/forge3d/trellis", methods=["POST"])
+def oasis_ck_forge3d_trellis():
+    try:
+        import tempfile
+        from sanctuary.adapters import vram_orchestrator
+        from sanctuary.core import engine_diffusion, engine_trellis2
+        from oasis.forge3d import (
+            apply_forged_assets_to_record, extract_glb_textures,
+            prepare_oasis_glb_bytes, short_content_hash,
+            validate_glb_bytes, write_texture_maps_to_staging,
+        )
+        body = request.get_json(silent=True) or {}
+        editor_id = str(body.get("editor_id") or "").strip()
+        user_prompt = str(body.get("prompt") or "").strip()
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+        if not editor_id or not user_prompt:
+            raise ValueError("editor_id and prompt are required")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_path = Path(tmpdir) / "concept.png"
+            vram_orchestrator.start_img()
+            engine_diffusion.generate_portrait_image(
+                prompt=f"3D asset concept render of {user_prompt}, centered single object, isolated on solid plain white background, studio lighting, full object visible, no background clutter",
+                negative_prompt="multiple objects, scenery, background, floor, shadows on wall, text, watermark, cropped, blurry, low quality",
+                save_path=str(img_path),
+            )
+            if not img_path.is_file():
+                raise RuntimeError("Concept image generation did not produce an output file.")
+            glb_path = Path(tmpdir) / "forged.glb"
+            engine_trellis2.forge_glb(str(img_path), str(glb_path))
+            glb_raw = glb_path.read_bytes()
+        _nv, auto_dims = validate_glb_bytes(glb_raw)
+        maps = extract_glb_textures(glb_raw)
+        glb_raw, _, auto_dims, _ = prepare_oasis_glb_bytes(glb_raw, ground_y=True)
+
+        def _do_trellis_apply():
+            payload = _read_opak_payload()
+            all_records = payload.get("records", [])
+            existing = next((r for r in all_records if r.get("editor_id") == editor_id and not r.get("deleted")), None)
+            if not existing:
+                raise ValueError(f"Record '{editor_id}' not found")
+            rec_data = existing.get("data") or {}
+            old_dims = rec_data.get("dimensions_m")
+            old_min_y = 0.0
+            plugin_dir = _ensure_active_plugin()
+            slug = _safe_file_stem(editor_id)
+            existing_mesh = str(rec_data.get("mesh_path") or "").replace(chr(92), "/").lstrip("/")
+            mesh_vpath = existing_mesh or f"meshes/forged/{slug}_{short_content_hash(glb_raw)}.glb"
+            mesh_disk = plugin_dir / Path(*mesh_vpath.split("/"))
+            mesh_disk.parent.mkdir(parents=True, exist_ok=True)
+            mesh_disk.write_bytes(glb_raw)
+            vpaths = write_texture_maps_to_staging(plugin_dir, slug, maps)
+            apply_forged_assets_to_record(
+                editor_id=editor_id,
+                item_class=str(rec_data.get("item_class") or "misc"),
+                primary_element=str(rec_data.get("primary_element") or "AlSi"),
+                mass_mg=int(rec_data.get("mass_mg") or 5000),
+                dimensions_m=old_dims or auto_dims,
+                mesh_vpath=mesh_vpath,
+                diffuse_vpath=vpaths["d"],
+                normal_vpath=vpaths["n"],
+                pbr_vpath=vpaths["pbr"],
+                emissive_vpath=vpaths["e"],
+                existing_records=all_records,
+                ensure_staging_fn=_ensure_active_plugin,
+                next_local_id_fn=_next_plugin_local_id,
+                safe_stem_fn=_safe_file_stem,
+            )
+            _rebase_grounded_refs(editor_id, old_min_y, all_records)
+            return editor_id
+
+        updated_id = _run_plugin_tx(_do_trellis_apply)
+        return jsonify({"ok": True, "editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/ck/forge3d/bake_pbr", methods=["POST"])
 def oasis_ck_forge3d_bake_pbr():
     """Headless Cycles PBR atlas bake for an existing Form's mesh (or staged .blend/.glb)."""
@@ -1682,7 +1766,7 @@ def oasis_ck_forge3d_bake_pbr():
             short_content_hash,
             write_texture_maps_to_staging,
         )
-        from shell.paths import REPO_ROOT
+        from shell.paths import ROOT_DIR
 
         body = request.get_json(silent=True) or {}
         editor_id = str(body.get("editor_id") or "").strip()
@@ -1709,7 +1793,7 @@ def oasis_ck_forge3d_bake_pbr():
         src_path_raw = str(body.get("input_path") or "").strip()
         if src_path_raw:
             cand = Path(src_path_raw).expanduser()
-            src_path = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
+            src_path = cand.resolve() if cand.is_absolute() else (ROOT_DIR / cand).resolve()
         else:
             mesh_rel = str((existing.get("data") or {}).get("mesh_path") or "").replace("\\", "/").lstrip("/")
             if not mesh_rel:
@@ -1812,10 +1896,10 @@ def oasis_ck_forge3d_import_cell_glb():
             if body.get("glb_base64"):
                 glb_raw = _decode_b64(str(body.get("glb_base64") or ""))
             elif body.get("glb_path"):
-                from shell.paths import REPO_ROOT
+                from shell.paths import ROOT_DIR
 
                 cand = Path(str(body["glb_path"])).expanduser()
-                p = cand.resolve() if cand.is_absolute() else (REPO_ROOT / cand).resolve()
+                p = cand.resolve() if cand.is_absolute() else (ROOT_DIR / cand).resolve()
                 if not p.is_file():
                     raise ValueError(f"GLB file not found: {p}")
                 glb_raw = p.read_bytes()

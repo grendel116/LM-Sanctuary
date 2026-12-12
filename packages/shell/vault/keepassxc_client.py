@@ -829,7 +829,10 @@ class InAppKeePassVault:
             pass
 
     def is_initialized(self) -> bool:
-        return self.vault_path().is_file()
+        try:
+            return self.vault_path().is_file()
+        except PermissionError as exc:
+            raise KeePassXCUnavailableError(f"Sanctuary Vault path is inaccessible: {exc}") from exc
 
     def is_unlocked(self) -> bool:
         with self._lock:

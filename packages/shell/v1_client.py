@@ -14,9 +14,9 @@ from urllib.parse import urlparse
 
 import requests
 
-from sanctuary.variables.settings import BASE_DIR as SANCTUARY_DIR
+from shell.paths import SANCTUARY_PROJECT_SETTINGS_PATH
 
-DEFAULT_V1_BASE_URL = "https://api.greenpt.ai/v1"
+DEFAULT_V1_BASE_URL = "https://gateway.inference.coop/v1"
 FAST_CLOUD_MODEL = "glm-5.3-flash"
 DEEP_CLOUD_MODEL = "glm-5.3"
 VISION_CLOUD_MODEL = "deepseek-v4.1-flash-1017"
@@ -63,7 +63,7 @@ PROVIDER_ROLE_DEFAULTS: dict[str, dict[str, str]] = {
 }
 
 from shell.paths import SANCTUARY_DATA_DIR
-_SETTINGS_PATH = os.path.join(SANCTUARY_DIR, "variables", "project_settings.json")
+_SETTINGS_PATH = str(SANCTUARY_PROJECT_SETTINGS_PATH)
 _SKILL_SYNC_CACHE_PATH = str(SANCTUARY_DATA_DIR / "state" / "greenpt_skills_sync.json")
 
 _STATE_LOCK = threading.Lock()
@@ -185,8 +185,9 @@ def get_v1_settings(settings_path: str | None = None) -> dict[str, Any]:
     provider = detect_v1_provider(base_url)
 
     default_model = (
-        str(raw.get("openhands_model") or "").strip()
-        or os.getenv("OPENHANDS_MODEL", "").strip()
+        str(raw.get("sebile_model") or raw.get("v1_default_model") or "").strip()
+        or os.getenv("SEBILE_MODEL", "").strip()
+        or os.getenv("V1_DEFAULT_MODEL", "").strip()
         or DEEP_CLOUD_MODEL
     )
     if provider == "inference_coop" and default_model == DEEP_CLOUD_MODEL:
@@ -274,6 +275,33 @@ def get_v1_settings(settings_path: str | None = None) -> dict[str, Any]:
         "max_output_tokens": max_output_tokens,
         "max_output_tokens_explicit": max_output_tokens_explicit,
     }
+
+
+def _normalize_v1_base_url(raw_url: str) -> str:
+    clean = (raw_url or "").strip().rstrip("/")
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    path = (parsed.path or "").rstrip("/")
+    if path.endswith("/chat/completions"):
+        clean = clean[: -len("/chat/completions")].rstrip("/")
+        path = (urlparse(clean).path or "").rstrip("/")
+    if not path:
+        return f"{clean}/v1"
+    return clean
+
+
+def resolve_local_v1_base_url() -> str:
+    """Resolve the local llama-server OpenAI-compatible `/v1` base URL."""
+    raw = os.getenv("LOCAL_SERVER_URL", "").strip()
+    if not raw:
+        try:
+            from sanctuary.variables.settings import LOCAL_SERVER_URL as _settings_local_url
+
+            raw = str(_settings_local_url or "").strip()
+        except Exception:
+            raw = ""
+    return _normalize_v1_base_url(raw or "http://127.0.0.1:8080/v1")
 
 
 def is_local_endpoint(base_url: str) -> bool:
@@ -1123,6 +1151,7 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
     tc_by_index: dict[int, dict[str, Any]] = {}
     finish_reason = ""
     had_reasoning = False
+    usage_data: dict[str, Any] = {}
 
     for raw_line in resp.iter_lines(decode_unicode=True):
         if raw_line is None:
@@ -1138,6 +1167,11 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
             chunk = json.loads(data_str)
         except json.JSONDecodeError:
             continue
+        if not isinstance(chunk, dict):
+            continue
+        raw_chunk_usage = chunk.get("usage")
+        if isinstance(raw_chunk_usage, dict) and raw_chunk_usage:
+            usage_data = dict(raw_chunk_usage)
         choices = chunk.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             continue
@@ -1180,12 +1214,95 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
         "index": 0,
         "finish_reason": finish_reason,
         "had_reasoning": had_reasoning,
+        "usage": usage_data,
         "message": {
             "role": "assistant",
             "content": "".join(content_parts),
             **({"tool_calls": assembled_tcs} if assembled_tcs else {}),
         },
     }]
+
+
+def _estimate_messages_chars(messages: list[dict[str, Any]]) -> int:
+    total = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict):
+                    txt = part.get("text")
+                    if isinstance(txt, str):
+                        total += len(txt)
+        tcs = msg.get("tool_calls")
+        if isinstance(tcs, list) and tcs:
+            try:
+                total += len(json.dumps(tcs, ensure_ascii=False))
+            except Exception:
+                total += len(str(tcs))
+    return total
+
+
+def _normalize_step_usage(
+    raw_usage: Any,
+    messages: list[dict[str, Any]],
+    content: str,
+    tool_calls: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Return integer token usage from endpoint metadata or deterministic char/4 fallback."""
+    if isinstance(raw_usage, dict) and raw_usage:
+        def _as_int(val: Any) -> int:
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                return 0
+
+        prompt_tokens = _as_int(raw_usage.get("prompt_tokens") or raw_usage.get("input_tokens"))
+        completion_tokens = _as_int(raw_usage.get("completion_tokens") or raw_usage.get("output_tokens"))
+        total_tokens = _as_int(raw_usage.get("total_tokens"))
+        if total_tokens <= 0:
+            total_tokens = prompt_tokens + completion_tokens
+        if total_tokens > 0:
+            return {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+            }
+
+    prompt_chars = _estimate_messages_chars(messages)
+    comp_chars = len(content or "")
+    if tool_calls:
+        try:
+            comp_chars += len(json.dumps(tool_calls, ensure_ascii=False))
+        except Exception:
+            comp_chars += len(str(tool_calls))
+    p_est = max(1, (prompt_chars + 3) // 4) if messages else 0
+    c_est = (comp_chars + 3) // 4
+    return {
+        "prompt_tokens": p_est,
+        "completion_tokens": c_est,
+        "total_tokens": p_est + c_est,
+    }
+
+
+def _discover_base_models(base_url: str, api_key: str) -> dict[str, dict[str, Any]]:
+    with _STATE_LOCK:
+        cached = _MODEL_INFO_CACHE.get(base_url)
+    if cached is not None:
+        return cached
+    fetched: dict[str, dict[str, Any]] = {}
+    try:
+        resp = _http_get(f"{base_url}/models", headers=_auth_headers(api_key), timeout=3.0)
+        if resp.status_code == 200 and resp.content:
+            fetched = _parse_v1_models_payload(resp.json())
+    except Exception:
+        fetched = {}
+    with _STATE_LOCK:
+        _MODEL_INFO_CACHE[base_url] = fetched
+    return fetched
 
 
 def chat_completion_step(
@@ -1201,25 +1318,98 @@ def chat_completion_step(
     tool_choice: str = "auto",
     reasoning_effort: str | None = None,
     timeout: float = 60.0,
+    base_url: str | None = None,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Execute a `/v1/chat/completions` step with SSE streaming, returning content + normalized native tool_calls."""
-    if not is_v1_enabled(require_coop_extensions=False):
-        return {"content": "", "tool_calls": [], "model": "", "truncated_tool_call": False, "finish_reason": ""}
+    """Execute a `/v1/chat/completions` step with SSE streaming, returning content, tool_calls, and token usage."""
+    clean_tier = (tier or "fast").strip().lower()
+    explicit_base = _normalize_v1_base_url(base_url) if base_url else ""
+    empty_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-    cfg = get_v1_settings()
     has_vision = any(
         isinstance(m.get("content"), list)
         and any(isinstance(part, dict) and part.get("type") == "image_url" for part in m["content"])
         for m in messages
         if isinstance(m, dict)
     )
-    chosen_model = (model or "").strip() or resolve_v1_tier_model(
-        tier=tier, has_vision=has_vision, sensitive=sensitive
-    )
-    model_info = get_v1_model_info(chosen_model)
+
+    if not explicit_base and clean_tier != "local":
+        if not is_v1_enabled(require_coop_extensions=False):
+            return {
+                "content": "",
+                "tool_calls": [],
+                "model": "",
+                "truncated_tool_call": False,
+                "finish_reason": "",
+                "usage": empty_usage,
+            }
+        cfg = get_v1_settings()
+        eff_base = cfg["base_url"]
+        eff_key = cfg["api_key"] if api_key is None else api_key
+        eff_provider = cfg["provider"]
+        chosen_model = (model or "").strip() or resolve_v1_tier_model(
+            tier=tier, has_vision=has_vision, sensitive=sensitive
+        )
+        model_info = get_v1_model_info(chosen_model)
+    else:
+        cfg = get_v1_settings()
+        eff_base = explicit_base or resolve_local_v1_base_url()
+        is_local = is_local_endpoint(eff_base)
+        if api_key is not None:
+            eff_key = api_key
+        elif is_local:
+            eff_key = os.getenv("LOCAL_SERVER_API_KEY", "").strip()
+            if not eff_key and is_local_endpoint(cfg["base_url"]):
+                eff_key = cfg["api_key"]
+        else:
+            eff_key = cfg["api_key"]
+
+        if not is_local and not eff_key:
+            return {
+                "content": "",
+                "tool_calls": [],
+                "model": "",
+                "truncated_tool_call": False,
+                "finish_reason": "",
+                "usage": empty_usage,
+            }
+
+        eff_provider = detect_v1_provider(eff_base)
+        discovered = _discover_base_models(eff_base, eff_key)
+        chosen_model = (model or "").strip()
+        if not chosen_model:
+            if is_local or clean_tier == "local":
+                chosen_model = next(iter(discovered.keys()), "local-model")
+            else:
+                chosen_model = resolve_v1_tier_model(
+                    tier=tier, has_vision=has_vision, sensitive=sensitive
+                ) or next(iter(discovered.keys()), DEEP_CLOUD_MODEL)
+        entry = discovered.get(chosen_model) or {}
+        if is_local or clean_tier == "local":
+            model_info = {
+                "context_tokens": int(entry.get("context_tokens") or 32768),
+                "max_output_tokens": int(entry.get("max_output_tokens") or 8192),
+                "output_uncapped": bool(entry.get("output_uncapped")),
+                "supports_reasoning_effort": entry.get("supports_reasoning_effort", False),
+            }
+        else:
+            model_info = {
+                "context_tokens": int(
+                    cfg["context_tokens"]
+                    if cfg["context_tokens_explicit"]
+                    else (entry.get("context_tokens") or cfg["context_tokens"])
+                ),
+                "max_output_tokens": int(
+                    cfg["max_output_tokens"]
+                    if cfg["max_output_tokens_explicit"]
+                    else (entry.get("max_output_tokens") or cfg["max_output_tokens"])
+                ),
+                "output_uncapped": bool(entry.get("output_uncapped") and not cfg["max_output_tokens_explicit"]),
+                "supports_reasoning_effort": entry.get("supports_reasoning_effort"),
+            }
+
     cap = model_info["max_output_tokens"]
 
-    clean_tier = (tier or "fast").strip().lower()
     deep_tiers = ("plan", "deep_plan", "deep_recovery", "deep", "pro", "architect", "coding")
     is_deep_call = clean_tier in deep_tiers and "flash" not in chosen_model.lower()
     req_max = int(max_tokens or 0)
@@ -1250,7 +1440,7 @@ def chat_completion_step(
         supports_re is True
         or (
             supports_re is None
-            and cfg["provider"] in ("greenpt", "inference_coop", "tinfoil")
+            and eff_provider in ("greenpt", "inference_coop", "tinfoil")
             and any(k in chosen_model.lower() for k in ("glm", "deepseek"))
         )
     ):
@@ -1264,7 +1454,7 @@ def chat_completion_step(
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice
 
-    if skill_record and supports_coop_extensions(cfg["base_url"]) and not sensitive and cfg["routing_policy"] != "private_tee":
+    if skill_record and supports_coop_extensions(eff_base) and not sensitive and cfg["routing_policy"] != "private_tee":
         try:
             synced_slug = sync_skill(skill_record, timeout=6.0)
             if synced_slug:
@@ -1274,19 +1464,20 @@ def chat_completion_step(
         except Exception:
             pass
 
-    endpoint_url = f"{cfg['base_url']}/chat/completions"
+    endpoint_url = f"{eff_base}/chat/completions"
+    body_usage: Any = None
     stream_attempts = len(_STREAM_RETRY_DELAYS) + 1
     for attempt in range(stream_attempts):
         resp = None
         try:
             resp = _http_post(
                 endpoint_url,
-                headers=_auth_headers(cfg["api_key"]),
+                headers=_auth_headers(eff_key),
                 json=payload,
                 stream=True,
                 timeout=(15.0, max(30.0, float(timeout))),
             )
-            _check_quota_or_budget(resp, cfg["api_key"])
+            _check_quota_or_budget(resp, eff_key)
             if resp.status_code != 200:
                 raise RuntimeError(
                     f"POST {endpoint_url} HTTP {resp.status_code} (model={chosen_model}): {resp.text[:400]}"
@@ -1298,6 +1489,7 @@ def chat_completion_step(
             else:
                 body = resp.json() if resp.content else {}
                 choices = body.get("choices") or []
+                body_usage = body.get("usage")
             break
         except (
             requests.exceptions.ChunkedEncodingError,
@@ -1307,7 +1499,7 @@ def chat_completion_step(
             if resp is not None:
                 resp.close()
             if attempt >= stream_attempts - 1:
-                mark_endpoint_unreachable(cfg["base_url"])
+                mark_endpoint_unreachable(eff_base)
                 raise RuntimeError(
                     f"POST {endpoint_url} failed after {stream_attempts} attempts: "
                     f"{type(exc).__name__}: {exc}"
@@ -1315,9 +1507,18 @@ def chat_completion_step(
             time.sleep(_STREAM_RETRY_DELAYS[attempt])
 
     if not choices:
-        return {"content": "", "tool_calls": [], "model": chosen_model, "truncated_tool_call": False, "finish_reason": ""}
+        return {
+            "content": "",
+            "tool_calls": [],
+            "model": chosen_model,
+            "had_reasoning": False,
+            "truncated_tool_call": False,
+            "finish_reason": "",
+            "usage": _normalize_step_usage(body_usage, messages, "", []),
+        }
 
     finish_reason = str(choices[0].get("finish_reason") or "").lower()
+    raw_usage = choices[0].get("usage") or body_usage
     msg = choices[0].get("message") or {}
     had_reasoning = bool(
         choices[0].get("had_reasoning") or msg.get("reasoning_content") or msg.get("reasoning")
@@ -1334,29 +1535,40 @@ def chat_completion_step(
         if not fn_name:
             continue
         raw_args = fn.get("arguments")
+        parse_error = ""
         if isinstance(raw_args, dict):
             parsed_args = raw_args
         elif isinstance(raw_args, str) and raw_args.strip():
             try:
                 loaded = json.loads(raw_args)
-                parsed_args = loaded if isinstance(loaded, dict) else {}
-            except json.JSONDecodeError:
+                if isinstance(loaded, dict):
+                    parsed_args = loaded
+                else:
+                    parsed_args = {}
+                    parse_error = f"Expected JSON object arguments, got {type(loaded).__name__}"
+            except json.JSONDecodeError as exc:
                 parsed_args = {}
+                parse_error = str(exc)
         else:
             parsed_args = {}
 
         if finish_reason == "length" and (
             (fn_name == "edit_file" and "replacement" not in parsed_args)
             or (fn_name == "write_file" and "content" not in parsed_args)
+            or (fn_name == "apply_patch" and "patch" not in parsed_args)
+            or bool(parse_error)
         ):
             truncated_tool_call = True
             continue
 
-        parsed_tcs.append({
+        tc_entry: dict[str, Any] = {
             "id": str(raw_tc.get("id") or ""),
             "name": fn_name,
             "args": parsed_args,
-        })
+        }
+        if parse_error:
+            tc_entry["parse_error"] = parse_error
+        parsed_tcs.append(tc_entry)
 
     if not parsed_tcs and xml_tcs:
         parsed_tcs = xml_tcs
@@ -1373,8 +1585,10 @@ def chat_completion_step(
         "content": content,
         "tool_calls": parsed_tcs,
         "model": chosen_model,
+        "had_reasoning": had_reasoning,
         "truncated_tool_call": truncated_tool_call,
         "finish_reason": finish_reason,
+        "usage": _normalize_step_usage(raw_usage, messages, raw_content, parsed_tcs),
     }
 
 

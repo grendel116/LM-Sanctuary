@@ -55,7 +55,7 @@ def run_tests() -> None:
     verify_nacl_vector()
 
     original_data_dir = social_vault.DATA_DIR
-    original_vars_dir = vs.VARIABLES_DIR
+    original_settings_path = vs.PROJECT_SETTINGS_PATH
     original_bridge = keepassxc_client._DEFAULT_BRIDGE
     original_greenpt_env = os.environ.get("GREENPT_API_KEY")
     temp_dir = Path(tempfile.mkdtemp(prefix="kdbx4_vault_test_"))
@@ -71,7 +71,7 @@ def run_tests() -> None:
     )
     try:
         social_vault.DATA_DIR = temp_dir
-        vs.VARIABLES_DIR = str(vars_dir)
+        vs.PROJECT_SETTINGS_PATH = str(vars_dir / "project_settings.json")
         social_vault.clear_cached_vault_key()
         keepassxc_client._DEFAULT_BRIDGE = bridge
 
@@ -203,7 +203,7 @@ def run_tests() -> None:
         bridge.close()
         social_vault.clear_cached_vault_key()
         social_vault.DATA_DIR = original_data_dir
-        vs.VARIABLES_DIR = original_vars_dir
+        vs.PROJECT_SETTINGS_PATH = original_settings_path
         keepassxc_client._DEFAULT_BRIDGE = original_bridge
         if original_greenpt_env is None:
             os.environ.pop("GREENPT_API_KEY", None)

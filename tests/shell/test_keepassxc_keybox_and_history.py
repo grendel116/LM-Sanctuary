@@ -14,7 +14,8 @@ if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
 from lxml import etree  # noqa: E402
-from sanctuary.runners.runner import OpenSourceRunner  # noqa: E402
+from sebile.runner import OpenSourceRunner  # noqa: E402
+from shell.codex import vault_store  # noqa: E402
 from shell.vault import keepassxc_client, social_vault  # noqa: E402
 from sanctuary.utils.session_data import read_session_data, write_session_data  # noqa: E402
 
@@ -80,7 +81,10 @@ class KeyBoxAndEncryptedHistoryTests(unittest.TestCase):
             {"id": "prgm_1", "role": "program", "text": "Saved response"},
         ]
         write_session_data(session_path, {"messages": original_messages})
-        original_bytes = Path(session_path).read_bytes()
+        self.assertFalse(Path(session_path).exists())
+        original_blob = vault_store.raw_entry_blob("codex:session:sebile:default")
+        self.assertIsNotNone(original_blob)
+        self.assertNotIn(b"Important long history message", original_blob)
 
         # Lock vault and clear runner RAM (simulating Flask restart/reload)
         self.bridge.lock_database()
@@ -93,11 +97,11 @@ class KeyBoxAndEncryptedHistoryTests(unittest.TestCase):
             asyncio.run(runner.get_history("default"))
 
         self.assertNotIn("default", runner.sessions_history)
-        self.assertEqual(Path(session_path).read_bytes(), original_bytes)
+        self.assertEqual(vault_store.raw_entry_blob("codex:session:sebile:default"), original_blob)
 
-        # Explicitly verify _save_session_to_disk refuses to overwrite an unloaded non-empty file
+        # Explicitly verify _save_session_to_disk refuses to overwrite an unloaded non-empty entry
         runner._save_session_to_disk("default")
-        self.assertEqual(Path(session_path).read_bytes(), original_bytes)
+        self.assertEqual(vault_store.raw_entry_blob("codex:session:sebile:default"), original_blob)
 
         # Unlock vault and verify full history restores cleanly
         self.bridge.unlock("master-pw")
@@ -184,7 +188,7 @@ class KeyBoxAndEncryptedHistoryTests(unittest.TestCase):
 
     def test_journals_quests_databank_encrypted_and_external_kdbx_open_sync(self):
         from sanctuary.core import quest_manager
-        from sanctuary.core.skills.vectorized_databank.databank import DataBankManager
+        from sanctuary.skills.vectorized_databank.databank import DataBankManager
         from sanctuary.tools import journals as journals_mod
         import sanctuary.variables.settings as vs
 
@@ -202,16 +206,18 @@ class KeyBoxAndEncryptedHistoryTests(unittest.TestCase):
         journals_mod.PROGRAMS_DIR = str(prog_dir.parent)
         quest_manager.PROGRAMS_DIR = str(prog_dir.parent)
         try:
-            # Journals, quests, and databank must be encrypted on disk
+            # Journals, quests, and databank must be encrypted in Codex vault_store (no standalone disk files)
             journals_mod.save_journal_entries([{"id": "j1", "content": "Private journal note"}], program_id="sebile")
             quest_manager._write(str(prog_dir / "quest_log.json"), [{"id": "q1", "title": "Private quest"}])
             db = DataBankManager(db_dir=str(prog_dir))
             db._save_data(str(prog_dir / "databank.json"), {"documents": [{"id": "d1", "title": "Private doc"}], "chunks": []})
 
             for fname in ("journals.json", "quest_log.json", "databank.json"):
-                raw_txt = (prog_dir / fname).read_text(encoding="utf-8")
-                self.assertTrue(raw_txt.startswith("LM_SANCTUARY_SESSION_V1\n"), f"{fname} must be encrypted at rest")
-                self.assertNotIn("Private ", raw_txt)
+                self.assertFalse((prog_dir / fname).exists(), f"{fname} must live in Universal Codex rather than standalone JSON")
+            for eid in ("codex:journal:j1", "codex:quest:sebile:q1", "codex:databank_doc:sebile:d1"):
+                self.assertIsNotNone(vault_store.raw_entry_blob(eid), f"{eid} must exist in vault_store")
+            codex_db_bytes = (social_vault.DATA_DIR / "codex.sqlite3").read_bytes()
+            self.assertNotIn(b"Private ", codex_db_bytes)
 
             # Locking vault must block reading journals, quests, and databank
             self.bridge.lock_database()

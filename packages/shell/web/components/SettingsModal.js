@@ -67,6 +67,8 @@ const TAB_DESCRIPTORS = {
   moderation: 'Keyword filters, public discovery, feed ranking, mutes, and blocks.',
 };
 
+const DEFAULT_V1_BASE_URL = 'https://gateway.inference.coop/v1';
+
 function generateVaultPassword(length = 20) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*_-+=';
   const bytes = new Uint8Array(length);
@@ -213,8 +215,8 @@ export function openSettingsModal({
     security_preset: 'ask_always',
     artifact_review_policy: 'ask_always',
     greenpt_api_key: '',
-    greenpt_base_url: 'https://api.greenpt.ai/v1',
-    openhands_model: 'glm-5.3',
+    greenpt_base_url: DEFAULT_V1_BASE_URL,
+    sebile_model: 'glm-5.3',
     cloud_fast_model: '',
     cloud_vision_model: '',
     cloud_image_model: '',
@@ -226,7 +228,39 @@ export function openSettingsModal({
   };
   let closed = false;
   const dirtyFields = new Set();
-  let flushPendingKeySave = null;
+  const pendingSaves = new Map();
+
+  async function flushPendingSaves() {
+    if (pendingSaves.size === 0) return;
+    const tasks = [...pendingSaves.values()];
+    pendingSaves.clear();
+    await Promise.all(tasks.map((fn) => fn().catch(() => {})));
+  }
+
+  function bindDebouncedProjectInput(inputEl, fieldKey, { fallback = '' } = {}) {
+    let debounceTimer = null;
+    const readVal = () => inputEl.value.trim() || fallback;
+    const commitNow = async () => {
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      pendingSaves.delete(fieldKey);
+      const nextVal = readVal();
+      inputEl.value = nextVal;
+      await patchProjectSettings({ [fieldKey]: nextVal });
+    };
+    inputEl.addEventListener('input', () => {
+      dirtyFields.add(fieldKey);
+      projectSettings[fieldKey] = readVal();
+      if (debounceTimer) clearTimeout(debounceTimer);
+      pendingSaves.set(fieldKey, commitNow);
+      debounceTimer = setTimeout(() => {
+        void commitNow().catch(() => {});
+      }, 350);
+    });
+    inputEl.addEventListener('change', commitNow);
+  }
 
   async function patchProjectSettings(patch, { rerender = false } = {}) {
     for (const key of Object.keys(patch)) {
@@ -252,7 +286,7 @@ export function openSettingsModal({
     maxWidth: '560px',
     onClose: () => {
       closed = true;
-      flushPendingKeySave?.();
+      void flushPendingSaves();
       unsubConn();
       unsubOut();
       modal.dialog.remove();
@@ -1137,27 +1171,7 @@ export function openSettingsModal({
       value: projectSettings.greenpt_api_key || '',
       placeholder: isKeyLockedInVault ? 'Locked in .kdbx Vault' : 'sk-...',
     });
-    let keyDebounceTimer = null;
-    const commitGreenptKey = async () => {
-      if (keyDebounceTimer) {
-        clearTimeout(keyDebounceTimer);
-        keyDebounceTimer = null;
-      }
-      flushPendingKeySave = null;
-      await patchProjectSettings({ greenpt_api_key: greenptKeyIn.value.trim() });
-    };
-    greenptKeyIn.addEventListener('input', () => {
-      dirtyFields.add('greenpt_api_key');
-      projectSettings.greenpt_api_key = greenptKeyIn.value.trim();
-      if (keyDebounceTimer) clearTimeout(keyDebounceTimer);
-      flushPendingKeySave = () => {
-        void commitGreenptKey().catch(() => {});
-      };
-      keyDebounceTimer = setTimeout(() => {
-        void commitGreenptKey().catch(() => {});
-      }, 350);
-    });
-    greenptKeyIn.addEventListener('change', commitGreenptKey);
+    bindDebouncedProjectInput(greenptKeyIn, 'greenpt_api_key');
     const keyControlWrap = doc.createElement('div');
     keyControlWrap.style.display = 'flex';
     keyControlWrap.style.gap = '6px';
@@ -1184,28 +1198,24 @@ export function openSettingsModal({
     const apiKeyRow = makeSettingRow(
       'project-greenpt-api-key',
       'Cloud API Key',
-      'Bearer API key for OpenHands coding, cloud upscale, and web tools (stored in .kdbx vault when active).',
+      'Bearer API key for Sebile coding, cloud upscale, and web tools (stored in .kdbx vault when active).',
       keyControlWrap,
     );
 
     const endpointPresets = doc.createElement('datalist');
     endpointPresets.id = 'greenpt-endpoints-list';
-    ['https://api.greenpt.ai/v1', 'https://api.us.greenpt.ai/v1', 'https://gateway.inference.coop/v1', 'https://api.regolo.ai/v1', 'https://inference.tinfoil.sh/v1'].forEach((u) => {
+    [DEFAULT_V1_BASE_URL, 'https://api.greenpt.ai/v1', 'https://api.us.greenpt.ai/v1', 'https://api.regolo.ai/v1', 'https://inference.tinfoil.sh/v1'].forEach((u) => {
       const opt = doc.createElement('option');
       opt.value = u;
       endpointPresets.appendChild(opt);
     });
 
     const baseUrlIn = makeTextInput('project-greenpt-base-url', {
-      value: projectSettings.greenpt_base_url || 'https://api.greenpt.ai/v1',
-      placeholder: 'https://api.example.org/v1',
+      value: projectSettings.greenpt_base_url || DEFAULT_V1_BASE_URL,
+      placeholder: DEFAULT_V1_BASE_URL,
       list: 'greenpt-endpoints-list',
     });
-    baseUrlIn.addEventListener('change', async () => {
-      const nextUrl = baseUrlIn.value.trim() || 'https://api.greenpt.ai/v1';
-      baseUrlIn.value = nextUrl;
-      await patchProjectSettings({ greenpt_base_url: nextUrl });
-    });
+    bindDebouncedProjectInput(baseUrlIn, 'greenpt_base_url', { fallback: DEFAULT_V1_BASE_URL });
     const baseUrlWrap = doc.createElement('div');
     baseUrlWrap.style.display = 'flex';
     baseUrlWrap.style.gap = '6px';
@@ -1254,7 +1264,7 @@ export function openSettingsModal({
     const routingRow = makeSettingRow(
       'project-routing-policy',
       'Baton & Routing Policy',
-      'Coordinate turns across your local GGUF model, cloud /v1 endpoint, and OpenHands.',
+      'Coordinate turns across your local GGUF model, cloud /v1 endpoint, and Sebile runner.',
       routingSelect,
     );
 
@@ -1299,26 +1309,23 @@ export function openSettingsModal({
         syncModelsBtn.disabled = false;
       }
     };
-    syncModelsBtn.addEventListener('click', () => {
+    syncModelsBtn.addEventListener('click', async () => {
+      await flushPendingSaves();
       void refreshV1Models(true);
     });
 
-    const modelIn = makeTextInput('project-openhands-model', {
-      value: projectSettings.openhands_model || 'glm-5.3',
+    const modelIn = makeTextInput('project-sebile-model', {
+      value: projectSettings.sebile_model || 'glm-5.3',
       placeholder: 'glm-5.3',
       list: 'greenpt-models-list',
     });
-    modelIn.addEventListener('change', async () => {
-      const nextModel = modelIn.value.trim() || 'glm-5.3';
-      modelIn.value = nextModel;
-      await patchProjectSettings({ openhands_model: nextModel });
-    });
+    bindDebouncedProjectInput(modelIn, 'sebile_model', { fallback: 'glm-5.3' });
     const modelWrap = doc.createElement('div');
     modelWrap.append(modelIn, modelList);
     const modelRow = makeSettingRow(
-      'project-openhands-model',
-      'OpenHands Coding Model',
-      'Lead model for the in-process OpenHands coding harness (researcher/verifier subagents use the fast model when available).',
+      'project-sebile-model',
+      'Sebile Coding Model',
+      'Lead model for the Sebile coding harness (subagents and escalations use the fast model when available).',
       modelWrap,
     );
 
@@ -1374,12 +1381,12 @@ export function openSettingsModal({
     );
 
     const advDetails = doc.createElement('details');
-    advDetails.className = 'advanced-openhands-disclosure';
+    advDetails.className = 'advanced-sebile-disclosure';
     advDetails.style.marginTop = '8px';
     const advSummary = doc.createElement('summary');
     advSummary.className = 'classic-card-subtext';
     advSummary.style.cssText = 'cursor: pointer; user-select: none; padding: 6px 0; font-weight: 500;';
-    advSummary.textContent = 'Advanced OpenHands & Model Overrides';
+    advSummary.textContent = 'Advanced Sebile & Model Overrides';
     advDetails.append(advSummary, modelRow, fastModelRow, visionModelRow, imageModelRow);
 
     progBlock.append(ph, secRow, revRow, apiKeyRow, baseUrlRow, routingRow, advDetails);
@@ -2136,14 +2143,17 @@ export function openSettingsModal({
   }
 
   engineBtn.addEventListener('click', () => {
+    void flushPendingSaves();
     activeTab = 'engine';
     renderBody();
   });
   projBtn.addEventListener('click', () => {
+    void flushPendingSaves();
     activeTab = 'project';
     renderBody();
   });
   modBtn.addEventListener('click', () => {
+    void flushPendingSaves();
     activeTab = 'moderation';
     renderBody();
   });

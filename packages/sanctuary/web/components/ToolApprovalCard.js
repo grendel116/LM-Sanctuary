@@ -70,7 +70,7 @@ export function createToolApprovalCard({
     ? options.map((o) => String(o || '').trim()).filter(Boolean)
     : [];
   const isChoice = kind === 'choice' || choiceOptions.length > 0;
-  const cleanToolName = String(toolName || (isChoice ? 'ask_user' : 'tool')).replace(/^(?:openhands|antigravity):/i, '');
+  const cleanToolName = String(toolName || (isChoice ? 'ask_user' : 'tool')).replace(/^(?:sebile|antigravity):/i, '');
 
   const card = doc.createElement('div');
   card.className = `tool-approval-card${isChoice ? ' tool-choice-card' : ''}`;

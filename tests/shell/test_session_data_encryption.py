@@ -28,15 +28,16 @@ def run_tests():
         session_path.write_text(json.dumps(legacy_data), encoding="utf-8")
 
         assert read_session_data(session_path) == legacy_data
-        encrypted = session_path.read_bytes()
-        assert encrypted.startswith(b"LM_SANCTUARY_SESSION_V1\n")
-        assert private_text.encode("utf-8") not in encrypted
+        assert not session_path.exists()
+        codex_db = social_vault.DATA_DIR / "codex.sqlite3"
+        assert codex_db.is_file()
+        assert private_text.encode("utf-8") not in codex_db.read_bytes()
         assert read_session_data(session_path) == legacy_data
 
         updated = {"messages": [{"role": "user", "text": "Updated private message"}]}
         write_session_data(session_path, updated)
         assert read_session_data(session_path) == updated
-        assert b"Updated private message" not in session_path.read_bytes()
+        assert b"Updated private message" not in codex_db.read_bytes()
         print("SESSION_DATA_ENCRYPTION_VERIFIED")
     finally:
         social_vault.DATA_DIR = original_data_dir
@@ -49,12 +50,20 @@ def run_stale_key_tests():
 
     key_a = Fernet.generate_key()
     key_b = Fernet.generate_key()
+    orig_data_dir = social_vault.DATA_DIR
+    orig_sv_decrypt = social_vault.decrypt_data
+    orig_sv_encrypt = social_vault.encrypt_data
     orig_decrypt = sd.decrypt_data
     orig_encrypt = sd.encrypt_data
     temp_dir = Path(tempfile.mkdtemp(prefix="stale_key_test_"))
     try:
-        sd.decrypt_data = lambda data: Fernet(key_a).decrypt(data)
-        sd.encrypt_data = lambda data: Fernet(key_a).encrypt(data)
+        social_vault.DATA_DIR = temp_dir / "social_data"
+        dec_fn = lambda data: Fernet(key_a).decrypt(data)
+        enc_fn = lambda data: Fernet(key_a).encrypt(data)
+        social_vault.decrypt_data = dec_fn
+        social_vault.encrypt_data = enc_fn
+        sd.decrypt_data = dec_fn
+        sd.encrypt_data = enc_fn
 
         prog_dir = temp_dir / "prog"
         prog_dir.mkdir(parents=True)
@@ -67,9 +76,13 @@ def run_stale_key_tests():
         assert sd.find_undecryptable_files(temp_dir) == ["prog/journals.json"]
         assert sd.reencrypt_with_donor_keys(temp_dir, [key_b]) == 1
         assert sd.find_undecryptable_files(temp_dir) == []
+        assert not (prog_dir / "journals.json").exists()
         assert sd.read_session_data(prog_dir / "journals.json") == stale_payload
         print("STALE_KEY_RECOVERY_VERIFIED")
     finally:
+        social_vault.DATA_DIR = orig_data_dir
+        social_vault.decrypt_data = orig_sv_decrypt
+        social_vault.encrypt_data = orig_sv_encrypt
         sd.decrypt_data = orig_decrypt
         sd.encrypt_data = orig_encrypt
         shutil.rmtree(temp_dir, ignore_errors=True)

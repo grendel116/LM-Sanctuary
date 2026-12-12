@@ -16,7 +16,7 @@ const MODAL_TITLES = {
   actor_perceive: 'Embodied Actor Telemetry (Sebile)',
   controls_map: 'Control Map (interface/controls.yaml)',
   slm_sidecar: 'Actor SLM Brain Sidecar (127.0.0.1:8082)',
-  modeling_pipeline: '3D Modeling Pipeline (MCP, Terrain Studio & TRELLIS)',
+  modeling_pipeline: '3D Modeling Pipeline (MCP & Terrain Studio)',
   object_create: 'New Base Object (Active Plugin)',
   object_delete: 'Delete Base Object',
 };
@@ -1131,7 +1131,6 @@ function renderModelingPipelineModal(
     blender_mcp: 'Blender Lab MCP (:9191)',
     newera_3d: '3D New Era AI Rooms (:7878)',
     terrain_studio: 'Terrain Studio Offline (:5179)',
-    trellis: 'TRELLIS AI-to-3D (:8090)',
   };
 
   const list = doc.createElement('div');

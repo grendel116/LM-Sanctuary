@@ -42,9 +42,9 @@ folder_names_and_paths["upscale_models"] = ([os.path.join(models_dir, "upscale_m
 
 folder_names_and_paths["latent_upscale_models"] = ([os.path.join(models_dir, "latent_upscale_models")], supported_pt_extensions)
 
-folder_names_and_paths["custom_nodes"] = ([os.path.join(base_path, "custom_nodes")], set())
+folder_names_and_paths["custom_nodes"] = ([os.path.join(_comfy_data_root, "custom_nodes")], set())
 
-folder_names_and_paths["datasets"] = ([os.path.join(base_path, "datasets")], set())
+folder_names_and_paths["datasets"] = ([os.path.join(_comfy_data_root, "datasets")], set())
 
 folder_names_and_paths["hypernetworks"] = ([os.path.join(models_dir, "hypernetworks")], supported_pt_extensions)
 
@@ -68,22 +68,30 @@ folder_names_and_paths["detection"] = ([os.path.join(models_dir, "detection")], 
 
 import tempfile
 
+if getattr(args, "base_directory", None):
+    _comfy_data_root = base_path
+else:
+    _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(base_path))))
+    _comfy_data_root = os.path.join(_repo_root, "data", "sanctuary", "comfy")
+
 if getattr(args, "output_directory", None):
     output_directory = os.path.abspath(args.output_directory)
 else:
-    output_directory = os.path.join(base_path, "output")
+    output_directory = os.path.join(_comfy_data_root, "output")
 
 if getattr(args, "temp_directory", None):
     temp_directory = os.path.abspath(args.temp_directory)
-else:
+elif getattr(args, "base_directory", None):
     temp_directory = os.path.join(tempfile.gettempdir(), "comfy_temp")
+else:
+    temp_directory = os.path.join(os.path.dirname(os.path.dirname(_comfy_data_root)), "tmp", "scratch", "comfy_temp")
 
 if getattr(args, "input_directory", None):
     input_directory = os.path.abspath(args.input_directory)
 else:
-    input_directory = os.path.join(base_path, "input")
+    input_directory = os.path.join(_comfy_data_root, "input")
 
-user_directory = os.path.join(base_path, "user")
+user_directory = os.path.join(_comfy_data_root, "user")
 
 filename_list_cache: dict[str, tuple[list[str], dict[str, float], float]] = {}
 

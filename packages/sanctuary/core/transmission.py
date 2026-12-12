@@ -56,7 +56,7 @@ _CODING_ACTION_PHRASES = (
     "coding harness",
     "coding worked",
     "local coding",
-    "openhands",
+    "sebile harness",
     "the harness",
     "git status",
     "git diff",
@@ -86,7 +86,7 @@ _CODING_ACTION_PHRASES = (
 
 
 def has_explicit_coding_action(utterance: str) -> bool:
-    """Detect imperative coding actions that must not bypass OpenHands."""
+    """Detect imperative coding actions that must engage the coding harness."""
     low = " ".join(str(utterance or "").casefold().split())
     if any(phrase in low for phrase in _CODING_ACTION_PHRASES):
         return True
@@ -188,7 +188,7 @@ def score_utterance_pedals(utterance: str) -> dict[str, float]:
 
 @dataclass(frozen=True)
 class ShiftDecision:
-    """Computed model gear, engaged OpenHands tool band, phase, and turn directive."""
+    """Computed model gear, engaged Sebile tool band, phase, and turn directive."""
 
     gear: str  # "local" | "fast" | "deep" | "vision"
     tool_band: str = "none"  # "none" | "assistant" | "coding"
@@ -200,7 +200,7 @@ class ShiftDecision:
 
 
 class TransmissionController:
-    """Monitors prompt throttle and token load to select model gear (`local|fast|deep|vision`) and OpenHands `tool_band`."""
+    """Monitors prompt throttle and token load to select model gear (`local|fast|deep|vision`) and Sebile `tool_band`."""
 
     def __init__(
         self,
@@ -353,7 +353,7 @@ class TransmissionController:
     ) -> bool:
         """Query Metis `/v1/systemone` on ambiguous local pedal scores (`0.28 <= score < 0.48`)."""
         try:
-            from sanctuary.core import v1_client
+            from shell import v1_client
 
             if not v1_client.is_v1_enabled(require_coop_extensions=False):
                 return False

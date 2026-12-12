@@ -4,8 +4,7 @@
 #>
 param(
     [string]$ToolsDir = "",
-    [switch]$WithTerrainStudio = $true,
-    [switch]$WithTrellis = $false
+    [switch]$WithTerrainStudio = $true
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,20 +68,6 @@ if ($BlenderUserScripts) {
         $LegacyMcp = Join-Path $LegacyAddonsDir "blender_mcp_addon"
         if (Test-Path $LegacyMcp) { Remove-Item $LegacyMcp -Recurse -Force }
         Write-Host "[oasis-modeling] Installed blender_mcp extension (id=mcp) -> $BlenderMcpAddonDst"
-    }
-}
-
-# 2. snowzurfer/blender-tools (TRELLIS)
-$BlenderToolsDir = Join-Path $ToolsDir "blender-tools"
-Sync-GitRepo -Url "https://github.com/snowzurfer/blender-tools.git" -Dest $BlenderToolsDir
-if ($WithTrellis) {
-    $TrellisVenv = Join-Path $BlenderToolsDir ".venv"
-    if (-not (Test-Path $TrellisVenv)) {
-        & (Join-Path $RepoRoot ".venv\Scripts\python.exe") -m venv $TrellisVenv
-    }
-    $ReqFile = Join-Path $BlenderToolsDir "requirements.txt"
-    if (Test-Path $ReqFile) {
-        & (Join-Path $TrellisVenv "Scripts\pip.exe") install -r $ReqFile
     }
 }
 

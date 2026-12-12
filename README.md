@@ -17,7 +17,7 @@ Chats, memories, bookmarks, and credentials stay on your hardware.
 * **Social Feeds & Direct Messages** — Read and post on Mastodon/Fediverse, with optional cross-posting to Bluesky and Threads. **Following** stays in time order; **Feed** lets you tune what you see with custom lists, `#hashtags`, and local filters. **Messages → Direct** brings Fediverse DMs, Bluesky chat, Matrix rooms, and AI chats together.
 * **Universal Codex** — Encrypted, vault-backed wiki and worldbuilding workspace unifying articles, drag-and-drop folders, interactive 2D tile maps and node boards, Program cards (lorebooks, databanks, journals, quests), bookmarks with inline webpage/reader previews, social drafts/posts, and Oasis forms/scripts — with `/commands`, `[[wiki]]` / `@mention` backlinks, collapsible code blocks, per-article `Page` / `Tab` / `Map` / `Board` sub-tabs, and per-entry/block visibility.
 * **Local AI Chat, Voice & Portraits** — Chat or voice-call AI characters right on your own computer using local GGUF models (`llama.cpp`). Create character portraits locally with ComfyUI, track quests and journals, and import SillyTavern character cards and lorebooks.
-* **AI Coding Helper & Cloud `/v1`** — Ask your AI to plan (`/plan`), edit files, search the web, and run commands using our built-in OpenHands coding harness with plan-deep → implement-fast routing and inline red/green diff logs. Runs offline on local models by default, or connects to any OpenAI-compatible `/v1` server (like [Inference Cooperative](https://inference.coop)) and switches back to local automatically if you go offline or run out of credits.
+* **AI Coding Helper & Cloud `/v1`** — Ask your AI to plan (`/plan`), edit files, search the web, and run commands using our clean-room **Sebile** harness (`packages/sebile/`). Decomposes `/plan` goals into `task.md`, fans out subtasks across isolated `git worktree` sandboxes, syncs working `plan.md`/`task.md`/`walkthrough.md` artifacts into Universal Codex, and speaks **Agent Client Protocol v2 (ACP v2)** (`python -m packages.sebile.acp_server`) over stdio or loopback WebSocket so Zed and VS Code can connect directly. Runs offline on local models by default, or connects to any OpenAI-compatible `/v1` server (like [Inference Cooperative](https://inference.coop)) and switches back to local automatically if offline or out of credits.
 * **Oasis 3D World & AI Modeling** — Explore a fast Rust + `wgpu` 3D world (`oasis-game`) and edit it in **Oasis Builder** (`packages/oasis/`) with open **Rhai scripting** (`scripts/*.rhai`, dedicated Scripts dock). Build rooms, outdoor landscapes, props, and characters just by talking to your AI — no fighting Blender menus! Connects `3D New Era AI` (rooms), offline `Terrain Studio` (outdoor worlds), `Blender MCP`, and `TRELLIS` (`snowzurfer/blender-tools`) directly into Oasis (`staging.oesl` → `world.opak`).
 * **Private Browser & One-Password Vault** — Includes a built-in Gecko web browser with split view, reader mode, ad/tracker blocking, and encrypted bookmarks. Everything sensitive — logins, social tokens, chats, journals, quests, Codex entries, and API keys — stays locked behind one master password in a KeePassXC-compatible `.kdbx` vault.
 
@@ -41,6 +41,13 @@ python packages/shell/desktop.py   # Desktop app
 python packages/shell/app.py       # Web server at http://localhost:5000
 ```
 
+**Connect Zed / VS Code to Sebile (ACP v2)**
+```bash
+python -m packages.sebile.acp_server           # JSON-RPC 2.0 ACP v2 over stdio (NDJSON & Content-Length)
+# or:
+python -m packages.sebile.acp_server --ws      # Loopback WebSocket at ws://127.0.0.1:8765
+```
+
 **Oasis AI 3D Modeling Pipeline (optional, Windows)**
 ```powershell
 powershell -ExecutionPolicy Bypass -File packages/oasis/blender/setup_modeling_stack.ps1
@@ -52,7 +59,7 @@ Installs `blender_mcp`, offline `Terrain Studio`, and `snowzurfer/blender-tools`
 cd packages/oasis/engine
 cargo test --workspace
 cargo build --release --workspace
-./target/release/forge-pack init-assets ../plugins
+./target/release/forge-pack init-assets ../plugins/loadorder.yaml
 ./target/release/forge-pack build ../plugins/loadorder.yaml --out ../../../data/oasis/world.opak
 ```
 
@@ -69,7 +76,7 @@ cargo build --release --workspace
 | :--- | :--- | :--- | :--- |
 | Gemma 2 9B It | `gemma-2-9b-it-Q4_K_M.gguf` | ~7 GB | Everyday chat & personas |
 | Mistral Small 24B | `Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf` | ~16 GB | Reasoning & coding |
-| Gemma 4 31B Abliterated | `Gemma-4-31B-Abliterated-Uncensored.i1-Q4_K_M.gguf` | ~19 GB | Long-form dialogue |
+| Qwen3.8 27B Abliterated | `Huihui-Qwen3.8-27B-abliterated-Q5_K.gguf` | ~19 GB | Long-form & Coding |
 
 **Green, co-op AI (optional)**: [Inference Cooperative](https://inference.coop) — a member-governed, open-source AI co-op. Dues are a sliding scale from $5/month, every member gets the same $15 monthly credit for chat and the OpenAI-compatible API, and each membership carries a vote in how the co-op is run. Choose models by your values: encrypted-enclave privacy, 100% renewable energy, or publicly developed open weights. LM-Sanctuary works with it out of the box at `https://gateway.inference.coop/v1`.
 
@@ -78,6 +85,7 @@ cargo build --release --workspace
 ## Docs
 
 * [Architecture & Module Map](./docs/ARCHITECTURE.md)
+* [Repository & Directory Map](./docs/REPO_MAP.md)
 * [Licensing, Attribution & Legal Notices](./LICENSING.md)
 * [Desktop Gecko Browser Guide](./packages/browser/gecko/README.md)
 
@@ -87,10 +95,10 @@ cargo build --release --workspace
 
 **LM-Sanctuary** is an unofficial, non-commercial, personal project created for educational and hobbyist purposes. It is **not affiliated with, endorsed by, or sponsored by** any of the involved component creators. All third-party copyrights, trademarks, and intellectual property belong to their respective owners.
 
-* **Original LM-Sanctuary Code & Clean-Room Assets (`CC0-1.0`)**: Original code authored for LM-Sanctuary (`packages/{shell,sanctuary,browser,fediverse,oasis}/` excluding `packages/sanctuary/core/comfy_engine/`, plus `packages/oasis/engine/crates/`, `android/`, and `packages/browser/gecko/chrome/`) and clean-room procedural Oasis assets are dedicated to the public domain under **Creative Commons Zero 1.0 Universal (`CC0-1.0`)** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)).
+* **Original LM-Sanctuary Code & Clean-Room Assets (`CC0-1.0`)**: Original code authored for LM-Sanctuary (`packages/{shell,sanctuary,sebile,browser,fediverse,oasis}/` excluding `packages/sanctuary/core/comfy_engine/`, plus `packages/oasis/engine/crates/`, `android/`, and `packages/browser/gecko/chrome/`) and clean-room procedural Oasis assets are dedicated to the public domain under **Creative Commons Zero 1.0 Universal (`CC0-1.0`)** ([LICENSES/CC0-1.0.txt](./LICENSES/CC0-1.0.txt)).
 * **Combined Distribution (`AGPL-3.0-or-later`)**: When distributed as a combined work carrying upstream copyleft components, the combined distribution is licensed under **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** ([LICENSE](./LICENSE)) with no additional restrictions beyond the upstream licenses:
   * **Copyleft & Weak-Copyleft Components**: Combines Mozilla Gecko / Firefox ESR (`MPL-2.0`, [LICENSES/MPL-2.0.txt](./LICENSES/MPL-2.0.txt), per MPL-2.0 Section 3.3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (`GPL-3.0`, [LICENSES/GPL-3.0.txt](./LICENSES/GPL-3.0.txt), combined via GNU AGPLv3 Section 13), [Ultralytics](https://github.com/ultralytics/ultralytics) (`AGPL-3.0`), and [SillyTavern](https://github.com/SillyTavern/SillyTavern) (`AGPL-3.0` / `MIT` Character Card V2/V3 spec).
-  * **Permissive & Ecosystem Libraries**: Uses `wgpu`, `winit`, `blake3`, `serde`, `llama.cpp`, `OpenHands` (`openhands-sdk` / `openhands-tools`), `PyTorch`, `Hugging Face Transformers / Diffusers / Safetensors`, `Kokoro ONNX`, `faster-whisper`, `Flask`, `marked`, `Cropper.js`, `Highlight.js`, and `@capacitor/*` under their respective `MIT`, `Apache-2.0`, `BSD-3-Clause`, and `CC0-1.0` licenses ([LICENSES/](./LICENSES/)).
+  * **Permissive & Ecosystem Libraries**: Uses `wgpu`, `winit`, `blake3`, `serde`, `llama.cpp`, `PyTorch`, `Hugging Face Transformers / Diffusers / Safetensors`, `Kokoro ONNX`, `faster-whisper`, `Flask`, `marked`, `Cropper.js`, `Highlight.js`, and `@capacitor/*` under their respective `MIT`, `Apache-2.0`, `BSD-3-Clause`, and `CC0-1.0` licenses ([LICENSES/](./LICENSES/)).
   * **Optional User-Installed 3D Modeling Tools**: `blender_mcp` (`GPL-3.0-or-later`), `3d-new-era-ai` (`MIT OR Apache-2.0`), `Terrain Studio` (`MIT`), and `snowzurfer/blender-tools` (non-commercial unless licensed by its author) are installed locally on demand into `data/oasis/tools/` and are not redistributed.
 
 Distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**. See [LICENSING.md](./LICENSING.md) for the complete multi-license breakdown and attribution notices.

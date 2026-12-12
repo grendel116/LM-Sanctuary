@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Collection
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,17 @@ def _database_path() -> Path:
 
 def require_unlocked() -> None:
     """Fail closed with VaultLockedError if the KeePassXC vault is locked."""
-    encrypt_data(b"")
+    social_vault.encrypt_data(b"")
+
+
+def _connect_readonly_if_exists() -> sqlite3.Connection | None:
+    """Open codex.sqlite3 for metadata-only reads without creating files or requiring unlock."""
+    db_path = social_vault.DATA_DIR / "codex.sqlite3"
+    if not db_path.is_file():
+        return None
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _connect() -> sqlite3.Connection:
@@ -71,14 +82,14 @@ def _connect() -> sqlite3.Connection:
 
 
 def _decrypt_entry_row(row: sqlite3.Row) -> dict[str, Any]:
-    raw = decrypt_data(bytes(row["encrypted_blob"]))
+    raw = social_vault.decrypt_data(bytes(row["encrypted_blob"]))
     return json.loads(raw.decode("utf-8"))
 
 
 def put_entry(raw_entry: dict[str, Any]) -> dict[str, Any]:
     """Validate, encrypt, and upsert a CodexEntry."""
     entry = validate_entry(raw_entry)
-    blob = encrypt_data(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    blob = social_vault.encrypt_data(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     with closing(_connect()) as conn:
         with conn:
             conn.execute(
@@ -120,13 +131,13 @@ def get_entry(entry_id: str) -> dict[str, Any] | None:
     return _decrypt_entry_row(row)
 
 
-def list_entries(
+def _build_entry_where(
     *,
     domain: str | None = None,
     kind: str | None = None,
     parent_id: Any = _UNSET,
-) -> list[dict[str, Any]]:
-    """List decrypted CodexEntries filtered by optional domain, kind, and parent_id."""
+    exclude_kinds: Collection[str] | None = None,
+) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
     if domain:
@@ -135,17 +146,121 @@ def list_entries(
     if kind:
         clauses.append("kind = ?")
         params.append(kind.strip())
+    if exclude_kinds:
+        excluded = [str(k).strip() for k in exclude_kinds if str(k).strip()]
+        if excluded:
+            placeholders = ",".join("?" for _ in excluded)
+            clauses.append(f"kind NOT IN ({placeholders})")
+            params.extend(excluded)
     if parent_id is not _UNSET:
         if parent_id is None or parent_id == "":
             clauses.append("parent_id IS NULL")
         else:
             clauses.append("parent_id = ?")
             params.append(str(parent_id).strip())
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    return where + " ORDER BY updated_at DESC, id ASC", params
 
-    sql = "SELECT encrypted_blob FROM codex_entries"
-    if clauses:
-        sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY updated_at DESC, id ASC"
+
+def has_entry(entry_id: str) -> bool:
+    """Return True if entry_id exists in codex_entries without decrypting or requiring unlock."""
+    key = str(entry_id or "").strip()
+    if not key:
+        return False
+    conn = _connect_readonly_if_exists()
+    if conn is None:
+        return False
+    try:
+        with closing(conn):
+            row = conn.execute("SELECT 1 FROM codex_entries WHERE id = ?", (key,)).fetchone()
+        return row is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def list_entry_headers(
+    *,
+    domain: str | None = None,
+    kind: str | None = None,
+    parent_id: Any = _UNSET,
+    exclude_kinds: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """List plaintext entry metadata columns without decrypting blobs or requiring unlock."""
+    conn = _connect_readonly_if_exists()
+    if conn is None:
+        return []
+    suffix, params = _build_entry_where(
+        domain=domain,
+        kind=kind,
+        parent_id=parent_id,
+        exclude_kinds=exclude_kinds,
+    )
+    sql = "SELECT id, kind, domain, parent_id, updated_at FROM codex_entries" + suffix
+    try:
+        with closing(conn):
+            rows = conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [
+        {
+            "id": str(r["id"]),
+            "kind": str(r["kind"]),
+            "domain": str(r["domain"]),
+            "parent_id": r["parent_id"],
+            "updated_at": int(r["updated_at"]),
+        }
+        for r in rows
+    ]
+
+
+def raw_entry_blob(entry_id: str) -> bytes | None:
+    """Return raw encrypted_blob bytes for entry_id without decrypting."""
+    key = str(entry_id or "").strip()
+    if not key:
+        return None
+    conn = _connect_readonly_if_exists()
+    if conn is None:
+        return None
+    try:
+        with closing(conn):
+            row = conn.execute(
+                "SELECT encrypted_blob FROM codex_entries WHERE id = ?",
+                (key,),
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return bytes(row["encrypted_blob"]) if row is not None else None
+
+
+def replace_raw_entry_blob(entry_id: str, encrypted_blob: bytes) -> bool:
+    """Replace ciphertext blob in place during key recovery."""
+    key = str(entry_id or "").strip()
+    if not key:
+        return False
+    with closing(_connect()) as conn:
+        with conn:
+            cur = conn.execute(
+                "UPDATE codex_entries SET encrypted_blob = ? WHERE id = ?",
+                (encrypted_blob, key),
+            )
+    return cur.rowcount > 0
+
+
+def list_entries(
+    *,
+    domain: str | None = None,
+    kind: str | None = None,
+    parent_id: Any = _UNSET,
+    exclude_kinds: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """List decrypted CodexEntries filtered by optional domain, kind, parent_id, and exclude_kinds."""
+    suffix, params = _build_entry_where(
+        domain=domain,
+        kind=kind,
+        parent_id=parent_id,
+        exclude_kinds=exclude_kinds,
+    )
+    sql = "SELECT encrypted_blob FROM codex_entries" + suffix
 
     with closing(_connect()) as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -201,7 +316,7 @@ def append_crdt_update(
     if not doc_id or not channel:
         raise ValueError("doc_id and channel are required")
     ts = int(updated_at if updated_at is not None else time.time() * 1000)
-    encrypted = encrypt_data(payload_bytes)
+    encrypted = social_vault.encrypt_data(payload_bytes)
     with closing(_connect()) as conn:
         with conn:
             cur = conn.execute(
@@ -235,7 +350,7 @@ def list_crdt_updates(
         out.append({
             "seq": int(row["seq"]),
             "updated_at": int(row["updated_at"]),
-            "data": decrypt_data(bytes(row["encrypted_blob"])),
+            "data": social_vault.decrypt_data(bytes(row["encrypted_blob"])),
         })
     return out
 
@@ -245,10 +360,14 @@ __all__ = [
     "append_crdt_update",
     "delete_entry",
     "get_entry",
+    "has_entry",
     "is_deleted",
     "list_crdt_updates",
     "list_deletions",
     "list_entries",
+    "list_entry_headers",
     "put_entry",
+    "raw_entry_blob",
+    "replace_raw_entry_blob",
     "require_unlocked",
 ]

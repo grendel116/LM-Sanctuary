@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from shell.paths import REPO_ROOT, SANCTUARY_DIR, ensure_packages_path
+from shell.paths import ROOT_DIR, SANCTUARY_DIR, ensure_packages_path
 
 ensure_packages_path()
 
@@ -37,11 +37,11 @@ def _resolve_input_path(raw_path: str) -> Path:
     cand = Path(str(raw_path or "").strip()).expanduser()
     if cand.is_absolute():
         return cand.resolve()
-    for base in (REPO_ROOT, SANCTUARY_DIR):
+    for base in (ROOT_DIR, SANCTUARY_DIR):
         probe = (base / cand).resolve()
         if probe.is_file():
             return probe
-    return (REPO_ROOT / cand).resolve()
+    return (ROOT_DIR / cand).resolve()
 
 
 def _parse_float_list(raw: str | Sequence[float] | None) -> list[float] | None:
@@ -111,7 +111,7 @@ def _exec_run_blender_script(script_path: str | None, code_text: str | None, glb
         if not script_file.is_file():
             raise FileNotFoundError(f"Blender script not found: {script_file}")
     elif code_text and str(code_text).strip():
-        script_file = REPO_ROOT / "data" / "oasis" / "dcc_staging" / "objects" / "_run_script.py"
+        script_file = ROOT_DIR / "data" / "oasis" / "dcc_staging" / "objects" / "_run_script.py"
         script_file.parent.mkdir(parents=True, exist_ok=True)
         script_file.write_text(str(code_text), encoding="utf-8")
     else:
@@ -119,7 +119,7 @@ def _exec_run_blender_script(script_path: str | None, code_text: str | None, glb
 
     proc = subprocess.run(
         [str(dcc_exe), "-b", "--factory-startup", "-P", str(script_file)],
-        cwd=str(REPO_ROOT),
+        cwd=str(ROOT_DIR),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

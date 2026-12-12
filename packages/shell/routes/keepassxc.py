@@ -106,12 +106,12 @@ def _sync_unlocked_vault_master_key(
 
 def _stale_encrypted_files() -> list[str]:
     try:
-        import sanctuary.state as st
+        import sanctuary.variables.settings as vs
         from sanctuary.utils.session_data import find_undecryptable_files
 
         if not get_keepassxc_bridge().is_unlocked():
             return []
-        return find_undecryptable_files(os.path.join(st.base_dir, "core", "programs"))
+        return find_undecryptable_files(vs.PROGRAMS_DIR)
     except Exception:
         return []
 
@@ -149,10 +149,10 @@ def _flush_runner_sessions() -> None:
 
 def _migrate_encrypted_program_files() -> None:
     try:
-        import sanctuary.state as st
+        import sanctuary.variables.settings as vs
         from sanctuary.utils.session_data import migrate_session_files
 
-        migrate_session_files(os.path.join(st.base_dir, "core", "programs"))
+        migrate_session_files(vs.PROGRAMS_DIR)
     except Exception:
         pass
 
@@ -164,7 +164,7 @@ def _recover_donor_encrypted_files(
     extra_paths: list[Path] | None = None,
 ) -> int:
     try:
-        import sanctuary.state as st
+        import sanctuary.variables.settings as vs
         from sanctuary.utils.session_data import reencrypt_with_donor_keys
 
         active_resolved = bridge.vault_path().expanduser().resolve()
@@ -196,7 +196,7 @@ def _recover_donor_encrypted_files(
                     break
 
         if donor_keys:
-            return reencrypt_with_donor_keys(os.path.join(st.base_dir, "core", "programs"), donor_keys)
+            return reencrypt_with_donor_keys(vs.PROGRAMS_DIR, donor_keys)
         return 0
     except Exception:
         return 0

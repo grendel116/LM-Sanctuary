@@ -3,6 +3,8 @@ import re
 import requests
 from dotenv import load_dotenv
 
+from shell.paths import SPEECH_MODEL_DIR
+
 # Ensure environment is loaded
 load_dotenv()
 
@@ -20,13 +22,12 @@ class LocalSpeechProvider(BaseSpeechProvider):
             return
         try:
             from kokoro_onnx import Kokoro
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            model_path = os.path.join(base_dir, "speech_model", "kokoro-v1.0.onnx")
-            voices_path = os.path.join(base_dir, "speech_model", "voices-v1.0.bin")
+            model_path = os.path.join(SPEECH_MODEL_DIR, "kokoro-v1.0.onnx")
+            voices_path = os.path.join(SPEECH_MODEL_DIR, "voices-v1.0.bin")
             
             if not os.path.exists(model_path) or not os.path.exists(voices_path):
                 print("Local TTS model files missing. Initiating automatic download...")
-                os.makedirs(os.path.join(base_dir, "speech_model"), exist_ok=True)
+                os.makedirs(SPEECH_MODEL_DIR, exist_ok=True)
                 
                 def download_file(url, dest):
                     print(f"Downloading {url} to {dest}...")
@@ -60,7 +61,7 @@ class LocalSpeechProvider(BaseSpeechProvider):
         import soundfile as sf
         try:
             # Dynamically read TTS voice from project settings
-            from sanctuary.runners.program import get_tts_voice
+            from sebile.runner import get_tts_voice
             active_voice = get_tts_voice()
             
             # Generate speech samples

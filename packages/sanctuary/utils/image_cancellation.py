@@ -27,7 +27,7 @@ def register_image_operation(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         from sanctuary.tools.tools import current_session_id, current_speaker_id
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         arguments = signature.bind_partial(*args, **kwargs).arguments
         program_id = arguments.get("program_id") or current_speaker_id.get() or get_active_program()
         session_id = arguments.get("session_id") or current_session_id.get()
@@ -85,7 +85,7 @@ def activate_image_operation(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         operation = _current.get()
-        from sanctuary.runners.runner import cancelled_sessions
+        from sebile.runner import cancelled_sessions
         with _lock:
             if operation.cancelled.is_set() or operation.session_id in cancelled_sessions:
                 if operation.kind == "generate_video_from_image":

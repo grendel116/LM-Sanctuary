@@ -15,8 +15,6 @@ from unittest import mock
 
 os.environ["AUTO_START_LOCAL_LLM"] = "false"
 os.environ["SANCTUARY_SKIP_PREWARM"] = "true"
-os.environ["OPENHANDS_SUPPRESS_BANNER"] = "1"
-os.environ["OH_TELEMETRY_CONSENT"] = "false"
 os.environ.pop("AUTH_USER", None)
 os.environ.pop("AUTH_PASS", None)
 
@@ -31,8 +29,10 @@ if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
 import shell.app as app_mod
-from sanctuary.core import openhands_harness, quest_manager, scheduler, skill_retriever, v1_client
-from sanctuary.core.skills.vectorized_databank.databank import DataBankManager
+from sanctuary.core import quest_manager
+from sebile import scheduler, skill_retriever
+from shell import v1_client
+from sanctuary.skills.vectorized_databank.databank import DataBankManager
 from sanctuary.tools import tools as tools_mod
 from sanctuary.utils import utils as utils_mod
 
@@ -190,7 +190,7 @@ def verify_all_skills_are_greenpt_and_agentskills_compliant() -> None:
         assert 1 <= len(payload["description"]) <= 500
         assert 10 <= len(payload["instructions"]) <= 20000
 
-    # Verify ported open-source workspace skills for OpenHands
+    # Verify workspace skills under .agents/skills/
     ws_skills_root = REPO_ROOT / ".agents" / "skills"
     expected_ws_skills = {
         "modern-web-guidance",
@@ -230,7 +230,7 @@ def verify_greenpt_endpoints_and_fallbacks() -> None:
                     "greenpt_api_key": "sk-greenpt-test",
                     "greenpt_base_url": base_url,
                     "routing_policy": "auto",
-                    "openhands_model": "glm-5.3",
+                    "sebile_model": "glm-5.3",
                     "cloud_fast_model": "glm-5.3-flash",
                 }
             ),
@@ -289,7 +289,7 @@ def verify_greenpt_endpoints_and_fallbacks() -> None:
                 if isinstance(x, list)
                 else np.array([1.0, 0.0, 0.0])
             )
-            with mock.patch("sanctuary.core.skills.vectorized_databank.databank.get_embedding_model", return_value=fake_embedder):
+            with mock.patch("sanctuary.skills.vectorized_databank.databank.get_embedding_model", return_value=fake_embedder):
                 db = DataBankManager(db_dir=str(prog_db_dir))
                 db.ingest_file(str(docx_path), "coop_bylaws.docx")
                 db.ingest_text("Second cooperative charter chunk with equal cosine score.", "charter.md", "file")
@@ -341,40 +341,19 @@ def verify_subagent_tiering_auto_mode_and_user_choice_escalation() -> None:
                     "greenpt_api_key": "sk-greenpt-tier",
                     "greenpt_base_url": "https://api.greenpt.ai/v1",
                     "routing_policy": "auto",
-                    "openhands_model": "glm-5.3",
-                    "openhands_mode": "auto",
+                    "sebile_model": "glm-5.3",
                 }
             ),
             encoding="utf-8",
         )
-        with mock.patch.object(openhands_harness, "_PROJECT_SETTINGS_PATH", str(settings_file)):
-            lead_cfg = openhands_harness.resolve_v1_config(model="auto", subagent="")
-            res_cfg = openhands_harness.resolve_v1_config(model="auto", subagent="researcher")
-            ver_cfg = openhands_harness.resolve_v1_config(model="auto", subagent="verifier")
-            imp_cfg = openhands_harness.resolve_v1_config(model="auto", subagent="implementer")
+        with mock.patch.object(v1_client, "_SETTINGS_PATH", str(settings_file)):
+            assert v1_client.resolve_v1_tier_model("deep") == "glm-5.3"
+            assert v1_client.resolve_v1_tier_model("fast") == "glm-5.3-flash"
 
-            assert lead_cfg["raw_model"] == "glm-5.3"
-            assert lead_cfg["fast_litellm_model"] == "openai/glm-5.3-flash"
-            assert res_cfg["raw_model"] == "glm-5.3-flash"
-            assert ver_cfg["raw_model"] == "glm-5.3-flash"
-            assert imp_cfg["raw_model"] == "glm-5.3"
+        from sanctuary.core import program_config
 
-        # Verify OpenHands subagent factory applies fast_model to researcher/verifier but keeps parent on implementer
-        from openhands.sdk import LLM
-        from openhands.sdk.subagent.registry import _reset_registry_for_tests, get_agent_factory
-        from openhands.tools.preset.default import get_default_tools
-
-        get_default_tools(enable_browser=False, enable_sub_agents=True)
-        _reset_registry_for_tests()
-        openhands_harness.register_sanctuary_subagents(str(tmp), fast_model="openai/glm-5.3-flash")
-        parent_llm = LLM(model="openai/glm-5.3", api_key="sk-test", base_url="https://api.greenpt.ai/v1")
-
-        res_agent = get_agent_factory("researcher").factory_func(parent_llm)
-        ver_agent = get_agent_factory("verifier").factory_func(parent_llm)
-        imp_agent = get_agent_factory("implementer").factory_func(parent_llm)
-        assert res_agent.llm.model == "openai/glm-5.3-flash"
-        assert ver_agent.llm.model == "openai/glm-5.3-flash"
-        assert imp_agent.llm.model == "openai/glm-5.3"
+        loaded_programs = program_config.load_programs()
+        assert loaded_programs
 
         # Verify [ESCALATE_TO_USER] round-trips through Flask /api/session_tool_calls & /approve_tool
         client = app_mod.app.test_client()
@@ -441,9 +420,9 @@ def verify_quest_scheduler_and_cron() -> None:
 
         with (
             mock.patch.object(quest_manager, "PROGRAMS_DIR", str(tmp)),
-            mock.patch("sanctuary.core.quest_manager.get_active_program", return_value="sebile"),
-            mock.patch("sanctuary.runners.program.get_active_program", return_value="sebile"),
-            mock.patch("sanctuary.runners.program.get_active_session", return_value="default"),
+            mock.patch("sebile.runner.get_active_program", return_value="sebile"),
+            mock.patch("sebile.runner.get_active_program", return_value="sebile"),
+            mock.patch("sebile.runner.get_active_session", return_value="default"),
             mock.patch.object(social_vault, "DATA_DIR", tmp / "vault_data"),
         ):
             past_due = base - timedelta(minutes=5)
@@ -515,7 +494,10 @@ def verify_sanctuary_browser_action_roundtrip() -> None:
     def _run_click():
         tok = tools_mod.current_session_id.set("b_sess_click")
         try:
-            with mock.patch("sanctuary.runners.program._load_settings", return_value={"security_preset": "ask_always"}):
+            with (
+                mock.patch("sebile.runner._load_settings", return_value={"security_preset": "ask_always"}),
+                mock.patch("sebile.runner._save_settings"),
+            ):
                 _, out_box["click"] = utils_mod._execute_emulated_tool(
                     "sanctuary_browser", 'action="click", ref="[e14]"'
                 )
@@ -558,9 +540,27 @@ def verify_sanctuary_browser_action_roundtrip() -> None:
 
 
 if __name__ == "__main__":
-    verify_all_skills_are_greenpt_and_agentskills_compliant()
-    verify_greenpt_endpoints_and_fallbacks()
-    verify_subagent_tiering_auto_mode_and_user_choice_escalation()
-    verify_quest_scheduler_and_cron()
-    verify_sanctuary_browser_action_roundtrip()
+    import sanctuary.variables.settings as _vs
+    from shell.vault import social_vault as _sv
+
+    _suite_tmp = Path(tempfile.mkdtemp(prefix="greenpt_compliance_iso_"))
+    try:
+        (_suite_tmp / "programs" / "sebile").mkdir(parents=True, exist_ok=True)
+        (_suite_tmp / "user_profiles").mkdir(parents=True, exist_ok=True)
+        _iso_settings = _suite_tmp / "project_settings.json"
+        _iso_settings.write_text("{}", encoding="utf-8")
+        with (
+            mock.patch.object(_vs, "PROJECT_SETTINGS_PATH", str(_iso_settings)),
+            mock.patch.object(_vs, "PROGRAMS_DIR", str(_suite_tmp / "programs")),
+            mock.patch.object(_vs, "USER_PROFILES_DIR", str(_suite_tmp / "user_profiles")),
+            mock.patch.object(v1_client, "_SETTINGS_PATH", str(_iso_settings)),
+            mock.patch.object(_sv, "DATA_DIR", _suite_tmp / "vault"),
+        ):
+            verify_all_skills_are_greenpt_and_agentskills_compliant()
+            verify_greenpt_endpoints_and_fallbacks()
+            verify_subagent_tiering_auto_mode_and_user_choice_escalation()
+            verify_quest_scheduler_and_cron()
+            verify_sanctuary_browser_action_roundtrip()
+    finally:
+        shutil.rmtree(_suite_tmp, ignore_errors=True)
     print("ALL test_greenpt_compliance CHECKS PASSED")

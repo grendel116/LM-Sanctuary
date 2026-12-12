@@ -4,8 +4,7 @@ import json
 import os
 import re
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROGRAMS_DIR = os.path.join(BASE_DIR, "core", "programs")
+from sanctuary.variables.settings import PROGRAMS_DIR
 
 ACTIVATION_THRESHOLD = 5
 ACTIVE_TURN_LIMIT = 5
@@ -95,7 +94,7 @@ def _resolve_program_id(program_id: str | None = None) -> str:
     if program_id:
         return program_id
     try:
-        from sanctuary.runners.program import get_active_program
+        from sebile.runner import get_active_program
         return get_active_program()
     except Exception:
         return os.getenv("ACTIVE_PROGRAM", "sebile")

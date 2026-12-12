@@ -18,7 +18,7 @@ PACKAGES_DIR = str(Path(__file__).resolve().parents[1])
 if PACKAGES_DIR not in sys.path:
     sys.path.insert(0, PACKAGES_DIR)
 
-from shell.paths import DIST_WEB_DIR, REPO_ROOT, SANCTUARY_DIR as _SANCTUARY_PATH, ensure_packages_path
+from shell.paths import DIST_WEB_DIR, ROOT_DIR, SANCTUARY_DIR as _SANCTUARY_PATH, ensure_packages_path
 
 ensure_packages_path()
 SANCTUARY_DIR = str(_SANCTUARY_PATH)
@@ -33,7 +33,7 @@ from dotenv import load_dotenv
 from flask import Response, jsonify, make_response, request
 
 base_dir = _SANCTUARY_PATH
-project_root = REPO_ROOT
+project_root = ROOT_DIR
 web_dir = DIST_WEB_DIR
 
 env_path = project_root / ".env"
@@ -52,8 +52,8 @@ for _cand in (project_root / ".env", base_dir / ".env"):
         load_dotenv(dotenv_path=_cand, override=True)
 
 import sanctuary.variables.settings as vs
-from sanctuary.runners.runner import OpenSourceRunner, cancelled_sessions, voice_call_sessions
-from sanctuary.runners.program import get_active_program, get_active_user
+from sebile.runner import OpenSourceRunner, cancelled_sessions, voice_call_sessions
+from sebile.runner import get_active_program, get_active_user
 from sanctuary.utils.utils import THINK_TAG_PATTERN as THINKING_STRIP_RE
 
 os.environ["ACTIVE_PROGRAM"] = get_active_program()
@@ -204,7 +204,7 @@ def prewarm_caches():
     # Pre-warm shared CPU embedding model & skill vectors before ctranslate2/Whisper
     try:
         from sanctuary.utils.semantic_scorer import get_shared_embedding_model
-        from sanctuary.core import skill_retriever
+        from sebile import skill_retriever
 
         get_shared_embedding_model(local_files_only=True)
         skill_retriever._get_skill_registry()
@@ -250,7 +250,7 @@ def load_theme(program_id):
 
 def load_temperature():
     """Read temperature from project settings, defaulting to 0.95."""
-    settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+    settings_path = vs.PROJECT_SETTINGS_PATH
     if os.path.exists(settings_path):
         try:
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -312,7 +312,7 @@ def extract_mood(chat_history):
                 return mood
             break
     from sanctuary.core.mood_inversion import analyze_emotional_state
-    from sanctuary.runners.program import get_active_program
+    from sebile.runner import get_active_program
     return analyze_emotional_state("", program_id=get_active_program())
 
 
@@ -403,7 +403,7 @@ def build_generation_response(response_text, tool_calls, session_id, user_msg_id
         all_ids = [host_id] + [g for g in guest_ids if g != host_id]
 
         if len(all_ids) > 1:
-            from sanctuary.runners.runner import is_real_user_msg, detect_addressed_speaker
+            from sebile.runner import is_real_user_msg, detect_addressed_speaker
 
             consecutive_assistant_count = 0
             last_real_user_msg = None
@@ -489,15 +489,15 @@ def authenticate():
 
 
 def cancel_session_work(session_id):
-    from sanctuary.core import openhands_harness
+    from sebile import runner as sebile_runner
     from sanctuary.tools import tools as tools_mod
     from sanctuary.utils import image_cancellation
 
     cancelled_sessions.add(session_id)
     tools_mod.cancel_pending_tool_confirmations(session_id)
-    oh_cancelled = openhands_harness.cancel_coding_session(session_id)
+    prog_cancelled = sebile_runner.cancel_program_session(session_id)
     img_cancelled = image_cancellation.cancel(session_ids={session_id})
-    return bool(oh_cancelled or img_cancelled)
+    return bool(prog_cancelled or img_cancelled)
 
 
 def cancel_session_image_work(session_id):
@@ -520,14 +520,13 @@ def _update_program_references(old_id: str, new_id: str, new_name: str = None):
 def _get_current_status():
     """Build the combined connection status payload."""
     from sanctuary.runners import local_server
-    from sanctuary.runners.program import get_active_session
+    from sebile.runner import get_active_session
     is_remote_configured, _, remote_cloud_url = remote_configuration()
     
     # Load temperature dynamically
     temperature = 0.95
     try:
-        # dynamic vs.VARIABLES_DIR
-        settings_path = os.path.join(vs.VARIABLES_DIR, "project_settings.json")
+        settings_path = vs.PROJECT_SETTINGS_PATH
         if os.path.exists(settings_path):
             with open(settings_path, "r", encoding="utf-8") as f:
                 settings = json.load(f)
@@ -612,7 +611,7 @@ def start_background_services():
 
     init_runner()
 
-    from sanctuary.core import scheduler
+    from sebile import scheduler
     from sanctuary.runners import local_server
     from sanctuary.utils import media_events
     local_server._on_status_change = broadcast_status

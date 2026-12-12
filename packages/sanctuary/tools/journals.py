@@ -1,87 +1,233 @@
+"""Encrypted Universal Codex persistence and matching for Program journals."""
+
+from __future__ import annotations
+
 import os
-import json
-import uuid
-import time
 import re
-from sanctuary.runners.program import get_active_program
-from sanctuary.utils.session_data import read_session_data, write_session_data
-from shell.vault.social_vault import VaultLockedError
+import sys
+import threading
+import time
+import uuid
+
+from cryptography.fernet import InvalidToken
+
+from sanctuary.utils.session_data import read_legacy_file
 from sanctuary.variables.settings import PROGRAMS_DIR
+from shell.codex import vault_store
+from shell.vault import social_vault
+from shell.vault.social_vault import VaultLockedError
+
+_lock = threading.RLock()
+
+
+def _invalidate_codex_cache() -> None:
+    routes_mod = sys.modules.get("shell.codex.routes")
+    if routes_mod is not None:
+        fn = getattr(routes_mod, "invalidate_codex_cache", None)
+        if callable(fn):
+            fn()
+
+
+def _resolve_program(program_id: str | None = None) -> str:
+    if program_id:
+        return "".join("_" if ch.isspace() else ch for ch in str(program_id).strip()) or "sebile"
+    from sebile.runner import get_active_program
+
+    prog = get_active_program()
+    return "".join("_" if ch.isspace() else ch for ch in str(prog or "sebile").strip()) or "sebile"
+
 
 def _get_journals_path(program_id: str = None) -> str:
-    if not program_id:
-        program_id = get_active_program()
-    return os.path.join(PROGRAMS_DIR, program_id, "journals.json")
+    return os.path.join(PROGRAMS_DIR, _resolve_program(program_id), "journals.json")
 
-def get_journal_entries(program_id: str = None) -> list:
-    path = _get_journals_path(program_id)
-    if not os.path.exists(path):
-        return []
-    try:
-        return read_session_data(path)
-    except VaultLockedError:
-        raise
-    except Exception as e:
-        print(f"Error loading journals from {path}: {e}")
-        return []
 
-def save_journal_entries(entries: list, program_id: str = None):
-    path = _get_journals_path(program_id)
-    try:
-        parent_dir = os.path.dirname(path)
-        prog_name = os.path.basename(parent_dir)
-        if not os.path.isdir(parent_dir) or (prog_name != "sebile" and not os.path.isfile(os.path.join(parent_dir, f"{prog_name}.json"))):
-            return
-        write_session_data(path, entries)
-    except VaultLockedError:
-        raise
-    except Exception as e:
-        print(f"Error saving journals to {path}: {e}")
+def _safe_journal_id(raw_id: object) -> str:
+    cleaned = "".join("_" if ch.isspace() else ch for ch in str(raw_id or "").strip())
+    return cleaned or str(uuid.uuid4())
 
-def add_journal_entry(keyphrases_str: str, content: str, program_id: str = None) -> dict:
-    entries = get_journal_entries(program_id)
-    
-    # Normalize keyphrases to lowercase list
-    keyphrases = [k.strip().lower() for k in keyphrases_str.split(",") if k.strip()]
-    
-    entry = {
-        "id": str(uuid.uuid4()),
-        "keyphrases": keyphrases,
-        "content": content.strip()[:300],  # Keep it small and focused (max 300 chars)
-        "timestamp": time.time()
+
+def _entry_belongs_to_program(raw: dict, prog_id: str) -> bool:
+    payload = raw.get("payload") or {}
+    if payload.get("bundle"):
+        return False
+    if payload.get("program_id") == prog_id:
+        return True
+    if raw.get("parent_id") == f"codex:program_card:{prog_id}":
+        return True
+    native = str((raw.get("source_ref") or {}).get("native_id") or "")
+    if native.startswith(f"{prog_id}:"):
+        return True
+    return f"program:{prog_id}" in (raw.get("visibility") or ())
+
+
+def _journal_to_codex_entry(prog_id: str, item: dict) -> dict:
+    jid = _safe_journal_id(item.get("id"))
+    kps = [str(k).strip().lower() for k in (item.get("keyphrases") or ()) if str(k).strip()]
+    content = str(item.get("content") or "").strip()[:300]
+    ts = float(item.get("timestamp") if item.get("timestamp") is not None else time.time())
+    vis = [f"program:{prog_id}", "gm_only"]
+    payload = {
+        "program_id": prog_id,
+        "id": jid,
+        "keyphrases": kps,
+        "content": content,
+        "timestamp": ts,
+    }
+    if item.get("vector"):
+        payload["vector"] = list(item["vector"])
+    return {
+        "id": f"codex:journal:{jid}",
+        "kind": "journal",
+        "domain": "sanctuary",
+        "parent_id": f"codex:program_card:{prog_id}",
+        "sort_order": 0,
+        "title": (content or jid)[:80],
+        "subtitle": ", ".join(kps[:4]),
+        "hero_image": "",
+        "tags": [prog_id],
+        "keyphrases": kps,
+        "properties": {},
+        "visibility": vis,
+        "source_ref": {"adapter": "sanctuary_journal", "native_id": f"{prog_id}:{jid}"},
+        "payload": payload,
+        "blocks": (
+            [{"id": "content", "kind": "paragraph", "text": content, "locked": True, "mentions": [], "visibility": []}]
+            if content
+            else []
+        ),
+        "updated_at": int(ts * 1000),
     }
 
-    # Pre-embed content for fast vector similarity during retrieval
-    try:
-        from sanctuary.core.skills.vectorized_databank.databank import get_embedding_model
-        vec = get_embedding_model().encode(entry["content"])
-        entry["vector"] = vec.tolist()
-    except Exception:
-        pass
 
-    entries.append(entry)
-    save_journal_entries(entries, program_id)
-    return entry
+def _codex_entry_to_journal(raw: dict) -> dict:
+    payload = raw.get("payload") or {}
+    raw_id = str(raw.get("id") or "")
+    jid = str(payload.get("id") or (raw_id[len("codex:journal:") :] if raw_id.startswith("codex:journal:") else raw_id))
+    blocks = raw.get("blocks") or []
+    blk_text = (
+        str(blocks[0]["text"]).strip()[:300]
+        if (blocks and isinstance(blocks[0], dict) and "text" in blocks[0])
+        else None
+    )
+    content = blk_text if blk_text is not None else str(payload.get("content") or "").strip()[:300]
+    kps = [str(k).strip().lower() for k in (raw.get("keyphrases") or payload.get("keyphrases") or ()) if str(k).strip()]
+    ts_raw = payload.get("timestamp")
+    ts = float(ts_raw) if ts_raw is not None else (float(raw.get("updated_at") or 0) / 1000.0)
+    out = {"id": jid, "keyphrases": kps, "content": content, "timestamp": ts}
+    if payload.get("vector"):
+        out["vector"] = list(payload["vector"])
+    return out
+
+
+def _migrate_legacy_journals_if_needed(prog_id: str) -> None:
+    legacy_path = os.path.join(PROGRAMS_DIR, prog_id, "journals.json")
+    if not os.path.isfile(legacy_path):
+        return
+    try:
+        legacy = read_legacy_file(legacy_path)
+    except InvalidToken as exc:
+        raise VaultLockedError(
+            "Encrypted journals could not be decrypted with the active vault key."
+        ) from exc
+    vault_store.require_unlocked()
+    if isinstance(legacy, list):
+        for item in legacy:
+            if isinstance(item, dict):
+                vault_store.put_entry(_journal_to_codex_entry(prog_id, item))
+    os.remove(legacy_path)
+    _invalidate_codex_cache()
+
+
+def get_journal_entries(program_id: str = None) -> list:
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        _migrate_legacy_journals_if_needed(prog_id)
+        vault_store.require_unlocked()
+        rows = vault_store.list_entries(domain="sanctuary", kind="journal")
+        entries = [_codex_entry_to_journal(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
+        return entries
+
+
+def save_journal_entries(entries: list, program_id: str = None):
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        vault_store.require_unlocked()
+        legacy_path = os.path.join(PROGRAMS_DIR, prog_id, "journals.json")
+        if os.path.isfile(legacy_path):
+            try:
+                os.remove(legacy_path)
+            except OSError:
+                pass
+
+        existing_ids = {
+            r["id"]
+            for r in vault_store.list_entries(domain="sanctuary", kind="journal")
+            if _entry_belongs_to_program(r, prog_id)
+        }
+        kept_ids: set[str] = set()
+        for item in entries or ():
+            if not isinstance(item, dict):
+                continue
+            codex_entry = _journal_to_codex_entry(prog_id, item)
+            kept_ids.add(codex_entry["id"])
+            vault_store.put_entry(codex_entry)
+        for stale_id in existing_ids - kept_ids:
+            vault_store.delete_entry(stale_id)
+        _invalidate_codex_cache()
+
+
+def add_journal_entry(keyphrases_str: str, content: str, program_id: str = None) -> dict:
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        _migrate_legacy_journals_if_needed(prog_id)
+        keyphrases = [k.strip().lower() for k in keyphrases_str.split(",") if k.strip()]
+        entry = {
+            "id": str(uuid.uuid4()),
+            "keyphrases": keyphrases,
+            "content": content.strip()[:300],
+            "timestamp": time.time(),
+        }
+        try:
+            from sanctuary.skills.vectorized_databank.databank import get_embedding_model
+
+            vec = get_embedding_model().encode(entry["content"])
+            entry["vector"] = vec.tolist()
+        except Exception:
+            pass
+
+        vault_store.put_entry(_journal_to_codex_entry(prog_id, entry))
+        _invalidate_codex_cache()
+        return entry
+
 
 def delete_journal_entry(entry_id: str, program_id: str = None) -> bool:
-    entries = get_journal_entries(program_id)
-    initial_len = len(entries)
-    entries = [e for e in entries if e.get("id") != entry_id]
-    if len(entries) < initial_len:
-        save_journal_entries(entries, program_id)
-        return True
-    return False
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        _migrate_legacy_journals_if_needed(prog_id)
+        codex_id = entry_id if str(entry_id).startswith("codex:journal:") else f"codex:journal:{entry_id}"
+        existing = vault_store.get_entry(codex_id)
+        if existing is None or not _entry_belongs_to_program(existing, prog_id):
+            return False
+        deleted = vault_store.delete_entry(codex_id)
+        if deleted:
+            _invalidate_codex_cache()
+        return deleted
+
 
 def _codex_article_entries(program_id: str) -> list:
     try:
-        from shell.codex import vault_store
         from shell.codex.schema import filter_for_principal
+
+        if (
+            getattr(vault_store.list_entries, "__module__", "") == "shell.codex.vault_store"
+            and not (social_vault.DATA_DIR / "codex.sqlite3").is_file()
+        ):
+            return []
 
         principal = f"program:{program_id}"
         out = []
-        for raw in vault_store.list_entries():
-            if raw.get("kind") != "article":
-                continue
+        for raw in vault_store.list_entries(kind="article"):
             kps = [str(k).strip().lower() for k in (raw.get("keyphrases") or ()) if str(k).strip()]
             if not kps:
                 continue
@@ -113,58 +259,49 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
     if not user_message:
         return []
 
-    pid = program_id or get_active_program()
+    pid = _resolve_program(program_id)
     entries = get_journal_entries(pid)
     codex_entries = _codex_article_entries(pid)
     all_candidates = list(entries) + codex_entries
     if not all_candidates:
         return []
-        
+
     msg_clean = user_message.lower()
-    
-    # Generic memory query check
+
     memory_keywords = {"journal", "journals", "memory", "memories", "remember", "remembering", "recollect", "recalled", "notes", "past", "history"}
-    has_memory_keyword = any(re.search(r'\b' + re.escape(kw) + r'\b', msg_clean) for kw in memory_keywords)
-    
-    # Fast path: keyword matching
+    has_memory_keyword = any(re.search(r"\b" + re.escape(kw) + r"\b", msg_clean) for kw in memory_keywords)
+
     matched = []
-    
     for entry in all_candidates:
         kps = entry.get("keyphrases", [])
         content = entry.get("content", "")
         if not content:
             continue
-            
+
         score = 0
         for kp in kps:
-            # Word boundary check for short keyphrases, substring check for multi word phrases
             if len(kp) <= 3:
-                pattern = r'\b' + re.escape(kp) + r'\b'
+                pattern = r"\b" + re.escape(kp) + r"\b"
                 if re.search(pattern, msg_clean):
                     score += 1
-            else:
-                if kp in msg_clean:
-                    score += len(kp)
-                    
+            elif kp in msg_clean:
+                score += len(kp)
+
         if score > 0:
             matched.append((score, entry))
-            
-    # Sort by score descending, then by timestamp descending
+
     matched.sort(key=lambda x: (x[0], x[1].get("timestamp", 0)), reverse=True)
-    
     if matched:
         return [item[1] for item in matched[:3]]
-    
-    # Semantic fallback: vector similarity using pre-stored or batch-computed vectors
+
     try:
         import numpy as np
-        from sanctuary.core.skills.vectorized_databank.databank import get_embedding_model
+        from sanctuary.skills.vectorized_databank.databank import get_embedding_model
 
         if query_vector is None:
             query_vector = get_embedding_model().encode(user_message)
         query_norm = np.linalg.norm(query_vector)
         if query_norm > 0:
-            # Batch-encode any entries missing a stored vector
             missing_indices = [i for i, e in enumerate(entries) if e.get("content") and not e.get("vector")]
             if missing_indices:
                 model = get_embedding_model()
@@ -175,7 +312,7 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
                     entries[idx]["vector"] = vec.tolist()
                     needs_save = True
                 if needs_save:
-                    save_journal_entries(entries, program_id)
+                    save_journal_entries(entries, pid)
 
             semantic_matched = []
             for entry in entries:
@@ -189,17 +326,15 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
                 similarity = float(np.dot(query_vector, content_vec) / (query_norm * content_norm))
                 if similarity >= 0.28:
                     semantic_matched.append((similarity, entry))
-            
+
             semantic_matched.sort(key=lambda x: x[0], reverse=True)
             if semantic_matched:
                 return [item[1] for item in semantic_matched[:3]]
     except Exception as e:
         print(f"[Journals] Semantic matching notice: {e}")
-        
-    # If user inquired about memories/journals, return most recent entries
+
     if has_memory_keyword:
         sorted_recent = sorted(entries, key=lambda x: x.get("timestamp", 0), reverse=True)
         return sorted_recent[:3]
 
     return []
-

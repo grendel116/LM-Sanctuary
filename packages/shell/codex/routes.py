@@ -26,6 +26,7 @@ _CACHE_LOCK = threading.RLock()
 _CACHED_BY_ID: dict[str, dict[str, Any]] | None = None
 _CACHE_TS: float = 0.0
 _CACHE_TTL_S: float = 15.0
+_INTERNAL_CONTAINER_KINDS = ("session", "lorebook")
 
 
 def invalidate_codex_cache() -> None:
@@ -115,7 +116,7 @@ def _collect_all_entries(force: bool = False) -> list[dict[str, Any]]:
 
     deleted_ids = {d["id"] for d in vault_store.list_deletions()}
     by_id: dict[str, dict[str, Any]] = {}
-    for entry in vault_store.list_entries():
+    for entry in vault_store.list_entries(exclude_kinds=_INTERNAL_CONTAINER_KINDS):
         by_id[entry["id"]] = entry
 
     for _name, provider in _get_providers():
@@ -251,9 +252,13 @@ def get_entries():
     principal = request.args.get("principal") or None
     want_tree = request.args.get("tree") in ("1", "true", "yes")
 
-    all_entries = _collect_all_entries()
+    if kind in _INTERNAL_CONTAINER_KINDS:
+        source_entries = vault_store.list_entries(domain=domain, kind=kind)
+    else:
+        source_entries = _collect_all_entries()
+
     items: list[dict[str, Any]] = []
-    for raw in all_entries:
+    for raw in source_entries:
         if domain and raw.get("domain") != domain:
             continue
         if kind and raw.get("kind") != kind:
@@ -336,6 +341,41 @@ def delete_entry(entry_id: str):
     codex_graph.remove_entry(entry_id)
     invalidate_codex_cache()
     return jsonify({"ok": True, "deleted": existed, "id": entry_id})
+
+
+@codex_bp.post("/artifacts/promote")
+def promote_codex_artifact():
+    vault_store.require_unlocked()
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON body must be an object"}), 400
+
+    from sebile.artifacts import parse_artifact_entry_id, promote_artifact
+
+    session_id = str(body.get("session_id") or "").strip()
+    artifact_type = str(body.get("artifact_type") or "").strip()
+    raw_entry_id = str(body.get("entry_id") or "").strip()
+    if (not session_id or not artifact_type) and raw_entry_id:
+        parsed = parse_artifact_entry_id(raw_entry_id)
+        if parsed is None:
+            return jsonify({"error": f"Invalid artifact entry_id: {raw_entry_id!r}"}), 400
+        session_id, artifact_type = parsed
+
+    try:
+        promoted = promote_artifact(
+            session_id,
+            artifact_type,
+            target_id=body.get("target_id"),
+            target_kind=str(body.get("target_kind") or "artifact"),
+            title=body.get("title"),
+            tags=body.get("tags") or (),
+            remove_working=bool(body.get("remove_working", False)),
+        )
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, "entry": promoted})
 
 
 @codex_bp.get("/graph")

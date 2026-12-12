@@ -20,7 +20,6 @@ from oasis import forge3d, modeling_bridge
 from oasis.routes import oasis as oasis_routes
 from oasis.routes.oasis import oasis_bp
 from sanctuary.adapters import vram_orchestrator
-from sanctuary.core import openhands_harness
 
 
 def _make_minimal_glb(*, omit_byte_offset: bool = False, y_offset: float = 0.0) -> bytes:
@@ -67,29 +66,6 @@ def _make_minimal_glb(*, omit_byte_offset: bool = False, y_offset: float = 0.0) 
 
 
 class TestModelingPipeline(unittest.TestCase):
-    def test_vram_orchestrator_3d_handoff(self):
-        vram_orchestrator._current_mode = "LLM"
-        with (
-            mock.patch("sanctuary.runners.local_server._proc", None),
-            mock.patch("sanctuary.runners.local_server.check_local_server_status", return_value=True),
-            mock.patch("sanctuary.runners.local_server.stop_local_server", return_value=(True, "stopped")) as stop_llm,
-            mock.patch("sanctuary.core.engine_diffusion.unload_diffusion_models") as unload_diff,
-        ):
-            self.assertTrue(vram_orchestrator.start_3d())
-            stop_llm.assert_called_once()
-            unload_diff.assert_called_once()
-            self.assertEqual(vram_orchestrator.get_current_mode(), "3D")
-
-        with (
-            mock.patch.object(vram_orchestrator, "_stop_trellis_if_active") as stop_3d,
-            mock.patch("sanctuary.core.engine_diffusion.unload_diffusion_models"),
-            mock.patch("sanctuary.runners.local_server.ensure_server_online", return_value=True),
-        ):
-            self.assertTrue(vram_orchestrator.start_llm("test-model"))
-            stop_3d.assert_called_once()
-            self.assertEqual(vram_orchestrator.get_current_mode(), "LLM")
-        vram_orchestrator._current_mode = None
-
     def test_modeling_bridge_probes_and_filters_reachable_mcp(self):
         with mock.patch.object(modeling_bridge, "_tcp_reachable", side_effect=lambda h, p, timeout_s=0.15: p == 9191):
             mcp = modeling_bridge.get_active_mcp_servers()
@@ -313,14 +289,12 @@ class TestModelingPipeline(unittest.TestCase):
                 })
         catalog.assert_called_once_with(cell_id="sanctuary:cell_test", audit_pools=False)
 
-    def test_openhands_harness_resolves_mcp_safely(self):
-        with mock.patch("oasis.modeling_bridge.get_active_mcp_servers", return_value={"newera_3d": {"url": "http://127.0.0.1:7878/mcp"}}):
-            self.assertEqual(
-                openhands_harness._resolve_oasis_mcp_config(),
-                {"newera_3d": {"url": "http://127.0.0.1:7878/mcp"}},
-            )
-        with mock.patch("oasis.modeling_bridge.get_active_mcp_servers", side_effect=RuntimeError("boom")):
-            self.assertEqual(openhands_harness._resolve_oasis_mcp_config(), {})
+    def test_modeling_bridge_returns_empty_when_unreachable(self):
+        with mock.patch.object(modeling_bridge, "_tcp_reachable", return_value=False):
+            self.assertEqual(modeling_bridge.get_active_mcp_servers(), {})
+        with mock.patch.object(modeling_bridge, "_tcp_reachable", side_effect=[False, True]):
+            servers = modeling_bridge.get_active_mcp_servers()
+            self.assertEqual(list(servers.keys()), ["newera_3d"])
 
     def test_inspect_and_prepare_oasis_glb_merges_parts_and_grounds_y(self):
         raw_single = _make_minimal_glb()

@@ -206,7 +206,7 @@ test('UserModal and SettingsModal use classic native <dialog> without ARIA dialo
           artifact_review_policy: 'ask_always',
           greenpt_api_key: '',
           greenpt_base_url: 'https://api.greenpt.ai/v1',
-          openhands_model: 'glm-5.3',
+          sebile_model: 'glm-5.3',
           search_engine: 'web_crawling',
           tts_voice: 'af_heart',
         }),
@@ -304,7 +304,7 @@ test('UserModal and SettingsModal use classic native <dialog> without ARIA dialo
     assert.equal(settingsDialog.querySelector('#project-gemini-api-key'), null);
     const apiKeyInput = settingsDialog.querySelector('#project-greenpt-api-key');
     const baseUrlInput = settingsDialog.querySelector('#project-greenpt-base-url');
-    const modelInput = settingsDialog.querySelector('#project-openhands-model');
+    const modelInput = settingsDialog.querySelector('#project-sebile-model');
     assert.ok(apiKeyInput && baseUrlInput && modelInput);
     assert.equal(apiKeyInput.type, 'password');
 
@@ -323,13 +323,15 @@ test('UserModal and SettingsModal use classic native <dialog> without ARIA dialo
     assert.ok(projectBodies.some((p) => p.greenpt_base_url === 'https://api.us.greenpt.ai/v1'));
     assert.ok(
       projectBodies.some(
-        (p) => p.openhands_model === 'glm-5.3-flash' && !Object.prototype.hasOwnProperty.call(p, 'greenpt_api_key')
+        (p) => p.sebile_model === 'glm-5.3-flash' && !Object.prototype.hasOwnProperty.call(p, 'greenpt_api_key')
       )
     );
 
-    // Typing a new key without firing 'change' flushes on modal close
+    // Typing a new key or endpoint without firing 'change' flushes on modal close
     apiKeyInput.value = 'sk_greenpt_flush_on_close';
     apiKeyInput.dispatchEvent(new Event('input'));
+    baseUrlInput.value = 'https://gateway.inference.coop/v1';
+    baseUrlInput.dispatchEvent(new Event('input'));
     settingsDialog.close();
 
     await new Promise((r) => setTimeout(r, 15));
@@ -337,6 +339,7 @@ test('UserModal and SettingsModal use classic native <dialog> without ARIA dialo
       .filter((b) => b.url.includes('/api/project_settings'))
       .map((b) => JSON.parse(b.body));
     assert.ok(flushedBodies.some((p) => p.greenpt_api_key === 'sk_greenpt_flush_on_close'));
+    assert.ok(flushedBodies.some((p) => p.greenpt_base_url === 'https://gateway.inference.coop/v1'));
   } finally {
     globalThis.fetch = prevFetch;
     dom.restore();
@@ -1649,13 +1652,13 @@ test('Single, 2-up pair, and 3+ image PostCards preserve full aspect ratio heigh
         {
           type: 'call',
           id: 'tc_cd_1',
-          name: 'openhands:terminal',
+          name: 'sebile:terminal',
           args: { command: 'cd C:\\LLM\\LM-Sanctuary; git grep -n "feed"' },
         },
         {
           type: 'response',
           id: 'tc_cd_1',
-          name: 'openhands:terminal',
+          name: 'sebile:terminal',
           response: 'web/app/feed.js:1:...',
         },
       ],

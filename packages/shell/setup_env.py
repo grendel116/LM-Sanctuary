@@ -18,18 +18,19 @@ if str(PACKAGES_DIR) not in sys.path:
     sys.path.insert(0, str(PACKAGES_DIR))
 
 from shell.paths import (
+    COMFY_DATA_DIR,
     DIST_WEB_DIR,
-    REPO_ROOT,
+    ROOT_DIR,
     SANCTUARY_DATA_DIR,
     SANCTUARY_DIR,
 )
 
 BASE_DIR = SANCTUARY_DIR
-REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
-ENV_FILE = REPO_ROOT / ".env"
-ENV_EXAMPLE_FILE = REPO_ROOT / ".env.example"
+REQUIREMENTS_FILE = ROOT_DIR / "requirements.txt"
+ENV_FILE = ROOT_DIR / ".env"
+ENV_EXAMPLE_FILE = ROOT_DIR / ".env.example"
 STAMP_FILE = Path(sys.prefix) / ".sanctuary_install_stamp"
-CUSTOM_NODES_DIR = SANCTUARY_DIR / "core" / "comfy_engine" / "custom_nodes"
+CUSTOM_NODES_DIR = COMFY_DATA_DIR / "custom_nodes"
 
 # ComfyUI custom node packs for workflows that use FaceDetailer (Impact Pack) and Ultralytics detectors
 CUSTOM_NODE_PACKS = {
@@ -81,9 +82,6 @@ REQUIRED_IMPORT_SPECS = (
     "piexif",
     "dill",
     "matplotlib",
-    "openhands.sdk",
-    "openhands.tools",
-    "openhands.agent_server",
 )
 
 
@@ -388,12 +386,12 @@ def ensure_web_bundle() -> None:
     node_exe = shutil.which("node")
     if not node_exe:
         return
-    if not (REPO_ROOT / "node_modules" / "vite").exists():
+    if not (ROOT_DIR / "node_modules" / "vite").exists():
         npm_cmd = shutil.which("npm.cmd") or shutil.which("npm")
         if npm_cmd:
-            subprocess.check_call([npm_cmd, "install"], cwd=str(REPO_ROOT))
-    if (REPO_ROOT / "node_modules" / "vite").exists():
-        subprocess.check_call([node_exe, str(REPO_ROOT / "scripts" / "buildWeb.js")], cwd=str(REPO_ROOT))
+            subprocess.check_call([npm_cmd, "install"], cwd=str(ROOT_DIR))
+    if (ROOT_DIR / "node_modules" / "vite").exists():
+        subprocess.check_call([node_exe, str(ROOT_DIR / "scripts" / "buildWeb.js")], cwd=str(ROOT_DIR))
 
 
 def main() -> int:

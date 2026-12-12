@@ -294,7 +294,7 @@ class CodexGraph:
 
         if semantic and query and candidates:
             try:
-                from sanctuary.core.skills.vectorized_databank.databank import get_embedding_model
+                from sanctuary.skills.vectorized_databank.databank import get_embedding_model
 
                 model = get_embedding_model()
                 if model is not None:

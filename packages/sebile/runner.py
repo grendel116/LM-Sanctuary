@@ -17,15 +17,289 @@ voice_call_sessions = set()
 import httpx
 from dotenv import load_dotenv
 
-project_root = Path(__file__).resolve().parent.parent
-PROGRAMS_DIR = project_root / "core" / "programs"
+import sys
+
+from shell.paths import SANCTUARY_DIR, SANCTUARY_PROGRAMS_DIR
+
+project_root = SANCTUARY_DIR
+PROGRAMS_DIR = SANCTUARY_PROGRAMS_DIR
+
+# --- Active program/user/session settings (merged from sanctuary/runners/program.py) ---
+# Ensure the parent directory is in sys.path so we can import variables package
+PARENT_DIR = str(SANCTUARY_DIR)
+if PARENT_DIR not in sys.path:
+    sys.path.insert(0, PARENT_DIR)
+
+_SETTINGS_LOCK = threading.RLock()
+_settings_cache: dict | None = None
+_settings_cached_path: str = ""
+_settings_mtime: float = 0.0
+
+def _get_settings_path() -> str:
+    from sanctuary.variables.settings import PROJECT_SETTINGS_PATH
+    return os.path.normpath(PROJECT_SETTINGS_PATH)
+
+def _migrate_legacy_folders(data: dict) -> bool:
+    """Remap pre-relocation <REPO_ROOT>/core/programs/<id> and <REPO_ROOT>/sanctuary/core/programs/<id> paths."""
+    folders = data.get("folders")
+    if not isinstance(folders, list) or not folders:
+        return False
+    repo_root = os.path.dirname(os.path.dirname(PARENT_DIR))
+    legacy_prefixes = (
+        os.path.normpath(os.path.join(os.path.dirname(PARENT_DIR), "core", "programs")),
+        os.path.normpath(os.path.join(repo_root, "core", "programs")),
+        os.path.normpath(os.path.join(repo_root, "sanctuary", "core", "programs")),
+    )
+    from sanctuary.variables.settings import PROGRAMS_DIR
+    new_prefix = os.path.normpath(PROGRAMS_DIR)
+    changed = False
+    updated = []
+    for entry in folders:
+        if isinstance(entry, str):
+            norm_entry = os.path.normpath(entry)
+            norm_lower = norm_entry.lower()
+            if not os.path.exists(norm_entry):
+                remapped_match = None
+                for legacy_prefix in legacy_prefixes:
+                    legacy_lower = legacy_prefix.lower()
+                    if norm_lower == legacy_lower or norm_lower.startswith(legacy_lower + os.sep):
+                        rel = norm_entry[len(legacy_prefix):].lstrip("\\/")
+                        cand = os.path.join(new_prefix, rel) if rel else new_prefix
+                        if os.path.exists(cand):
+                            remapped_match = cand
+                            break
+                if remapped_match is not None:
+                    updated.append(remapped_match)
+                    changed = True
+                    continue
+        updated.append(entry)
+    if changed:
+        data["folders"] = updated
+    return changed
+
+
+def _load_settings() -> dict:
+    global _settings_cache, _settings_cached_path, _settings_mtime
+    path = _get_settings_path()
+    with _SETTINGS_LOCK:
+        if os.path.exists(path):
+            last_err: Exception | None = None
+            for attempt in range(3):
+                try:
+                    mtime = os.path.getmtime(path)
+                    if _settings_cache is not None and _settings_cached_path == path and mtime == _settings_mtime:
+                        return dict(_settings_cache)
+                    with open(path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if _migrate_legacy_folders(loaded):
+                        _save_settings(loaded)
+                    else:
+                        _settings_cache = dict(loaded)
+                        _settings_cached_path = path
+                        _settings_mtime = mtime
+                    return dict(_settings_cache)
+                except OSError as e:
+                    last_err = e
+                    if attempt < 2:
+                        time.sleep(0.02)
+                except Exception as e:
+                    last_err = e
+                    break
+            if last_err is not None:
+                print(f"Error loading project settings: {last_err}")
+                if _settings_cache is not None and _settings_cached_path == path:
+                    return dict(_settings_cache)
+        return {}
+
+
+def _save_settings(settings: dict):
+    global _settings_cache, _settings_cached_path, _settings_mtime
+    path = _get_settings_path()
+    with _SETTINGS_LOCK:
+        temp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(settings, f, indent=2, ensure_ascii=False)
+            for attempt in range(5):
+                try:
+                    os.replace(temp_path, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02)
+            _settings_cache = dict(settings)
+            _settings_cached_path = path
+            _settings_mtime = os.path.getmtime(path)
+        except Exception as e:
+            print(f"Error saving project settings: {e}")
+        finally:
+            try:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+            except OSError:
+                pass
+
+def _has_valid_program_files(folder_path: str, prog_id: str) -> bool:
+    if not prog_id or not folder_path or not os.path.isdir(folder_path):
+        return False
+    if os.path.isfile(os.path.join(folder_path, f"{prog_id}.json")):
+        return True
+    try:
+        return any(f.lower().endswith(".md") for f in os.listdir(folder_path))
+    except OSError:
+        return False
+
+def _is_managed_program_dir(folder_path: str, programs_root: str) -> bool:
+    if not folder_path or not programs_root:
+        return False
+    norm_folder = os.path.normcase(os.path.normpath(folder_path))
+    norm_root = os.path.normcase(os.path.normpath(programs_root))
+    return norm_folder == norm_root or norm_folder.startswith(norm_root + os.sep)
+
+
+def get_active_program() -> str:
+    # Determine active program from settings first
+    settings = _load_settings()
+    from sanctuary.variables.settings import PROGRAMS_DIR as programs_root
+    active_prog = settings.get("active_program")
+    if active_prog is None:
+        # Fall back to environment variable when not yet configured
+        active_prog = os.getenv("ACTIVE_PROGRAM") or ""
+
+    target_folder = os.path.normpath(os.path.join(programs_root, active_prog)) if active_prog else ""
+    if not _has_valid_program_files(target_folder, active_prog):
+        fallback_prog = ""
+        if os.path.isdir(programs_root):
+            try:
+                candidates = sorted(
+                    d for d in os.listdir(programs_root)
+                    if _has_valid_program_files(os.path.join(programs_root, d), d)
+                )
+                if "sebile" in candidates:
+                    fallback_prog = "sebile"
+                elif candidates:
+                    fallback_prog = candidates[0]
+            except OSError:
+                fallback_prog = ""
+        active_prog = fallback_prog
+        target_folder = os.path.normpath(os.path.join(programs_root, active_prog)) if active_prog else ""
+
+    # Set environment variable
+    os.environ["ACTIVE_PROGRAM"] = active_prog
+
+    # Ensure settings file is in sync without fabricating deleted folders
+    current_folders = settings.get("folders", [])
+    current_active = settings.get("active_program")
+
+    needs_update = False
+    if current_active != active_prog:
+        needs_update = True
+    if target_folder:
+        first_folder = os.path.normpath(current_folders[0]) if current_folders else ""
+        if not current_folders or (_is_managed_program_dir(first_folder, programs_root) and first_folder != target_folder):
+            needs_update = True
+    elif current_active not in ("", None):
+        needs_update = True
+
+    if needs_update:
+        settings["active_program"] = active_prog
+        if target_folder and (
+            not current_folders
+            or _is_managed_program_dir(current_folders[0], programs_root)
+        ):
+            extra_folders = [f for f in current_folders[1:] if os.path.normpath(f) != target_folder]
+            settings["folders"] = [target_folder] + extra_folders
+        _save_settings(settings)
+        if active_prog:
+            print(f"[Settings] Synced active program '{active_prog}' and folder '{settings.get('folders', [target_folder])[0]}' to project settings")
+
+    return active_prog
+
+def set_active_program(program_id: str):
+    os.environ["ACTIVE_PROGRAM"] = program_id
+    settings = _load_settings()
+    settings["active_program"] = program_id
+    from sanctuary.variables.settings import PROGRAMS_DIR as programs_root
+    default_folder = os.path.normpath(os.path.join(programs_root, program_id))
+    current_folders = settings.get("folders", [])
+    if not current_folders or _is_managed_program_dir(current_folders[0], programs_root):
+        extra_folders = [f for f in current_folders[1:] if os.path.normpath(f) != default_folder]
+        settings["folders"] = [default_folder] + extra_folders
+    _save_settings(settings)
+
+def get_active_session() -> str:
+    settings = _load_settings()
+    return settings.get("active_session", "default")
+
+def set_active_session(session_id: str):
+    settings = _load_settings()
+    settings["active_session"] = session_id
+    _save_settings(settings)
+
+def get_active_user() -> str:
+    # Determine active user from settings first
+    settings = _load_settings()
+    active_usr = settings.get("active_user")
+    if not active_usr:
+        # Fall back to environment variable, then to default
+        active_usr = os.getenv("ACTIVE_USER")
+        if not active_usr:
+            active_usr = "builder"
+
+    # Set environment variable
+    os.environ["ACTIVE_USER"] = active_usr
+
+    # Ensure settings file is in sync
+    current_active = settings.get("active_user")
+
+    if current_active != active_usr:
+        settings["active_user"] = active_usr
+        _save_settings(settings)
+        print(f"[Settings] Synced active user '{active_usr}' to project settings")
+
+    return active_usr
+
+def set_active_user(username: str):
+    os.environ["ACTIVE_USER"] = username
+    settings = _load_settings()
+    settings["active_user"] = username
+    _save_settings(settings)
+
+def get_tts_voice() -> str:
+    settings = _load_settings()
+    active_program = settings.get("active_program")
+    if active_program:
+        program_voices = settings.get("program_voices", {})
+        voice = program_voices.get(active_program)
+        if voice:
+            return voice
+    voice = settings.get("tts_voice")
+    if not voice:
+        # Fall back to environment variable, then default
+        voice = os.getenv("TTS_VOICE", "af_heart")
+    return voice
+
+def set_tts_voice_for_program(program_id: str, voice: str):
+    settings = _load_settings()
+    if "program_voices" not in settings:
+        settings["program_voices"] = {}
+    settings["program_voices"][program_id] = voice
+    
+    # Also sync global key and environment variable if this program is active
+    if settings.get("active_program") == program_id:
+        settings["tts_voice"] = voice
+        os.environ["TTS_VOICE"] = voice
+        
+    _save_settings(settings)
+
 
 # Local imports follow below...
 import sanctuary.tools.tools as tools
 from sanctuary.variables.settings import get_local_server_headers
 from sanctuary.adapters.history_adapters import OsHistoryAdapter
 from sanctuary.core.mood_inversion import get_directive, is_enabled, new_state, update_state
-from sanctuary.runners.program import get_active_program
 from sanctuary.utils.utils import (
     CHANNEL_TAG_RE,
     THINK_TAG_PATTERN as THINK_TAG_RE,
@@ -37,7 +311,17 @@ from sanctuary.utils.utils import (
     is_real_user_msg,
     strip_story,
 )
-from sanctuary.utils.session_data import read_session_data, write_session_data
+from sanctuary.utils.session_data import (
+    delete_session_data,
+    has_session_data,
+    list_program_sessions,
+    list_programs_with_sessions,
+    read_session_data,
+    write_session_data,
+)
+
+_ORIG_READ_SESSION_DATA = read_session_data
+_ORIG_WRITE_SESSION_DATA = write_session_data
 
 # Load environment configuration directly
 for _candidate_env in (project_root.parent / ".env", project_root / ".env"):
@@ -141,7 +425,6 @@ def clean_group_speaker_response(text: str, speaker_id: str = None, group_meta: 
         return text
 
     from sanctuary.core.program_config import _load_card_data
-    from sanctuary.runners.program import get_active_user
 
     sp_name = ""
     if speaker_id:
@@ -363,6 +646,13 @@ def _has_prior_turn_tool_error(history: list) -> bool:
 
 
 _CODING_TOOL_NAMES = frozenset({
+    "read_file",
+    "write_file",
+    "apply_patch",
+    "run_command",
+    "search_code",
+    "forge_pack",
+    "oasis_engine",
     "file_editor",
     "grep",
     "glob",
@@ -441,7 +731,7 @@ def _has_prior_coding_turn(history: list) -> bool:
             if not isinstance(tc, dict):
                 continue
             raw_name = str(tc.get("name") or "")
-            clean_name = raw_name.removeprefix("openhands:").removeprefix("antigravity:")
+            clean_name = raw_name.removeprefix("sebile:").removeprefix("antigravity:")
             if clean_name in _CODING_TOOL_NAMES:
                 return True
         if inspected >= 2:
@@ -460,7 +750,7 @@ def _looks_like_file_path(raw_path: str) -> bool:
 
 
 def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], list[str], list[str]]:
-    """Return `(edited_files, read_files, oasis_forms)` extracted from OpenHands tool call pairs."""
+    """Return `(edited_files, read_files, oasis_forms)` extracted from Sebile tool call pairs."""
     edited: list[str] = []
     read: list[str] = []
     forms: list[str] = []
@@ -478,7 +768,7 @@ def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], l
         if not isinstance(tc, dict) or tc.get("type") == "response":
             continue
         raw_name = str(tc.get("name") or "")
-        clean_name = raw_name.removeprefix("openhands:").removeprefix("antigravity:")
+        clean_name = raw_name.removeprefix("sebile:").removeprefix("antigravity:")
         args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
         if clean_name == "file_editor":
             cmd = str(args.get("command") or "").strip().lower()
@@ -488,9 +778,35 @@ def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], l
                     _add(edited, seen_ed, p)
                 elif cmd == "view":
                     _add(read, seen_rd, p)
-        elif clean_name == "terminal":
-            cmd_text = str(args.get("command") or "")
-            if "oasis.cli" in cmd_text:
+        elif clean_name == "read_file":
+            p = str(args.get("path") or "").strip()
+            if _looks_like_file_path(p):
+                _add(read, seen_rd, p)
+        elif clean_name == "write_file":
+            p = str(args.get("path") or "").strip()
+            if _looks_like_file_path(p):
+                _add(edited, seen_ed, p)
+        elif clean_name == "apply_patch":
+            p = str(args.get("path") or "").strip()
+            if _looks_like_file_path(p):
+                _add(edited, seen_ed, p)
+            for line in str(args.get("patch") or "").splitlines():
+                cand = ""
+                if line.startswith("+++ b/"):
+                    cand = line[6:].strip()
+                elif line.startswith("*** Update File: "):
+                    cand = line[17:].strip()
+                elif line.startswith("*** Add File: "):
+                    cand = line[14:].strip()
+                if _looks_like_file_path(cand):
+                    _add(edited, seen_ed, cand)
+        elif clean_name in ("terminal", "run_command", "oasis_engine"):
+            cmd_text = (
+                " ".join(str(x) for x in args.get("argv"))
+                if isinstance(args.get("argv"), list)
+                else str(args.get("command") or "")
+            )
+            if clean_name == "oasis_engine" or "oasis.cli" in cmd_text:
                 tokens = cmd_text.replace("=", " ").split()
                 for idx, tok in enumerate(tokens[:-1]):
                     val = tokens[idx + 1].strip("'\"")
@@ -577,12 +893,6 @@ class BaseProgramRunner:
             loaded = getattr(self, "_loaded_sessions", None)
             if isinstance(loaded, set):
                 loaded.intersection_update(active_gen)
-        try:
-            from sanctuary.core import openhands_harness
-
-            openhands_harness.clear_cached_conversations()
-        except Exception:
-            pass
 
     def flush_loaded_sessions(self):
         with self._lock:
@@ -673,7 +983,6 @@ class BaseProgramRunner:
                     and harness_state.get("state") in ("starting", "running", "settling")
                 )
             if show_model:
-                from sanctuary.core.openhands_harness import _set_session_harness_model
                 from sanctuary.runners.local_server import get_loaded_model_name
 
                 _set_session_harness_model(session_id, get_loaded_model_name() or "")
@@ -843,8 +1152,8 @@ class BaseProgramRunner:
         active_model: str,
         use_local: bool,
     ) -> dict:
-        from sanctuary.core import program_config, v1_client
-        from sanctuary.core.openhands_harness import _set_session_harness_model, _set_session_harness_state
+        from sanctuary.core import program_config
+        from shell import v1_client
 
         visible = [
             message
@@ -909,7 +1218,7 @@ class BaseProgramRunner:
                 "cache_prompt": False,
                 "response_format": {"type": "json_object"},
             }
-            target_model = os.getenv("LOCAL_MODEL_NAME")
+            target_model = _resolve_fallback_local_model()
             if (
                 not target_model
                 and active_model
@@ -987,7 +1296,7 @@ class BaseProgramRunner:
                 return parsed
             except Exception as cloud_exc:
                 print(
-                    f"[OpenHands] Cloud checklist unavailable ({type(cloud_exc).__name__}); "
+                    f"[Sebile] Cloud checklist unavailable ({type(cloud_exc).__name__}); "
                     "shifting the checklist to the local model.",
                     flush=True,
                 )
@@ -1033,7 +1342,6 @@ class BaseProgramRunner:
         active_model: str,
     ) -> str:
         from sanctuary.core import program_config
-        from sanctuary.core.openhands_harness import _set_session_harness_state
 
         facts = str(technical_summary or "").strip()
         if not facts:
@@ -1076,7 +1384,7 @@ class BaseProgramRunner:
             "max_tokens": 900,
             "cache_prompt": True,
         }
-        local_model = os.getenv("LOCAL_MODEL_NAME")
+        local_model = _resolve_fallback_local_model()
         if (
             not local_model
             and active_model
@@ -1111,14 +1419,13 @@ class BaseProgramRunner:
             return self._sanitize_thinking_tags(rendered) or facts
         except Exception as exc:
             print(
-                f"[OpenHands] Final persona render unavailable ({type(exc).__name__}); "
+                f"[Sebile] Final persona render unavailable ({type(exc).__name__}); "
                 "preserving the technical result.",
                 flush=True,
             )
             return facts
 
     async def _generate_local_summary(self, text_to_summarize: str, active_model: str, prior_memories: list | None = None) -> str:
-        from sanctuary.runners.program import get_active_user
         from sanctuary.core.program_config import get_program_name
 
         user_name = get_active_user().capitalize()
@@ -1147,7 +1454,6 @@ class BaseProgramRunner:
         )
 
     async def _distill_epic_chronicle(self, text_to_distill: str, active_model: str, prior_epic: str = "") -> str:
-        from sanctuary.runners.program import get_active_user
         from sanctuary.core.program_config import get_program_name
 
         user_name = get_active_user().capitalize()
@@ -1279,9 +1585,8 @@ class BaseProgramRunner:
         )
 
     def _load_temperature_setting(self, default_temp: float = 0.95) -> float:
-        from sanctuary.variables.settings import VARIABLES_DIR
+        from sanctuary.variables.settings import PROJECT_SETTINGS_PATH as settings_path
 
-        settings_path = os.path.join(VARIABLES_DIR, "project_settings.json")
         if os.path.exists(settings_path):
             try:
                 with open(settings_path, "r", encoding="utf-8") as f:
@@ -1329,7 +1634,7 @@ class BaseProgramRunner:
             )
             turn_directive = f"{turn_directive}\n{plan_rule}".strip() if turn_directive else plan_rule
 
-        from sanctuary.core.plan_state import activate_plan, has_active_plan, stage_plan
+        from sebile.artifacts import activate_plan, has_active_plan, stage_plan
         from sanctuary.core.program_config import is_story_mode
 
         active_story_mode = is_story_mode(speaker_id or self.program_id)
@@ -1372,7 +1677,7 @@ class BaseProgramRunner:
                     adapter.append_assistant_message("", all_tool_calls, invocation_id, intermediate=True, speaker_id=speaker_id)
                     adapter.append_tool_events(prefetched_results, invocation_id)
 
-        from sanctuary.core import v1_client
+        from shell import v1_client
         from sanctuary.core.transmission import (
             TransmissionController,
             has_explicit_coding_action,
@@ -1382,7 +1687,7 @@ class BaseProgramRunner:
         utterance = _extract_user_utterance(new_message_text, shared_post=shared_post, history=history_now)
         if isinstance(adapter, OsHistoryAdapter) and utterance and not getattr(adapter, "_skills_retrieved", False):
             try:
-                from sanctuary.core.skill_retriever import retrieve_matched_skill_records
+                from sebile.skill_retriever import retrieve_matched_skill_records
 
                 adapter.matched_skill_records = retrieve_matched_skill_records(
                     query=utterance,
@@ -1481,17 +1786,16 @@ class BaseProgramRunner:
         )
 
         def _rollback_cancelled_turn_state() -> None:
-            from sanctuary.core import openhands_harness, turn_checkpoint
+            from sebile import worktrees
 
             if isinstance(checkpoint_sink.get("checkpoint"), dict):
-                rb = turn_checkpoint.restore_workspace_checkpoint(
+                rb = worktrees.restore_workspace_checkpoint(
                     checkpoint_sink["checkpoint"],
                     mid_turn=True,
                 )
                 if rb is not None and session_id:
-                    with openhands_harness._ACTIVE_LOCK:
-                        openhands_harness._LAST_ROLLBACK_RESULTS[session_id] = rb
-            openhands_harness.evict_cached_conversation(session_id)
+                    with _ACTIVE_RUNS_LOCK:
+                        _LAST_ROLLBACK_RESULTS[session_id] = rb
             _restore_coding_meta(mem_meta, pre_turn_coding_meta)
             lock = getattr(self, "_lock", None)
             if lock is not None:
@@ -1516,11 +1820,6 @@ class BaseProgramRunner:
         )
         downshift_note = cloud_reason if shift.reason == "cloud_unavailable_local" else ""
         if needs_coding_preflight:
-            from sanctuary.core.openhands_harness import (
-                _set_session_harness_state,
-                _write_harness_log,
-            )
-
             preflight_started = time.monotonic()
             try:
                 coding_preflight = await self._build_coding_preflight(
@@ -1597,17 +1896,111 @@ class BaseProgramRunner:
         loop = asyncio.get_running_loop()
 
         if shift.tool_band in ("assistant", "coding"):
-            from sanctuary.core import openhands_harness
-            from sanctuary.core.plan_state import record_last_coding_turn
+            import dataclasses
+            from sebile.artifacts import record_last_coding_turn
+            from sebile import worktrees
+
             clean_req = str(new_message_text or "").strip()
             is_rev_turn = bool(transmission.prior_coding_turn and not is_plan_turn and shift.tool_band == "coding")
+            prog_max_iters = 35 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
+            target_prog_id = str(speaker_id or self.program_id or get_active_program() or "sebile")
+            read_only_run = bool(is_plan_turn or shift.write_disengaged)
 
-            # Coding turns run uncapped in the harness (0 disables step/tool limits);
-            # assistant turns keep their small budgets.
-            oh_max_iters = 35 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
+            ws_root_str = ""
+            try:
+                from sanctuary.tools import tools as tools_mod
 
-            def _on_oh_progress(tc_pairs: list[dict]) -> None:
-                adapter.append_assistant_message("", all_tool_calls + tc_pairs, invocation_id, intermediate=True, speaker_id=speaker_id)
+                ws_root_str, _, _ = tools_mod.resolve_coding_workspace("")
+            except Exception:
+                ws_root_str = ""
+            workdir_path = Path(ws_root_str) if (ws_root_str and os.path.isdir(ws_root_str)) else _runner_default_workdir()
+
+            if shift.tool_band == "coding" and not read_only_run:
+                try:
+                    checkpoint_sink["checkpoint"] = worktrees.capture_workspace_checkpoint(
+                        str(workdir_path),
+                        session_id=session_id,
+                    )
+                except Exception:
+                    pass
+            ckpt_box = {"ckpt": checkpoint_sink.get("checkpoint")}
+
+            persona_prompt = ""
+            try:
+                persona_prompt = str(self._get_system_instructions(session_id, speaker_id=speaker_id) or "").strip()
+            except Exception:
+                persona_prompt = ""
+            if memory_block:
+                persona_prompt = f"{persona_prompt}\n\n{memory_block}".strip() if persona_prompt else str(memory_block)
+
+            tier_choice = coding_gear
+            if (
+                coding_gear != "local"
+                and model
+                and str(model).strip() not in ("", "local-llm")
+                and Path(str(model)).suffix.lower() not in (".gguf", ".bin")
+            ):
+                tier_choice = str(model).strip()
+
+            valid_payload_skills: list[str] = []
+            try:
+                from sebile.skill_retriever import resolve_skill_record
+
+                for sname in matched_skill_names:
+                    try:
+                        resolve_skill_record(sname)
+                        valid_payload_skills.append(sname)
+                    except Exception:
+                        pass
+            except Exception:
+                valid_payload_skills = []
+
+            prog_payload = ProgramPayload(
+                id=target_prog_id,
+                name=target_prog_id,
+                persona_prompt=persona_prompt,
+                model_tier=tier_choice,
+                allowed_tools=["*"] if shift.tool_band == "coding" else _ASSISTANT_ALLOWED_TOOLS,
+                skills=valid_payload_skills,
+                max_iterations=prog_max_iters,
+                token_budget=65_536,
+            )
+
+            compiled_task = _compile_program_task(
+                clean_req,
+                history=history_now,
+                coding=(shift.tool_band == "coding"),
+                continuation=is_sys_continuation,
+                memory_context=memory_block,
+                turn_directive=eff_directive,
+                prior_coding_turn=transmission.prior_coding_turn,
+                coding_meta=dict(mem_meta) if mem_meta else {},
+                prefetched_results=prefetched_results,
+            )
+
+            live_pairs: list[dict[str, Any]] = []
+
+            def _on_prog_step(entry: dict[str, Any]) -> None:
+                tc_id = str(entry.get("id") or f"tc_{len(live_pairs)}")
+                t_name = f"sebile:{entry.get('name', 'tool')}"
+                live_pairs.append({"id": tc_id, "type": "call", "name": t_name, "args": dict(entry.get("args") or {})})
+                live_pairs.append({"id": tc_id, "type": "response", "name": t_name, "response": str(entry.get("output") or "")})
+                adapter.append_assistant_message(
+                    "",
+                    all_tool_calls + list(live_pairs),
+                    invocation_id,
+                    intermediate=True,
+                    speaker_id=speaker_id,
+                )
+
+            def _to_tool_pairs(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                out_pairs: list[dict[str, Any]] = []
+                for idx, entry in enumerate(calls or ()):
+                    tc_id = str(entry.get("id") or f"tc_{idx}")
+                    t_name = f"sebile:{entry.get('name', 'tool')}"
+                    out_pairs.append({"id": tc_id, "type": "call", "name": t_name, "args": dict(entry.get("args") or {})})
+                    out_pairs.append({"id": tc_id, "type": "response", "name": t_name, "response": str(entry.get("output") or "")})
+                return out_pairs
 
             tools.current_speaker_id.set(speaker_id)
             sess_token = tools.current_session_id.set(session_id)
@@ -1616,98 +2009,62 @@ class BaseProgramRunner:
             plan_token = tools.current_plan_mode.set(is_plan_turn)
             approved_token = tools.current_approved_plan.set(approved_plan_md)
             try:
-                final_response_text, oh_tool_calls = await loop.run_in_executor(
+                run_res = await loop.run_in_executor(
                     None,
                     contextvars.copy_context().run,
-                    lambda: openhands_harness.run_turn(
-                        clean_req,
+                    lambda: run_program(
+                        prog_payload,
+                        compiled_task,
+                        workdir_path,
                         session_id=session_id,
-                        program_id=speaker_id or self.program_id,
-                        gear=coding_gear,
-                        tool_band=shift.tool_band,
-                        matched_skills=matched_skill_names,
-                        active_story_mode=active_story_mode,
-                        is_plan_turn=is_plan_turn,
-                        has_active_plan=(has_active_plan(mem_meta) and shift.tool_band == "coding"),
+                        read_only=read_only_run,
+                        on_tool_call=_on_prog_step,
                         temperature=temperature,
-                        max_iterations=oh_max_iters,
-                        on_progress=_on_oh_progress,
-                        task_query=utterance,
-                        is_revision_turn=is_rev_turn,
-                        is_continuation=is_sys_continuation,
-                        conversation_history=history_now,
-                        memory_context=memory_block,
-                        turn_directive=eff_directive,
-                        prior_coding_turn=transmission.prior_coding_turn,
-                        coding_meta=dict(mem_meta) if mem_meta else {},
-                        prefetched_results=prefetched_results,
-                        image_data_url=img_data_url,
-                        matched_skill_records=getattr(adapter, "matched_skill_records", ()),
-                        checkpoint_sink=checkpoint_sink,
-                        requested_gear=requested_coding_gear,
-                        downshift_reason=downshift_note,
+                        image_data_url=img_data_url or None,
+                        checkpoint_box=ckpt_box,
                     ),
                 )
                 if (
                     coding_gear != "local"
                     and not vault_locked
-                    and not oh_tool_calls
+                    and not run_res.tool_calls
                     and session_id not in cancelled_sessions
-                    and isinstance(final_response_text, str)
-                    and final_response_text.startswith("Error:")
+                    and run_res.status == "failed"
                     and (
                         v1_client.is_quota_exhausted(cloud_cfg.get("api_key"))
-                        or openhands_harness._is_cloud_baton_downshift_error(final_response_text)
+                        or _is_cloud_baton_downshift_error(run_res.error or run_res.summary or "")
                     )
                 ):
+                    downshift_detail = run_res.error or run_res.summary or ""
                     print(
-                        f"[Transmission] Cloud gear '{shift.gear}' failed ({final_response_text[:180]}); "
+                        f"[Transmission] Cloud gear '{shift.gear}' failed ({downshift_detail[:180]}); "
                         "shifting the baton to local.",
                         flush=True,
                     )
-                    _local_model_name = openhands_harness.resolve_v1_config(force_local=True).get("raw_model", "")
-                    openhands_harness._set_session_harness_state(
+                    _set_session_harness_state(
                         session_id,
                         "starting",
                         phase="coding",
                         detail="",
-                        model=_local_model_name,
+                        model="",
                     )
-                    final_response_text, oh_tool_calls = await loop.run_in_executor(
+                    live_pairs.clear()
+                    local_payload = dataclasses.replace(prog_payload, model_tier="local")
+                    run_res = await loop.run_in_executor(
                         None,
                         contextvars.copy_context().run,
-                        lambda: openhands_harness.run_turn(
-                            clean_req,
+                        lambda: run_program(
+                            local_payload,
+                            compiled_task,
+                            workdir_path,
                             session_id=session_id,
-                            program_id=speaker_id or self.program_id,
-                            gear="local",
-                            tool_band=shift.tool_band,
-                            matched_skills=matched_skill_names,
-                            active_story_mode=active_story_mode,
-                            is_plan_turn=is_plan_turn,
-                            has_active_plan=(has_active_plan(mem_meta) and shift.tool_band == "coding"),
+                            read_only=read_only_run,
+                            on_tool_call=_on_prog_step,
                             temperature=temperature,
-                            max_iterations=oh_max_iters,
-                            on_progress=_on_oh_progress,
-                            task_query=utterance,
-                            is_revision_turn=is_rev_turn,
-                            is_continuation=is_sys_continuation,
-                            conversation_history=history_now,
-                            memory_context=memory_block,
-                            turn_directive=eff_directive,
-                            prior_coding_turn=transmission.prior_coding_turn,
-                            coding_meta=dict(mem_meta) if mem_meta else {},
-                            prefetched_results=prefetched_results,
-                            image_data_url=img_data_url,
-                            matched_skill_records=getattr(adapter, "matched_skill_records", ()),
-                            checkpoint_sink=checkpoint_sink,
-                            requested_gear=requested_coding_gear,
-                            downshift_reason=final_response_text,
+                            image_data_url=img_data_url or None,
+                            checkpoint_box=ckpt_box,
                         ),
                     )
-            except InterruptedError as cancel_exc:
-                _rollback_cancelled_turn_state()
-                raise asyncio.CancelledError("Session cancelled by user request.") from cancel_exc
             finally:
                 tools.current_approved_plan.reset(approved_token)
                 tools.current_plan_mode.reset(plan_token)
@@ -1715,15 +2072,26 @@ class BaseProgramRunner:
                 tools.current_runner.reset(runner_token)
                 tools.current_session_id.reset(sess_token)
 
-            if session_id in cancelled_sessions:
+            if run_res.status == "cancelled" or session_id in cancelled_sessions:
                 _rollback_cancelled_turn_state()
                 raise asyncio.CancelledError("Session cancelled by user request.")
 
+            if run_res.status == "failed":
+                err_txt = str(run_res.error or run_res.summary or "Program run failed.").strip()
+                final_response_text = err_txt if err_txt.startswith("Error:") else f"Error: {err_txt}"
+            else:
+                final_response_text = str(run_res.summary or "").strip()
+
+            oh_tool_calls = _to_tool_pairs(run_res.tool_calls)
             all_tool_calls.extend(oh_tool_calls)
             final_response_text = self._sanitize_thinking_tags(final_response_text or "")
             if shift.tool_band == "assistant":
                 image_tools = {"generate_local_image", "apply_comfy_workflow"}
-                if any(tc.get("name") in image_tools for tc in oh_tool_calls if isinstance(tc, dict)):
+                if any(
+                    str(tc.get("name") or "").removeprefix("sebile:") in image_tools
+                    for tc in oh_tool_calls
+                    if isinstance(tc, dict)
+                ):
                     msg_lower = new_message_text.lower()
                     if any(k in msg_lower for k in ("portrait", "draw", "picture", "image", "photo", "selfie")):
                         final_response_text = ""
@@ -1841,51 +2209,62 @@ class BaseProgramRunner:
     @property
     def sessions_dir(self) -> str:
         prog = getattr(self, "program_id", None) or get_active_program()
-        prog_dir = os.path.join(project_root, "core", "programs", prog)
-        path = os.path.join(prog_dir, "sessions")
-        if os.path.isdir(prog_dir) and os.path.isfile(os.path.join(prog_dir, f"{prog}.json")):
-            os.makedirs(path, exist_ok=True)
-        return path
+        return os.path.join(PROGRAMS_DIR, prog, "sessions")
+
+    def _session_exists(self, path: str) -> bool:
+        if os.path.isfile(path):
+            return True
+        if read_session_data is not _ORIG_READ_SESSION_DATA or write_session_data is not _ORIG_WRITE_SESSION_DATA:
+            return False
+        return has_session_data(path)
+
+    def _has_nonempty_session(self, path: str) -> bool:
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            return True
+        if os.path.exists(path):
+            return False
+        if read_session_data is not _ORIG_READ_SESSION_DATA or write_session_data is not _ORIG_WRITE_SESSION_DATA:
+            return False
+        return has_session_data(path)
 
     def _get_session_path(self, session_id: str, program_id: str = None) -> str:
         safe_id = "".join(c for c in session_id if c.isalnum() or c in "-_")
         group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
         if group_meta and group_meta.get("host_id"):
-            return os.path.join(project_root, "core", "programs", group_meta["host_id"], "sessions", f"{safe_id}.json")
+            return os.path.join(PROGRAMS_DIR, group_meta["host_id"], "sessions", f"{safe_id}.json")
 
         if safe_id.startswith("group_"):
-            programs_dir = os.path.join(project_root, "core", "programs")
-            if os.path.isdir(programs_dir):
-                active = program_id or getattr(self, "program_id", None) or get_active_program()
-                active_file = os.path.join(programs_dir, active, "sessions", f"{safe_id}.json")
-                if os.path.exists(active_file):
+            programs_dir = str(PROGRAMS_DIR)
+            active = program_id or getattr(self, "program_id", None) or get_active_program()
+            active_file = os.path.join(programs_dir, active, "sessions", f"{safe_id}.json")
+            if self._session_exists(active_file):
+                try:
+                    sdata = read_session_data(active_file)
+                    gm = sdata.get("group_meta")
+                    if gm and gm.get("host_id"):
+                        if gm["host_id"] != active:
+                            return os.path.join(programs_dir, gm["host_id"], "sessions", f"{safe_id}.json")
+                        self.sessions_group_meta[session_id] = gm
+                except Exception:
+                    pass
+                return active_file
+
+            for prog_name in list_programs_with_sessions(programs_dir):
+                cand = os.path.join(programs_dir, prog_name, "sessions", f"{safe_id}.json")
+                if self._session_exists(cand):
                     try:
-                        sdata = read_session_data(active_file)
+                        sdata = read_session_data(cand)
                         gm = sdata.get("group_meta")
                         if gm and gm.get("host_id"):
-                            if gm["host_id"] != active:
-                                return os.path.join(programs_dir, gm["host_id"], "sessions", f"{safe_id}.json")
                             self.sessions_group_meta[session_id] = gm
+                            if gm["host_id"] != prog_name:
+                                return os.path.join(programs_dir, gm["host_id"], "sessions", f"{safe_id}.json")
                     except Exception:
                         pass
-                    return active_file
-
-                for prog_name in os.listdir(programs_dir):
-                    cand = os.path.join(programs_dir, prog_name, "sessions", f"{safe_id}.json")
-                    if os.path.exists(cand):
-                        try:
-                            sdata = read_session_data(cand)
-                            gm = sdata.get("group_meta")
-                            if gm and gm.get("host_id"):
-                                self.sessions_group_meta[session_id] = gm
-                                if gm["host_id"] != prog_name:
-                                    return os.path.join(programs_dir, gm["host_id"], "sessions", f"{safe_id}.json")
-                        except Exception:
-                            pass
-                        return cand
+                    return cand
 
         prog = program_id or getattr(self, "sessions_program", {}).get(session_id) or getattr(self, "program_id", None) or get_active_program()
-        target_dir = os.path.join(project_root, "core", "programs", prog, "sessions")
+        target_dir = os.path.join(PROGRAMS_DIR, prog, "sessions")
         return os.path.join(target_dir, f"{safe_id}.json")
 
     async def replace_image_with_video_in_session(self, session_id: str, old_image_url: str, new_video_url: str) -> bool:
@@ -1934,7 +2313,6 @@ class BaseProgramRunner:
                     prefix = "usr_"
                 msg_id = f"{prefix}{uuid.uuid4().hex}"
 
-            from sanctuary.runners.program import get_active_program
             from sanctuary.core.program_config import _load_card_data
             active_prog = sender_id or get_active_program() or "sebile"
             card = _load_card_data(active_prog)
@@ -2149,7 +2527,7 @@ class BaseProgramRunner:
         history = self.sessions_history.get(src_session_id, [])
         if not history:
             path = self._get_session_path(src_session_id)
-            if os.path.exists(path):
+            if self._session_exists(path):
                 try:
                     data = read_session_data(path)
                     history = data.get("messages", data) if isinstance(data, dict) else data
@@ -2231,7 +2609,6 @@ class BaseProgramRunner:
     def _get_system_instructions(self, session_id: str, speaker_id: str = None) -> str:
         """Builds and pins the static system prompt per session so KV prefix caches stay intact."""
         from sanctuary.core.program_config import get_compiled_instructions, get_program_name, is_story_mode
-        from sanctuary.runners.program import get_active_program, get_active_user
         from sanctuary.variables.settings import PROGRAMS_DIR, USER_PROFILES_DIR
 
         try:
@@ -2412,11 +2789,18 @@ class OpenSourceRunner(BaseProgramRunner):
                     sessions_dir = os.path.dirname(target_path)
                     prog_dir = os.path.dirname(sessions_dir)
                     prog_folder_name = os.path.basename(prog_dir)
-                    if not os.path.isdir(prog_dir) or not os.path.isfile(os.path.join(prog_dir, f"{prog_folder_name}.json")):
-                        return
+                    has_disk_card = os.path.isdir(prog_dir) and (
+                        os.path.isfile(os.path.join(prog_dir, f"{prog_folder_name}.json"))
+                        or any(f.lower().endswith(".md") for f in os.listdir(prog_dir))
+                    )
+                    if not has_disk_card:
+                        from sanctuary.core.program_config import load_programs
+
+                        if prog_folder_name not in load_programs():
+                            return
 
                     loaded_set = getattr(self, "_loaded_sessions", None)
-                    if os.path.exists(target_path) and os.path.getsize(target_path) > 0:
+                    if self._has_nonempty_session(target_path):
                         if isinstance(loaded_set, set) and session_id not in loaded_set:
                             return
 
@@ -2435,7 +2819,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     }
                     if session_id in self.sessions_group_meta:
                         data["group_meta"] = self.sessions_group_meta[session_id]
-                    elif os.path.exists(target_path):
+                    elif self._session_exists(target_path):
                         try:
                             existing = read_session_data(target_path)
                             if isinstance(existing, dict) and existing.get("group_meta"):
@@ -2444,22 +2828,22 @@ class OpenSourceRunner(BaseProgramRunner):
                         except Exception:
                             pass
 
-                    os.makedirs(sessions_dir, exist_ok=True)
+                    if write_session_data is not _ORIG_WRITE_SESSION_DATA:
+                        os.makedirs(sessions_dir, exist_ok=True)
                     write_session_data(target_path, data)
 
                     safe_id = "".join(c for c in session_id if c.isalnum() or c in "-_")
                     if safe_id.startswith("group_") and session_id in self.sessions_group_meta:
                         host_id = self.sessions_group_meta[session_id].get("host_id")
                         guest_ids = self.sessions_group_meta[session_id].get("guest_ids", [])
-                        programs_dir = os.path.join(project_root, "core", "programs")
+                        programs_dir = str(PROGRAMS_DIR)
                         for gid in guest_ids:
                             if gid and gid != host_id:
                                 stray_path = os.path.join(programs_dir, gid, "sessions", f"{safe_id}.json")
-                                if os.path.exists(stray_path):
-                                    try:
-                                        os.remove(stray_path)
-                                    except Exception:
-                                        pass
+                                try:
+                                    delete_session_data(stray_path)
+                                except Exception:
+                                    pass
                 except Exception as e:
                     print(f"Error saving OS session {session_id} to disk: {e}")
 
@@ -2479,7 +2863,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     or get_active_program()
                 )
                 path = self._get_session_path(session_id, program_id=prog)
-                if not os.path.exists(path):
+                if not self._session_exists(path):
                     self.sessions_history[session_id] = []
                     self.sessions_program[session_id] = prog
                     self.sessions_inversion_state[session_id] = new_state(prog)
@@ -2559,7 +2943,7 @@ class OpenSourceRunner(BaseProgramRunner):
             self._ensure_session_loaded(session_id)
             if session_id not in self.sessions_history:
                 disk_path = self._get_session_path(session_id)
-                if os.path.exists(disk_path) and os.path.getsize(disk_path) > 0:
+                if self._has_nonempty_session(disk_path):
                     return
                 loaded_set = getattr(self, "_loaded_sessions", None)
                 if isinstance(loaded_set, set):
@@ -2814,7 +3198,7 @@ class OpenSourceRunner(BaseProgramRunner):
             inv_state = new_state(program_id)
             raw_group_meta = None
 
-            if os.path.exists(path):
+            if self._session_exists(path):
                 try:
                     data = read_session_data(path)
                     if isinstance(data, dict):
@@ -2953,7 +3337,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     else:
                         rel_path = media_path[len("/images/") :]
                         local_file_path = os.path.normpath(
-                            os.path.join(project_root, "core", "programs", get_active_program(), rel_path)
+                            os.path.join(PROGRAMS_DIR, get_active_program(), rel_path)
                         )
                         if os.path.exists(local_file_path):
                             file_path_resolved = local_file_path
@@ -3158,18 +3542,12 @@ class OpenSourceRunner(BaseProgramRunner):
                             or tail_ckpt.get("user_msg_id") in removed_tail_ids
                         )
                     ):
-                        from sanctuary.core import turn_checkpoint
+                        from sebile import worktrees
 
-                        turn_checkpoint.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
+                        worktrees.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
                         _restore_coding_meta(mem_meta_now, tail_ckpt.get("pre_coding_meta"))
                         mem_meta_now.pop("last_turn_checkpoint", None)
                         original_memory = copy.deepcopy(self.sessions_memory_state.get(session_id))
-                    try:
-                        from sanctuary.core import openhands_harness
-
-                        openhands_harness.evict_cached_conversation(session_id)
-                    except Exception:
-                        pass
                     self.sessions_history[session_id] = history[:cut_idx]
                     self._count_unsummarized_turns(session_id)
                     self.mark_generating(session_id)
@@ -3257,41 +3635,32 @@ class OpenSourceRunner(BaseProgramRunner):
                 loaded_set = getattr(self, "_loaded_sessions", None)
                 if isinstance(loaded_set, set):
                     loaded_set.discard(session_id)
-            try:
-                from sanctuary.core import openhands_harness
-
-                openhands_harness.evict_cached_conversation(session_id)
-            except Exception:
-                pass
 
         async def reset_session(self, session_id: str):
             with self._lock:
                 self._ensure_session_loaded(session_id)
                 mem_meta = self._get_memory_meta(session_id)
                 if isinstance(mem_meta, dict) and isinstance(mem_meta.get("last_turn_checkpoint"), dict):
-                    from sanctuary.core import turn_checkpoint
+                    from sebile import worktrees
 
-                    turn_checkpoint.discard_workspace_checkpoint(mem_meta.get("last_turn_checkpoint"))
+                    worktrees.discard_workspace_checkpoint(mem_meta.get("last_turn_checkpoint"))
                 self.evict_session(session_id)
 
                 path = self._get_session_path(session_id)
-                if os.path.exists(path):
-                    try:
-                        os.remove(path)
-                    except Exception as e:
-                        print(f"Error deleting OS session file {path}: {e}")
+                try:
+                    delete_session_data(path)
+                except Exception as e:
+                    print(f"Error deleting session {path}: {e}")
 
                 safe_id = "".join(c for c in session_id if c.isalnum() or c in "-_")
                 if safe_id.startswith("group_"):
-                    programs_dir = os.path.join(project_root, "core", "programs")
-                    if os.path.isdir(programs_dir):
-                        for prog in os.listdir(programs_dir):
-                            stray = os.path.join(programs_dir, prog, "sessions", f"{safe_id}.json")
-                            if os.path.exists(stray):
-                                try:
-                                    os.remove(stray)
-                                except Exception:
-                                    pass
+                    programs_dir = str(PROGRAMS_DIR)
+                    for prog in list_programs_with_sessions(programs_dir):
+                        stray = os.path.join(programs_dir, prog, "sessions", f"{safe_id}.json")
+                        try:
+                            delete_session_data(stray)
+                        except Exception:
+                            pass
 
         def pop_last_delete_rollback(self, session_id: str) -> dict | None:
             with self._lock:
@@ -3330,17 +3699,13 @@ class OpenSourceRunner(BaseProgramRunner):
                             )
                         )
                         if is_latest_coding_turn:
-                            from sanctuary.core import openhands_harness, turn_checkpoint
+                            from sebile import worktrees
 
-                            rb = turn_checkpoint.restore_workspace_checkpoint(ckpt, mid_turn=False)
+                            rb = worktrees.restore_workspace_checkpoint(ckpt, mid_turn=False)
                             _restore_coding_meta(mem_meta, ckpt.get("pre_coding_meta"))
                             mem_meta.pop("last_turn_checkpoint", None)
                             if rb is not None:
                                 rb_store[session_id] = rb
-
-                        # Cached OpenHands conversation keeps its own event log; any deletion invalidates it.
-                        from sanctuary.core import openhands_harness as _oh
-                        _oh.evict_cached_conversation(session_id)
 
                         was_user_dialogue = (
                             msg.get("role") == "user"
@@ -3561,7 +3926,6 @@ class OpenSourceRunner(BaseProgramRunner):
                             target_msg["prompt"] = new_prompt
                         modified = True
                     elif msg_id:
-                        from sanctuary.runners.program import get_active_program
                         from sanctuary.core.program_config import _load_card_data
                         active_prog = speaker_id or get_active_program() or "sebile"
                         card = _load_card_data(active_prog)
@@ -3615,7 +3979,7 @@ class OpenSourceRunner(BaseProgramRunner):
 
                 curr_host_id = group_meta.get("host_id")
                 old_path = self._get_session_path(session_id)
-                if not os.path.exists(old_path) and not self.sessions_history.get(session_id):
+                if not self._session_exists(old_path) and not self.sessions_history.get(session_id):
                     raise FileNotFoundError(f"Session file for '{session_id}' not found")
 
                 host_changed = bool(curr_host_id and target_host_id != curr_host_id)
@@ -3629,9 +3993,9 @@ class OpenSourceRunner(BaseProgramRunner):
                 self._save_session_to_disk(session_id)
 
                 new_path = self._get_session_path(session_id)
-                if host_changed and os.path.abspath(old_path) != os.path.abspath(new_path) and os.path.exists(old_path):
+                if host_changed and os.path.abspath(old_path) != os.path.abspath(new_path):
                     try:
-                        os.remove(old_path)
+                        delete_session_data(old_path)
                     except Exception:
                         pass
 
@@ -3695,66 +4059,62 @@ class OpenSourceRunner(BaseProgramRunner):
                 }
 
                 programs_dir = str(PROGRAMS_DIR)
-                if os.path.isdir(programs_dir):
-                    for prog_folder in os.listdir(programs_dir):
-                        prog_dir = os.path.join(programs_dir, prog_folder)
-                        if not os.path.isdir(prog_dir):
+                for prog_folder in list_programs_with_sessions(programs_dir):
+                    prog_dir = os.path.join(programs_dir, prog_folder)
+                    for sid_name in list_program_sessions(prog_folder, programs_dir):
+                        fpath = os.path.join(prog_dir, "sessions", f"{sid_name}.json")
+                        if os.path.abspath(fpath) in loaded_paths or not self._session_exists(fpath):
                             continue
+                        try:
+                            sdata = read_session_data(fpath)
+                            modified = False
 
-                        sessions_dir = os.path.join(prog_dir, "sessions")
-                        if os.path.isdir(sessions_dir):
-                            for fname in os.listdir(sessions_dir):
-                                if not fname.endswith(".json"):
-                                    continue
-                                fpath = os.path.join(sessions_dir, fname)
-                                if not os.path.isfile(fpath) or os.path.abspath(fpath) in loaded_paths:
-                                    continue
-                                try:
-                                    sdata = read_session_data(fpath)
-                                    modified = False
+                            if isinstance(sdata, dict):
+                                gm = sdata.get("group_meta")
+                                if isinstance(gm, dict) and gm.get("is_group"):
+                                    if id_changed and gm.get("host_id") == old_id:
+                                        gm["host_id"] = new_id
+                                        modified = True
+                                    guest_ids = gm.get("guest_ids")
+                                    if id_changed and isinstance(guest_ids, list) and old_id in guest_ids:
+                                        updated_guests = []
+                                        host_val = gm.get("host_id")
+                                        for gid in guest_ids:
+                                            mapped = new_id if gid == old_id else gid
+                                            if mapped != host_val and mapped not in updated_guests:
+                                                updated_guests.append(mapped)
+                                        gm["guest_ids"] = updated_guests
+                                        modified = True
+                                messages = sdata.get("messages")
+                            elif isinstance(sdata, list):
+                                messages = sdata
+                            else:
+                                messages = None
 
-                                    if isinstance(sdata, dict):
-                                        gm = sdata.get("group_meta")
-                                        if isinstance(gm, dict) and gm.get("is_group"):
-                                            if id_changed and gm.get("host_id") == old_id:
-                                                gm["host_id"] = new_id
-                                                modified = True
-                                            guest_ids = gm.get("guest_ids")
-                                            if id_changed and isinstance(guest_ids, list) and old_id in guest_ids:
-                                                updated_guests = []
-                                                host_val = gm.get("host_id")
-                                                for gid in guest_ids:
-                                                    mapped = new_id if gid == old_id else gid
-                                                    if mapped != host_val and mapped not in updated_guests:
-                                                        updated_guests.append(mapped)
-                                                gm["guest_ids"] = updated_guests
-                                                modified = True
-                                        messages = sdata.get("messages")
-                                    elif isinstance(sdata, list):
-                                        messages = sdata
-                                    else:
-                                        messages = None
+                            if isinstance(messages, list):
+                                for msg in messages:
+                                    if not isinstance(msg, dict):
+                                        continue
+                                    sid = msg.get("sender_id")
+                                    if sid == old_id or (new_id and sid == new_id):
+                                        if id_changed and sid == old_id:
+                                            msg["sender_id"] = new_id
+                                            modified = True
+                                        if clean_name and msg.get("sender_name") != clean_name:
+                                            msg["sender_name"] = clean_name
+                                            modified = True
 
-                                    if isinstance(messages, list):
-                                        for msg in messages:
-                                            if not isinstance(msg, dict):
-                                                continue
-                                            sid = msg.get("sender_id")
-                                            if sid == old_id or (new_id and sid == new_id):
-                                                if id_changed and sid == old_id:
-                                                    msg["sender_id"] = new_id
-                                                    modified = True
-                                                if clean_name and msg.get("sender_name") != clean_name:
-                                                    msg["sender_name"] = clean_name
-                                                    modified = True
+                            if id_changed and prog_folder == old_id:
+                                new_fpath = os.path.join(programs_dir, new_id, "sessions", f"{sid_name}.json")
+                                write_session_data(new_fpath, sdata)
+                                delete_session_data(fpath)
+                            elif modified:
+                                write_session_data(fpath, sdata)
+                        except Exception as ex:
+                            print(f"[rename/edit] Failed updating session data {fpath}: {ex}")
 
-                                    if modified:
-                                        write_session_data(fpath, sdata)
-                                except Exception as ex:
-                                    print(f"[rename/edit] Failed updating session file {fpath}: {ex}")
-
-                        if id_changed:
-                            for media_folder in ("portraits", "media"):
+                    if id_changed and os.path.isdir(prog_dir):
+                        for media_folder in ("portraits", "media"):
                                 mdir = os.path.join(prog_dir, media_folder)
                                 if not os.path.isdir(mdir):
                                     continue
@@ -3775,3 +4135,1124 @@ class OpenSourceRunner(BaseProgramRunner):
                                             os.replace(temp_jpath, jpath)
                                     except Exception:
                                         pass
+
+
+# ---------------------------------------------------------------------------
+# Clean-room Sebile execution loop (Part 5 Item 2 — zero regex)
+# ---------------------------------------------------------------------------
+
+import difflib
+import subprocess
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from sebile.output_compaction import compress_terminal_output
+from sebile.skill_retriever import format_skill_records, resolve_program_context, resolve_program_skills
+from sebile.tools import ToolContext, execute_tool, get_tool_schemas
+from sebile.types import ProgramPayload, RunResult
+from shell import v1_client
+
+_DIFF_SKIP_DIRS: frozenset[str] = frozenset(
+    {".git", "node_modules", ".venv", "__pycache__", "target", "dist", ".pytest_cache"}
+)
+_MAX_DIFF_FILE_BYTES: int = 1_048_576
+_MAX_PLAIN_SNAPSHOT_FILES: int = 4000
+_MAX_TOOL_RESULT_CHARS: int = 12_000
+_HISTORY_COMPACT_CHAR_GATE: int = 32_000
+
+
+@dataclass(slots=True)
+class _WorkdirBaseline:
+    is_git: bool
+    has_head: bool = False
+    repo_prefix: str = ""
+    pre_untracked: set[str] = field(default_factory=set)
+    pre_dirty_snapshots: dict[str, list[str] | None] = field(default_factory=dict)
+    pre_plain_files: dict[str, list[str] | None] = field(default_factory=dict)
+
+
+def _run_git_readonly(workdir: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    try:
+        return subprocess.run(
+            ["git", "--no-optional-locks", "-c", "core.quotepath=false", "-C", str(workdir), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            env=env,
+        )
+    except Exception as exc:
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr=str(exc))
+
+
+def _unquote_porcelain_path(raw_path: str, repo_prefix: str) -> str:
+    clean = raw_path
+    if " -> " in clean:
+        clean = clean.split(" -> ", 1)[1]
+    if len(clean) >= 2 and clean.startswith('"') and clean.endswith('"'):
+        clean = clean[1:-1]
+    clean = clean.replace("\\", "/")
+    if repo_prefix and clean.startswith(repo_prefix):
+        clean = clean[len(repo_prefix):]
+    return clean.lstrip("/")
+
+
+def _is_skipped_relpath(rel_posix: str) -> bool:
+    if not rel_posix or rel_posix.endswith("/"):
+        return True
+    parts = [p for p in rel_posix.split("/") if p]
+    return any(part in _DIFF_SKIP_DIRS for part in parts)
+
+
+def _read_diffable_lines(path: Path) -> list[str] | None:
+    try:
+        if not path.is_file():
+            return None
+        if path.stat().st_size > _MAX_DIFF_FILE_BYTES:
+            return None
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw[:8192]:
+        return None
+    try:
+        return raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None
+
+
+def _scan_git_porcelain(workdir: Path, repo_prefix: str) -> tuple[bool, set[str], set[str]]:
+    proc = _run_git_readonly(
+        workdir,
+        ["status", "--porcelain=v1", "--untracked-files=all", "--", "."],
+    )
+    if proc.returncode != 0:
+        return False, set(), set()
+    tracked_dirty: set[str] = set()
+    untracked: set[str] = set()
+    for line in proc.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        xy = line[:2]
+        rel = _unquote_porcelain_path(line[3:], repo_prefix)
+        if _is_skipped_relpath(rel):
+            continue
+        if xy == "??":
+            untracked.add(rel)
+        else:
+            tracked_dirty.add(rel)
+    return True, tracked_dirty, untracked
+
+
+def _collect_plain_files(workdir: Path) -> dict[str, list[str] | None]:
+    files: dict[str, list[str] | None] = {}
+    root_resolved = workdir.resolve()
+    for dirpath, dirnames, filenames in os.walk(root_resolved):
+        dirnames[:] = sorted(d for d in dirnames if d not in _DIFF_SKIP_DIRS)
+        cur_dir = Path(dirpath)
+        for fname in sorted(filenames):
+            fpath = cur_dir / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                rel = fpath.relative_to(root_resolved).as_posix()
+            except ValueError:
+                continue
+            files[rel] = _read_diffable_lines(fpath)
+            if len(files) >= _MAX_PLAIN_SNAPSHOT_FILES:
+                return files
+    return files
+
+
+def _snapshot_workdir(workdir: Path) -> _WorkdirBaseline:
+    probe = _run_git_readonly(workdir, ["rev-parse", "--is-inside-work-tree"])
+    if probe.returncode == 0 and probe.stdout.strip().lower() == "true":
+        prefix_proc = _run_git_readonly(workdir, ["rev-parse", "--show-prefix"])
+        repo_prefix = (prefix_proc.stdout or "").strip().replace("\\", "/") if prefix_proc.returncode == 0 else ""
+        head_proc = _run_git_readonly(workdir, ["rev-parse", "--verify", "HEAD"])
+        has_head = head_proc.returncode == 0
+        ok, tracked_dirty, untracked = _scan_git_porcelain(workdir, repo_prefix)
+        if ok:
+            dirty_snapshots = {
+                rel: _read_diffable_lines(workdir / rel)
+                for rel in sorted(tracked_dirty)
+            }
+            return _WorkdirBaseline(
+                is_git=True,
+                has_head=has_head,
+                repo_prefix=repo_prefix,
+                pre_untracked=untracked,
+                pre_dirty_snapshots=dirty_snapshots,
+            )
+
+    return _WorkdirBaseline(
+        is_git=False,
+        pre_plain_files=_collect_plain_files(workdir),
+    )
+
+
+def _format_unified_file_diff(
+    rel_posix: str,
+    before: list[str] | None,
+    after: list[str] | None,
+    *,
+    is_new_file: bool = False,
+) -> str:
+    if before is None and after is None:
+        return ""
+    if before == after:
+        return ""
+    old_label = "/dev/null" if is_new_file or before is None else f"a/{rel_posix}"
+    new_label = "/dev/null" if after is None else f"b/{rel_posix}"
+    lines = list(
+        difflib.unified_diff(
+            before or [],
+            after or [],
+            fromfile=old_label,
+            tofile=new_label,
+            lineterm="",
+        )
+    )
+    if not lines:
+        if is_new_file:
+            return f"diff --git a/{rel_posix} b/{rel_posix}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel_posix}"
+        return ""
+    header = [f"diff --git a/{rel_posix} b/{rel_posix}"]
+    if is_new_file:
+        header.append("new file mode 100644")
+    elif after is None:
+        header.append("deleted file mode 100644")
+    return "\n".join([*header, *lines])
+
+
+def _capture_workdir_diff(workdir: Path, baseline: _WorkdirBaseline) -> str:
+    chunks: list[str] = []
+
+    if baseline.is_git:
+        ok, post_tracked, post_untracked = _scan_git_porcelain(workdir, baseline.repo_prefix)
+        if ok:
+            if not baseline.pre_dirty_snapshots:
+                diff_args = ["diff", "--no-ext-diff"]
+                if baseline.has_head:
+                    diff_args.append("HEAD")
+                diff_args.extend(["--", "."])
+                proc = _run_git_readonly(workdir, diff_args)
+                if proc.returncode == 0 and proc.stdout.strip():
+                    chunks.append(proc.stdout.rstrip("\r\n"))
+            else:
+                newly_dirty = sorted(post_tracked - set(baseline.pre_dirty_snapshots.keys()))
+                for start in range(0, len(newly_dirty), 100):
+                    batch = newly_dirty[start : start + 100]
+                    diff_args = ["diff", "--no-ext-diff"]
+                    if baseline.has_head:
+                        diff_args.append("HEAD")
+                    diff_args.append("--")
+                    diff_args.extend(batch)
+                    proc = _run_git_readonly(workdir, diff_args)
+                    if proc.returncode == 0 and proc.stdout.strip():
+                        chunks.append(proc.stdout.rstrip("\r\n"))
+
+                for rel in sorted(baseline.pre_dirty_snapshots.keys()):
+                    before = baseline.pre_dirty_snapshots[rel]
+                    after = _read_diffable_lines(workdir / rel)
+                    if before != after:
+                        block = _format_unified_file_diff(rel, before, after)
+                        if block:
+                            chunks.append(block)
+
+            new_untracked = sorted(post_untracked - baseline.pre_untracked)
+            for rel in new_untracked:
+                fpath = workdir / rel
+                if not fpath.is_file():
+                    continue
+                after = _read_diffable_lines(fpath)
+                if after is None:
+                    chunks.append(
+                        f"diff --git a/{rel} b/{rel}\nnew file mode 100644\nBinary file {rel} added"
+                    )
+                else:
+                    block = _format_unified_file_diff(rel, [], after, is_new_file=True)
+                    if block:
+                        chunks.append(block)
+
+            return "\n".join(chunks).strip()
+
+    post_plain = _collect_plain_files(workdir)
+    all_rels = sorted(set(baseline.pre_plain_files.keys()) | set(post_plain.keys()))
+    for rel in all_rels:
+        in_pre = rel in baseline.pre_plain_files
+        in_post = rel in post_plain
+        before = baseline.pre_plain_files.get(rel)
+        after = post_plain.get(rel)
+        if not in_pre and in_post:
+            block = _format_unified_file_diff(rel, [], after or [], is_new_file=True)
+        elif in_pre and not in_post:
+            block = _format_unified_file_diff(rel, before, None)
+        else:
+            block = _format_unified_file_diff(rel, before, after)
+        if block:
+            chunks.append(block)
+    return "\n".join(chunks).strip()
+
+
+def _resolve_program_model_target(
+    payload: ProgramPayload,
+    *,
+    base_url: str | None = None,
+) -> tuple[str | None, str]:
+    raw_tier = (payload.model_tier or "inherit").strip()
+    low_tier = raw_tier.lower()
+
+    if low_tier == "local":
+        return None, "local"
+    if low_tier == "inherit":
+        if base_url and v1_client.is_local_endpoint(base_url):
+            return None, "local"
+        if not v1_client.is_v1_enabled(require_coop_extensions=False):
+            cfg = v1_client.get_v1_settings()
+            if cfg.get("routing_policy") == "local_only":
+                return None, "local"
+        return None, "deep"
+    if low_tier in ("fast", "deep", "vision"):
+        return None, low_tier
+    if low_tier in ("coding", "plan", "pro", "architect"):
+        return None, "deep"
+    fallback_tier = "local" if (base_url and v1_client.is_local_endpoint(base_url)) else "deep"
+    return raw_tier, fallback_tier
+
+
+def _cap_tool_output(raw_text: str, max_chars: int = _MAX_TOOL_RESULT_CHARS) -> str:
+    compacted, _, _ = compress_terminal_output(str(raw_text or ""))
+    if len(compacted) <= max_chars:
+        return compacted
+    head = compacted[:8000]
+    tail = compacted[-3500:]
+    omitted = len(compacted) - len(head) - len(tail)
+    return f"{head}\n\n... [{omitted} chars omitted] ...\n\n{tail}"
+
+
+def _estimate_messages_chars(messages: list[dict[str, Any]], schema_chars: int = 0) -> int:
+    total = schema_chars
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        total += len(str(msg.get("content") or "")) + 24
+        if msg.get("tool_calls"):
+            total += len(json.dumps(msg["tool_calls"], ensure_ascii=False))
+    return total
+
+
+def _resolve_loop_char_gate(target_tier: str, target_model: str | None, base_url: str | None) -> int:
+    is_local = target_tier == "local" or bool(base_url and v1_client.is_local_endpoint(base_url))
+    if not is_local and not v1_client.is_v1_enabled(require_coop_extensions=False):
+        is_local = True
+    if is_local:
+        raw_ctx = (os.getenv("LOCAL_CONTEXT") or "16384").strip()
+        ctx_toks = int(raw_ctx) if raw_ctx.isdigit() else 16384
+        return max(10_000, int(ctx_toks * 1.45))
+    return _HISTORY_COMPACT_CHAR_GATE
+
+
+def _compact_tool_history(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent: int = 4,
+    char_gate: int = _HISTORY_COMPACT_CHAR_GATE,
+    schema_chars: int = 0,
+) -> None:
+    if _estimate_messages_chars(messages, schema_chars) <= char_gate:
+        return
+
+    tool_indices = [
+        idx
+        for idx, msg in enumerate(messages)
+        if isinstance(msg, dict) and msg.get("role") == "tool"
+    ]
+    per_tool_cap = 450 if char_gate <= 42_000 else 800
+    for idx in (tool_indices[:-keep_recent] if len(tool_indices) > keep_recent else []):
+        content = str(messages[idx].get("content") or "")
+        if len(content) <= per_tool_cap:
+            continue
+        cleaned, _, _ = compress_terminal_output(content)
+        if len(cleaned) <= per_tool_cap:
+            messages[idx]["content"] = cleaned
+            continue
+        head_n = max(200, int(per_tool_cap * 0.6))
+        tail_n = max(120, per_tool_cap - head_n)
+        trimmed = len(cleaned) - (head_n + tail_n)
+        messages[idx]["content"] = (
+            f"[compacted prior tool output ({len(cleaned)} chars, {trimmed} trimmed)]\n"
+            f"{cleaned[:head_n]}\n...\n{cleaned[-tail_n:]}"
+        )
+
+    for idx, msg in enumerate(messages[:-2]):
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            c = str(msg.get("content") or "")
+            if "</think>" in c:
+                msg["content"] = c.split("</think>", 1)[1].strip()
+
+    while _estimate_messages_chars(messages, schema_chars) > char_gate:
+        drop_start = next(
+            (i for i in range(2, len(messages)) if isinstance(messages[i], dict) and messages[i].get("role") == "assistant" and messages[i].get("tool_calls")),
+            -1,
+        )
+        if drop_start == -1:
+            break
+        drop_end = drop_start + 1
+        while drop_end < len(messages) and isinstance(messages[drop_end], dict) and messages[drop_end].get("role") == "tool":
+            drop_end += 1
+        remaining_tools = sum(1 for m in messages[drop_end:] if isinstance(m, dict) and m.get("role") == "tool")
+        if remaining_tools < 1:
+            break
+        del messages[drop_start:drop_end]
+
+
+_HARNESS_TIER_PLACEHOLDERS = frozenset({"local", "fast", "deep", "vision", "inherit", "local-llm"})
+
+
+def _resolve_fallback_local_model() -> str | None:
+    raw_local = os.getenv("LOCAL_MODEL_NAME")
+    if not raw_local:
+        return None
+    from sanctuary.runners.local_server import resolve_model_path
+
+    return raw_local if resolve_model_path(raw_local) else None
+
+
+def _payload_has_coding_tools(payload: ProgramPayload) -> bool:
+    raw = {str(t or "").strip().lower() for t in (payload.allowed_tools or ())}
+    if "*" in raw or "bash" in raw or (raw & _CODING_TOOL_NAMES):
+        return True
+    try:
+        from sebile.tools import resolve_allowed_tool_names
+
+        expanded = {name.lower() for name in resolve_allowed_tool_names(payload.allowed_tools or ())}
+    except Exception:
+        expanded = set()
+    return bool(expanded & _CODING_TOOL_NAMES)
+
+
+def _format_model_display_name(raw_model: Any) -> str:
+    s = str(raw_model or "").strip()
+    if not s:
+        return ""
+    if s.startswith("openai/"):
+        s = s[len("openai/") :].strip()
+    low = s.lower()
+    if low in _HARNESS_TIER_PLACEHOLDERS:
+        return ""
+    has_backslash = "\\" in s
+    is_drive = len(s) >= 3 and s[0].isalpha() and s[1] == ":" and s[2] in ("\\", "/")
+    is_path_prefix = s.startswith(("/", "./", "../", "data/", "llm/", "models/"))
+    has_weight_ext = low.endswith((".gguf", ".bin", ".safetensors"))
+    if has_backslash or is_drive or is_path_prefix or has_weight_ext:
+        s = s.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        low = s.lower()
+        for ext in (".gguf", ".bin", ".safetensors"):
+            if low.endswith(ext):
+                s = s[: -len(ext)]
+                break
+    return s
+
+
+def _strip_thinking_blocks(text: str) -> str:
+    cleaned = THINK_TAG_RE.sub("", str(text or ""))
+    cleaned = CHANNEL_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _build_worker_system_prompt(payload: ProgramPayload, workdir: Path) -> str:
+    if not _payload_has_coding_tools(payload):
+        parts: list[str] = []
+        persona = payload.persona_prompt.strip()
+        if persona:
+            parts.append(persona)
+        records = resolve_program_skills(payload, strict=True)
+        if records:
+            parts.append(format_skill_records(records))
+        return "\n\n".join(parts)
+
+    effective_root = workdir if (workdir / "AGENTS.md").is_file() else None
+    compiled = resolve_program_context(payload, root_dir=effective_root, strict=True)
+    contract_lines = [
+        "# SEBILE WORKER EXECUTION CONTRACT",
+        f"- Active working directory (`workdir`): {workdir}",
+        f"- Program ID: {payload.id} (name: {payload.name})",
+        "- Ground every decision in files you inspected or command output you ran.",
+        "- Keep all file writes inside `workdir` or `SCRATCH_DIR`; prefer surgical `apply_patch` edits over whole-file rewrites.",
+        "- If blocked by a hard precondition or missing dependency you cannot resolve, reply with `FAILED: <reason>`.",
+        "- When finished, reply without tool calls and give a concise summary of changes and verified checks.",
+    ]
+    if compiled:
+        return f"{compiled}\n\n" + "\n".join(contract_lines)
+    return "\n".join(contract_lines)
+
+
+def _format_openai_assistant_tool_calls(
+    step_tcs: list[dict[str, Any]],
+    iteration: int,
+) -> tuple[list[tuple[str, str, Any, str]], list[dict[str, Any]]]:
+    normalized: list[tuple[str, str, Any, str]] = []
+    openai_tcs: list[dict[str, Any]] = []
+    for idx, tc in enumerate(step_tcs):
+        if not isinstance(tc, dict):
+            continue
+        tc_name = str(tc.get("name") or "").strip()
+        if not tc_name:
+            continue
+        tc_id = str(tc.get("id") or "").strip() or f"call_{iteration}_{idx}"
+        tc_args = tc.get("args")
+        parse_error = str(tc.get("parse_error") or "")
+        if not isinstance(tc_args, Mapping):
+            tc_args = {}
+        try:
+            args_json = json.dumps(dict(tc_args), ensure_ascii=False)
+        except Exception:
+            args_json = "{}"
+        normalized.append((tc_id, tc_name, dict(tc_args), parse_error))
+        openai_tcs.append(
+            {
+                "id": tc_id,
+                "type": "function",
+                "function": {"name": tc_name, "arguments": args_json},
+            }
+        )
+    return normalized, openai_tcs
+
+
+_ACTIVE_RUNS_LOCK = threading.Lock()
+_ACTIVE_RUNS: dict[str, list[dict[str, Any]]] = {}
+_LAST_ROLLBACK_RESULTS: dict[str, dict[str, Any]] = {}
+_ASSISTANT_ALLOWED_TOOLS: list[str] = [
+    "web_search",
+    "read_webpage",
+    "consult_cloud",
+    "query_databank",
+    "query_journals",
+    "add_journal_entry",
+    "query_lorebook",
+    "synthesize_speech",
+    "list_tools",
+    "http_probe",
+    "browser_action",
+]
+
+_QUOTA_ERROR_TOKENS: tuple[str, ...] = (
+    "http 402",
+    "status_code=402",
+    "budget has been exceeded",
+    "exceededbudget",
+    "max_budget",
+    "key budget",
+    "team budget",
+    "insufficient credits",
+    "out of credits",
+    "insufficient_quota",
+)
+_OFFLINE_ERROR_TOKENS: tuple[str, ...] = (
+    "apiconnectionerror",
+    "connectionerror",
+    "getaddrinfo failed",
+    "name or service not known",
+    "failed to establish a new connection",
+    "max retries exceeded with url",
+    "network is unreachable",
+    "connection refused",
+)
+
+
+def _runner_default_workdir() -> Path:
+    from shell.paths import ROOT_DIR
+
+    return Path(ROOT_DIR).resolve()
+
+
+def _set_session_harness_state(
+    session_id: str | None,
+    state: str,
+    *,
+    detail: str = "",
+    phase: str = "coding",
+    model: str | None = None,
+    intent: str | None = None,
+) -> None:
+    if not session_id:
+        return
+    try:
+        from sanctuary.tools import tools as tools_mod
+    except Exception:
+        return
+    with tools_mod.session_tool_calls_lock:
+        previous = tools_mod.session_harness_states.get(session_id, {})
+        tools_mod.session_harness_states[session_id] = {
+            "state": state,
+            "detail": str(detail or "")[:120],
+            "phase": str(phase or "coding")[:24],
+            "model": previous.get("model", "") if model is None else _format_model_display_name(model),
+            "intent": previous.get("intent", "") if intent is None else str(intent)[:120],
+            "updated_at": time.time(),
+        }
+
+
+def _set_session_harness_model(session_id: str | None, model: str) -> None:
+    if not session_id:
+        return
+    try:
+        from sanctuary.tools import tools as tools_mod
+    except Exception:
+        return
+    name = _format_model_display_name(model)
+    with tools_mod.session_tool_calls_lock:
+        current = tools_mod.session_harness_states.get(session_id)
+        if current is not None:
+            current["model"] = name
+            current["updated_at"] = time.time()
+
+
+def _register_active_run(session_id: str, entry: dict[str, Any]) -> None:
+    key = session_id or "__default__"
+    with _ACTIVE_RUNS_LOCK:
+        _ACTIVE_RUNS.setdefault(key, []).append(entry)
+
+
+def _unregister_active_run(session_id: str, entry: dict[str, Any]) -> None:
+    key = session_id or "__default__"
+    with _ACTIVE_RUNS_LOCK:
+        lst = _ACTIVE_RUNS.get(key)
+        if not lst:
+            return
+        try:
+            lst.remove(entry)
+        except ValueError:
+            pass
+        if not lst:
+            _ACTIVE_RUNS.pop(key, None)
+
+
+def steer_active_run(session_id: str, message: str) -> bool:
+    """Queue live steering input into an active `run_program` session without starting a new run."""
+    clean = str(message or "").strip()
+    if not clean:
+        return False
+    key = session_id or "__default__"
+    with _ACTIVE_RUNS_LOCK:
+        entries = list(_ACTIVE_RUNS.get(key) or ())
+        for entry in reversed(entries):
+            q = entry.get("steer_queue")
+            if isinstance(q, list):
+                q.append(clean)
+                _set_session_harness_state(session_id, "running", detail="steering input queued")
+                return True
+            conv = entry.get("conv")
+            if conv is not None and hasattr(conv, "send_message"):
+                try:
+                    conv.send_message(clean)
+                    _set_session_harness_state(session_id, "running", detail="steering input queued")
+                    return True
+                except Exception:
+                    continue
+    return False
+
+
+def cancel_program_session(session_id: str | None) -> bool:
+    """Signal all active `run_program` executions for `session_id` to stop cleanly."""
+    key = session_id or "__default__"
+    if session_id:
+        cancelled_sessions.add(session_id)
+    with _ACTIVE_RUNS_LOCK:
+        entries = list(_ACTIVE_RUNS.get(key) or ())
+    if not entries:
+        return False
+    for entry in entries:
+        ev = entry.get("cancel_event")
+        if ev is not None:
+            ev.set()
+    return True
+
+
+def cancel_all_program_sessions() -> int:
+    """Signal all active `run_program` sessions across the process to cancel."""
+    with _ACTIVE_RUNS_LOCK:
+        keys = list(_ACTIVE_RUNS.keys())
+    return sum(1 for k in keys if cancel_program_session(None if k == "__default__" else k))
+
+
+def rollback_cancelled_session(session_id: str | None) -> dict[str, Any] | None:
+    """Restore any mid-turn workspace checkpoint for `session_id` and return the summary."""
+    from sebile import worktrees
+
+    key = session_id or "__default__"
+    with _ACTIVE_RUNS_LOCK:
+        entries = list(_ACTIVE_RUNS.get(key) or ())
+    latest_rb: dict[str, Any] | None = None
+    for entry in entries:
+        box = entry.get("checkpoint_box")
+        if isinstance(box, dict) and box.get("ckpt") is not None:
+            rb = worktrees.restore_workspace_checkpoint(box["ckpt"], mid_turn=True)
+            if rb is not None:
+                box["rollback"] = rb
+                latest_rb = rb
+            elif isinstance(box.get("rollback"), dict):
+                latest_rb = box["rollback"]
+    if latest_rb is None:
+        with _ACTIVE_RUNS_LOCK:
+            latest_rb = _LAST_ROLLBACK_RESULTS.pop(key, None)
+    return latest_rb
+
+
+def _is_cloud_baton_downshift_error(text: str) -> bool:
+    """Return True when a Cloud error indicates quota exhaustion or network offline downshift."""
+    low = str(text or "").lower()
+    if any(tok in low for tok in _QUOTA_ERROR_TOKENS):
+        return True
+    if ("status_code=500" in low or "http 500" in low or "connection error." in low) and "internal server error" not in low:
+        return True
+    if any(tok in low for tok in _OFFLINE_ERROR_TOKENS):
+        v1_client.mark_endpoint_unreachable()
+        return True
+    return False
+
+
+def _compile_program_task(
+    user_text: str,
+    *,
+    history: Sequence[dict[str, Any]] = (),
+    coding: bool = True,
+    continuation: bool = False,
+    memory_context: str = "",
+    turn_directive: str = "",
+    prior_coding_turn: bool = False,
+    coding_meta: Mapping[str, Any] | None = None,
+    prefetched_results: Sequence[str] = (),
+) -> str:
+    """Compile handoff metadata, recent turn history, and user request into a task prompt."""
+    sections: list[str] = []
+    meta = dict(coding_meta or {})
+    preflight = meta.get("coding_preflight") if isinstance(meta.get("coding_preflight"), dict) else None
+    last_turn = meta.get("last_coding_turn") if isinstance(meta.get("last_coding_turn"), dict) else None
+
+    if coding and preflight:
+        handoff_lines: list[str] = []
+        if preflight.get("objective"):
+            handoff_lines.append(f"ORIGINAL GOAL: {preflight['objective']}")
+        if preflight.get("latest_direction"):
+            handoff_lines.append(f"LATEST DIRECTION: {preflight['latest_direction']}")
+        if preflight.get("completed"):
+            handoff_lines.append(f"COMPLETED: {preflight['completed']}")
+        if preflight.get("constraints"):
+            handoff_lines.append("CONSTRAINTS: " + " | ".join(str(c) for c in preflight["constraints"]))
+        if preflight.get("files"):
+            handoff_lines.append("FILES: " + ", ".join(str(f) for f in preflight["files"]))
+        if preflight.get("next_action"):
+            handoff_lines.append(f"NEXT ACTION: {preflight['next_action']}")
+        if preflight.get("checklist"):
+            handoff_lines.append("CHECKLIST: " + " -> ".join(str(s) for s in preflight["checklist"]))
+        if handoff_lines:
+            sections.append("# CODING HANDOFF\n" + "\n".join(handoff_lines))
+    elif coding and prior_coding_turn and last_turn:
+        prior_lines: list[str] = []
+        if last_turn.get("objective"):
+            prior_lines.append(f"ORIGINAL GOAL: {last_turn['objective']}")
+        if last_turn.get("technical_summary"):
+            prior_lines.append(f"PROGRESS: {str(last_turn['technical_summary'])[:1200]}")
+        if last_turn.get("edited_files"):
+            prior_lines.append("EDITED FILES: " + ", ".join(str(f) for f in last_turn["edited_files"][:12]))
+        if prior_lines:
+            sections.append("# PRIOR CODING TURN\n" + "\n".join(prior_lines))
+
+    if history:
+        recent_lines: list[str] = []
+        for msg in list(history)[-6:]:
+            if not isinstance(msg, dict):
+                continue
+            mid = str(msg.get("id") or "")
+            if mid.startswith(("itm_", "tool_", "port_", "quest_")):
+                continue
+            role = "User" if msg.get("role") == "user" else "Sebile"
+            body = str(msg.get("technical_summary") or msg.get("text") or "").strip()
+            if body:
+                recent_lines.append(f"{role}: {body[:1200]}")
+            if continuation and msg.get("tool_calls"):
+                tc_preview = [
+                    f"{tc.get('name')}({json.dumps(tc.get('args') or {}, ensure_ascii=False)[:180]})"
+                    for tc in (msg.get("tool_calls") or [])
+                    if isinstance(tc, dict) and tc.get("type") == "call"
+                ][:8]
+                if tc_preview:
+                    recent_lines.append("Recent tool calls: " + "; ".join(tc_preview))
+        if recent_lines:
+            sections.append("# RECENT CONTEXT\n" + "\n".join(recent_lines))
+
+    if prefetched_results:
+        pref_text = "\n".join(str(item)[:1000] for item in prefetched_results if str(item or "").strip())
+        if pref_text:
+            sections.append(f"# PREFETCHED CONTEXT\n{pref_text}")
+
+    if memory_context and not preflight:
+        sections.append(f"# MEMORY CONTEXT\n{str(memory_context)[:1600]}")
+
+    if turn_directive:
+        sections.append(f"# TURN DIRECTIVE\n{turn_directive.strip()}")
+
+    clean_user = str(user_text or "").strip()
+    if sections:
+        sections.append(f"# CURRENT TASK\n{clean_user}")
+        return "\n\n".join(sections)
+    return clean_user
+
+
+def run_program(
+    payload: ProgramPayload,
+    task: str,
+    workdir: Path | str,
+    *,
+    session_id: str = "default",
+    read_only: bool = False,
+    cancel_event: threading.Event | None = None,
+    on_tool_call: Callable[[dict[str, Any]], None] | None = None,
+    temperature: float = 0.2,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    scratch_dir: Path | str | None = None,
+    timeout: float = 60.0,
+    image_data_url: str | None = None,
+    checkpoint_box: dict[str, Any] | None = None,
+) -> RunResult:
+    """Execute a `ProgramPayload` in a bounded `/v1/chat/completions` tool loop and return `RunResult`."""
+    if not isinstance(payload, ProgramPayload):
+        raise TypeError(f"payload must be a ProgramPayload, got {type(payload).__name__}")
+    if not isinstance(task, str) or not task.strip():
+        raise ValueError("task must be a non-empty string")
+    if not isinstance(workdir, (str, os.PathLike)):
+        raise TypeError(f"workdir must be str or PathLike, got {type(workdir).__name__}")
+
+    resolved_workdir = Path(workdir).expanduser().resolve()
+    if not resolved_workdir.is_dir():
+        raise FileNotFoundError(f"workdir does not exist or is not a directory: {resolved_workdir}")
+
+    resolved_scratch = Path(scratch_dir).expanduser().resolve() if scratch_dir is not None else None
+    clean_session_id = str(session_id or "default").strip() or "default"
+
+    system_prompt = _build_worker_system_prompt(payload, resolved_workdir)
+    tool_schemas = get_tool_schemas(payload.allowed_tools, read_only=read_only) if payload.allowed_tools else []
+    target_model, target_tier = _resolve_program_model_target(payload, base_url=base_url)
+
+    ctx = ToolContext(
+        workdir=resolved_workdir,
+        program_id=payload.id,
+        session_id=clean_session_id,
+        scratch_dir=resolved_scratch,
+        read_only=read_only,
+        timeout_s=float(timeout),
+    )
+    baseline = _snapshot_workdir(resolved_workdir)
+
+    if image_data_url and str(image_data_url).strip():
+        user_content: Any = [
+            {"type": "text", "text": task.strip()},
+            {"type": "image_url", "image_url": {"url": str(image_data_url).strip()}},
+        ]
+    else:
+        user_content = task.strip()
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+    tool_call_log: list[dict[str, Any]] = []
+    iterations = 0
+    tokens_used = 0
+    last_content = ""
+    last_sig = ""
+    consecutive_same_sig = 0
+    has_coding_tools = _payload_has_coding_tools(payload)
+    touched_harness_state = False
+    last_resolved_model = target_model or ""
+    retried_empty_visible = False
+
+    run_cancel_ev = cancel_event if cancel_event is not None else threading.Event()
+    steer_queue: list[str] = []
+    active_entry: dict[str, Any] = {
+        "cancel_event": run_cancel_ev,
+        "steer_queue": steer_queue,
+        "checkpoint_box": checkpoint_box,
+    }
+    _register_active_run(clean_session_id, active_entry)
+    if has_coding_tools:
+        _set_session_harness_state(
+            clean_session_id,
+            "running",
+            phase="plan" if read_only else "coding",
+            model=target_model or target_tier,
+            detail="Running task.",
+        )
+        touched_harness_state = True
+
+    def _is_cancelled() -> bool:
+        if run_cancel_ev.is_set():
+            return True
+        return bool(clean_session_id and clean_session_id in cancelled_sessions)
+
+    def _drain_steer_queue() -> None:
+        with _ACTIVE_RUNS_LOCK:
+            pending = list(steer_queue)
+            steer_queue.clear()
+        for msg_text in pending:
+            messages.append({"role": "user", "content": msg_text})
+
+    def _finish(status: str, summary: str = "", error: str | None = None) -> RunResult:
+        diff_text = _capture_workdir_diff(resolved_workdir, baseline)
+        return RunResult(
+            status=status,
+            summary=summary,
+            diff=diff_text,
+            tool_calls=tool_call_log,
+            iterations=iterations,
+            tokens_used=tokens_used,
+            program_id=payload.id,
+            error=error,
+        )
+
+    try:
+        while iterations < payload.max_iterations:
+            if _is_cancelled():
+                return _finish("cancelled", last_content or "Run cancelled.", error="Run cancelled")
+            if tokens_used >= payload.token_budget:
+                budget_msg = f"Exceeded token_budget ({tokens_used}/{payload.token_budget})."
+                return _finish("token_budget", last_content or budget_msg, error=budget_msg)
+
+            _drain_steer_queue()
+            _compact_tool_history(
+                messages,
+                char_gate=_resolve_loop_char_gate(target_tier, target_model, base_url),
+                schema_chars=len(json.dumps(tool_schemas, ensure_ascii=False)) if tool_schemas else 0,
+            )
+            iterations += 1
+
+            try:
+                step = v1_client.chat_completion_step(
+                    messages,
+                    model=target_model,
+                    tier=target_tier,
+                    temperature=temperature,
+                    tools=tool_schemas or None,
+                    tool_choice="auto",
+                    timeout=float(timeout),
+                    base_url=base_url,
+                    api_key=api_key,
+                )
+            except Exception as exc:
+                return _finish("failed", last_content, error=f"{type(exc).__name__}: {exc}")
+
+            if _is_cancelled():
+                cancelled_text = str(step.get("content") or "").strip() or last_content or "Run cancelled."
+                return _finish("cancelled", cancelled_text, error="Run cancelled")
+
+            if step.get("model"):
+                last_resolved_model = str(step["model"])
+                _set_session_harness_model(clean_session_id, last_resolved_model)
+
+            usage = step.get("usage") or {}
+            try:
+                tokens_used += max(0, int(usage.get("total_tokens") or 0))
+            except (TypeError, ValueError):
+                pass
+
+            content = str(step.get("content") or "").strip()
+            if content:
+                last_content = content
+            step_tcs = list(step.get("tool_calls") or [])
+            truncated = bool(step.get("truncated_tool_call"))
+
+            if tokens_used > payload.token_budget:
+                budget_msg = f"Exceeded token_budget ({tokens_used}/{payload.token_budget})."
+                return _finish("token_budget", content or last_content or budget_msg, error=budget_msg)
+
+            if not step_tcs and truncated:
+                if content:
+                    messages.append({"role": "assistant", "content": content})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Your previous tool call was truncated by output length before arguments completed. "
+                            "Use a smaller targeted edit (`apply_patch`) or split the change into smaller steps."
+                        ),
+                    }
+                )
+                continue
+
+            if not step_tcs:
+                visible_content = _strip_thinking_blocks(content)
+                if (
+                    not visible_content
+                    and (bool(content) or bool(step.get("had_reasoning")))
+                    and not retried_empty_visible
+                    and iterations < payload.max_iterations
+                ):
+                    retried_empty_visible = True
+                    if content:
+                        messages.append({"role": "assistant", "content": content})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "You emitted internal reasoning without a user-visible response. "
+                                "Provide your concise final response outside <think> tags now."
+                            ),
+                        }
+                    )
+                    continue
+                if not content and not step.get("model"):
+                    reason = v1_client.v1_unavailable_reason(require_coop_extensions=False) or "No /v1 response received"
+                    return _finish("failed", "", error=reason)
+                check_head = (visible_content or content)[:7].upper()
+                if check_head == "FAILED:":
+                    raw_err = visible_content or content
+                    err_detail = raw_err[7:].strip() or raw_err
+                    return _finish("failed", content, error=err_detail)
+                return _finish("completed", content, error=None)
+
+            normalized_tcs, openai_tcs = _format_openai_assistant_tool_calls(step_tcs, iterations)
+            if not normalized_tcs:
+                if content[:7].upper() == "FAILED:":
+                    err_detail = content[7:].strip() or content
+                    return _finish("failed", content, error=err_detail)
+                return _finish("completed", content, error=None)
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": openai_tcs,
+                }
+            )
+
+            for tc_id, tc_name, tc_args, parse_error in normalized_tcs:
+                if _is_cancelled():
+                    return _finish("cancelled", last_content or "Run cancelled.", error="Run cancelled")
+
+                t0 = time.monotonic()
+                tools_mod = None
+                live_entry: dict[str, Any] | None = None
+                len_after_insert = 0
+                try:
+                    from sanctuary.tools import tools as _tmod
+
+                    with _tmod.session_tool_calls_lock:
+                        is_live_turn = bool(_tmod.session_turn_active.get(clean_session_id))
+                    if is_live_turn:
+                        tools_mod = _tmod
+                        if not touched_harness_state:
+                            _set_session_harness_state(
+                                clean_session_id,
+                                "running",
+                                phase="plan" if read_only else ("coding" if has_coding_tools else "assistant"),
+                                model=last_resolved_model or target_model or target_tier,
+                                detail=f"Running {tc_name}.",
+                            )
+                            touched_harness_state = True
+                        with tools_mod.session_tool_calls_lock:
+                            current_intent = str(
+                                (tools_mod.session_harness_states.get(clean_session_id) or {}).get("intent", "")
+                            ).strip()
+                            live_entry = {
+                                "id": tc_id,
+                                "name": f"sebile:{tc_name}",
+                                "args": dict(tc_args),
+                                "status": "running",
+                                "response": "",
+                                "intent": current_intent,
+                                "start_time": time.time(),
+                                "duration": 0.0,
+                            }
+                            calls = tools_mod.session_tool_calls.setdefault(clean_session_id, [])
+                            calls.append(live_entry)
+                            len_after_insert = len(calls)
+                except Exception:
+                    tools_mod = None
+                    live_entry = None
+
+                if parse_error:
+                    raw_out = f"Error: Invalid JSON arguments for '{tc_name}': {parse_error}"
+                else:
+                    raw_out = execute_tool(
+                        tc_name,
+                        tc_args,
+                        ctx,
+                        allowed_tools=payload.allowed_tools,
+                        catch_errors=True,
+                    )
+                compacted = _cap_tool_output(raw_out)
+
+                if tools_mod is not None and live_entry is not None:
+                    with tools_mod.session_tool_calls_lock:
+                        calls = tools_mod.session_tool_calls.get(clean_session_id) or []
+                        if len(calls) > len_after_insert:
+                            try:
+                                calls.remove(live_entry)
+                            except ValueError:
+                                pass
+                        else:
+                            try:
+                                idx = calls.index(live_entry)
+                            except ValueError:
+                                idx = -1
+                            if idx >= 0:
+                                calls[idx] = {
+                                    **live_entry,
+                                    "status": "completed" if not compacted.startswith("Error:") else "failed",
+                                    "response": compacted[:1000],
+                                    "duration": round(time.monotonic() - t0, 2),
+                                }
+
+                sig = f"{tc_name}:{json.dumps(tc_args, sort_keys=True, ensure_ascii=False)}"
+                if sig == last_sig:
+                    consecutive_same_sig += 1
+                else:
+                    last_sig = sig
+                    consecutive_same_sig = 1
+                if consecutive_same_sig >= 3:
+                    compacted += (
+                        f"\n[runner notice: identical tool call repeated {consecutive_same_sig} times; "
+                        "change arguments or finish with available evidence]"
+                    )
+
+                log_entry = {
+                    "id": tc_id,
+                    "iteration": iterations,
+                    "name": tc_name,
+                    "args": dict(tc_args),
+                    "output": compacted,
+                    "ok": not compacted.startswith("Error:"),
+                    "duration_ms": int((time.monotonic() - t0) * 1000),
+                }
+                tool_call_log.append(log_entry)
+                if callable(on_tool_call):
+                    on_tool_call(dict(log_entry))
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "name": tc_name,
+                        "content": compacted,
+                    }
+                )
+
+            _drain_steer_queue()
+            if tokens_used >= payload.token_budget:
+                budget_msg = f"Exceeded token_budget ({tokens_used}/{payload.token_budget})."
+                return _finish("token_budget", last_content or budget_msg, error=budget_msg)
+
+        max_msg = f"Reached max_iterations ({payload.max_iterations})."
+        return _finish("max_iterations", last_content or max_msg, error=max_msg)
+    finally:
+        _unregister_active_run(clean_session_id, active_entry)
+        if touched_harness_state:
+            _set_session_harness_state(clean_session_id, "idle", detail="", phase="")

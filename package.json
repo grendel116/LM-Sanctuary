@@ -15,7 +15,7 @@
     "dev": "node ./node_modules/vite/bin/vite.js",
     "build": "node scripts/buildWeb.js",
     "test": "node --test tests/shell/*.test.js tests/sanctuary/*.test.js tests/browser/*.test.js tests/fediverse/*.test.js tests/oasis/*.test.js",
-    "test:backend": "python tests/sanctuary/test_openhands_bridge.py && python tests/sanctuary/test_sanctuary_node.py && python tests/fediverse/test_social_bridge.py && python tests/fediverse/test_social_account_vault.py && python tests/fediverse/test_social_draft_vault.py && python tests/fediverse/test_social_linked_post_vault.py && python tests/shell/test_session_data_encryption.py && python tests/browser/test_browser_vault.py && python tests/shell/test_keepassxc_vault.py && python tests/sanctuary/test_transmission_and_coding.py && python tests/sanctuary/test_greenpt_compliance.py",
+    "test:backend": "python -m pytest tests/test_sebile_runner.py tests/test_sanctuary_programs.py && python tests/sanctuary/test_sanctuary_node.py && python tests/fediverse/test_social_bridge.py && python tests/fediverse/test_social_account_vault.py && python tests/fediverse/test_social_draft_vault.py && python tests/fediverse/test_social_linked_post_vault.py && python tests/shell/test_session_data_encryption.py && python tests/browser/test_browser_vault.py && python tests/shell/test_keepassxc_vault.py && python tests/sanctuary/test_transmission_and_coding.py && python tests/sanctuary/test_greenpt_compliance.py",
     "build:android": "node scripts/buildAndroid.js",
     "verify:desktop": "python packages/browser/gecko/bootstrap_gecko.py --verify-templates",
     "build:desktop": "python packages/browser/gecko/bootstrap_gecko.py"

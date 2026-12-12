@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import httpx
+import pytest
 
 os.environ["AUTO_START_LOCAL_LLM"] = "false"
 os.environ["SANCTUARY_SKIP_PREWARM"] = "true"
@@ -25,63 +27,84 @@ SANCTUARY_DIR = PACKAGES_DIR / "sanctuary"
 if str(SANCTUARY_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / 'packages'))
 
-TMPDIR = tempfile.mkdtemp(prefix="sanctuary_social_bridge_")
-TMP_SANCTUARY = Path(TMPDIR) / "sanctuary"
-TMP_PROGS = TMP_SANCTUARY / "core" / "programs"
-TMP_VARS = TMP_SANCTUARY / "variables"
-TMP_FEDIVERSE_VARS = Path(TMPDIR) / "fediverse" / "variables"
-(TMP_PROGS / "sebile" / "sessions").mkdir(parents=True, exist_ok=True)
-(TMP_PROGS / "sebile" / "portraits").mkdir(parents=True, exist_ok=True)
-TMP_VARS.mkdir(parents=True, exist_ok=True)
-TMP_FEDIVERSE_VARS.mkdir(parents=True, exist_ok=True)
-(TMP_PROGS / "sebile" / "sebile.json").write_text(
-    json.dumps(
-        {
-            "spec": "chara_card_v3",
-            "data": {
-                "name": "Sebile",
-                "description": "Sebile",
-                "first_mes": "Hello",
-                "extensions": {"sanctuary": {"program_id": "sebile"}},
-            },
-        }
-    ),
-    encoding="utf-8",
-)
-(TMP_PROGS / "sebile" / "theme.json").write_text(json.dumps({"primary_accent": "#85b9eb"}), encoding="utf-8")
-(TMP_VARS / "project_settings.json").write_text(
-    json.dumps({"active_program": "sebile", "active_session": "default", "active_user": "builder"}),
-    encoding="utf-8",
-)
+app_mod = None
 
-import sanctuary.variables.settings as vs
-import sanctuary.runners.program as rp
-import sanctuary.runners.runner as rr
-import sanctuary.core.program_config as cpc
-import sanctuary.core.mood_inversion as cmi
 
-import shell.paths as _paths
-_paths.FEDIVERSE_VARIABLES_DIR = TMP_FEDIVERSE_VARS
-vs.BASE_DIR = str(TMP_SANCTUARY)
-vs.VARIABLES_DIR = str(TMP_VARS)
-vs.PROGRAMS_DIR = str(TMP_PROGS)
-rp.PARENT_DIR = str(TMP_SANCTUARY)
-rp._settings_cache = None
-rp._settings_mtime = 0.0
-rr.project_root = TMP_SANCTUARY
-rr.PROGRAMS_DIR = TMP_PROGS
-cpc.PROGRAMS_DIR = str(TMP_PROGS)
-cmi.PROGRAMS_DIR = str(TMP_PROGS)
+@contextlib.contextmanager
+def _isolated_social_bridge_env():
+    global app_mod
+    import sanctuary.variables.settings as vs
+    import sebile.runner as rp
+    import sebile.runner as rr
+    import sanctuary.core.program_config as cpc
+    import sanctuary.core.mood_inversion as cmi
+    import shell.paths as _paths
+    import sanctuary.state as st
+    from shell.vault import social_vault
 
-import sanctuary.state as st
+    tmpdir = tempfile.mkdtemp(prefix="sanctuary_social_bridge_")
+    tmp_sanctuary = Path(tmpdir) / "sanctuary"
+    tmp_progs = tmp_sanctuary / "core" / "programs"
+    tmp_vars = tmp_sanctuary / "variables"
+    tmp_fediverse_vars = Path(tmpdir) / "fediverse" / "variables"
+    (tmp_progs / "sebile" / "sessions").mkdir(parents=True, exist_ok=True)
+    (tmp_progs / "sebile" / "portraits").mkdir(parents=True, exist_ok=True)
+    tmp_vars.mkdir(parents=True, exist_ok=True)
+    tmp_fediverse_vars.mkdir(parents=True, exist_ok=True)
+    (tmp_progs / "sebile" / "sebile.json").write_text(
+        json.dumps(
+            {
+                "spec": "chara_card_v3",
+                "data": {
+                    "name": "Sebile",
+                    "description": "Sebile",
+                    "first_mes": "Hello",
+                    "extensions": {"sanctuary": {"program_id": "sebile"}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_progs / "sebile" / "theme.json").write_text(json.dumps({"primary_accent": "#85b9eb"}), encoding="utf-8")
+    (tmp_vars / "project_settings.json").write_text(
+        json.dumps({"active_program": "sebile", "active_session": "default", "active_user": "builder"}),
+        encoding="utf-8",
+    )
 
-st.base_dir = TMP_SANCTUARY
-st.project_root = Path(TMPDIR)
-st.env_path = Path(TMPDIR) / ".env"
-from shell.vault import social_vault
-social_vault.DATA_DIR = TMP_SANCTUARY / "data" / "social_vault"
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(_paths, "FEDIVERSE_VARIABLES_DIR", tmp_fediverse_vars))
+        stack.enter_context(mock.patch.object(vs, "BASE_DIR", str(tmp_sanctuary)))
+        stack.enter_context(mock.patch.object(vs, "PROJECT_SETTINGS_PATH", str(tmp_vars / "project_settings.json")))
+        stack.enter_context(mock.patch.object(vs, "PROGRAMS_DIR", str(tmp_progs)))
+        stack.enter_context(mock.patch.object(rp, "PARENT_DIR", str(tmp_sanctuary)))
+        stack.enter_context(mock.patch.object(rp, "_settings_cache", None))
+        stack.enter_context(mock.patch.object(rp, "_settings_mtime", 0.0))
+        stack.enter_context(mock.patch.object(rr, "project_root", tmp_sanctuary))
+        stack.enter_context(mock.patch.object(rr, "PROGRAMS_DIR", tmp_progs))
+        stack.enter_context(mock.patch.object(cpc, "PROGRAMS_DIR", str(tmp_progs)))
+        stack.enter_context(mock.patch.object(cmi, "PROGRAMS_DIR", str(tmp_progs)))
+        stack.enter_context(mock.patch.object(st, "base_dir", tmp_sanctuary))
+        stack.enter_context(mock.patch.object(st, "project_root", Path(tmpdir)))
+        stack.enter_context(mock.patch.object(st, "env_path", Path(tmpdir) / ".env"))
+        stack.enter_context(mock.patch.object(social_vault, "DATA_DIR", tmp_sanctuary / "data" / "social_vault"))
 
-import shell.app as app_mod
+        import shell.app as _app_mod
+
+        prev_app_mod = app_mod
+        app_mod = _app_mod
+        try:
+            yield
+        finally:
+            app_mod = prev_app_mod
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _social_bridge_env_fixture():
+    with _isolated_social_bridge_env():
+        yield
+
+
 from shell.utils.link_preview import extract_first_https_url, fetch_link_preview, parse_video_embed
 from sanctuary.utils.llm_translate import translate_with_local_llm
 from sanctuary.utils.semantic_scorer import reset_semantic_scorer_cache, score_items_for_concepts
@@ -509,7 +532,5 @@ def run_tests() -> None:
 
 
 if __name__ == "__main__":
-    try:
+    with _isolated_social_bridge_env():
         run_tests()
-    finally:
-        shutil.rmtree(TMPDIR, ignore_errors=True)

@@ -4,8 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -13,15 +15,15 @@ PACKAGES_DIR = REPO_ROOT / "packages"
 if str(PACKAGES_DIR) not in sys.path:
     sys.path.insert(0, str(PACKAGES_DIR))
 
-from shell.paths import ensure_packages_path
+from shell.paths import OASIS_PLUGINS_DIR, ensure_packages_path
 
 ensure_packages_path()
 
+from unittest import mock
+
 from flask import Flask
+import oasis.routes.oasis as oasis_routes
 from oasis.routes.oasis import (
-    LOADORDER_PATH,
-    PLUGINS_DIR,
-    POOLS_STATE_PATH,
     _body_morphs_for_records,
     _run_cli_json,
     oasis_bp,
@@ -176,7 +178,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         scripts = res.get_json()["scripts"]
         target = next(s for s in scripts if s["header"]["id"] == "core:light_candle")
         orig_source = target["source"]
-        disk_path = next(Path("packages/oasis/plugins").glob(f"{target['plugin_id']}.oes*/{target['rel_path']}"))
+        disk_path = next(oasis_routes.PLUGINS_DIR.glob(f"{target['plugin_id']}.oes*/{target['rel_path']}"))
 
         bad = self.client.post(
             "/api/oasis/scripts/save",
@@ -207,7 +209,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 200, msg=created.get_data(as_text=True))
         self.assertEqual(created.get_json()["script_id"], "test_active:test_temp_script")
-        temp_file = Path("packages/oasis/plugins/test_active.oesp/scripts/test_temp_script.rhai")
+        temp_file = oasis_routes.PLUGINS_DIR / "test_active.oesp" / "scripts" / "test_temp_script.rhai"
         try:
             self.assertTrue(temp_file.is_file())
         finally:
@@ -217,9 +219,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
 
     @classmethod
     def _reset_test_active_plugin(cls):
-        LOADORDER_PATH.write_text(cls.orig_loadorder, encoding="utf-8")
+        oasis_routes.LOADORDER_PATH.write_text(cls.orig_loadorder, encoding="utf-8")
         for extra in ("test_active.oesp", "test_active.oesl", "test_mod_b.oesp", "test_mod_b.oesl"):
-            extra_dir = PLUGINS_DIR / extra
+            extra_dir = oasis_routes.PLUGINS_DIR / extra
             if extra_dir.exists():
                 shutil.rmtree(extra_dir)
         res = cls.client.post(
@@ -228,34 +230,45 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         )
         assert res.status_code == 200, res.get_data(as_text=True)
 
+    @pytest.fixture(autouse=True, scope="class")
     @classmethod
-    def setUpClass(cls):
-        cls.app = Flask(__name__)
-        cls.app.register_blueprint(oasis_bp)
-        cls.client = cls.app.test_client()
-        for extra in ("test_active.oesp", "test_active.oesl", "test_mod_b.oesp", "test_mod_b.oesl"):
-            extra_dir = PLUGINS_DIR / extra
-            if extra_dir.exists():
-                shutil.rmtree(extra_dir)
-        lo_doc = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
-        lo_doc["plugins"] = [
-            p for p in (lo_doc.get("plugins") or [])
-            if p.get("path") not in ("test_active.oesp", "test_active.oesl", "test_mod_b.oesp", "test_mod_b.oesl")
-        ]
-        if lo_doc.get("active_plugin") in ("test_active.oesp", "test_active.oesl", "test_mod_b.oesp", "test_mod_b.oesl"):
+    def _isolated_plugins(cls, request, tmp_path_factory):
+        # All plugin writes go to a pytest tmp dir: loadorder.yaml plus only the plugin folders it
+        # enables are copied in, and routes are pointed there, so an interrupted run can never dirty
+        # packages/oasis/plugins/ or data/oasis/.
+        cls = request.cls
+        tmp_root = tmp_path_factory.mktemp("oasis_routes")
+        plugins_dir = tmp_root / "plugins"
+        plugins_dir.mkdir()
+        lo_doc = yaml.safe_load((OASIS_PLUGINS_DIR / "loadorder.yaml").read_text(encoding="utf-8")) or {}
+        lo_doc["plugins"] = [p for p in (lo_doc.get("plugins") or []) if not str(p.get("path") or "").startswith("test_")]
+        if str(lo_doc.get("active_plugin") or "").startswith("test_"):
             lo_doc["active_plugin"] = "sanctuary.oesp"
+        for entry in lo_doc["plugins"]:
+            shutil.copytree(OASIS_PLUGINS_DIR / entry["path"], plugins_dir / entry["path"])
         cls.orig_loadorder = yaml.safe_dump(lo_doc, sort_keys=False)
-        cls._reset_test_active_plugin()
+        (plugins_dir / "loadorder.yaml").write_text(cls.orig_loadorder, encoding="utf-8")
+        with ExitStack() as stack:
+            for attr, path in (
+                ("PLUGINS_DIR", plugins_dir),
+                ("LOADORDER_PATH", plugins_dir / "loadorder.yaml"),
+                ("OPAK_PATH", tmp_root / "world.opak"),
+                ("POOLS_STATE_PATH", tmp_root / "pools_state.json"),
+            ):
+                stack.enter_context(mock.patch.object(oasis_routes, attr, path))
+            cls.tmp_root = tmp_root
+            cls.app = Flask(__name__)
+            cls.app.register_blueprint(oasis_bp)
+            cls.client = cls.app.test_client()
+            cls._reset_test_active_plugin()
+            yield
+            # Release game-held files before unpatching paths.
+            stop_game_process()
 
-    @classmethod
-    def tearDownClass(cls):
-        stop_game_process()
-        LOADORDER_PATH.write_text(cls.orig_loadorder, encoding="utf-8")
-        for extra in ("test_active.oesp", "test_active.oesl", "test_mod_b.oesp", "test_mod_b.oesl"):
-            extra_dir = PLUGINS_DIR / extra
-            if extra_dir.exists():
-                shutil.rmtree(extra_dir)
-        cls.client.post("/api/oasis/compile")
+    def setUp(self):
+        # Plain `python -m unittest` skips the pytest fixture and would hit the tracked plugins tree.
+        if oasis_routes.PLUGINS_DIR == OASIS_PLUGINS_DIR:
+            raise RuntimeError("Run with pytest: tests/oasis/test_oasis_routes.py needs the tmp_path plugin fixture.")
 
     def test_ck_catalog_vfs_staging_edit_and_resource_pools(self):
         val = self.client.post("/api/oasis/validate")
@@ -328,7 +341,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             },
         )
         self.assertEqual(edit_res.status_code, 200)
-        self.assertTrue((PLUGINS_DIR / "test_active.oesp").is_dir())
+        self.assertTrue((oasis_routes.PLUGINS_DIR / "test_active.oesp").is_dir())
         edited_data = edit_res.get_json()
         cell = next(r for r in edited_data["records"] if r["editor_id"] == "sanctuary:cell_sanctuary_pool")
         cushion = next(r for r in cell["data"]["placed_refs"] if r["ref_id"] == "cushion_north")
@@ -631,7 +644,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         )
         self.assertEqual(actor_mesh_upload.status_code, 200, msg=actor_mesh_upload.get_data(as_text=True))
         uploaded_mesh = actor_mesh_upload.get_json()["mesh_path"]
-        self.assertTrue((PLUGINS_DIR / "test_active.oesp" / Path(uploaded_mesh)).is_file())
+        self.assertTrue((oasis_routes.PLUGINS_DIR / "test_active.oesp" / Path(uploaded_mesh)).is_file())
         uploaded_actor = next(
             rec for rec in actor_mesh_upload.get_json()["records"]
             if rec["editor_id"] == "sanctuary:actor_sebile"
@@ -667,9 +680,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             [
                 str(game_exe),
                 "--plugins",
-                str(PLUGINS_DIR),
+                str(oasis_routes.PLUGINS_DIR),
                 "--opak",
-                str(REPO_ROOT / "data" / "oasis" / "world.opak"),
+                str(oasis_routes.OPAK_PATH),
                 "--headless-smoke",
                 "30",
             ],
@@ -814,33 +827,31 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         smoke_data = oasis_cli.execute_cli(["headless-smoke", "--ticks", "20"])
         self.assertTrue(smoke_data["ok"])
 
-        from types import SimpleNamespace
-        from openhands.tools.terminal.definition import TerminalAction
-        from sanctuary.core.openhands_harness import GitBashTerminalExecutor, is_readonly_action
         from sanctuary.core.transmission import TransmissionController
         from sanctuary.routes.chat import _format_shared_post_llm_text, _sanitize_shared_post
+        from sebile.tools import ToolContext, execute_tool, resolve_allowed_tool_names
 
-        term_exec = GitBashTerminalExecutor(working_dir=str(REPO_ROOT))
-        term_obs = term_exec(TerminalAction(command="python -m oasis.cli inspect --form core:item_short_sword"))
-        self.assertFalse(term_obs.is_error, msg=term_obs.text)
-        self.assertEqual(json.loads(term_obs.text)["editor_id"], "core:item_short_sword")
+        ro_allowed = resolve_allowed_tool_names(["file_editor", "terminal", "oasis_engine"], read_only=True)
+        self.assertNotIn("write_file", ro_allowed)
+        self.assertNotIn("oasis_engine", ro_allowed)
 
-        self.assertTrue(
-            is_readonly_action(
-                SimpleNamespace(
-                    tool_name="terminal",
-                    action=TerminalAction(command="python -m oasis.cli inspect --form core:item_short_sword"),
-                )
-            )
+        ctx_rw = ToolContext(workdir=REPO_ROOT, program_id="sebile")
+        cli_out = execute_tool(
+            "oasis_engine",
+            {"argv": ["inspect", "--form", "core:item_short_sword"]},
+            ctx_rw,
+            catch_errors=False,
         )
-        self.assertFalse(
-            is_readonly_action(
-                SimpleNamespace(
-                    tool_name="terminal",
-                    action=TerminalAction(command="python -m oasis.cli save-form --form core:item_short_sword --data '{}'"),
-                )
-            )
+        self.assertEqual(json.loads(cli_out)["editor_id"], "core:item_short_sword")
+
+        ctx_ro = ToolContext(workdir=REPO_ROOT, program_id="sebile", read_only=True)
+        denied_out = execute_tool(
+            "oasis_engine",
+            {"argv": ["save-form", "--form", "core:item_short_sword", "--data", "{}"]},
+            ctx_ro,
+            catch_errors=True,
         )
+        self.assertIn("read-only", denied_out)
 
         tc = TransmissionController(utterance="Increase blade reach to 1.6m", has_oasis_attachment=True)
         shift = tc.shift(
@@ -892,9 +903,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             [
                 str(game_exe),
                 "--plugins",
-                str(PLUGINS_DIR),
+                str(oasis_routes.PLUGINS_DIR),
                 "--opak",
-                str(REPO_ROOT / "data" / "oasis" / "world.opak"),
+                str(oasis_routes.OPAK_PATH),
                 "--headless-smoke",
                 "60",
             ],
@@ -960,7 +971,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         app.register_blueprint(oasis_bp)
         client = app.test_client()
 
-        tmp_root = Path(tempfile.mkdtemp(prefix="oasis_pack_test_"))
+        tmp_root = self.tmp_root / "pack_test"
         try:
             plugins_dir = tmp_root / "plugins"
             active_dir = plugins_dir / "my_work.oesl"
