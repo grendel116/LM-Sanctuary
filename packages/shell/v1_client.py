@@ -1153,7 +1153,8 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
     had_reasoning = False
     usage_data: dict[str, Any] = {}
 
-    for raw_line in resp.iter_lines(decode_unicode=True):
+    resp.encoding = "utf-8"
+    for raw_line in resp.iter_lines(decode_unicode=False):
         if raw_line is None:
             continue
         line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
