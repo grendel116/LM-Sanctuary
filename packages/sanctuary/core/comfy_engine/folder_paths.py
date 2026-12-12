@@ -22,6 +22,12 @@ if args.models_directory:
 else:
     models_dir = os.path.join(base_path, "models")
 
+if getattr(args, "base_directory", None):
+    _comfy_data_root = base_path
+else:
+    _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(base_path))))
+    _comfy_data_root = os.path.join(_repo_root, "data", "sanctuary", "comfy")
+
 folder_names_and_paths["checkpoints"] = ([os.path.join(models_dir, "checkpoints")], supported_pt_extensions)
 folder_names_and_paths["configs"] = ([os.path.join(models_dir, "configs")], [".yaml"])
 
@@ -67,12 +73,6 @@ folder_names_and_paths["optical_flow"] = ([os.path.join(models_dir, "optical_flo
 folder_names_and_paths["detection"] = ([os.path.join(models_dir, "detection")], supported_pt_extensions)
 
 import tempfile
-
-if getattr(args, "base_directory", None):
-    _comfy_data_root = base_path
-else:
-    _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(base_path))))
-    _comfy_data_root = os.path.join(_repo_root, "data", "sanctuary", "comfy")
 
 if getattr(args, "output_directory", None):
     output_directory = os.path.abspath(args.output_directory)

@@ -1263,10 +1263,10 @@ def _exec_spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
             payload = None
     if payload is None:
         base_tools = ["read_file", "search_code"] if child_ro else ["read_file", "write_file", "apply_patch", "run_command", "search_code"]
-        payload = ProgramPayload(program_id=prog_id, name=prog_id, persona_prompt="Complete the delegated subtask concisely using narrow reads and single-line commands. Return a brief factual result.", allowed_tools=base_tools, max_iterations=max_iters, token_budget=24_000)
+        payload = ProgramPayload(id=prog_id, name=prog_id, persona_prompt="Complete the delegated subtask concisely using narrow reads and single-line commands. Return a brief factual result.", allowed_tools=base_tools, max_iterations=max_iters, token_budget=24_000)
     else:
         child_tools = [t for t in payload.allowed_tools if t != "spawn_subagent"] or None
-        payload = ProgramPayload(program_id=payload.program_id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, max_iterations=min(payload.max_iterations, max_iters), token_budget=min(payload.token_budget, 24_000), metadata=payload.metadata)
+        payload = ProgramPayload(id=payload.id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, max_iterations=min(payload.max_iterations, max_iters), token_budget=min(payload.token_budget, 24_000), metadata=payload.metadata)
     res = run_program(payload, task, ctx.workdir, session_id=f"{ctx.session_id}:sub", read_only=child_ro, scratch_dir=ctx.effective_scratch_dir, timeout=ctx.timeout_s)
     return json.dumps({"ok": res.ok, "status": res.status, "n_calls": len(res.tool_calls), "edited": list(res.edited_files), "summary": (res.content or res.error or "")[:1500]}, separators=(",", ":"), ensure_ascii=False)
 
