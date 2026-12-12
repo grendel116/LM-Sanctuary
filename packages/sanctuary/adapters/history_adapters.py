@@ -319,7 +319,7 @@ class OsHistoryAdapter:
         return _merge_consecutive_messages(final_messages)
 
     def get_openai_messages(
-        self, sys_inst: str, rag_context: str, memory_context: str = "", turn_directive: str = "", cloud_gear: bool = False, coding_mode: bool = False
+        self, sys_inst: str, rag_context: str, memory_context: str = "", turn_directive: str = "", cloud_gear: bool = False
     ) -> list[dict]:
         from sanctuary.core.program_config import is_story_mode, replace_placeholders
         from sebile.runner import get_active_program
@@ -519,6 +519,8 @@ class OsHistoryAdapter:
                     t_name = str(tc.get("name") or "")
                     if t_name == "finish":
                         continue
+                    if t_name.startswith("sebile:") and t_name[7:] in ("read_file","write_file","apply_patch","file_editor","run_command","search_code","oasis_engine","task_tracker","update_plan_step","spawn_subagent","list_files","grep_search"):
+                        continue
                     slot = paired.setdefault(cid or f"idx_{len(paired)}", {"name": t_name, "args": {}, "response": ""})
                     if tc.get("type") == "call":
                         slot["name"] = t_name or slot["name"]
@@ -657,7 +659,7 @@ class OsHistoryAdapter:
         # They are computed once per turn so every tool-loop pass shares the same prefix.
         if self._cached_post_injection is None:
             self._cached_post_injection = self._build_post_injection(
-                history, filtered_history, latest_user_idx, active_prog, story_active, rag_context, "", coding_mode=coding_mode
+                history, filtered_history, latest_user_idx, active_prog, story_active, rag_context, ""
             )
         post_injection = self._cached_post_injection
         if turn_directive:
@@ -675,7 +677,7 @@ class OsHistoryAdapter:
         return msgs
 
     def _build_post_injection(
-        self, history, filtered_history, latest_user_idx, active_prog, story_active, rag_context, turn_directive, coding_mode: bool = False
+        self, history, filtered_history, latest_user_idx, active_prog, story_active, rag_context, turn_directive
     ) -> str:
         from sanctuary.core.program_config import replace_placeholders
         from sanctuary.tools.lorebook import get_active_lore
@@ -713,7 +715,7 @@ class OsHistoryAdapter:
                 clean_mem = msg["text"].replace("[System Memory of older conversation turns]:", "").strip()
                 post_blocks.append(f"<conversation_memory>\n{clean_mem}\n</conversation_memory>")
 
-        if coding_mode and not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
+        if not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
             try:
                 from sebile.artifacts import format_coding_state_block
 
