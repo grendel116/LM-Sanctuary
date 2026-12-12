@@ -18,7 +18,7 @@ diff --git a/browser/components/moz.build b/browser/components/moz.build
 diff --git a/browser/components/BrowserGlue.sys.mjs b/browser/components/BrowserGlue.sys.mjs
 --- a/browser/components/BrowserGlue.sys.mjs
 +++ b/browser/components/BrowserGlue.sys.mjs
-@@ -759,6 +759,50 @@ BrowserGlue.prototype = {
+@@ -759,6 +759,47 @@ BrowserGlue.prototype = {
  
    // the first browser window has finished initializing
    _onFirstWindowLoaded: function BG__onFirstWindowLoaded(aWindow) {

@@ -238,7 +238,8 @@ def run_gecko_window(
     profile_dir = os.path.join(repo_root if "repo_root" in locals() else REPO_ROOT, "data", "browser", "gecko_profile")
     prepare_gecko_profile(profile_dir, server_url)
 
-    if not wait_for_server(f"{protocol}://127.0.0.1:{port}/api/health", server_proc):
+    protocol = "https" if resolved_ssl else "http"
+    if not wait_for_server(f"{protocol}://127.0.0.1:{resolved_port}/api/health", server_proc):
         lifecycle.shutdown()
         return 1
 
