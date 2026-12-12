@@ -254,6 +254,8 @@ def run_gecko_window(
     cmd = [gecko_bin, "--profile", profile_dir, "--no-remote", "--purgecaches"]
     if sys.platform == "win32":
         cmd.append("--wait-for-browser")
+    elif sys.platform.startswith("linux"):
+        cmd.extend(["--class", "lm-sanctuary", "--name", "LM-Sanctuary"])
     cmd.append(server_url)
     proc = subprocess.Popen(cmd, **kwargs)
     lifecycle.track(proc)

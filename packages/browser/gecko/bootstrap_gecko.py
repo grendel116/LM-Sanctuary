@@ -961,9 +961,18 @@ def rebrand_packaged_dist(target_dir: Path, repo_root: Path = REPO_ROOT) -> dict
         ini_file = dist_path / ini_rel
         if ini_file.is_file():
             ini_txt = ini_file.read_text(encoding="utf-8", errors="ignore")
-            updated_ini = re.sub(r"(?m)^CodeName=.*$", "CodeName=Sanctuary Browser", ini_txt)
+            updated_ini = re.sub(r"(?m)^Name=.*$", "Name=LM-Sanctuary", ini_txt)
+            updated_ini = re.sub(r"(?m)^CodeName=.*$", "CodeName=Sanctuary Browser", updated_ini)
             if updated_ini != ini_txt:
                 ini_file.write_text(updated_ini, encoding="utf-8")
+
+    app_icon = repo_root / "packages" / "shell" / "web" / "assets" / "img" / "app_icon.png"
+    if app_icon.is_file():
+        icons_dir = dist_path / "browser" / "chrome" / "icons" / "default"
+        icons_dir.mkdir(parents=True, exist_ok=True)
+        icon_bytes = app_icon.read_bytes()
+        for size in (16, 32, 48, 64, 128):
+            (icons_dir / f"default{size}.png").write_bytes(icon_bytes)
 
     root_replacements: dict[str, bytes] = {}
     for mod_name in (
