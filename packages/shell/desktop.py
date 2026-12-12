@@ -216,11 +216,16 @@ def prepare_gecko_profile(profile_dir: str, server_url: str) -> str:
     ]
     with open(user_js_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+    icon_dir = os.path.join(profile_dir, "chrome", "icons", "default")
     if os.path.isfile(APP_ICON_ICO):
-        icon_dir = os.path.join(profile_dir, "chrome", "icons", "default")
         os.makedirs(icon_dir, exist_ok=True)
         for ico_name in ("main-window.ico", "default.ico"):
             shutil.copy2(APP_ICON_ICO, os.path.join(icon_dir, ico_name))
+    app_icon_png = os.path.join(REPO_ROOT, "packages", "shell", "web", "assets", "img", "app_icon.png")
+    if os.path.isfile(app_icon_png):
+        os.makedirs(icon_dir, exist_ok=True)
+        for png_name in ("main-window.png", "default16.png", "default32.png", "default48.png", "default64.png", "default128.png"):
+            shutil.copy2(app_icon_png, os.path.join(icon_dir, png_name))
     return user_js_path
 
 

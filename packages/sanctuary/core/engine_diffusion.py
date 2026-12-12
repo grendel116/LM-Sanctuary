@@ -506,7 +506,7 @@ def _configure_comfy_runtime() -> Any:
     if comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
 
-    is_win_rocm = os.name == "nt" and bool(getattr(torch.version, "hip", None))
+    is_win_rocm = bool(getattr(torch.version, "hip", None))
     if not _runtime_configured and is_win_rocm:
         from comfy.cli_args import args as comfy_args
         # Disable AOTriton Flash/Mem-Efficient attention kernels on Windows ROCm/WDDM:

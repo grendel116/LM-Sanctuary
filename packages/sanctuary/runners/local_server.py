@@ -281,17 +281,18 @@ def resolve_runtime_profile(model_path: str) -> dict:
     model_size_bytes = os.path.getsize(model_path) if (model_path and os.path.exists(model_path)) else 0
     model_size_mib = int(model_size_bytes / (1024 * 1024))
 
-    total_vram, _ = get_device_vram()
+    total_vram, free_vram = get_device_vram()
     user_margin = os.getenv("LOCAL_VRAM_MARGIN_MB", "").strip()
     if user_margin.isdigit():
         margin_mib = int(user_margin)
     elif total_vram > 0:
-        # Scale OS/display reserve margin proportionally (11% of total VRAM, clamped between 1536 and 2816 MiB)
-        margin_mib = max(1536, min(2816, int(total_vram * 0.11)))
+        # Scale OS/display reserve margin proportionally (12% of total VRAM, clamped between 2048 and 3584 MiB)
+        margin_mib = max(2048, min(3584, int(total_vram * 0.12)))
     else:
         margin_mib = 2048
 
-    usable_vram = max(0, total_vram - margin_mib) if total_vram > 0 else 0
+    effective_vram = min(total_vram, free_vram + 1024) if (total_vram > 0 and free_vram > 0) else total_vram
+    usable_vram = max(0, effective_vram - margin_mib) if effective_vram > 0 else 0
     vram_headroom = usable_vram - model_size_mib if total_vram > 0 else 4096
 
     # 1. KV Cache Quantization (ctk / ctv)
