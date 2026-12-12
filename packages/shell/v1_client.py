@@ -1153,8 +1153,7 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
     had_reasoning = False
     usage_data: dict[str, Any] = {}
 
-    resp.encoding = "utf-8"
-    for raw_line in resp.iter_lines(decode_unicode=False):
+    for raw_line in resp.iter_lines(decode_unicode=True):
         if raw_line is None:
             continue
         line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
@@ -1496,7 +1495,7 @@ def chat_completion_step(
             if ctype.startswith("text/event-stream"):
                 choices = _consume_sse_choices(resp)
             else:
-                body = resp.json() if resp.content else {}
+                body = json.loads(resp.content.decode("utf-8", errors="replace")) if resp.content else {}
                 choices = body.get("choices") or []
                 body_usage = body.get("usage")
             break
