@@ -666,10 +666,17 @@ def chat():
                         m['user_note'] = user_note
                         break
                 st.runner._save_session_to_disk(session_id)
-        return st.build_generation_response(
+        rolled_back = st.runner.pop_last_delete_rollback(session_id) if hasattr(st.runner, "pop_last_delete_rollback") else None
+        resp_obj = st.build_generation_response(
             response_text, tool_calls, session_id, user_msg_id,
             program_msg_id, start_time
         )
+        if rolled_back and hasattr(resp_obj, "get_json"):
+            data = resp_obj.get_json(silent=True)
+            if isinstance(data, dict):
+                data['rolled_back'] = rolled_back
+                return jsonify(data)
+        return resp_obj
     except asyncio.CancelledError:
         print(f"[CANCEL] Chat generation cancelled for session {session_id}")
         return jsonify({

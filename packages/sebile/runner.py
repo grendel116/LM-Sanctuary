@@ -3564,7 +3564,13 @@ class OpenSourceRunner(BaseProgramRunner):
                     ):
                         from sebile import worktrees
 
-                        worktrees.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
+                        rb = worktrees.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
+                        if rb is not None:
+                            rb_store = getattr(self, "_last_delete_rollback", None)
+                            if not isinstance(rb_store, dict):
+                                rb_store = {}
+                                self._last_delete_rollback = rb_store
+                            rb_store[session_id] = rb
                         _restore_coding_meta(mem_meta_now, tail_ckpt.get("pre_coding_meta"))
                         mem_meta_now.pop("last_turn_checkpoint", None)
                         original_memory = copy.deepcopy(self.sessions_memory_state.get(session_id))
