@@ -430,7 +430,7 @@ class TransmissionController:
                 engine_load=engine_load,
             )
 
-        tool_band = "assistant"
+        tool_band = "coding"
 
         force_local = (self.routing_policy == "local_only") or (not cloud_available and not vault_locked)
 

@@ -1973,8 +1973,8 @@ class BaseProgramRunner:
                 continuation=is_sys_continuation,
                 memory_context=memory_block,
                 turn_directive=eff_directive,
-                prior_coding_turn=transmission.prior_coding_turn,
-                coding_meta=dict(mem_meta) if mem_meta else {},
+                prior_coding_turn=(transmission.prior_coding_turn if shift.tool_band == "coding" else False),
+                coding_meta=(dict(mem_meta) if (mem_meta and shift.tool_band == "coding") else {}),
                 prefetched_results=prefetched_results,
             )
             chat_initial_messages = (
@@ -1983,7 +1983,7 @@ class BaseProgramRunner:
                     rag_context=rag_context,
                     memory_context=memory_block,
                     turn_directive=eff_directive,
-                    cloud_gear=(coding_gear != "local"),
+                    cloud_gear=(coding_gear != "local"), coding_mode=(shift.tool_band == "coding"),
                 )
                 if shift.tool_band == "assistant"
                 else None
