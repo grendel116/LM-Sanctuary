@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -1262,7 +1263,6 @@ def launch_dcc_for_model(
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"_TARGET_GLB = {json.dumps(str(src_glb_path))}",
         "bpy.ops.import_scene.gltf(filepath=_TARGET_GLB)",
-        "bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.path.dirname(__file__), os.path.basename(_TARGET_GLB) + '.blend'))",
         f"bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(staged_relpath)}",
         f"bpy.context.scene['oasis_model_editor_id'] = {json.dumps(editor_id)}",
         f"bpy.context.scene['oasis_model_glb_relpath'] = {json.dumps(staged_relpath)}",
@@ -1281,6 +1281,10 @@ def launch_dcc_for_model(
         "        print('[Oasis GLB Save Error]', _e)",
         "bpy.app.handlers.save_post.append(_oasis_export_glb_on_save)",
         "def _oasis_glb_view():",
+        "    try:",
+        "        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.path.dirname(__file__), os.path.basename(_TARGET_GLB) + '.blend'))",
+        "    except Exception:",
+        "        pass",
         "    meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']",
         "    if meshes:",
         "        bpy.context.view_layer.objects.active = meshes[0]",
@@ -1430,7 +1434,6 @@ def launch_dcc_for_animation(
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"_TARGET_GLB = {json.dumps(str(glb_path))}",
         "bpy.ops.import_scene.gltf(filepath=_TARGET_GLB)",
-        "bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.path.dirname(__file__), os.path.basename(_TARGET_GLB) + '.blend'))",
         f"bpy.context.scene['oasis_anim_editor_id'] = {json.dumps(editor_id)}",
         f"bpy.context.scene['oasis_anim_clip_name'] = {json.dumps(clip_name)}",
         "@persistent",

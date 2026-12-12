@@ -27,8 +27,8 @@ REQUIRED_MODELS: Dict[tuple, str] = {
 }
 
 # shortcut: fixed game-asset budgets (100k faces, 2048px maps); revisit when Oasis exposes per-asset LOD settings.
-TARGET_FACES = 100_000
-TEXTURE_SIZE = 2048
+TARGET_FACES = 12_000
+TEXTURE_SIZE = 1024
 FORGE_TIMEOUT_S = 1800.0
 
 
