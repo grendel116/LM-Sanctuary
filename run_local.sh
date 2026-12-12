@@ -2,6 +2,8 @@
 # LM Sanctuary: Local Linux / macOS Startup & Bootstrap Script
 
 set -e
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$REPO_DIR"
 
 # 1. Locate Python 3 (prefer 3.12 or 3.11 when available)
 PYTHON_CMD=""
@@ -17,16 +19,55 @@ if [ -z "$PYTHON_CMD" ]; then
     exit 1
 fi
 
-# 2. Create Virtual Environment if missing
-if [ ! -f ".venv/bin/python" ]; then
-    echo "--- Creating Virtual Environment ($PYTHON_CMD) ---"
-    "$PYTHON_CMD" -m venv .venv
+# 2. Check for Node.js (required to build the web frontend bundle into dist/web)
+if ! command -v node >/dev/null 2>&1 && [ ! -f "dist/web/index.html" ]; then
+    echo ""
+    echo "Warning: Node.js is not installed. It is required to build the web UI bundle."
+    echo "Install it with:"
+    echo "  Ubuntu/Debian: sudo apt update && sudo apt install -y nodejs npm"
+    echo "  Fedora:        sudo dnf install -y nodejs npm"
+    echo "  Arch:          sudo pacman -S --needed nodejs npm"
+    echo ""
 fi
 
-# 3. Run Hardware-Aware Environment Setup (instant on subsequent runs)
+# 3. Create Virtual Environment if missing (--system-site-packages exposes Linux python3-gi / WebKitGTK)
+if [ ! -f ".venv/bin/python" ]; then
+    echo "--- Creating Virtual Environment ($PYTHON_CMD) ---"
+    "$PYTHON_CMD" -m venv --system-site-packages .venv
+fi
+
+# 4. Run Hardware-Aware Environment Setup (instant on subsequent runs)
 .venv/bin/python packages/shell/setup_env.py "$@"
 
-# 4. Start LM Sanctuary
+# 5. Linux Desktop Integration & WebKitGTK Verification
+if [ "$(uname)" = "Linux" ] && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; }; then
+    if ! .venv/bin/python -c "import gi; gi.require_version('WebKit2', '4.1'); from gi.repository import WebKit2" >/dev/null 2>&1; then
+        echo ""
+        echo "Warning: Native GTK/WebKit2 bindings are missing for the desktop window."
+        echo "Install them with:"
+        echo "  Ubuntu/Debian: sudo apt update && sudo apt install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1"
+        echo "  Fedora:        sudo dnf install -y python3-gobject gtk3 webkit2gtk4.1"
+        echo "  Arch:          sudo pacman -S --needed python-gobject webkit2gtk-4.1"
+        echo ""
+    fi
+
+    DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    ICON_PNG="$REPO_DIR/packages/shell/web/assets/img/app_icon.png"
+    mkdir -p "$DESKTOP_DIR"
+    cat > "$DESKTOP_DIR/lm-sanctuary.desktop" <<DESKTOP
+[Desktop Entry]
+Name=LM-Sanctuary
+Comment=Local LLM, Fediverse, Browser & 3D World
+Exec="$REPO_DIR/run_local.sh"
+Icon=$ICON_PNG
+Terminal=false
+Type=Application
+Categories=Development;Network;Utility;
+StartupWMClass=lm-sanctuary
+DESKTOP
+fi
+
+# 6. Start LM Sanctuary
 echo "--- Starting LM Sanctuary ---"
 if [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ] || [ "$(uname)" = "Darwin" ]; then
     .venv/bin/python packages/shell/desktop.py

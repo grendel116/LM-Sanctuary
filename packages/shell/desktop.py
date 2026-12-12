@@ -36,7 +36,9 @@ from shell.utils import lifecycle
 
 LOGS_DIR = str(SANCTUARY_DATA_DIR / "logs")
 CERTS_DIR = str(SANCTUARY_DATA_DIR / "certs")
-APP_ICON_PATH = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.ico")
+APP_ICON_ICO = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.ico")
+APP_ICON_PNG = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.png")
+APP_ICON_PATH = APP_ICON_ICO if sys.platform == "win32" else (APP_ICON_PNG if os.path.isfile(APP_ICON_PNG) else None)
 SPLASH_COLOR = "#121214"
 
 # Configure WebView2 arguments for audio/mic capabilities
@@ -47,13 +49,22 @@ os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
     "--unsafely-treat-insecure-origin-as-secure=http://127.0.0.1:5000,http://localhost:5000"
 )
 
-def read_splash_html() -> str:
+def read_splash_html(server_url: str = "") -> str:
     """Wraps the shared splash (templates/splash.html) as the window's first page."""
     with open(os.path.join(BASE_DIR, "templates", "splash.html"), encoding="utf-8") as f:
         splash = f.read()
+    poller = ""
+    if server_url:
+        target_js = json.dumps(server_url)
+        health_js = json.dumps(f"{server_url}/api/health")
+        poller = (
+            f"<script>(function(){{const u={target_js},h={health_js};"
+            "async function p(){try{const r=await fetch(h,{cache:'no-store'});"
+            "if(r.ok){window.location.replace(u);return;}}catch(e){}setTimeout(p,250);}p();})();</script>"
+        )
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>LM-Sanctuary</title></head>'
-        f'<body style="margin:0;background:{SPLASH_COLOR}">{splash}</body></html>'
+        f'<body style="margin:0;background:{SPLASH_COLOR}">{splash}{poller}</body></html>'
     )
 
 
@@ -205,11 +216,11 @@ def prepare_gecko_profile(profile_dir: str, server_url: str) -> str:
     ]
     with open(user_js_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    if os.path.isfile(APP_ICON_PATH):
+    if os.path.isfile(APP_ICON_ICO):
         icon_dir = os.path.join(profile_dir, "chrome", "icons", "default")
         os.makedirs(icon_dir, exist_ok=True)
         for ico_name in ("main-window.ico", "default.ico"):
-            shutil.copy2(APP_ICON_PATH, os.path.join(icon_dir, ico_name))
+            shutil.copy2(APP_ICON_ICO, os.path.join(icon_dir, ico_name))
     return user_js_path
 
 
@@ -290,7 +301,7 @@ def run_window():
 
     window = webview.create_window(
         title="LM-Sanctuary",
-        html=read_splash_html(),
+        html=read_splash_html(server_url),
         width=1320,
         height=880,
         min_size=(960, 640),
@@ -304,7 +315,14 @@ def run_window():
     def load_app_when_ready():
         if wait_for_server(f"{server_url}/api/health", server_proc):
             server_booted.set()
-            window.load_url(server_url)
+            try:
+                window.load_url(server_url)
+            except Exception:
+                pass
+            try:
+                window.evaluate_js(f"if (window.location.protocol === 'about:' || window.location.protocol === 'data:') window.location.replace({json.dumps(server_url)});")
+            except Exception:
+                pass
         else:
             window.load_html(ERROR_HTML)
 
@@ -379,6 +397,14 @@ def run_window():
     window.events.shown += on_shown
 
     # The icon sets both the title bar and the taskbar button. Blocks until the window closes.
+    if sys.platform.startswith("linux"):
+        try:
+            from gi.repository import GLib
+            GLib.set_prgname("lm-sanctuary")
+            GLib.set_application_name("LM-Sanctuary")
+        except Exception:
+            pass
+
     gui = 'edgechromium' if sys.platform == "win32" else None
     webview.start(
         load_app_when_ready,

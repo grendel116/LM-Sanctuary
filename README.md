@@ -25,7 +25,9 @@ Chats, memories, bookmarks, and credentials stay on your hardware.
 
 ## How to Run
 
-**Requirements**: Python 3.11 or 3.12 on Windows, Linux, or macOS. (Rust toolchain optional, only needed when rebuilding Oasis engine binaries from source.)
+**Requirements**: Python 3.11+ and Node.js on Windows, Linux, or macOS. (Rust toolchain optional, only needed when rebuilding Oasis engine binaries from source.)
+
+- **Linux desktop prerequisites (Ubuntu/Debian)**: `sudo apt install -y nodejs npm python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1`
 
 **Quick start**
 * **Windows**: double-click `run_local.bat`
