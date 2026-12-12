@@ -30,10 +30,16 @@ if ! command -v node >/dev/null 2>&1 && [ ! -f "dist/web/index.html" ]; then
     echo ""
 fi
 
-# 3. Create Virtual Environment if missing (--system-site-packages exposes Linux python3-gi / WebKitGTK)
+# 3. Create Virtual Environment if missing (only use --system-site-packages when matching system python3 version)
 if [ ! -f ".venv/bin/python" ]; then
     echo "--- Creating Virtual Environment ($PYTHON_CMD) ---"
-    "$PYTHON_CMD" -m venv --system-site-packages .venv
+    VENV_FLAGS=""
+    SYS_PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
+    CAND_PY_VER="$("$PYTHON_CMD" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
+    if [ -n "$SYS_PY_VER" ] && [ "$SYS_PY_VER" = "$CAND_PY_VER" ]; then
+        VENV_FLAGS="--system-site-packages"
+    fi
+    "$PYTHON_CMD" -m venv $VENV_FLAGS .venv
 fi
 
 # 4. Run Hardware-Aware Environment Setup (instant on subsequent runs)
