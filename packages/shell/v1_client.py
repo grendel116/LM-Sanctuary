@@ -1464,6 +1464,14 @@ def chat_completion_step(
         except Exception:
             pass
 
+    if is_local_endpoint(eff_base):
+        try:
+            from sanctuary.adapters.vram_orchestrator import start_llm
+        except ImportError:
+            start_llm = None
+        if start_llm is not None and not start_llm(chosen_model):
+            raise RuntimeError(f"Local LLM server is offline or failed to start (model: {chosen_model or 'default'}).")
+
     endpoint_url = f"{eff_base}/chat/completions"
     body_usage: Any = None
     stream_attempts = len(_STREAM_RETRY_DELAYS) + 1
