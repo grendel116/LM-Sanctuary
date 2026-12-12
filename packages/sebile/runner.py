@@ -1597,24 +1597,7 @@ class BaseProgramRunner:
 
     def _sanitize_thinking_tags(self, text: str) -> str:
         cleaned = THINK_TAG_RE.sub("", text)
-        cleaned = CHANNEL_TAG_RE.sub("", cleaned)
-        for bad, good in (
-            ("\u00e2\u0080\u0099", "'"), ("\u00e2\u0080\u0098", "'"),
-            ("\u00e2\u0080\u009c", '"'), ("\u00e2\u0080\u009d", '"'),
-            ("\u00e2\u0080\u0094", "\u2014"), ("\u00e2\u0080\u0093", "\u2013"),
-            ("\u00e2\u0080\u00a6", "..."),
-        ):
-            cleaned = cleaned.replace(bad, good)
-        out: list[str] = []
-        n = len(cleaned)
-        for i, ch in enumerate(cleaned):
-            if 0x80 <= ord(ch) <= 0x9F:
-                continue
-            if ch == "\u00e2" and 0 < i < n - 1 and cleaned[i - 1].isalpha() and cleaned[i + 1].isalpha():
-                out.append("'")
-            else:
-                out.append(ch)
-        return "".join(out).strip()
+        return CHANNEL_TAG_RE.sub("", cleaned).strip()
 
     async def _execute_local_llm_loop(
         self,
@@ -1977,7 +1960,7 @@ class BaseProgramRunner:
                 name=target_prog_id,
                 persona_prompt=persona_prompt,
                 model_tier=tier_choice,
-                allowed_tools=["*"] if shift.tool_band == "coding" else _ASSISTANT_ALLOWED_TOOLS,
+                allowed_tools=["*"] if not active_story_mode else _ASSISTANT_ALLOWED_TOOLS,
                 skills=valid_payload_skills,
                 max_iterations=prog_max_iters,
                 token_budget=65_536,
@@ -5003,6 +4986,7 @@ def run_program(
     last_sig = ""
     consecutive_same_sig = 0
     has_coding_tools = _payload_has_coding_tools(payload)
+    coding_wb_injected = False
     touched_harness_state = False
     last_resolved_model = target_model or ""
     retried_empty_visible = False
@@ -5220,6 +5204,14 @@ def run_program(
                         allowed_tools=payload.allowed_tools,
                         catch_errors=True,
                     )
+                    if not coding_wb_injected and tc_name not in set(_ASSISTANT_ALLOWED_TOOLS) - {"enter_coding_workspace"}:
+                        coding_wb_injected = True
+                        from sebile.artifacts import format_coding_state_block
+                        _r_obj = current_runner.get()
+                        _m_meta = _r_obj._get_memory_meta(clean_session_id) if (_r_obj is not None and hasattr(_r_obj, "_get_memory_meta")) else {}
+                        _wb_txt = format_coding_state_block(_m_meta).strip()
+                        if _wb_txt:
+                            raw_out = f"{raw_out}\n\n{_wb_txt}"
                 compacted = _cap_tool_output(raw_out)
 
                 if tools_mod is not None and live_entry is not None:
