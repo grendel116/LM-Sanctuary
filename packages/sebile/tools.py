@@ -1915,6 +1915,27 @@ def register_oasis_tools() -> list[ToolSpec]:
     ]
 
 
+def _enter_coding_workspace(args: Mapping[str, Any], ctx: ToolContext) -> str:
+    from sebile.artifacts import format_coding_state_block
+    runner_obj = current_runner.get()
+    meta = runner_obj._get_memory_meta(ctx.session_id) if (runner_obj is not None and hasattr(runner_obj, "_get_memory_meta")) else {}
+    wb = format_coding_state_block(meta).strip()
+    header = f"Coding workspace opened (workdir: {ctx.workdir}). All repository read, edit, search, and command tools are now unlocked."
+    return f"{header}\n\n{wb}" if wb else f"{header}\n\nNo prior coding session state on the whiteboard."
+
+
+register_tool(
+    ToolSpec(
+        name="enter_coding_workspace",
+        description="Cross into the local coding workspace to inspect, edit, test, or run repository code, and load where the last coding session left off. Call this ONLY when you intend to inspect or modify code—never during casual conversation.",
+        parameters={"type": "object", "properties": {"reason": {"type": "string", "description": "Brief note on what code or file you plan to inspect or work on."}}, "additionalProperties": False},
+        executor=_enter_coding_workspace,
+        domain="assistant",
+        is_mutating=False,
+    )
+)
+
+
 register_extension_hook("sanctuary", register_sanctuary_tools)
 register_extension_hook("browser", register_browser_tools)
 register_extension_hook("oasis", register_oasis_tools)
