@@ -1597,7 +1597,24 @@ class BaseProgramRunner:
 
     def _sanitize_thinking_tags(self, text: str) -> str:
         cleaned = THINK_TAG_RE.sub("", text)
-        return CHANNEL_TAG_RE.sub("", cleaned).strip()
+        cleaned = CHANNEL_TAG_RE.sub("", cleaned)
+        for bad, good in (
+            ("\u00e2\u0080\u0099", "'"), ("\u00e2\u0080\u0098", "'"),
+            ("\u00e2\u0080\u009c", '"'), ("\u00e2\u0080\u009d", '"'),
+            ("\u00e2\u0080\u0094", "\u2014"), ("\u00e2\u0080\u0093", "\u2013"),
+            ("\u00e2\u0080\u00a6", "..."),
+        ):
+            cleaned = cleaned.replace(bad, good)
+        out: list[str] = []
+        n = len(cleaned)
+        for i, ch in enumerate(cleaned):
+            if 0x80 <= ord(ch) <= 0x9F:
+                continue
+            if ch == "\u00e2" and 0 < i < n - 1 and cleaned[i - 1].isalpha() and cleaned[i + 1].isalpha():
+                out.append("'")
+            else:
+                out.append(ch)
+        return "".join(out).strip()
 
     async def _execute_local_llm_loop(
         self,
@@ -2099,8 +2116,6 @@ class BaseProgramRunner:
             oh_tool_calls = _to_tool_pairs(run_res.tool_calls)
             all_tool_calls.extend(oh_tool_calls)
             final_response_text = self._sanitize_thinking_tags(final_response_text or "")
-            if final_response_text:
-                final_response_text = re.sub(r"([A-Za-z])\u00e2([A-Za-z])", r"\1'\2", final_response_text)
             if shift.tool_band == "assistant":
                 image_tools = {"generate_local_image", "apply_comfy_workflow"}
                 if any(
