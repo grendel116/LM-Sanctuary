@@ -1738,7 +1738,7 @@ class BaseProgramRunner:
             is_proceed_turn=is_proceed_turn,
             active_story_mode=active_story_mode,
             prior_tool_error=_has_prior_turn_tool_error(history_now),
-            prior_coding_turn=(_has_prior_coding_turn(history_now) and has_active_plan(mem_meta) and not active_story_mode),
+            prior_coding_turn=(_has_prior_coding_turn(history_now) and not active_story_mode),
             has_active_research=bool(all_tool_calls),
             has_active_plan=(has_active_plan(mem_meta) and not active_story_mode),
             has_oasis_attachment=has_oasis_attachment,
@@ -1968,7 +1968,7 @@ class BaseProgramRunner:
 
             is_coding_band = (shift.tool_band == "coding")
             if is_coding_band:
-                ws_note = f"[Workspace: {workdir_path} — passive context only; reply naturally to the conversation unless the user asks you to inspect, edit, or run code.]"
+                ws_note = f"# CODING MODE\nworkdir: {workdir_path} | Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character to the conversation."
                 eff_directive = f"{eff_directive}\n\n{ws_note}".strip() if eff_directive else ws_note
             compiled_task = _compile_program_task(
                 clean_req,
@@ -2114,25 +2114,7 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
-                pass
-            elif (
-                shift.phase == "coding"
-                and final_response_text
-                and not final_response_text.startswith("Error:")
-                and not is_plan_turn
-            ):
-                final_response_text = await self._render_coding_final_response(
-                    session_id=session_id,
-                    technical_summary=raw_technical_summary,
-                    history=history_now,
-                    memory_context=memory_block,
-                    active_model=model or "",
-                )
-                if session_id in cancelled_sessions:
-                    _rollback_cancelled_turn_state()
-                    raise asyncio.CancelledError("Session cancelled by user request.")
-            elif final_response_text and not final_response_text.startswith("Error:"):
+            if final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
                         try:
