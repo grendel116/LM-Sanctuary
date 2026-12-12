@@ -466,7 +466,9 @@ def _decrypt_any_active(ciphertext: bytes) -> bytes:
 
 
 def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
-    """Identify legacy encrypted files and Codex entries written under an older key."""
+    """Identify legacy encrypted files and Codex entries written under an older .kdbx vault key."""
+    if not social_vault.is_keepassxc_vault_enabled():
+        return []
     root = Path(programs_dir)
     stale: list[str] = []
     if root.is_dir():
