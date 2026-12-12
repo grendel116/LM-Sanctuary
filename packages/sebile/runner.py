@@ -1743,7 +1743,7 @@ class BaseProgramRunner:
             has_active_plan=(has_active_plan(mem_meta) and not active_story_mode),
             has_oasis_attachment=has_oasis_attachment,
             routing_policy=cloud_cfg.get("routing_policy", "auto"),
-            matched_skills=matched_skill_names,
+            matched_skills=(),
             is_continuation=is_sys_continuation,
         )
 
@@ -1967,9 +1967,8 @@ class BaseProgramRunner:
             )
 
             is_coding_band = (shift.tool_band == "coding")
-            if is_coding_band:
-                ws_note = f"# CODING MODE\nworkdir: {workdir_path} | Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character to the conversation."
-                eff_directive = f"{eff_directive}\n\n{ws_note}".strip() if eff_directive else ws_note
+            if not is_coding_band and isinstance(adapter, OsHistoryAdapter):
+                adapter.matched_skill_records = []
             compiled_task = _compile_program_task(
                 clean_req,
                 history=history_now,
