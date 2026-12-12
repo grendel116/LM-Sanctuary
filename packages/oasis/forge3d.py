@@ -549,7 +549,15 @@ def prepare_oasis_glb_bytes(
         "accessors": accessors,
     }
     if materials:
-        out_gltf["materials"] = [materials[0]]
+        mat0 = copy.deepcopy(materials[0])
+        if isinstance(mat0, dict):
+            for k in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+                mat0.pop(k, None)
+            pbr0 = mat0.get("pbrMetallicRoughness")
+            if isinstance(pbr0, dict):
+                pbr0.pop("baseColorTexture", None)
+                pbr0.pop("metallicRoughnessTexture", None)
+        out_gltf["materials"] = [mat0]
 
     return _pack_glb(out_gltf, bytes(buf)), nv_total, dims, parts
 
@@ -1010,7 +1018,7 @@ def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
     repo_root = Path(__file__).resolve().parents[2]
     lines = [
         "import bpy",
-        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        "for _o in list(bpy.data.objects): bpy.data.objects.remove(_o, do_unlink=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(abs_glb_path))})",
     ]
@@ -1025,7 +1033,7 @@ def launch_dcc_with_mcp(blend_path: Path | None = None, *, background: bool = Fa
         "import bpy",
         f"bpy.ops.wm.open_mainfile(filepath={json.dumps(str(blend_path))})"
         if blend_path and blend_path.is_file()
-        else "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        else "for _o in list(bpy.data.objects): bpy.data.objects.remove(_o, do_unlink=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         "import addon_utils",
         "for _mod in ('bl_ext.user_default.mcp', 'blender_mcp_addon'):",
@@ -1160,7 +1168,7 @@ def build_model_blend_file(
     build_script = dcc_dir / f"{blend_path.stem}_model_build.py"
     lines = [
         "import bpy",
-        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        "for _o in list(bpy.data.objects): bpy.data.objects.remove(_o, do_unlink=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"bpy.ops.import_scene.gltf(filepath={json.dumps(str(src_glb_path))})",
         f"bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(staged_relpath)}",
@@ -1250,7 +1258,7 @@ def launch_dcc_for_model(
     glb_lines = [
         "import bpy, json, os",
         "from bpy.app.handlers import persistent",
-        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        "for _o in list(bpy.data.objects): bpy.data.objects.remove(_o, do_unlink=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"_TARGET_GLB = {json.dumps(str(src_glb_path))}",
         "bpy.ops.import_scene.gltf(filepath=_TARGET_GLB)",
@@ -1411,7 +1419,7 @@ def launch_dcc_for_animation(
     anim_lines = [
         "import bpy, json, os",
         "from bpy.app.handlers import persistent",
-        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        "for _o in list(bpy.data.objects): bpy.data.objects.remove(_o, do_unlink=True)",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         f"_TARGET_GLB = {json.dumps(str(glb_path))}",
         "bpy.ops.import_scene.gltf(filepath=_TARGET_GLB)",
