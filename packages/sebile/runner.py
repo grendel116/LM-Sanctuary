@@ -1973,9 +1973,20 @@ class BaseProgramRunner:
                 continuation=is_sys_continuation,
                 memory_context=memory_block,
                 turn_directive=eff_directive,
-                prior_coding_turn=transmission.prior_coding_turn,
-                coding_meta=dict(mem_meta) if mem_meta else {},
+                prior_coding_turn=(transmission.prior_coding_turn if shift.tool_band == "coding" else False),
+                coding_meta=(dict(mem_meta) if (mem_meta and shift.tool_band == "coding") else {}),
                 prefetched_results=prefetched_results,
+            )
+            chat_initial_messages = (
+                adapter.get_openai_messages(
+                    sys_inst=self._get_system_instructions(session_id, speaker_id=speaker_id),
+                    rag_context=rag_context,
+                    memory_context=memory_block,
+                    turn_directive=eff_directive,
+                    cloud_gear=(coding_gear != "local"), coding_mode=(shift.tool_band == "coding"),
+                )
+                if shift.tool_band == "assistant"
+                else None
             )
 
             live_pairs: list[dict[str, Any]] = []
@@ -2022,6 +2033,7 @@ class BaseProgramRunner:
                         temperature=temperature,
                         image_data_url=img_data_url or None,
                         checkpoint_box=ckpt_box,
+                        initial_messages=chat_initial_messages,
                     ),
                 )
                 if (
@@ -2063,6 +2075,7 @@ class BaseProgramRunner:
                             temperature=temperature,
                             image_data_url=img_data_url or None,
                             checkpoint_box=ckpt_box,
+                            initial_messages=chat_initial_messages,
                         ),
                     )
             finally:
@@ -2656,12 +2669,6 @@ class BaseProgramRunner:
             )
         else:
             instructions = get_compiled_instructions(target_prog)
-
-        if not story_active and "CONCISENESS" not in instructions and "brief, succinct, and natural" not in instructions:
-            instructions += (
-                "\n\n# STYLE\n"
-                "Be brief and natural. No monologues, lectures, or forced questions. Ask questions only if contextually natural.\n"
-            )
 
         instructions += (
             "\n\n# CONTENT\n"
@@ -4922,6 +4929,7 @@ def run_program(
     timeout: float = 60.0,
     image_data_url: str | None = None,
     checkpoint_box: dict[str, Any] | None = None,
+    initial_messages: list[dict[str, Any]] | None = None,
 ) -> RunResult:
     """Execute a `ProgramPayload` in a bounded `/v1/chat/completions` tool loop and return `RunResult`."""
     if not isinstance(payload, ProgramPayload):
@@ -4960,10 +4968,13 @@ def run_program(
     else:
         user_content = task.strip()
 
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_content},
-    ]
+    if initial_messages:
+        messages = [dict(m) for m in initial_messages]
+    else:
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
     tool_call_log: list[dict[str, Any]] = []
     iterations = 0
     tokens_used = 0
