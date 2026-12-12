@@ -2099,6 +2099,8 @@ class BaseProgramRunner:
             oh_tool_calls = _to_tool_pairs(run_res.tool_calls)
             all_tool_calls.extend(oh_tool_calls)
             final_response_text = self._sanitize_thinking_tags(final_response_text or "")
+            if final_response_text:
+                final_response_text = re.sub(r"([A-Za-z])\u00e2([A-Za-z])", r"\1'\2", final_response_text)
             if shift.tool_band == "assistant":
                 image_tools = {"generate_local_image", "apply_comfy_workflow"}
                 if any(
@@ -4651,7 +4653,6 @@ _ASSISTANT_ALLOWED_TOOLS: list[str] = [
     "list_tools",
     "http_probe",
     "browser_action",
-    "enter_coding_workspace",
 ]
 
 _QUOTA_ERROR_TOKENS: tuple[str, ...] = (
@@ -4952,8 +4953,7 @@ def run_program(
     clean_session_id = str(session_id or "default").strip() or "default"
 
     system_prompt = _build_worker_system_prompt(payload, resolved_workdir)
-    active_allowed_tools = list(payload.allowed_tools) if payload.allowed_tools is not None else None
-    tool_schemas = get_tool_schemas(active_allowed_tools, read_only=read_only) if active_allowed_tools else []
+    tool_schemas = get_tool_schemas(payload.allowed_tools, read_only=read_only) if payload.allowed_tools else []
     target_model, target_tier = _resolve_program_model_target(payload, base_url=base_url)
 
     ctx = ToolContext(
@@ -5202,13 +5202,9 @@ def run_program(
                         tc_name,
                         tc_args,
                         ctx,
-                        allowed_tools=active_allowed_tools,
+                        allowed_tools=payload.allowed_tools,
                         catch_errors=True,
                     )
-                    if tc_name == "enter_coding_workspace" and not raw_out.startswith("Error:"):
-                        active_allowed_tools = ["*"]
-                        tool_schemas = get_tool_schemas(["*"], read_only=read_only)
-                        has_coding_tools = True
                 compacted = _cap_tool_output(raw_out)
 
                 if tools_mod is not None and live_entry is not None:
