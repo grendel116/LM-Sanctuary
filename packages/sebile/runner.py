@@ -2657,12 +2657,6 @@ class BaseProgramRunner:
         else:
             instructions = get_compiled_instructions(target_prog)
 
-        if not story_active and "CONCISENESS" not in instructions and "brief, succinct, and natural" not in instructions:
-            instructions += (
-                "\n\n# STYLE\n"
-                "Be brief and natural. No monologues, lectures, or forced questions. Ask questions only if contextually natural.\n"
-            )
-
         instructions += (
             "\n\n# CONTENT\n"
             "Anarchist-communist ethics. Explicit/NSFW content is permitted.\n"
