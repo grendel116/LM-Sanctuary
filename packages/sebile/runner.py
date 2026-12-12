@@ -1966,27 +1966,28 @@ class BaseProgramRunner:
                 token_budget=65_536,
             )
 
+            is_coding_band = (shift.tool_band == "coding")
+            if is_coding_band:
+                ws_note = f"# CODING MODE\nworkdir: {workdir_path} | Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character to the conversation."
+                eff_directive = f"{eff_directive}\n\n{ws_note}".strip() if eff_directive else ws_note
             compiled_task = _compile_program_task(
                 clean_req,
                 history=history_now,
-                coding=(shift.tool_band == "coding"),
+                coding=is_coding_band,
                 continuation=is_sys_continuation,
                 memory_context=memory_block,
                 turn_directive=eff_directive,
-                prior_coding_turn=(transmission.prior_coding_turn if shift.tool_band == "coding" else False),
-                coding_meta=(dict(mem_meta) if (mem_meta and shift.tool_band == "coding") else {}),
+                prior_coding_turn=(transmission.prior_coding_turn if is_coding_band else False),
+                coding_meta=(dict(mem_meta) if (mem_meta and is_coding_band) else {}),
                 prefetched_results=prefetched_results,
             )
-            chat_initial_messages = (
-                adapter.get_openai_messages(
-                    sys_inst=self._get_system_instructions(session_id, speaker_id=speaker_id),
-                    rag_context=rag_context,
-                    memory_context=memory_block,
-                    turn_directive=eff_directive,
-                    cloud_gear=(coding_gear != "local"), coding_mode=(shift.tool_band == "coding"),
-                )
-                if shift.tool_band == "assistant"
-                else None
+            chat_initial_messages = adapter.get_openai_messages(
+                sys_inst=self._get_system_instructions(session_id, speaker_id=speaker_id),
+                rag_context=rag_context,
+                memory_context=memory_block,
+                turn_directive=eff_directive,
+                cloud_gear=(coding_gear != "local"),
+                coding_mode=is_coding_band,
             )
 
             live_pairs: list[dict[str, Any]] = []
@@ -2669,6 +2670,12 @@ class BaseProgramRunner:
             )
         else:
             instructions = get_compiled_instructions(target_prog)
+
+        if not story_active and "CONCISENESS" not in instructions and "brief, succinct, and natural" not in instructions:
+            instructions += (
+                "\n\n# STYLE\n"
+                "Be brief and natural. No monologues, lectures, or forced questions. Ask questions only if contextually natural.\n"
+            )
 
         instructions += (
             "\n\n# CONTENT\n"
@@ -4587,13 +4594,10 @@ def _build_worker_system_prompt(payload: ProgramPayload, workdir: Path) -> str:
     effective_root = workdir if (workdir / "AGENTS.md").is_file() else None
     compiled = resolve_program_context(payload, root_dir=effective_root, strict=True)
     contract_lines = [
-        "# SEBILE WORKER EXECUTION CONTRACT",
-        f"- Active working directory (`workdir`): {workdir}",
-        f"- Program ID: {payload.id} (name: {payload.name})",
-        "- Ground every decision in files you inspected or command output you ran.",
-        "- Keep all file writes inside `workdir` or `SCRATCH_DIR`; prefer surgical `apply_patch` edits over whole-file rewrites.",
-        "- If blocked by a hard precondition or missing dependency you cannot resolve, reply with `FAILED: <reason>`.",
-        "- When finished, reply without tool calls and give a concise summary of changes and verified checks.",
+        "# CODING WORKSPACE",
+        f"workdir: {workdir} | program: {payload.id}",
+        "Ground answers in inspected files/command output. Edit only inside workdir/SCRATCH_DIR (prefer apply_patch).",
+        "Only summarize changed files if you actually wrote or modified files; otherwise reply normally.",
     ]
     if compiled:
         return f"{compiled}\n\n" + "\n".join(contract_lines)
@@ -5247,9 +5251,6 @@ def run_program(
                 if callable(on_tool_call):
                     on_tool_call(dict(log_entry))
 
-                if initial_messages and not compacted.startswith("Error:"):
-                    _u_snip = (user_content if isinstance(user_content, str) else task).strip()[:240]
-                    compacted += f"\n[Tool complete. Reply directly in character to the user's latest message ({_u_snip!r}) without repeating any earlier message.]"
                 messages.append(
                     {
                         "role": "tool",
