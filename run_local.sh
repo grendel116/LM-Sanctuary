@@ -37,7 +37,7 @@ if [ ! -f ".venv/bin/python" ]; then
 fi
 
 # 4. Run Hardware-Aware Environment Setup (instant on subsequent runs)
-.venv/bin/python packages/shell/setup_env.py "$@"
+.venv/bin/python packages/shell/setup_env.py
 
 # 5. Linux Desktop Integration & WebKitGTK Verification
 if [ "$(uname)" = "Linux" ] && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; }; then
@@ -58,19 +58,21 @@ if [ "$(uname)" = "Linux" ] && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ];
 [Desktop Entry]
 Name=LM-Sanctuary
 Comment=Local LLM, Fediverse, Browser & 3D World
-Exec="$REPO_DIR/run_local.sh"
+Exec="$REPO_DIR/run_local.sh" %u
 Icon=$ICON_PNG
 Terminal=false
 Type=Application
-Categories=Development;Network;Utility;
+Categories=Network;WebBrowser;Development;Utility;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;x-scheme-handler/unknown;x-scheme-handler/sanctuary;
 StartupWMClass=lm-sanctuary
 DESKTOP
+    update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
 fi
 
-# 6. Start LM Sanctuary
+# 6. Start LM Sanctuary (forwarding any clicked URL argument)
 echo "--- Starting LM Sanctuary ---"
 if [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ] || [ "$(uname)" = "Darwin" ]; then
-    .venv/bin/python packages/shell/desktop.py
+    .venv/bin/python packages/shell/desktop.py "$@"
 else
     echo "No GUI display detected. Starting headless server on port 5000..."
     .venv/bin/python packages/shell/app.py

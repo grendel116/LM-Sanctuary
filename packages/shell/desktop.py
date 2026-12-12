@@ -266,8 +266,68 @@ def run_gecko_window(
     return int(ret or 0)
 
 
+
+def _extract_cli_url(argv: list[str]) -> str | None:
+    for arg in argv[1:]:
+        s = str(arg or "").strip()
+        if s.startswith(("http://", "https://", "sanctuary://", "file://")):
+            return s
+    return None
+
+
+def _start_url_bridge(window) -> int:
+    """Starts a tiny localhost listener so external link clicks open tabs in the active window."""
+    import http.server
+    import socketserver
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(length).decode("utf-8", "ignore").strip()
+            if body:
+                try:
+                    window.evaluate_js(
+                        f"window.__sanctuaryOpenInBrowser && window.__sanctuaryOpenInBrowser({json.dumps(body)})"
+                    )
+                except Exception:
+                    pass
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    srv = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    port_file = SANCTUARY_DATA_DIR / "desktop_url_bridge.port"
+    port_file.parent.mkdir(parents=True, exist_ok=True)
+    port_file.write_text(str(port), encoding="utf-8")
+    threading.Thread(target=srv.serve_forever, daemon=True, name="sanctuary-url-bridge").start()
+    return port
+
+
+def _forward_url_to_running_instance(target_url: str) -> bool:
+    port_file = SANCTUARY_DATA_DIR / "desktop_url_bridge.port"
+    if not port_file.is_file():
+        return False
+    try:
+        bridge_port = int(port_file.read_text(encoding="utf-8").strip())
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{bridge_port}/open",
+            data=target_url.encode("utf-8"),
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def run_window():
     """Window process entry: launches native Gecko host when built, or falls back to pywebview."""
+    initial_url = _extract_cli_url(sys.argv)
+    if initial_url and _forward_url_to_running_instance(initial_url):
+        os._exit(0)
     lifecycle.install()
 
     if sys.platform == "win32":
@@ -395,6 +455,19 @@ def run_window():
                 pass
 
     window.events.shown += on_shown
+    _start_url_bridge(window)
+    if initial_url:
+        def _open_initial():
+            for _ in range(80):
+                try:
+                    ready = window.evaluate_js("Boolean(window.__sanctuaryOpenInBrowser)")
+                    if ready:
+                        window.evaluate_js(f"window.__sanctuaryOpenInBrowser({json.dumps(initial_url)})")
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.25)
+        threading.Thread(target=_open_initial, daemon=True, name="sanctuary-initial-url").start()
 
     # The icon sets both the title bar and the taskbar button. Blocks until the window closes.
     if sys.platform.startswith("linux"):
