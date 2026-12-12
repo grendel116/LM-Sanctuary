@@ -2138,25 +2138,7 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
-                pass
-            elif (
-                shift.phase == "coding"
-                and final_response_text
-                and not final_response_text.startswith("Error:")
-                and not is_plan_turn
-            ):
-                final_response_text = await self._render_coding_final_response(
-                    session_id=session_id,
-                    technical_summary=raw_technical_summary,
-                    history=history_now,
-                    memory_context=memory_block,
-                    active_model=model or "",
-                )
-                if session_id in cancelled_sessions:
-                    _rollback_cancelled_turn_state()
-                    raise asyncio.CancelledError("Session cancelled by user request.")
-            elif final_response_text and not final_response_text.startswith("Error:"):
+            if final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
                         try:
