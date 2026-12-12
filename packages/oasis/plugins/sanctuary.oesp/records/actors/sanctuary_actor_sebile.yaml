@@ -82,7 +82,7 @@ data:
   skin_albedo_path: textures/actors/humanoid/female_skin_albedo.png
   skin_normal_path: textures/actors/humanoid/skin_detail_normal.png
   skin_sss_path: textures/actors/humanoid/skin_sss_roughness.png
-  skeleton_path: meshes/actors/humanoid/skeleton.yaml
+  skeleton_path: meshes/actors/humanoid/skeleton.glb
   body_meshes:
     body: meshes/actors/edited/actor_sebile/body_de210eec.glb
     brows: meshes/actors/edited/actor_sebile/brows.glb

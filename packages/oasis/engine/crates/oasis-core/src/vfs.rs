@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 const ASSET_ROOTS: &[&str] = &[
     "meshes",
+    "animations",
     "textures",
     "shaders",
     "materials",
@@ -69,16 +70,35 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Str
     Ok(())
 }
 
+pub fn resolve_plugin_roots(loadorder_path: &Path) -> Vec<PathBuf> {
+    let lo_dir = loadorder_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let norm = lo_dir.to_string_lossy().replace('\\', "/");
+    if let Some(prefix) = norm.strip_suffix("data/oasis/plugins") {
+        let shipped = PathBuf::from(format!("{prefix}packages/oasis/plugins"));
+        let mut out = Vec::new();
+        if shipped.is_dir() { out.push(shipped); }
+        out.push(lo_dir);
+        return out;
+    }
+    if let Some(prefix) = norm.strip_suffix("packages/oasis/plugins") {
+        let user = PathBuf::from(format!("{prefix}data/oasis/plugins"));
+        let mut out = vec![lo_dir];
+        if user.is_dir() { out.push(user); }
+        return out;
+    }
+    vec![lo_dir]
+}
+
 impl OasisVfs {
     pub fn from_loadorder(loadorder_path: &Path) -> Result<Self, String> {
         let raw = fs::read_to_string(loadorder_path)
             .map_err(|e| format!("Failed to read {}: {e}", loadorder_path.display()))?;
         let lo: LoadOrderFile = serde_yaml::from_str(&raw)
             .map_err(|e| format!("Invalid loadorder.yaml: {e}"))?;
-        let root = loadorder_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let roots = resolve_plugin_roots(loadorder_path);
+        let primary_root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("."));
         let mut mounted = Vec::new();
         for entry in lo.plugins.into_iter().filter(|p| p.enabled) {
-            let plugin_dir = root.join(&entry.path);
             let plugin_id = entry
                 .path
                 .split(['/', '\\'])
@@ -88,9 +108,14 @@ impl OasisVfs {
                 .trim_end_matches(".oesp")
                 .trim_end_matches(".oesl")
                 .to_string();
-            mounted.push((plugin_id, plugin_dir));
+            for root in &roots {
+                let plugin_dir = root.join(&entry.path);
+                if plugin_dir.is_dir() {
+                    mounted.push((plugin_id.clone(), plugin_dir));
+                }
+            }
         }
-        Self::from_plugin_dirs(root, &mounted)
+        Self::from_plugin_dirs(primary_root, &mounted)
     }
 
     pub fn from_plugin_dirs(

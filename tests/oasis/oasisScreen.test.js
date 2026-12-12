@@ -476,12 +476,9 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     screenRoot.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key: 'q' }));
     assert.equal(oasisStore.get().snapGrid, true);
 
-    // Drop Floor (F) commits y = 0.0 to /api/oasis/ck/cell_ref
+    // Drop Floor (F) stages y = 0.0 immediately in pendingCellRefEdits (persisted on Ctrl+S)
     screenRoot.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key: 'f' }));
-    await new Promise((r) => setTimeout(r, 10));
-    assert.ok(
-      calls.some((c) => c.url.includes('/api/oasis/ck/cell_ref') && c.body?.ref_id === 'cushion_north' && c.body?.position?.[1] === 0.0)
-    );
+    assert.equal(oasisStore.get().pendingCellRefEdits?.cushion_north?.position?.[1], 0.0);
 
     // Drag-and-drop from Object Window into 3D Preview places new ref
     const viewportWrap = host.querySelector('.oasis-viewport-wrap');

@@ -848,17 +848,18 @@ export async function toggleDisableSelectedRef() {
   });
 }
 
-export async function dropSelectedRefToFloor() {
+export function dropSelectedRefToFloor() {
   const st = oasisStore.get();
   const cell = getActiveCellRecord(st);
   const ref = getSelectedPlacedRef(st);
   if (!ref) return null;
   const pos = ref.position || [0, 0, 0];
   const floorY = computeDropToFloorY(pos, cell?.data);
-  return saveCellRefEdit({
+  stageCellRefPatch({
     ref_id: ref.ref_id,
     position: [pos[0], floorY, pos[2]],
   });
+  return { ref_id: ref.ref_id, position: [pos[0], floorY, pos[2]] };
 }
 
 export function toggleLightRadii() {

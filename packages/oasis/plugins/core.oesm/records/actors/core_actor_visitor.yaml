@@ -8,7 +8,7 @@ data:
     Regular: 0.4
     Muscular: 0.6
   height_m: 1.76
-  skeleton_path: meshes/actors/humanoid/skeleton.yaml
+  skeleton_path: meshes/actors/humanoid/skeleton.glb
   anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
   skin_albedo_path: textures/actors/humanoid/male_skin_albedo.png
   skin_normal_path: textures/actors/humanoid/skin_detail_normal.png

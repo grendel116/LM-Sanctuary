@@ -67,10 +67,32 @@ def quat_to_euler_xyz_deg(q_in: list[float]) -> list[float]:
 
 
 def load_skeleton_def(resolve_vfs_fn) -> dict[str, Any]:
-    disk = resolve_vfs_fn("meshes/actors/humanoid/skeleton.yaml")
-    if disk is None or not disk.is_file():
-        raise FileNotFoundError("meshes/actors/humanoid/skeleton.yaml not found in VFS")
-    return yaml.safe_load(disk.read_text(encoding="utf-8")) or {}
+    glb_disk = resolve_vfs_fn("meshes/actors/humanoid/skeleton.glb")
+    if glb_disk is None or not glb_disk.is_file():
+        raise FileNotFoundError("meshes/actors/humanoid/skeleton.glb not found in VFS")
+    gltf, _ = _unpack_glb_chunks(glb_disk.read_bytes())
+    nodes = gltf.get("nodes") or []
+    parent_of: dict[int, int] = {}
+    for pi, n in enumerate(nodes):
+        for ci in n.get("children") or []:
+            parent_of[int(ci)] = pi
+    skins = gltf.get("skins") or []
+    joint_indices = [int(j) for j in skins[0].get("joints", [])] if skins else list(range(len(nodes)))
+    bones: list[dict[str, Any]] = []
+    for ni in joint_indices:
+        if ni < 0 or ni >= len(nodes):
+            continue
+        node = nodes[ni]
+        name = str(node.get("name") or "").strip()
+        if not name:
+            continue
+        pi = parent_of.get(ni)
+        pname = str(nodes[pi].get("name") or "").strip() if pi is not None and 0 <= pi < len(nodes) else None
+        tr = node.get("translation")
+        rest_pos = [float(tr[0]), float(tr[1]), float(tr[2])] if isinstance(tr, list) and len(tr) >= 3 else [0.0, 0.0, 0.0]
+        bones.append({"name": name, "parent": pname or None, "rest_pos": rest_pos})
+    aliases = ((gltf.get("extras") or {}).get("retarget_aliases")) or {}
+    return {"schema_version": 1, "bones": bones, "retarget_aliases": aliases}
 
 
 def _resolve_bone_name(raw_name: str, skel_def: dict[str, Any]) -> str | None:
@@ -310,7 +332,7 @@ def read_animation_form_tracks(rec: dict[str, Any], resolve_vfs_fn) -> dict[str,
                 "clip_path": clip_path,
                 "tracks": tracks,
             }
-        if clip_path.endswith(".anim.glb"):
+        if clip_path.endswith(".glb"):
             dur, _loop_opt, tracks = parse_animation_glb_bytes(disk.read_bytes(), skel_def)
             return {
                 "clip_name": data.get("clip_name") or "",

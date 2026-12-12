@@ -3395,8 +3395,8 @@ mod tests {
     fn load_core_skel_and_rig() -> (CompiledSkeleton, PhysicsRigDef) {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../plugins/core.oesm/meshes/actors/humanoid");
-        let skel_def: SkeletonDef =
-            serde_yaml::from_str(&fs::read_to_string(base.join("skeleton.yaml")).unwrap()).unwrap();
+        let skel_def =
+            SkeletonDef::from_glb_bytes(&fs::read(base.join("skeleton.glb")).unwrap()).unwrap();
         let rig_def: PhysicsRigDef =
             serde_yaml::from_str(&fs::read_to_string(base.join("physics/physics_rig.yaml")).unwrap())
                 .unwrap();

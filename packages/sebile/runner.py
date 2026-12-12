@@ -1597,31 +1597,7 @@ class BaseProgramRunner:
 
     def _sanitize_thinking_tags(self, text: str) -> str:
         cleaned = THINK_TAG_RE.sub("", text)
-        cleaned = CHANNEL_TAG_RE.sub("", cleaned)
-        for bad, good in (
-            ("\u00e2\u0080\u0099", "'"), ("\u00e2\u0080\u0098", "'"),
-            ("\u00e2\u0080\u009c", '"'), ("\u00e2\u0080\u009d", '"'),
-            ("\u00e2\u0080\u0094", "\u2014"), ("\u00e2\u0080\u0093", "\u2013"),
-            ("\u00e2\u0080\u00a6", "..."),
-        ):
-            cleaned = cleaned.replace(bad, good)
-        out: list[str] = []
-        n = len(cleaned)
-        for i, ch in enumerate(cleaned):
-            if 0x80 <= ord(ch) <= 0x9F:
-                continue
-            if ch == "\u00e2":
-                prev_c = cleaned[i - 1] if i > 0 else ""
-                next_c = cleaned[i + 1] if i + 1 < n else ""
-                if prev_c.isalpha() and next_c.isalpha():
-                    out.append("'")
-                elif next_c.isalnum() or prev_c.isalnum() or prev_c in ".!?,":
-                    out.append('"')
-                else:
-                    out.append(ch)
-            else:
-                out.append(ch)
-        return "".join(out).strip()
+        return CHANNEL_TAG_RE.sub("", cleaned).strip()
 
     async def _execute_local_llm_loop(
         self,
@@ -2138,7 +2114,25 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if final_response_text and not final_response_text.startswith("Error:"):
+            if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
+                pass
+            elif (
+                shift.phase == "coding"
+                and final_response_text
+                and not final_response_text.startswith("Error:")
+                and not is_plan_turn
+            ):
+                final_response_text = await self._render_coding_final_response(
+                    session_id=session_id,
+                    technical_summary=raw_technical_summary,
+                    history=history_now,
+                    memory_context=memory_block,
+                    active_model=model or "",
+                )
+                if session_id in cancelled_sessions:
+                    _rollback_cancelled_turn_state()
+                    raise asyncio.CancelledError("Session cancelled by user request.")
+            elif final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
                         try:
@@ -3564,13 +3558,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     ):
                         from sebile import worktrees
 
-                        rb = worktrees.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
-                        if rb is not None:
-                            rb_store = getattr(self, "_last_delete_rollback", None)
-                            if not isinstance(rb_store, dict):
-                                rb_store = {}
-                                self._last_delete_rollback = rb_store
-                            rb_store[session_id] = rb
+                        worktrees.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
                         _restore_coding_meta(mem_meta_now, tail_ckpt.get("pre_coding_meta"))
                         mem_meta_now.pop("last_turn_checkpoint", None)
                         original_memory = copy.deepcopy(self.sessions_memory_state.get(session_id))

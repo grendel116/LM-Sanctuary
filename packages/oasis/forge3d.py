@@ -228,32 +228,8 @@ def _read_accessor_slice(
 
 def validate_glb_bytes(raw: bytes) -> tuple[int, list[float]]:
     """Validates binary glTF 2.0 header + POSITION/indices and returns (vertex_count, [dx, dy, dz])."""
-    gltf, bin_bytes = _parse_glb_chunks(raw)
-    meshes = gltf.get("meshes") or []
-    if not meshes or not meshes[0].get("primitives"):
-        raise ValueError(".glb contains no mesh primitives")
-    prim = meshes[0]["primitives"][0]
-    pos_idx = (prim.get("attributes") or {}).get("POSITION")
-    if pos_idx is None:
-        raise ValueError(".glb primitive missing POSITION attribute")
-
-    acc, view, stride = _read_accessor_slice(gltf, bin_bytes, pos_idx)
-    count = int(acc["count"])
-    if count <= 0:
-        raise ValueError(".glb has 0 vertices")
-
-    xs, ys, zs = [], [], []
-    for i in range(count):
-        x, y, z = struct.unpack_from("<3f", view, i * stride)
-        xs.append(x)
-        ys.append(y)
-        zs.append(z)
-    dims = [
-        round(max(0.05, max(xs) - min(xs)), 3),
-        round(max(0.05, max(ys) - min(ys)), 3),
-        round(max(0.05, max(zs) - min(zs)), 3),
-    ]
-    return count, dims
+    info = inspect_glb_bytes(raw)
+    return int(info["vertex_count"]), list(info["dimensions_m"])
 
 
 def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
@@ -677,43 +653,31 @@ def _image_to_rgba_png(raw: bytes) -> bytes:
 
 
 def extract_glb_textures(raw: bytes) -> dict[str, bytes]:
-    """Extract embedded glTF 2.0 material textures into Oasis RGBA8 PNG slots (`d`, `n`, `pbr`, `e`).
-
-    Oasis `elemental_pbr.wgsl` PBR map channel packing:
-      R = Subsurface weight (162 = neutral 1.0x multiplier)
-      G = Roughness (from glTF metallicRoughnessTexture.G or roughnessFactor)
-      B = Ambient Occlusion (from glTF occlusionTexture.R or 255)
-      A = 255
-    """
     gltf, bin_bytes = _parse_glb_chunks(raw)
-    mat = _primary_textured_material(gltf)
-    if not mat:
+    mats = [m for m in (gltf.get("materials") or []) if isinstance(m, dict)]
+    if not mats:
         return {}
-
-    pbr = mat.get("pbrMetallicRoughness") or {}
     out: dict[str, bytes] = {}
-
-    diff_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, pbr.get("baseColorTexture"))
+    diff_raw = next((b for m in mats if (b := _read_gltf_texture_image_bytes(gltf, bin_bytes, (m.get("pbrMetallicRoughness") or {}).get("baseColorTexture")))), None)
     if diff_raw:
         out["d"] = _image_to_rgba_png(diff_raw)
-
-    norm_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, mat.get("normalTexture"))
+    norm_raw = next((b for m in mats if (b := _read_gltf_texture_image_bytes(gltf, bin_bytes, m.get("normalTexture")))), None)
     if norm_raw:
         out["n"] = _image_to_rgba_png(norm_raw)
-
-    mr_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, pbr.get("metallicRoughnessTexture"))
-    ao_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, mat.get("occlusionTexture"))
+    mr_mat = next((m for m in mats if (m.get("pbrMetallicRoughness") or {}).get("metallicRoughnessTexture")), None)
+    ao_mat = next((m for m in mats if m.get("occlusionTexture")), None)
+    mr_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, ((mr_mat or {}).get("pbrMetallicRoughness") or {}).get("metallicRoughnessTexture"))
+    ao_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, (ao_mat or {}).get("occlusionTexture"))
     if mr_raw or ao_raw:
         from PIL import Image
-
         mr_im = Image.open(io.BytesIO(mr_raw)).convert("RGBA") if mr_raw else None
         ao_im = Image.open(io.BytesIO(ao_raw)).convert("RGBA") if ao_raw else None
-        size = mr_im.size if mr_im is not None else ao_im.size  # type: ignore[union-attr]
+        size = mr_im.size if mr_im is not None else ao_im.size
         r_ch = Image.new("L", size, _OASIS_NEUTRAL_SSS_BYTE)
         if mr_im is not None:
             g_ch = mr_im.split()[1]
         else:
-            rf = max(0.0, min(1.0, float(pbr.get("roughnessFactor", 0.5))))
+            rf = max(0.0, min(1.0, float(((ao_mat or mats[0]).get("pbrMetallicRoughness") or {}).get("roughnessFactor", 0.5))))
             g_ch = Image.new("L", size, int(round(rf * 255.0)))
         if ao_im is not None:
             if ao_im.size != size:
@@ -725,11 +689,9 @@ def extract_glb_textures(raw: bytes) -> dict[str, bytes]:
         buf = io.BytesIO()
         Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch)).save(buf, format="PNG")
         out["pbr"] = buf.getvalue()
-
-    emit_raw = _read_gltf_texture_image_bytes(gltf, bin_bytes, mat.get("emissiveTexture"))
+    emit_raw = next((b for m in mats if (b := _read_gltf_texture_image_bytes(gltf, bin_bytes, m.get("emissiveTexture")))), None)
     if emit_raw:
         out["e"] = _image_to_rgba_png(emit_raw)
-
     return out
 
 
@@ -738,14 +700,13 @@ def write_texture_maps_to_plugin(
     slug: str,
     maps: dict[str, bytes],
 ) -> dict[str, str | None]:
-    """Write normalized PNG maps (`d`, `n`, `pbr`, `e`) into `plugin_dir/textures/forged/`."""
+    """Write normalized PNG maps (`d`, `n`, `pbr`, `e`) in place into `plugin_dir/textures/`."""
     vpaths: dict[str, str | None] = {"d": None, "n": None, "pbr": None, "e": None}
     for suffix in ("d", "n", "pbr", "e"):
         raw_png = maps.get(suffix)
         if not raw_png:
             continue
-        th = short_content_hash(raw_png)
-        vp = f"textures/forged/{slug}_{th}_{suffix}.png"
+        vp = f"textures/{slug}_{suffix}.png"
         tp = plugin_dir / vp
         tp.parent.mkdir(parents=True, exist_ok=True)
         tp.write_bytes(raw_png)
@@ -1101,7 +1062,7 @@ def _launch_blender_gui(
     *,
     is_animation: bool = False,
 ) -> int:
-    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     gui_boot = dcc_dir / f"{blend_path.stem}_gui.py"
     mode_lines = (
@@ -1194,7 +1155,7 @@ def build_model_blend_file(
             "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
         )
     blend_path.parent.mkdir(parents=True, exist_ok=True)
-    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     build_script = dcc_dir / f"{blend_path.stem}_model_build.py"
     lines = [
@@ -1229,7 +1190,7 @@ def compile_model_blend_to_glb(blend_path: Path, repo_root: Path) -> list[Path]:
         raise FileNotFoundError(
             "No Mixar or Blender executable found to compile staged .blend models."
         )
-    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     compile_script = dcc_dir / f"{blend_path.stem}_model_compile.py"
     lines = [
@@ -1276,29 +1237,63 @@ def launch_dcc_for_model(
     src_glb_path: Path,
     staged_relpath: str,
     repo_root: Path,
-    blend_path: Path,
+    blend_path: Path | None = None,
 ) -> dict[str, Any]:
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
             "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
         )
-    blend_path, created_blend = build_model_blend_file(
-        editor_id,
-        src_glb_path,
-        staged_relpath,
-        repo_root,
-        blend_path,
+    scratch_dir = repo_root / "data" / "tmp" / "scratch"
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    glb_boot = scratch_dir / f"{src_glb_path.stem}_glb_gui.py"
+    glb_lines = [
+        "import bpy, json, os",
+        "from bpy.app.handlers import persistent",
+        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        f"_TARGET_GLB = {json.dumps(str(src_glb_path))}",
+        "bpy.ops.import_scene.gltf(filepath=_TARGET_GLB)",
+        f"bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(staged_relpath)}",
+        f"bpy.context.scene['oasis_model_editor_id'] = {json.dumps(editor_id)}",
+        f"bpy.context.scene['oasis_model_glb_relpath'] = {json.dumps(staged_relpath)}",
+        "@persistent",
+        "def _oasis_export_glb_on_save(_dummy):",
+        "    try:",
+        "        bpy.ops.export_scene.gltf(filepath=_TARGET_GLB, export_format='GLB', use_selection=False, export_apply=True)",
+        "        os.utime(_TARGET_GLB, None)",
+        "    except Exception as _e:",
+        "        print('[Oasis GLB Save Error]', _e)",
+        "bpy.app.handlers.save_post.append(_oasis_export_glb_on_save)",
+        "def _oasis_glb_view():",
+        "    meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']",
+        "    if meshes:",
+        "        bpy.context.view_layer.objects.active = meshes[0]",
+        "        meshes[0].select_set(True)",
+        "    for win in bpy.context.window_manager.windows:",
+        "        for area in win.screen.areas:",
+        "            if area.type == 'VIEW_3D':",
+        "                try:",
+        "                    with bpy.context.temp_override(area=area, region=next((r for r in area.regions if r.type == 'WINDOW'), None)):",
+        "                        bpy.ops.view3d.view_selected()",
+        "                except Exception:",
+        "                    pass",
+        "    return None",
+        "bpy.app.timers.register(_oasis_glb_view, first_interval=0.15)",
+    ]
+    glb_boot.write_text("\n".join(glb_lines) + "\n", encoding="utf-8")
+    proc = subprocess.Popen(
+        [str(dcc_exe), "--python", str(glb_boot)],
+        stdin=subprocess.DEVNULL,
+        **_dcc_popen_kwargs(),
     )
-    pid = _launch_blender_gui(dcc_exe, blend_path, repo_root, is_animation=False)
     return {
         "ok": True,
-        "pid": pid,
+        "pid": proc.pid,
         "dcc_exe": str(dcc_exe),
         "editor_id": editor_id,
         "glb_path": str(src_glb_path),
-        "blend_path": str(blend_path),
-        "created_blend": created_blend,
+        "created_blend": False,
     }
 
 
@@ -1320,7 +1315,7 @@ def build_animation_blend_file(
             "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
         )
     blend_path.parent.mkdir(parents=True, exist_ok=True)
-    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     safe_stem = blend_path.stem
     build_script = dcc_dir / f"{safe_stem}_build.py"
@@ -1365,7 +1360,7 @@ def compile_animation_blend_to_yaml(
         raise FileNotFoundError(
             "No Mixar or Blender executable found to compile staged .blend animations."
         )
-    dcc_dir = repo_root / "data" / "oasis" / "dcc_staging"
+    dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     compile_script = dcc_dir / f"{blend_path.stem}_compile.py"
     lines = [
@@ -1402,7 +1397,7 @@ def launch_dcc_for_animation(
     editor_id: str,
     clip_name: str,
     repo_root: Path,
-    blend_path: Path,
+    glb_path: Path,
     actor_preset: str = "female",
 ) -> dict[str, Any]:
     dcc_exe = detect_dcc_executable()
@@ -1410,22 +1405,56 @@ def launch_dcc_for_animation(
         raise FileNotFoundError(
             "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
         )
-    blend_path, created_blend = build_animation_blend_file(
-        editor_id,
-        clip_name,
-        repo_root,
-        blend_path,
-        actor_preset=actor_preset,
+    scratch_dir = repo_root / "data" / "tmp" / "scratch"
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    anim_boot = scratch_dir / f"{glb_path.stem}_anim_gui.py"
+    anim_lines = [
+        "import bpy, json, os",
+        "from bpy.app.handlers import persistent",
+        "bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)",
+        *_sanctuary_tools_bootstrap_lines(repo_root),
+        f"_TARGET_GLB = {json.dumps(str(glb_path))}",
+        "bpy.ops.import_scene.gltf(filepath=_TARGET_GLB)",
+        f"bpy.context.scene['oasis_anim_editor_id'] = {json.dumps(editor_id)}",
+        f"bpy.context.scene['oasis_anim_clip_name'] = {json.dumps(clip_name)}",
+        "@persistent",
+        "def _oasis_export_anim_glb_on_save(_dummy):",
+        "    try:",
+        "        bpy.ops.export_scene.gltf(filepath=_TARGET_GLB, export_format='GLB', use_selection=False, export_animations=True)",
+        "        os.utime(_TARGET_GLB, None)",
+        "    except Exception as _e:",
+        "        print('[Oasis Anim GLB Save Error]', _e)",
+        "bpy.app.handlers.save_post.append(_oasis_export_anim_glb_on_save)",
+        "def _oasis_anim_view():",
+        "    arms = [o for o in bpy.context.scene.objects if o.type == 'ARMATURE']",
+        "    if arms:",
+        "        bpy.context.view_layer.objects.active = arms[0]",
+        "        arms[0].select_set(True)",
+        "    for win in bpy.context.window_manager.windows:",
+        "        for area in win.screen.areas:",
+        "            if area.type == 'VIEW_3D':",
+        "                try:",
+        "                    with bpy.context.temp_override(area=area, region=next((r for r in area.regions if r.type == 'WINDOW'), None)):",
+        "                        bpy.ops.view3d.view_selected()",
+        "                except Exception:",
+        "                    pass",
+        "    return None",
+        "bpy.app.timers.register(_oasis_anim_view, first_interval=0.15)",
+    ]
+    anim_boot.write_text("\n".join(anim_lines) + "\n", encoding="utf-8")
+    proc = subprocess.Popen(
+        [str(dcc_exe), "--python", str(anim_boot)],
+        stdin=subprocess.DEVNULL,
+        **_dcc_popen_kwargs(),
     )
-    pid = _launch_blender_gui(dcc_exe, blend_path, repo_root, is_animation=True)
     return {
         "ok": True,
-        "pid": pid,
+        "pid": proc.pid,
         "dcc_exe": str(dcc_exe),
         "editor_id": editor_id,
         "clip_name": clip_name,
-        "blend_path": str(blend_path),
-        "created_blend": created_blend,
+        "glb_path": str(glb_path),
+        "created_blend": False,
     }
 
 

@@ -293,8 +293,6 @@ def capture_workspace_checkpoint(cwd: str, *, session_id: str = "") -> dict[str,
     try:
         if _is_git_worktree(resolved_cwd):
             pre_tree, staged_tree = _write_worktree_tree(resolved_cwd)
-            rc_h, out_h, _ = _run_git(["rev-parse", "HEAD"], cwd=resolved_cwd, timeout=5.0)
-            head_commit = out_h.decode("utf-8", errors="replace").strip() if rc_h == 0 else ""
             staging_dir = _oasis_staging_dir(resolved_cwd)
             had_staging = bool(staging_dir and staging_dir.is_dir())
             staging_digests = (
@@ -306,7 +304,6 @@ def capture_workspace_checkpoint(cwd: str, *, session_id: str = "") -> dict[str,
                 "id": ckpt_id,
                 "cwd": resolved_cwd,
                 "kind": "git",
-                "head_commit": head_commit,
                 "pre_tree": pre_tree,
                 "staged_tree": staged_tree,
                 "had_staging_dir": had_staging,
@@ -476,12 +473,6 @@ def restore_workspace_checkpoint(
 
     try:
         if ckpt.get("kind") == "git":
-            saved_head = str(ckpt.get("head_commit") or "").strip()
-            rc_cur_h, out_cur_h, _ = _run_git(["rev-parse", "HEAD"], cwd=cwd, timeout=5.0)
-            cur_head = out_cur_h.decode("utf-8", errors="replace").strip() if rc_cur_h == 0 else ""
-            if saved_head and cur_head and saved_head != cur_head:
-                discard_workspace_checkpoint(ckpt)
-                return None
             pre_tree = str(ckpt.get("pre_tree") or "").strip()
             rc_cat, _, _ = _run_git(["cat-file", "-e", f"{pre_tree}^{{tree}}"], cwd=cwd, timeout=5.0)
             if pre_tree and rc_cat == 0:

@@ -315,6 +315,91 @@ impl SkeletonPose {
     }
 }
 
+impl SkeletonDef {
+    pub fn to_glb_bytes(&self) -> Vec<u8> {
+        let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, b) in self.bones.iter().enumerate() {
+            name_to_idx.insert(b.name.clone(), i);
+        }
+        let mut nodes: Vec<AnimGltfNode> = self.bones.iter().map(|b| AnimGltfNode {
+            name: Some(b.name.clone()),
+            children: Vec::new(),
+            translation: Some(b.rest_pos),
+        }).collect();
+        let mut roots = Vec::new();
+        for (i, b) in self.bones.iter().enumerate() {
+            if let Some(p_name) = &b.parent {
+                if let Some(&pi) = name_to_idx.get(p_name) {
+                    nodes[pi].children.push(i);
+                    continue;
+                }
+            }
+            roots.push(i);
+        }
+        let joints: Vec<usize> = (0..self.bones.len()).collect();
+        let doc = AnimGltfDoc {
+            asset: AnimGltfAsset { version: "2.0".to_string(), generator: Some("oasis-core-skel".to_string()) },
+            scene: Some(0),
+            scenes: vec![AnimGltfScene { nodes: roots }],
+            nodes,
+            skins: vec![AnimGltfSkin { name: Some("OasisHumanoid".to_string()), joints }],
+            animations: Vec::new(),
+            buffers: Vec::new(),
+            buffer_views: Vec::new(),
+            accessors: Vec::new(),
+            extras: if self.retarget_aliases.is_empty() { None } else { Some(AnimGltfDocExtras { retarget_aliases: self.retarget_aliases.clone() }) },
+        };
+        let mut json_bytes = serde_json::to_vec(&doc).unwrap_or_default();
+        while json_bytes.len() % 4 != 0 { json_bytes.push(0x20); }
+        let total_len = 12 + 8 + json_bytes.len();
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        out.extend_from_slice(&GLB_VERSION.to_le_bytes());
+        out.extend_from_slice(&(total_len as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out
+    }
+
+    pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < 20 { return Err("Skeleton GLB too short".to_string()); }
+        let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        if magic != GLB_MAGIC { return Err("Invalid Skeleton GLB magic".to_string()); }
+        let mut pos = 12usize;
+        let mut json_slice = None;
+        while pos + 8 <= bytes.len() {
+            let chunk_len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+            let chunk_type = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap());
+            pos += 8;
+            if pos + chunk_len > bytes.len() { return Err("Skeleton GLB chunk OOB".to_string()); }
+            if chunk_type == CHUNK_JSON { json_slice = Some(&bytes[pos..pos + chunk_len]); break; }
+            pos += chunk_len;
+        }
+        let doc: AnimGltfDoc = serde_json::from_slice(json_slice.ok_or("Skeleton GLB missing JSON")?)
+            .map_err(|e| format!("Invalid Skeleton GLB JSON: {e}"))?;
+        let mut parent_of: BTreeMap<usize, usize> = BTreeMap::new();
+        for (pi, n) in doc.nodes.iter().enumerate() {
+            for &ci in &n.children { parent_of.insert(ci, pi); }
+        }
+        let joint_indices: Vec<usize> = if let Some(skin) = doc.skins.first() {
+            skin.joints.clone()
+        } else {
+            (0..doc.nodes.len()).collect()
+        };
+        let mut bones = Vec::with_capacity(joint_indices.len());
+        for &ni in &joint_indices {
+            let Some(node) = doc.nodes.get(ni) else { continue; };
+            let Some(name) = node.name.clone().filter(|n| !n.is_empty()) else { continue; };
+            let parent = parent_of.get(&ni).and_then(|&pi| doc.nodes.get(pi)).and_then(|pn| pn.name.clone()).filter(|n| !n.is_empty());
+            let rest_pos = node.translation.unwrap_or([0.0, 0.0, 0.0]);
+            bones.push(BoneDef { name, parent, rest_pos });
+        }
+        let retarget_aliases = doc.extras.map(|e| e.retarget_aliases).unwrap_or_default();
+        Ok(Self { schema_version: 1, bones, retarget_aliases })
+    }
+}
+
 impl CompiledSkeleton {
     pub fn from_def(def: &SkeletonDef) -> Result<Self, String> {
         if def.bones.is_empty() || def.bones.len() > MAX_BONES {
@@ -525,10 +610,32 @@ struct AnimGltfAsset {
     generator: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct AnimGltfNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    children: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    translation: Option<[f32; 3]>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AnimGltfSkin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    joints: Vec<usize>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AnimGltfScene {
+    nodes: Vec<usize>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct AnimGltfDocExtras {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retarget_aliases: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -598,8 +705,14 @@ struct AnimGltfAnim {
 #[derive(Serialize, Deserialize)]
 struct AnimGltfDoc {
     asset: AnimGltfAsset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scene: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scenes: Vec<AnimGltfScene>,
     #[serde(default)]
     nodes: Vec<AnimGltfNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skins: Vec<AnimGltfSkin>,
     #[serde(default)]
     animations: Vec<AnimGltfAnim>,
     #[serde(default)]
@@ -608,6 +721,8 @@ struct AnimGltfDoc {
     buffer_views: Vec<AnimGltfBufferView>,
     #[serde(default)]
     accessors: Vec<AnimGltfAccessor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extras: Option<AnimGltfDocExtras>,
 }
 
 impl AnimationClip {
@@ -639,12 +754,9 @@ impl AnimationClip {
     }
 
     pub fn to_glb_bytes(&self, skel: &CompiledSkeleton) -> Vec<u8> {
-        let mut nodes = Vec::with_capacity(skel.names.len());
-        for name in &skel.names {
-            nodes.push(AnimGltfNode {
-                name: Some(name.clone()),
-            });
-        }
+        let mut nodes: Vec<AnimGltfNode> = (0..skel.names.len()).map(|i| AnimGltfNode { name: Some(skel.names[i].clone()), children: Vec::new(), translation: Some(skel.rest_local_pos[i]) }).collect();
+        let mut root_nodes = Vec::new();
+        for (i, p_opt) in skel.parent_indices.iter().enumerate() { if let Some(pi) = p_opt { nodes[*pi].children.push(i); } else { root_nodes.push(i); } }
 
         let mut bin = Vec::new();
         let mut buffer_views = Vec::new();
@@ -723,11 +835,8 @@ impl AnimationClip {
                 .any(|k| k.pos_offset.iter().any(|x| x.abs() > 1e-6))
             {
                 let p_off = bin.len();
-                for k in keys {
-                    for c in k.pos_offset {
-                        bin.extend_from_slice(&c.to_le_bytes());
-                    }
-                }
+                let rest_p = skel.rest_local_pos[node_idx];
+                for k in keys { for axis in 0..3 { bin.extend_from_slice(&(rest_p[axis] + k.pos_offset[axis]).to_le_bytes()); } }
                 let p_bv = buffer_views.len();
                 buffer_views.push(AnimGltfBufferView {
                     buffer: 0,
@@ -761,12 +870,16 @@ impl AnimationClip {
             bin.push(0);
         }
 
+        let joints: Vec<usize> = (0..skel.names.len()).collect();
         let doc = AnimGltfDoc {
             asset: AnimGltfAsset {
                 version: "2.0".to_string(),
                 generator: Some("oasis-core-anim".to_string()),
             },
+            scene: Some(0),
+            scenes: vec![AnimGltfScene { nodes: root_nodes }],
             nodes,
+            skins: vec![AnimGltfSkin { name: Some("OasisHumanoid".to_string()), joints }],
             animations: vec![AnimGltfAnim {
                 name: Some(self.name.clone()),
                 channels,
@@ -780,6 +893,7 @@ impl AnimationClip {
             }],
             buffer_views,
             accessors,
+            extras: None,
         };
         let mut json_bytes = serde_json::to_vec(&doc).unwrap_or_default();
         while json_bytes.len() % 4 != 0 {
@@ -882,10 +996,11 @@ impl AnimationClip {
                     }
                     "translation" => {
                         let vals = read_f32s(samp.output, 3)?;
+                        let rest_p = doc.nodes.get(ch.target.node).and_then(|n| n.translation).unwrap_or([0.0, 0.0, 0.0]);
                         let entry = bone_pos.entry(bone_name.to_string()).or_default();
                         for (i, &t) in times.iter().enumerate() {
                             if i * 3 + 2 < vals.len() {
-                                entry.push((t, [vals[i * 3], vals[i * 3 + 1], vals[i * 3 + 2]]));
+                                entry.push((t, [vals[i * 3] - rest_p[0], vals[i * 3 + 1] - rest_p[1], vals[i * 3 + 2] - rest_p[2]]));
                             }
                         }
                     }
@@ -2492,10 +2607,10 @@ mod tests {
 
     #[test]
     fn foot_ik_locked_pins_foot_xz_under_pelvis_sway() {
-        let yaml_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../plugins/core.oesm/meshes/actors/humanoid/skeleton.yaml");
-        let raw = std::fs::read_to_string(yaml_path).unwrap();
-        let def: SkeletonDef = serde_yaml::from_str(&raw).unwrap();
+        let glb_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../plugins/core.oesm/meshes/actors/humanoid/skeleton.glb");
+        let raw = std::fs::read(glb_path).unwrap();
+        let def = SkeletonDef::from_glb_bytes(&raw).unwrap();
         let skel = CompiledSkeleton::from_def(&def).unwrap();
 
         let bind_pose = SkeletonPose::from_rest(&skel);

@@ -19,14 +19,41 @@ import requests
 import yaml
 from flask import Blueprint, Response, jsonify, request
 
-from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR
+from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR, OASIS_USER_PLUGINS_DIR
 from oasis.record_io import plugin_record_path
 
 oasis_bp = Blueprint("oasis", __name__, url_prefix="/api/oasis")
 
 # Module attributes (not default args) so callers/tests can redirect them; functions read them at call time.
 PLUGINS_DIR = OASIS_PLUGINS_DIR
+USER_PLUGINS_DIR = OASIS_USER_PLUGINS_DIR
 LOADORDER_PATH = PLUGINS_DIR / "loadorder.yaml"
+
+
+def _is_default_plugins_root() -> bool:
+    return PLUGINS_DIR.resolve() == OASIS_PLUGINS_DIR.resolve()
+
+
+def _effective_loadorder_path(loadorder_path: Path | None = None) -> Path:
+    if loadorder_path is not None:
+        return loadorder_path
+    if _is_default_plugins_root():
+        user_lo = USER_PLUGINS_DIR / "loadorder.yaml"
+        if user_lo.is_file():
+            return user_lo
+    return LOADORDER_PATH
+
+
+def _plugin_layers(folder_name: str) -> list[Path]:
+    if not folder_name:
+        return []
+    roots = [PLUGINS_DIR, USER_PLUGINS_DIR] if _is_default_plugins_root() else [PLUGINS_DIR]
+    return [r / folder_name for r in roots if (r / folder_name).is_dir()]
+
+
+def _writable_plugin_dir(folder_name: str) -> Path:
+    base = USER_PLUGINS_DIR if _is_default_plugins_root() else PLUGINS_DIR
+    return base / folder_name
 ENGINE_DIR = OASIS_DIR / "engine"
 TARGET_RELEASE_DIR = ENGINE_DIR / "target" / "release"
 TARGET_DEBUG_DIR = ENGINE_DIR / "target" / "debug"
@@ -81,11 +108,11 @@ def _run_cli_json(binary_name: str, args: list[str], timeout: float = 30.0) -> d
 
 
 def validate_plugins(loadorder_path: Path | None = None) -> dict[str, Any]:
-    return _run_cli_json("forge-pack", ["validate", str(loadorder_path or LOADORDER_PATH), "--json"])
+    return _run_cli_json("forge-pack", ["validate", str(_effective_loadorder_path(loadorder_path)), "--json"])
 
 
 def _enabled_plugin_dirs(loadorder_path: Path | None = None) -> list[Path]:
-    loadorder_path = loadorder_path or LOADORDER_PATH
+    loadorder_path = _effective_loadorder_path(loadorder_path)
     if not loadorder_path.is_file():
         return []
     lo = yaml.safe_load(loadorder_path.read_text(encoding="utf-8")) or {}
@@ -93,9 +120,7 @@ def _enabled_plugin_dirs(loadorder_path: Path | None = None) -> list[Path]:
     for entry in lo.get("plugins") or []:
         if not entry.get("enabled"):
             continue
-        pdir = PLUGINS_DIR / str(entry.get("path") or "")
-        if pdir.is_dir():
-            out.append(pdir)
+        out.extend(_plugin_layers(str(entry.get("path") or "")))
     return out
 
 
@@ -176,10 +201,11 @@ def compile_world(
     *,
     export_blends: bool = False,
 ) -> dict[str, Any]:
-    loadorder_path = loadorder_path or LOADORDER_PATH
+    eff_default = _effective_loadorder_path()
+    loadorder_path = loadorder_path or eff_default
     output_opak = output_opak or OPAK_PATH
     output_opak.parent.mkdir(parents=True, exist_ok=True)
-    if export_blends and loadorder_path == LOADORDER_PATH:
+    if export_blends and loadorder_path == eff_default:
         compile_plugin_animations()
         compile_plugin_models()
     return _run_cli_json("forge-pack", ["build", str(loadorder_path), "--out", str(output_opak), "--json"])
@@ -220,7 +246,8 @@ def run_headless_simulation(
 
 
 def _latest_plugin_mtime() -> float:
-    latest = LOADORDER_PATH.stat().st_mtime if LOADORDER_PATH.is_file() else 0.0
+    eff_lo = _effective_loadorder_path()
+    latest = eff_lo.stat().st_mtime if eff_lo.is_file() else 0.0
     for pdir in _enabled_plugin_dirs():
         for path in pdir.rglob("*"):
             if path.is_file():
@@ -261,14 +288,15 @@ def _resolve_vfs_file(virtual_path: str) -> Path | None:
     if parts[0] not in _ASSET_ROOTS:
         raise ValueError(f"Virtual path must start with one of {_ASSET_ROOTS}: {virtual_path}")
 
-    lo = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    lo = yaml.safe_load(_effective_loadorder_path().read_text(encoding="utf-8")) or {}
     winner: Path | None = None
     for entry in lo.get("plugins", []):
         if not entry.get("enabled"):
             continue
-        candidate = PLUGINS_DIR / str(entry["path"]) / Path(*parts)
-        if candidate.is_file():
-            winner = candidate
+        for layer in _plugin_layers(str(entry["path"])):
+            candidate = layer / Path(*parts)
+            if candidate.is_file():
+                winner = candidate
     return winner
 
 
@@ -404,40 +432,38 @@ def _repo_relpath(path: Path) -> str:
 
 def index_record_source_files(loadorder_path: Path | None = None) -> dict[str, dict[str, str]]:
     """Map editor_id -> {'defining_file': ..., 'winning_file': ...} across enabled plugins."""
-    lo_path = loadorder_path or LOADORDER_PATH
+    lo_path = _effective_loadorder_path(loadorder_path)
     skip_dirs = {"light_placer", "meshes", "textures", "shaders", "interface", "materials", "scripts", "sound"}
     lo = yaml.safe_load(lo_path.read_text(encoding="utf-8")) or {}
     out: dict[str, dict[str, str]] = {}
     for entry in lo.get("plugins", []):
         if not entry.get("enabled"):
             continue
-        pdir = PLUGINS_DIR / str(entry.get("path") or "")
-        if not pdir.is_dir():
-            continue
-        yaml_files = sorted(
+        for pdir in _plugin_layers(str(entry.get("path") or "")):
+            yaml_files = sorted(
             p
             for p in list(pdir.rglob("*.yaml")) + list(pdir.rglob("*.yml"))
             if p.name not in ("plugin.yaml", "elements.yaml")
             and not any(part in skip_dirs for part in p.relative_to(pdir).parts[:-1])
         )
-        for ypath in yaml_files:
-            try:
-                parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            docs = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
-            rel = _repo_relpath(ypath)
-            for doc in docs:
-                if not isinstance(doc, dict):
+            for ypath in yaml_files:
+                try:
+                    parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+                except Exception:
                     continue
-                eid = str(doc.get("editor_id") or "").strip()
-                ovr = str(doc.get("override") or "").strip()
-                if eid:
-                    slot = out.setdefault(eid, {"defining_file": rel, "winning_file": rel})
-                    slot["winning_file"] = rel
-                elif ovr:
-                    slot = out.setdefault(ovr, {"defining_file": rel, "winning_file": rel})
-                    slot["winning_file"] = rel
+                docs = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+                rel = _repo_relpath(ypath)
+                for doc in docs:
+                    if not isinstance(doc, dict):
+                        continue
+                    eid = str(doc.get("editor_id") or "").strip()
+                    ovr = str(doc.get("override") or "").strip()
+                    if eid:
+                        slot = out.setdefault(eid, {"defining_file": rel, "winning_file": rel})
+                        slot["winning_file"] = rel
+                    elif ovr:
+                        slot = out.setdefault(ovr, {"defining_file": rel, "winning_file": rel})
+                        slot["winning_file"] = rel
     return out
 
 
@@ -455,34 +481,46 @@ def _plugin_id_of(plugin_dir: Path) -> str:
     return str(mf.get("id") or plugin_dir.stem).strip()
 
 
+def _primary_plugin_dir(folder_name: str) -> Path | None:
+    layers = _plugin_layers(folder_name)
+    return layers[0] if layers else None
+
+
 def get_active_plugin_dir(loadorder_path: Path | None = None) -> Path:
-    lo_path = loadorder_path or LOADORDER_PATH
+    lo_path = _effective_loadorder_path(loadorder_path)
     lo = yaml.safe_load(lo_path.read_text(encoding="utf-8")) or {}
     plugins = lo.get("plugins") or []
     explicit = str(lo.get("active_plugin") or "").strip()
     if explicit:
         for entry in plugins:
-            if entry.get("enabled") and str(entry.get("path") or "") == explicit:
-                cand = PLUGINS_DIR / explicit
-                if cand.is_dir():
-                    return cand
+            folder = str(entry.get("path") or "")
+            if entry.get("enabled") and folder == explicit and _plugin_layers(folder):
+                return _writable_plugin_dir(folder)
         for entry in plugins:
             if not entry.get("enabled"):
                 continue
-            cand = PLUGINS_DIR / str(entry.get("path") or "")
-            if cand.is_dir() and _plugin_id_of(cand) == explicit:
-                return cand
-    enabled = [PLUGINS_DIR / str(e["path"]) for e in plugins if e.get("enabled") and (PLUGINS_DIR / str(e.get("path") or "")).is_dir()]
-    non_masters = [p for p in enabled if not p.name.endswith(".oesm")]
+            folder = str(entry.get("path") or "")
+            pdir = _primary_plugin_dir(folder)
+            if pdir is not None and _plugin_id_of(pdir) == explicit:
+                return _writable_plugin_dir(folder)
+    enabled = [str(e.get("path") or "") for e in plugins if e.get("enabled") and _plugin_layers(str(e.get("path") or ""))]
+    non_masters = [f for f in enabled if not f.endswith(".oesm")]
     if non_masters:
-        return non_masters[-1]
+        return _writable_plugin_dir(non_masters[-1])
     if enabled:
-        return enabled[-1]
-    return PLUGINS_DIR / "sanctuary.oesp"
+        return _writable_plugin_dir(enabled[-1])
+    return _writable_plugin_dir("sanctuary.oesp")
+
+
+def _writable_loadorder_path() -> Path:
+    if _is_default_plugins_root():
+        USER_PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+        return USER_PLUGINS_DIR / "loadorder.yaml"
+    return LOADORDER_PATH
 
 
 def list_loadorder_plugins(compiled_plugins: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], str]:
-    lo = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    lo = yaml.safe_load(_effective_loadorder_path().read_text(encoding="utf-8")) or {}
     active_dir = get_active_plugin_dir()
     active_folder = active_dir.name
     compiled_by_id = {str(p.get("id")): p for p in (compiled_plugins or []) if p.get("id")}
@@ -492,7 +530,7 @@ def list_loadorder_plugins(compiled_plugins: list[dict[str, Any]] | None = None)
         if not folder:
             continue
         enabled = bool(entry.get("enabled", True))
-        pdir = PLUGINS_DIR / folder
+        pdir = _primary_plugin_dir(folder) or (PLUGINS_DIR / folder)
         mf = _read_plugin_manifest(pdir)
         pid = str(mf.get("id") or pdir.stem).strip()
         cinfo = compiled_by_id.get(pid) or {}
@@ -588,7 +626,7 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path | None = None)
 
 
 def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True) -> dict[str, Any]:
-    from oasis.anim_io import load_skeleton_def
+    from oasis.anim_io import load_skeleton_def, read_animation_form_tracks
 
     payload = _read_opak_payload()
     sim_rep = run_headless_simulation(cell_id=cell_id, ticks=0) if audit_pools else {}
@@ -630,18 +668,19 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True
 
 
 def _ensure_plugin_in_loadorder(folder_name: str, manifest: dict[str, Any]) -> None:
-    pdir = PLUGINS_DIR / folder_name
+    pdir = _writable_plugin_dir(folder_name)
     pdir.mkdir(parents=True, exist_ok=True)
     manifest_path = pdir / "plugin.yaml"
     if not manifest_path.is_file():
         manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
 
-    lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8"))
+    eff_lo = _effective_loadorder_path()
+    lo_data = yaml.safe_load(eff_lo.read_text(encoding="utf-8"))
     plugins = lo_data.get("plugins", [])
     if not any(p.get("path") == folder_name for p in plugins):
         plugins.append({"path": folder_name, "enabled": True})
         lo_data["plugins"] = plugins
-        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+        _writable_loadorder_path().write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
 
 
 def _ensure_active_plugin() -> Path:
@@ -649,6 +688,10 @@ def _ensure_active_plugin() -> Path:
     plugin_dir.mkdir(parents=True, exist_ok=True)
     mpath = plugin_dir / "plugin.yaml"
     if not mpath.is_file():
+        shipped_manifest = PLUGINS_DIR / plugin_dir.name / "plugin.yaml"
+        if shipped_manifest.is_file():
+            mpath.write_text(shipped_manifest.read_text(encoding="utf-8"), encoding="utf-8")
+            return plugin_dir
         kind = "master" if plugin_dir.name.endswith(".oesm") else ("light" if plugin_dir.name.endswith(".oesl") else "adaptive")
         mf = {
             "schema_version": 1,
@@ -668,7 +711,11 @@ _ensure_staging_plugin = _ensure_active_plugin
 
 def _next_plugin_local_id(plugin_dir: Path) -> int:
     used: set[int] = set()
-    for ypath in list(plugin_dir.rglob("*.yaml")) + list(plugin_dir.rglob("*.yml")):
+    scan_dirs = _plugin_layers(plugin_dir.name) or [plugin_dir]
+    if plugin_dir not in scan_dirs and plugin_dir.is_dir():
+        scan_dirs.append(plugin_dir)
+    for sdir in scan_dirs:
+      for ypath in list(sdir.rglob("*.yaml")) + list(sdir.rglob("*.yml")):
         if ypath.name in ("plugin.yaml", "elements.yaml"):
             continue
         parsed = yaml.safe_load(ypath.read_text(encoding="utf-8"))
@@ -1638,10 +1685,9 @@ def oasis_ck_forge3d_import_glb():
             plugin_dir = _ensure_active_plugin()
             mesh_vpath: str | None = None
             if glb_raw is not None:
-                _unlink_plugin_blends(plugin_dir, editor_id, include_animations=False, include_models=True)
-                mh = short_content_hash(glb_raw)
-                mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
-                mesh_disk = plugin_dir / mesh_vpath
+                existing_mesh = str(((existing or {}).get("data") or {}).get("mesh_path") or "").replace(chr(92), "/").lstrip("/")
+                mesh_vpath = existing_mesh or f"meshes/{slug}.glb"
+                mesh_disk = plugin_dir / Path(*mesh_vpath.split("/"))
                 mesh_disk.parent.mkdir(parents=True, exist_ok=True)
                 mesh_disk.write_bytes(glb_raw)
 
@@ -1721,7 +1767,7 @@ def oasis_ck_forge3d_trellis():
             plugin_dir = _ensure_active_plugin()
             slug = _safe_file_stem(editor_id)
             existing_mesh = str(rec_data.get("mesh_path") or "").replace(chr(92), "/").lstrip("/")
-            mesh_vpath = existing_mesh or f"meshes/forged/{slug}_{short_content_hash(glb_raw)}.glb"
+            mesh_vpath = existing_mesh or f"meshes/{slug}.glb"
             mesh_disk = plugin_dir / Path(*mesh_vpath.split("/"))
             mesh_disk.parent.mkdir(parents=True, exist_ok=True)
             mesh_disk.write_bytes(glb_raw)
@@ -1829,10 +1875,9 @@ def oasis_ck_forge3d_bake_pbr():
             plugin_dir = _ensure_active_plugin()
             mesh_vpath: str | None = None
             if bake_info.get("uvs_generated") or repack_uvs or src_path_raw:
-                _unlink_plugin_blends(plugin_dir, editor_id, include_animations=False, include_models=True)
-                mh = short_content_hash(baked_glb_bytes)
-                mesh_vpath = f"meshes/forged/{slug}_{mh}.glb"
-                mp = plugin_dir / mesh_vpath
+                existing_mesh = str((existing.get("data") or {}).get("mesh_path") or "").replace(chr(92), "/").lstrip("/")
+                mesh_vpath = existing_mesh or f"meshes/{slug}.glb"
+                mp = plugin_dir / Path(*mesh_vpath.split("/"))
                 mp.parent.mkdir(parents=True, exist_ok=True)
                 mp.write_bytes(baked_glb_bytes)
             vpaths = write_texture_maps_to_staging(plugin_dir, slug, maps)
@@ -2119,11 +2164,8 @@ def oasis_ck_forge3d_open_dcc():
                 if src_disk is None or not src_disk.is_file():
                     return jsonify({"ok": False, "error": f"Actor mesh '{mesh_vpath}' not found in VFS"}), 404
                 src_parts[part] = src_disk
-                clean_vp = mesh_vpath.replace("\\", "/").lstrip("/")
-                if clean_vp.startswith("meshes/actors/edited/"):
-                    staged_slot_vpaths[part] = clean_vp
-                else:
-                    staged_slot_vpaths[part] = f"meshes/actors/edited/{safe_id}/{part}.glb"
+                clean_vp = mesh_vpath.replace(chr(92), "/").lstrip("/")
+                staged_slot_vpaths[part] = clean_vp or f"meshes/actors/{safe_id}_{part}.glb"
 
             def _do_stage_actor() -> tuple[Path, dict[str, Path]]:
                 pdir = _ensure_active_plugin()
@@ -2177,14 +2219,18 @@ def oasis_ck_forge3d_open_dcc():
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
         if rec.get("record_type") == "Animation":
-            clip_name = str(
-                (rec.get("data") or {}).get("clip_name")
-                or editor_id.split(":", 1)[-1].removeprefix("anim_")
-            )
+            rdata = rec.get("data") or {}
+            clip_name = str(rdata.get("clip_name") or editor_id.split(":", 1)[-1].removeprefix("anim_"))
+            clip_vpath = str(rdata.get("clip_path") or f"animations/{clip_name}.glb").replace(chr(92), "/").lstrip("/")
+            src_anim = _resolve_vfs_file(clip_vpath)
+            if src_anim is None or not src_anim.is_file():
+                return jsonify({"ok": False, "error": f"Animation '{clip_vpath}' not found in VFS"}), 404
             plugin_dir = _ensure_active_plugin()
-            blend_path = staged_animation_blend_path(editor_id, plugin_dir)
-            res = launch_dcc_for_animation(editor_id, clip_name, OASIS_DIR.parents[1], blend_path)
-            ensure_world_compiled(force=bool(res.get("created_blend")))
+            target_anim = plugin_dir / Path(*clip_vpath.split("/"))
+            if not target_anim.is_file():
+                target_anim.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_anim, target_anim)
+            res = launch_dcc_for_animation(editor_id, clip_name, OASIS_DIR.parents[1], target_anim)
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
         mesh_vpath = (rec.get("data") or {}).get("mesh_path")
@@ -2203,43 +2249,19 @@ def oasis_ck_forge3d_open_dcc():
         except ValueError:
             in_active = False
 
-        if rec.get("defining_plugin") != active_id or not in_active:
-            staged_vpath = f"meshes/edited/{slug}.glb"
-
+        if not in_active:
             def _do_stage_mesh() -> Path:
                 pdir = _ensure_active_plugin()
-                dest = pdir / staged_vpath
+                dest = pdir / Path(*staged_vpath.split("/"))
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_disk, dest)
-                obj_path = plugin_record_path(pdir, editor_id, str(rec["record_type"]))
-                obj_path.parent.mkdir(parents=True, exist_ok=True)
-                if rec.get("defining_plugin") == active_id:
-                    from oasis.forge3d import _load_existing_yaml_doc
-
-                    prev_doc = _load_existing_yaml_doc(obj_path) or {}
-                    full_data = dict(prev_doc.get("data") or rec.get("data") or {})
-                    full_data["mesh_path"] = staged_vpath
-                    obj_doc = {
-                        "record_type": rec["record_type"],
-                        "local_id": prev_doc.get("local_id") or _next_plugin_local_id(pdir),
-                        "editor_id": editor_id,
-                        "data": _clean_record_data_for_yaml(full_data),
-                    }
-                else:
-                    obj_doc = {
-                        "record_type": rec["record_type"],
-                        "override": editor_id,
-                        "data": {"mesh_path": staged_vpath},
-                    }
-                obj_path.write_text(yaml.safe_dump(obj_doc, sort_keys=False), encoding="utf-8")
                 return dest
 
             target_disk = _run_plugin_tx(_do_stage_mesh)
         else:
             target_disk = src_disk
 
-        blend_path = staged_model_blend_path(editor_id, plugin_dir)
-        res = launch_dcc_for_model(editor_id, target_disk, staged_vpath, OASIS_DIR.parents[1], blend_path)
+        res = launch_dcc_for_model(editor_id, target_disk, staged_vpath, OASIS_DIR.parents[1])
         if res.get("created_blend") and target_disk.is_file():
             os.utime(target_disk, None)
         ensure_world_compiled(force=bool(res.get("created_blend")))
@@ -2291,7 +2313,8 @@ def oasis_ck_forge3d_import_actor_slot():
             return jsonify({"ok": False, "error": f"Actor '{editor_id}' not found"}), 404
 
         safe_id = _safe_file_stem(editor_id.split(":", 1)[-1])
-        staged_vpath = f"meshes/actors/edited/{safe_id}/{slot}_{short_content_hash(raw)}.glb"
+        existing_slot_vp = str((rec.get("data") or {}).get("body_meshes", {}).get(slot) or "").replace(chr(92), "/").lstrip("/")
+        staged_vpath = existing_slot_vp or f"meshes/actors/{safe_id}_{slot}.glb"
         actor_data = dict(rec.get("data") or {})
         existing_meshes = actor_data.get("body_meshes")
         if not isinstance(existing_meshes, dict):
@@ -2699,15 +2722,18 @@ def oasis_ck_plugins_mutate():
         body = request.get_json(silent=True) or {}
         action = str(body.get("action") or "").strip().lower()
         cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
-        orig_lo = LOADORDER_PATH.read_bytes()
-        lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {"schema_version": 1, "plugins": []}
+        eff_lo = _effective_loadorder_path()
+        write_lo = _writable_loadorder_path()
+        orig_lo = write_lo.read_bytes() if write_lo.is_file() else None
+        lo_data = yaml.safe_load(eff_lo.read_text(encoding="utf-8")) or {"schema_version": 1, "plugins": []}
         plugins: list[dict[str, Any]] = list(lo_data.get("plugins") or [])
 
         def _find_idx(raw_key: str) -> int:
             key = str(raw_key or "").strip()
             for idx, entry in enumerate(plugins):
                 folder = str(entry.get("path") or "")
-                if folder == key or _plugin_id_of(PLUGINS_DIR / folder) == key:
+                pdir = _primary_plugin_dir(folder) or (PLUGINS_DIR / folder)
+                if folder == key or _plugin_id_of(pdir) == key:
                     return idx
             raise ValueError(f"Plugin '{key}' not found in loadorder.yaml")
 
@@ -2748,15 +2774,15 @@ def oasis_ck_plugins_mutate():
             kind = raw_kind if raw_kind in ("adaptive", "plugin", "light") else "adaptive"
             ext = ".oesl" if kind == "light" else ".oesp"
             folder = f"{raw_id}{ext}"
-            pdir = (PLUGINS_DIR / folder).resolve()
-            if pdir.exists() or any(str(p.get("path")).split(".", 1)[0] == raw_id for p in plugins):
+            pdir = _writable_plugin_dir(folder).resolve()
+            if pdir.exists() or _plugin_layers(folder) or any(str(p.get("path")).split(".", 1)[0] == raw_id for p in plugins):
                 raise ValueError(f"Plugin '{raw_id}' already exists")
             default_masters = [
-                _plugin_id_of(PLUGINS_DIR / str(e["path"]))
+                _plugin_id_of(_primary_plugin_dir(str(e["path"])) or (PLUGINS_DIR / str(e["path"])))
                 for e in plugins
                 if e.get("enabled")
                 and str(e.get("path") or "") in ("core.oesm", "sanctuary.oesp")
-                and (PLUGINS_DIR / str(e.get("path") or "")).is_dir()
+                and _plugin_layers(str(e.get("path") or ""))
             ]
             req_masters = body.get("masters")
             masters = [str(m).strip() for m in req_masters if str(m).strip()] if isinstance(req_masters, list) else (default_masters or ["core"])
@@ -2778,10 +2804,13 @@ def oasis_ck_plugins_mutate():
             raise ValueError(f"Unsupported plugin action '{action}'")
 
         lo_data["plugins"] = plugins
-        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+        write_lo.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
         build = compile_world()
         if not build.get("ok"):
-            LOADORDER_PATH.write_bytes(orig_lo)
+            if orig_lo is not None:
+                write_lo.write_bytes(orig_lo)
+            else:
+                write_lo.unlink(missing_ok=True)
             compile_world()
             errs = build.get("validation", {}).get("errors") or []
             msg = "; ".join(f"{e.get('code', 'ERR')}: {e.get('message', '')}" for e in errs) or "Load order validation failed"

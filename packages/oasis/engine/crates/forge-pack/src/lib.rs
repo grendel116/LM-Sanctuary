@@ -6,7 +6,7 @@ use oasis_core::records::{
     LightPlacerRule, ActivatorAttachment, PluginKind, PluginManifest, RecordType, ResolvedRecord,
     ResolvedRecordData,
 };
-use oasis_core::vfs::OasisVfs;
+use oasis_core::vfs::{resolve_plugin_roots, OasisVfs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -473,10 +473,11 @@ pub fn compile_plugins(
         }
     };
 
-    let base_dir = loadorder_path.parent().unwrap_or_else(|| Path::new("."));
+    let roots = resolve_plugin_roots(loadorder_path);
+    let base_dir = roots.first().cloned().unwrap_or_else(|| PathBuf::from("."));
     struct LoadedPlugin {
         manifest: PluginManifest,
-        dir: PathBuf,
+        dirs: Vec<PathBuf>,
         full_slot: Option<u8>,
         light_slot: Option<u16>,
         slot_display: String,
@@ -489,8 +490,9 @@ pub fn compile_plugins(
     let mut next_light_slot: u16 = 0;
 
     for entry in loadorder.plugins.iter().filter(|p| p.enabled) {
-        let plugin_dir = base_dir.join(&entry.path);
-        let manifest_path = plugin_dir.join("plugin.yaml");
+        let plugin_dirs: Vec<PathBuf> = roots.iter().map(|r| r.join(&entry.path)).filter(|d| d.is_dir()).collect();
+        let primary_dir = plugin_dirs.first().cloned().unwrap_or_else(|| base_dir.join(&entry.path));
+        let manifest_path = plugin_dirs.iter().rev().map(|d| d.join("plugin.yaml")).find(|m| m.is_file()).unwrap_or_else(|| primary_dir.join("plugin.yaml"));
         let manifest_raw = match fs::read_to_string(&manifest_path) {
             Ok(s) => s,
             Err(e) => {
@@ -575,7 +577,7 @@ pub fn compile_plugins(
 
         let effective_kind = match manifest.kind {
             PluginKind::Adaptive => {
-                if scan_max_local_id(&plugin_dir) <= 0xFFF {
+                if plugin_dirs.iter().map(|d| scan_max_local_id(d)).max().unwrap_or(0) <= 0xFFF {
                     PluginKind::Light
                 } else {
                     PluginKind::Plugin
@@ -619,7 +621,7 @@ pub fn compile_plugins(
 
         loaded_plugins.push(LoadedPlugin {
             manifest,
-            dir: plugin_dir,
+            dirs: plugin_dirs,
             full_slot,
             light_slot,
             slot_display,
@@ -629,8 +631,8 @@ pub fn compile_plugins(
     // Load periodic table from first plugin that defines elements.yaml
     let mut element_table: Option<ElementTable> = None;
     for lp in &loaded_plugins {
-        let el_path = lp.dir.join("elements.yaml");
-        if el_path.is_file() {
+        let Some(el_path) = lp.dirs.iter().rev().map(|d| d.join("elements.yaml")).find(|f| f.is_file()) else { continue; };
+        {
             match fs::read_to_string(&el_path) {
                 Ok(raw) => match serde_yaml::from_str::<ElementsFile>(&raw) {
                     Ok(spec) => match ElementTable::from_file_spec(spec) {
@@ -687,18 +689,25 @@ pub fn compile_plugins(
     let mut plugin_record_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for lp in &loaded_plugins {
-        let mut yaml_files = Vec::new();
-        let records_root = lp.dir.join("records");
-        let is_records_root = records_root.is_dir();
-        let scan_root = if is_records_root {
-            &records_root
-        } else {
-            &lp.dir
-        };
-        if let Err(e) = collect_yaml_files(scan_root, is_records_root, &mut yaml_files) {
-            push_err(&mut errors, "E_PLUGIN_IO", &lp.manifest.id, scan_root, e);
-            continue;
+        let mut by_rel: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+        let mut scan_ok = true;
+        for pdir in &lp.dirs {
+            let records_root = pdir.join("records");
+            let is_records_root = records_root.is_dir();
+            let scan_root = if is_records_root { &records_root } else { pdir };
+            let mut layer_files = Vec::new();
+            if let Err(e) = collect_yaml_files(scan_root, is_records_root, &mut layer_files) {
+                push_err(&mut errors, "E_PLUGIN_IO", &lp.manifest.id, scan_root, e);
+                scan_ok = false;
+                break;
+            }
+            for f in layer_files {
+                let rel = f.strip_prefix(pdir).unwrap_or(&f).to_path_buf();
+                by_rel.insert(rel, f);
+            }
         }
+        if !scan_ok { continue; }
+        let yaml_files: Vec<PathBuf> = by_rel.into_values().collect();
         let mut seen_local_ids = BTreeSet::new();
         let mut seen_overrides = BTreeSet::new();
 
@@ -970,9 +979,9 @@ pub fn compile_plugins(
 
     let mounted_dirs: Vec<(String, PathBuf)> = loaded_plugins
         .iter()
-        .map(|lp| (lp.manifest.id.clone(), lp.dir.clone()))
+        .flat_map(|lp| lp.dirs.iter().map(move |d| (lp.manifest.id.clone(), d.clone())))
         .collect();
-    let vfs = match OasisVfs::from_plugin_dirs(base_dir.to_path_buf(), &mounted_dirs) {
+    let vfs = match OasisVfs::from_plugin_dirs(base_dir.clone(), &mounted_dirs) {
         Ok(v) => v,
         Err(msg) => {
             push_err(&mut errors, "E_VFS", "vfs", loadorder_path, msg);
@@ -1578,15 +1587,24 @@ pub fn compile_plugins(
     // Load and validate LightPlacer attachment rules across enabled plugins
     let mut light_placer_rules: Vec<LightPlacerRule> = Vec::new();
     for lp in &loaded_plugins {
-        let lp_dir = lp.dir.join("light_placer");
-        if !lp_dir.is_dir() {
-            continue;
+        let mut by_rel_lp: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+        let mut lp_ok = true;
+        for pdir in &lp.dirs {
+            let lp_dir = pdir.join("light_placer");
+            if !lp_dir.is_dir() { continue; }
+            let mut layer_lp = Vec::new();
+            if let Err(e) = collect_yaml_files(&lp_dir, true, &mut layer_lp) {
+                push_err(&mut errors, "E_LIGHT_PLACER_IO", &lp.manifest.id, &lp_dir, e);
+                lp_ok = false;
+                break;
+            }
+            for f in layer_lp {
+                let rel = f.strip_prefix(pdir).unwrap_or(&f).to_path_buf();
+                by_rel_lp.insert(rel, f);
+            }
         }
-        let mut lp_files = Vec::new();
-        if let Err(e) = collect_yaml_files(&lp_dir, true, &mut lp_files) {
-            push_err(&mut errors, "E_LIGHT_PLACER_IO", &lp.manifest.id, &lp_dir, e);
-            continue;
-        }
+        if !lp_ok { continue; }
+        let lp_files: Vec<PathBuf> = by_rel_lp.into_values().collect();
         for lpf in lp_files {
             match fs::read_to_string(&lpf) {
                 Ok(raw) => match serde_yaml::from_str::<LightPlacerFile>(&raw) {
@@ -1632,16 +1650,25 @@ pub fn compile_plugins(
     let mut script_map: BTreeMap<String, oasis_core::scripts::ScriptAsset> = BTreeMap::new();
     let rhai_engine = rhai::Engine::new();
     for lp in &loaded_plugins {
-        let scripts_dir = lp.dir.join("scripts");
-        if !scripts_dir.is_dir() {
-            continue;
+        let mut by_rel_sc: BTreeMap<PathBuf, (PathBuf, PathBuf)> = BTreeMap::new();
+        let mut sc_ok = true;
+        for pdir in &lp.dirs {
+            let scripts_dir = pdir.join("scripts");
+            if !scripts_dir.is_dir() { continue; }
+            let mut layer_sc = Vec::new();
+            if let Err(e) = collect_rhai_files(&scripts_dir, &mut layer_sc) {
+                push_err(&mut errors, "E_SCRIPT_IO", &lp.manifest.id, &scripts_dir, e);
+                sc_ok = false;
+                break;
+            }
+            for f in layer_sc {
+                let rel = f.strip_prefix(pdir).unwrap_or(&f).to_path_buf();
+                by_rel_sc.insert(rel, (pdir.clone(), f));
+            }
         }
-        let mut rhai_files = Vec::new();
-        if let Err(e) = collect_rhai_files(&scripts_dir, &mut rhai_files) {
-            push_err(&mut errors, "E_SCRIPT_IO", &lp.manifest.id, &scripts_dir, e);
-            continue;
-        }
-        for rf in rhai_files {
+        if !sc_ok { continue; }
+        for (base_pdir, rf) in by_rel_sc.into_values() {
+
             match fs::read_to_string(&rf) {
                 Ok(raw) => match rhai_engine.compile(&raw) {
                     Ok(ast) => {
@@ -1661,7 +1688,7 @@ pub fn compile_plugins(
                         ) {
                             Ok(header) => {
                                 let rel_path = rf
-                                    .strip_prefix(&lp.dir)
+                                    .strip_prefix(&base_pdir)
                                     .unwrap_or(&rf)
                                     .to_string_lossy()
                                     .replace('\\', "/");

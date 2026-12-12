@@ -351,9 +351,13 @@ fn notify_slm_startup_async(sanctuary_url: String) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let plugins_dir = PathBuf::from(
-        flag_val(&args, "--plugins").unwrap_or_else(|| "packages/oasis/plugins".to_string()),
-    );
+    let plugins_dir = if let Some(explicit) = flag_val(&args, "--plugins") {
+        PathBuf::from(explicit)
+    } else if std::path::Path::new("data/oasis/plugins/loadorder.yaml").is_file() {
+        PathBuf::from("data/oasis/plugins")
+    } else {
+        PathBuf::from("packages/oasis/plugins")
+    };
     let loadorder_path = plugins_dir.join("loadorder.yaml");
     let opak_path = PathBuf::from(
         flag_val(&args, "--opak").unwrap_or_else(|| "data/oasis/world.opak".to_string()),
@@ -366,7 +370,22 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(5191);
 
-    if !opak_path.is_file() {
+    let opak_mtime = std::fs::metadata(&opak_path).and_then(|m| m.modified()).ok();
+    let needs_rebuild = opak_mtime.is_none() || oasis_core::vfs::resolve_plugin_roots(&loadorder_path).iter().any(|r| {
+        fn newest(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+            let mut max_t = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for ent in rd.flatten() {
+                    let pt = ent.path();
+                    let t = if pt.is_dir() { newest(&pt) } else { std::fs::metadata(&pt).and_then(|m| m.modified()).ok() };
+                    if let Some(t) = t { max_t = Some(max_t.map_or(t, |cur| cur.max(t))); }
+                }
+            }
+            max_t
+        }
+        newest(r).zip(opak_mtime).map(|(src_t, op_t)| src_t > op_t).unwrap_or(false)
+    });
+    if needs_rebuild {
         let rep = build_opak(&loadorder_path, &opak_path);
         if !rep.ok {
             eprintln!("Failed to compile .opak: {:?}", rep.validation.errors);

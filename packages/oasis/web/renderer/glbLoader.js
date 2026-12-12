@@ -106,71 +106,88 @@ export function parseGlb(arrayBuffer) {
   if (!gltf || !binBytes) {
     throw new Error('GLB missing JSON or BIN chunk');
   }
-  const meshDef = gltf.meshes?.[0];
-  const prim = meshDef?.primitives?.[0];
-  if (!prim) {
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const primEntries = [];
+  for (const m of meshes) {
+    for (const pr of (m?.primitives || [])) primEntries.push({ meshDef: m, prim: pr });
+  }
+  if (primEntries.length === 0) {
     throw new Error('GLB missing mesh primitive');
   }
 
-  const attrs = prim.attributes || {};
-  const positions = readAccessor(gltf, binBytes, attrs.POSITION);
-  if (!positions) {
-    throw new Error('GLB primitive missing POSITION');
-  }
-  const vertexCount = positions.length / 3;
-  let normals = readAccessor(gltf, binBytes, attrs.NORMAL);
-  if (!normals) {
-    normals = new Float32Array(vertexCount * 3);
-    for (let i = 0; i + 2 < indices.length; i += 3) {
-      const a = indices[i] * 3;
-      const b = indices[i + 1] * 3;
-      const c = indices[i + 2] * 3;
-      const e1x = positions[b] - positions[a];
-      const e1y = positions[b + 1] - positions[a + 1];
-      const e1z = positions[b + 2] - positions[a + 2];
-      const e2x = positions[c] - positions[a];
-      const e2y = positions[c + 1] - positions[a + 1];
-      const e2z = positions[c + 2] - positions[a + 2];
-      const nx = e1y * e2z - e1z * e2y;
-      const ny = e1z * e2x - e1x * e2z;
-      const nz = e1x * e2y - e1y * e2x;
-      normals[a] += nx; normals[a + 1] += ny; normals[a + 2] += nz;
-      normals[b] += nx; normals[b + 1] += ny; normals[b + 2] += nz;
-      normals[c] += nx; normals[c + 1] += ny; normals[c + 2] += nz;
+  let totalVerts = 0;
+  let totalIdx = 0;
+  const parts = [];
+  for (const { meshDef, prim } of primEntries) {
+    const attrs = prim.attributes || {};
+    const pPos = readAccessor(gltf, binBytes, attrs.POSITION);
+    if (!pPos) continue;
+    const vc = pPos.length / 3;
+    const rawIdx = readAccessor(gltf, binBytes, prim.indices);
+    const pIdx = new Uint32Array(rawIdx ? rawIdx.length : vc);
+    if (rawIdx) { for (let i = 0; i < rawIdx.length; i++) pIdx[i] = rawIdx[i]; }
+    else { for (let i = 0; i < vc; i++) pIdx[i] = i; }
+    let pNorm = readAccessor(gltf, binBytes, attrs.NORMAL);
+    if (!pNorm) {
+      pNorm = new Float32Array(vc * 3);
+      for (let i = 0; i + 2 < pIdx.length; i += 3) {
+        const a = pIdx[i] * 3, b = pIdx[i + 1] * 3, c = pIdx[i + 2] * 3;
+        const e1x = pPos[b] - pPos[a], e1y = pPos[b + 1] - pPos[a + 1], e1z = pPos[b + 2] - pPos[a + 2];
+        const e2x = pPos[c] - pPos[a], e2y = pPos[c + 1] - pPos[a + 1], e2z = pPos[c + 2] - pPos[a + 2];
+        const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        pNorm[a] += nx; pNorm[a + 1] += ny; pNorm[a + 2] += nz;
+        pNorm[b] += nx; pNorm[b + 1] += ny; pNorm[b + 2] += nz;
+        pNorm[c] += nx; pNorm[c + 1] += ny; pNorm[c + 2] += nz;
+      }
+      for (let i = 0; i < vc; i += 1) {
+        const o = i * 3, l = Math.hypot(pNorm[o], pNorm[o + 1], pNorm[o + 2]) || 1;
+        pNorm[o] /= l; pNorm[o + 1] /= l; pNorm[o + 2] /= l;
+      }
     }
-    for (let i = 0; i < vertexCount; i += 1) {
-      const o = i * 3;
-      const l = Math.hypot(normals[o], normals[o + 1], normals[o + 2]) || 1;
-      normals[o] /= l; normals[o + 1] /= l; normals[o + 2] /= l;
-    }
+    parts.push({
+      meshDef, prim, vc, pPos, pNorm, pIdx,
+      pTan: readAccessor(gltf, binBytes, attrs.TANGENT),
+      pUv: readAccessor(gltf, binBytes, attrs.TEXCOORD_0),
+      pJnt: readAccessor(gltf, binBytes, attrs.JOINTS_0),
+      pWgt: readAccessor(gltf, binBytes, attrs.WEIGHTS_0),
+    });
+    totalVerts += vc;
+    totalIdx += pIdx.length;
   }
-  const tangents = readAccessor(gltf, binBytes, attrs.TANGENT);
-  const uvs = readAccessor(gltf, binBytes, attrs.TEXCOORD_0);
-  const joints = readAccessor(gltf, binBytes, attrs.JOINTS_0);
-  const weights = readAccessor(gltf, binBytes, attrs.WEIGHTS_0);
+  if (totalVerts === 0) throw new Error('GLB primitive missing POSITION');
 
-  const rawIdx = readAccessor(gltf, binBytes, prim.indices);
-  let indices;
-  if (rawIdx instanceof Uint32Array) {
-    indices = rawIdx;
-  } else if (rawIdx) {
-    indices = new Uint32Array(rawIdx.length);
-    for (let i = 0; i < rawIdx.length; i++) indices[i] = rawIdx[i];
-  } else {
-    indices = new Uint32Array(vertexCount);
-    for (let i = 0; i < vertexCount; i++) indices[i] = i;
+  const vertexCount = totalVerts;
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const tangents = new Float32Array(vertexCount * 4);
+  const uvs = new Float32Array(vertexCount * 2);
+  const joints = new Uint16Array(vertexCount * 4);
+  const weights = new Float32Array(vertexCount * 4);
+  const indices = new Uint32Array(totalIdx);
+
+  let vOff = 0, iOff = 0;
+  for (const pt of parts) {
+    positions.set(pt.pPos, vOff * 3);
+    normals.set(pt.pNorm, vOff * 3);
+    if (pt.pTan) tangents.set(pt.pTan, vOff * 4);
+    else { for (let i = 0; i < pt.vc; i++) { tangents[(vOff + i) * 4] = 1; tangents[(vOff + i) * 4 + 3] = 1; } }
+    if (pt.pUv) uvs.set(pt.pUv, vOff * 2);
+    if (pt.pJnt) joints.set(pt.pJnt, vOff * 4);
+    if (pt.pWgt) weights.set(pt.pWgt, vOff * 4);
+    else { for (let i = 0; i < pt.vc; i++) weights[(vOff + i) * 4] = 1; }
+    for (let i = 0; i < pt.pIdx.length; i++) indices[iOff + i] = pt.pIdx[i] + vOff;
+    vOff += pt.vc;
+    iOff += pt.pIdx.length;
   }
 
-  const targetNames = meshDef.extras?.targetNames || [];
+  const firstPart = parts[0];
+  const targetNames = firstPart.meshDef.extras?.targetNames || [];
   const morphTargets = [];
-  if (Array.isArray(prim.targets)) {
-    for (let t = 0; t < prim.targets.length; t++) {
-      const posDeltas = readAccessor(gltf, binBytes, prim.targets[t].POSITION);
+  if (Array.isArray(firstPart.prim.targets) && parts.length === 1) {
+    for (let t = 0; t < firstPart.prim.targets.length; t++) {
+      const posDeltas = readAccessor(gltf, binBytes, firstPart.prim.targets[t].POSITION);
       if (posDeltas) {
-        morphTargets.push({
-          name: String(targetNames[t] || `target_${t}`),
-          posDeltas,
-        });
+        morphTargets.push({ name: String(targetNames[t] || `target_${t}`), posDeltas });
       }
     }
   }

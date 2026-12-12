@@ -5,6 +5,72 @@ use std::env;
 use std::path::Path;
 use std::process;
 
+use oasis_core::skeleton::{AnimationClip, CompiledSkeleton, SkeletonDef};
+use std::fs;
+
+fn convert_plugins_to_glb(plugins_dir: &Path) -> Result<usize, String> {
+    let core_dir = plugins_dir.join("core.oesm");
+    let skel_yaml = core_dir.join("meshes/actors/humanoid/skeleton.yaml");
+    let skel_glb = core_dir.join("meshes/actors/humanoid/skeleton.glb");
+    let skel_def: SkeletonDef = if skel_yaml.is_file() {
+        let raw = fs::read_to_string(&skel_yaml).map_err(|e| e.to_string())?;
+        let def: SkeletonDef = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
+        fs::write(&skel_glb, def.to_glb_bytes()).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&skel_yaml);
+        def
+    } else {
+        SkeletonDef::from_glb_bytes(&fs::read(&skel_glb).map_err(|e| e.to_string())?)?
+    };
+    let skel = CompiledSkeleton::from_def(&skel_def)?;
+    let mut n = 0usize;
+    for ent in fs::read_dir(plugins_dir).map_err(|e| e.to_string())? {
+        let pdir = ent.map_err(|e| e.to_string())?.path();
+        let rdir = pdir.join("records");
+        if !rdir.is_dir() { continue; }
+        let mut stack = vec![rdir];
+        while let Some(d) = stack.pop() {
+            for sub in fs::read_dir(&d).map_err(|e| e.to_string())? {
+                let sp = sub.map_err(|e| e.to_string())?.path();
+                if sp.is_dir() { stack.push(sp); continue; }
+                if sp.extension().and_then(|e| e.to_str()) != Some("yaml") { continue; }
+                let mut doc: serde_yaml::Value = serde_yaml::from_str(&fs::read_to_string(&sp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                let rt = doc.get("record_type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let mut ch = false;
+                if let Some(data) = doc.get_mut("data").and_then(|v| v.as_mapping_mut()) {
+                    if let Some(sv) = data.get_mut(serde_yaml::Value::String("skeleton_path".into())) {
+                        if sv.as_str() == Some("meshes/actors/humanoid/skeleton.yaml") {
+                            *sv = serde_yaml::Value::String("meshes/actors/humanoid/skeleton.glb".into());
+                            ch = true;
+                        }
+                    }
+                    if rt == "Animation" {
+                        if let Some(tv) = data.remove(&serde_yaml::Value::String("tracks".into())) {
+                            if let Some(tm) = tv.as_mapping() {
+                                if !tm.is_empty() {
+                                    let cn = data.get(serde_yaml::Value::String("clip_name".into())).and_then(|v| v.as_str()).unwrap_or("clip").to_string();
+                                    let dur = data.get(serde_yaml::Value::String("duration_s".into())).and_then(|v| v.as_f64()).unwrap_or(0.6) as f32;
+                                    let lp = data.get(serde_yaml::Value::String("looping".into())).and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let tracks = serde_yaml::from_value(serde_yaml::Value::Mapping(tm.clone())).map_err(|e| e.to_string())?;
+                                    let clip = AnimationClip { schema_version: 1, name: cn.clone(), duration_s: dur, looping: lp, tracks };
+                                    let rel = format!("animations/{cn}.glb");
+                                    let og = pdir.join(&rel);
+                                    if let Some(par) = og.parent() { fs::create_dir_all(par).map_err(|e| e.to_string())?; }
+                                    fs::write(&og, clip.to_glb_bytes(&skel)).map_err(|e| e.to_string())?;
+                                    data.insert(serde_yaml::Value::String("clip_path".into()), serde_yaml::Value::String(rel));
+                                    n += 1;
+                                    ch = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if ch { fs::write(&sp, serde_yaml::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?; }
+            }
+        }
+    }
+    Ok(n)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
@@ -16,6 +82,10 @@ fn main() {
 
     let as_json = args.iter().any(|a| a == "--json");
     match args[1].as_str() {
+        "convert-glb" => {
+            let count = convert_plugins_to_glb(Path::new(&args[2])).unwrap_or_else(|e| { eprintln!("{e}"); process::exit(1); });
+            println!("{}", serde_json::json!({"ok": true, "converted_animations": count}));
+        }
         "init-assets" => {
             ensure_core_and_sanctuary_assets(Path::new(&args[2])).unwrap_or_else(|e| {
                 eprintln!("{e}");

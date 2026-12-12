@@ -696,9 +696,8 @@ impl LoadedAssets {
         records: &[ResolvedRecord],
         scripts: &[oasis_core::scripts::ScriptAsset],
     ) -> Result<Self, String> {
-        let skel_raw = vfs.read_to_string("meshes/actors/humanoid/skeleton.yaml")?;
-        let skel_def: SkeletonDef =
-            serde_yaml::from_str(&skel_raw).map_err(|e| format!("Invalid skeleton.yaml: {e}"))?;
+        let glb_bytes = vfs.read_bytes("meshes/actors/humanoid/skeleton.glb")?;
+        let skel_def = SkeletonDef::from_glb_bytes(&glb_bytes)?;
         let skeleton = CompiledSkeleton::from_def(&skel_def)?;
 
         let rig_raw =
@@ -1006,7 +1005,7 @@ impl LoadedAssets {
                             clip.name = clip_name.clone();
                             clip.looping = *looping;
                             self.clips.insert(clip_name.clone(), clip);
-                        } else if cp.ends_with(".anim.glb") {
+                        } else if cp.ends_with(".glb") {
                             let bytes = vfs.read_bytes(cp)?;
                             let loaded =
                                 AnimationClip::from_glb_bytes(&bytes, &self.skeleton, *looping)?;

@@ -927,7 +927,7 @@ def format_coding_state_block(meta: dict[str, Any] | None) -> str:
 
     header = (
         "# CODING WHITEBOARD (Persisted Across Turns)\n"
-        "Reference only—do not execute or summarize coding steps unless the user asks you to inspect, edit, or resume this work.\n\n"
+        "You are viewing your persisted coding whiteboard—it stays hidden during casual chat and automatically re-opens whenever coding work begins or resumes.\n\n"
     )
     return header + "\n\n".join(sections)
 

@@ -225,7 +225,7 @@ class OsHistoryAdapter:
                 if latest_user_idx is not None:
                     user_turn = chat_turns[latest_user_idx]
                     if isinstance(user_turn.get("content"), str):
-                        user_turn["content"] = f"{user_turn['content']}\n\n{wrapped_post}"
+                        user_turn["content"] = f"{wrapped_post}\n\n{user_turn['content']}"
                     elif isinstance(user_turn.get("content"), list):
                         user_turn["content"].append({"type": "text", "text": f"\n\n{wrapped_post}"})
                     lengths[latest_user_idx] = self._content_len(user_turn.get("content"))

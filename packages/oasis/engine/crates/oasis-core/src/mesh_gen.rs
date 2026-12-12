@@ -1324,10 +1324,10 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
     let core_m = plugins_dir.join("core.oesm/meshes");
     let sanc_m = plugins_dir.join("sanctuary.oesp/meshes");
 
-    let skel_path = core_m.join("actors/humanoid/skeleton.yaml");
-    let skel = fs::read_to_string(&skel_path)
+    let skel_path = core_m.join("actors/humanoid/skeleton.glb");
+    let skel = fs::read(&skel_path)
         .ok()
-        .and_then(|raw| serde_yaml::from_str::<crate::skeleton::SkeletonDef>(&raw).ok())
+        .and_then(|raw| crate::skeleton::SkeletonDef::from_glb_bytes(&raw).ok())
         .and_then(|def| CompiledSkeleton::from_def(&def).ok());
 
     let files = [

@@ -2,4 +2,4 @@ record_type: Skeleton
 local_id: 2304
 editor_id: core:actor_skeleton_humanoid
 data:
-  skeleton_path: meshes/actors/humanoid/skeleton.yaml
+  skeleton_path: meshes/actors/humanoid/skeleton.glb

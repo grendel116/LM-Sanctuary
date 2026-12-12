@@ -1495,7 +1495,7 @@ def chat_completion_step(
             if ctype.startswith("text/event-stream"):
                 choices = _consume_sse_choices(resp)
             else:
-                body = json.loads(resp.content.decode("utf-8", errors="replace")) if resp.content else {}
+                body = resp.json() if resp.content else {}
                 choices = body.get("choices") or []
                 body_usage = body.get("usage")
             break
