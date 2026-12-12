@@ -230,3 +230,8 @@ def run_tests() -> None:
 
 if __name__ == "__main__":
     run_tests()
+
+
+def test_gecko_patch_hunks_valid():
+    from packages.browser.gecko.bootstrap_gecko import verify_patch_hunks
+    verify_patch_hunks()

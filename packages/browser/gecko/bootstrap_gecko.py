@@ -776,6 +776,12 @@ def verify_desktop_templates(repo_root: Path = REPO_ROOT) -> None:
 
 def _subprocess_env() -> dict[str, str]:
     env = dict(os.environ)
+    venv_dir = env.pop("VIRTUAL_ENV", "").strip()
+    if venv_dir and "PATH" in env:
+        venv_bins = {os.path.normcase(os.path.join(venv_dir, "bin")), os.path.normcase(os.path.join(venv_dir, "Scripts"))}
+        env["PATH"] = os.pathsep.join(
+            entry for entry in env["PATH"].split(os.pathsep) if os.path.normcase(entry) not in venv_bins
+        )
     if sys.platform == "win32":
         mb_root = _find_mozilla_build_dir(env=env)
         if mb_root is not None and not str(env.get("MOZILLABUILD") or "").strip():
@@ -1081,9 +1087,51 @@ def run_full_build(mode: str, run_bootstrap: bool = False) -> None:
             patch_windows_pe_icons(candidate_dir)
 
 
+def verify_patch_hunks(patches_dir: Path | None = None) -> None:
+    """Validate unified diff @@ hunk line counts across all Gecko patches."""
+    import re
+    target_dir = patches_dir or (DESKTOP_DIR / "patches")
+    hunk_re = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+    for patch_file in sorted(target_dir.glob("*.patch")):
+        lines = patch_file.read_text(encoding="utf-8").splitlines()
+        i = 0
+        while i < len(lines):
+            m = hunk_re.match(lines[i])
+            if not m:
+                i += 1
+                continue
+            exp_old = int(m.group(2)) if m.group(2) is not None else 1
+            exp_new = int(m.group(4)) if m.group(4) is not None else 1
+            got_old = got_new = 0
+            hunk_line = i + 1
+            i += 1
+            while i < len(lines):
+                ln = lines[i]
+                if ln.startswith(("diff --git ", "--- ", "+++ ")) or hunk_re.match(ln):
+                    break
+                if ln.startswith("-"):
+                    got_old += 1
+                elif ln.startswith("+"):
+                    got_new += 1
+                elif ln.startswith(" ") or ln == "":
+                    got_old += 1
+                    got_new += 1
+                elif ln.startswith("\\ No newline"):
+                    pass
+                else:
+                    break
+                i += 1
+            if got_old != exp_old or got_new != exp_new:
+                raise RuntimeError(
+                    f"{patch_file.name}:{hunk_line}: hunk header expects -{exp_old},+{exp_new} but got -{got_old},+{got_new}"
+                )
+    print("DESKTOP_PATCHES_VERIFIED")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sanctuary Browser Desktop Gecko Bootstrapper")
     parser.add_argument("--verify-templates", action="store_true")
+    parser.add_argument("--verify-patches", action="store_true")
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--patch-pe-icons", default="")
     parser.add_argument("--rebrand-dist", default="")
@@ -1094,6 +1142,9 @@ def main() -> int:
 
     if args.verify_templates:
         verify_desktop_templates()
+        return 0
+    if args.verify_patches:
+        verify_patch_hunks()
         return 0
     if args.rebrand_dist:
         stats = rebrand_packaged_dist(Path(args.rebrand_dist), repo_root=REPO_ROOT)
