@@ -519,6 +519,8 @@ class OsHistoryAdapter:
                     t_name = str(tc.get("name") or "")
                     if t_name == "finish":
                         continue
+                    if t_name.startswith("sebile:") and t_name[7:] in ("read_file","write_file","apply_patch","file_editor","run_command","search_code","oasis_engine","task_tracker","update_plan_step","spawn_subagent","list_files","grep_search"):
+                        continue
                     slot = paired.setdefault(cid or f"idx_{len(paired)}", {"name": t_name, "args": {}, "response": ""})
                     if tc.get("type") == "call":
                         slot["name"] = t_name or slot["name"]
@@ -660,6 +662,9 @@ class OsHistoryAdapter:
                 history, filtered_history, latest_user_idx, active_prog, story_active, rag_context, ""
             )
         post_injection = self._cached_post_injection
+        if not story_active:
+            fmt_note = "[FORMAT REMINDER: Narration in *italics* (first person, present tense); dialogue in plain text without quotation marks; use short words, literal language, and simple sentences.]"
+            post_injection = f"{post_injection}\n\n{fmt_note}" if post_injection else fmt_note
         if turn_directive:
             post_injection = f"{post_injection}\n\n{turn_directive}" if post_injection else turn_directive
 
