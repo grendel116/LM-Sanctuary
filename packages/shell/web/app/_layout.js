@@ -1474,6 +1474,17 @@ export function createAppShell(
   doc.addEventListener('sanctuary:open-codex', handleOpenCodexEvent);
   const hostOpenInBrowser = (url, opts) => openExternalInBrowser(url, { activate: true, ...opts });
   globalThis.__sanctuaryOpenInBrowser = hostOpenInBrowser;
+  try {
+    const _params = new URLSearchParams(globalThis.location?.search || '');
+    const _initialExternalUrl = (_params.get('open_url') || '').trim();
+    if (_initialExternalUrl) {
+      _params.delete('open_url');
+      const _cleanSearch = _params.toString();
+      const _nextHref = `${globalThis.location.pathname}${_cleanSearch ? `?${_cleanSearch}` : ''}${globalThis.location.hash || ''}`;
+      globalThis.history?.replaceState?.(null, '', _nextHref);
+      setTimeout(() => hostOpenInBrowser(_initialExternalUrl), 50);
+    }
+  } catch {}
   const unsubBrowserHostNav = subscribeBrowserHostEvents((evt) => {
     if (!evt) return;
     if (evt.type === 'context-action') {

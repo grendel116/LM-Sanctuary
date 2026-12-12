@@ -238,7 +238,7 @@ def run_gecko_window(
     profile_dir = os.path.join(repo_root if "repo_root" in locals() else REPO_ROOT, "data", "browser", "gecko_profile")
     prepare_gecko_profile(profile_dir, server_url)
 
-    if not wait_for_server(f"{server_url}/api/health", server_proc):
+    if not wait_for_server(f"{protocol}://127.0.0.1:{port}/api/health", server_proc):
         lifecycle.shutdown()
         return 1
 
@@ -285,12 +285,21 @@ def _start_url_bridge(window) -> int:
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = self.rfile.read(length).decode("utf-8", "ignore").strip()
             if body:
-                try:
-                    window.evaluate_js(
-                        f"window.__sanctuaryOpenInBrowser && window.__sanctuaryOpenInBrowser({json.dumps(body)})"
-                    )
-                except Exception:
-                    pass
+                js_code = f"window.__sanctuaryOpenInBrowser && window.__sanctuaryOpenInBrowser({json.dumps(body)})"
+                def _run_js():
+                    try:
+                        window.evaluate_js(js_code)
+                    except Exception:
+                        pass
+                    return False
+                if sys.platform.startswith("linux"):
+                    try:
+                        from gi.repository import GLib
+                        GLib.idle_add(_run_js)
+                    except Exception:
+                        _run_js()
+                else:
+                    _run_js()
             self.send_response(200)
             self.end_headers()
 
@@ -343,7 +352,10 @@ def run_window():
     protocol = 'https' if use_ssl else 'http'
 
     port = find_available_port(5000)
+    from urllib.parse import quote
     server_url = f"{protocol}://127.0.0.1:{port}"
+    if initial_url:
+        server_url = f"{server_url}/?open_url={quote(initial_url, safe='')}"
     server_proc = start_server_process(port, use_ssl)
 
     if "--webview" not in sys.argv:
@@ -373,7 +385,7 @@ def run_window():
     server_booted = threading.Event()
 
     def load_app_when_ready():
-        if wait_for_server(f"{server_url}/api/health", server_proc):
+        if wait_for_server(f"{protocol}://127.0.0.1:{port}/api/health", server_proc):
             server_booted.set()
             try:
                 window.load_url(server_url)
