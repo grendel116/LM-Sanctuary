@@ -1738,12 +1738,12 @@ class BaseProgramRunner:
             is_proceed_turn=is_proceed_turn,
             active_story_mode=active_story_mode,
             prior_tool_error=_has_prior_turn_tool_error(history_now),
-            prior_coding_turn=(_has_prior_coding_turn(history_now) and not active_story_mode),
+            prior_coding_turn=(_has_prior_coding_turn(history_now) and has_active_plan(mem_meta) and not active_story_mode),
             has_active_research=bool(all_tool_calls),
             has_active_plan=(has_active_plan(mem_meta) and not active_story_mode),
             has_oasis_attachment=has_oasis_attachment,
             routing_policy=cloud_cfg.get("routing_policy", "auto"),
-            matched_skills=(),
+            matched_skills=matched_skill_names,
             is_continuation=is_sys_continuation,
         )
 
@@ -1967,8 +1967,9 @@ class BaseProgramRunner:
             )
 
             is_coding_band = (shift.tool_band == "coding")
-            if not is_coding_band and isinstance(adapter, OsHistoryAdapter):
-                adapter.matched_skill_records = []
+            if is_coding_band:
+                ws_note = f"[Workspace: {workdir_path} — passive context only; reply naturally to the conversation unless the user asks you to inspect, edit, or run code.]"
+                eff_directive = f"{eff_directive}\n\n{ws_note}".strip() if eff_directive else ws_note
             compiled_task = _compile_program_task(
                 clean_req,
                 history=history_now,
