@@ -2099,6 +2099,14 @@ class BaseProgramRunner:
             oh_tool_calls = _to_tool_pairs(run_res.tool_calls)
             all_tool_calls.extend(oh_tool_calls)
             final_response_text = self._sanitize_thinking_tags(final_response_text or "")
+            if final_response_text:
+                final_response_text = final_response_text.replace('â\x80\x99', "'")
+                final_response_text = final_response_text.replace('â\x80\x98', "'")
+                final_response_text = final_response_text.replace('â\x80\x9c', '"')
+                final_response_text = final_response_text.replace('â\x80\x9d', '"')
+                final_response_text = final_response_text.replace('â\x80\x94', '—')
+                final_response_text = final_response_text.replace('â\x80\x93', '–')
+                final_response_text = final_response_text.replace('â\x80¦', '...')
             if shift.tool_band == "assistant":
                 image_tools = {"generate_local_image", "apply_comfy_workflow"}
                 if any(
@@ -2114,7 +2122,25 @@ class BaseProgramRunner:
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
-            if final_response_text and not final_response_text.startswith("Error:"):
+            if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
+                pass
+            elif (
+                shift.phase == "coding"
+                and final_response_text
+                and not final_response_text.startswith("Error:")
+                and not is_plan_turn
+            ):
+                final_response_text = await self._render_coding_final_response(
+                    session_id=session_id,
+                    technical_summary=raw_technical_summary,
+                    history=history_now,
+                    memory_context=memory_block,
+                    active_model=model or "",
+                )
+                if session_id in cancelled_sessions:
+                    _rollback_cancelled_turn_state()
+                    raise asyncio.CancelledError("Session cancelled by user request.")
+            elif final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
                     if not cloud_reason:
                         try:
