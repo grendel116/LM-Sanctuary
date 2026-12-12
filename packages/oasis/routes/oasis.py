@@ -68,7 +68,7 @@ _GAME_PROC: subprocess.Popen[bytes] | None = None
 _EVENTS_LOCK = threading.Lock()
 _PROGRAM_ACTIVATION_EVENTS: list[dict[str, Any]] = []
 
-_ASSET_ROOTS = ("meshes", "textures", "light_placer", "shaders", "materials", "scripts", "sound", "interface")
+_ASSET_ROOTS = ("meshes", "animations", "textures", "light_placer", "shaders", "materials", "scripts", "sound", "interface")
 
 
 def resolve_engine_binary(name: str) -> Path:
@@ -433,7 +433,7 @@ def _repo_relpath(path: Path) -> str:
 def index_record_source_files(loadorder_path: Path | None = None) -> dict[str, dict[str, str]]:
     """Map editor_id -> {'defining_file': ..., 'winning_file': ...} across enabled plugins."""
     lo_path = _effective_loadorder_path(loadorder_path)
-    skip_dirs = {"light_placer", "meshes", "textures", "shaders", "interface", "materials", "scripts", "sound"}
+    skip_dirs = {"light_placer", "meshes", "animations", "textures", "shaders", "interface", "materials", "scripts", "sound"}
     lo = yaml.safe_load(lo_path.read_text(encoding="utf-8")) or {}
     out: dict[str, dict[str, str]] = {}
     for entry in lo.get("plugins", []):

@@ -875,13 +875,13 @@ impl LoadedAssets {
                 let clip: AnimationClip = serde_yaml::from_str(&raw)
                     .map_err(|e| format!("Invalid anim '{vp}': {e}"))?;
                 clips.insert(clip.name.clone(), clip);
-            } else if vp.ends_with(".anim.glb") {
+            } else if vp.ends_with("/skeleton.glb") {
+                continue;
+            } else if (vp.starts_with("animations/") && vp.ends_with(".glb")) || vp.ends_with(".anim.glb") {
                 let bytes = vfs.read_bytes(vp)?;
                 let fname = Path::new(vp)
-                    .file_name()
+                    .file_stem()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .strip_suffix(".anim.glb")
                     .unwrap_or("anim");
                 let loaded = AnimationClip::from_glb_bytes(&bytes, &skeleton, false)?;
                 for mut c in loaded {
