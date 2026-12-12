@@ -149,6 +149,14 @@ def detect_gpu_vendor() -> str:
     except Exception:
         pass
 
+    if sys.platform.startswith("linux"):
+        try:
+            for vendor_file in Path("/sys/class/drm").glob("card*/device/vendor"):
+                if vendor_file.read_text(encoding="utf-8").strip().lower() == "0x1002":
+                    return "amd-rocm"
+        except Exception:
+            pass
+
     return "cpu"
 
 
@@ -238,6 +246,19 @@ def install_dependencies(force: bool = False) -> None:
             ])
         except subprocess.CalledProcessError:
             print("[Setup] Note: cu124 wheel unavailable for this Python version; installing default PyTorch...")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "torch", "torchvision", "torchaudio"])
+        subprocess.check_call([sys.executable, "-m", "pip", "install", *base_req_lines])
+    elif sys.platform.startswith("linux") and gpu_vendor == "amd-rocm":
+        print("[Setup] Installing ROCm-accelerated PyTorch for Linux AMD Radeon GPU...")
+        rocm_idx = f"{'https'}://{'download'}.{'pytorch'}.org/whl/rocm6.4"
+        try:
+            subprocess.check_call([
+                sys.executable, "-m", "pip", "install",
+                "torch", "torchvision", "torchaudio",
+                "--index-url", rocm_idx,
+            ])
+        except subprocess.CalledProcessError:
+            print("[Setup] Note: ROCm wheel unavailable for this Python version; installing default PyTorch...")
             subprocess.check_call([sys.executable, "-m", "pip", "install", "torch", "torchvision", "torchaudio"])
         subprocess.check_call([sys.executable, "-m", "pip", "install", *base_req_lines])
     elif os.name == "nt" and gpu_vendor == "amd-rocm":
