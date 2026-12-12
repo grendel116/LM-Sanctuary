@@ -2594,7 +2594,7 @@ def _uv_unwrap(positions, indices, segmenter, resolution, padding, weld_distance
     lscm_uv = _uv_param.lscm_charts_batch(
         verts_concat, uv0, gl_faces, face_pos, chart_sorted, chart_of_vert,
         vert_offsets, lscm_ids, n_charts,
-        device=comfy.model_management.get_torch_device())
+        device=torch.device("cpu") if getattr(torch.version, "hip", None) is not None else comfy.model_management.get_torch_device())
     param_done += int(lscm_ids.size)
     pbar.update_absolute(400 + (250 * param_done) // n_charts, 1000)
 
@@ -2696,7 +2696,7 @@ class UnwrapMesh(IO.ComfyNode):
     @classmethod
     def execute(cls, mesh, segmenter, resolution, padding, weld_distance):
         compute_device = comfy.model_management.get_torch_device()
-        seg_device = compute_device if segmenter == "pec" else torch.device("cpu")
+        seg_device = torch.device("cpu") if (segmenter != "pec" or getattr(torch.version, "hip", None) is not None) else compute_device
 
         is_list = isinstance(mesh.vertices, list)
         is_batched = not is_list and mesh.vertices.ndim == 3

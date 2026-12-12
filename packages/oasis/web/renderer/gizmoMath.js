@@ -244,6 +244,12 @@ export function estimateRecordLocalBounds(baseRecord) {
   if (!baseRecord) {
     return { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5], isEnvironmentShell: false };
   }
+  const rawMpath = String(baseRecord.data?.mesh_path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const cachedBounds = rawMpath && globalThis.__oasisMeshBounds ? globalThis.__oasisMeshBounds[rawMpath] : null;
+  if (cachedBounds?.min && cachedBounds?.max) {
+    const isFloorCached = rawMpath.toLowerCase().includes('floor') || String(baseRecord.editor_id || '').includes('floor');
+    return { min: [...cachedBounds.min], max: [...cachedBounds.max], isEnvironmentShell: isFloorCached };
+  }
   if (baseRecord.record_type === 'Actor') {
     return { min: [-0.35, 0.0, -0.25], max: [0.35, 1.72, 0.25], isEnvironmentShell: false };
   }
@@ -619,16 +625,19 @@ export function computeScaleDrag({
   return snapGrid ? Math.max(0.1, snapValue(raw, 0.05, true)) : Number(raw.toFixed(3));
 }
 
-export function computeDropToFloorY(pos, cellData) {
+export function computeDropToFloorY(pos, cellData, localBounds = null, scale = 1.0) {
+  let floorSurfaceY = 0.0;
   const wp = cellData?.water_pool;
   if (wp?.center && wp?.size) {
     const halfW = (wp.size[0] || 0) * 0.5;
     const halfD = (wp.size[2] || 0) * 0.5;
     if (Math.abs(pos[0] - wp.center[0]) <= halfW && Math.abs(pos[2] - wp.center[2]) <= halfD) {
-      return Number(((wp.center[1] || 0) - (wp.size[1] || 0) * 0.5).toFixed(3));
+      floorSurfaceY = (wp.center[1] || 0) - (wp.size[1] || 0) * 0.5;
     }
   }
-  return 0.0;
+  const minY = Array.isArray(localBounds?.min) ? Number(localBounds.min[1]) || 0.0 : 0.0;
+  const scl = Number(scale) || 1.0;
+  return Number((floorSurfaceY - minY * scl).toFixed(3));
 }
 
 export function buildGizmoDraws(pivotPos, gizmoMode, gizmoScale = 1.0, activeAxis = null) {

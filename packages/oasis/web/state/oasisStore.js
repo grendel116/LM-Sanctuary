@@ -1,4 +1,4 @@
-import { computeDropToFloorY } from '#oasis/renderer/gizmoMath.js';
+import { computeDropToFloorY, estimateRecordLocalBounds } from '#oasis/renderer/gizmoMath.js';
 import { createStore } from '#shell/state/store.js';
 
 const DEFAULT_EXPANDED_GROUPS = ['Actors', 'Items', 'Audio', 'Objects', 'World', 'Effects'];
@@ -854,7 +854,9 @@ export function dropSelectedRefToFloor() {
   const ref = getSelectedPlacedRef(st);
   if (!ref) return null;
   const pos = ref.position || [0, 0, 0];
-  const floorY = computeDropToFloorY(pos, cell?.data);
+  const baseRec = (st.catalog?.records || []).find((r) => r.editor_id === ref.base) || null;
+  const localBounds = baseRec ? estimateRecordLocalBounds(baseRec) : null;
+  const floorY = computeDropToFloorY(pos, cell?.data, localBounds, ref.scale ?? 1.0);
   stageCellRefPatch({
     ref_id: ref.ref_id,
     position: [pos[0], floorY, pos[2]],

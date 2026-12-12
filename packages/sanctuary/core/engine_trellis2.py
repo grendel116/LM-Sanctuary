@@ -94,7 +94,7 @@ def build_graph(image_name: str, seed: int, filename_prefix: str) -> Dict[str, A
         "decimate": {"class_type": "DecimateMesh", "inputs": {"mesh": ["remesh", 0], "target_face_count": TARGET_FACES, "placement_mode": "midpoint"}},
         "smooth": {"class_type": "MeshSmoothNormals", "inputs": {"mesh": ["decimate", 0], "crease_angle": 180.0}},
         "unwrap": {"class_type": "UnwrapMesh", "inputs": {
-            "mesh": ["smooth", 0], "segmenter": "pec", "resolution": TEXTURE_SIZE, "padding": 1, "weld_distance": 0.0002}},
+            "mesh": ["smooth", 0], "segmenter": "adaptive", "resolution": TEXTURE_SIZE, "padding": 1, "weld_distance": 0.0002}},
         "bake_color": {"class_type": "BakeTextureFromVoxel", "inputs": {
             "mesh": ["unwrap", 0], "voxel_colors": ["tex_voxel", 0], "texture_size": TEXTURE_SIZE, "reference_mesh": ["shape_mesh", 0]}},
         "bake_normal": {"class_type": "BakeNormalMapFromMesh", "inputs": {

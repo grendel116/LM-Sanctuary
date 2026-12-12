@@ -478,7 +478,7 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
 
     // Drop Floor (F) stages y = 0.0 immediately in pendingCellRefEdits (persisted on Ctrl+S)
     screenRoot.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key: 'f' }));
-    assert.equal(oasisStore.get().pendingCellRefEdits?.cushion_north?.position?.[1], 0.0);
+    assert.equal(oasisStore.get().pendingCellRefEdits?.cushion_north?.position?.[1], 0.14);
 
     // Drag-and-drop from Object Window into 3D Preview places new ref
     const viewportWrap = host.querySelector('.oasis-viewport-wrap');

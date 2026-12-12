@@ -979,10 +979,9 @@ def linear_input_act(linear, x, input_act):
     weight, bias, offload_stream = cast_bias_weight(
         linear, x, offloadable=True, compute_dtype=x.dtype, want_requant=True)
     try:
-        if not isinstance(weight, QuantizedTensor):
-            # A LoRA weight_function, or activations whose dtype differs from the
-            # weight's, make the cast hand back a dequantized tensor.
-            return torch.nn.functional.linear(INPUT_ACT_EAGER[input_act](x), weight, bias)
+        if not isinstance(weight, QuantizedTensor) or getattr(quant_ops, "ck", None) is None:
+            w_eager = weight.dequantize() if hasattr(weight, "dequantize") else weight
+            return torch.nn.functional.linear(INPUT_ACT_EAGER[input_act](x), w_eager, bias)
         qdata, scale = TensorWiseINT8Layout.get_plain_tensors(weight)
         return quant_ops.ck.int8_linear(
             x, qdata, scale, bias, x.dtype,

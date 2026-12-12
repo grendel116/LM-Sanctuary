@@ -978,7 +978,19 @@ def stop_local_server():
     _proc = None
 
     if check_local_server_status():
-        return False, "A local server is still listening on port 1234; stop it before switching to image mode."
+        if os.name == "nt":
+            try:
+                out = subprocess.check_output(["netstat", "-ano"], text=True, timeout=3)
+                pids = {line.split()[-1] for line in out.splitlines() if ":1234 " in line and "LISTENING" in line}
+                for pid in pids:
+                    if pid.isdigit() and int(pid) > 0:
+                        tlist = subprocess.check_output(["tasklist", "/FI", f"PID eq {pid}"], text=True, timeout=3)
+                        if "llama-server" in tlist.lower():
+                            subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True, timeout=3)
+            except Exception:
+                pass
+        if check_local_server_status():
+            return False, "A local server is still listening on port 1234; stop it before switching to image mode."
     return True, "Stopped"
 
 def check_local_server_status():

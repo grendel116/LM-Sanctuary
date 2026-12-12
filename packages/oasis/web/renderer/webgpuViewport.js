@@ -1676,6 +1676,13 @@ export function mountWebGpuViewport(
           positions: evaluated.positions,
           indices: evaluated.indices,
         });
+        if (key !== '__box__' && evaluated?.bounds) {
+          const mpKey = String(key).split('::')[0].replace(/\\/g, '/').replace(/^\/+/, '');
+          if (mpKey) {
+            globalThis.__oasisMeshBounds = globalThis.__oasisMeshBounds || {};
+            globalThis.__oasisMeshBounds[mpKey] = evaluated.bounds;
+          }
+        }
       };
       uploadMesh('__box__', createBoxFallback());
 
