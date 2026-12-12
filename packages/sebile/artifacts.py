@@ -891,16 +891,45 @@ def update_step_status(meta: dict[str, Any], step: int, status: str, note: str =
 
 
 def format_coding_state_block(meta: dict[str, Any] | None) -> str:
-    cs = (meta or {}).get("coding_state") or {}
-    if not isinstance(cs, dict) or not has_active_plan(meta):
+    if not isinstance(meta, dict):
         return ""
-    return (
-        "# ACTIVE IMPLEMENTATION PLAN (Persisted Across Turns)\n"
-        + format_plan_checklist(cs)
-        + '\nCall `update_plan_step(step=N, status="in_progress"|"done", note="...")` as you start and finish each step. '
-        "Resume from the first unfinished step.\n\n"
-        + str(cs.get("plan_markdown") or "")
+    cs = meta.get("coding_state") or {}
+    last_turn = meta.get("last_coding_turn") or {}
+    sections: list[str] = []
+
+    if isinstance(cs, dict) and has_active_plan(meta):
+        sections.append(
+            "## Active Implementation Plan\n"
+            + format_plan_checklist(cs)
+            + '\nCall `update_plan_step(step=N, status="in_progress"|"done", note="...")` as you start and finish each step. '
+            "Resume from the first unfinished step.\n\n"
+            + str(cs.get("plan_markdown") or "")
+        )
+
+    if isinstance(last_turn, dict) and any(
+        last_turn.get(k) for k in ("objective", "latest_direction", "technical_summary", "edited_files", "read_files")
+    ):
+        lines: list[str] = ["## Prior Coding Session State"]
+        if last_turn.get("objective"):
+            lines.append(f"- **Objective:** {last_turn['objective']}")
+        if last_turn.get("latest_direction"):
+            lines.append(f"- **Latest Direction:** {last_turn['latest_direction']}")
+        if last_turn.get("edited_files"):
+            lines.append(f"- **Edited Files:** {', '.join(last_turn['edited_files'])}")
+        if last_turn.get("read_files"):
+            lines.append(f"- **Read Files:** {', '.join(last_turn['read_files'])}")
+        if last_turn.get("technical_summary"):
+            lines.append(f"- **Summary:** {last_turn['technical_summary']}")
+        sections.append("\n".join(lines))
+
+    if not sections:
+        return ""
+
+    header = (
+        "# CODING WHITEBOARD (Persisted Across Turns)\n"
+        "You are viewing your persisted coding whiteboard—it stays hidden during casual chat and automatically re-opens whenever coding work begins or resumes.\n\n"
     )
+    return header + "\n\n".join(sections)
 
 
 def record_last_coding_turn(
