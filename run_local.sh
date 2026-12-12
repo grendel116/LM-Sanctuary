@@ -69,6 +69,24 @@ DESKTOP
     update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
 fi
 
+# 5b. Offer Fast Gecko Artifact Build if native binary is missing on Linux
+if [ "$(uname)" = "Linux" ] && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; }; then
+    HAS_GECKO=$(.venv/bin/python -c "from packages.shell.desktop import find_gecko_binary; print('1' if find_gecko_binary() else '')")
+    if [ -z "$HAS_GECKO" ]; then
+        if [ "${1:-}" = "--build-gecko" ]; then
+            shift
+            .venv/bin/python packages/browser/gecko/bootstrap_gecko.py --mode artifact
+        elif [ -t 0 ]; then
+            echo ""
+            echo "Native Sanctuary Browser (Gecko) is not built yet (currently using WebView fallback)."
+            read -r -p "Build fast Gecko artifact now (~3 mins)? [y/N] " REPLY
+            if [[ "$REPLY" =~ ^[Yy]$ ]]; then
+                .venv/bin/python packages/browser/gecko/bootstrap_gecko.py --mode artifact
+            fi
+        fi
+    fi
+fi
+
 # 6. Start LM Sanctuary (forwarding any clicked URL argument)
 echo "--- Starting LM Sanctuary ---"
 if [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ] || [ "$(uname)" = "Darwin" ]; then
