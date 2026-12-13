@@ -244,7 +244,13 @@ def export_clip_from_scene(scene: bpy.types.Scene, filepath_override: str = "") 
         "full_body": bool(action.get("oasis_full_body", True)),
         "preview_weapon": preview_weapon,
     }
-    oasis_io.write_animation_override_yaml(out_path, meta, tracks, is_override=(def_plugin != target_plugin_id))
+    oasis_io.write_animation_override_yaml(
+        out_path,
+        meta,
+        tracks,
+        is_override=(def_plugin != target_plugin_id),
+        repo_root=repo,
+    )
     return out_path, len(tracks), warnings
 
 

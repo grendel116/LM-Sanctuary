@@ -253,12 +253,42 @@ impl GameRenderer {
         let surface = instance
             .create_surface(window)
             .map_err(|e| format!("Failed to create wgpu surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .ok_or("No compatible DX12/Vulkan GPU adapter found")?;
+        let adapter = instance
+            .enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::PRIMARY)
+            .into_iter()
+            .filter(|a| a.is_surface_supported(&surface))
+            .max_by_key(|a| {
+                let info = a.get_info();
+                let dt_rank = match info.device_type {
+                    wgpu::DeviceType::DiscreteGpu => 4u8,
+                    wgpu::DeviceType::IntegratedGpu => 3,
+                    wgpu::DeviceType::VirtualGpu => 2,
+                    wgpu::DeviceType::Other => 1,
+                    wgpu::DeviceType::Cpu => 0,
+                };
+                let be_rank = match info.backend {
+                    wgpu::Backend::Vulkan | wgpu::Backend::Dx12 | wgpu::Backend::Metal => 2u8,
+                    _ => 1,
+                };
+                (dt_rank, be_rank)
+            })
+            .or_else(|| {
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                }))
+            })
+            .ok_or("No compatible DX12/Vulkan GPU adapter found")?;
+        let adapter_info = adapter.get_info();
+        eprintln!(
+            "[oasis-gpu] Selected adapter: {} ({:?}, {:?}, driver: {} {})",
+            adapter_info.name,
+            adapter_info.device_type,
+            adapter_info.backend,
+            adapter_info.driver,
+            adapter_info.driver_info
+        );
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -287,7 +317,7 @@ impl GameRenderer {
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
         };
         surface.configure(&device, &config);
 
@@ -1365,6 +1395,27 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             }
         }
 
+        // Procedural 3D crystalline energy orb for Force Pulse spell
+        let orb_mesh = oasis_core::mesh_gen::gen_force_pulse_orb_glb();
+        let orb_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("__spell_force_pulse_orb"),
+            contents: to_bytes(&orb_mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let orb_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("__spell_force_pulse_orb_idx"),
+            contents: to_bytes(&orb_mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        static_meshes.insert(
+            "__spell_force_pulse_orb".to_string(),
+            GpuMeshBuf {
+                vbuf: orb_vbuf,
+                ibuf: orb_ibuf,
+                index_count: orb_mesh.indices.len() as u32,
+            },
+        );
+
         // Unit box for water pool surface
         let box_verts = [
             GlbVertex { pos: [-0.5, 0.5, -0.5], norm: [0.0, 1.0, 0.0], ..Default::default() },
@@ -1544,6 +1595,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             tile: usize,
             lvp: [f32; 16],
             source_ref_id: Option<String>,
+            light_pos: [f32; 3],
+            light_radius: f32,
         }
         let mut light_floats: Vec<f32> = Vec::new();
         let mut shadow_casters: Vec<ShadowCasterTile> = Vec::new();
@@ -1591,6 +1644,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         tile: first_tile,
                         lvp,
                         source_ref_id: src_ref,
+                        light_pos: l.position,
+                        light_radius: l.radius_m,
                     });
                     (first_tile as f32, lvp)
                 } else {
@@ -1599,6 +1654,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             tile: first_tile + face,
                             lvp,
                             source_ref_id: src_ref.clone(),
+                            light_pos: l.position,
+                            light_radius: l.radius_m,
                         });
                     }
                     (first_tile as f32, [0.0; 16])
@@ -1631,6 +1688,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             ref_id: Option<String>,
             is_transparent: bool,
             shadow_only: bool,
+            world_pos: [f32; 3],
+            bound_radius: f32,
         }
         let mut inst_floats: Vec<f32> = Vec::new();
         let mut palette_floats: Vec<f32> = Vec::new();
@@ -1655,6 +1714,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 ref_id: None,
                 is_transparent: true,
                 shadow_only: false,
+                world_pos: wp.center,
+                bound_radius: wp.size[0].max(wp.size[2]) * 0.5,
             });
         }
 
@@ -1709,17 +1770,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 let model =
                     mat4_model(ent.position, ent.rotation_deg[1], [ent.scale, ent.scale, ent.scale]);
                 let wing_amp = (ent.target_exotic_boost / 2.6).clamp(0.0, 1.0);
-                let wing_beat = 0.5 + 0.5 * (session.time_s * std::f32::consts::TAU * 1.4).sin();
-                let wing_pulse = wing_amp * wing_beat;
-                let wing_model = mat4_model(
-                    ent.position,
-                    ent.rotation_deg[1],
-                    [
-                        ent.scale * (1.0 + 0.22 * wing_pulse),
-                        ent.scale * (1.0 + 0.08 * wing_pulse),
-                        ent.scale,
-                    ],
-                );
+                let wing_glow_wave = 0.5 + 0.5 * (session.time_s * std::f32::consts::TAU * 1.6).sin();
+                let wing_pulse = wing_amp * (0.35 + 0.65 * wing_glow_wave);
+                let wing_model = model;
 
                 for (part_name, vpath) in &ent.body_meshes {
                     let key = format!("{}::{}", ent.ref_id, vpath);
@@ -1730,12 +1783,60 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         part_name.as_str(),
                         "head" | "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair" | "ears"
                     );
-                    let part_spec = ent.actor_parts.get(part_name);
+                    let part_spec = ent.actor_parts.get(part_name).or_else(|| {
+                        if is_head_part
+                            && !matches!(
+                                part_name.as_str(),
+                                "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair"
+                            )
+                        {
+                            ent.actor_parts.get("body")
+                        } else {
+                            None
+                        }
+                    });
+                    let p_mat = part_spec.map(|spec| {
+                        oasis_sim::synthesize_part_material(
+                            spec,
+                            &session.world.elements,
+                            ent.material.temperature_k,
+                        )
+                    });
+                    let has_ex = part_spec.is_some_and(|spec| {
+                        spec.material_mg.contains_key("Ex") || spec.surface_coat_mg.contains_key("Ex")
+                    });
+                    let has_sulfur = part_spec.is_some_and(|spec| {
+                        spec.material_mg.contains_key("S") || spec.surface_coat_mg.contains_key("S")
+                    });
+                    let has_h2o = part_spec.is_some_and(|spec| {
+                        spec.material_mg.contains_key("H2O") || spec.surface_coat_mg.contains_key("H2O")
+                    });
                     let part_skin_key = format!("{}::{}", ent.ref_id, part_name);
                     let has_part_maps = self.actor_skin_bgs.contains_key(&part_skin_key);
-                    let (albedo, metallic, rough, subsurf, flux, thin_film, is_wing, mat_class, use_tex) =
-                        match part_name.as_str() {
-                            "eyes" => (
+                    let is_wing_part = has_ex || part_name == "wings";
+                    let is_hair_part =
+                        (!has_h2o && has_sulfur) || matches!(part_name.as_str(), "hair" | "facial_hair" | "brows");
+                    let is_eye_part = part_name == "eyes";
+                    let is_lash_part = part_name == "lashes";
+                    let (albedo, metallic, rough, subsurf, flux, thin_film, is_wing, mat_class, use_tex, p_glint, p_elem_ratios) =
+                        if is_wing_part {
+                            let m = p_mat.unwrap_or(ent.material);
+                            (
+                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or(m.base_albedo_rgb),
+                                m.metallic.max(0.18),
+                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.min(0.22)),
+                                m.subsurface.max(0.32),
+                                (m.exotic_flux.max(ent.material.exotic_flux) + wing_pulse * 0.75).min(1.35),
+                                m.thin_film_iridescence.max(0.85),
+                                1.0,
+                                0.0,
+                                if has_part_maps { 1.0 } else { 0.0 },
+                                0.0,
+                                [0.0, 0.0, 0.0, 0.0],
+                            )
+                        } else if is_eye_part {
+                            let m = p_mat.unwrap_or(ent.material);
+                            (
                                 part_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
                                 0.0,
                                 part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.05),
@@ -1745,8 +1846,12 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 0.0,
                                 0.0,
                                 if has_part_maps { 1.0 } else { 0.0 },
-                            ),
-                            "lashes" => (
+                                0.0,
+                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                            )
+                        } else if is_lash_part {
+                            let m = p_mat.unwrap_or_default();
+                            (
                                 part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.020, 0.014, 0.035] } else { [0.015, 0.010, 0.008] }),
                                 0.0,
                                 part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.40),
@@ -1755,20 +1860,28 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 0.0,
                                 0.0,
                                 0.0,
+                                if has_part_maps { 1.0 } else { 0.0 },
                                 0.0,
-                            ),
-                            "hair" | "facial_hair" | "brows" => (
+                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                            )
+                        } else if is_hair_part {
+                            let m = p_mat.unwrap_or(ent.material);
+                            (
                                 part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.74, 0.80, 0.94] } else { [0.055, 0.025, 0.012] }),
                                 0.0,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.36),
-                                0.22,
+                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.28, 0.48)),
+                                m.subsurface.max(0.22),
                                 0.0,
                                 0.0,
                                 0.0,
                                 2.0,
                                 if has_part_maps { 1.0 } else { 0.0 },
-                            ),
-                            "mouth" => (
+                                0.0,
+                                [0.0, 0.0, m.fiber_ratio, 0.0],
+                            )
+                        } else if part_name == "mouth" {
+                            let m = p_mat.unwrap_or(ent.material);
+                            (
                                 part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.54, 0.16, 0.22] } else { [0.38, 0.16, 0.14] }),
                                 0.0,
                                 part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.32),
@@ -1777,34 +1890,29 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 0.0,
                                 0.0,
                                 1.0,
+                                if has_part_maps { 1.0 } else { 0.0 },
                                 0.0,
-                            ),
-                            "wings" => (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or([0.72, 0.42, 0.98]),
-                                0.20,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.14),
-                                0.3,
-                                (ent.material.exotic_flux + wing_pulse * 3.0).min(5.0),
-                                0.95,
-                                1.0,
-                                0.0,
-                                0.0,
-                            ),
-                            _ => (
+                                [m.organic_ratio.max(0.8), 0.0, 0.0, 0.0],
+                            )
+                        } else {
+                            let m = p_mat.unwrap_or(ent.material);
+                            (
                                 part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.98, 0.88, 0.86] } else { [0.94, 0.82, 0.76] }),
-                                0.0,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.42),
-                                0.65,
+                                m.metallic,
+                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.32, 0.52)),
+                                m.subsurface.max(0.58),
                                 0.0,
                                 0.0,
                                 0.0,
                                 1.0,
                                 if has_part_maps || ent.skin_albedo_path.is_some() { 1.0 } else { 0.0 },
-                            ),
+                                m.glint_density,
+                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                            )
                         };
 
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                    inst_floats.extend_from_slice(if part_name == "wings" { &wing_model } else { &model });
+                    inst_floats.extend_from_slice(if is_wing_part { &wing_model } else { &model });
                     inst_floats.extend_from_slice(&[albedo[0], albedo[1], albedo[2], metallic]);
                     inst_floats.extend_from_slice(&[rough, subsurf, ent.material.temperature_k, flux]);
                     inst_floats.extend_from_slice(&[
@@ -1813,21 +1921,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         ent.material.oil_coat_ratio,
                         ent.material.char_ratio,
                     ]);
-                    inst_floats.extend_from_slice(&[thin_film, 0.4, 0.0, is_wing]);
+                    inst_floats.extend_from_slice(&[thin_film, p_glint, 0.0, is_wing]);
                     inst_floats.extend_from_slice(&[mat_class, palette_offset, use_tex, 0.24]);
-                    inst_floats.extend_from_slice(&[
-                        ent.material.organic_ratio,
-                        ent.material.mineral_ratio,
-                        ent.material.fiber_ratio,
-                        ent.material.fluid_ratio,
-                    ]);
+                    inst_floats.extend_from_slice(&p_elem_ratios);
                     draws.push(DrawItem {
                         mesh_key: Some(key),
                         inst_idx: idx,
                         skin_ref_id: Some(if has_part_maps { part_skin_key } else { ent.ref_id.clone() }),
                         ref_id: Some(ent.ref_id.clone()),
-                        is_transparent: part_name == "wings",
+                        is_transparent: is_wing_part,
                         shadow_only: hide_player_head && is_head_part,
+                        world_pos: ent.position,
+                        bound_radius: 1.8 * ent.scale,
                     });
                 }
                 if is_player && session.player_wearing_wrap {
@@ -1848,6 +1953,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             ref_id: Some("worn_silk_wrap".to_string()),
                             is_transparent: false,
                             shadow_only: false,
+                            world_pos: ent.position,
+                            bound_radius: 1.2 * ent.scale,
                         });
                     }
                 }
@@ -1870,12 +1977,14 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 ref_id: Some(format!("equipped_{}", ed.ref_id)),
                                 is_transparent: false,
                                 shadow_only: false,
+                                world_pos: ent.position,
+                                bound_radius: 1.8 * ent.scale,
                             });
                         }
                     }
                     for (oi, orb) in session.actor_spell_orbs.iter().enumerate() {
                         let phase = session.time_s * 3.4 + (oi as f32) * 1.57;
-                        let s = 0.14 + 0.018 * phase.sin();
+                        let s = (0.14 + 0.018 * phase.sin()) * (1.0 + 0.45 * orb.pulse);
                         let rq = oasis_core::skeleton::quat_from_euler_xyz_deg([
                             25.0 * phase.cos(),
                             session.time_s * 140.0,
@@ -1885,18 +1994,20 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         let m = mat4_model_quat(orb.pos, rq, [s, s, s]);
                         inst_floats.extend_from_slice(&m);
                         inst_floats.extend_from_slice(&[0.42, 0.88, 1.0, 0.0]);
-                        inst_floats.extend_from_slice(&[0.14, 0.35, 620.0, 3.1]);
+                        inst_floats.extend_from_slice(&[0.14, 0.35, 620.0, 3.1 + 1.8 * orb.pulse]);
                         inst_floats.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
                         inst_floats.extend_from_slice(&[0.65, 0.3, 0.0, 0.0]);
                         inst_floats.extend_from_slice(&[0.0, -1.0, 0.0, 0.04]);
                         inst_floats.extend_from_slice(&[0.0, 0.0, 0.0, 1.0]);
                         draws.push(DrawItem {
-                            mesh_key: None,
+                            mesh_key: Some("__spell_force_pulse_orb".to_string()),
                             inst_idx: idx,
                             skin_ref_id: None,
                             ref_id: Some(format!("equipped_spell_{:?}", orb.hand)),
                             is_transparent: true,
                             shadow_only: false,
+                            world_pos: orb.pos,
+                            bound_radius: 0.5,
                         });
                     }
                 }
@@ -1974,6 +2085,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         ref_id: Some(ent.ref_id.clone()),
                         is_transparent: false,
                         shadow_only: false,
+                        world_pos: draw_pos,
+                        bound_radius: ent.dimensions_m[0].max(ent.dimensions_m[1]).max(ent.dimensions_m[2]) * 0.75 * ent.scale,
                     });
                 }
             }
@@ -2004,6 +2117,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     ref_id: None,
                     is_transparent: true,
                     shadow_only: false,
+                    world_pos: pos,
+                    bound_radius: 0.5,
                 });
             };
             let core_s = burst.scale
@@ -2056,6 +2171,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     ref_id: None,
                     is_transparent: false,
                     shadow_only: false,
+                    world_pos: p,
+                    bound_radius: 0.5,
                 });
             };
             push_part(pos, [0.012, 0.012, 0.68], [0.55, 0.36, 0.18], 0.0, 0.0);
@@ -2152,24 +2269,20 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 label: Some("oasis_frame_enc"),
             });
 
-        // 1. Shadow Atlas pass
-        for (i, caster) in shadow_casters.iter().enumerate() {
-            let dyn_offset = (caster.tile * 256) as u32;
+        // 1. Single-pass Shadow Atlas pass with per-light radius culling
+        for caster in &shadow_casters {
+            let dyn_offset = (caster.tile * 256) as u64;
             self.queue
-                .write_buffer(&self.shadow_uniform_buf, dyn_offset as u64, to_bytes(&caster.lvp));
-            let tx = ((caster.tile as u32 % SHADOW_ATLAS_COLUMNS) * SHADOW_TILE_SIZE) as f32;
-            let ty = ((caster.tile as u32 / SHADOW_ATLAS_COLUMNS) * SHADOW_TILE_SIZE) as f32;
+                .write_buffer(&self.shadow_uniform_buf, dyn_offset, to_bytes(&caster.lvp));
+        }
+        if !shadow_casters.is_empty() {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("oasis_shadow_tile"),
+                label: Some("oasis_shadow_atlas_pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.shadow_atlas_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: if i == 0 {
-                            wgpu::LoadOp::Clear(1.0)
-                        } else {
-                            wgpu::LoadOp::Load
-                        },
+                        load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -2177,27 +2290,39 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            spass.set_viewport(tx, ty, SHADOW_TILE_SIZE as f32, SHADOW_TILE_SIZE as f32, 0.0, 1.0);
-            spass.set_scissor_rect(
-                tx as u32,
-                ty as u32,
-                SHADOW_TILE_SIZE,
-                SHADOW_TILE_SIZE,
-            );
             spass.set_pipeline(&self.shadow_pipeline);
-            spass.set_bind_group(0, &self.shadow_bg, &[dyn_offset]);
-            for d in &draws {
-                if d.is_transparent {
-                    continue;
-                }
-                if caster.source_ref_id.is_some() && d.ref_id == caster.source_ref_id {
-                    continue;
-                }
-                if let Some(k) = &d.mesh_key {
-                    if let Some(gm) = self.static_meshes.get(k) {
-                        spass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                        spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        spass.draw_indexed(0..gm.index_count, 0, d.inst_idx..(d.inst_idx + 1));
+            for caster in &shadow_casters {
+                let dyn_offset = (caster.tile * 256) as u32;
+                let tx = ((caster.tile as u32 % SHADOW_ATLAS_COLUMNS) * SHADOW_TILE_SIZE) as f32;
+                let ty = ((caster.tile as u32 / SHADOW_ATLAS_COLUMNS) * SHADOW_TILE_SIZE) as f32;
+                spass.set_viewport(tx, ty, SHADOW_TILE_SIZE as f32, SHADOW_TILE_SIZE as f32, 0.0, 1.0);
+                spass.set_scissor_rect(
+                    tx as u32,
+                    ty as u32,
+                    SHADOW_TILE_SIZE,
+                    SHADOW_TILE_SIZE,
+                );
+                spass.set_bind_group(0, &self.shadow_bg, &[dyn_offset]);
+                for d in &draws {
+                    if d.is_transparent {
+                        continue;
+                    }
+                    if caster.source_ref_id.is_some() && d.ref_id == caster.source_ref_id {
+                        continue;
+                    }
+                    let dx = d.world_pos[0] - caster.light_pos[0];
+                    let dy = d.world_pos[1] - caster.light_pos[1];
+                    let dz = d.world_pos[2] - caster.light_pos[2];
+                    let max_r = caster.light_radius + d.bound_radius;
+                    if dx * dx + dy * dy + dz * dz > max_r * max_r {
+                        continue;
+                    }
+                    if let Some(k) = &d.mesh_key {
+                        if let Some(gm) = self.static_meshes.get(k) {
+                            spass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                            spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            spass.draw_indexed(0..gm.index_count, 0, d.inst_idx..(d.inst_idx + 1));
+                        }
                     }
                 }
             }

@@ -7,8 +7,6 @@ import math
 import struct
 from typing import Any
 
-import yaml
-
 _GLB_MAGIC = 0x46546C67
 _GLB_VERSION = 2
 _CHUNK_JSON = 0x4E4F534A
@@ -288,8 +286,14 @@ def normalize_tracks_payload(raw_tracks: dict[str, Any], skel_def: dict[str, Any
     return out
 
 
-def read_animation_form_tracks(rec: dict[str, Any], resolve_vfs_fn) -> dict[str, Any]:
-    skel_def = load_skeleton_def(resolve_vfs_fn)
+def read_animation_form_tracks(
+    rec: dict[str, Any],
+    resolve_vfs_fn,
+    *,
+    skel_def: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if skel_def is None:
+        skel_def = load_skeleton_def(resolve_vfs_fn)
     data = rec.get("data") or {}
     inline_tracks = data.get("tracks") or {}
     duration_s = float(data.get("duration_s") or 0.6)
@@ -318,20 +322,6 @@ def read_animation_form_tracks(rec: dict[str, Any], resolve_vfs_fn) -> dict[str,
         disk = resolve_vfs_fn(clip_path)
         if disk is None or not disk.is_file():
             raise FileNotFoundError(f"Animation clip_path '{clip_path}' not found in VFS")
-        if clip_path.endswith(".anim.yaml"):
-            parsed = yaml.safe_load(disk.read_text(encoding="utf-8")) or {}
-            tracks = normalize_tracks_payload(parsed.get("tracks") or {}, skel_def)
-            dur = float(parsed.get("duration_s") or duration_s)
-            return {
-                "clip_name": data.get("clip_name") or parsed.get("name") or "",
-                "category": data.get("category") or "Custom",
-                "duration_s": round(dur, 4),
-                "looping": looping,
-                "full_body": bool(data.get("full_body", False)),
-                "preview_weapon": data.get("preview_weapon"),
-                "clip_path": clip_path,
-                "tracks": tracks,
-            }
         if clip_path.endswith(".glb"):
             dur, _loop_opt, tracks = parse_animation_glb_bytes(disk.read_bytes(), skel_def)
             return {

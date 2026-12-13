@@ -1,20 +1,23 @@
 ---
 name: multi-agent-workflow
 title: Multi-Agent Swarm & Staged Workflows
-description: Coordinate parallel or staged multi-agent software engineering using Sebile ProgramPayload workers, shared Markdown boards, and git worktrees.
+description: Coordinate parallel or staged multi-agent software engineering using Sebile ProgramPayload workers, compact boards, and git worktrees.
 triggers: [swarm, subagent, parallel, workflow, pipeline, fan out, multi-agent, researcher, implementer, verifier, worktree]
 ---
 # Multi-Agent Swarm & Staged Workflows
 
-Orchestrate complex multi-file tasks across specialized Sebile `ProgramPayload` workers without proprietary sidecar daemons:
+Orchestrate multi-file tasks across Sebile `ProgramPayload` workers without sidecar daemons:
 
 ## 1. Subagent Roles & Energy Tiering
-- **`researcher`** *(Fast Green Tier — `glm-5.3-flash`)*: Read-only codebase investigation, symbol tracing, `git log`/`git diff` analysis. Spawn multiple `researcher` tasks in parallel when surveying independent subsystems.
-- **`implementer`** *(Deep Green Tier — `glm-5.3`)*: Minimal, root-code-focused file edits and targeted module builds.
-- **`verifier`** *(Fast Green Tier — `glm-5.3-flash`)*: Independent post-edit verification (`git diff` review, unit/integration test runs, linter checks) with fresh eyes.
+- **`researcher`** *(Fast Green Tier — `glm-5.3-flash`)*: Read-only investigation via narrow `search_code` and bounded `start_line`/`end_line` reads (never whole-file dumps). Fan out in parallel across independent subsystems.
+- **`implementer`** *(Deep Green Tier — `glm-5.3`)*: Minimal root-code edits along the YAGNI ladder (`stdlib -> native -> repo helper -> minimum block`). Keep safety carve-outs (auth, validation, `.kdbx` vault checks, loud errors) 100% intact.
+- **`verifier`** *(Fast Green Tier — `glm-5.3-flash`)*: Independent post-edit verification via single-file targeted tests and non-repeating `git diff` checks.
 
 ## 2. Staged Pipeline Pattern
-1. **Track**: Create a crisp checklist with `task_tracker` before multi-step work so Sanctuary displays live progress in chat.
-2. **Explore -> Edit -> Verify**: Delegate broad discovery to `researcher`, synthesize the concrete root-code plan, apply consolidated edits directly or via `implementer`, then invoke `verifier` to confirm tests pass cleanly.
-3. **Shared Coordination Board (Optional for Large Epics)**: When coordinating 3+ subagent slices, maintain `data/tmp/artifacts/board.md` with slice ownership, interface contracts, and status (`[ ]` / `[x]`) so every worker reads a single source of truth.
-4. **Parallel Edit Isolation**: Never have two `implementer` subagents edit overlapping files in the same working tree simultaneously. Either partition strictly disjoint file sets or create temporary `git worktree` branches and merge after `verifier` passes.
+1. **Track**: Create a crisp checklist with `task_tracker` before multi-step work.
+2. **Explore -> Edit -> Verify**: Fan out `researcher`, synthesize root-code plan, apply minimal edits via `implementer`, then run `verifier`.
+3. **Compact Coordination Board (3+ Slices)**: Maintain `data/tmp/scratch/board.md` (inside `SCRATCH_DIR`, never `packages/`) using compact JSON/ESON rows (`{"id":"...","owner":"...","files":[...],"status":"open|done"}`).
+4. **Parallel Edit Isolation**: Partition strictly disjoint file sets or use temporary `git worktree` branches; merge only after `verifier` passes.
+
+## 3. Compact Handoff Protocol
+- Emit strictly minified JSON (`{"id":"...","n":1,"summary":"..."}`) or ESON (`!eson/1`) between `spawn_subagent` workers and `SebileScheduler` worktrees—zero narrative prose.

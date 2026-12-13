@@ -5,7 +5,6 @@ pub mod glb_mesh;
 pub mod mesh_gen;
 pub mod opak;
 pub mod particles;
-pub mod pools;
 pub mod reactions;
 pub mod records;
 pub mod scripts;

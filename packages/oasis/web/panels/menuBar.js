@@ -60,7 +60,6 @@ function buildMenus(state, actions) {
       id: 'world',
       label: 'World',
       items: [
-        { label: 'Resource Pools (Δmass = 0 mg)...', onSelect: actions.openPools },
         { label: 'Element Table (18 Primitives)...', onSelect: actions.openElements },
         { type: 'sep' },
         { label: 'Active Cell Properties...', onSelect: actions.inspectActiveCell },

@@ -1,10 +1,13 @@
-// Warm Hands at Flame
-fn on_init(ctx) {
-    ctx.add_activator(#{
-        id: ctx.param("id", "warm_hands"),
-        kind: "interact",
-        prompt: ctx.param("prompt", "Warm Hands at Flame"),
-        offset: ctx.param("offset", [0.0, 0.40, 0.0]),
+// Warm Hands at Brazier Flame
+fn on_tick(ctx) {
+    if ctx.get("heat_lit") != true {
+        return;
+    }
+    ctx.set("warm_hands_aura", #{
+        radius_m: ctx.param("radius_m", 1.25),
+        heat_gain_k_per_s: ctx.param("heat_gain_k_per_s", 0.35),
+        dry_rate_per_s: ctx.param("dry_rate_per_s", 0.08),
+        max_temp_k: ctx.param("max_temp_k", 311.0),
     });
 }
 

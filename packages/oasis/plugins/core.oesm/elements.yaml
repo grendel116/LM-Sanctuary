@@ -1,23 +1,4 @@
 schema_version: 1
-genesis_ambient_kg:
-  Fe: 50000
-  Cu: 20000
-  Al: 30000
-  Ti: 10000
-  Au: 2000
-  Ag: 5000
-  C: 40000
-  Si: 150000
-  H2O: 500000
-  Bio: 50000
-  HC: 25000
-  O2: 80000
-  Ca: 60000
-  AlSi: 200000
-  NaCl: 15000
-  S: 10000
-  Iso: 1000
-  Ex: 500
 elements:
   - index: 0
     symbol: "Fe"

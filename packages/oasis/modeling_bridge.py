@@ -22,7 +22,6 @@ _MANAGED_PROCS: dict[str, subprocess.Popen[Any]] = {}
 
 _SERVICE_SPECS: dict[str, dict[str, str]] = {
     "blender_mcp": {"env": "BLENDER_MCP_URL", "default_url": "http://127.0.0.1:9191/", "subdir": "blender_mcp"},
-    "newera_3d": {"env": "NEWERA_MCP_URL", "default_url": "http://127.0.0.1:7878/mcp", "subdir": "3d-new-era-ai"},
     "terrain_studio": {"env": "TERRAIN_STUDIO_URL", "default_url": "http://127.0.0.1:5179", "subdir": "terrain-studio"},
 }
 
@@ -53,30 +52,7 @@ def _tcp_reachable(host: str, port: int, timeout_s: float = 0.15) -> bool:
         return False
 
 
-def _detect_newera_exe() -> Path | None:
-    env_exe = os.getenv("NEWERA_3D_EXE", "").strip()
-    if env_exe and Path(env_exe).is_file():
-        return Path(env_exe)
-    for cmd in ("3d-new-era-ai", "new-era-3d"):
-        found = shutil.which(cmd)
-        if found and Path(found).is_file():
-            return Path(found)
-    tools_sub = get_tools_dir() / "3d-new-era-ai"
-    if tools_sub.is_dir():
-        for exe in sorted(tools_sub.glob("*.exe")):
-            return exe
-    local_app = Path(os.getenv("LOCALAPPDATA", ""))
-    for pat in ("3D New Era AI/*.exe", "Programs/3D New Era AI/*.exe"):
-        if local_app.is_dir():
-            matches = sorted(local_app.glob(pat))
-            if matches:
-                return matches[0]
-    return None
-
-
 def _is_installed(name: str) -> bool:
-    if name == "newera_3d":
-        return _detect_newera_exe() is not None
     return (get_tools_dir() / _SERVICE_SPECS[name]["subdir"]).is_dir()
 
 
@@ -142,7 +118,7 @@ def probe_modeling_services(timeout_s: float = 0.15) -> dict[str, Any]:
 def get_active_mcp_servers(timeout_s: float = 0.15) -> dict[str, dict[str, Any]]:
     """Return MCP server config entries for currently reachable 3D HTTP MCP servers."""
     active: dict[str, dict[str, Any]] = {}
-    for name in ("blender_mcp", "newera_3d"):
+    for name in ("blender_mcp",):
         url = _service_url(name)
         host, port = _parse_host_port(url)
         if _tcp_reachable(host, port, timeout_s=timeout_s):
@@ -229,15 +205,7 @@ def start_service(name: str, *, with_blender: bool = False, headless: bool = Fal
             pid = _spawn_managed(name, cmd, cwd=service_dir)
             return {"ok": True, "service": name, "url": url, "pid": pid}
 
-        # name == "newera_3d"
-        exe = _detect_newera_exe()
-        if not exe:
-            raise FileNotFoundError(
-                "3D New Era AI executable not found. Install from https://github.com/leandrodaf/3d-new-era-ai/releases "
-                f"into '{service_dir}' or set NEWERA_3D_EXE."
-            )
-        pid = _spawn_managed(name, [str(exe)], cwd=exe.parent)
-        return {"ok": True, "service": name, "url": url, "pid": pid}
+        raise ValueError(f"Unsupported modeling service '{name}'")
 
 
 def stop_service(name: str) -> dict[str, Any]:

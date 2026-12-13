@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installMockDom } from '#mocks/mockDom.js';
-import { mountOasisScreen } from '#oasis/app/oasis.js';
+import { createPreviewSelectRefHandler, mountOasisScreen } from '#oasis/app/oasis.js';
 import { renderCellView } from '#oasis/panels/cellView.js';
 import { renderObjectPreviewDrawer } from '#oasis/panels/objectPreviewDrawer.js';
 import { pickPlacedRef, pickRenderedDraw } from '#oasis/renderer/gizmoMath.js';
@@ -281,7 +281,6 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
         ],
         plugins: [],
         vfs_assets: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
@@ -322,15 +321,6 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
         vfs_assets: [
           { virtual_path: 'meshes/furniture/plush_cushion.glb', winning_plugin: 'core', overridden_plugins: [], byte_len: 4096 },
         ],
-        pools: {
-          audit: {
-            all_conserved: true,
-            total_delta_mg: 0,
-            elements: [
-              { symbol: 'Fe', ambient_mg: 50000000, build_mg: 0, bound_mg: 0, waste_mg: 0, delta_mg: 0 },
-            ],
-          },
-        },
         records: [
           {
             form_id: '0x01000100',
@@ -454,10 +444,11 @@ test('Oasis Builder 3-window layout fixes tree collapse, adds dropdown menus, ic
     cushionRow.dispatchEvent(new Event('dblclick', { bubbles: true }));
     assert.equal(oasisStore.get().cameraCommand?.type, 'center');
 
-    // 5. Resource Pools icon-only button opens centered modal without hiding 3D Preview or Cell View
-    host.querySelector('[data-oasis-tab="pools"]').click();
+    // 5. Element Table icon-only button opens centered modal without hiding 3D Preview or Cell View
+    assert.equal(host.querySelector('[data-oasis-tab="pools"]'), null);
+    host.querySelector('[data-oasis-tab="elements"]').click();
     assert.equal(modal.open, true);
-    assert.ok(modal.textContent.includes('Resource Pools: Δmass = 0 mg (CONSERVED)'));
+    assert.ok(modal.textContent.includes('1 primitives registered in core.oesm/elements.yaml'));
     assert.equal(host.querySelector('.oasis-render-pane').hidden, false);
     assert.equal(host.querySelector('.oasis-cell-pane').hidden, false);
     modal.querySelector('[data-ck-action="close-modal"]').click();
@@ -908,7 +899,7 @@ test('pickRenderedDraw and pickPlacedRef hit centered props, pillars, actors, an
     oasisStore.set({
       status: 'ready',
       refFilter: 'nonmatching_filter',
-      catalog: { records, plugins: [], vfs_assets: [], pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } } },
+      catalog: { records, plugins: [], vfs_assets: [] },
     });
     // Clicking Cell View row after clearing filter (or calling select via row) selects both refId and Editor ID
     oasisStore.set({ refFilter: '' });
@@ -978,7 +969,6 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
             ],
             elements: [{ symbol: 'AlSi' }],
             vfs_assets: [{ virtual_path: 'meshes/furniture/plush_cushion.glb' }],
-            pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
@@ -1001,7 +991,6 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
             ],
             elements: [{ symbol: 'AlSi' }],
             vfs_assets: [{ virtual_path: 'meshes/furniture/plush_cushion.glb' }],
-            pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
@@ -1014,7 +1003,6 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
             records: baseRecords.filter((r) => r.editor_id !== body.editor_id),
             elements: [{ symbol: 'AlSi' }],
             vfs_assets: [{ virtual_path: 'meshes/furniture/plush_cushion.glb' }],
-            pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
@@ -1036,7 +1024,6 @@ test('Object Window right-click context menu supports New, Copy, and Delete via 
         elements: [{ symbol: 'AlSi' }],
         vfs_assets: [{ virtual_path: 'meshes/furniture/plush_cushion.glb' }],
         plugins: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       },
     });
 
@@ -1203,7 +1190,6 @@ test('Object Forge drawer supports physical Objects and separate Light+Heat Form
         elements: [{ symbol: 'Fe' }],
         vfs_assets: [],
         plugins: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       },
     });
 
@@ -1300,7 +1286,6 @@ test('Oasis Builder manual compile shows progress bar and save actions show feed
         ],
         plugins: [],
         vfs_assets: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
@@ -1376,7 +1361,6 @@ test('File > Reload Oasis recompiles with export_blends, refreshes the catalog, 
         records: [{ editor_id: 'core:test_object', record_type: 'Object', data: {} }],
         plugins: [],
         vfs_assets: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
@@ -1437,7 +1421,6 @@ test('Data (Plugins & VFS) modal manages enable/disable, Set Active, load order 
           ],
           records: [],
           vfs_assets: [],
-          pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
@@ -1461,7 +1444,6 @@ test('Data (Plugins & VFS) modal manages enable/disable, Set Active, load order 
         ],
         records: [],
         vfs_assets: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       },
     });
 
@@ -1553,32 +1535,6 @@ test('Animation Playback bar renders read-only transport, actor/weapon selectors
 
   host.querySelector('[data-ck-action="anim-open-dcc"]').click();
   assert.deepEqual(dccOpens, [editorId]);
-});
-
-test('Object Forge sends a model prompt through the TRELLIS.2 forge', () => {
-  const dom = installMockDom();
-  const host = dom.document.createElement('div');
-  const requests = [];
-  renderObjectPreviewDrawer(host, {
-    state: { previewMode: 'object', objectForgeOpen: true, forge3d: {} },
-    targetRecord: {
-      editor_id: 'core:object_test_pillar',
-      record_type: 'Object',
-      data: { display_name: 'Test Pillar', dimensions_m: [1, 2, 1], mesh_path: 'meshes/test.glb' },
-    },
-    onGenerateModel: (payload) => requests.push(payload),
-  });
-
-  host.querySelector('[data-ck-action="forge-generate-model"]').click();
-  const prompt = host.querySelector('[data-forge-field="model_prompt"]');
-  assert.ok(prompt);
-  prompt.value = 'Seven-prism volcanic basalt with a broken crown';
-  const sendBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Generate 3D');
-  sendBtn.click();
-  assert.deepEqual(requests, [{
-    editor_id: 'core:object_test_pillar',
-    prompt: 'Seven-prism volcanic basalt with a broken crown',
-  }]);
 });
 
 test('Animation Forms appear in Object Window, drive 3D skinning palette, and support live editing, L/R mirror, and staging save', async () => {
@@ -1680,7 +1636,6 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
           records: catalogRecords,
           plugins: [],
           vfs_assets: [],
-          pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
@@ -1705,7 +1660,6 @@ test('Animation Forms appear in Object Window, drive 3D skinning palette, and su
         elements: [{ symbol: 'Fe' }],
         vfs_assets: [],
         plugins: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       },
     });
 
@@ -1811,7 +1765,6 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
           elements: [],
           vfs_assets: [],
           plugins: [],
-          pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
@@ -1829,7 +1782,6 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
           elements: [],
           vfs_assets: [],
           plugins: [],
-          pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
@@ -1853,7 +1805,6 @@ test('Base Form Properties supports manual JSON editing, Revert Override, and Se
         elements: [],
         vfs_assets: [],
         plugins: [],
-        pools: { audit: { all_conserved: true, total_delta_mg: 0, elements: [] } },
       },
     });
 
@@ -2184,7 +2135,6 @@ test('Oasis Builder World menu opens Modeling Pipeline modal', async () => {
             dcc_exe_path: 'C:/Blender/blender.exe',
             services: {
               blender_mcp: { url: 'http://127.0.0.1:9191/mcp', reachable: false, installed: true },
-              newera_3d: { url: 'http://127.0.0.1:7878/mcp', reachable: false, installed: false },
               terrain_studio: { url: 'http://127.0.0.1:5179', reachable: false, installed: true },
             },
           }),
@@ -2212,4 +2162,161 @@ test('Oasis Builder World menu opens Modeling Pipeline modal', async () => {
     resetOasisStoreForTests();
     handle.destroy();
   }
+});
+
+test('Cell View poses placed Actor refs by posture and Attached Scripts modal renders merged ref scripts', async () => {
+  const { collectPreviewDraws } = await import('#oasis/renderer/webgpuViewport.js');
+  const { openObjectScriptsModal } = await import('#oasis/state/oasisStore.js');
+  const { syncCkModalDialog } = await import('#oasis/panels/ckModalDialogs.js');
+
+  const skelDef = {
+    schema_version: 1,
+    bones: [
+      { name: 'Root', parent: null, rest_pos: [0, 0, 0] },
+      { name: 'Pelvis', parent: 'Root', rest_pos: [0, 0.92, 0] },
+      { name: 'Thigh.L', parent: 'Pelvis', rest_pos: [0.1, -0.05, 0] },
+    ],
+  };
+  const sitTracks = {
+    Pelvis: [{ time_s: 0, rot_deg: [0, 0, 0], pos_offset: [0, -0.615, 0] }],
+    'Thigh.L': [{ time_s: 0, rot_deg: [-85, 0, 0] }],
+  };
+  const state = {
+    previewMode: 'cell',
+    activeCellId: 'sanctuary:cell_sanctuary_pool',
+    selectedObjectId: null,
+    selectedRefId: 'sebile_01',
+    catalog: {
+      skeleton: skelDef,
+      light_placer_rules: [],
+      scripts: [
+        {
+          header: { id: 'core:toggle_brazier', events: ['on_init', 'on_interact'] },
+          plugin_id: 'core',
+          rel_path: 'scripts/toggle_brazier.rhai',
+          source: '// Toggle\nfn on_interact(ctx) {}\n',
+        },
+      ],
+      records: [
+        {
+          editor_id: 'core:anim_sit_poolside',
+          record_type: 'Animation',
+          data: { clip_name: 'sit_poolside', tracks: sitTracks },
+        },
+        {
+          editor_id: 'sanctuary:actor_sebile',
+          record_type: 'Actor',
+          data: { body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' }, mind: { default_posture: 'sitting_poolside' } },
+        },
+        {
+          editor_id: 'sanctuary:object_ember_brazier',
+          record_type: 'Object',
+          data: {
+            mesh_path: 'meshes/furniture/ember_brazier.glb',
+            scripts: [{ id: 'core:toggle_brazier', params: { prompt: 'Toggle Brazier Flame', target_light_ref_id: '' } }],
+          },
+        },
+        {
+          editor_id: 'sanctuary:cell_sanctuary_pool',
+          record_type: 'Cell',
+          data: {
+            placed_refs: [
+              { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -3.16], rotation_deg: [0, 0, 0], scale: 1, posture: 'sitting_poolside' },
+              {
+                ref_id: 'brazier_nw',
+                base: 'sanctuary:object_ember_brazier',
+                position: [-4.25, 0, -4.25],
+                rotation_deg: [0, 0, 0],
+                scale: 1,
+                scripts: [{ id: 'core:toggle_brazier', params: { target_light_ref_id: 'brazier_light_nw' } }],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  const preview = collectPreviewDraws(state);
+  const sebileDraw = preview.draws.find((d) => d.refId === 'sebile_01');
+  assert.ok(sebileDraw, 'Expected sebile_01 draw in Cell View');
+  assert.equal(sebileDraw.paletteOffset, 0);
+  assert.ok(preview.animPaletteFloats && preview.animPaletteFloats.length >= 128 * 16);
+
+  const dom = installMockDom();
+  resetOasisStoreForTests();
+  const dlg = dom.document.createElement('dialog');
+  dom.document.body.appendChild(dlg);
+  try {
+    oasisStore.set({ catalog: state.catalog, activeCellId: 'sanctuary:cell_sanctuary_pool' });
+    openObjectScriptsModal('brazier_nw', 'sanctuary:object_ember_brazier');
+    syncCkModalDialog(dlg, { state: oasisStore.get(), onClose: () => {} });
+    assert.equal(oasisStore.get().activeModal, 'object_scripts');
+    assert.ok(dlg.textContent.includes('core:toggle_brazier'));
+    assert.ok(dlg.textContent.includes('brazier_light_nw'));
+  } finally {
+    resetOasisStoreForTests();
+  }
+});
+
+test('Actor eyes emissive_map stays isolated from skin draws and actor glint defaults to zero', async () => {
+  const { collectPreviewDraws } = await import('#oasis/renderer/webgpuViewport.js');
+  const preview = collectPreviewDraws({
+    previewMode: 'object',
+    selectedObjectId: 'sanctuary:actor_sebile',
+    catalog: {
+      light_placer_rules: [],
+      records: [
+        {
+          editor_id: 'sanctuary:actor_sebile',
+          record_type: 'Actor',
+          data: {
+            skin_albedo_path: 'textures/actors/humanoid/female_skin_albedo.png',
+            body_meshes: {
+              body: 'meshes/actors/humanoid/female_body.glb',
+              eyes: 'meshes/actors/humanoid/female_eyes.glb',
+              wings: 'meshes/actors/sebile/fairy_wings.glb',
+            },
+            body_parts: {
+              body: { material_mg: { Bio: 44000000, H2O: 11000000 } },
+              eyes: {
+                material_mg: { Bio: 40000, H2O: 80000 },
+                diffuse_map: 'textures/actors/sebile/violet_eye_d.png',
+                emissive_map: 'textures/actors/sebile/violet_eye_e.png',
+              },
+              wings: { material_mg: { Bio: 180000 }, surface_coat_mg: { Ex: 24000 } },
+            },
+          },
+        },
+      ],
+    },
+  });
+  const bodyDraw = preview.draws.find((d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb');
+  const eyesDraw = preview.draws.find((d) => d.meshPath === 'meshes/actors/humanoid/female_eyes.glb');
+  const wingsDraw = preview.draws.find((d) => d.meshPath === 'meshes/actors/sebile/fairy_wings.glb');
+  assert.equal(bodyDraw?.skinPaths?.emissive, null, 'body skin must not inherit eyes.emissive_map');
+  assert.equal(bodyDraw?.glint, 0);
+  assert.equal(eyesDraw?.skinPaths?.emissive, 'textures/actors/sebile/violet_eye_e.png');
+  assert.equal(wingsDraw?.flux, 0.55);
+  assert.equal(wingsDraw?.glint, 0);
+});
+
+test('3D Preview plain click selects reference while Shift+Click opens attached scripts', () => {
+  const selected = [];
+  const openedScripts = [];
+  const handleSelect = createPreviewSelectRefHandler({
+    onSelect: (refId, editorId) => selected.push({ refId, editorId }),
+    onOpenScripts: (refId, editorId) => openedScripts.push({ refId, editorId }),
+  });
+
+  handleSelect('brazier_nw', 'sanctuary:object_ember_brazier', { shiftKey: false });
+  assert.equal(selected.length, 1);
+  assert.equal(openedScripts.length, 0);
+
+  handleSelect('brazier_nw', 'sanctuary:object_ember_brazier', { shiftKey: true });
+  assert.equal(selected.length, 2);
+  assert.deepEqual(openedScripts, [{ refId: 'brazier_nw', editorId: 'sanctuary:object_ember_brazier' }]);
+
+  handleSelect(null, null, { shiftKey: true });
+  assert.equal(openedScripts.length, 1, 'Shift+Click on empty space must not open scripts modal');
 });

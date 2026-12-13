@@ -35,6 +35,7 @@ import {
   openCreateObjectModal,
   openDeleteObjectModal,
   openFormInspector,
+  openObjectScriptsModal,
   openScriptInspector,
   openModal,
   openObjectContextMenu,
@@ -87,6 +88,16 @@ function makeSvgIcon(doc, pathD) {
   return svg;
 }
 
+/** Select a cell reference on plain click; open attached scripts only on Shift+Click. */
+export function createPreviewSelectRefHandler({ onSelect, onOpenScripts }) {
+  return (refId, editorId, opts = {}) => {
+    onSelect?.(refId, editorId);
+    if (opts?.shiftKey && (refId || editorId)) {
+      onOpenScripts?.(refId, editorId);
+    }
+  };
+}
+
 export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToProgram = null } = {}) {
   const doc = globalThis.document;
   hostEl.replaceChildren();
@@ -103,36 +114,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
   const sendRecordToProgram = (rec) => {
     sendCardToProgram(buildOasisFormShareCard(rec));
-  };
-
-  const generateModelWithProgram = async ({ editor_id: editorId, prompt }) => {
-    const targetId = editorId || oasisStore.get().selectedObjectId;
-    if (!targetId || !prompt?.trim()) return;
-    oasisStore.set((prev) => ({
-      forge3d: { ...prev.forge3d, busy: true, error: null, info: 'Generating concept image & 3D mesh via TRELLIS.2…' },
-    }));
-    try {
-      const st = oasisStore.get();
-      const res = await apiJson('/api/oasis/ck/forge3d/trellis', {
-        method: 'POST',
-        timeoutMs: 600000,
-        body: JSON.stringify({ editor_id: targetId, prompt: prompt.trim(), cell_id: st.activeCellId }),
-      });
-      const catalog = res.records ? res : (res.catalog || st.catalog);
-      oasisStore.set({
-        catalog,
-        selectedObjectId: res.editor_id || targetId,
-        previewMode: 'object',
-        assetRev: (oasisStore.get().assetRev || 0) + 1,
-        forge3d: { ...oasisStore.get().forge3d, busy: false, error: null, info: 'Generated 3D mesh via TRELLIS.2.' },
-      });
-      notifyCkFeedback('ok', `Forged 3D model · ${res.editor_id || targetId}`);
-    } catch (err) {
-      oasisStore.set({
-        forge3d: { ...oasisStore.get().forge3d, busy: false, error: err.message },
-      });
-      notifyCkFeedback('error', `TRELLIS.2 forge failed: ${err.message}`);
-    }
   };
 
   const sendScriptToProgram = (sc) => {
@@ -203,15 +184,15 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     dataset: { ckAction: 'compile' },
     onClick: () => void validateAndCompileOasis(),
   });
-  const poolsBtn = makeToolBtn({
-    label: 'Resource Pools',
-    title: 'Resource Pools (Δmass = 0 mg)',
+  const elementsBtn = makeToolBtn({
+    label: 'Element Table',
+    title: 'Element Table (Material & Shader Primitives)',
     iconPath: 'M8 2v12M3 6h10M4 6l-1.5 4h3L4 6zm8 0l-1.5 4h3L12 6z',
     iconOnly: true,
-    dataset: { oasisTab: 'pools' },
-    onClick: () => void openModal('pools'),
+    dataset: { oasisTab: 'elements' },
+    onClick: () => void openModal('elements'),
   });
-  dataGrp.append(pluginsBtn, compileBtn, poolsBtn);
+  dataGrp.append(pluginsBtn, compileBtn, elementsBtn);
 
   // Gizmo Group (Short Text Labels + Icons)
   const gizmoGrp = makeGroup();
@@ -626,7 +607,10 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
 
   const viewportHandle = mountWebGpuViewport(previewHost, {
     getState: () => oasisStore.get(),
-    onSelectRef: (refId, editorId) => selectCellReference(refId, editorId),
+    onSelectRef: createPreviewSelectRefHandler({
+      onSelect: selectCellReference,
+      onOpenScripts: openObjectScriptsModal,
+    }),
     onPreviewTransform: (patch) => oasisStore.set({ liveRefTransform: patch }),
     onCommitTransform: (patch) => void saveCellRefEdit(patch),
     onDropCreateRef: (editorId, pos) => void placeObjectInActiveCell(editorId, pos),
@@ -713,7 +697,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       oasisStore.set((p) => ({
         previewMode: p.previewMode === 'object' ? 'cell' : p.selectedObjectId ? 'object' : 'cell',
       })),
-    openPools: () => void openModal('pools'),
     openElements: () => void openModal('elements'),
     openModelingPipeline: () => void openModal('modeling_pipeline'),
     inspectActiveCell: () => openFormInspector(oasisStore.get().activeCellId),
@@ -748,9 +731,9 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   function syncUi() {
     const st = oasisStore.get();
     const records = st.catalog?.records || [];
-    const poolsAudit = st.catalog?.pools?.audit;
+    const elementsCount = (st.catalog?.elements || []).length;
     const statusText = st.catalog
-      ? `${records.length} forms · ${poolsAudit?.all_conserved ? 'Δ0 mg' : 'DRIFT!'}`
+      ? `${records.length} forms · ${elementsCount} elements`
       : st.error || 'Loading...';
 
     renderMenuBar(menubarHost, {
@@ -783,7 +766,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     lightRadiiBtn.setAttribute('aria-pressed', String(st.showLightRadii !== false));
     gridStepSel.value = String(st.gridStep);
     planeSel.value = String(st.activePlane ?? 0);
-    poolsBtn.classList.toggle('is-active', st.activeModal === 'pools');
+    elementsBtn.classList.toggle('is-active', st.activeModal === 'elements');
     pluginsBtn.classList.toggle('is-active', st.activeModal === 'plugins');
     scriptsBtn.classList.toggle('is-active', Boolean(st.scriptBrowserOpen));
     bypassBtn.classList.toggle('is-active', st.abBypass);
@@ -848,11 +831,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onChangeTab: (tab) => oasisStore.set((p) => ({ forge3d: { ...p.forge3d, tab, error: null } })),
       onImportGlb: (payload) => void importExternalGlbObject(payload).catch(() => {}),
       onBakePbrMaps: (payload) => void bakePbrMapsForObject(payload).catch(() => {}),
-      onGenerateModel: (payload) => void generateModelWithProgram(payload).catch((err) => {
-        oasisStore.set((prev) => ({
-          forge3d: { ...prev.forge3d, busy: false, error: err.message },
-        }));
-      }),
       onPreviewEmitOffset: (offset) => oasisStore.set({ liveEmitOffset: offset }),
       onSaveLightEmitter: (payload) => void saveLightEmitterOverride(payload).catch(() => {}),
       onAnimPatch: (patch) => setAnimEditorPatch(patch),
@@ -968,6 +946,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onSaveForm: (payload) => saveBaseFormOverride(payload),
       onRevertForm: (edId) => revertObjectOverride(edId),
       onSendToProgram: (rec) => sendRecordToProgram(rec),
+      onInspectForm: (edId) => openFormInspector(edId),
       onInspectScript: (scriptId) => openScriptInspector(scriptId),
       onSaveScript: (payload) => saveScriptSource(payload),
       onSendScriptToProgram: (sc) => sendScriptToProgram(sc),

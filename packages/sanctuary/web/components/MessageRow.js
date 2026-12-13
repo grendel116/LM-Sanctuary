@@ -1040,7 +1040,6 @@ function summarizeOasisCliCommand(pipeFirst) {
     'run-blender-script': `oasis blender ${script || glb || 'script'}`.trim(),
     'headless-smoke': 'oasis smoke test',
     'simulate': 'oasis headless sim',
-    'audit-pools': 'oasis audit pools',
     'modeling-status': 'oasis modeling status',
     'init-assets': 'oasis init assets',
     'compile': 'oasis compile world.opak',
@@ -1391,7 +1390,7 @@ export function formatToolLogDescriptor(tool, { live = false } = {}) {
   } else if (name === 'oasis_body' || name === 'oasis_engine') {
     const oCmd = String(args.command || 'perceive').toLowerCase();
     const form = String(args.form_or_editor_id || args.editor_id || args.form_id || '').trim();
-    const readonlyCmds = new Set(['perceive', 'inspect', 'inspect_glb', 'list_forms', 'validate', 'simulate', 'headless_smoke', 'audit_pools', 'modeling_status']);
+    const readonlyCmds = new Set(['perceive', 'inspect', 'inspect_glb', 'list_forms', 'validate', 'simulate', 'headless_smoke', 'modeling_status']);
     isMutation = !readonlyCmds.has(oCmd);
     category = isMutation ? 'edit' : 'file';
     icon = getLogIconSvg(isMutation ? 'edit' : 'file');

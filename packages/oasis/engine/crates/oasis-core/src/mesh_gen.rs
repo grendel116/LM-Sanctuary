@@ -201,13 +201,13 @@ impl GlbBuilder {
         let bot_c = self.push_v(rings[0].0[0], rings[0].0[1], rings[0].0[2], 0.5, 0.0);
         for s in 0..segs {
             let ns = ((s + 1) % segs) as u32;
-            self.push_tri(bot_c, ring_starts[0] + ns, ring_starts[0] + s as u32);
+            self.push_tri(bot_c, ring_starts[0] + s as u32, ring_starts[0] + ns);
         }
         let last = rings.len() - 1;
         let top_c = self.push_v(rings[last].0[0], rings[last].0[1], rings[last].0[2], 0.5, 1.0);
         for s in 0..segs {
             let ns = ((s + 1) % segs) as u32;
-            self.push_tri(top_c, ring_starts[last] + s as u32, ring_starts[last] + ns);
+            self.push_tri(top_c, ring_starts[last] + ns, ring_starts[last] + s as u32);
         }
     }
 
@@ -665,34 +665,38 @@ pub fn gen_plush_cushion_glb() -> GlbMesh {
 
 pub fn gen_ember_brazier_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
-    // Single-leg pedestal brazier: octagonal plinth -> fluted waisted column + collar rings -> flared fire-bowl
+    // Single-leg pedestal brazier grounded at y=0.0: octagonal plinth -> waisted column -> flared fire-bowl
+    b.begin_part("bowl");
     b.add_lathe_rings(
         &[
-            ([0.0, -0.52, 0.0], 0.29, 0.29),
-            ([0.0, -0.45, 0.0], 0.29, 0.29),
-            ([0.0, -0.42, 0.0], 0.22, 0.22),
-            ([0.0, -0.37, 0.0], 0.16, 0.16),
+            ([0.0, 0.00, 0.0], 0.29, 0.29),
+            ([0.0, 0.07, 0.0], 0.29, 0.29),
+            ([0.0, 0.10, 0.0], 0.22, 0.22),
+            ([0.0, 0.15, 0.0], 0.16, 0.16),
         ],
         8,
     );
     b.add_lathe_rings(
         &[
-            ([0.0, -0.37, 0.0], 0.15, 0.15),
-            ([0.0, -0.32, 0.0], 0.11, 0.11),
-            ([0.0, -0.14, 0.0], 0.082, 0.082),
-            ([0.0, -0.08, 0.0], 0.125, 0.125), // central collar ring
-            ([0.0, -0.03, 0.0], 0.082, 0.082),
-            ([0.0, 0.16, 0.0], 0.115, 0.115),
-            ([0.0, 0.21, 0.0], 0.15, 0.15),   // upper neck ring
-            ([0.0, 0.28, 0.0], 0.31, 0.31),   // bowl flare
-            ([0.0, 0.37, 0.0], 0.40, 0.40),   // bowl rim
-            ([0.0, 0.41, 0.0], 0.42, 0.42),   // rolled lip
-            ([0.0, 0.41, 0.0], 0.35, 0.35),   // inner lip
-            ([0.0, 0.32, 0.0], 0.24, 0.24),   // inner basin
+            ([0.0, 0.15, 0.0], 0.15, 0.15),
+            ([0.0, 0.20, 0.0], 0.11, 0.11),
+            ([0.0, 0.38, 0.0], 0.082, 0.082),
+            ([0.0, 0.44, 0.0], 0.125, 0.125), // central collar ring
+            ([0.0, 0.49, 0.0], 0.082, 0.082),
+            ([0.0, 0.68, 0.0], 0.115, 0.115),
+            ([0.0, 0.73, 0.0], 0.15, 0.15),   // upper neck ring
+            ([0.0, 0.80, 0.0], 0.31, 0.31),   // bowl flare
+            ([0.0, 0.89, 0.0], 0.40, 0.40),   // bowl rim
+            ([0.0, 0.93, 0.0], 0.42, 0.42),   // rolled lip
+            ([0.0, 0.93, 0.0], 0.35, 0.35),   // inner lip
+            ([0.0, 0.84, 0.0], 0.24, 0.24),   // inner basin
         ],
         18,
     );
-    b.add_ellipsoid([0.0, 0.39, 0.0], [0.30, 0.10, 0.30], 5, 16);
+    b.end_part();
+    b.begin_part("embers");
+    b.add_ellipsoid([0.0, 0.91, 0.0], [0.30, 0.10, 0.30], 5, 16);
+    b.end_part();
     b.build()
 }
 
@@ -1108,41 +1112,45 @@ pub fn gen_recurve_bow_glb() -> GlbMesh {
 
 pub fn gen_arrow_quiver_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
-    // Leather quiver body (tilted slightly, resting from y=0.0 to y=0.46) + rim + 5 arrow shafts
-    let sectors = 12usize;
-    let r_bot = 0.055f32;
-    let r_top = 0.072f32;
-    let mut ring_bot = Vec::with_capacity(sectors);
-    let mut ring_top = Vec::with_capacity(sectors);
-    for s in 0..sectors {
-        let a = (s as f32 / sectors as f32) * std::f32::consts::TAU;
-        let (sa, ca) = a.sin_cos();
-        let u = s as f32 / sectors as f32;
-        ring_bot.push(b.push_v(ca * r_bot, 0.0, sa * r_bot, u, 0.0));
-        ring_top.push(b.push_v(ca * r_top, 0.44, sa * r_top, u, 1.0));
-    }
-    for s in 0..sectors {
-        let sn = (s + 1) % sectors;
-        b.push_quad(ring_bot[s], ring_bot[sn], ring_top[sn], ring_top[s]);
-    }
-    // Base cap + top rim collar
-    let center_bot = b.push_v(0.0, 0.0, 0.0, 0.5, 0.5);
-    for s in 0..sectors {
-        let sn = (s + 1) % sectors;
-        b.push_tri(center_bot, ring_bot[sn], ring_bot[s]);
-    }
-    b.add_box([0.0, 0.44, 0.0], [0.078, 0.022, 0.078]);
-    // 5 wooden arrow shafts & fletching protruding from the top opening
-    for (ax, az, tilt_y) in [
-        (-0.024, -0.015, 0.54),
-        (0.022, -0.018, 0.55),
-        (0.0, 0.022, 0.56),
-        (-0.016, 0.018, 0.53),
-        (0.020, 0.014, 0.54),
+    // Tapered leather quiver body (outward CCW lathe normals) + full interior lining & floor + 5 feathered arrows
+    b.begin_part("quiver");
+    b.add_lathe_rings(
+        &[
+            ([0.0, 0.00, 0.0], 0.055, 0.055),
+            ([0.0, 0.03, 0.0], 0.058, 0.058),
+            ([0.0, 0.22, 0.0], 0.064, 0.064),
+            ([0.0, 0.42, 0.0], 0.072, 0.072),
+            ([0.0, 0.43, 0.0], 0.078, 0.078),
+            ([0.0, 0.46, 0.0], 0.078, 0.078),
+            ([0.0, 0.46, 0.0], 0.064, 0.064),
+            ([0.0, 0.36, 0.0], 0.058, 0.058),
+            ([0.0, 0.22, 0.0], 0.054, 0.054),
+            ([0.0, 0.03, 0.0], 0.048, 0.048),
+        ],
+        16,
+    );
+    b.end_part();
+    b.begin_part("arrows");
+    for (ax, az, top_y) in [
+        (-0.024f32, -0.015f32, 0.56f32),
+        (0.022, -0.018, 0.57),
+        (0.0, 0.022, 0.58),
+        (-0.016, 0.018, 0.55),
+        (0.020, 0.014, 0.56),
     ] {
-        b.add_box([ax, tilt_y * 0.5 + 0.14, az], [0.005, 0.16, 0.005]);
-        b.add_box([ax, tilt_y, az], [0.016, 0.028, 0.004]);
+        b.add_lathe_rings(
+            &[
+                ([ax, 0.03, az], 0.0045, 0.0045),
+                ([ax, top_y, az], 0.0045, 0.0045),
+                ([ax, top_y + 0.012, az], 0.006, 0.006),
+            ],
+            8,
+        );
+        let fletch_y = top_y - 0.028;
+        b.add_box([ax, fletch_y, az], [0.022, 0.044, 0.003]);
+        b.add_box([ax, fletch_y, az], [0.003, 0.044, 0.022]);
     }
+    b.end_part();
     b.build()
 }
 
@@ -1187,6 +1195,32 @@ pub fn gen_aegis_shield_glb() -> GlbMesh {
     b.build()
 }
 
+pub fn gen_force_pulse_orb_glb() -> GlbMesh {
+    let mut b = GlbBuilder::new();
+    // Closed 3D faceted crystalline arcane orb
+    b.add_lathe_rings(
+        &[
+            ([0.0, -0.44, 0.0], 0.04, 0.04),
+            ([0.0, -0.32, 0.0], 0.30, 0.30),
+            ([0.0, -0.12, 0.0], 0.44, 0.44),
+            ([0.0, 0.12, 0.0], 0.44, 0.44),
+            ([0.0, 0.32, 0.0], 0.30, 0.30),
+            ([0.0, 0.44, 0.0], 0.04, 0.04),
+        ],
+        14,
+    );
+    // Equatorial arcane sigil ring collar
+    b.add_lathe_rings(
+        &[
+            ([0.0, -0.09, 0.0], 0.56, 0.56),
+            ([0.0, 0.0, 0.0], 0.64, 0.64),
+            ([0.0, 0.09, 0.0], 0.56, 0.56),
+        ],
+        16,
+    );
+    b.build()
+}
+
 pub fn gen_pool_slime_glb() -> GlbMesh {
     let mut b = GlbBuilder::new();
     // Smooth gelatinous droplet dome resting at y = 0..0.46m + inner suspended core
@@ -1199,7 +1233,7 @@ pub fn gen_pool_slime_glb() -> GlbMesh {
             ([0.0, 0.39, 0.0], 0.18, 0.18),
             ([0.0, 0.46, 0.0], 0.05, 0.05),
         ],
-        18,
+        12,
     );
     b.add_box([0.0, 0.18, 0.0], [0.09, 0.09, 0.09]);
     b.add_box([0.11, 0.22, 0.21], [0.035, 0.035, 0.025]);
@@ -1353,6 +1387,7 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
         (core_m.join("weapons/sanctuary_short_sword.glb"), gen_short_sword_glb().to_glb_bytes()),
         (core_m.join("weapons/sanctuary_recurve_bow.glb"), gen_recurve_bow_glb().to_glb_bytes()),
         (core_m.join("weapons/sanctuary_aegis_shield.glb"), gen_aegis_shield_glb().to_glb_bytes()),
+        (core_m.join("weapons/force_pulse_orb.glb"), gen_force_pulse_orb_glb().to_glb_bytes()),
         (core_m.join("weapons/arrow_quiver.glb"), gen_arrow_quiver_glb().to_glb_bytes()),
         (sanc_m.join("armor/silk_sanctuary_wrap.glb"), crate::actor_sculpt::gen_silk_wrap_glb(false, skel.as_ref()).to_glb_bytes()),
         (sanc_m.join("armor/silk_wrap_folded.glb"), gen_folded_silk_wrap_glb().to_glb_bytes()),
@@ -1445,6 +1480,7 @@ mod tests {
             gen_recurve_bow_glb(),
             gen_sebile_wings_glb(None),
             gen_folded_silk_wrap_glb(),
+            gen_force_pulse_orb_glb(),
             gen_pool_slime_glb(),
             gen_basalt_cairn_glb(),
             gen_stone_door_glb(),
@@ -1493,5 +1529,55 @@ mod tests {
             }
         }
         assert!(outer_arm_verts >= 4, "Expected outer bolster vertices, found {outer_arm_verts}");
+
+        let quiver = gen_arrow_quiver_glb();
+        let quiver_part = quiver.parts.iter().find(|p| p.name == "quiver").unwrap();
+        let q_start = quiver_part.index_start as usize;
+        let q_end = q_start + quiver_part.index_count as usize;
+        let mut cyl_outward = 0usize;
+        let mut cyl_inward = 0usize;
+        let mut inner_inward = 0usize;
+        let mut inner_outward = 0usize;
+        let mut bot_down = 0usize;
+        let mut bot_up = 0usize;
+        let mut floor_up = 0usize;
+        let mut floor_down = 0usize;
+        for tri in quiver.indices[q_start..q_end].chunks_exact(3) {
+            let p0 = quiver.vertices[tri[0] as usize].pos;
+            let p1 = quiver.vertices[tri[1] as usize].pos;
+            let p2 = quiver.vertices[tri[2] as usize].pos;
+            let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+            let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+            let cz = (p0[2] + p1[2] + p2[2]) / 3.0;
+            let cr = (cx * cx + cz * cz).sqrt();
+            let u = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let v = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let nx = u[1] * v[2] - u[2] * v[1];
+            let ny = u[2] * v[0] - u[0] * v[2];
+            let nz = u[0] * v[1] - u[1] * v[0];
+            let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+            let nny = ny / nlen;
+            if (cy - 0.00).abs() < 0.005 && nny.abs() > 0.9 {
+                if nny < -0.9 { bot_down += 1; } else { bot_up += 1; }
+            } else if (cy - 0.03).abs() < 0.005 && nny.abs() > 0.9 {
+                if nny > 0.9 { floor_up += 1; } else { floor_down += 1; }
+            } else if cy > 0.06 && cy < 0.34 {
+                if cr > 0.0575 {
+                    if nx * cx + nz * cz > 0.0 { cyl_outward += 1; } else { cyl_inward += 1; }
+                } else if cr > 0.040 {
+                    if nx * cx + nz * cz < 0.0 { inner_inward += 1; } else { inner_outward += 1; }
+                }
+            }
+        }
+        assert!(cyl_outward > 0 && cyl_inward == 0, "quiver outer wall outward={cyl_outward} inward={cyl_inward}");
+        assert!(inner_inward > 0 && inner_outward == 0, "quiver inner wall inward={inner_inward} outward={inner_outward}");
+        assert!(bot_down > 0 && bot_up == 0, "quiver bottom cap down={bot_down} up={bot_up}");
+        assert!(floor_up > 0 && floor_down == 0, "quiver inner floor cap up={floor_up} down={floor_down}");
+
+        let brazier = gen_ember_brazier_glb();
+        let br_min_y = brazier.vertices.iter().map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+        assert!(br_min_y >= -1e-4 && br_min_y <= 1e-4, "brazier plinth must rest at y=0, got {br_min_y}");
+        assert!(brazier.parts.iter().any(|p| p.name == "bowl"));
+        assert!(brazier.parts.iter().any(|p| p.name == "embers"));
     }
 }

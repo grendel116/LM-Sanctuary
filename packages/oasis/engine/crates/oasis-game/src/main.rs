@@ -31,6 +31,7 @@ struct OasisApp {
     renderer: Option<GameRenderer>,
     last_frame: Instant,
     was_cursor_locked_before_dialogue: bool,
+    last_window_title: String,
 }
 
 impl ApplicationHandler for OasisApp {
@@ -283,18 +284,22 @@ impl ApplicationHandler for OasisApp {
                     }
 
                     let pov = if sess.camera.first_person { "1st" } else { "3rd" };
-                    if sess.camera.in_dialogue() {
-                        win.set_title("Oasis — The Sanctuary [Dialogue] — Type & Enter to Speak | Wheel Zoom/POV | Esc Leave");
+                    let new_title = if sess.camera.in_dialogue() {
+                        "Oasis — The Sanctuary [Dialogue] — Type & Enter to Speak | Wheel Zoom/POV | Esc Leave".to_string()
                     } else if sess.tween_ui.is_open() {
-                        win.set_title("Oasis — The Sanctuary [Menu] — Click or Press [C/B/P/O/M/Q] | [Esc] Resume");
+                        "Oasis — The Sanctuary [Menu] — Click or Press [C/B/P/O/M/Q] | [Esc] Resume".to_string()
                     } else if sess.selection.focused.is_some() || sess.grab_latched {
-                        win.set_title(&format!("Oasis — The Sanctuary [{pov}]"));
+                        format!("Oasis — The Sanctuary [{pov}]")
                     } else {
                         let hint = sess
                             .active_prompt
                             .as_deref()
                             .unwrap_or("WASD Move | F Activate | Alt+Wheel Cycle | V/Wheel POV | Tab Sneak");
-                        win.set_title(&format!("Oasis — The Sanctuary [{pov}] — {hint}"));
+                        format!("Oasis — The Sanctuary [{pov}] — {hint}")
+                    };
+                    if new_title != self.last_window_title {
+                        win.set_title(&new_title);
+                        self.last_window_title = new_title;
                     }
                 }
                 if let Some(r) = &mut self.renderer {
@@ -425,6 +430,7 @@ fn main() {
         renderer: None,
         last_frame: Instant::now(),
         was_cursor_locked_before_dialogue: false,
+        last_window_title: String::new(),
     };
     event_loop.run_app(&mut app).expect("run_app");
 }

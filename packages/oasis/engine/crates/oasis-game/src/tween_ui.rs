@@ -2073,12 +2073,6 @@ fn render_world_info_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, 
     let space_kind = if cell.interior { "Interior" } else { "Exterior" };
     let actors = sess.world.entities.iter().filter(|e| e.kind == "Actor").count();
     let creatures = sess.world.monsters.len();
-    let audit = sess.world.pools.audit();
-    let conservation = if audit.all_conserved {
-        "Conserved"
-    } else {
-        "Drift Detected"
-    };
     let left_rows = [
         format!("Cell: {}", cell.display_name),
         format!("Editor ID: {}", cell.cell_editor_id),
@@ -2100,7 +2094,7 @@ fn render_world_info_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, 
             creatures
         ),
         format!("Loaded Plugins: {}", sess.world.plugins.len()),
-        format!("Conservation Audit: {conservation}"),
+        format!("Elements: {}", sess.world.elements.len()),
     ];
     for (i, line) in left_rows.iter().enumerate() {
         push_text(

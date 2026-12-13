@@ -29,48 +29,41 @@ data:
       - 0.34
       - 0.08
   activators: []
-  lights:
-  - id: light
-    base: sanctuary:light_ember_brazier
-    offset_m:
-    - 0.0
-    - 0.535
-    - 0.0
-    enabled: true
+  lights: []
   particles:
   - id: flame_center
     base: sanctuary:particle_brazier_flame
     offset_m:
     - 0.0
-    - 0.475
+    - 0.995
     - 0.0
     enabled: true
   - id: flame_left
     base: sanctuary:particle_brazier_flame
     offset_m:
     - -0.12
-    - 0.455
+    - 0.975
     - 0.0
     enabled: true
   - id: flame_right
     base: sanctuary:particle_brazier_flame
     offset_m:
     - 0.12
-    - 0.455
+    - 0.975
     - 0.0
     enabled: true
   - id: flame_front
     base: sanctuary:particle_brazier_flame
     offset_m:
     - 0.0
-    - 0.455
+    - 0.975
     - 0.12
     enabled: true
   - id: flame_back
     base: sanctuary:particle_brazier_flame
     offset_m:
     - 0.0
-    - 0.455
+    - 0.975
     - -0.12
     enabled: true
   collision_flags: 0
@@ -81,7 +74,7 @@ data:
       id: brazier_toggle
       offset:
       - 0.0
-      - 0.4
+      - 0.92
       - 0.0
       prompt: Toggle Brazier Flame
       target_emitter_refs:
@@ -90,4 +83,10 @@ data:
       - flame_right
       - flame_front
       - flame_back
-      target_light_ref_id: light
+      target_light_ref_id: ""
+  - id: core:warm_hands
+    params:
+      radius_m: 1.25
+      heat_gain_k_per_s: 0.35
+      dry_rate_per_s: 0.08
+      max_temp_k: 311.0

@@ -501,7 +501,7 @@ function computePartMaterialHints(parts, fallbackSkin = null) {
     if (!maps.albedo && p?.diffuse_map) maps.albedo = p.diffuse_map;
     if (!maps.normal && p?.normal_map) maps.normal = p.normal_map;
     if (!maps.sss && p?.pbr_map) maps.sss = p.pbr_map;
-    if (!maps.emissive && p?.emissive_map) maps.emissive = p.emissive_map;
+    if (!fallbackSkin && !maps.emissive && p?.emissive_map) maps.emissive = p.emissive_map;
   }
   const denom = Math.max(total, 1e-6);
   const bioR = Math.min(1, Math.max(0, bio / denom));
@@ -514,6 +514,39 @@ function computePartMaterialHints(parts, fallbackSkin = null) {
   const elemRatios = total > 0 ? [organicRatio, minR, fiberRatio, fluidRatio] : [0, 0, 0, 0];
   const hasAnyMap = Boolean(maps.albedo || maps.normal || maps.sss || maps.emissive);
   return { elemRatios, pigment, finishRoughness, skinPaths: hasAnyMap ? maps : null };
+}
+
+function resolvePostureClipName(posture) {
+  switch (String(posture || 'standing')) {
+    case 'sitting_poolside':
+      return 'sit_poolside';
+    case 'sitting_lounge':
+      return 'sit_lounge';
+    case 'grooving':
+      return 'groove_dance';
+    case 'warming_hands':
+      return 'warm_hands';
+    case 'swimming':
+      return 'paddle_tread';
+    case 'sneaking':
+      return 'prowl_idle';
+    default:
+      return 'idle_breathe';
+  }
+}
+
+function evaluateActorPosturePalette(catalog, records, actorRec, ref = null) {
+  const skel = catalog?.skeleton;
+  if (!skel?.bones?.length) return null;
+  const posture = ref?.posture || actorRec?.data?.mind?.default_posture || 'standing';
+  const clipName = resolvePostureClipName(posture);
+  const animRec =
+    records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === clipName && r.data?.tracks) ||
+    records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe' && r.data?.tracks) ||
+    null;
+  if (!animRec) return null;
+  const animEval = evaluateAnimationPalette(skel, animRec.data.tracks, 0);
+  return animEval ? { animEval, posture } : null;
 }
 
 export function collectPreviewDraws(state, animTimeOverride = null) {
@@ -596,7 +629,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       if (rec.record_type === 'Object' || rec.record_type === 'Item') {
         for (const att of rec.data?.lights || []) {
           if (att.enabled === false) continue;
-          const lrec = byId.get(att.light);
+          const lrec = byId.get(att.base || att.light);
           if (lrec?.record_type === 'Light') {
             const emitPos = att.offset_m || lrec.data?.emit_offset || [0, 0, 0];
             lights.push(resolveLightRecord(lrec, emitPos, [0, 0, 0]));
@@ -620,6 +653,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       }
     } else if (rec?.record_type === 'Actor') {
       const isSebile = rec.editor_id.includes('sebile');
+      const postureEval = evaluateActorPosturePalette(catalog, records, rec, null);
+      const actorPaletteOffset = postureEval ? 0.0 : -1.0;
       const skinPaths = {
         albedo: rec.data?.skin_albedo_path || null,
         normal: rec.data?.skin_normal_path || null,
@@ -647,6 +682,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           pos: [0, 0, 0],
           rotDeg: [0, 0, 0],
           scale: [1, 1, 1],
+          paletteOffset: actorPaletteOffset,
           albedo:
             pSpec?.pigment_rgb ||
             (part === 'eyes'
@@ -673,12 +709,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               : isSkin ? 0.42
               : 0.48),
           tempK: 309.65,
-          flux: part === 'wings' ? 1.8 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
+          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
           thinFilm: part === 'wings' ? 0.95 : 0.0,
+          glint: 0.0,
           isWater: 0.0,
           isWing: part === 'wings' ? 1.0 : 0.0,
           matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
-          elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
+          elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
     } else if (rec?.record_type === 'Animation') {
@@ -917,6 +954,10 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       dialTop: [0.025, 0.022, 0.035],
       dialBottom: [0.01, 0.008, 0.014],
       grade: defaultGrade,
+      animPaletteFloats:
+        rec?.record_type === 'Actor'
+          ? evaluateActorPosturePalette(catalog, records, rec, null)?.animEval?.paletteFloats || null
+          : null,
     };
   }
 
@@ -973,6 +1014,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       )
     : effectiveRefsRaw;
   const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId && !r.disabled) || null;
+  const cellPaletteChunks = [];
 
   for (const ref of effectiveRefs) {
     if (ref.disabled) continue;
@@ -1036,6 +1078,27 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       }
     } else if (base.record_type === 'Actor') {
       const isSebile = base.editor_id.includes('sebile');
+      let actorPaletteOffset = -1.0;
+      let actorPos = pos;
+      const postureEval = evaluateActorPosturePalette(catalog, records, base, ref);
+      if (postureEval && cellPaletteChunks.length < 16) {
+        const slotIdx = cellPaletteChunks.length;
+        const { animEval, posture } = postureEval;
+        if (String(posture).startsWith('sitting')) {
+          const seatY = posture === 'sitting_lounge' ? 0.49 : 0.19;
+          const pelvIdx = animEval.nameToIdx?.get('Pelvis');
+          if (pelvIdx !== undefined && animEval.worldMats?.[pelvIdx]) {
+            const targetPelvisActorY = (seatY - pos[1]) / Math.max(0.05, sc) + 0.085;
+            const currentPelvisActorY = animEval.worldMats[pelvIdx][13];
+            const deltaWorldY = (targetPelvisActorY - currentPelvisActorY) * sc;
+            if (Number.isFinite(deltaWorldY)) {
+              actorPos = [pos[0], pos[1] + deltaWorldY, pos[2]];
+            }
+          }
+        }
+        cellPaletteChunks.push(animEval.paletteFloats);
+        actorPaletteOffset = slotIdx * 128;
+      }
       const skinPaths = {
         albedo: base.data?.skin_albedo_path || null,
         normal: base.data?.skin_normal_path || null,
@@ -1062,9 +1125,10 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           meshPath: mpath,
           morphWeights: morphs,
           skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
-          pos,
+          pos: actorPos,
           rotDeg,
           scale: [sc, sc, sc],
+          paletteOffset: actorPaletteOffset,
           albedo: isSel
             ? [1.0, 0.9, 0.3]
             : pSpec?.pigment_rgb ||
@@ -1092,12 +1156,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               : isSkin ? 0.42
               : 0.5),
           tempK: 309.65,
-          flux: part === 'wings' ? 1.5 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
+          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
           thinFilm: part === 'wings' ? 0.95 : 0.0,
+          glint: 0.0,
           isWater: 0.0,
           isWing: part === 'wings' ? 1.0 : 0.0,
           matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
-          elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
+          elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
     } else if (
@@ -1157,7 +1222,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       if (isItem || base.record_type === 'Object') {
         for (const att of base.data?.lights || []) {
           if (att.enabled === false) continue;
-          const lrec = byId.get(att.light);
+          const lrec = byId.get(att.base || att.light);
           if (lrec?.record_type === 'Light') {
             const off = att.offset_m || lrec.data?.emit_offset || [0, 0, 0];
             const yaw = ((rotDeg[1] || 0) * Math.PI) / 180;
@@ -1202,7 +1267,17 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     }
   }
 
-  return { draws, lights, selectedRef, effectiveRefs, recordsById: byId, dialTop, dialBottom, grade };
+  let animPaletteFloats = null;
+  if (cellPaletteChunks.length > 0) {
+    const totalFloats = cellPaletteChunks.reduce((sum, c) => sum + c.length, 0);
+    animPaletteFloats = new Float32Array(totalFloats);
+    let offset = 0;
+    for (const chunk of cellPaletteChunks) {
+      animPaletteFloats.set(chunk, offset);
+      offset += chunk.length;
+    }
+  }
+  return { draws, lights, selectedRef, effectiveRefs, recordsById: byId, dialTop, dialBottom, grade, animPaletteFloats };
 }
 
 export function mountWebGpuViewport(
@@ -1611,7 +1686,9 @@ export function mountWebGpuViewport(
             d._meshKey = drawMeshKey(d);
           }
           const hit = pickRenderedDraw(info.ray.origin, info.ray.dir, draws, gpuMeshes, effectiveRefs, recordsById);
-          onSelectRef?.(hit ? hit.refId : null, hit ? hit.editorId : null);
+          onSelectRef?.(hit ? hit.refId : null, hit ? hit.editorId : null, {
+            shiftKey: Boolean(e.shiftKey),
+          });
         }
       }
     } else if (mode === 'gizmo' && latestLivePatch) {
@@ -2105,7 +2182,7 @@ export function mountWebGpuViewport(
             d.albedo[0], d.albedo[1], d.albedo[2], d.metallic,
             d.roughness, d.matClass === 1.0 ? 0.65 : 0.25, d.tempK, d.flux,
             0.0, 0.0, 0.0, 0.0,
-            d.thinFilm, 0.4, d.isWater, d.isWing,
+            d.thinFilm, d.glint ?? 0.0, d.isWater, d.isWing,
             d.matClass || 0.0, palOff, hasMaps ? 1.0 : 0.0, d.matClass === 1.0 ? 0.24 : 0.04,
             er[0], er[1], er[2], er[3]
           );

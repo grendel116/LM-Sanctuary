@@ -28,14 +28,12 @@ pub struct ElementDef {
 #[serde(deny_unknown_fields)]
 pub struct ElementsFile {
     pub schema_version: u32,
-    pub genesis_ambient_kg: BTreeMap<String, u64>,
     pub elements: Vec<ElementDef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ElementTable {
     pub elements: Vec<ElementDef>,
-    pub genesis_ambient_kg: BTreeMap<String, u64>,
     symbol_to_index: BTreeMap<String, usize>,
 }
 
@@ -105,17 +103,8 @@ impl ElementTable {
             }
         }
 
-        for sym in spec.genesis_ambient_kg.keys() {
-            if !symbol_to_index.contains_key(sym) {
-                return Err(format!(
-                    "E_ELEMENT_UNKNOWN: genesis_ambient_kg references unknown element '{sym}'"
-                ));
-            }
-        }
-
         Ok(Self {
             elements: spec.elements,
-            genesis_ambient_kg: spec.genesis_ambient_kg,
             symbol_to_index,
         })
     }

@@ -50,3 +50,9 @@ pref("identity.fxaccounts.enabled", false);
 pref("extensions.pocket.enabled", false);
 pref("browser.tabs.firefox-view", false);
 pref("browser.formfill.enable", false);
+
+// Enable WebGPU across all desktop platforms (Firefox ESR defaults dom.webgpu.enabled to false on Linux).
+pref("dom.webgpu.enabled", true);
+pref("dom.webgpu.service-workers.enabled", true);
+pref("gfx.webgpu.ignore-blocklist", true);
+pref("gfx.webrender.all", true);

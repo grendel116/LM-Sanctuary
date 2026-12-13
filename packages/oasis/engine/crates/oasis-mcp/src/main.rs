@@ -1,10 +1,8 @@
 use forge_pack::{build_opak, compile_plugins};
 use oasis_core::opak::OpakArchive;
-use oasis_core::pools::ResourcePools;
 use oasis_sim::run_headless_sim;
 use serde_json::{json, Value};
 use std::env;
-use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process;
@@ -55,21 +53,9 @@ fn tools_schema() -> Value {
                     "opak_path": { "type": "string" },
                     "cell_id": { "type": "string" },
                     "ticks": { "type": "integer" },
-                    "seed": { "type": "integer" },
-                    "pools_out": { "type": "string" }
+                    "seed": { "type": "integer" }
                 },
                 "required": ["opak_path", "cell_id", "ticks"]
-            }
-        },
-        {
-            "name": "audit_resource_pools",
-            "description": "Audit exact-milligram ResourcePools state to verify delta_mass_mg == 0 across all buckets.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "pools_state_path": { "type": "string" }
-                },
-                "required": ["pools_state_path"]
             }
         },
         {
@@ -121,18 +107,8 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<Value, String> {
             let cell = args["cell_id"].as_str().ok_or("Missing 'cell_id'")?;
             let ticks = args["ticks"].as_u64().ok_or("Missing 'ticks'")?;
             let seed = args["seed"].as_u64().unwrap_or(42);
-            let pools_out = args["pools_out"].as_str().map(Path::new);
-            let report = run_headless_sim(Path::new(opak), cell, ticks, seed, pools_out)?;
+            let report = run_headless_sim(Path::new(opak), cell, ticks, seed)?;
             serde_json::to_value(report).map_err(|e| e.to_string())
-        }
-        "audit_resource_pools" => {
-            let path = args["pools_state_path"]
-                .as_str()
-                .ok_or("Missing 'pools_state_path'")?;
-            let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read {path}: {e}"))?;
-            let pools: ResourcePools =
-                serde_json::from_str(&raw).map_err(|e| format!("Invalid pools state: {e}"))?;
-            serde_json::to_value(pools.audit()).map_err(|e| e.to_string())
         }
         "list_vfs_assets" => {
             let opak = args["opak_path"].as_str().ok_or("Missing 'opak_path'")?;

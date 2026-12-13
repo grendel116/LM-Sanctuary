@@ -43,7 +43,7 @@ data:
     base: sanctuary:object_basalt_pillar
     position:
     - -5.25
-    - 0.0
+    - 2.6
     - -5.25
     rotation_deg:
     - 0.0
@@ -58,7 +58,7 @@ data:
     base: sanctuary:object_basalt_pillar
     position:
     - 5.25
-    - 0.0
+    - 2.6
     - -5.25
     rotation_deg:
     - 0.0
@@ -73,7 +73,7 @@ data:
     base: sanctuary:object_basalt_pillar
     position:
     - -5.25
-    - 0.0
+    - 2.6
     - 5.25
     rotation_deg:
     - 0.0
@@ -88,7 +88,7 @@ data:
     base: sanctuary:object_basalt_pillar
     position:
     - 5.25
-    - 0.0
+    - 2.6
     - 5.25
     rotation_deg:
     - 0.0
@@ -234,6 +234,10 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    scripts:
+    - id: core:toggle_brazier
+      params:
+        target_light_ref_id: brazier_light_nw
   - ref_id: brazier_ne
     base: sanctuary:object_ember_brazier
     position:
@@ -249,6 +253,10 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    scripts:
+    - id: core:toggle_brazier
+      params:
+        target_light_ref_id: brazier_light_ne
   - ref_id: brazier_sw
     base: sanctuary:object_ember_brazier
     position:
@@ -264,6 +272,10 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    scripts:
+    - id: core:toggle_brazier
+      params:
+        target_light_ref_id: brazier_light_sw
   - ref_id: brazier_se
     base: sanctuary:object_ember_brazier
     position:
@@ -279,6 +291,10 @@ data:
     plane: 0
     is_roof: false
     state_open: false
+    scripts:
+    - id: core:toggle_brazier
+      params:
+        target_light_ref_id: brazier_light_se
   - ref_id: display_mount_north
     base: sanctuary:object_display_mount
     position:
@@ -375,6 +391,66 @@ data:
     - 0.0
     - 0.22
     - 0.0
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_light_nw
+    base: sanctuary:light_ember_brazier
+    position:
+    - -4.25
+    - 1.055
+    - -4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_light_ne
+    base: sanctuary:light_ember_brazier
+    position:
+    - 4.25
+    - 1.055
+    - -4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_light_sw
+    base: sanctuary:light_ember_brazier
+    position:
+    - -4.25
+    - 1.055
+    - 4.25
+    rotation_deg:
+    - 0.0
+    - 0.0
+    - 0.0
+    scale: 1.0
+    disabled: false
+    plane: 0
+    is_roof: false
+    state_open: false
+  - ref_id: brazier_light_se
+    base: sanctuary:light_ember_brazier
+    position:
+    - 4.25
+    - 1.055
+    - 4.25
     rotation_deg:
     - 0.0
     - 0.0

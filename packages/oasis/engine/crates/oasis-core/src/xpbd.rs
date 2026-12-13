@@ -1613,7 +1613,9 @@ impl XpbdWorld {
 
     pub fn add_actor_impact(&mut self, actor_idx: usize, impulse_local: [f32; 3]) {
         if let Some(actor) = self.actors.get_mut(actor_idx) {
-            actor.impact_vel = add3(actor.impact_vel, impulse_local);
+            for axis in 0..3 {
+                actor.impact_vel[axis] = (actor.impact_vel[axis] + impulse_local[axis]).clamp(-2.5, 2.5);
+            }
         }
     }
 

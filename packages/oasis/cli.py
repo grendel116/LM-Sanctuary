@@ -26,8 +26,6 @@ READONLY_SUBCOMMANDS: frozenset[str] = frozenset({
     "simulate",
     "headless-smoke",
     "headless_smoke",
-    "audit-pools",
-    "audit_pools",
     "modeling-status",
     "modeling_status",
 })
@@ -67,7 +65,6 @@ def perceive_actor(actor_id: str = "sebile_01", cell_id: str = "sanctuary:cell_s
     return {
         "mode": "offline_preview",
         "actor": next((a for a in rep.get("final_actors", []) if a.get("ref_id") == actor_id), None),
-        "pools_conserved": rep.get("pools_audit", {}).get("all_conserved"),
     }
 
 
@@ -436,8 +433,6 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("compile")
     for name in ("init-assets", "init_assets"):
         sub.add_parser(name)
-    for name in ("audit-pools", "audit_pools"):
-        sub.add_parser(name)
     for name in ("modeling-status", "modeling_status"):
         sub.add_parser(name)
 
@@ -595,7 +590,6 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             "ok": True,
             "editor_id": target_eid,
             "record": oasis_routes.inspect_form_detailed(str(target_eid)),
-            "pools_conserved": ((mut_res.get("pools") or {}).get("audit") or {}).get("all_conserved"),
         }
     if cmd == "revert-form":
         mut_res = oasis_routes._mutate_ck_object({
@@ -608,7 +602,6 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             "ok": True,
             "reverted_editor_id": args.form,
             "record": oasis_routes.inspect_form_detailed(args.form) if restored else None,
-            "pools_conserved": ((mut_res.get("pools") or {}).get("audit") or {}).get("all_conserved"),
         }
     if cmd == "update-cell-ref":
         ref_body: dict[str, Any] = {"cell_id": args.cell, "ref_id": args.ref}
@@ -651,11 +644,6 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
                 str(max(1, int(args.ticks))),
             ],
             timeout=60.0,
-        )
-    if cmd == "audit-pools":
-        return oasis_routes._run_cli_json(
-            "oasis-mcp",
-            ["call", "audit_resource_pools", json.dumps({"pools_state_path": str(oasis_routes.POOLS_STATE_PATH)})],
         )
     if cmd == "modeling-status":
         from oasis.modeling_bridge import probe_modeling_services

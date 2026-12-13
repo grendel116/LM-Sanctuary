@@ -14,8 +14,7 @@ data:
       material_mg:
         Bio: 160000
         HC: 80000
-      surface_coat_mg:
-        Ex: 3500
+      surface_coat_mg: {}
       pigment_rgb:
       - 0.42
       - 0.2

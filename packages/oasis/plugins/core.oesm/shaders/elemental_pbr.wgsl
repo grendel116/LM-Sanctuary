@@ -380,9 +380,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       roughness = clamp(roughness - weave, 0.22, 0.98);
     }
 
-    if (inst.extra_flags.y > 0.05) {
-      let glint = pow(hash31(floor(in.world_pos * 48.0)), 14.0) * inst.extra_flags.y;
-      albedo += vec3<f32>(glint * 0.25);
+    if (mineral_r > 0.4 && fiber_r < 0.08 && temp_k < 273.15) {
+      let frost_n = triplanar_noise(in.world_pos * 6.5, N) - 0.5;
+      N = normalize(N + vec3<f32>(frost_n * 0.08, 0.0, frost_n * 0.08));
     }
 
     albedo = mix(albedo, vec3<f32>(0.04, 0.035, 0.03), char_ratio * 0.85);
@@ -408,8 +408,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
+  let is_ice = !bypass && (mineral_r > 0.4 && fiber_r < 0.08 && temp_k < 273.15);
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
   let light_count = min(u32(frame.ambient_bottom.w), 256u);
+  var glint_base = 0.0;
+  if (!bypass && inst.extra_flags.y > 0.05) {
+    glint_base = pow(hash31(floor(in.world_pos * 64.0)), 18.0) * inst.extra_flags.y * 0.35;
+  }
   var direct = vec3<f32>(0.0);
   var light_sum = vec3<f32>(0.0);
 
@@ -454,6 +459,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let f = fresnel_schlick(vdoth, f0);
     let k_d = (vec3<f32>(1.0) - f) * (1.0 - metallic);
     var spec = (ggx_d(ndoth, a2) * smith_g(ndotv, ndotl, k) * f) / max(4.0 * ndotv * ndotl, 0.001);
+    if (glint_base > 0.0) {
+      spec += vec3<f32>(glint_base * pow(ndoth, 8.0));
+    }
 
     if (!bypass && inst.skin_meta.x > 1.5) {
       let t_hair = normalize(in.world_tangent.xyz);
@@ -478,9 +486,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else if (!bypass && fiber_r > 0.35) {
       let sheen = pow(1.0 - ndotv, 3.0) * albedo * 0.42 * fiber_r;
       direct += (k_d * (albedo / 3.14159265) + spec + sheen) * ndotl * radiance;
+    } else if (is_ice) {
+      let cryo_sss = jimenez_sss_wrap(ndotl_signed, subsurface) * vec3<f32>(0.55, 0.82, 1.0);
+      direct += (k_d * (albedo / 3.14159265) * mix(vec3<f32>(ndotl), cryo_sss, 0.45) + spec * ndotl) * radiance;
     } else if (!bypass && inst.extra_flags.w > 0.5) {
-      let wrap_trans = max(dot(-N, L), 0.0) * 0.65 + ndotl * 0.55;
-      direct += (albedo * wrap_trans + spec * ndotl) * radiance;
+      let wrap_trans = max(dot(-N, L), 0.0) * 0.55 + ndotl * 0.65;
+      direct += (albedo * (wrap_trans / 3.14159265) + spec * max(ndotl, 0.15)) * radiance;
     } else {
       direct += (k_d * (albedo / 3.14159265) + spec) * ndotl * radiance;
     }
@@ -524,18 +535,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let vein = pow(abs(sin(u_wing * 14.0 + sin(v_wing * 9.0) * 1.5)), 8.0) * 0.55
              + pow(abs(sin(v_wing * 18.0 - u_wing * 6.0)), 10.0) * 0.45;
     let fres = pow(1.0 - ndotv, 2.6);
-    let mem_col = mix(vec3<f32>(0.68, 0.40, 0.98), vec3<f32>(0.96, 0.82, 1.0), vein + fres * 0.5);
-    color = color * 0.4 + mem_col * (0.45 + exotic_flux * 0.35 + fres * 0.65);
-    alpha = clamp(0.24 + vein * 0.42 + fres * 0.32, 0.0, 0.92);
+    let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.6 + u_wing * 0.7) + vec3<f32>(0.0, 2.1, 4.2));
+    let mem_col = mix(albedo, mix(vec3<f32>(0.76, 0.52, 0.98), film, 0.32), clamp(vein + fres * 0.45, 0.0, 1.0));
+    let glow = clamp(exotic_flux, 0.0, 1.35) * (0.12 + 0.22 * vein + 0.14 * fres);
+    color = color * 0.78 + mem_col * (0.14 + glow + fres * 0.18);
+    alpha = clamp(0.32 + vein * 0.36 + fres * 0.24, 0.0, 0.88);
   } else if (!bypass && inst.extra_flags.x > 0.02) {
     let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.4 + time_s * 0.2) + vec3<f32>(0.0, 2.1, 4.2));
-    color += film * inst.extra_flags.x * 0.18 * (1.0 - ndotv);
+    let incident = clamp(dial_ambient + light_sum * 0.45, vec3<f32>(0.02), vec3<f32>(1.2));
+    color += film * incident * inst.extra_flags.x * 0.18 * (1.0 - ndotv);
   }
 
   if (!bypass) {
     color += blackbody_rgb(temp_k);
-    color += frame.accent_rgb.rgb * exotic_flux * 0.14;
-    color += custom_emissive * max(exotic_flux, 1.0);
+    if (inst.extra_flags.w <= 0.5) {
+      color += frame.accent_rgb.rgb * exotic_flux * 0.14;
+    }
+    if (exotic_flux > 0.01) {
+      color += custom_emissive * exotic_flux;
+    }
 
     let fog_d = length(frame.camera_pos.xyz - in.world_pos);
     let fog_f = 1.0 - exp(-fog_d * frame.fog_params.w * exp(-max(in.world_pos.y, 0.0) * 0.25));

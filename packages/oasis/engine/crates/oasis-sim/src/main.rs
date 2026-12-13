@@ -2,7 +2,6 @@ use oasis_core::opak::OpakArchive;
 use oasis_sim::{run_headless_sim, ActorIntent, SimWorld};
 use serde::Deserialize;
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Mutex};
@@ -34,14 +33,7 @@ fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>
         .with_header(header)
 }
 
-fn save_pools(world: &SimWorld, state_dir: &Path) {
-    let _ = fs::create_dir_all(state_dir);
-    if let Ok(json) = serde_json::to_string_pretty(&world.pools) {
-        let _ = fs::write(state_dir.join("pools_state.json"), json);
-    }
-}
-
-fn serve_daemon(opak_path: PathBuf, cell_id: String, state_dir: PathBuf, port: u16) {
+fn serve_daemon(opak_path: PathBuf, cell_id: String, _state_dir: PathBuf, port: u16) {
     let archive = OpakArchive::open_mmap(&opak_path).unwrap_or_else(|e| {
         eprintln!("{e}");
         process::exit(1);
@@ -50,7 +42,6 @@ fn serve_daemon(opak_path: PathBuf, cell_id: String, state_dir: PathBuf, port: u
         eprintln!("{e}");
         process::exit(1);
     });
-    save_pools(&initial, &state_dir);
 
     let shared = Arc::new(Mutex::new(initial));
     let ticker_world = Arc::clone(&shared);
@@ -98,19 +89,6 @@ fn serve_daemon(opak_path: PathBuf, cell_id: String, state_dir: PathBuf, port: u
                 let w = shared.lock().unwrap();
                 json_response(200, serde_json::to_string(&w.snapshot()).unwrap())
             }
-            (Method::Get, "/pools") => {
-                let w = shared.lock().unwrap();
-                save_pools(&w, &state_dir);
-                json_response(
-                    200,
-                    serde_json::json!({
-                        "audit": w.pools.audit(),
-                        "transfer_count": w.pools.transfer_count,
-                        "recent_transfers": w.pools.recent_transfers,
-                    })
-                    .to_string(),
-                )
-            }
             (Method::Get, "/plugins") => {
                 let w = shared.lock().unwrap();
                 json_response(
@@ -145,7 +123,6 @@ fn serve_daemon(opak_path: PathBuf, cell_id: String, state_dir: PathBuf, port: u
                     .min(10000);
                 let mut w = shared.lock().unwrap();
                 w.step_ticks(ticks);
-                save_pools(&w, &state_dir);
                 json_response(200, serde_json::to_string(&w.snapshot()).unwrap())
             }
             (Method::Post, "/sim/mode") => {
@@ -163,7 +140,6 @@ fn serve_daemon(opak_path: PathBuf, cell_id: String, state_dir: PathBuf, port: u
                     .and_then(|arch| SimWorld::from_archive(&arch, &cell_id, 42))
                 {
                     Ok(fresh) => {
-                        save_pools(&fresh, &state_dir);
                         let snap = fresh.snapshot();
                         let mut w = shared.lock().unwrap();
                         *w = fresh;
@@ -202,7 +178,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  oasis-sim run --opak <path> --cell <id> --ticks <N> [--seed <u64>] [--pools-out <path>] [--json]\n  oasis-sim serve --opak <path> --cell <id> --state-dir <dir> --port <u16>"
+            "Usage:\n  oasis-sim run --opak <path> --cell <id> --ticks <N> [--seed <u64>] [--json]\n  oasis-sim serve --opak <path> --cell <id> --state-dir <dir> --port <u16>"
         );
         process::exit(2);
     }
@@ -217,13 +193,11 @@ fn main() {
             let seed: u64 = flag_val(&args, "--seed")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(42);
-            let pools_out = flag_val(&args, "--pools-out").map(PathBuf::from);
             let report = run_headless_sim(
                 Path::new(&opak),
                 &cell,
                 ticks,
                 seed,
-                pools_out.as_deref(),
             )
             .unwrap_or_else(|e| {
                 eprintln!("{e}");

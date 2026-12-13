@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import subprocess
 from pathlib import Path
@@ -12,11 +13,11 @@ from . import anim_ops, oasis_io
 from .rig_ops import find_or_check_rig
 
 
-def _remap_glb_skin_to_oasis_skeleton(glb_path: Path, skel_yaml_path: Path) -> None:
-    """Remap glTF skin joint indices in JOINTS_0 to Oasis skeleton.yaml bone indices (0..N-1)."""
-    if not skel_yaml_path.is_file() or not glb_path.is_file():
+def _remap_glb_skin_to_oasis_skeleton(glb_path: Path, skel_path: Path) -> None:
+    """Remap glTF skin joint indices in JOINTS_0 to Oasis skeleton.glb bone indices (0..N-1)."""
+    if not skel_path.is_file() or not glb_path.is_file():
         return
-    bone_index = {str(b["name"]): idx for idx, b in enumerate(oasis_io.parse_skeleton_yaml(skel_yaml_path))}
+    bone_index = {str(b["name"]): idx for idx, b in enumerate(oasis_io.parse_skeleton_yaml(skel_path))}
     if not bone_index:
         return
     raw = bytearray(glb_path.read_bytes())
@@ -154,7 +155,7 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
     """Export model or actor slot GLB(s) from a tracked .blend scene into its owning plugin."""
     repo = Path(scene.sanctuary_repo_root)
     plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
-    skel_yaml = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
+    skel_path = oasis_io.resolve_skeleton_path(repo)
     ctx = bpy.context
     exported: list[Path] = []
 
@@ -176,7 +177,7 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
             if not targets:
                 continue
             out_path = plugin_dir / str(rel).strip().lstrip("/\\")
-            exported.append(_export_mesh_objects_to_glb(ctx, targets, out_path, skel_yaml))
+            exported.append(_export_mesh_objects_to_glb(ctx, targets, out_path, skel_path))
         return exported
 
     rel = str(scene.get("oasis_model_glb_relpath") or "").strip().lstrip("/\\")
@@ -190,7 +191,7 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
     targets = visible or meshes
     if not targets:
         raise ValueError("No MESH objects in scene to export")
-    exported.append(_export_mesh_objects_to_glb(ctx, targets, plugin_dir / rel, skel_yaml))
+    exported.append(_export_mesh_objects_to_glb(ctx, targets, plugin_dir / rel, skel_path))
     return exported
 
 
@@ -226,8 +227,8 @@ class SANCTUARY_OT_export_glb(bpy.types.Operator):
             plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
             out_path = plugin_dir / rel
 
-        skel_yaml = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
-        _export_mesh_objects_to_glb(context, selected_meshes, out_path, skel_yaml)
+        skel_path = oasis_io.resolve_skeleton_path(repo)
+        _export_mesh_objects_to_glb(context, selected_meshes, out_path, skel_path)
         self.report({"INFO"}, f"Exported GLB -> {out_path}")
         return {"FINISHED"}
 
@@ -253,11 +254,12 @@ class SANCTUARY_OT_pack_world(bpy.types.Operator):
                 self.report({"WARNING"}, f"Skipped model export: {exc}")
 
         repo = Path(context.scene.sanctuary_repo_root)
-        forge_exe = repo / "packages" / "oasis" / "engine" / "target" / "release" / "forge-pack.exe"
+        exe_name = "forge-pack.exe" if os.name == "nt" else "forge-pack"
+        forge_exe = repo / "packages" / "oasis" / "engine" / "target" / "release" / exe_name
         if not forge_exe.is_file():
-            forge_exe = repo / "packages" / "oasis" / "engine" / "target" / "debug" / "forge-pack.exe"
+            forge_exe = repo / "packages" / "oasis" / "engine" / "target" / "debug" / exe_name
         if not forge_exe.is_file():
-            self.report({"ERROR"}, f"forge-pack.exe not found under {repo / 'packages/oasis/engine/target'}")
+            self.report({"ERROR"}, f"{exe_name} not found under {repo / 'packages/oasis/engine/target'}")
             return {"CANCELLED"}
 
         loadorder = repo / "packages" / "oasis" / "plugins" / "loadorder.yaml"

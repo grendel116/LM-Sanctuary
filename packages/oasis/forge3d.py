@@ -25,7 +25,7 @@ _ALLOWED_IMPORT_CLASSES = {"Furniture", "Prefab", "Weapon", "Armor", "Activator"
 
 
 def detect_dcc_executable() -> Path | None:
-    """Finds Mixar or Blender executable via env override, PATH, or standard Windows install paths."""
+    """Finds Mixar or Blender executable via env override, PATH, or standard install paths."""
     for env_key in ("OASIS_DCC_EXE", "MIXAR_EXE", "BLENDER_EXE"):
         val = os.getenv(env_key, "").strip()
         if val and Path(val).is_file():
@@ -35,6 +35,17 @@ def detect_dcc_executable() -> Path | None:
         found = shutil.which(cmd)
         if found and Path(found).is_file():
             return Path(found)
+
+    if os.name != "nt":
+        for cand in (
+            Path("/usr/bin/blender"),
+            Path("/snap/bin/blender"),
+            Path("/var/lib/flatpak/exports/bin/org.blender.Blender"),
+            Path.home() / ".local/bin/blender",
+        ):
+            if cand.is_file():
+                return cand
+        return None
 
     patterns = [
         (Path("C:/Program Files"), "Mixar*/**/mixar.exe"),

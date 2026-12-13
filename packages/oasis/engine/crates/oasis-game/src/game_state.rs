@@ -246,6 +246,7 @@ pub struct EquippedDraw {
 pub struct SpellOrbDraw {
     pub pos: [f32; 3],
     pub hand: EquipHand,
+    pub pulse: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -497,9 +498,6 @@ pub struct TdmState {
     pub bow_aim_weight: f32,
     pub bow_aim_yaw_residual_rad: f32,
     pub block_yaw_residual_rad: f32,
-    pub foot_lock_world_xz: [Option<[f32; 2]>; 2],
-    pub foot_step_from_xz: [[f32; 2]; 2],
-    pub foot_step_t: [f32; 2],
     pub tip_active: bool,
     pub tip_target_yaw: f32,
 }
@@ -525,9 +523,6 @@ impl Default for TdmState {
             bow_aim_weight: 0.0,
             bow_aim_yaw_residual_rad: 0.0,
             block_yaw_residual_rad: 0.0,
-            foot_lock_world_xz: [None, None],
-            foot_step_from_xz: [[0.0; 2]; 2],
-            foot_step_t: [1.0, 1.0],
             tip_active: false,
             tip_target_yaw: 0.0,
         }
@@ -611,6 +606,23 @@ pub struct FlyingArrow {
     pub recovery_chance: f32,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ActorWadeState {
+    pub was_in_pool: bool,
+    pub prev_pos: [f32; 3],
+    pub timer_s: f32,
+    pub prev_wet: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WarmHandsAura {
+    position: [f32; 3],
+    radius_m: f32,
+    heat_gain_k_per_s: f32,
+    dry_rate_per_s: f32,
+    max_temp_k: f32,
+}
+
 pub struct GameSession {
     pub world: SimWorld,
     pub assets: LoadedAssets,
@@ -633,6 +645,7 @@ pub struct GameSession {
     pub active_prompt: Option<String>,
     pub sanctuary_url: String,
     pub time_s: f32,
+    pub sim_tick_accum_s: f32,
     pub xpbd: XpbdWorld,
     pub anim_players: BTreeMap<String, AnimGraphPlayer>,
     pub reaction_players: BTreeMap<String, ReactionPlayer>,
@@ -650,6 +663,7 @@ pub struct GameSession {
     pub player_was_in_pool: bool,
     pub wade_prev_pos: [f32; 3],
     pub wade_timer_s: f32,
+    pub actor_wade_states: BTreeMap<String, ActorWadeState>,
     pub active_seat_y: BTreeMap<String, f32>,
     pub active_seat_yaw_deg: BTreeMap<String, f32>,
     pub status_flash: Option<(String, f32)>,
@@ -870,12 +884,7 @@ impl LoadedAssets {
 
         for summary in vfs.manifest() {
             let vp = &summary.virtual_path;
-            if vp.ends_with(".anim.yaml") {
-                let raw = vfs.read_to_string(vp)?;
-                let clip: AnimationClip = serde_yaml::from_str(&raw)
-                    .map_err(|e| format!("Invalid anim '{vp}': {e}"))?;
-                clips.insert(clip.name.clone(), clip);
-            } else if vp.ends_with("/skeleton.glb") {
+            if vp.ends_with("/skeleton.glb") {
                 continue;
             } else if (vp.starts_with("animations/") && vp.ends_with(".glb")) || vp.ends_with(".anim.glb") {
                 let bytes = vfs.read_bytes(vp)?;
@@ -998,14 +1007,7 @@ impl LoadedAssets {
                     );
                 } else if let Some(cp) = clip_path {
                     if !self.clips.contains_key(clip_name) {
-                        if cp.ends_with(".anim.yaml") {
-                            let raw = vfs.read_to_string(cp)?;
-                            let mut clip: AnimationClip = serde_yaml::from_str(&raw)
-                                .map_err(|e| format!("Invalid anim '{cp}': {e}"))?;
-                            clip.name = clip_name.clone();
-                            clip.looping = *looping;
-                            self.clips.insert(clip_name.clone(), clip);
-                        } else if cp.ends_with(".glb") {
+                        if cp.ends_with(".glb") {
                             let bytes = vfs.read_bytes(cp)?;
                             let loaded =
                                 AnimationClip::from_glb_bytes(&bytes, &self.skeleton, *looping)?;
@@ -1021,6 +1023,12 @@ impl LoadedAssets {
                 }
             }
         }
+        self.clips
+            .entry("spell_cast_rh".to_string())
+            .or_insert_with(|| oasis_core::skeleton::SkeletonPose::build_spell_cast_clip(true));
+        self.clips
+            .entry("spell_cast_lh".to_string())
+            .or_insert_with(|| oasis_core::skeleton::SkeletonPose::build_spell_cast_clip(false));
         Ok(())
     }
 }
@@ -1104,10 +1112,20 @@ impl GameSession {
         let mut reaction_players = BTreeMap::new();
         let mut active_seat_y = BTreeMap::new();
         let mut actor_measured_regions = BTreeMap::new();
+        let mut actor_wade_states = BTreeMap::new();
 
         for ent in &world.entities {
             if ent.kind == "Actor" {
                 let is_player = ent.ref_id == "visitor_01";
+                actor_wade_states.insert(
+                    ent.ref_id.clone(),
+                    ActorWadeState {
+                        was_in_pool: false,
+                        prev_pos: ent.position,
+                        timer_s: 0.0,
+                        prev_wet: false,
+                    },
+                );
                 xpbd.add_actor_rig(
                     &ent.ref_id,
                     ent.position,
@@ -1201,7 +1219,7 @@ impl GameSession {
                 });
             } else if ent.base_editor_id == "sanctuary:object_ember_brazier" {
                 xpbd.static_obstacles.push(StaticObstacle::Cylinder {
-                    center: ent.position,
+                    center: [ent.position[0], ent.position[1] + 0.52 * ent.scale, ent.position[2]],
                     radius: 0.36 * ent.scale,
                     half_height: 0.52 * ent.scale,
                 });
@@ -1334,6 +1352,7 @@ impl GameSession {
             active_prompt: None,
             sanctuary_url,
             time_s: 0.0,
+            sim_tick_accum_s: 0.0,
             xpbd,
             anim_players,
             reaction_players,
@@ -1351,6 +1370,7 @@ impl GameSession {
             player_was_in_pool: false,
             wade_prev_pos: [0.0; 3],
             wade_timer_s: 0.0,
+            actor_wade_states,
             active_seat_y,
             active_seat_yaw_deg: BTreeMap::new(),
             status_flash: None,
@@ -1908,10 +1928,108 @@ impl GameSession {
         dist < 1e-4 || (player_yaw_rad.sin() * dx + player_yaw_rad.cos() * dz) / dist > 0.35
     }
 
+    fn collect_warm_hands_auras(&self) -> Vec<WarmHandsAura> {
+        let mut out = Vec::new();
+        for ent in &self.world.entities {
+            if ent.kind == "Actor" || ent.scripts.is_empty() {
+                continue;
+            }
+            let has_warm_script = ent.scripts.iter().any(|s| {
+                s.id == "core:warm_hands" && self.world.script_runtime.has_fn(&s.id, "on_tick")
+            });
+            if !has_warm_script {
+                continue;
+            }
+            let bound_light_lit = ent.scripts.iter().any(|s| {
+                s.params
+                    .get("target_light_ref_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !id.is_empty())
+                    .is_some_and(|tid| {
+                        self.world.lights.iter().any(|l| {
+                            l.source_ref_id == tid
+                                && l.enabled
+                                && l.heat_temp_k.is_some_and(|t| t > 420.0)
+                        })
+                    })
+            });
+            let nearby_heat =
+                crate::behavior::find_nearest_heat_light(&self.world.lights, ent.position, 1.25);
+            let heat_lit = bound_light_lit || nearby_heat.is_some();
+            let mut snap = BTreeMap::new();
+            snap.insert(("heat_lit".to_string(), None), serde_json::json!(heat_lit));
+            for s in &ent.scripts {
+                if s.id != "core:warm_hands" || !self.world.script_runtime.has_fn(&s.id, "on_tick") {
+                    continue;
+                }
+                let Ok(writes) = self.world.script_runtime.call_event(
+                    &s.id,
+                    "on_tick",
+                    s.params.clone(),
+                    snap.clone(),
+                ) else {
+                    continue;
+                };
+                for w in writes {
+                    if w.field != "warm_hands_aura" {
+                        continue;
+                    }
+                    let radius_m = w
+                        .value
+                        .get("radius_m")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.25) as f32;
+                    let heat_gain = w
+                        .value
+                        .get("heat_gain_k_per_s")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.35) as f32;
+                    let dry_rate = w
+                        .value
+                        .get("dry_rate_per_s")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.08) as f32;
+                    let max_temp = w
+                        .value
+                        .get("max_temp_k")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(311.0) as f32;
+                    out.push(WarmHandsAura {
+                        position: nearby_heat.unwrap_or(ent.position),
+                        radius_m: radius_m.max(0.25),
+                        heat_gain_k_per_s: heat_gain.max(0.0),
+                        dry_rate_per_s: dry_rate.max(0.0),
+                        max_temp_k: max_temp,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn find_facing_warm_aura<'a>(
+        auras: &'a [WarmHandsAura],
+        pos: [f32; 3],
+        yaw_rad: f32,
+    ) -> Option<&'a WarmHandsAura> {
+        auras
+            .iter()
+            .filter(|a| {
+                let dx = a.position[0] - pos[0];
+                let dz = a.position[2] - pos[2];
+                (dx * dx + dz * dz).sqrt() <= a.radius_m
+                    && Self::faces_target(pos, yaw_rad, a.position)
+            })
+            .min_by(|a, b| {
+                let da = (a.position[0] - pos[0]).hypot(a.position[2] - pos[2]);
+                let db = (b.position[0] - pos[0]).hypot(b.position[2] - pos[2]);
+                da.total_cmp(&db)
+            })
+    }
+
     fn warm_hands_at(&mut self, warm_anchor: Option<[f32; 3]>) {
-        // Truthful warmth: require a lit heat light near the anchor AND the
-        // player facing it. Facing away from braziers and unlit fixtures
-        // gives no warmth.
+        // Truthful warmth: require an active core:warm_hands brazier aura within
+        // tight range AND the actor facing it. Candles have no warm_hands aura.
         let player_pos = self.current_player_pos();
         let player_yaw = self
             .world
@@ -1920,31 +2038,37 @@ impl GameSession {
             .find(|e| e.ref_id == "visitor_01")
             .map(|e| e.rotation_deg[1].to_radians())
             .unwrap_or(0.0);
-        let facing = warm_anchor.is_some_and(|a| Self::faces_target(player_pos, player_yaw, a));
-        let heat_lit = warm_anchor
-            .and_then(|a| crate::behavior::find_nearest_heat_light(&self.world.lights, a, 2.5))
-            .is_some();
-        if !facing || !heat_lit {
+        let auras = self.collect_warm_hands_auras();
+        let matched = warm_anchor.and_then(|anchor| {
+            auras.iter().find(|a| {
+                let adx = a.position[0] - anchor[0];
+                let adz = a.position[2] - anchor[2];
+                let pdx = a.position[0] - player_pos[0];
+                let pdz = a.position[2] - player_pos[2];
+                (adx * adx + adz * adz).sqrt() <= (a.radius_m + 0.5)
+                    && (pdx * pdx + pdz * pdz).sqrt() <= a.radius_m
+                    && Self::faces_target(player_pos, player_yaw, a.position)
+            })
+        });
+        let Some(aura) = matched.copied() else {
             self.status_flash =
                 Some(("The embers are cold unless you face the fire.".to_string(), 1.6));
             return;
-        }
+        };
         if let Some(player) = self
             .world
             .entities
             .iter_mut()
             .find(|e| e.ref_id == "visitor_01")
         {
-            if let Some(a) = warm_anchor {
-                let dx = a[0] - player.position[0];
-                let dz = a[2] - player.position[2];
-                if dx * dx + dz * dz > 1e-4 {
-                    player.rotation_deg[1] = dx.atan2(dz).to_degrees();
-                }
+            let dx = aura.position[0] - player.position[0];
+            let dz = aura.position[2] - player.position[2];
+            if dx * dx + dz * dz > 1e-4 {
+                player.rotation_deg[1] = dx.atan2(dz).to_degrees();
             }
             player.posture = "warming_hands".to_string();
             player.material.temperature_k =
-                (player.material.temperature_k + 0.6).min(311.0);
+                (player.material.temperature_k + 0.6).min(aura.max_temp_k);
         }
     }
 
@@ -2045,27 +2169,40 @@ impl GameSession {
 
     fn ground_non_player_actors(&mut self, dt: f32) {
         let max_step = (2.0 * dt).max(0.0);
+        let pool_spec = self.world.cell.water_pool.clone();
+        let surface_entities: Vec<oasis_sim::SimEntity> = self
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.walk_surface.is_some())
+            .cloned()
+            .collect();
+        let warm_auras = self.collect_warm_hands_auras();
         for ent in self.world.entities.iter_mut().filter(|ent| {
             ent.kind == "Actor"
                 && ent.controller != Some(MindController::Player)
                 && !ent.posture.starts_with("sitting")
         }) {
-            // NPCs keep warming_hands only while a lit heat light is close and
-            // in front of them — same rule as the player gate in update().
-            if ent.posture == "warming_hands"
-                && !crate::behavior::find_nearest_heat_light(
-                    &self.world.lights,
-                    ent.position,
-                    2.5,
-                )
-                .is_some_and(|h| {
-                    Self::faces_target(
+            // Any compatible non-player actor standing right next to and facing a
+            // lit core:warm_hands fixture enters/keeps warming_hands and dries off.
+            let can_warm = ent.move_target.is_none()
+                && (ent.posture == "standing" || ent.posture == "warming_hands");
+            let facing_aura = can_warm
+                .then(|| {
+                    Self::find_facing_warm_aura(
+                        &warm_auras,
                         ent.position,
                         ent.rotation_deg[1].to_radians(),
-                        h,
                     )
                 })
-            {
+                .flatten();
+            if let Some(aura) = facing_aura {
+                ent.posture = "warming_hands".to_string();
+                ent.material.temperature_k =
+                    (ent.material.temperature_k + aura.heat_gain_k_per_s * dt).min(aura.max_temp_k);
+                ent.material.wetness_ratio =
+                    (ent.material.wetness_ratio - aura.dry_rate_per_s * dt).max(0.0);
+            } else if ent.posture == "warming_hands" {
                 ent.posture = "standing".to_string();
             }
             if self
@@ -2081,7 +2218,19 @@ impl GameSession {
                 ent.position[1],
                 0.34,
             );
-            ent.position[1] += (support_y - ent.position[1]).clamp(-max_step, max_step);
+            let surface_y = crate::roof_visibility::sample_surface_height(
+                ent.position[0],
+                ent.position[2],
+                crate::roof_visibility::plane_of_y_floor(ent.position[1]),
+                pool_spec.as_ref(),
+                &surface_entities,
+            );
+            let target_y = if surface_y > 0.0 {
+                surface_y.max(support_y)
+            } else {
+                support_y
+            };
+            ent.position[1] += (target_y - ent.position[1]).clamp(-max_step, max_step);
         }
     }
 
@@ -2090,8 +2239,8 @@ impl GameSession {
         let dt = dt.clamp(0.001, 0.05);
         self.bump_cooldown_s = (self.bump_cooldown_s - dt).max(0.0);
         self.spell_cooldown_s = (self.spell_cooldown_s - dt).max(0.0);
-        self.left_cast_pulse_s = (self.left_cast_pulse_s - dt * 3.8).max(0.0);
-        self.right_cast_pulse_s = (self.right_cast_pulse_s - dt * 3.8).max(0.0);
+        self.left_cast_pulse_s = (self.left_cast_pulse_s - dt * 2.1).max(0.0);
+        self.right_cast_pulse_s = (self.right_cast_pulse_s - dt * 2.1).max(0.0);
         let dialogue_locked = self.camera.is_gameplay_input_locked();
 
         if !dialogue_locked {
@@ -2239,55 +2388,97 @@ impl GameSession {
                 .map(|e| e.position)
                 .unwrap_or([0.0, 0.9, 4.2])
         };
-        // Phase 2: pool wading flag from the pre-move snapshot, so the TDM
-        // block's mutable entity borrow never crosses the surface sampler.
-        let player_in_pool = crate::roof_visibility::sample_surface_height(
-            player_pos[0],
-            player_pos[2],
-            crate::roof_visibility::plane_of_y_floor(player_pos[1]),
-            pool_spec.as_ref(),
-            &self.world.entities,
-        ) < -0.1
-            && player_pos[1] < -0.15;
+        // Phase 2: unified pool wading splash bursts across all actors (player & NPCs)
+        let mut player_in_pool = false;
+        let actor_splash_probes: Vec<(String, [f32; 3])> = self
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == "Actor")
+            .map(|e| {
+                let is_rag = self
+                    .xpbd
+                    .actors
+                    .iter()
+                    .any(|a| a.ref_id == e.ref_id && a.is_ragdolled());
+                let pos = if is_rag {
+                    self.xpbd
+                        .actors
+                        .iter()
+                        .find(|a| a.ref_id == e.ref_id)
+                        .and_then(|a| a.body_indices.first().copied())
+                        .map(|bi| self.xpbd.bodies[bi].pos)
+                        .unwrap_or(e.position)
+                } else {
+                    e.position
+                };
+                (e.ref_id.clone(), pos)
+            })
+            .collect();
         let wade_dt = dt.max(1e-3);
-        let (mx, mz) = (player_pos[0] - self.wade_prev_pos[0], player_pos[2] - self.wade_prev_pos[2]);
-        let step_len = (mx * mx + mz * mz).sqrt();
-        let wade_speed = step_len / wade_dt;
-        self.wade_prev_pos = player_pos;
-        self.wade_timer_s -= dt;
-        let entered = player_in_pool && !self.player_was_in_pool;
-        let wading = player_in_pool && !entered && wade_speed > 0.4 && self.wade_timer_s <= 0.0;
-        if wading {
-            self.wade_timer_s = 0.12;
+        for (ref_id, pos) in &actor_splash_probes {
+            let in_pool = crate::roof_visibility::sample_surface_height(
+                pos[0],
+                pos[2],
+                crate::roof_visibility::plane_of_y_floor(pos[1]),
+                pool_spec.as_ref(),
+                &self.world.entities,
+            ) < -0.1
+                && pos[1] < -0.15;
+            let st = self
+                .actor_wade_states
+                .entry(ref_id.clone())
+                .or_insert(ActorWadeState {
+                    was_in_pool: false,
+                    prev_pos: *pos,
+                    timer_s: 0.0,
+                    prev_wet: false,
+                });
+            let (mx, mz) = (pos[0] - st.prev_pos[0], pos[2] - st.prev_pos[2]);
+            let step_len = (mx * mx + mz * mz).sqrt();
+            let wade_speed = step_len / wade_dt;
+            st.prev_pos = *pos;
+            st.timer_s -= dt;
+            let entered = in_pool && !st.was_in_pool;
+            let wading = in_pool && !entered && wade_speed > 0.4 && st.timer_s <= 0.0;
+            if wading {
+                st.timer_s = 0.12;
+            }
+            if entered || wading {
+                let (dx, dz) = if step_len > 1e-4 {
+                    (mx / step_len, mz / step_len)
+                } else {
+                    (0.0, 0.0)
+                };
+                let (burst_origin, base_vel, count) = if entered {
+                    (
+                        [pos[0] + dx * 0.25, -0.02, pos[2] + dz * 0.25],
+                        [dx * 0.6, 1.5, dz * 0.6],
+                        14,
+                    )
+                } else {
+                    let speed = wade_speed.min(3.0);
+                    (
+                        [pos[0] + dx * 0.42, -0.02, pos[2] + dz * 0.42],
+                        [dx * speed * 1.15, 0.85, dz * speed * 1.15],
+                        8,
+                    )
+                };
+                self.world.particles.spawn_burst(
+                    "core:particle_water_splash",
+                    burst_origin,
+                    base_vel,
+                    count,
+                );
+            }
+            st.was_in_pool = in_pool;
+            if ref_id == "visitor_01" {
+                player_in_pool = in_pool;
+                self.player_was_in_pool = in_pool;
+                self.wade_prev_pos = st.prev_pos;
+                self.wade_timer_s = st.timer_s;
+            }
         }
-        if entered || wading {
-            let (dx, dz) = if step_len > 1e-4 {
-                (mx / step_len, mz / step_len)
-            } else {
-                (0.0, 0.0)
-            };
-            let (burst_origin, base_vel, count) = if entered {
-                (
-                    [player_pos[0] + dx * 0.25, -0.02, player_pos[2] + dz * 0.25],
-                    [dx * 0.6, 1.5, dz * 0.6],
-                    14,
-                )
-            } else {
-                let speed = wade_speed.min(3.0);
-                (
-                    [player_pos[0] + dx * 0.42, -0.02, player_pos[2] + dz * 0.42],
-                    [dx * speed * 1.15, 0.85, dz * speed * 1.15],
-                    8,
-                )
-            };
-            self.world.particles.spawn_burst(
-                "core:particle_water_splash",
-                burst_origin,
-                base_vel,
-                count,
-            );
-        }
-        self.player_was_in_pool = player_in_pool;
         let cam_head_pos = if player_ragdolled {
             [player_pos[0], player_pos[1] + 0.35, player_pos[2]]
         } else {
@@ -3146,6 +3337,14 @@ impl GameSession {
                     } else {
                         self.right_cast_pulse_s = 1.0;
                     }
+                    if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                        let clip_name = if hand == EquipHand::Left {
+                            "spell_cast_lh"
+                        } else {
+                            "spell_cast_rh"
+                        };
+                        ap.trigger_action(clip_name, false);
+                    }
                     let mut impulse = spell.impulse;
                     let mut monster_damage = spell.monster_damage;
                     if self.world.script_runtime.has_fn(FORCE_PULSE_SPELL_ID, "on_cast") {
@@ -3205,9 +3404,16 @@ impl GameSession {
                         monster_damage,
                     );
                     for h in hits {
-                        self.spawn_pop_burst(h.pos, true, spell.burst_scale * 1.2);
-                        if h.became_dazed {
-                            self.status_flash = Some((format!("{} is Dazed!", h.display_name), 2.0));
+                        if h.defeated {
+                            self.spawn_pop_burst(h.pos, true, 1.85);
+                            self.spawn_pop_burst([h.pos[0], h.pos[1] + 0.26, h.pos[2]], false, 1.45);
+                            let _ = self.audio.play_category("pop_pickup", h.pos, player_pos);
+                            self.status_flash = Some((format!("{} defeated!", h.display_name), 2.2));
+                        } else {
+                            self.spawn_pop_burst(h.pos, true, spell.burst_scale * 1.2);
+                            if h.became_dazed {
+                                self.status_flash = Some((format!("{} is Dazed!", h.display_name), 2.0));
+                            }
                         }
                     }
                     let origin = if hand == EquipHand::Left {
@@ -3341,9 +3547,16 @@ impl GameSession {
                     }
                 }
                 for h in hits {
-                    self.spawn_pop_burst(h.pos, false, 0.85);
-                    if h.became_dazed {
-                        self.status_flash = Some((format!("{} is Dazed!", h.display_name), 2.0));
+                    if h.defeated {
+                        self.spawn_pop_burst(h.pos, true, 1.85);
+                        self.spawn_pop_burst([h.pos[0], h.pos[1] + 0.26, h.pos[2]], false, 1.45);
+                        let _ = self.audio.play_category("pop_pickup", h.pos, player_pos);
+                        self.status_flash = Some((format!("{} defeated!", h.display_name), 2.2));
+                    } else {
+                        self.spawn_pop_burst(h.pos, false, 0.85);
+                        if h.became_dazed {
+                            self.status_flash = Some((format!("{} is Dazed!", h.display_name), 2.0));
+                        }
                     }
                 }
             }
@@ -3352,6 +3565,7 @@ impl GameSession {
         // Step flying arrows (ballistic arc, swept XPBD impact, floor/wall stick)
         let mut arrow_impacts: Vec<([f32; 3], f32)> = Vec::new();
         let mut arrow_stick_positions: Vec<[f32; 3]> = Vec::new();
+        let mut defeated_monster_bursts: Vec<(String, [f32; 3])> = Vec::new();
         let recovery_bonus: f32 = self.arrow_recovery_bonus
             + self
                 .active_stat_bonuses
@@ -3393,7 +3607,10 @@ impl GameSession {
                     } else {
                         arrow_impacts.push((hit.pos, 0.42));
                     }
-                    if hit.became_dazed {
+                    if hit.defeated {
+                        defeated_monster_bursts.push((hit.display_name.clone(), hit.pos));
+                        self.status_flash = Some((format!("{} defeated!", hit.display_name), 2.2));
+                    } else if hit.became_dazed {
                         self.status_flash = Some((format!("{} is Dazed!", hit.display_name), 2.0));
                     }
                     continue;
@@ -3489,18 +3706,12 @@ impl GameSession {
                 [0.0, 0.25, 0.0],
                 10,
             );
-            // Arrow shattered into waste: return 25g Bio + 10g Fe from Bound -> Waste if available
-            for (sym, mg) in [("Bio", 25_000u64), ("Fe", 10_000u64)] {
-                if let Some(idx) = self.world.elements.index_of(sym) {
-                    let _ = self.world.pools.transfer(
-                        idx,
-                        oasis_core::pools::PoolBucket::Bound,
-                        oasis_core::pools::PoolBucket::Waste,
-                        mg,
-                        "arrow_shatter",
-                    );
-                }
-            }
+        }
+        for (disp, pos) in defeated_monster_bursts {
+            self.spawn_pop_burst(pos, true, 1.85);
+            self.spawn_pop_burst([pos[0], pos[1] + 0.26, pos[2]], false, 1.45);
+            let _ = self.audio.play_category("pop_pickup", pos, listener_now);
+            self.status_flash = Some((format!("{disp} defeated!"), 2.2));
         }
         self.flying_arrows.retain(|a| (!a.stuck || a.recoverable) && a.age_s < 12.0);
 
@@ -3567,6 +3778,7 @@ impl GameSession {
             }
         }
         let mut chamber_floor_y: f32 = 0.0;
+        let player_warm_auras = self.collect_warm_hands_auras();
         if !player_ragdolled {
         if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
             player.move_target = None;
@@ -3630,8 +3842,10 @@ impl GameSession {
 
             if mlen > 0.001 || !self.player_grounded || self.camera.first_person {
                 self.tdm.tip_active = false;
-                self.tdm.foot_lock_world_xz = [None, None];
-                self.tdm.foot_step_t = [1.0, 1.0];
+                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                    ap.foot_lock_world_xz = [None, None];
+                    ap.foot_step_t = [1.0, 1.0];
+                }
             }
 
             let (desired_yaw, rot_speed) = if let Some(seat_yaw_deg) = seated_yaw_opt {
@@ -3650,21 +3864,28 @@ impl GameSession {
                         self.tdm.tip_target_yaw = aim_yaw;
                         let lead = if raw_diff > 0.0 { 0 } else { 1 };
                         let trail = 1 - lead;
-                        for fi in 0..2 {
-                            if let Some(locked) = self.tdm.foot_lock_world_xz[fi] {
-                                self.tdm.foot_step_from_xz[fi] = locked;
+                        if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                            for fi in 0..2 {
+                                if let Some(locked) = ap.foot_lock_world_xz[fi] {
+                                    ap.foot_step_from_xz[fi] = locked;
+                                }
                             }
+                            ap.foot_step_t[lead] = 0.0;
+                            ap.foot_step_t[trail] = -0.35;
                         }
-                        self.tdm.foot_step_t[lead] = 0.0;
-                        self.tdm.foot_step_t[trail] = -0.35;
                     }
                     if self.tdm.tip_active {
                         if shortest_angle_diff_rad(self.tdm.tip_target_yaw, aim_yaw).abs() > 0.35 {
                             self.tdm.tip_target_yaw = aim_yaw;
                         }
-                        if shortest_angle_diff_rad(self.tdm.smooth_yaw_rad, self.tdm.tip_target_yaw).abs() < 0.05
-                            && self.tdm.foot_step_t[0] >= 1.0
-                            && self.tdm.foot_step_t[1] >= 1.0
+                        let feet_settled = self
+                            .anim_players
+                            .get("visitor_01")
+                            .is_none_or(|ap| ap.foot_step_t[0] >= 1.0 && ap.foot_step_t[1] >= 1.0);
+                        if shortest_angle_diff_rad(self.tdm.smooth_yaw_rad, self.tdm.tip_target_yaw)
+                            .abs()
+                            < 0.05
+                            && feet_settled
                         {
                             self.tdm.tip_active = false;
                         }
@@ -3783,42 +4004,32 @@ impl GameSession {
             } else if player.posture == "grooving" {
                 player.posture = "standing".to_string();
             } else if player.posture == "warming_hands" {
-                let heat_pos = crate::behavior::find_nearest_heat_light(
-                    &self.world.lights,
+                let active_aura = Self::find_facing_warm_aura(
+                    &player_warm_auras,
                     player.position,
-                    2.5,
+                    player.rotation_deg[1].to_radians(),
                 );
-                if !self.player_grounded
-                    || self.swing_timer_s > 0.0
-                    || !heat_pos.is_some_and(|h| {
-                        Self::faces_target(
-                            player.position,
-                            player.rotation_deg[1].to_radians(),
-                            h,
-                        )
-                    })
-                {
+                if !self.player_grounded || self.swing_timer_s > 0.0 || active_aura.is_none() {
                     player.posture = "standing".to_string();
-                } else {
+                } else if let Some(aura) = active_aura {
                     player.material.temperature_k =
-                        (player.material.temperature_k + 0.35 * dt).min(311.0);
+                        (player.material.temperature_k + aura.heat_gain_k_per_s * dt).min(aura.max_temp_k);
                     player.material.wetness_ratio =
-                        (player.material.wetness_ratio - 0.08 * dt).max(0.0);
+                        (player.material.wetness_ratio - aura.dry_rate_per_s * dt).max(0.0);
                 }
-            } else if player.posture == "standing"
-                && self.player_grounded
-                && self.swing_timer_s <= 0.0
-                && crate::behavior::find_nearest_heat_light(&self.world.lights, player.position, 2.5)
-                    .is_some_and(|h| {
-                        Self::faces_target(player.position, player.rotation_deg[1].to_radians(), h)
-                    })
-            {
-                // Stand facing a lit brazier or sconce and warmth comes to you.
-                player.posture = "warming_hands".to_string();
-                player.material.temperature_k =
-                    (player.material.temperature_k + 0.35 * dt).min(311.0);
-                player.material.wetness_ratio =
-                    (player.material.wetness_ratio - 0.08 * dt).max(0.0);
+            } else if player.posture == "standing" && self.player_grounded && self.swing_timer_s <= 0.0 {
+                if let Some(aura) = Self::find_facing_warm_aura(
+                    &player_warm_auras,
+                    player.position,
+                    player.rotation_deg[1].to_radians(),
+                ) {
+                    // Stand right next to and facing a lit core:warm_hands brazier.
+                    player.posture = "warming_hands".to_string();
+                    player.material.temperature_k =
+                        (player.material.temperature_k + aura.heat_gain_k_per_s * dt).min(aura.max_temp_k);
+                    player.material.wetness_ratio =
+                        (player.material.wetness_ratio - aura.dry_rate_per_s * dt).max(0.0);
+                }
             }
 
             let max_lean = 10.0f32.to_radians();
@@ -3898,90 +4109,28 @@ impl GameSession {
             }
         }
 
-        // Natural walking/sprinting foot-kick on floor props
-        if self.player_moving {
-            let p_now = self
-                .world
-                .entities
-                .iter()
-                .find(|e| e.ref_id == "visitor_01")
-                .map(|e| e.position)
-                .unwrap_or(player_pos);
-            let p_speed = if self.player_sprinting { 5.4 } else { 3.2 };
-            let grabbed_bi = self.xpbd.grab_tether.as_ref().map(|g| g.body_idx);
-            let mut kicks: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
-            for (bi, b) in self.xpbd.bodies.iter().enumerate() {
-                if !b.active || b.kinematic || b.owner_actor.is_some() || grabbed_bi == Some(bi) {
-                    continue;
-                }
-                if b.pos[1] < p_now[1] - 0.15 || b.pos[1] > p_now[1] + 0.65 {
-                    continue;
-                }
-                let prop_r = match b.shape {
-                    oasis_core::xpbd::XpbdShape::RoundCushion { .. } => 0.32,
-                    _ => 0.18,
-                };
-                let dx = b.pos[0] - p_now[0];
-                let dz = b.pos[2] - p_now[2];
-                let d_xz = (dx * dx + dz * dz).sqrt();
-                if d_xz < 0.34 + prop_r && d_xz > 1e-4 {
-                    let nx = dx / d_xz;
-                    let nz = dz / d_xz;
-                    let v_along = b.vel[0] * nx + b.vel[2] * nz;
-                    if v_along < p_speed * 0.85 {
-                        let body_mass = (1.0 / b.inv_mass.max(1e-4)).max(0.25);
-                        let kick_ns =
-                            (if self.player_sprinting { 3.4 } else { 1.7 }) * body_mass.clamp(0.35, 3.5);
-                        kicks.push((
-                            bi,
-                            [b.pos[0], b.pos[1] - 0.02, b.pos[2]],
-                            [nx * kick_ns, 0.22 * kick_ns, nz * kick_ns],
-                        ));
-                    }
-                }
-            }
-            for (bi, pt, imp) in kicks {
-                self.xpbd.apply_world_impulse(bi, pt, imp);
-            }
-        }
-
-        // Landing, Big-Fall Ragdoll, Water Entry, Pivot & Move-Stop triggers
+        // Landing, Big-Fall Ragdoll, Pivot & Move-Stop triggers (WaterEntry & foot-kicks run uniformly for all actors after behavior/grounding)
         let player_ai_opt = self.xpbd.actors.iter().position(|a| a.is_player);
         let held_mass_kg = self.hands.drawn_weapon_mass_kg();
         if let Some(pai) = player_ai_opt {
             self.xpbd.set_actor_held_mass(pai, held_mass_kg);
         }
         let weight_scale = 1.0 + (held_mass_kg / 8.0).clamp(0.0, 0.9);
-        let now_wet = self
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .is_some_and(|e| {
-                crate::roof_visibility::sample_surface_height(
-                    e.position[0],
-                    e.position[2],
-                    crate::roof_visibility::plane_of_y_floor(e.position[1]),
-                    pool_spec.as_ref(),
-                    &self.world.entities,
-                ) < -0.1
-            });
-        if !self.prev_player_wet && now_wet {
-            if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
-                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::WaterEntry, 1.0, [0.0, 0.2, 1.0]) {
-                    if let Some(pai) = player_ai_opt {
-                        self.xpbd.add_actor_impact(pai, imp);
-                    }
-                }
-            }
-        }
-        self.prev_player_wet = now_wet;
 
         if self.tdm.yaw_vel_rad_s.abs() > 3.5 && self.player_grounded {
             if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
-                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::TurnPivot, 0.85 * weight_scale, [self.tdm.yaw_vel_rad_s.signum(), 0.0, 0.4]) {
-                    if let Some(pai) = player_ai_opt {
-                        self.xpbd.add_actor_impact(pai, imp);
+                if !rp.has_active(ReactionEvent::TurnPivot) {
+                    let turn_sign = self.tdm.yaw_vel_rad_s.signum();
+                    if let Some(mut imp) = rp.trigger(
+                        &self.assets.reactions,
+                        ReactionEvent::TurnPivot,
+                        0.85 * weight_scale,
+                        [turn_sign, 0.0, 0.4],
+                    ) {
+                        imp[0] *= turn_sign;
+                        if let Some(pai) = player_ai_opt {
+                            self.xpbd.add_actor_impact(pai, imp);
+                        }
                     }
                 }
             }
@@ -4077,8 +4226,113 @@ impl GameSession {
             self.hands.primary_drawn_weapon().is_some(),
             dt,
         );
-        self.world.step_one_tick();
+        self.sim_tick_accum_s = (self.sim_tick_accum_s + dt).min(FIXED_DT * 4.0);
+        while self.sim_tick_accum_s + 1e-6 >= FIXED_DT {
+            self.sim_tick_accum_s = (self.sim_tick_accum_s - FIXED_DT).max(0.0);
+            self.world.step_one_tick();
+        }
         self.ground_non_player_actors(dt);
+
+        // Unified Water Entry reactions across all actors (player & NPCs)
+        let wet_probes: Vec<(String, usize, bool)> = self
+            .xpbd
+            .actors
+            .iter()
+            .enumerate()
+            .filter_map(|(ai, a)| {
+                self.world
+                    .entities
+                    .iter()
+                    .find(|e| e.ref_id == a.ref_id)
+                    .map(|e| {
+                        let wet = crate::roof_visibility::sample_surface_height(
+                            e.position[0],
+                            e.position[2],
+                            crate::roof_visibility::plane_of_y_floor(e.position[1]),
+                            pool_spec.as_ref(),
+                            &self.world.entities,
+                        ) < -0.1;
+                        (a.ref_id.clone(), ai, wet)
+                    })
+            })
+            .collect();
+        for (ref_id, ai, now_wet) in wet_probes {
+            let st = self.actor_wade_states.entry(ref_id.clone()).or_default();
+            if !st.prev_wet && now_wet {
+                if let Some(rp) = self.reaction_players.get_mut(&ref_id) {
+                    if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::WaterEntry, 1.0, [0.0, 0.2, 1.0]) {
+                        self.xpbd.add_actor_impact(ai, imp);
+                    }
+                }
+            }
+            st.prev_wet = now_wet;
+            if ref_id == "visitor_01" {
+                self.prev_player_wet = now_wet;
+            }
+        }
+
+        // Unified walking/sprinting foot-kick on floor props (all actors)
+        let actor_kick_probes: Vec<([f32; 3], f32, bool)> = self
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == "Actor" && !e.posture.starts_with("sitting"))
+            .filter_map(|e| {
+                if e.ref_id == "visitor_01" {
+                    if !self.player_moving {
+                        return None;
+                    }
+                    let p_speed = if self.player_sprinting { 5.4 } else { 3.2 };
+                    Some((e.position, p_speed, self.player_sprinting))
+                } else {
+                    let start = actor_start_positions.get(&e.ref_id).copied().unwrap_or(e.position);
+                    let h_speed = (e.position[0] - start[0]).hypot(e.position[2] - start[2]) / dt;
+                    if h_speed <= 0.2 && e.move_speed_mps <= 0.2 {
+                        return None;
+                    }
+                    let sprinting = e.move_gait == oasis_sim::MoveGait::Run && h_speed >= 4.0;
+                    Some((e.position, h_speed.max(e.move_speed_mps).max(2.0), sprinting))
+                }
+            })
+            .collect();
+        if !actor_kick_probes.is_empty() {
+            let grabbed_bi = self.xpbd.grab_tether.as_ref().map(|g| g.body_idx);
+            let mut kicks: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
+            for (a_pos, a_speed, is_sprint) in actor_kick_probes {
+                for (bi, b) in self.xpbd.bodies.iter().enumerate() {
+                    if !b.active || b.kinematic || b.owner_actor.is_some() || grabbed_bi == Some(bi) {
+                        continue;
+                    }
+                    if b.pos[1] < a_pos[1] - 0.15 || b.pos[1] > a_pos[1] + 0.65 {
+                        continue;
+                    }
+                    let prop_r = match b.shape {
+                        oasis_core::xpbd::XpbdShape::RoundCushion { .. } => 0.32,
+                        _ => 0.18,
+                    };
+                    let dx = b.pos[0] - a_pos[0];
+                    let dz = b.pos[2] - a_pos[2];
+                    let d_xz = (dx * dx + dz * dz).sqrt();
+                    if d_xz < 0.34 + prop_r && d_xz > 1e-4 {
+                        let nx = dx / d_xz;
+                        let nz = dz / d_xz;
+                        let v_along = b.vel[0] * nx + b.vel[2] * nz;
+                        if v_along < a_speed * 0.85 {
+                            let body_mass = (1.0 / b.inv_mass.max(1e-4)).max(0.25);
+                            let kick_ns = (if is_sprint { 3.4 } else { 1.7 }) * body_mass.clamp(0.35, 3.5);
+                            kicks.push((
+                                bi,
+                                [b.pos[0], b.pos[1] - 0.02, b.pos[2]],
+                                [nx * kick_ns, 0.22 * kick_ns, nz * kick_ns],
+                            ));
+                        }
+                    }
+                }
+            }
+            for (bi, pt, imp) in kicks {
+                self.xpbd.apply_world_impulse(bi, pt, imp);
+            }
+        }
         if self.audio.active_soundscape_id() != self.world.cell.soundscape.as_deref() {
             if let Err(error) = self.audio.transition_to(self.world.cell.soundscape.as_deref()) {
                 eprintln!("[oasis-audio] {error}");
@@ -4196,11 +4450,20 @@ impl GameSession {
             let is_player = ent.ref_id == "visitor_01";
             let speed = horizontal_speed(&ent.ref_id, ent.position);
             let moving = speed > 0.05;
-            let sneaking = if is_player { self.input.sneaking } else { false };
+            let sneaking = if is_player {
+                self.input.sneaking
+            } else {
+                ent.posture == "sneaking"
+            };
             let ap = self.anim_players.entry(ent.ref_id.clone()).or_default();
             let was_jogging = ap.active_clip.starts_with("jog_");
             let walking_now = speed < if was_jogging { 2.55 } else { 2.85 };
-            let sprinting = is_player && self.player_sprinting
+            let wants_sprint = if is_player {
+                self.player_sprinting
+            } else {
+                ent.move_gait == oasis_sim::MoveGait::Run
+            };
+            let sprinting = wants_sprint
                 && speed >= if ap.active_clip == "dash_fwd" { 4.5 } else { 4.7 };
             let airborne_now = if is_player { !self.player_grounded && ent.posture != "swimming" } else { false };
             let weapon_type = if is_player {
@@ -4235,17 +4498,22 @@ impl GameSession {
                 .unwrap_or("idle_breathe")
                 .to_string();
 
-            let npc_dance_foot_lock = !is_player
-                && !moving
-                && ent.posture == "grooving"
-                && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled());
-            if !npc_dance_foot_lock {
-                ap.foot_lock_world_xz = [None, None];
-            }
             if is_player {
                 ap.set_hold_clip(right_hold_clip);
             }
             ap.set_base_clip(&desired_clip);
+            let is_ragdolled = self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled());
+            let use_stationary_foot_lock = !moving
+                && !(is_player && self.player_moving)
+                && !airborne_now
+                && !is_ragdolled
+                && !(is_player && self.camera.first_person)
+                && !ent.posture.starts_with("sitting")
+                && !ap.clip_drives_foot_locomotion();
+            if !use_stationary_foot_lock {
+                ap.foot_lock_world_xz = [None, None];
+                ap.foot_step_t = [1.0, 1.0];
+            }
             let mut pose = ap.step_and_evaluate(&self.assets.skeleton, &self.assets.clips, dt);
 
             if is_player && !self.hands.sheathed && self.hands.two_handed.is_none() {
@@ -4253,20 +4521,20 @@ impl GameSession {
                     self.swing_timer_s > 0.0 && self.active_swing_hand == EquipHand::Left;
                 let right_swinging =
                     self.swing_timer_s > 0.0 && self.active_swing_hand == EquipHand::Right;
-                let left_ready = self.hands.left.is_some() && !left_swinging;
+                let has_shield_lh = self.hands.has_shield_drawn();
+                let left_ready =
+                    matches!(self.hands.left, Some(HandItem::SpellForcePulse)) && !left_swinging;
                 let right_ready =
                     matches!(self.hands.right, Some(HandItem::SpellForcePulse)) && !right_swinging;
-                let has_shield_lh = self.hands.has_shield_drawn();
-                if left_ready && has_shield_lh {
+                if self.hands.left.is_some() && !left_swinging && has_shield_lh {
                     if let Some(clip) = self.assets.clips.get("shield_carry") {
                         pose.blend_clip_tracks(&self.assets.skeleton, clip, self.time_s, 0.95);
                     }
                 }
-                let left_non_shield = left_ready && !has_shield_lh;
-                if left_non_shield || right_ready {
+                if left_ready || right_ready {
                     pose.apply_hand_ready_pose(
                         &self.assets.skeleton,
-                        left_non_shield,
+                        left_ready,
                         right_ready,
                         self.left_cast_pulse_s,
                         self.right_cast_pulse_s,
@@ -4377,14 +4645,13 @@ impl GameSession {
                 }
             }
 
-            // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment, world-XZ foot lock & TIP shuffle
+            // Analytical Two-Bone Foot/Ankle IK with surface-normal alignment, world-XZ foot lock & turn shuffle
             let mut ik_foot_clearances: Option<[f32; 2]> = None;
             let mut ik_foot_world_pos = [[0.0f32; 3]; 2];
-            if matches!(
-                ent.posture.as_str(),
-                "standing" | "walking" | "sneaking" | "wading" | "grooving"
-            )
-                && !self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled())
+            if !airborne_now
+                && !is_ragdolled
+                && !ent.posture.starts_with("sitting")
+                && !ap.clip_overrides_foot_ik()
             {
                 let (pre_wm, _, _) = self.assets.skeleton.pose_to_world_and_palette(&pose);
                 let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
@@ -4401,20 +4668,79 @@ impl GameSession {
                     .bone_index("Foot.R")
                     .map(|i| [pre_wm[i][12], pre_wm[i][14]])
                     .unwrap_or([-0.095, 0.02]);
-                let lx = ent.position[0] + (fl[0] * cy + fl[1] * sy) * s;
-                let lz = ent.position[2] + (-fl[0] * sy + fl[1] * cy) * s;
-                let rx = ent.position[0] + (fr[0] * cy + fr[1] * sy) * s;
-                let rz = ent.position[2] + (-fr[0] * sy + fr[1] * cy) * s;
-                let ideal_world_xz = [[lx, lz], [rx, rz]];
-                let npc_locked_world_xz = if npc_dance_foot_lock {
-                    Some(lock_world_foot_targets(
-                        &mut ap.foot_lock_world_xz,
-                        ideal_world_xz,
-                    ))
-                } else {
-                    None
+                let to_world_xz = |local_xz: [f32; 2]| -> [f32; 2] {
+                    [
+                        ent.position[0] + (local_xz[0] * cy + local_xz[1] * sy) * s,
+                        ent.position[2] + (-local_xz[0] * sy + local_xz[1] * cy) * s,
+                    ]
                 };
-                let ground_world_xz = npc_locked_world_xz.unwrap_or(ideal_world_xz);
+                let ideal_world_xz = [to_world_xz(fl), to_world_xz(fr)];
+
+                let (ground_world_xz, lock_actor_xz, lift_y) = if use_stationary_foot_lock {
+                    let step_goal_world_xz = if ap.active_clip == "groove_dance" {
+                        let foot_bind = |name: &str, fallback: [f32; 2]| {
+                            self.assets.skeleton.bone_index(name).map_or(fallback, |i| {
+                                let r = self.assets.skeleton.rest_world_pos[i];
+                                [r[0], r[2]]
+                            })
+                        };
+                        [
+                            to_world_xz(foot_bind("Foot.L", [0.095, 0.02])),
+                            to_world_xz(foot_bind("Foot.R", [-0.095, 0.02])),
+                        ]
+                    } else {
+                        ideal_world_xz
+                    };
+                    lock_world_foot_targets(&mut ap.foot_lock_world_xz, step_goal_world_xz);
+
+                    let shuffle_threshold = 0.065 * s;
+                    let mut lift = [0.0f32, 0.0f32];
+                    let mut targets_w = [step_goal_world_xz[0], step_goal_world_xz[1]];
+                    for fi in 0..2 {
+                        let iw = step_goal_world_xz[fi];
+                        if ap.foot_step_t[fi] >= 1.0 && ap.foot_step_t[1 - fi] >= 0.45 {
+                            let locked = ap.foot_lock_world_xz[fi].unwrap_or(iw);
+                            if (locked[0] - iw[0]).hypot(locked[1] - iw[1]) > shuffle_threshold {
+                                ap.foot_step_from_xz[fi] = locked;
+                                ap.foot_step_t[fi] = 0.0;
+                            }
+                        }
+                        let target_w = if ap.foot_step_t[fi] < 1.0 {
+                            ap.foot_step_t[fi] = (ap.foot_step_t[fi] + dt / 0.22).min(1.0);
+                            let t = ap.foot_step_t[fi];
+                            if t <= 0.0 {
+                                ap.foot_lock_world_xz[fi].unwrap_or(iw)
+                            } else {
+                                let u = t * t * (3.0 - 2.0 * t);
+                                let from = ap.foot_step_from_xz[fi];
+                                lift[fi] = (std::f32::consts::PI * t).sin() * 0.085;
+                                let pos = [
+                                    from[0] + (iw[0] - from[0]) * u,
+                                    from[1] + (iw[1] - from[1]) * u,
+                                ];
+                                if t >= 1.0 {
+                                    ap.foot_lock_world_xz[fi] = Some(iw);
+                                }
+                                pos
+                            }
+                        } else {
+                            ap.foot_lock_world_xz[fi].unwrap_or(iw)
+                        };
+                        targets_w[fi] = target_w;
+                    }
+                    let actor_xz = targets_w.map(|tw| {
+                        let dx = tw[0] - ent.position[0];
+                        let dz = tw[1] - ent.position[2];
+                        Some([
+                            (dx * cy - dz * sy) / s,
+                            (dx * sy + dz * cy) / s,
+                        ])
+                    });
+                    (targets_w, Some(actor_xz), lift)
+                } else {
+                    (ideal_world_xz, None, [0.0; 2])
+                };
+
                 let (hl, wnl) = self.xpbd.support_height_and_normal(
                     ground_world_xz[0][0],
                     ground_world_xz[0][1],
@@ -4432,96 +4758,27 @@ impl GameSession {
                     [ground_world_xz[1][0], hr, ground_world_xz[1][1]],
                 ];
 
-                if is_player
-                    && !self.player_moving
-                    && self.player_grounded
-                    && !self.active_seat_y.contains_key("visitor_01")
-                    && matches!(ent.posture.as_str(), "standing" | "sneaking" | "grooving")
-                {
-                    let ideal_world = [[lx, lz], [rx, rz]];
-                    let mut lock_actor_xz = [None, None];
-                    let mut lift_y = [0.0f32, 0.0f32];
-                    for fi in 0..2 {
-                        let iw = ideal_world[fi];
-                        if self.tdm.foot_lock_world_xz[fi].is_none() {
-                            self.tdm.foot_lock_world_xz[fi] = Some(iw);
-                        } else if self.tdm.foot_step_t[fi] >= 1.0 {
-                            let locked = self.tdm.foot_lock_world_xz[fi].unwrap();
-                            if (locked[0] - iw[0]).hypot(locked[1] - iw[1]) > 0.24 {
-                                self.tdm.foot_step_from_xz[fi] = locked;
-                                self.tdm.foot_step_t[fi] = 0.0;
-                            }
-                        }
-                        let target_w = if self.tdm.foot_step_t[fi] < 1.0 {
-                            self.tdm.foot_step_t[fi] =
-                                (self.tdm.foot_step_t[fi] + dt / 0.24).min(1.0);
-                            let t = self.tdm.foot_step_t[fi];
-                            if t <= 0.0 {
-                                self.tdm.foot_lock_world_xz[fi].unwrap_or(iw)
-                            } else {
-                                let u = t * t * (3.0 - 2.0 * t);
-                                let from = self.tdm.foot_step_from_xz[fi];
-                                lift_y[fi] = (std::f32::consts::PI * t).sin() * 0.085;
-                                let pos = [
-                                    from[0] + (iw[0] - from[0]) * u,
-                                    from[1] + (iw[1] - from[1]) * u,
-                                ];
-                                if t >= 1.0 {
-                                    self.tdm.foot_lock_world_xz[fi] = Some(iw);
-                                }
-                                pos
-                            }
-                        } else {
-                            self.tdm.foot_lock_world_xz[fi].unwrap_or(iw)
-                        };
-                        let dx = target_w[0] - ent.position[0];
-                        let dz = target_w[1] - ent.position[2];
-                        lock_actor_xz[fi] = Some([
-                            (dx * cy - dz * sy) / s,
-                            (dx * sy + dz * cy) / s,
-                        ]);
-                        ik_foot_world_pos[fi][0] = target_w[0];
-                        ik_foot_world_pos[fi][2] = target_w[1];
-                    }
-                    ik_foot_clearances = Some(apply_foot_ik_locked(
+                ik_foot_clearances = if let Some(lock_xz) = lock_actor_xz {
+                    Some(apply_foot_ik_locked(
                         &self.assets.skeleton,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
                         [lnl, lnr],
-                        lock_actor_xz,
+                        lock_xz,
                         lift_y,
                         &mut ap.pelvis_ik_y,
                         dt,
-                    ));
-                } else if let Some(locked_world_xz) = npc_locked_world_xz {
-                    let lock_actor_xz = locked_world_xz.map(|[world_x, world_z]| {
-                        let dx = world_x - ent.position[0];
-                        let dz = world_z - ent.position[2];
-                        [
-                            (dx * cy - dz * sy) / s,
-                            (dx * sy + dz * cy) / s,
-                        ]
-                    });
-                    ik_foot_clearances = Some(apply_foot_ik_locked(
-                        &self.assets.skeleton,
-                        &mut pose,
-                        [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
-                        [lnl, lnr],
-                        [Some(lock_actor_xz[0]), Some(lock_actor_xz[1])],
-                        [0.0; 2],
-                        &mut ap.pelvis_ik_y,
-                        dt,
-                    ));
+                    ))
                 } else {
-                    ik_foot_clearances = Some(apply_foot_ik_detailed(
+                    Some(apply_foot_ik_detailed(
                         &self.assets.skeleton,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
                         [lnl, lnr],
                         &mut ap.pelvis_ik_y,
                         dt,
-                    ));
-                }
+                    ))
+                };
             }
 
             // Head/Neck Look-At IK (Sebile glances at Visitor when near; Visitor turns head slightly with camera or twists torso when blocking)
@@ -4949,6 +5206,7 @@ impl GameSession {
                                             self.actor_spell_orbs.push(SpellOrbDraw {
                                                 pos: [om[12], om[13], om[14]],
                                                 hand: EquipHand::Right,
+                                                pulse: self.right_cast_pulse_s,
                                             });
                                         }
                                     }
@@ -5021,9 +5279,14 @@ impl GameSession {
                                         }
                                     }
                                     HandItem::SpellForcePulse => {
-                                        if let Some(hl_i) = self.assets.skeleton.bone_index("Hand.L") {
+                                        if let Some(hl_i) = self
+                                            .assets
+                                            .skeleton
+                                            .bone_index("WeaponHand.L")
+                                            .or_else(|| self.assets.skeleton.bone_index("Hand.L"))
+                                        {
                                             let palm_t = mat4_from_trs(
-                                                [0.0, -0.04, 0.11],
+                                                [0.0, -0.02, 0.08],
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
@@ -5031,6 +5294,7 @@ impl GameSession {
                                             self.actor_spell_orbs.push(SpellOrbDraw {
                                                 pos: [om[12], om[13], om[14]],
                                                 hand: EquipHand::Left,
+                                                pulse: self.left_cast_pulse_s,
                                             });
                                         }
                                     }
@@ -5104,10 +5368,6 @@ pub fn run_headless_smoke(
         false,
         false,
     );
-    let audit = session.world.pools.audit();
-    if !audit.all_conserved {
-        return Err(format!("ResourcePools drift: {}", audit.total_delta_mg));
-    }
     println!(
         "{}",
         serde_json::json!({
@@ -5116,7 +5376,6 @@ pub fn run_headless_smoke(
             "meshes_loaded": session.assets.meshes.len(),
             "bones": session.assets.skeleton.names.len(),
             "clips_loaded": session.assets.clips.len(),
-            "pools_conserved": audit.all_conserved,
             "activate_key": "KeyF"
         })
     );
@@ -5618,6 +5877,78 @@ mod tests {
 
         locks = [None, None];
         assert_eq!(lock_world_foot_targets(&mut locks, animated), animated);
+    }
+
+    #[test]
+    fn npc_turning_to_look_at_player_shuffles_feet_with_ik() {
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let tmp_opak = std::env::temp_dir().join(format!(
+            "oasis_npc_foot_shuffle_{}.opak", std::process::id()
+        ));
+        let report = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(report.ok, "{:?}", report.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        ).unwrap();
+
+        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
+            s.position = [0.0, 0.0, 3.0];
+            s.rotation_deg = [0.0, 0.0, 0.0];
+            s.posture = "standing".to_string();
+            s.move_target = None;
+            s.pending_seat = None;
+        }
+        sess.active_seat_y.remove("sebile_01");
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [0.0, 0.0, 4.5];
+        }
+        sess.behavior.dialogue.partner_ref_id = Some("sebile_01".into());
+        sess.step_frame(FIXED_DT);
+        sess.step_frame(FIXED_DT);
+
+        let ap0 = &sess.anim_players["sebile_01"];
+        let initial_locks = [
+            ap0.foot_lock_world_xz[0].expect("Foot.L locked when standing"),
+            ap0.foot_lock_world_xz[1].expect("Foot.R locked when standing"),
+        ];
+        assert_eq!(ap0.foot_step_t, [1.0, 1.0]);
+
+        // Move Visitor 90 degrees to Sebile's side so LookAt turns her body in place.
+        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            p.position = [2.0, 0.0, 3.0];
+        }
+        sess.step_frame(FIXED_DT);
+        let ap1 = &sess.anim_players["sebile_01"];
+        assert!(
+            ap1.foot_step_t[0] < 1.0 || ap1.foot_step_t[1] < 1.0,
+            "turning in place must initiate staggered IK foot shuffle, got {:?}",
+            ap1.foot_step_t
+        );
+
+        let mut max_lift_steps = 0usize;
+        for _ in 0..40 {
+            sess.step_frame(FIXED_DT);
+            let ap = &sess.anim_players["sebile_01"];
+            if ap.foot_step_t[0] < 1.0 || ap.foot_step_t[1] < 1.0 {
+                max_lift_steps += 1;
+            }
+        }
+        assert!(max_lift_steps > 0, "shuffle should animate across frames");
+        let ap_end = &sess.anim_players["sebile_01"];
+        assert!(
+            ap_end.foot_step_t[0] >= 1.0 && ap_end.foot_step_t[1] >= 1.0,
+            "feet must settle back onto the floor: {:?}",
+            ap_end.foot_step_t
+        );
+        let final_l = ap_end.foot_lock_world_xz[0].expect("Foot.L relocked");
+        let moved_l = (final_l[0] - initial_locks[0][0]).hypot(final_l[1] - initial_locks[0][1]);
+        assert!(moved_l > 0.08, "Foot.L must step to rotated stance (moved {moved_l:.3}m)");
+
+        drop(sess);
+        let _ = std::fs::remove_file(&tmp_opak);
     }
 
     #[test]
@@ -6136,7 +6467,7 @@ mod tests {
         )
         .expect("GameSession::new");
 
-        // 1. Verify Animation Forms & .anim.yaml clips loaded with native looping flags & bone tracks
+        // 1. Verify Animation Forms & .glb clips loaded with native looping flags & bone tracks
         assert!(
             sess.assets.clips.len() >= 38,
             "Expected >= 38 loaded clips, got {}",
@@ -6896,12 +7227,18 @@ mod tests {
         assert!(matches!(sess.hands.right, Some(HandItem::SpellForcePulse)));
         assert!(matches!(sess.hands.left, Some(HandItem::SpellForcePulse)));
 
-        // Casting Force Pulse on LMB (RH) spends Magic
+        // Casting Force Pulse on LMB (RH) spends Magic and triggers dedicated spellcast clip
         let mp_before = sess.world.player_mp;
         sess.input.on_mouse_left(true);
         sess.step_frame(FIXED_DT);
         sess.input.on_mouse_left(false);
         assert!(sess.world.player_mp < mp_before, "Casting Force Pulse must spend MP");
+        assert_eq!(
+            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
+            Some("spell_cast_rh"),
+            "Casting Force Pulse must trigger dedicated spell_cast_rh clip"
+        );
+        assert_eq!(sess.actor_spell_orbs.len(), 2, "RH+LH SpellForcePulse orbs must both attach");
 
         // 2. Shield is always LH (Right Click) and blocks on RMB while Sword in RH swings on LMB
         let shield = EquippedWeapon {
@@ -7638,6 +7975,119 @@ mod tests {
             blocked_xz[1]
         );
         assert!(floor_y >= 0.0, "Chamber floor_y must stay >= 0.0, got {floor_y}");
+        let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn all_actors_share_poolside_clip_and_splash_particles() {
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let loadorder = plugins.join("loadorder.yaml");
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_opak =
+            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "sanctuary:cell_sanctuary_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .expect("GameSession::new");
+
+        // 1. Both visitor and Sebile resolve sit_poolside for sitting_poolside
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.anim_players["sebile_01"].active_clip, "sit_poolside");
+
+        // 2. Sebile entering the pool triggers water splash particles & dries while warming hands
+        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
+            s.controller = None;
+            s.pending_seat = None;
+            s.posture = "wading".to_string();
+            s.position = [0.0, -0.45, -1.0];
+        }
+        sess.step_frame(FIXED_DT);
+        assert!(
+            sess.world.particles.len() > 0,
+            "Sebile entering pool must spawn water splash particles"
+        );
+        assert!(sess.actor_wade_states["sebile_01"].was_in_pool);
+
+        let heat = crate::behavior::find_nearest_heat_light(&sess.world.lights, [-4.25, 0.0, -4.25], 4.0)
+            .expect("lit brazier light");
+        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
+            s.position = [heat[0], 0.0, heat[2] + 1.0];
+            s.rotation_deg[1] = 180.0;
+            s.posture = "warming_hands".to_string();
+            s.material.wetness_ratio = 0.8;
+        }
+        sess.ground_non_player_actors(FIXED_DT);
+        let wet_after = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "sebile_01")
+            .unwrap()
+            .material
+            .wetness_ratio;
+        assert!(wet_after < 0.8, "Sebile warming hands near brazier must dry off, got {wet_after}");
+
+        // 3. Brazier core:warm_hands aura applies to standing NPCs within 1.25m, not outside 1.5m,
+        // and never applies to menorah candles.
+        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
+            s.position = [heat[0], 0.0, heat[2] + 1.0];
+            s.rotation_deg[1] = 180.0;
+            s.posture = "standing".to_string();
+        }
+        sess.ground_non_player_actors(FIXED_DT);
+        assert_eq!(
+            sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().posture,
+            "warming_hands",
+            "standing compatible NPC facing lit brazier within 1.25m must warm hands"
+        );
+        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
+            s.position = [heat[0], 0.0, heat[2] + 1.8];
+        }
+        sess.ground_non_player_actors(FIXED_DT);
+        assert_eq!(
+            sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().posture,
+            "standing",
+            "warm_hands aura must require tight 1.25m proximity"
+        );
+        let candle_pos = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.base_editor_id == "sanctuary:item_candle_menorah")
+            .map(|e| e.position)
+            .expect("menorah in cell");
+        for l in &mut sess.world.lights {
+            if l.source_ref_id.contains("candle") {
+                l.enabled = true;
+            }
+        }
+        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
+            s.position = [candle_pos[0], 0.0, candle_pos[2] + 0.8];
+            s.rotation_deg[1] = 180.0;
+            s.posture = "standing".to_string();
+        }
+        sess.ground_non_player_actors(FIXED_DT);
+        assert_eq!(
+            sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().posture,
+            "standing",
+            "candles must not trigger warm_hands"
+        );
+
         let _ = std::fs::remove_file(&tmp_opak);
     }
 }

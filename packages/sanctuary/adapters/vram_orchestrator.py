@@ -11,7 +11,7 @@ import threading
 from typing import Optional
 
 _orchestrator_lock = threading.RLock()
-_current_mode: Optional[str] = None  # "LLM" | "IMG" | None (TRELLIS.2 3D forging runs inside the IMG worker)
+_current_mode: Optional[str] = None  # "LLM" | "IMG" | None
 
 
 def serialized_gpu_operation(func):

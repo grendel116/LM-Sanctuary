@@ -1,6 +1,5 @@
 use crate::{synthesize_material_from_parts, MaterialGpuState, MoveGait, SimEntity, SimWorld, FIXED_DT};
 use oasis_core::form_id::FormId;
-use oasis_core::pools::PoolBucket;
 use oasis_core::skeleton::quat_from_euler_xyz_deg;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,6 +34,12 @@ pub struct MonsterRuntime {
     pub dazed_remaining_s: f32,
     pub attack_cooldown_s: f32,
     pub hop_phase: f32,
+    #[serde(default)]
+    pub jump_attack_timer_s: f32,
+    #[serde(default)]
+    pub jump_attack_dir: [f32; 2],
+    #[serde(default)]
+    pub jump_attack_hit_dealt: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +48,7 @@ pub struct MonsterHitResult {
     pub display_name: String,
     pub pos: [f32; 3],
     pub became_dazed: bool,
+    pub defeated: bool,
     pub remaining_hp: f32,
 }
 
@@ -172,6 +178,9 @@ fn spawn_monster_entity(
             dazed_remaining_s: 0.0,
             attack_cooldown_s: 0.5,
             hop_phase: 0.0,
+            jump_attack_timer_s: 0.0,
+            jump_attack_dir: [0.0, 0.0],
+            jump_attack_hit_dealt: false,
         },
     );
 }
@@ -189,25 +198,9 @@ impl SimWorld {
             .cloned()
             .ok_or_else(|| "Recipe 'core:monster_pool_slime' missing".to_string())?;
 
-        for (sym, &need_mg) in &recipe.cost_mg {
-            let Some(el_idx) = self.elements.index_of(sym) else {
+        for sym in recipe.cost_mg.keys() {
+            if self.elements.index_of(sym).is_none() {
                 return Err(format!("Unknown element '{sym}'"));
-            };
-            if self.pools.buckets_mg[PoolBucket::Ambient as usize][el_idx] < need_mg {
-                return Err(format!("Ambient pool lacks enough {sym}"));
-            }
-        }
-        for (sym, &need_mg) in &recipe.cost_mg {
-            if let Some(el_idx) = self.elements.index_of(sym) {
-                self.pools
-                    .transfer(
-                        el_idx,
-                        PoolBucket::Ambient,
-                        PoolBucket::Bound,
-                        need_mg,
-                        "condense_pool_slime",
-                    )
-                    .map_err(|e| e.to_string())?;
             }
         }
 
@@ -237,12 +230,50 @@ impl SimWorld {
         damage: f32,
         knock_dir: [f32; 3],
     ) -> Option<MonsterHitResult> {
+        let was_dazed = self.monsters.get(ref_id)?.dazed_remaining_s > 0.0;
+        if was_dazed && damage > 0.0 {
+            let (hit_pos, display_name) = self
+                .entities
+                .iter()
+                .find(|e| e.ref_id == ref_id)
+                .map(|e| (e.position, e.display_name.clone()))
+                .unwrap_or(([0.0; 3], ref_id.to_string()));
+            self.monsters.remove(ref_id);
+            self.entities.retain(|e| e.ref_id != ref_id);
+            self.particles.spawn_burst(
+                "core:particle_arrow_poof",
+                [hit_pos[0], hit_pos[1] + 0.22, hit_pos[2]],
+                [0.0, 1.4, 0.0],
+                36,
+            );
+            self.particles.spawn_burst(
+                "core:particle_water_splash",
+                [hit_pos[0], hit_pos[1] + 0.15, hit_pos[2]],
+                [0.0, 2.2, 0.0],
+                28,
+            );
+            self.push_event(
+                "monster_defeated",
+                ref_id,
+                format!("{display_name} popped into mist!"),
+            );
+            return Some(MonsterHitResult {
+                ref_id: ref_id.to_string(),
+                display_name,
+                pos: hit_pos,
+                became_dazed: false,
+                defeated: true,
+                remaining_hp: 0.0,
+            });
+        }
+
         let mr = self.monsters.get_mut(ref_id)?;
         let mut became_dazed = false;
         if mr.dazed_remaining_s <= 0.0 {
             mr.hp = (mr.hp - damage.max(0.0)).max(0.0);
             if mr.hp <= 0.0 {
                 mr.dazed_remaining_s = MONSTER_DAZE_DURATION_S;
+                mr.jump_attack_timer_s = 0.0;
                 became_dazed = true;
             }
         }
@@ -255,6 +286,7 @@ impl SimWorld {
                 ent.move_target = None;
                 ent.route_waypoints.clear();
                 ent.move_speed_mps = 0.0;
+                ent.rotation_deg[0] = 0.0;
                 ent.material.exotic_flux = 1.65;
                 ent.scale = 0.86;
             } else {
@@ -277,6 +309,7 @@ impl SimWorld {
             display_name,
             pos: hit_pos,
             became_dazed,
+            defeated: false,
             remaining_hp: rem_hp,
         })
     }
@@ -431,34 +464,81 @@ impl SimWorld {
             } else {
                 0.0
             };
-            let bob = if recipe_species == "slime" {
-                let move_amp = if ent_moving { 0.11 } else { 0.03 };
-                mr.hop_phase.sin().abs() * move_amp
+            let half_x = self.cell.bounds_m[0] * 0.5 - 0.6;
+            let half_z = self.cell.bounds_m[2] * 0.5 - 0.6;
+            if mr.jump_attack_timer_s > 0.0 {
+                mr.jump_attack_timer_s = (mr.jump_attack_timer_s - FIXED_DT).max(0.0);
+                let progress = 1.0 - (mr.jump_attack_timer_s / 0.45);
+                let jump_y = 4.0 * progress * (1.0 - progress) * 0.58;
+                self.entities[ent_idx].position[1] = base_y + jump_y;
+                self.entities[ent_idx].rotation_deg[0] = if mr.jump_attack_timer_s > 0.01 {
+                    (0.5 - progress) * -28.0
+                } else {
+                    0.0
+                };
+                let cur_p = self.entities[ent_idx].position;
+                let dist_to_v = visitor_pos
+                    .map(|vp| ((vp[0] - cur_p[0]).powi(2) + (vp[2] - cur_p[2]).powi(2)).sqrt())
+                    .unwrap_or(99.0);
+                if dist_to_v > 0.55 {
+                    self.entities[ent_idx].position[0] =
+                        (cur_p[0] + mr.jump_attack_dir[0] * 2.8 * FIXED_DT).clamp(-half_x, half_x);
+                    self.entities[ent_idx].position[2] =
+                        (cur_p[2] + mr.jump_attack_dir[1] * 2.8 * FIXED_DT).clamp(-half_z, half_z);
+                }
+                if progress >= 0.55 && !mr.jump_attack_hit_dealt {
+                    if let Some(vp) = visitor_pos {
+                        let cur_p = self.entities[ent_idx].position;
+                        let dx = vp[0] - cur_p[0];
+                        let dz = vp[2] - cur_p[2];
+                        let hit_d = (dx * dx + dz * dz).sqrt();
+                        if hit_d <= 1.45 {
+                            mr.jump_attack_hit_dealt = true;
+                            let inv = 1.0 / hit_d.max(0.01);
+                            pending_attacks.push((
+                                rid.clone(),
+                                mr.attack_damage,
+                                [dx * inv, 0.0, dz * inv],
+                            ));
+                        }
+                    }
+                }
             } else {
-                0.0
-            };
-            self.entities[ent_idx].position[1] = base_y + bob;
-            self.entities[ent_idx].rotation_quat =
-                quat_from_euler_xyz_deg(self.entities[ent_idx].rotation_deg);
-
-            if let Some(vp) = visitor_pos {
-                let dx = vp[0] - pos[0];
-                let dz = vp[2] - pos[2];
-                let dist = (dx * dx + dz * dz).sqrt();
-                if dist <= 10.0 {
-                    if dist <= 1.35 && mr.attack_cooldown_s <= 0.0 {
-                        mr.attack_cooldown_s = 1.55;
-                        let inv = 1.0 / dist.max(0.01);
-                        pending_attacks.push((
-                            rid.clone(),
-                            mr.attack_damage,
-                            [dx * inv, 0.0, dz * inv],
-                        ));
-                    } else if dist > 1.15 && self.tick % 14 == 0 {
-                        pending_moves.push((ent_idx, vp, MoveGait::Walk));
+                self.entities[ent_idx].rotation_deg[0] = 0.0;
+                let bob = if recipe_species == "slime" {
+                    let move_amp = if ent_moving { 0.11 } else { 0.03 };
+                    mr.hop_phase.sin().abs() * move_amp
+                } else {
+                    0.0
+                };
+                self.entities[ent_idx].position[1] = base_y + bob;
+                if let Some(vp) = visitor_pos {
+                    let dx = vp[0] - pos[0];
+                    let dz = vp[2] - pos[2];
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    if dist <= 10.0 {
+                        if dist <= 2.25 && mr.attack_cooldown_s <= 0.0 {
+                            let inv = 1.0 / dist.max(0.01);
+                            mr.jump_attack_timer_s = 0.45;
+                            mr.jump_attack_dir = [dx * inv, dz * inv];
+                            mr.jump_attack_hit_dealt = false;
+                            mr.attack_cooldown_s = 1.85;
+                            self.entities[ent_idx].move_target = None;
+                            self.entities[ent_idx].route_waypoints.clear();
+                            self.entities[ent_idx].rotation_deg[1] = dx.atan2(dz).to_degrees();
+                        } else if dist > 1.15 && self.tick % 36 == 0 {
+                            let target_fresh = self.entities[ent_idx].move_target.is_some_and(|mt| {
+                                ((mt[0] - vp[0]).powi(2) + (mt[2] - vp[2]).powi(2)).sqrt() <= 0.65
+                            });
+                            if !target_fresh {
+                                pending_moves.push((ent_idx, vp, MoveGait::Walk));
+                            }
+                        }
                     }
                 }
             }
+            self.entities[ent_idx].rotation_quat =
+                quat_from_euler_xyz_deg(self.entities[ent_idx].rotation_deg);
         }
 
         for (rid, disp) in recovered_events {
@@ -531,7 +611,6 @@ mod tests {
     #[test]
     fn wild_pool_slime_spawn_and_daze_conserves_all_pools() {
         let mut world = load_test_world();
-        assert!(world.pools.audit().all_conserved);
         assert_eq!(world.monster_recipes.len(), 1);
         assert!(world.monster_recipes.contains_key("core:monster_pool_slime"));
 
@@ -540,10 +619,43 @@ mod tests {
             .apply_damage_to_monster(&wild_id, 120.0, [1.0, 0.0, 0.0])
             .unwrap();
         assert!(hit.became_dazed);
+        assert!(!hit.defeated);
         assert_eq!(hit.remaining_hp, 0.0);
 
-        let audit = world.pools.audit();
-        assert!(audit.all_conserved);
-        assert_eq!(audit.total_delta_mg, 0);
+        // Striking a dazed slime pops and defeats it with a particle poof.
+        let pop_hit = world
+            .apply_damage_to_monster(&wild_id, 10.0, [1.0, 0.0, 0.0])
+            .unwrap();
+        assert!(pop_hit.defeated);
+        assert!(!world.monsters.contains_key(&wild_id));
+        assert!(!world.entities.iter().any(|e| e.ref_id == wild_id));
+        assert!(world.particles.len() > 0, "defeated slime must spawn particle poof");
+    }
+
+    #[test]
+    fn slime_jump_attack_arcs_above_ground_and_strikes_visitor() {
+        let mut world = load_test_world();
+        let wild_id = world.condense_wild_pool_slime().unwrap();
+        let hp_before = world.player_hp;
+        let visitor_pos = world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .unwrap()
+            .position;
+        if let Some(slime) = world.entities.iter_mut().find(|e| e.ref_id == wild_id) {
+            slime.position = [visitor_pos[0], 0.0, visitor_pos[2] + 1.5];
+        }
+        world.monsters.get_mut(&wild_id).unwrap().attack_cooldown_s = 0.0;
+
+        let mut max_jump_y = 0.0f32;
+        for _ in 0..32 {
+            world.step_monsters_tick(Some(visitor_pos));
+            if let Some(slime) = world.entities.iter().find(|e| e.ref_id == wild_id) {
+                max_jump_y = max_jump_y.max(slime.position[1]);
+            }
+        }
+        assert!(max_jump_y > 0.35, "slime jump attack must arc upward, max_jump_y={max_jump_y}");
+        assert!(world.player_hp < hp_before, "slime jump attack should deal damage on strike");
     }
 }

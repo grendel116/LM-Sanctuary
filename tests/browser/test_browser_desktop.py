@@ -151,12 +151,14 @@ def run_tests() -> None:
         assert 'user_pref("browser.ml.chat.enabled", false);' in user_js_text
         assert 'user_pref("identity.fxaccounts.enabled", false);' in user_js_text
         assert 'user_pref("extensions.pocket.enabled", false);' in user_js_text
+        assert 'user_pref("dom.webgpu.enabled", true);' in user_js_text
         prefs_src = (DESKTOP_DIR / "branding" / "lm-sanctuary" / "pref" / "00-lm-sanctuary-prefs.js").read_text(encoding="utf-8")
         assert 'pref("media.videocontrols.picture-in-picture.video-toggle.enabled", false);' in prefs_src
         assert 'pref("print.prefer_system_dialog", true);' in prefs_src
         assert 'pref("browser.ml.chat.enabled", false);' in prefs_src
         assert 'pref("identity.fxaccounts.enabled", false);' in prefs_src
         assert 'pref("extensions.pocket.enabled", false);' in prefs_src
+        assert 'pref("dom.webgpu.enabled", true);' in prefs_src
         assert (tmp_root / "prof" / "chrome" / "icons" / "default" / "main-window.ico").is_file()
         assert (tmp_root / "prof" / "chrome" / "icons" / "default" / "default.ico").is_file()
 

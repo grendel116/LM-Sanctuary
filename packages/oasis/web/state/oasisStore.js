@@ -7,8 +7,9 @@ function createInitialState() {
   return {
     status: 'idle',
     error: null,
-    activeModal: null, // null | 'plugins' | 'pools' | 'elements' | 'form_inspector' | 'script_inspector' | 'character_rig' | 'actor_perceive' | 'controls_map' | 'object_create' | 'object_delete'
+    activeModal: null, // null | 'plugins' | 'elements' | 'form_inspector' | 'script_inspector' | 'object_scripts' | 'character_rig' | 'actor_perceive' | 'controls_map' | 'object_create' | 'object_delete'
     inspectedFormId: null,
+    inspectedRefId: null,
     inspectedScriptId: null,
     createObjectCategory: 'Object',
     deleteTargetEditorId: null,
@@ -398,6 +399,18 @@ export function openFormInspector(editorId) {
   });
 }
 
+export function openObjectScriptsModal(refId, editorId) {
+  if (!editorId && !refId) return;
+  oasisStore.set({
+    selectedRefId: refId || oasisStore.get().selectedRefId,
+    selectedObjectId: editorId || oasisStore.get().selectedObjectId,
+    inspectedRefId: refId || null,
+    inspectedFormId: editorId || null,
+    activeModal: 'object_scripts',
+    openMenuId: null,
+  });
+}
+
 export function closeModal() {
   oasisStore.set({ activeModal: null });
 }
@@ -410,13 +423,13 @@ export async function openModal(modalId) {
   });
 
   if (modalId === 'character_rig') {
-    oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null } });
+    const skel = oasisStore.get().catalog?.skeleton;
+    const rigText = skel
+      ? JSON.stringify(skel, null, 2)
+      : 'Skeleton metadata not loaded yet (meshes/actors/humanoid/skeleton.glb).';
+    oasisStore.set({ modalData: { ...oasisStore.get().modalData, loading: true, error: null, rigText } });
     try {
-      const [rigRes, rulesRes] = await Promise.all([
-        fetch('/api/oasis/vfs/meshes/actors/humanoid/skeleton.yaml'),
-        fetch('/api/oasis/vfs/meshes/actors/humanoid/animations/replacer_rules.yaml'),
-      ]);
-      const rigText = rigRes.ok ? await rigRes.text() : `HTTP ${rigRes.status}`;
+      const rulesRes = await fetch('/api/oasis/vfs/meshes/actors/humanoid/animations/replacer_rules.yaml');
       const rulesText = rulesRes.ok ? await rulesRes.text() : `HTTP ${rulesRes.status}`;
       oasisStore.set({
         modalData: { ...oasisStore.get().modalData, loading: false, error: null, rigText, rulesText },

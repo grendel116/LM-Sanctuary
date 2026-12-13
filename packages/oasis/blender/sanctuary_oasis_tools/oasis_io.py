@@ -6,8 +6,30 @@ import json
 import math
 import re
 import struct
+import sys
 from pathlib import Path
 from typing import Any
+
+
+def _import_anim_io(repo_root: Path | None = None):
+    if repo_root is not None:
+        pkg_dir = str((Path(repo_root) / "packages").resolve())
+        if pkg_dir not in sys.path:
+            sys.path.insert(0, pkg_dir)
+    else:
+        for anc in Path(__file__).resolve().parents:
+            if (anc / "oasis" / "anim_io.py").is_file():
+                if str(anc) not in sys.path:
+                    sys.path.insert(0, str(anc))
+                break
+            pkg_cand = anc / "packages"
+            if (pkg_cand / "oasis" / "anim_io.py").is_file():
+                if str(pkg_cand) not in sys.path:
+                    sys.path.insert(0, str(pkg_cand))
+                break
+    from oasis import anim_io
+
+    return anim_io
 
 
 def safe_file_stem(editor_id: str) -> str:
@@ -27,59 +49,75 @@ def read_opak_records(repo_root: Path) -> list[dict[str, Any]]:
     return [r for r in payload.get("records", []) if not r.get("deleted")]
 
 
-def _enabled_plugin_paths(repo_root: Path) -> list[Path]:
-    plugins_dir = repo_root / "packages" / "oasis" / "plugins"
-    lo_path = plugins_dir / "loadorder.yaml"
-    defaults = [plugins_dir / "core.oesm", plugins_dir / "sanctuary.oesp"]
+def _loadorder_entries(lo_path: Path) -> tuple[str | None, list[str]]:
     if not lo_path.is_file():
-        return [p for p in defaults if p.is_dir()]
-    out: list[Path] = []
+        return None, []
+    active_plugin: str | None = None
+    entries: list[str] = []
     cur_path: str | None = None
     cur_enabled = True
     for raw in lo_path.read_text(encoding="utf-8").splitlines():
         s = raw.split("#", 1)[0].strip()
         if not s:
             continue
-        if s.startswith("- path:"):
+        if s.startswith("active_plugin:"):
+            active_plugin = str(_parse_scalar_or_vec(s.split(":", 1)[1]) or "").strip() or None
+        elif s.startswith("- path:"):
             if cur_path and cur_enabled:
-                cand = plugins_dir / cur_path
-                if cand.is_dir():
-                    out.append(cand)
+                entries.append(cur_path)
             cur_path = str(_parse_scalar_or_vec(s.split(":", 1)[1]) or "")
             cur_enabled = True
         elif s.startswith("enabled:") and cur_path is not None:
             cur_enabled = bool(_parse_scalar_or_vec(s.split(":", 1)[1]))
     if cur_path and cur_enabled:
-        cand = plugins_dir / cur_path
-        if cand.is_dir():
-            out.append(cand)
-    return out or [p for p in defaults if p.is_dir()]
+        entries.append(cur_path)
+    return active_plugin, entries
+
+
+def _effective_loadorder_path(repo_root: Path) -> Path:
+    user_lo = repo_root / "data" / "oasis" / "plugins" / "loadorder.yaml"
+    if user_lo.is_file():
+        return user_lo
+    return repo_root / "packages" / "oasis" / "plugins" / "loadorder.yaml"
+
+
+def _enabled_plugin_paths(repo_root: Path) -> list[Path]:
+    pkg_plugins = repo_root / "packages" / "oasis" / "plugins"
+    user_plugins = repo_root / "data" / "oasis" / "plugins"
+    _, names = _loadorder_entries(_effective_loadorder_path(repo_root))
+    if not names:
+        names = ["core.oesm", "sanctuary.oesp"]
+    out: list[Path] = []
+    for folder in names:
+        for root in (pkg_plugins, user_plugins):
+            cand = root / folder
+            if cand.is_dir():
+                out.append(cand)
+    return out
 
 
 def resolve_active_plugin_dir(repo_root: Path, blend_filepath: str = "") -> Path:
-    """Resolve the plugin folder owning `blend_filepath`, or `active_plugin` from loadorder.yaml."""
-    plugins_dir = repo_root / "packages" / "oasis" / "plugins"
+    """Resolve the plugin folder owning `blend_filepath`, or writable `data/oasis/plugins/<active_plugin>`."""
+    pkg_plugins = repo_root / "packages" / "oasis" / "plugins"
+    user_plugins = repo_root / "data" / "oasis" / "plugins"
     if blend_filepath:
         bp = Path(blend_filepath).resolve()
-        try:
-            rel = bp.relative_to(plugins_dir.resolve())
-            if rel.parts and rel.parts[0].endswith((".oesm", ".oesp", ".oesl")):
-                cand = plugins_dir / rel.parts[0]
-                if cand.is_dir():
-                    return cand
-        except ValueError:
-            pass
-    lo_path = plugins_dir / "loadorder.yaml"
-    if lo_path.is_file():
-        for raw in lo_path.read_text(encoding="utf-8").splitlines():
-            s = raw.split("#", 1)[0].strip()
-            if s.startswith("active_plugin:"):
-                ap = str(_parse_scalar_or_vec(s.split(":", 1)[1]) or "").strip()
-                if ap and (plugins_dir / ap).is_dir():
-                    return plugins_dir / ap
-    enabled = _enabled_plugin_paths(repo_root)
-    non_core = [p for p in enabled if not p.name.endswith(".oesm")]
-    return (non_core[-1] if non_core else (enabled[-1] if enabled else plugins_dir / "sanctuary.oesp"))
+        for root in (user_plugins, pkg_plugins):
+            try:
+                rel = bp.relative_to(root.resolve())
+                if rel.parts and rel.parts[0].endswith((".oesm", ".oesp", ".oesl")):
+                    cand = root / rel.parts[0]
+                    if cand.is_dir():
+                        return cand
+            except ValueError:
+                pass
+    active_plugin, names = _loadorder_entries(_effective_loadorder_path(repo_root))
+    if not active_plugin:
+        non_core = [n for n in names if not n.endswith(".oesm")]
+        active_plugin = non_core[-1] if non_core else (names[-1] if names else "sanctuary.oesp")
+    target = user_plugins / active_plugin
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def resolve_vfs_file(repo_root: Path, virtual_path: str) -> Path | None:
@@ -98,26 +136,12 @@ def resolve_vfs_file(repo_root: Path, virtual_path: str) -> Path | None:
     return winner
 
 
-def _parse_external_anim_tracks(path: Path) -> dict[str, list[dict[str, Any]]]:
-    """Parse `tracks:` from a standalone .anim.yaml file."""
-    tracks: dict[str, list[dict[str, Any]]] = {}
-    in_tracks = False
-    cur_bone: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        stripped = raw.split("#", 1)[0].strip()
-        if not stripped:
-            continue
-        if stripped == "tracks:":
-            in_tracks = True
-            continue
-        if not in_tracks:
-            continue
-        if not stripped.startswith("- ") and stripped.endswith(":"):
-            cur_bone = stripped[:-1].strip().strip('"').strip("'")
-            tracks.setdefault(cur_bone, [])
-        elif stripped.startswith("- {") and cur_bone is not None:
-            tracks[cur_bone].append(_parse_inline_kv_list(stripped[1:].strip()))
-    return tracks
+def resolve_skeleton_path(repo_root: Path) -> Path:
+    """Resolve humanoid skeleton.glb across the two-tier plugin VFS."""
+    found = resolve_vfs_file(repo_root, "meshes/actors/humanoid/skeleton.glb")
+    if found is not None:
+        return found
+    return repo_root / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.glb"
 
 
 def quat_normalize(q: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
@@ -253,7 +277,10 @@ def _parse_scalar_or_vec(val: str) -> Any:
 
 
 def parse_skeleton_yaml(path: Path) -> list[dict[str, Any]]:
-    """Parse `core.oesm/meshes/actors/humanoid/skeleton.yaml` into ordered bone dicts."""
+    """Parse humanoid skeleton bones from `skeleton.glb` (or legacy YAML) into ordered bone dicts."""
+    if path.suffix.lower() == ".glb":
+        anim_io = _import_anim_io()
+        return anim_io.load_skeleton_def(lambda _vp: path).get("bones") or []
     bones: list[dict[str, Any]] = []
     in_bones = False
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -384,25 +411,20 @@ def load_animation_clip_resolved(repo_root: Path, clip_or_editor_id: str) -> dic
             None,
         )
         if target is not None:
-            d = target.get("data") or {}
-            tracks = dict(d.get("tracks") or {})
-            clip_path = d.get("clip_path")
-            if not tracks and isinstance(clip_path, str) and clip_path:
-                ext = resolve_vfs_file(repo_root, clip_path)
-                if ext is not None and ext.is_file():
-                    tracks = _parse_external_anim_tracks(ext)
+            anim_io = _import_anim_io(repo_root)
+            resolved = anim_io.read_animation_form_tracks(target, lambda vp: resolve_vfs_file(repo_root, vp))
             return {
                 "editor_id": str(target.get("editor_id") or ""),
                 "defining_plugin": str(target.get("defining_plugin") or "core"),
                 "winning_plugin": str(target.get("winning_plugin") or "core"),
-                "clip_name": str(d.get("clip_name") or clip_or_editor_id),
-                "category": str(d.get("category") or "Custom"),
-                "duration_s": float(d.get("duration_s") or 1.0),
-                "looping": bool(d.get("looping", True)),
-                "full_body": bool(d.get("full_body", True)),
-                "preview_weapon": d.get("preview_weapon"),
-                "clip_path": clip_path,
-                "tracks": tracks,
+                "clip_name": str(resolved.get("clip_name") or clip_or_editor_id),
+                "category": str(resolved.get("category") or "Custom"),
+                "duration_s": float(resolved.get("duration_s") or 1.0),
+                "looping": bool(resolved.get("looping", True)),
+                "full_body": bool(resolved.get("full_body", True)),
+                "preview_weapon": resolved.get("preview_weapon"),
+                "clip_path": resolved.get("clip_path"),
+                "tracks": resolved.get("tracks") or {},
             }
     plugins_dir = repo_root / "packages" / "oasis" / "plugins"
     clips = {c["clip_name"]: c for c in list_animation_clips(plugins_dir)}
@@ -581,21 +603,49 @@ def write_animation_override_yaml(
     clip_meta: dict[str, Any],
     tracks: dict[str, list[dict[str, Any]]],
     is_override: bool = True,
+    repo_root: Path | None = None,
 ) -> None:
-    """Write an Oasis Animation YAML record (override into staging.oesl by default)."""
+    """Write an Animation `.glb` clip + lightweight YAML record pointing to `animations/<clip_name>.glb`."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     target_id = clip_meta.get("override") or clip_meta.get("editor_id") or f"core:anim_{clip_meta['clip_name']}"
+    clip_name = str(clip_meta["clip_name"])
+    clip_vpath = f"animations/{clip_name}.glb"
+    plugin_dir = out_path.parents[2]
+    resolved_repo = repo_root or Path(__file__).resolve().parents[4]
+    anim_io = _import_anim_io(resolved_repo)
+    glb_bytes = anim_io.export_rigged_animation_glb_bytes(
+        {
+            "editor_id": target_id,
+            "data": {
+                "clip_name": clip_name,
+                "category": clip_meta.get("category", "Locomotion"),
+                "duration_s": float(clip_meta["duration_s"]),
+                "looping": bool(clip_meta.get("looping", True)),
+                "full_body": bool(clip_meta.get("full_body", True)),
+                "preview_weapon": clip_meta.get("preview_weapon"),
+                "clip_path": clip_vpath,
+                "tracks": tracks,
+            },
+        },
+        lambda vp: resolve_vfs_file(resolved_repo, vp),
+    )
+    glb_out = plugin_dir / "animations" / f"{clip_name}.glb"
+    glb_out.parent.mkdir(parents=True, exist_ok=True)
+    glb_tmp = glb_out.with_suffix(".glb.tmp")
+    glb_tmp.write_bytes(glb_bytes)
+    glb_tmp.replace(glb_out)
+
     lines: list[str] = []
     if is_override:
         lines.append('record_type: "Animation"')
         lines.append(f'override: "{target_id}"')
     else:
         lines.append('- record_type: "Animation"')
-        lines.append(f'  local_id: 0x000790')
+        lines.append("  local_id: 0x000790")
         lines.append(f'  editor_id: "{target_id}"')
     prefix = "  " if is_override else "    "
     lines.append("data:" if is_override else "  data:")
-    lines.append(f'{prefix}clip_name: "{clip_meta["clip_name"]}"')
+    lines.append(f'{prefix}clip_name: "{clip_name}"')
     lines.append(f'{prefix}category: "{clip_meta.get("category", "Locomotion")}"')
     lines.append(f'{prefix}duration_s: {float(clip_meta["duration_s"]):.4f}')
     lines.append(f'{prefix}looping: {"true" if clip_meta.get("looping", True) else "false"}')
@@ -603,24 +653,7 @@ def write_animation_override_yaml(
     pw = str(clip_meta.get("preview_weapon") or "").strip()
     if pw:
         lines.append(f'{prefix}preview_weapon: "{pw}"')
-    lines.append(f'{prefix}tracks:')
-    for bone_name, kfs in tracks.items():
-        if not kfs:
-            continue
-        lines.append(f'{prefix}  {bone_name}:')
-        for kf in kfs:
-            t_s = float(kf["time_s"])
-            deg = [round(float(v), 2) for v in kf["rot_deg"]]
-            q = [round(float(v), 6) for v in kf["rot_quat"]]
-            parts = [
-                f"time_s: {t_s:.4f}",
-                f"rot_deg: [{deg[0]:.2f}, {deg[1]:.2f}, {deg[2]:.2f}]",
-                f"rot_quat: [{q[0]:.6f}, {q[1]:.6f}, {q[2]:.6f}, {q[3]:.6f}]",
-            ]
-            po = kf.get("pos_offset")
-            if po and (abs(po[0]) > 1e-4 or abs(po[1]) > 1e-4 or abs(po[2]) > 1e-4):
-                parts.append(f"pos_offset: [{po[0]:.4f}, {po[1]:.4f}, {po[2]:.4f}]")
-            lines.append(f'{prefix}    - {{ {", ".join(parts)} }}')
+    lines.append(f'{prefix}clip_path: "{clip_vpath}"')
     temp_path = out_path.with_suffix(f"{out_path.suffix}.tmp")
     temp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     temp_path.replace(out_path)

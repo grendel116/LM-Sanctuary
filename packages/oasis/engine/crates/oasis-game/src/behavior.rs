@@ -134,6 +134,22 @@ pub struct ActorPackageRuntime {
     pub in_flight: bool,
     pub beckon_remaining_s: f32,
     pub beckon_retarget_s: f32,
+    pub alert_elapsed_s: f32,
+    pub dance_winddown_s: f32,
+    pub bt_eval_cooldown_s: f32,
+    pub last_eval_in_dialogue: bool,
+    pub last_eval_nearby_grooving: bool,
+    pub last_eval_alert_ready: bool,
+    pub last_eval_winddown_phase: u8,
+    pub last_eval_nearby_enemy: bool,
+    pub last_procedure: Option<PackageProcedure>,
+    pub reactive_override_proc: Option<PackageProcedure>,
+    pub reactive_override_state: Option<String>,
+    pub reactive_override_remaining_s: f32,
+    pub last_thought: Option<String>,
+    pub behavior_state: Option<String>,
+    pub detection_zone: Option<String>,
+    pub(crate) cached_step: Option<ActiveStepOwned>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,89 +245,378 @@ pub struct ActiveStep<'a> {
 /// Owned mirror of [`ActiveStep`] so the `world` borrow ends before the
 /// loop mutates entities.
 #[derive(Debug, Clone)]
-struct ActiveStepOwned {
+pub(crate) struct ActiveStepOwned {
     pkg: BehaviorPackageDef,
     step_idx: usize,
     step: BehaviorStep,
+    state: Option<String>,
+    detection_zone: Option<String>,
+    thought: Option<String>,
+}
+
+/// Distance-based Behavior Tree evaluation interval:
+/// close actors evaluate every tick; distant actors evaluate far less frequently.
+pub fn behavior_eval_interval_s(
+    dist_to_player_m: f32,
+    inner_m: f32,
+    outer_m: f32,
+    in_dialogue: bool,
+) -> f32 {
+    if in_dialogue || dist_to_player_m <= inner_m {
+        0.0
+    } else if dist_to_player_m <= outer_m {
+        0.20
+    } else {
+        0.85
+    }
+}
+
+/// Reconcile a neutral `"stay"` SLM action with clear physical intent in the NPC's
+/// spoken line or inner thought (e.g. `"My wings are cold. I should find the brazier."`).
+pub fn infer_reactive_action_from_speech(
+    speech: &str,
+    thought: Option<&str>,
+    raw_action: &str,
+) -> String {
+    let trimmed = raw_action.trim();
+    if !trimmed.is_empty() && trimmed != "stay" && trimmed != "core:act_stay" {
+        return trimmed.to_string();
+    }
+    let mut combined = speech.to_ascii_lowercase();
+    if let Some(t) = thought {
+        combined.push(' ');
+        combined.push_str(&t.to_ascii_lowercase());
+    }
+    if combined.contains("cold")
+        || combined.contains("brazier")
+        || combined.contains("warm")
+        || combined.contains("chill")
+        || combined.contains("fire")
+        || combined.contains("freezing")
+    {
+        return "core:act_warm".to_string();
+    }
+    if combined.contains("dance") || combined.contains("groove") || combined.contains("rhythm") {
+        return "core:act_dance".to_string();
+    }
+    if combined.contains("sit down")
+        || combined.contains("find a seat")
+        || combined.contains("cushion")
+        || combined.contains("ledge")
+    {
+        return "core:act_sit_near".to_string();
+    }
+    if combined.contains("wade") {
+        return "core:act_wade".to_string();
+    }
+    if combined.contains("come closer") || combined.contains("follow you") {
+        return "core:act_come".to_string();
+    }
+    if trimmed.is_empty() {
+        "stay".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn procedure_for_slm_action(action: &str) -> Option<PackageProcedure> {
+    match action.trim() {
+        "core:act_warm" | "warm_at_brazier" => {
+            Some(PackageProcedure::WarmAtBrazier { max_dist_m: 14.0 })
+        }
+        "core:act_dance" | "dance" => Some(PackageProcedure::Dance { duration_s: 12.0 }),
+        "join_dance" => Some(PackageProcedure::JoinDance { radius_m: 8.5 }),
+        "core:act_sit_ledge" | "sit_poolside" => Some(PackageProcedure::SitNearest {
+            max_dist_m: 14.0,
+            posture: "sitting_poolside".to_string(),
+        }),
+        "core:act_sit_chair"
+        | "sit_lounge"
+        | "core:act_sit_near"
+        | "core:act_sit"
+        | "sit_near_player" => Some(PackageProcedure::SitNearest {
+            max_dist_m: 14.0,
+            posture: String::new(),
+        }),
+        "core:act_wade" | "wade_in_pool" => Some(PackageProcedure::WadeInPool),
+        "core:act_come" | "core:act_approach" | "come_to_player" => {
+            Some(PackageProcedure::ApproachPlayer { run: false })
+        }
+        "sanctuary:act_pulse_wings" | "core:act_pulse" | "pulse_wings" => {
+            Some(PackageProcedure::PulseField { intensity: 2.6 })
+        }
+        _ => None,
+    }
+}
+
+fn is_entity_in_water(world: &SimWorld, entity: &SimEntity) -> bool {
+    if entity.posture.starts_with("wading") {
+        return true;
+    }
+    if let Some(wp) = &world.cell.water_pool {
+        let hx = wp.size[0] * 0.5;
+        let hz = wp.size[2] * 0.5;
+        return (entity.position[0] - wp.center[0]).abs() <= hx
+            && (entity.position[2] - wp.center[2]).abs() <= hz;
+    }
+    false
+}
+
+fn actor_awareness_bounds(actor: &SimEntity) -> (f32, f32, f32) {
+    let mut inner_m = 3.8f32;
+    let mut outer_m = 8.5f32;
+    let mut alert_s = 1.8f32;
+    for s in &actor.scripts {
+        if let Some(v) = s.params.get("inner_awareness_m").and_then(|v| v.as_f64()) {
+            inner_m = (v as f32).max(0.5);
+        }
+        if let Some(v) = s.params.get("outer_awareness_m").and_then(|v| v.as_f64()) {
+            outer_m = (v as f32).max(inner_m);
+        }
+        if let Some(v) = s.params.get("alert_duration_s").and_then(|v| v.as_f64()) {
+            alert_s = (v as f32).max(0.1);
+        }
+    }
+    (inner_m, outer_m, alert_s)
+}
+
+pub(crate) fn find_nearest_enemy(
+    world: &SimWorld,
+    from_pos: [f32; 3],
+    max_dist: f32,
+) -> Option<(String, [f32; 3], f32, bool)> {
+    world
+        .entities
+        .iter()
+        .filter(|e| e.kind == "Monster")
+        .filter_map(|e| {
+            let mr = world.monsters.get(&e.ref_id)?;
+            let d = dist_xz(from_pos, e.position);
+            (d <= max_dist).then(|| {
+                (
+                    e.ref_id.clone(),
+                    e.position,
+                    d,
+                    mr.dazed_remaining_s > 0.0,
+                )
+            })
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
 }
 
 fn eval_actor_mind_script(
     world: &SimWorld,
     actor: &SimEntity,
     player: &SimEntity,
+    rt: Option<&ActorPackageRuntime>,
     in_dialogue: bool,
+    player_weapon_drawn: bool,
     player_message: Option<&str>,
     event_fn: &str,
 ) -> Option<ActiveStepOwned> {
     use oasis_core::records::SlmBrainConfig;
-    let att = actor
+    let attached: Vec<_> = actor
         .scripts
         .iter()
-        .find(|s| world.script_runtime.has_fn(&s.id, event_fn))?;
-    let mut snap = BTreeMap::new();
-    let nearby_grooving = world.entities.iter().any(|e| {
-        e.ref_id != actor.ref_id
-            && e.posture.starts_with("grooving")
-            && dist_xz(actor.position, e.position) <= 5.0
-    });
+        .filter(|s| world.script_runtime.has_fn(&s.id, event_fn))
+        .collect();
+    if attached.is_empty() {
+        return None;
+    }
+
+    let (_, outer_m, _) = actor_awareness_bounds(actor);
+    let dancer = find_nearest_dancer(
+        &world.entities,
+        &actor.ref_id,
+        actor.position,
+        outer_m.max(5.0),
+    );
+    let nearby_grooving = dancer.is_some();
+    let nearby_grooving_dist_m = dancer.map(|(_, d)| d).unwrap_or(999.0);
     let dist_m = dist_xz(actor.position, player.position);
+    let nearby_actors_count = world
+        .entities
+        .iter()
+        .filter(|e| {
+            e.kind == "Actor"
+                && e.ref_id != actor.ref_id
+                && dist_xz(actor.position, e.position) <= outer_m
+        })
+        .count() as i64;
+    let in_water = is_entity_in_water(world, actor);
+    let alert_elapsed_s = rt.map(|r| r.alert_elapsed_s).unwrap_or(0.0);
+    let dance_winddown_s = rt.map(|r| r.dance_winddown_s).unwrap_or(0.0);
+    let enemy = find_nearest_enemy(world, actor.position, outer_m.max(10.0));
+    let nearby_enemy = enemy.is_some();
+    let nearby_enemy_id = enemy.as_ref().map(|e| e.0.as_str()).unwrap_or("");
+    let nearby_enemy_dist_m = enemy.as_ref().map(|e| e.2).unwrap_or(999.0);
+    let nearby_enemy_dazed = enemy.as_ref().is_some_and(|e| e.3);
+
+    let mut snap = BTreeMap::new();
     snap.insert(("in_dialogue".to_string(), None), serde_json::json!(in_dialogue));
-    snap.insert(("nearby_grooving".to_string(), None), serde_json::json!(nearby_grooving));
-    snap.insert(("player_posture".to_string(), None), serde_json::json!(player.posture));
-    snap.insert(("player_distance_m".to_string(), None), serde_json::json!(dist_m));
+    snap.insert(
+        ("nearby_enemy".to_string(), None),
+        serde_json::json!(nearby_enemy),
+    );
+    snap.insert(
+        ("nearby_enemy_id".to_string(), None),
+        serde_json::json!(nearby_enemy_id),
+    );
+    snap.insert(
+        ("nearby_enemy_dist_m".to_string(), None),
+        serde_json::json!(nearby_enemy_dist_m as f64),
+    );
+    snap.insert(
+        ("nearby_enemy_dazed".to_string(), None),
+        serde_json::json!(nearby_enemy_dazed),
+    );
+    snap.insert(
+        ("nearby_grooving".to_string(), None),
+        serde_json::json!(nearby_grooving),
+    );
+    snap.insert(
+        ("nearby_grooving_dist_m".to_string(), None),
+        serde_json::json!(nearby_grooving_dist_m as f64),
+    );
+    snap.insert(
+        ("alert_elapsed_s".to_string(), None),
+        serde_json::json!(alert_elapsed_s as f64),
+    );
+    snap.insert(
+        ("dance_winddown_s".to_string(), None),
+        serde_json::json!(dance_winddown_s as f64),
+    );
+    snap.insert(
+        ("player_posture".to_string(), None),
+        serde_json::json!(player.posture),
+    );
+    snap.insert(
+        ("player_distance_m".to_string(), None),
+        serde_json::json!(dist_m as f64),
+    );
     snap.insert(("player_held_item".to_string(), None), serde_json::json!(""));
-    snap.insert(("actor_temp_k".to_string(), None), serde_json::json!(actor.material.temperature_k));
+    snap.insert(
+        ("player_weapon_drawn".to_string(), None),
+        serde_json::json!(player_weapon_drawn),
+    );
+    snap.insert(
+        ("actor_temp_k".to_string(), None),
+        serde_json::json!(actor.material.temperature_k as f64),
+    );
+    snap.insert(
+        ("actor_wetness".to_string(), None),
+        serde_json::json!(actor.material.wetness_ratio as f64),
+    );
+    snap.insert(("actor_in_water".to_string(), None), serde_json::json!(in_water));
+    snap.insert(
+        ("nearby_actors_count".to_string(), None),
+        serde_json::json!(nearby_actors_count),
+    );
     snap.insert(
         ("player_message".to_string(), None),
         serde_json::json!(player_message.unwrap_or("")),
     );
-
-    let writes = world
-        .script_runtime
-        .call_event(&att.id, event_fn, att.params.clone(), snap)
-        .ok()?;
+    if let Some(runtime) = rt {
+        if runtime.reactive_override_remaining_s > 0.0 {
+            if let Some(ref r_proc) = runtime.reactive_override_proc {
+                if let Ok(proc_json) = serde_json::to_value(r_proc) {
+                    snap.insert(("reactive_procedure".to_string(), None), proc_json);
+                }
+            }
+            if let Some(ref r_state) = runtime.reactive_override_state {
+                snap.insert(
+                    ("reactive_state".to_string(), None),
+                    serde_json::json!(r_state),
+                );
+            }
+            if let Some(ref r_thought) = runtime.last_thought {
+                snap.insert(
+                    ("reactive_thought".to_string(), None),
+                    serde_json::json!(r_thought),
+                );
+            }
+        }
+    }
 
     let mut proc_val: Option<PackageProcedure> = None;
     let mut slm_directive: Option<String> = None;
     let mut slm_allowed: Option<Vec<String>> = None;
+    let mut state_val: Option<String> = None;
+    let mut zone_val: Option<String> = None;
+    let mut thought_val: Option<String> = None;
     let mut curious = false;
     let mut special = false;
+    let mut card_id: Option<String> = None;
+    let mut decision_interval_s = 25.0f32;
+    let mut primary_script_id = attached[0].id.clone();
 
-    for w in writes {
-        match w.field.as_str() {
-            "procedure" => {
-                if let Ok(p) = serde_json::from_value::<PackageProcedure>(w.value) {
-                    proc_val = Some(p);
+    for att in attached {
+        let Ok(writes) =
+            world
+                .script_runtime
+                .call_event(&att.id, event_fn, att.params.clone(), snap.clone())
+        else {
+            continue;
+        };
+        if let Some(cid) = att.params.get("card_id").and_then(|v| v.as_str()) {
+            card_id = Some(cid.to_string());
+        }
+        if let Some(iv) = att.params.get("decision_interval_s").and_then(|v| v.as_f64()) {
+            decision_interval_s = iv as f32;
+        }
+        primary_script_id = att.id.clone();
+
+        for w in writes {
+            match w.field.as_str() {
+                "procedure" => {
+                    snap.insert(("procedure".to_string(), None), w.value.clone());
+                    if let Ok(p) = serde_json::from_value::<PackageProcedure>(w.value) {
+                        proc_val = Some(p);
+                    }
                 }
-            }
-            "slm_directive" => {
-                if let Some(s) = w.value.as_str() {
-                    slm_directive = Some(s.to_string());
+                "state" => {
+                    if let Some(s) = w.value.as_str() {
+                        state_val = Some(s.to_string());
+                        snap.insert(
+                            ("behavior_state".to_string(), None),
+                            serde_json::json!(s),
+                        );
+                    }
                 }
-            }
-            "slm_allowed_actions" => {
-                if let Ok(v) = serde_json::from_value::<Vec<String>>(w.value) {
-                    slm_allowed = Some(v);
+                "detection_zone" => {
+                    if let Some(s) = w.value.as_str() {
+                        zone_val = Some(s.to_string());
+                        snap.insert(
+                            ("detection_zone".to_string(), None),
+                            serde_json::json!(s),
+                        );
+                    }
                 }
+                "thought" => {
+                    if let Some(s) = w.value.as_str() {
+                        thought_val = Some(s.to_string());
+                        snap.insert(("thought".to_string(), None), serde_json::json!(s));
+                    }
+                }
+                "slm_directive" => {
+                    if let Some(s) = w.value.as_str() {
+                        slm_directive = Some(s.to_string());
+                    }
+                }
+                "slm_allowed_actions" => {
+                    if let Ok(v) = serde_json::from_value::<Vec<String>>(w.value) {
+                        slm_allowed = Some(v);
+                    }
+                }
+                "curious" => curious = w.value.as_bool().unwrap_or(false),
+                "special" => special = w.value.as_bool().unwrap_or(false),
+                _ => {}
             }
-            "curious" => curious = w.value.as_bool().unwrap_or(false),
-            "special" => special = w.value.as_bool().unwrap_or(false),
-            _ => {}
         }
     }
 
     let procedure = proc_val.unwrap_or(PackageProcedure::DialogueConverse);
-    let card_id = att
-        .params
-        .get("card_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| actor.program_id.clone());
-    let decision_interval_s = att
-        .params
-        .get("decision_interval_s")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(25.0) as f32;
+    let card_id = card_id.or_else(|| actor.program_id.clone());
     let brain = slm_directive.map(|goal_directive| SlmBrainConfig {
         enabled: true,
         card_id,
@@ -330,8 +635,8 @@ fn eval_actor_mind_script(
         special,
     };
     let pkg = BehaviorPackageDef {
-        editor_id: att.id.clone(),
-        display_name: att.id.clone(),
+        editor_id: primary_script_id.clone(),
+        display_name: primary_script_id,
         slm_brain: brain,
         steps: vec![step.clone()],
     };
@@ -339,6 +644,9 @@ fn eval_actor_mind_script(
         pkg,
         step_idx: 0,
         step,
+        state: state_val,
+        detection_zone: zone_val,
+        thought: thought_val,
     })
 }
 
@@ -694,11 +1002,14 @@ impl BehaviorSystem {
         // Winning package + step brain (step-level over package-level), kept
         // in sync with the runtime-tracked active step so SLM goals follow the
         // behavior that is actually executing.
+        let rt_snapshot = self.actors.get(actor_ref_id).cloned();
         let active_owned = eval_actor_mind_script(
             world,
             actor,
             player.unwrap_or(actor),
+            rt_snapshot.as_ref(),
             is_dialogue_turn,
+            false,
             player_message.as_deref(),
             if is_dialogue_turn { "on_dialogue" } else { "on_tick" },
         )
@@ -715,6 +1026,9 @@ impl BehaviorSystem {
                 pkg: a.pkg.clone(),
                 step_idx: a.step_idx,
                 step: a.step.clone(),
+                state: None,
+                detection_zone: None,
+                thought: None,
             })
         });
         let fallback_pkg = || {
@@ -729,7 +1043,7 @@ impl BehaviorSystem {
                         .and_then(|id| world.behavior_packages.get(id))
                 })
         };
-        let (pkg, brain) = match active_owned {
+        let (active_state, active_zone, active_thought, pkg, brain) = match active_owned {
             Some(a) => {
                 let brain = a
                     .step
@@ -737,11 +1051,17 @@ impl BehaviorSystem {
                     .clone()
                     .filter(|b| b.enabled)
                     .or_else(|| a.pkg.slm_brain.clone().filter(|b| b.enabled));
-                (Some(a.pkg), brain)
+                (a.state, a.detection_zone, a.thought, Some(a.pkg), brain)
             }
             None => match fallback_pkg() {
-                Some(p) => (Some(p.clone()), p.slm_brain.clone().filter(|b| b.enabled)),
-                None => (None, None),
+                Some(p) => (
+                    rt_snapshot.as_ref().and_then(|r| r.behavior_state.clone()),
+                    rt_snapshot.as_ref().and_then(|r| r.detection_zone.clone()),
+                    rt_snapshot.as_ref().and_then(|r| r.last_thought.clone()),
+                    Some(p.clone()),
+                    p.slm_brain.clone().filter(|b| b.enabled),
+                ),
+                None => (None, None, None, None, None),
             },
         };
         let (pkg_id, goal, allowed, action_priorities, card_id, inline_persona) = match (&pkg, &brain) {
@@ -804,6 +1124,9 @@ impl BehaviorSystem {
             .collect();
         let perception = serde_json::json!({
             "place": world.cell.display_name,
+            "state": active_state.unwrap_or_else(|| "wander".to_string()),
+            "awareness_zone": active_zone.unwrap_or_else(|| "none".to_string()),
+            "thought": active_thought.unwrap_or_default(),
             "actor_posture": actor.posture,
             "actor_temp_k": (actor.material.temperature_k * 10.0).round() / 10.0,
             "actor_wetness": (actor.material.wetness_ratio * 100.0).round() / 100.0,
@@ -944,12 +1267,34 @@ impl BehaviorSystem {
                     },
                 );
             }
+            let current_thought = self
+                .actors
+                .get(&res.actor_ref_id)
+                .and_then(|r| r.last_thought.as_deref())
+                .map(|s| s.to_string());
+            let resolved_action = infer_reactive_action_from_speech(
+                &res.speech,
+                current_thought.as_deref(),
+                &res.action,
+            );
             let (dance_duration_s, cues) =
-                apply_slm_action(world, &res.actor_ref_id, &res.action);
-            self.actors
-                .entry(res.actor_ref_id.clone())
-                .or_default()
-                .dance_remaining_s = dance_duration_s.unwrap_or(0.0);
+                apply_slm_action(world, &res.actor_ref_id, &resolved_action);
+            let override_proc = procedure_for_slm_action(&resolved_action);
+            let rt_entry = self.actors.entry(res.actor_ref_id.clone()).or_default();
+            rt_entry.dance_remaining_s = dance_duration_s.unwrap_or(0.0);
+            if let Some(proc_override) = override_proc {
+                rt_entry.reactive_override_proc = Some(proc_override);
+                rt_entry.reactive_override_state = Some("react".to_string());
+                rt_entry.reactive_override_remaining_s = 16.0;
+                if !res.speech.is_empty() {
+                    rt_entry.last_thought = Some(res.speech.clone());
+                }
+                rt_entry.bt_eval_cooldown_s = 0.0;
+            } else if resolved_action == "stay" || resolved_action == "core:act_stay" {
+                rt_entry.reactive_override_proc = None;
+                rt_entry.reactive_override_state = None;
+                rt_entry.reactive_override_remaining_s = 0.0;
+            }
             if let Some(cues) = cues {
                 self.thought_markers.insert(
                     res.actor_ref_id.clone(),
@@ -1024,29 +1369,115 @@ impl BehaviorSystem {
                 }
                 continue;
             }
-            let Some(active) = eval_actor_mind_script(
-                world,
-                &actor,
-                &player,
-                in_dialogue,
-                None,
-                "on_tick",
-            )
-            .or_else(|| {
-                select_active_step(
+            let (inner_m, outer_m, alert_duration_s) = actor_awareness_bounds(&actor);
+            let dist_to_player = dist_xz(actor.position, player.position);
+            let nearby_grooving =
+                find_nearest_dancer(&world.entities, &actor.ref_id, actor.position, outer_m)
+                    .is_some();
+            let nearby_enemy = find_nearest_enemy(world, actor.position, outer_m).is_some();
+            let in_water_now = is_entity_in_water(world, &actor);
+
+            let (active_opt, rt_snapshot_opt) = {
+                let rt = self.actors.entry(actor_id.clone()).or_default();
+                if nearby_grooving {
+                    rt.alert_elapsed_s += dt;
+                    if rt.alert_elapsed_s >= alert_duration_s || actor.posture.starts_with("grooving")
+                    {
+                        rt.dance_winddown_s = 2.2;
+                    }
+                } else {
+                    rt.alert_elapsed_s = 0.0;
+                    rt.dance_winddown_s = (rt.dance_winddown_s - dt).max(0.0);
+                }
+                rt.reactive_override_remaining_s =
+                    (rt.reactive_override_remaining_s - dt).max(0.0);
+                let warm_done = matches!(
+                    rt.reactive_override_proc,
+                    Some(PackageProcedure::WarmAtBrazier { .. })
+                ) && actor.material.temperature_k >= 309.5
+                    && !in_water_now;
+                if rt.reactive_override_remaining_s <= 0.0 || warm_done {
+                    rt.reactive_override_proc = None;
+                    rt.reactive_override_state = None;
+                    rt.reactive_override_remaining_s = 0.0;
+                }
+                rt.bt_eval_cooldown_s = (rt.bt_eval_cooldown_s - dt).max(0.0);
+                let alert_ready = nearby_grooving && rt.alert_elapsed_s >= alert_duration_s;
+                let winddown_phase = if nearby_grooving || rt.dance_winddown_s <= 0.0 {
+                    0
+                } else if rt.dance_winddown_s > 0.8 {
+                    2
+                } else {
+                    1
+                };
+                let need_eval = rt.cached_step.is_none()
+                    || rt.bt_eval_cooldown_s <= 0.0
+                    || in_dialogue != rt.last_eval_in_dialogue
+                    || nearby_grooving != rt.last_eval_nearby_grooving
+                    || alert_ready != rt.last_eval_alert_ready
+                    || winddown_phase != rt.last_eval_winddown_phase
+                    || nearby_enemy != rt.last_eval_nearby_enemy
+                    || rt.active_package_id.is_none();
+                if need_eval {
+                    rt.bt_eval_cooldown_s =
+                        behavior_eval_interval_s(dist_to_player, inner_m, outer_m, in_dialogue);
+                    rt.last_eval_in_dialogue = in_dialogue;
+                    rt.last_eval_nearby_grooving = nearby_grooving;
+                    rt.last_eval_alert_ready = alert_ready;
+                    rt.last_eval_winddown_phase = winddown_phase;
+                    rt.last_eval_nearby_enemy = nearby_enemy;
+                    (None, Some(rt.clone()))
+                } else {
+                    (rt.cached_step.clone(), None)
+                }
+            };
+
+            let evaluated = if let Some(cached) = active_opt {
+                Some(cached)
+            } else {
+                let rt_ref = rt_snapshot_opt.as_ref();
+                let res = eval_actor_mind_script(
+                    world,
                     &actor,
                     &player,
-                    &world.entities,
-                    &world.behavior_packages,
+                    rt_ref,
                     in_dialogue,
                     player_weapon_drawn,
+                    None,
+                    "on_tick",
                 )
-                .map(|a| ActiveStepOwned {
-                    pkg: a.pkg.clone(),
-                    step_idx: a.step_idx,
-                    step: a.step.clone(),
-                })
-            })
+                .or_else(|| {
+                    select_active_step(
+                        &actor,
+                        &player,
+                        &world.entities,
+                        &world.behavior_packages,
+                        in_dialogue,
+                        player_weapon_drawn,
+                    )
+                    .map(|a| ActiveStepOwned {
+                        pkg: a.pkg.clone(),
+                        step_idx: a.step_idx,
+                        step: a.step.clone(),
+                        state: None,
+                        detection_zone: None,
+                        thought: None,
+                    })
+                });
+                if let Some(rt) = self.actors.get_mut(&actor_id) {
+                    rt.cached_step = res.clone();
+                    if let Some(ref evaluated_step) = res {
+                        rt.behavior_state = evaluated_step.state.clone();
+                        rt.detection_zone = evaluated_step.detection_zone.clone();
+                        if evaluated_step.thought.is_some() {
+                            rt.last_thought = evaluated_step.thought.clone();
+                        }
+                    }
+                }
+                res
+            };
+
+            let Some(active) = evaluated
             else {
                 // No eligible step anywhere: leave any contagion posture
                 // (e.g. grooving) and drop the active package.
@@ -1060,6 +1491,8 @@ impl BehaviorSystem {
                 if let Some(rt) = self.actors.get_mut(&actor_id) {
                     rt.active_package_id = None;
                     rt.active_step_idx = 0;
+                    rt.last_procedure = None;
+                    rt.cached_step = None;
                 }
                 continue;
             };
@@ -1069,10 +1502,12 @@ impl BehaviorSystem {
                 rt.dance_remaining_s = (rt.dance_remaining_s - dt).max(0.0);
                 let dance_remaining_s = rt.dance_remaining_s;
                 let changed = rt.active_package_id.as_deref() != Some(active.pkg.editor_id.as_str())
-                    || rt.active_step_idx != active.step_idx;
+                    || rt.active_step_idx != active.step_idx
+                    || rt.last_procedure.as_ref() != Some(&active.step.procedure);
                 if changed {
                     rt.active_package_id = Some(active.pkg.editor_id.clone());
                     rt.active_step_idx = active.step_idx;
+                    rt.last_procedure = Some(active.step.procedure.clone());
                     rt.package_elapsed_s = 0.0;
                     rt.slm_timer_s = 0.0;
                     rt.sandbox_timer_s = 0.0;
@@ -1278,7 +1713,7 @@ fn execute_package_procedure(
             }
         }
         PackageProcedure::WarmAtBrazier { max_dist_m } => {
-            if changed && actor.move_target.is_none() {
+            if changed || actor.move_target.is_none() {
                 if let Some(bpos) = find_nearest_heat_light(&world.lights, actor.position, *max_dist_m) {
                     if dist_xz(actor.position, bpos) > 1.35 {
                         let _ = world.apply_intent(&actor.ref_id, ActorIntent::WarmAt { target: bpos });
@@ -1296,6 +1731,24 @@ fn execute_package_procedure(
                 if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor.ref_id) {
                     ent.posture = "grooving".to_string();
                 }
+            }
+        }
+        PackageProcedure::ObserveDancer { radius_m } => {
+            if actor.posture.starts_with("grooving") {
+                if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor.ref_id) {
+                    ent.posture = "standing".to_string();
+                }
+            }
+            if actor.move_target.is_some() {
+                let _ = world.apply_intent(&actor.ref_id, ActorIntent::Idle);
+            }
+            if let Some((target_id, _)) = find_nearest_dancer(
+                &world.entities,
+                &actor.ref_id,
+                actor.position,
+                *radius_m,
+            ) {
+                let _ = world.apply_intent(&actor.ref_id, ActorIntent::LookAt { target_id });
             }
         }
         PackageProcedure::JoinDance { radius_m } => {
@@ -1338,6 +1791,35 @@ fn execute_package_procedure(
                 }
             }
         }
+        PackageProcedure::FlockSocialize {
+            radius_m,
+            social_distance_m,
+        } => {
+            let neighbor = world
+                .entities
+                .iter()
+                .filter(|e| e.kind == "Actor" && e.ref_id != actor.ref_id)
+                .map(|e| (dist_xz(actor.position, e.position), e.ref_id.clone()))
+                .filter(|(d, _)| *d <= *radius_m)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((distance, target_id)) = neighbor {
+                if distance > (*social_distance_m + 0.65) {
+                    if actor.move_target.is_none()
+                        || actor.look_target_id.as_deref() != Some(target_id.as_str())
+                    {
+                        let _ = world.apply_intent(
+                            &actor.ref_id,
+                            ActorIntent::ApproachActor {
+                                target_id,
+                                run: false,
+                            },
+                        );
+                    }
+                } else if actor.move_target.is_none() {
+                    let _ = world.apply_intent(&actor.ref_id, ActorIntent::LookAt { target_id });
+                }
+            }
+        }
         PackageProcedure::ApproachPlayer { run } => {
             let _ = world.apply_intent(
                 &actor.ref_id,
@@ -1348,17 +1830,57 @@ fn execute_package_procedure(
             );
         }
         PackageProcedure::PulseField { intensity } => {
-            let _ = world.apply_intent(
-                &actor.ref_id,
-                ActorIntent::PulseField {
-                    intensity: *intensity,
-                },
-            );
+            if changed || actor.target_exotic_boost < 0.35 {
+                let _ = world.apply_intent(
+                    &actor.ref_id,
+                    ActorIntent::PulseField {
+                        intensity: *intensity,
+                    },
+                );
+            }
+            if let Some((enemy_id, enemy_pos, dist, is_dazed)) =
+                find_nearest_enemy(world, actor.position, 10.0)
+            {
+                let dx = actor.position[0] - enemy_pos[0];
+                let dz = actor.position[2] - enemy_pos[2];
+                let len = (dx * dx + dz * dz).sqrt().max(0.01);
+                let away_dir = [dx / len, 0.0, dz / len];
+                if actor.look_target_id.as_deref() != Some(enemy_id.as_str()) {
+                    let _ = world.apply_intent(
+                        &actor.ref_id,
+                        ActorIntent::LookAt {
+                            target_id: enemy_id.clone(),
+                        },
+                    );
+                } else if !actor.posture.starts_with("sitting") {
+                    if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor.ref_id) {
+                        ent.rotation_deg[1] = (-dx).atan2(-dz).to_degrees();
+                    }
+                }
+                if changed && dist < 1.85 && actor.move_target.is_none() {
+                    let _ = world.apply_intent(
+                        &actor.ref_id,
+                        ActorIntent::MoveTo {
+                            target: [
+                                enemy_pos[0] + away_dir[0] * 2.6,
+                                0.0,
+                                enemy_pos[2] + away_dir[2] * 2.6,
+                            ],
+                            run: true,
+                        },
+                    );
+                }
+                if changed && !is_dazed && dist <= 4.5 {
+                    let push_dir = [-away_dir[0], 0.0, -away_dir[2]];
+                    let _ = world.apply_damage_to_monster(&enemy_id, 15.0, push_dir);
+                }
+            }
         }
         PackageProcedure::Sandbox {
             radius_m,
             preferred_refs,
             interact_radius_m,
+            run,
             ..
         } => {
             if let Some(cursor) = sandbox_step {
@@ -1375,7 +1897,7 @@ fn execute_package_procedure(
                         ) {
                             let _ = world.apply_intent(
                                 &actor.ref_id,
-                                ActorIntent::MoveTo { target, run: false },
+                                ActorIntent::MoveTo { target, run: *run },
                             );
                         }
                         }
@@ -1404,6 +1926,25 @@ fn execute_package_procedure(
                                     },
                                 );
                             }
+                        } else if let Some(h_ref) = host_ref {
+                            if let Some(target_ent) = world
+                                .entities
+                                .iter()
+                                .find(|e| {
+                                    e.ref_id == h_ref
+                                        && e.scripts.iter().any(|s| s.id == "core:warm_hands")
+                                })
+                                .map(|e| e.position)
+                            {
+                                if find_nearest_heat_light(&world.lights, target_ent, 1.25).is_some()
+                                    && dist_xz(actor.position, target_ent) > 1.2
+                                {
+                                    let _ = world.apply_intent(
+                                        &actor.ref_id,
+                                        ActorIntent::WarmAt { target: target_ent },
+                                    );
+                                }
+                            }
                         }
                         }
                         _ => {
@@ -1413,20 +1954,31 @@ fn execute_package_procedure(
                                 actor.position,
                                 *interact_radius_m,
                             ) {
-                                let _ = world.apply_intent(
-                                    &actor.ref_id,
-                                    ActorIntent::ApproachActor {
-                                        target_id: host_ref.clone(),
-                                        run: false,
-                                    },
-                                );
-                                if dist_xz(actor.position, target) <= 0.8 {
+                                let is_warm_fixture = world.entities.iter().any(|e| {
+                                    e.ref_id == host_ref
+                                        && e.scripts.iter().any(|s| s.id == "core:warm_hands")
+                                }) && find_nearest_heat_light(&world.lights, target, 1.25).is_some();
+                                if is_warm_fixture {
                                     let _ = world.apply_intent(
                                         &actor.ref_id,
-                                        ActorIntent::LookAt {
+                                        ActorIntent::WarmAt { target },
+                                    );
+                                } else {
+                                    let _ = world.apply_intent(
+                                        &actor.ref_id,
+                                        ActorIntent::ApproachActor {
                                             target_id: host_ref.clone(),
+                                            run: *run,
                                         },
                                     );
+                                    if dist_xz(actor.position, target) <= 0.8 {
+                                        let _ = world.apply_intent(
+                                            &actor.ref_id,
+                                            ActorIntent::LookAt {
+                                                target_id: host_ref.clone(),
+                                            },
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1533,6 +2085,13 @@ pub fn apply_slm_action(
                     return (Some(duration_s.max(0.0)), cues);
                 }
             }
+            PackageProcedure::ObserveDancer { radius_m } => {
+                if let Some((target_id, _)) =
+                    find_nearest_dancer(&world.entities, actor_ref_id, actor.position, radius_m)
+                {
+                    let _ = world.apply_intent(actor_ref_id, ActorIntent::LookAt { target_id });
+                }
+            }
             PackageProcedure::JoinDance { radius_m } => {
                 if let Some((target_id, _)) =
                     find_nearest_dancer(&world.entities, actor_ref_id, actor.position, radius_m)
@@ -1544,6 +2103,18 @@ pub fn apply_slm_action(
                             run: false,
                         },
                     );
+                }
+            }
+            PackageProcedure::FlockSocialize { radius_m, .. } => {
+                if let Some((_, target_id)) = world
+                    .entities
+                    .iter()
+                    .filter(|e| e.kind == "Actor" && e.ref_id != actor_ref_id)
+                    .map(|e| (dist_xz(actor.position, e.position), e.ref_id.clone()))
+                    .filter(|(d, _)| *d <= radius_m)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                {
+                    let _ = world.apply_intent(actor_ref_id, ActorIntent::LookAt { target_id });
                 }
             }
             PackageProcedure::Sandbox {
@@ -1673,7 +2244,7 @@ pub fn apply_slm_action(
     }
 
     match action {
-        "sit_lounge" => {
+        "core:act_sit_chair" | "sit_lounge" => {
             if let Some((seat_pos, yaw, posture)) = find_unoccupied_seat(
                 &world.entities,
                 actor_ref_id,
@@ -1681,7 +2252,10 @@ pub fn apply_slm_action(
                 18.0,
                 Some("lounge_north"),
                 None,
-            ) {
+            )
+            .or_else(|| {
+                find_unoccupied_seat(&world.entities, actor_ref_id, actor.position, 18.0, None, None)
+            }) {
                 let _ = world.apply_intent(
                     actor_ref_id,
                     ActorIntent::SitAt {
@@ -1692,7 +2266,7 @@ pub fn apply_slm_action(
                 );
             }
         }
-        "sit_poolside" => {
+        "core:act_sit_ledge" | "sit_poolside" => {
             if let Some((seat_pos, yaw, posture)) = find_unoccupied_seat(
                 &world.entities,
                 actor_ref_id,
@@ -1700,7 +2274,10 @@ pub fn apply_slm_action(
                 18.0,
                 Some("floor_01"),
                 None,
-            ) {
+            )
+            .or_else(|| {
+                find_unoccupied_seat(&world.entities, actor_ref_id, actor.position, 18.0, None, None)
+            }) {
                 let _ = world.apply_intent(
                     actor_ref_id,
                     ActorIntent::SitAt {
@@ -1711,9 +2288,9 @@ pub fn apply_slm_action(
                 );
             }
         }
-        "sit_near_player" => {
+        "core:act_sit_near" | "core:act_sit" | "sit_near_player" => {
             if let Some((seat_pos, yaw, posture)) =
-                find_unoccupied_seat(&world.entities, actor_ref_id, player_pos, 6.5, None, None)
+                find_unoccupied_seat(&world.entities, actor_ref_id, player_pos, 10.0, None, None)
             {
                 let _ = world.apply_intent(
                     actor_ref_id,
@@ -1725,13 +2302,25 @@ pub fn apply_slm_action(
                 );
             }
         }
-        "warm_at_brazier" => {
+        "core:act_warm" | "warm_at_brazier" => {
             if let Some(bpos) = find_nearest_heat_light(&world.lights, actor.position, 14.0) {
                 let _ = world.apply_intent(actor_ref_id, ActorIntent::WarmAt { target: bpos });
             }
         }
-        "wade_in_pool" => {
+        "core:act_wade" | "wade_in_pool" => {
             let _ = world.apply_intent(actor_ref_id, ActorIntent::WadeInPool);
+        }
+        "core:act_dance" | "dance" | "join_dance" => {
+            if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor_ref_id) {
+                ent.posture = "grooving".to_string();
+                return (
+                    Some(12.0),
+                    Some(BehaviorCueFlags {
+                        curious: false,
+                        special: true,
+                    }),
+                );
+            }
         }
         "roam_sanctuary" => {
             if let Some((target, _yaw)) = pick_roam_point(
@@ -1745,17 +2334,24 @@ pub fn apply_slm_action(
                 let _ = world.apply_intent(actor_ref_id, ActorIntent::MoveTo { target, run: false });
             }
         }
-        "come_to_player" => {
+        "core:act_come" | "core:act_approach" | "come_to_player" => {
             let _ = world.apply_intent(
                 actor_ref_id,
                 ActorIntent::ApproachActor {
                     target_id: "visitor_01".to_string(),
-                    run: true,
+                    run: false,
                 },
             );
         }
-        "pulse_wings" => {
+        "sanctuary:act_pulse_wings" | "core:act_pulse" | "pulse_wings" => {
             let _ = world.apply_intent(actor_ref_id, ActorIntent::PulseField { intensity: 2.6 });
+            return (
+                None,
+                Some(BehaviorCueFlags {
+                    curious: false,
+                    special: true,
+                }),
+            );
         }
         "look_at_player" => {
             let _ = world.apply_intent(
@@ -1997,6 +2593,7 @@ target_emitter_ref_ids: Vec::new(),
                     dwell_s: 22.0,
                     preferred_refs: vec!["pool_rim_01".to_string()],
                     interact_radius_m: 6.0,
+                    run: false,
                 }),
             ],
         )]
@@ -2071,6 +2668,7 @@ target_emitter_ref_ids: Vec::new(),
                             dwell_s: 18.0,
                             preferred_refs: vec![],
                             interact_radius_m: 6.0,
+                            run: false,
                         }),
                     ],
                 },
@@ -2131,5 +2729,315 @@ target_emitter_ref_ids: Vec::new(),
         let layout = compute_dialogue_menu_layout(1600, 900);
         assert!(layout.composer.w >= 300.0);
         assert!(layout.send_btn.x > layout.composer.x);
+    }
+
+    #[test]
+    fn behavior_eval_interval_scales_with_player_distance() {
+        assert_eq!(behavior_eval_interval_s(2.0, 3.8, 8.5, false), 0.0);
+        assert_eq!(behavior_eval_interval_s(6.0, 3.8, 8.5, false), 0.20);
+        assert_eq!(behavior_eval_interval_s(15.0, 3.8, 8.5, false), 0.85);
+        assert_eq!(behavior_eval_interval_s(25.0, 3.8, 8.5, true), 0.0);
+    }
+
+    #[test]
+    fn reactive_speech_grounding_infers_warm_for_cold_wings() {
+        assert_eq!(
+            infer_reactive_action_from_speech(
+                "My wings are cold. I should find the brazier.",
+                None,
+                "stay",
+            ),
+            "core:act_warm"
+        );
+        assert_eq!(
+            infer_reactive_action_from_speech(
+                "What a quiet chamber.",
+                Some("My wings are cold. I should find the brazier."),
+                "core:act_stay",
+            ),
+            "core:act_warm"
+        );
+        assert_eq!(
+            infer_reactive_action_from_speech(
+                "Look at those ripples.",
+                None,
+                "core:act_dance",
+            ),
+            "core:act_dance"
+        );
+    }
+
+    #[test]
+    fn friendly_sandbox_and_sebile_mind_compose_alert_react_and_cold_brazier() {
+        use oasis_core::elements::{ElementDef, ElementTable, ElementsFile};
+        use oasis_core::particles::ParticleSimulation;
+        use oasis_core::scripts::{derive_script_header, hash_script_source, ScriptAsset};
+        use oasis_sim::script_vm::ScriptRuntime;
+        use oasis_sim::{CellEnvironmentSnapshot, ResolvedScriptAttachment};
+        use rand_chacha::rand_core::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+        use std::collections::VecDeque;
+
+        let fs_src = include_str!("../../../../plugins/core.oesm/scripts/friendly_sandbox.rhai");
+        let sm_src = include_str!("../../../../plugins/sanctuary.oesp/scripts/sebile_mind.rhai");
+        let mk = |plugin: &str, stem: &str, src: &str| {
+            let mut asset = ScriptAsset {
+                header: derive_script_header(
+                    plugin,
+                    stem,
+                    src,
+                    vec!["on_tick".into(), "on_dialogue".into()],
+                )
+                .unwrap(),
+                source: src.to_string(),
+                plugin_id: plugin.to_string(),
+                rel_path: format!("scripts/{stem}.rhai"),
+                blake3: hash_script_source(src),
+            };
+            asset.header.events = vec!["on_tick".into(), "on_dialogue".into()];
+            asset
+        };
+        let rt = ScriptRuntime::from_assets(&[
+            mk("core", "friendly_sandbox", fs_src),
+            mk("sanctuary", "sebile_mind", sm_src),
+        ])
+        .expect("scripts compile");
+        let elements = ElementTable::from_file_spec(ElementsFile {
+            schema_version: 1,
+            elements: vec![ElementDef {
+                index: 0,
+                symbol: "Bio".to_string(),
+                name: "Biomass".to_string(),
+                category: "Organic".to_string(),
+                density_kg_m3: 950.0,
+                melt_c: None,
+                boil_or_ignite_c: Some(250.0),
+                thermal_conductivity: 0.2,
+                base_albedo_rgb: [0.36, 0.25, 0.16],
+                metallic: 0.0,
+                roughness: 0.8,
+                subsurface: 0.4,
+                luminescence: 0.0,
+                thin_film_iridescence: 0.0,
+                oxidizes: false,
+                pyrolyzes_to: None,
+            }],
+        })
+        .expect("elements");
+
+        let mut sebile = test_actor("sebile_01", [0.0, 0.0, -3.0], "standing", vec![]);
+        sebile.scripts = vec![
+            ResolvedScriptAttachment {
+                id: "core:friendly_sandbox".to_string(),
+                params: BTreeMap::new(),
+            },
+            ResolvedScriptAttachment {
+                id: "sanctuary:sebile_mind".to_string(),
+                params: BTreeMap::new(),
+            },
+        ];
+        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -5.0], "grooving", vec![]);
+
+        let mut world = oasis_sim::SimWorld {
+            tick: 0,
+            playing: true,
+            seed: 1,
+            rng: ChaCha8Rng::seed_from_u64(1),
+            elements,
+            plugins: Vec::new(),
+            record_summaries: Vec::new(),
+            cell: CellEnvironmentSnapshot {
+                cell_editor_id: "sanctuary:cell_sanctuary_pool".to_string(),
+                display_name: "Sanctuary".to_string(),
+                interior: true,
+                ambient_temp_k: 294.0,
+                bounds_m: [14.0, 6.0, 14.0],
+                water_pool: None,
+                soundscape: None,
+                location_grade: None,
+                weather_profile: None,
+            },
+            entities: vec![sebile.clone(), visitor.clone()],
+            lights: Vec::new(),
+            colliders: Vec::new(),
+            particles: ParticleSimulation::new(Vec::new()).unwrap(),
+            substances: BTreeMap::new(),
+            behavior_packages: BTreeMap::new(),
+            behavior_actions: BTreeMap::new(),
+            script_runtime: rt,
+            shader_features: Vec::new(),
+            events: Vec::new(),
+            player_trail: VecDeque::new(),
+            monster_recipes: BTreeMap::new(),
+            monsters: BTreeMap::new(),
+            wild_spawn_timer_s: 300.0,
+            next_monster_uid: 0,
+            player_hp: 100.0,
+            player_max_hp: 100.0,
+            player_hit_flash_s: 0.0,
+            player_sp: 100.0,
+            player_max_sp: 100.0,
+            player_sp_regen_delay_s: 0.0,
+            player_mp: 100.0,
+            player_max_mp: 100.0,
+            player_mp_regen_delay_s: 0.0,
+            player_block_mitigation: 0.0,
+        };
+
+        // Phase 1: visitor dances -> alert state with ObserveDancer & curious = true
+        let mut pkg_rt = ActorPackageRuntime::default();
+        pkg_rt.alert_elapsed_s = 0.5;
+        let s1 = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            Some(&pkg_rt),
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("mind eval alert");
+        assert_eq!(s1.state.as_deref(), Some("alert"));
+        assert!(s1.step.curious);
+        assert!(matches!(s1.step.procedure, PackageProcedure::ObserveDancer { .. }));
+
+        // Phase 2: past alert_duration_s -> react state with JoinDance & special = true
+        pkg_rt.alert_elapsed_s = 2.0;
+        let s2 = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            Some(&pkg_rt),
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("mind eval react");
+        assert_eq!(s2.state.as_deref(), Some("react"));
+        assert!(s2.step.special);
+        assert!(matches!(s2.step.procedure, PackageProcedure::JoinDance { .. }));
+
+        // Phase 3: standing wet in cold water -> thought mentions cold wings & WarmAtBrazier wins
+        visitor.posture = "standing".to_string();
+        sebile.posture = "wading".to_string();
+        sebile.material.wetness_ratio = 0.65;
+        sebile.material.temperature_k = 307.2;
+        world.entities = vec![sebile.clone(), visitor.clone()];
+        let s3 = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            None,
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("mind eval cold wings");
+        assert_eq!(s3.state.as_deref(), Some("react"));
+        assert!(matches!(
+            s3.step.procedure,
+            PackageProcedure::WarmAtBrazier { .. }
+        ));
+        assert!(s3
+            .thought
+            .as_deref()
+            .unwrap_or("")
+            .contains("wings are cold"));
+
+        // Phase 4: graceful dance wind-down when visitor stops dancing
+        visitor.posture = "standing".to_string();
+        sebile.posture = "standing".to_string();
+        sebile.material.wetness_ratio = 0.0;
+        sebile.material.temperature_k = 309.65;
+        world.entities = vec![sebile.clone(), visitor.clone()];
+
+        pkg_rt.alert_elapsed_s = 0.0;
+        pkg_rt.dance_winddown_s = 1.6;
+        let wd_dance = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            Some(&pkg_rt),
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("wind-down finish dance");
+        assert_eq!(wd_dance.state.as_deref(), Some("react"));
+        assert!(matches!(wd_dance.step.procedure, PackageProcedure::Dance { .. }));
+
+        pkg_rt.dance_winddown_s = 0.4;
+        let wd_settle = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            Some(&pkg_rt),
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("wind-down settle");
+        assert_eq!(wd_settle.state.as_deref(), Some("idle"));
+        assert!(matches!(wd_settle.step.procedure, PackageProcedure::Idle));
+
+        pkg_rt.dance_winddown_s = 0.0;
+        let wd_done = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            Some(&pkg_rt),
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("post wind-down");
+        assert_ne!(wd_done.state.as_deref(), Some("react"));
+
+        // Phase 5: Pool Slime nearby triggers combat state & defensive PulseField
+        let mut slime = test_actor("slime_01", [0.0, 0.0, -1.5], "standing", vec![]);
+        slime.kind = "Monster".to_string();
+        world.monsters.insert(
+            "slime_01".to_string(),
+            oasis_sim::MonsterRuntime {
+                recipe_id: "core:monster_pool_slime".to_string(),
+                hp: 60.0,
+                max_hp: 60.0,
+                attack_damage: 8.0,
+                dazed_remaining_s: 0.0,
+                attack_cooldown_s: 0.0,
+                hop_phase: 0.0,
+                jump_attack_timer_s: 0.0,
+                jump_attack_dir: [0.0, 0.0],
+                jump_attack_hit_dealt: false,
+            },
+        );
+        world.entities.push(slime);
+        let combat_eval = eval_actor_mind_script(
+            &world,
+            &sebile,
+            &visitor,
+            Some(&pkg_rt),
+            false,
+            false,
+            None,
+            "on_tick",
+        )
+        .expect("enemy combat eval");
+        assert_eq!(combat_eval.state.as_deref(), Some("combat"));
+        assert!(matches!(
+            combat_eval.step.procedure,
+            PackageProcedure::PulseField { .. }
+        ));
+        assert!(combat_eval
+            .thought
+            .as_deref()
+            .unwrap_or("")
+            .contains("pool slime"));
     }
 }

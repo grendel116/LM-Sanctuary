@@ -83,7 +83,6 @@ LM-Sanctuary/
 │   │   │   ├── program_config.py       # Compiles .agents/agents/*.md + data/sanctuary/programs/ + Character Cards -> ProgramPayload
 │   │   │   ├── comfy_engine/           # Vendored ComfyUI inference engine (GPL-3.0; runtime dirs under data/sanctuary/comfy/)
 │   │   │   ├── engine_diffusion.py     # Local SD / SDXL portrait generation
-│   │   │   ├── engine_trellis2.py      # Local TRELLIS 2 image/text-to-3D
 │   │   │   ├── stt.py                  # Local faster-whisper speech-to-text
 │   │   │   ├── banned_words.py         # Token/phrase filtering policy
 │   │   │   ├── feed_tuning.py          # Token-free local feed algorithm config

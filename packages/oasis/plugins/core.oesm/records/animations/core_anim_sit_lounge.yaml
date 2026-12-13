@@ -7,4 +7,4 @@ data:
   duration_s: 3.2
   looping: true
   full_body: true
-  clip_path: meshes/actors/humanoid/animations/sit_lounge.anim.yaml
+  clip_path: animations/sit_lounge.glb

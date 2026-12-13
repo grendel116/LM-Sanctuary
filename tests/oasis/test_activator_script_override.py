@@ -6,6 +6,7 @@ forge-pack build — the same compiler the save pipeline uses. No mocks.
 """
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -47,9 +48,12 @@ class TestActivatorScriptOverride(unittest.TestCase):
             assert script_params["attach_offset"] == [0.03, 0.0113, 0.0]
             assert script_params["grip_euler_deg"] == [90.0, 0.0, 0.0]
 
+        forge_exe = REPO / "packages" / "oasis" / "engine" / "target" / "release" / (
+            "forge-pack.exe" if os.name == "nt" else "forge-pack"
+        )
         res = subprocess.run(
             [
-                str(REPO / "packages" / "oasis" / "engine" / "target" / "release" / "forge-pack.exe"),
+                str(forge_exe),
                 "build",
                 str(REPO / "packages" / "oasis" / "plugins" / "loadorder.yaml"),
                 "--out",

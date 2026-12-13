@@ -530,7 +530,12 @@ pub enum PackageProcedure {
     WarmAtBrazier { max_dist_m: f32 },
     WadeInPool,
     Dance { duration_s: f32 },
+    ObserveDancer { radius_m: f32 },
     JoinDance { radius_m: f32 },
+    FlockSocialize {
+        radius_m: f32,
+        social_distance_m: f32,
+    },
     ApproachPlayer { run: bool },
     PulseField { intensity: f32 },
     Sandbox {
@@ -540,6 +545,8 @@ pub enum PackageProcedure {
         preferred_refs: Vec<String>,
         #[serde(default = "default_sandbox_interact_radius_m")]
         interact_radius_m: f32,
+        #[serde(default)]
+        run: bool,
     },
     /// Force the actor's posture directly (e.g. `grooving`) so NPC dance
     /// contagion uses the same mechanism the player's Key G path uses.

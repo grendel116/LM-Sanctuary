@@ -85,15 +85,4 @@ if ($WithTerrainStudio) {
     }
 }
 
-# 4. 3D New Era AI check
-$NewEraDir = Join-Path $ToolsDir "3d-new-era-ai"
-New-Item -ItemType Directory -Force -Path $NewEraDir | Out-Null
-$NewEraExe = Get-ChildItem $NewEraDir -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $NewEraExe) {
-    Write-Host "[oasis-modeling] 3D New Era AI not found in $NewEraDir."
-    Write-Host "[oasis-modeling] Download Windows binary from https://github.com/leandrodaf/3d-new-era-ai/releases and place it in $NewEraDir"
-} else {
-    Write-Host "[oasis-modeling] Found 3D New Era AI: $($NewEraExe.FullName)"
-}
-
 Write-Host "[oasis-modeling] Setup complete."

@@ -97,4 +97,30 @@ data:
   wing_span_m: 1.45
   accent_hex: '#A855F7'
   scripts:
+  - id: core:friendly_sandbox
+    params:
+      archetype: friendly
+      outer_awareness_m: 8.5
+      inner_awareness_m: 3.8
+      move_speed: walk
+      roam_radius_m: 6.5
+      dwell_s: 16.0
+      flock_radius_m: 4.5
+      social_distance_m: 1.8
+      alert_duration_s: 1.8
+      join_dance_radius_m: 8.5
+      sit_near_radius_m: 6.5
+      chill_temp_k: 306.8
+      warm_radius_m: 12.0
+      preferred_refs:
+      - pool_ledge_north
+      - pool_ledge_south
+      - cushion_nw
+      - cushion_ne
+      - brazier_nw
+      - brazier_ne
   - id: sanctuary:sebile_mind
+    params:
+      chill_temp_k: 306.8
+      warm_radius_m: 12.0
+      sit_near_radius_m: 6.5

@@ -213,6 +213,10 @@ def prepare_gecko_profile(profile_dir: str, server_url: str) -> str:
         'user_pref("browser.tabs.firefox-view", false);',
         'user_pref("browser.formfill.enable", false);',
         'user_pref("network.http.max-persistent-connections-per-server", 32);',
+        'user_pref("dom.webgpu.enabled", true);',
+        'user_pref("dom.webgpu.service-workers.enabled", true);',
+        'user_pref("gfx.webgpu.ignore-blocklist", true);',
+        'user_pref("gfx.webrender.all", true);',
     ]
     with open(user_js_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

@@ -30,6 +30,6 @@ data:
       value: 0.96
   emit_offset:
   - 0.0
-  - 0.62
+  - 0.0
   - 0.0
   heat_temp_k: 980.0

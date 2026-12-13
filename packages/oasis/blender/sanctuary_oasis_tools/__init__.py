@@ -99,7 +99,7 @@ def register() -> None:
     bpy.types.Scene.sanctuary_repo_root = bpy.props.StringProperty(
         name="LM-Sanctuary Repo Root",
         subtype="DIR_PATH",
-        default=r"c:\LLM\LM-Sanctuary",
+        default=str(Path(__file__).resolve().parents[4]),
     )
     bpy.types.Scene.sanctuary_actor_preset = bpy.props.EnumProperty(
         name="Actor Preset",

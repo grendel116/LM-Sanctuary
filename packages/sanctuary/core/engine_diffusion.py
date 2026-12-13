@@ -662,7 +662,7 @@ def unload_diffusion_models(kill_worker: bool = False):
 
 
 def _register_model_folders() -> None:
-    """Points ComfyUI model folders at Sanctuary's models tree (callers: execute_workflow_graph, _forge_glb_inprocess)."""
+    """Points ComfyUI model folders at Sanctuary's models tree (caller: execute_workflow_graph)."""
     import folder_paths
     exts = folder_paths.supported_pt_extensions
     folder_paths.folder_names_and_paths["checkpoints"] = ([CHECKPOINTS_DIR], exts)
@@ -687,69 +687,6 @@ def _load_comfy_nodes() -> Any:
             print(f"[engine_diffusion] Warning initializing custom nodes: {custom_node_err}")
         _custom_nodes_loaded = True
     return nodes
-
-
-def _forge_glb_inprocess(image_path: str, out_path: str, seed: int) -> str:
-    """Worker side of `/forge3d`: runs the TRELLIS.2 graph through ComfyUI's PromptExecutor and writes `out_path`.
-
-    PromptExecutor (not execute_workflow_graph) because the mesh nodes are V3 nodes needing hidden
-    inputs, DynamicCombo expansion and NodeOutput handling. Raises with the failing node on any error.
-    """
-    import asyncio
-    import shutil
-    import uuid
-    from sanctuary.core import engine_trellis2
-
-    missing = engine_trellis2.missing_models()
-    if missing:
-        raise FileNotFoundError("TRELLIS.2 model files missing: " + "; ".join(missing))
-    if not os.path.isfile(image_path):
-        raise FileNotFoundError(f"TRELLIS.2 input image not found: {image_path}")
-
-    mm = _configure_comfy_runtime()
-    import folder_paths
-    _register_model_folders()
-    _load_comfy_nodes()
-    import execution
-    from server import PromptServer
-
-    prompt_id = uuid.uuid4().hex
-    image_name = f"oasis_forge/{prompt_id}{os.path.splitext(image_path)[1] or '.png'}"
-    staged_image = os.path.join(folder_paths.get_input_directory(), image_name)
-    os.makedirs(os.path.dirname(staged_image), exist_ok=True)
-    shutil.copyfile(image_path, staged_image)
-    executor = None
-    try:
-        graph = engine_trellis2.build_graph(image_name, seed, f"oasis_forge/{prompt_id}")
-        valid, err, outputs, node_errors = asyncio.run(execution.validate_prompt(prompt_id, graph, None))
-        if not valid:
-            raise RuntimeError(f"TRELLIS.2 graph rejected: {err.get('message')} {err.get('details', '')} {json.dumps(node_errors)[:2000]}")
-        executor = execution.PromptExecutor(
-            PromptServer.instance, cache_type=execution.CacheType.NONE, cache_args={"ram": 0, "ram_inactive": 0}
-        )
-        executor.execute(graph, prompt_id, {}, outputs)
-        for event, data in executor.status_messages:
-            if event == "execution_interrupted":
-                raise mm.InterruptProcessingException()
-            if event == "execution_error":
-                raise RuntimeError(
-                    f"TRELLIS.2 node '{data.get('node_id')}' ({data.get('node_type')}) failed: "
-                    f"{data.get('exception_type')}: {data.get('exception_message')}"
-                )
-        saved = (executor.history_result.get("outputs", {}).get("save") or {}).get("3d") or []
-        if not saved:
-            raise RuntimeError("TRELLIS.2 produced an empty mesh (SaveGLB wrote nothing).")
-        item = saved[0]
-        src = os.path.join(folder_paths.get_output_directory(), item.get("subfolder", ""), item["filename"])
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        shutil.move(src, out_path)
-        return out_path
-    finally:
-        executor = None
-        os.remove(staged_image)
-        mm.unload_all_models()
-        mm.soft_empty_cache()
-        gc.collect()
 
 
 def execute_workflow_graph(
@@ -1336,29 +1273,6 @@ if __name__ == "__main__":
                                     raise
                             finally:
                                 _worker_is_generating = False
-                elif self.path == "/forge3d":
-                    content_len = int(self.headers.get("Content-Length", 0))
-                    cfg = json.loads(self.rfile.read(content_len).decode("utf-8"))
-                    with _worker_generation_lock:
-                        _worker_is_generating = True
-                        try:
-                            offload_models_to_ram()
-                            status_code, payload = 200, {"status": "ok", "path": _forge_glb_inprocess(**cfg)}
-                        except BaseException as ex:
-                            import comfy.model_management as mm
-                            if isinstance(ex, mm.InterruptProcessingException):
-                                status_code, payload = 499, {"status": "cancelled", "error": "3D forge cancelled."}
-                            elif isinstance(ex, Exception):
-                                print(f"[engine_diffusion server] /forge3d failed: {ex!r}", flush=True)
-                                status_code, payload = 500, {"status": "error", "error": str(ex)}
-                            else:
-                                raise
-                        finally:
-                            _worker_is_generating = False
-                    self.send_response(status_code)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps(payload).encode("utf-8"))
                 elif self.path == "/interrupt":
                     try:
                         import comfy.model_management as mm

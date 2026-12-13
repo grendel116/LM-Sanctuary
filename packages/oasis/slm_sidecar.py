@@ -567,6 +567,20 @@ def build_slm_messages(
     return messages
 
 
+def _reconcile_action_with_speech(speech: str, action: str, allowed_actions: list[str]) -> str:
+    """Promote a neutral 'stay' action when spoken text expresses clear physical intent."""
+    if action not in ("stay", "core:act_stay"):
+        return action
+    low = (speech or "").lower()
+    if any(k in low for k in ("cold", "brazier", "warm up", "warm my", "find warmth", "freezing", "chilly")):
+        return _match_allowed_action("warm", allowed_actions, action)
+    if any(k in low for k in ("let's dance", "let us dance", "join the dance", "join your dance", "i'll dance")):
+        return _match_allowed_action("dance", allowed_actions, action)
+    if any(k in low for k in ("i'll sit", "find a seat", "take a seat")):
+        return _match_allowed_action("sit_near", allowed_actions, action)
+    return action
+
+
 def _match_allowed_action(raw_act: str, allowed_actions: list[str], default_action: str) -> str:
     act = raw_act.strip()
     if act in allowed_actions:
@@ -583,7 +597,11 @@ def _match_allowed_action(raw_act: str, allowed_actions: list[str], default_acti
 
 def _parse_slm_json_response(raw_content: str, allowed_actions: list[str], expect_speech: bool) -> tuple[str, str]:
     cleaned = _strip_think_prefix(raw_content)
-    default_action = "stay" if "stay" in allowed_actions else allowed_actions[0]
+    default_action = (
+        "core:act_stay"
+        if "core:act_stay" in allowed_actions
+        else ("stay" if "stay" in allowed_actions else allowed_actions[0])
+    )
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start >= 0 and end > start:
@@ -596,6 +614,7 @@ def _parse_slm_json_response(raw_content: str, allowed_actions: list[str], expec
                     default_action,
                 )
                 spk = _extract_spoken_only(str(parsed.get("speech") or ""))
+                act = _reconcile_action_with_speech(spk, act, allowed_actions)
                 return act, spk
         except json.JSONDecodeError:
             pass

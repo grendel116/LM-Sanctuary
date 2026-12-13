@@ -214,6 +214,15 @@ class SlmSidecarDialogueTests(unittest.TestCase):
         self.assertIn("Recent assistant replies", msgs[-1]["content"])
         self.assertIn("western map table", msgs[-1]["content"])
 
+    def test_reconcile_promotes_cold_brazier_speech_from_stay_to_warm(self):
+        act, spk = slm_sidecar._parse_slm_json_response(
+            '{"action": "stay", "speech": "My wings are cold. I should find the brazier."}',
+            ["core:act_stay", "core:act_warm", "core:act_dance"],
+            expect_speech=True,
+        )
+        self.assertEqual(act, "core:act_warm")
+        self.assertEqual(spk, "My wings are cold. I should find the brazier.")
+
 
 if __name__ == "__main__":
     unittest.main()

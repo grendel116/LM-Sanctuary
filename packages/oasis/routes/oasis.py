@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import threading
@@ -19,7 +20,7 @@ import requests
 import yaml
 from flask import Blueprint, Response, jsonify, request
 
-from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR, OASIS_USER_PLUGINS_DIR
+from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR, OASIS_USER_PLUGINS_DIR, ROOT_DIR
 from oasis.record_io import plugin_record_path
 
 oasis_bp = Blueprint("oasis", __name__, url_prefix="/api/oasis")
@@ -58,7 +59,6 @@ ENGINE_DIR = OASIS_DIR / "engine"
 TARGET_RELEASE_DIR = ENGINE_DIR / "target" / "release"
 TARGET_DEBUG_DIR = ENGINE_DIR / "target" / "debug"
 OPAK_PATH = OASIS_DATA_DIR / "world.opak"
-POOLS_STATE_PATH = OASIS_DATA_DIR / "pools_state.json"
 DEFAULT_CELL_ID = "sanctuary:cell_sanctuary_pool"
 GAME_IPC_PORT = int(os.getenv("OASIS_GAME_IPC_PORT", "5191"))
 GAME_IPC_URL = f"http://127.0.0.1:{GAME_IPC_PORT}"
@@ -77,8 +77,21 @@ def resolve_engine_binary(name: str) -> Path:
         candidate = folder / exe
         if candidate.is_file():
             return candidate
+    found = shutil.which(exe)
+    if found:
+        return Path(found)
+    rel_release = (
+        TARGET_RELEASE_DIR.relative_to(ROOT_DIR).as_posix()
+        if TARGET_RELEASE_DIR.is_relative_to(ROOT_DIR)
+        else str(TARGET_RELEASE_DIR)
+    )
+    rel_debug = (
+        TARGET_DEBUG_DIR.relative_to(ROOT_DIR).as_posix()
+        if TARGET_DEBUG_DIR.is_relative_to(ROOT_DIR)
+        else str(TARGET_DEBUG_DIR)
+    )
     raise FileNotFoundError(
-        f"Oasis engine binary '{exe}' not found in {TARGET_RELEASE_DIR} or {TARGET_DEBUG_DIR}. "
+        f"Oasis engine binary '{exe}' not found in {rel_release} or {rel_debug}. "
         "Run `cargo build --release --workspace` inside packages/oasis/engine."
     )
 
@@ -124,11 +137,19 @@ def _enabled_plugin_dirs(loadorder_path: Path | None = None) -> list[Path]:
     return out
 
 
+def _writable_compile_plugin_dirs(plugin_dir: Path | None) -> list[Path]:
+    if plugin_dir is not None:
+        return [plugin_dir]
+    if _is_default_plugins_root():
+        return [p for p in _enabled_plugin_dirs() if p.is_relative_to(USER_PLUGINS_DIR)]
+    return _enabled_plugin_dirs()
+
+
 def compile_plugin_animations(plugin_dir: Path | None = None) -> list[str]:
     """Compile .blend animation files newer than their per-animation YAML records in enabled plugins."""
     from oasis.forge3d import compile_animation_blend_to_yaml
 
-    target_dirs = [plugin_dir] if plugin_dir is not None else _enabled_plugin_dirs()
+    target_dirs = _writable_compile_plugin_dirs(plugin_dir)
     compiled: list[str] = []
     repo_root = OASIS_DIR.parents[1]
     for pdir in target_dirs:
@@ -136,13 +157,18 @@ def compile_plugin_animations(plugin_dir: Path | None = None) -> list[str]:
         if not anim_dir.is_dir():
             continue
         anim_yaml_dir = pdir / "records" / "animations"
-        anim_yaml_dir.mkdir(parents=True, exist_ok=True)
         for blend_path in sorted(anim_dir.glob("*.blend")):
             if blend_path.suffix.lower() != ".blend" or not blend_path.is_file():
                 continue
             yaml_out = anim_yaml_dir / f"{blend_path.stem}.yaml"
-            if yaml_out.is_file() and blend_path.stat().st_mtime <= yaml_out.stat().st_mtime:
+            clip_stem = blend_path.stem.split("_anim_", 1)[-1]
+            glb_out = anim_dir / f"{clip_stem}.glb"
+            blend_mtime = blend_path.stat().st_mtime
+            if yaml_out.is_file() and blend_mtime <= yaml_out.stat().st_mtime + 0.05:
                 continue
+            if not yaml_out.is_file() and glb_out.is_file() and blend_mtime <= glb_out.stat().st_mtime + 0.05:
+                continue
+            anim_yaml_dir.mkdir(parents=True, exist_ok=True)
             compile_animation_blend_to_yaml(blend_path, yaml_out, repo_root)
             compiled.append(blend_path.name)
     return compiled
@@ -155,7 +181,7 @@ def compile_plugin_models(plugin_dir: Path | None = None) -> list[str]:
     """Compile any .blend model/actor files newer than their plugin GLBs."""
     from oasis.forge3d import compile_model_blend_to_glb
 
-    target_dirs = [plugin_dir] if plugin_dir is not None else _enabled_plugin_dirs()
+    target_dirs = _writable_compile_plugin_dirs(plugin_dir)
     compiled: list[str] = []
     repo_root = OASIS_DIR.parents[1]
     for pdir in target_dirs:
@@ -238,8 +264,6 @@ def run_headless_simulation(
             str(ticks),
             "--seed",
             str(seed),
-            "--pools-out",
-            str(POOLS_STATE_PATH),
             "--json",
         ],
     )
@@ -625,14 +649,14 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path | None = None)
     return rec
 
 
-def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True) -> dict[str, Any]:
+def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
     from oasis.anim_io import load_skeleton_def, read_animation_form_tracks
 
     payload = _read_opak_payload()
-    sim_rep = run_headless_simulation(cell_id=cell_id, ticks=0) if audit_pools else {}
     src_map = index_record_source_files()
     plugin_entries, active_plugin_folder = list_loadorder_plugins(payload.get("plugins", []))
     active_plugin_id = _plugin_id_of(PLUGINS_DIR / active_plugin_folder)
+    skel_def = load_skeleton_def(_resolve_vfs_file)
     records: list[dict[str, Any]] = []
     for r in payload.get("records", []):
         if r.get("deleted"):
@@ -640,8 +664,13 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True
         eid = str(r.get("editor_id") or "")
         rtype = str(r.get("record_type") or "Item")
         src_info = src_map.get(eid, {})
+        rec_data = r.get("data") or {}
+        if rtype == "Animation" and not rec_data.get("tracks"):
+            resolved_tracks = read_animation_form_tracks(r, _resolve_vfs_file, skel_def=skel_def)
+            rec_data = {**rec_data, "tracks": resolved_tracks["tracks"]}
         enriched = {
             **r,
+            "data": rec_data,
             "defining_file": src_info.get("defining_file"),
             "winning_file": src_info.get("winning_file"),
             "active_file": active_override_relpath(eid, rtype),
@@ -658,11 +687,8 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID, *, audit_pools: bool = True
         "light_placer_rules": payload.get("light_placer_rules", []),
         "scripts": payload.get("scripts", []),
         "body_morphs": _body_morphs_for_records(records),
-        "skeleton": load_skeleton_def(_resolve_vfs_file),
+        "skeleton": skel_def,
         "vfs_assets": payload.get("vfs_assets", []),
-        "pools": {
-            "audit": sim_rep.get("pools_audit"),
-        },
         "game": game_status_dict(),
     }
 
@@ -1039,7 +1065,7 @@ def _save_active_cell_ref(body: dict[str, Any]) -> dict[str, Any]:
     build = compile_world()
     if not build.get("ok"):
         raise RuntimeError(f"Failed to compile cell edit: {build.get('validation', {}).get('errors')}")
-    return build_ck_catalog(cell_id=cell_id, audit_pools=False)
+    return build_ck_catalog(cell_id=cell_id)
 
 
 _save_staging_cell_ref = _save_active_cell_ref
@@ -1720,85 +1746,6 @@ def oasis_ck_forge3d_import_glb():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
-@oasis_bp.route("/ck/forge3d/trellis", methods=["POST"])
-def oasis_ck_forge3d_trellis():
-    try:
-        import tempfile
-        from sanctuary.adapters import vram_orchestrator
-        from sanctuary.core import engine_diffusion, engine_trellis2
-        from oasis.forge3d import (
-            apply_forged_assets_to_record, extract_glb_textures,
-            prepare_oasis_glb_bytes, short_content_hash,
-            validate_glb_bytes, write_texture_maps_to_staging,
-        )
-        body = request.get_json(silent=True) or {}
-        editor_id = str(body.get("editor_id") or "").strip()
-        user_prompt = str(body.get("prompt") or "").strip()
-        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
-        if not editor_id or not user_prompt:
-            raise ValueError("editor_id and prompt are required")
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            img_path = Path(tmpdir) / "concept.png"
-            vram_orchestrator.start_img()
-            engine_diffusion.generate_portrait_image(
-                prompt=f"3D asset concept render of {user_prompt}, centered single object, isolated on solid plain white background, studio lighting, full object visible, no background clutter",
-                negative_prompt="multiple objects, scenery, background, floor, shadows on wall, text, watermark, cropped, blurry, low quality",
-                save_path=str(img_path),
-            )
-            if not img_path.is_file():
-                raise RuntimeError("Concept image generation did not produce an output file.")
-            glb_path = Path(tmpdir) / "forged.glb"
-            engine_trellis2.forge_glb(str(img_path), str(glb_path))
-            glb_raw = glb_path.read_bytes()
-        _nv, auto_dims = validate_glb_bytes(glb_raw)
-        maps = extract_glb_textures(glb_raw)
-        glb_raw, _, auto_dims, _ = prepare_oasis_glb_bytes(glb_raw, ground_y=True)
-
-        def _do_trellis_apply():
-            payload = _read_opak_payload()
-            all_records = payload.get("records", [])
-            existing = next((r for r in all_records if r.get("editor_id") == editor_id and not r.get("deleted")), None)
-            if not existing:
-                raise ValueError(f"Record '{editor_id}' not found")
-            rec_data = existing.get("data") or {}
-            old_dims = rec_data.get("dimensions_m")
-            old_min_y = 0.0
-            plugin_dir = _ensure_active_plugin()
-            slug = _safe_file_stem(editor_id)
-            existing_mesh = str(rec_data.get("mesh_path") or "").replace(chr(92), "/").lstrip("/")
-            mesh_vpath = existing_mesh or f"meshes/{slug}.glb"
-            mesh_disk = plugin_dir / Path(*mesh_vpath.split("/"))
-            mesh_disk.parent.mkdir(parents=True, exist_ok=True)
-            mesh_disk.write_bytes(glb_raw)
-            vpaths = write_texture_maps_to_staging(plugin_dir, slug, maps)
-            apply_forged_assets_to_record(
-                editor_id=editor_id,
-                item_class=str(rec_data.get("item_class") or "misc"),
-                primary_element=str(rec_data.get("primary_element") or "AlSi"),
-                mass_mg=int(rec_data.get("mass_mg") or 5000),
-                dimensions_m=old_dims or auto_dims,
-                mesh_vpath=mesh_vpath,
-                diffuse_vpath=vpaths["d"],
-                normal_vpath=vpaths["n"],
-                pbr_vpath=vpaths["pbr"],
-                emissive_vpath=vpaths["e"],
-                existing_records=all_records,
-                ensure_staging_fn=_ensure_active_plugin,
-                next_local_id_fn=_next_plugin_local_id,
-                safe_stem_fn=_safe_file_stem,
-            )
-            _rebase_grounded_refs(editor_id, old_min_y, all_records)
-            return editor_id
-
-        updated_id = _run_plugin_tx(_do_trellis_apply)
-        return jsonify({"ok": True, "editor_id": updated_id, **build_ck_catalog(cell_id=cell_id)})
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
-
-
 @oasis_bp.route("/ck/forge3d/bake_pbr", methods=["POST"])
 def oasis_ck_forge3d_bake_pbr():
     """Headless Cycles PBR atlas bake for an existing Form's mesh (or staged .blend/.glb)."""
@@ -2149,7 +2096,9 @@ def oasis_ck_forge3d_open_dcc():
             skeleton_file = _resolve_vfs_file(skeleton_vpath) if isinstance(skeleton_vpath, str) else None
             if skeleton_file is None or not skeleton_file.is_file():
                 return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' not found in VFS"}), 404
-            skeleton_data = yaml.safe_load(skeleton_file.read_text(encoding="utf-8")) or {}
+            from oasis.anim_io import load_skeleton_def
+
+            skeleton_data = load_skeleton_def(lambda _vp: skeleton_file)
             bones = skeleton_data.get("bones")
             if not isinstance(bones, list) or not bones:
                 return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' has no bones"}), 400
@@ -2370,6 +2319,7 @@ def _write_animation_override_or_record(
     preview_weapon: str | None,
     tracks: dict[str, list[dict[str, Any]]],
 ) -> str:
+    from oasis.anim_io import export_rigged_animation_glb_bytes
     from oasis.forge3d import _load_existing_yaml_doc
 
     editor_id = str(rec["editor_id"])
@@ -2379,19 +2329,26 @@ def _write_animation_override_or_record(
     obj_path.parent.mkdir(parents=True, exist_ok=True)
     prev_doc = _load_existing_yaml_doc(obj_path)
 
+    ex_clip_path = str((rec.get("data") or {}).get("clip_path") or "").replace("\\", "/").lstrip("/")
+    clip_vpath = ex_clip_path if ex_clip_path.endswith(".glb") else f"animations/{clip_name}.glb"
     data_out: dict[str, Any] = {
         "clip_name": clip_name,
         "category": category,
         "duration_s": round(max(0.05, float(duration_s)), 4),
         "looping": bool(looping),
         "full_body": bool(full_body),
-        "tracks": tracks,
+        "clip_path": clip_vpath,
     }
     if preview_weapon:
         data_out["preview_weapon"] = preview_weapon
-    ex_clip_path = (rec.get("data") or {}).get("clip_path")
-    if ex_clip_path:
-        data_out["clip_path"] = ex_clip_path
+
+    glb_bytes = export_rigged_animation_glb_bytes(
+        {"editor_id": editor_id, "data": {**data_out, "tracks": tracks}},
+        _resolve_vfs_file,
+    )
+    glb_disk = plugin_dir / Path(*clip_vpath.split("/"))
+    glb_disk.parent.mkdir(parents=True, exist_ok=True)
+    glb_disk.write_bytes(glb_bytes)
 
     if rec.get("defining_plugin") != active_id:
         doc = {
@@ -2842,15 +2799,6 @@ def oasis_compile():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
-@oasis_bp.route("/pools", methods=["GET"])
-def oasis_pools():
-    try:
-        sim_rep = run_headless_simulation(cell_id=DEFAULT_CELL_ID, ticks=0)
-        return jsonify({"audit": sim_rep.get("pools_audit")})
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
-
-
 @oasis_bp.route("/game/launch", methods=["POST"])
 def oasis_game_launch():
     try:
@@ -2910,7 +2858,7 @@ def oasis_actor_perceive():
     found = next((a for a in rep.get("final_actors", []) if a.get("ref_id") == actor), None)
     if not found:
         return jsonify({"error": f"Actor '{actor}' not found"}), 404
-    return jsonify({"tick": 0, "actor": found, "pools_conserved": rep["pools_audit"]["all_conserved"]})
+    return jsonify({"tick": 0, "actor": found})
 
 
 @oasis_bp.route("/actor/intent", methods=["POST"])

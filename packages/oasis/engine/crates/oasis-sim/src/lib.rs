@@ -12,7 +12,6 @@ use oasis_core::opak::OpakArchive;
 use oasis_core::particles::{
     emitter_seed, ParticleCollider, ParticleEmitterInstance, ParticleSimulation,
 };
-use oasis_core::pools::{PoolAuditReport, PoolBucket, ResourcePools};
 use oasis_core::records::{
     resolve_activator_attachments, BehaviorStep, ColliderDef, ColliderShapeDef,
     CompiledPluginInfo, FlickerCurve, InlineLight, InlineParticle, LightFlag, LightKind,
@@ -280,7 +279,6 @@ fn remap_inline_activator_targets(
     activators
 }
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
@@ -574,7 +572,6 @@ pub struct WorldSnapshot {
     pub entities: Vec<SimEntity>,
     pub shader_features: Vec<ShaderFeatureState>,
     pub recent_events: Vec<SimEvent>,
-    pub pools_audit: PoolAuditReport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -583,7 +580,6 @@ pub struct HeadlessRunReport {
     pub ticks_executed: u64,
     pub elapsed_ms: f64,
     pub entity_count: usize,
-    pub pools_audit: PoolAuditReport,
     pub recent_events: Vec<SimEvent>,
     pub final_actors: Vec<SimEntity>,
 }
@@ -594,7 +590,6 @@ pub struct ActorPerception {
     pub actor: SimEntity,
     pub nearby_entities: Vec<NearbyEntityInfo>,
     pub water_pool: Option<WaterPoolSpec>,
-    pub pools_conserved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -662,7 +657,6 @@ pub struct SimWorld {
     pub seed: u64,
     pub rng: ChaCha8Rng,
     pub elements: ElementTable,
-    pub pools: ResourcePools,
     pub plugins: Vec<CompiledPluginInfo>,
     pub record_summaries: Vec<serde_json::Value>,
     pub cell: CellEnvironmentSnapshot,
@@ -718,11 +712,34 @@ fn direction_from_euler_deg(rot: [f32; 3]) -> [f32; 3] {
     [dx / len, dy / len, dz / len]
 }
 
+/// Synthesize shader & thermodynamic state for a single named `PartComposition`.
+/// Drives per-part shading in the renderer so each sub-part on an actor or prop
+/// expresses its own elemental composition (skin `Bio+H2O`, hair `Bio+S`, wings `Bio+Ex`,
+/// crystalline ice `H2O < melt_c`, liquid `H2O >= melt_c`, etc.).
+pub fn synthesize_part_material(
+    part: &PartComposition,
+    elements: &ElementTable,
+    ambient_temp_k: f32,
+) -> MaterialGpuState {
+    synthesize_parts_iter(std::iter::once(part), elements, ambient_temp_k).1
+}
+
 fn synthesize_material_from_parts(
     parts: &BTreeMap<String, PartComposition>,
     elements: &ElementTable,
     ambient_temp_k: f32,
 ) -> (BTreeMap<String, u64>, MaterialGpuState, f32, f32) {
+    synthesize_parts_iter(parts.values(), elements, ambient_temp_k)
+}
+
+fn synthesize_parts_iter<'a, I>(
+    parts: I,
+    elements: &ElementTable,
+    ambient_temp_k: f32,
+) -> (BTreeMap<String, u64>, MaterialGpuState, f32, f32)
+where
+    I: IntoIterator<Item = &'a PartComposition>,
+{
     let mut totals: BTreeMap<String, u64> = BTreeMap::new();
     let mut total_vol: f32 = 0.0;
     let mut solid_vol_m3: f32 = 0.0;
@@ -735,16 +752,19 @@ fn synthesize_material_from_parts(
     let mut thin_film = 0.0f32;
     let mut oil_vol = 0.0f32;
     let mut glint_vol = 0.0f32;
+    let mut stone_vol = 0.0f32;
     let mut bio_vol = 0.0f32;
     let mut h2o_vol = 0.0f32;
     let mut mineral_vol = 0.0f32;
     let mut hc_vol = 0.0f32;
+    let mut sulfur_vol = 0.0f32;
+    let mut exotic_vol = 0.0f32;
     let mut pigment_sum = [0.0f32; 3];
     let mut pigment_w = 0.0f32;
     let mut finish_rough_sum = 0.0f32;
     let mut finish_rough_w = 0.0f32;
 
-    for part in parts.values() {
+    for part in parts {
         let mut part_vol = 0.0f32;
         for (sym, &mg) in part.material_mg.iter().chain(part.surface_coat_mg.iter()) {
             *totals.entry(sym.clone()).or_insert(0) += mg;
@@ -755,10 +775,16 @@ fn synthesize_material_from_parts(
                     if def.category != "Field" {
                         solid_vol_m3 += kg / def.density_kg_m3.max(0.1);
                     }
-                    if def.category == "Gas" || def.category == "Field" {
+                    if def.category == "Gas" {
                         continue;
                     }
-                    let vol = (kg / def.density_kg_m3.max(0.01)).max(0.0001);
+                    // Field coats (`Ex`) have negligible bulk mass, so weight optics
+                    // on an organic reference density rather than blowing up tiny coats.
+                    let vol = if def.category == "Field" {
+                        (kg / 950.0).max(0.000001)
+                    } else {
+                        (kg / def.density_kg_m3.max(0.01)).max(0.000001)
+                    };
                     total_vol += vol;
                     part_vol += vol;
                     albedo[0] += def.base_albedo_rgb[0] * vol;
@@ -776,13 +802,21 @@ fn synthesize_material_from_parts(
                             hc_vol += vol;
                             oil_vol += vol * 0.35;
                         }
-                        "AlSi" | "Si" | "Ca" => {
+                        "S" => sulfur_vol += vol,
+                        "AlSi" | "Ca" => {
                             mineral_vol += vol;
-                            if sym == "Si" {
-                                glint_vol += vol;
-                            }
+                            stone_vol += vol;
                         }
-                        "NaCl" | "Au" | "Ag" | "Ex" => glint_vol += vol,
+                        "Si" | "NaCl" => {
+                            mineral_vol += vol;
+                            glint_vol += vol;
+                        }
+                        "Au" | "Ag" => glint_vol += vol,
+                        "Iso" => {
+                            glint_vol += vol * 0.25;
+                            exotic_vol += vol;
+                        }
+                        "Ex" => exotic_vol += vol,
                         _ => {}
                     }
                 }
@@ -818,7 +852,8 @@ fn synthesize_material_from_parts(
         roughness = 0.5;
     }
 
-    if pigment_w > 0.0 {
+    let has_explicit_pigment = pigment_w > 0.0;
+    if has_explicit_pigment {
         albedo = [
             (pigment_sum[0] / pigment_w).clamp(0.0, 1.0),
             (pigment_sum[1] / pigment_w).clamp(0.0, 1.0),
@@ -832,14 +867,65 @@ fn synthesize_material_from_parts(
     let safe_v = total_vol.max(1e-5);
     let bio_r = (bio_vol / safe_v).clamp(0.0, 1.0);
     let h2o_r = (h2o_vol / safe_v).clamp(0.0, 1.0);
-    let mineral_r = (mineral_vol / safe_v).clamp(0.0, 1.0);
+    let mut mineral_r = (mineral_vol / safe_v).clamp(0.0, 1.0);
     let hc_r = (hc_vol / safe_v).clamp(0.0, 1.0);
-    // Hydrated tissue (Bio + H2O), dry fiber/velvet (Bio + HC), pure water (H2O fluid)
-    let organic_ratio = if bio_r > 0.1 && h2o_r > 0.05 { (bio_r + h2o_r).clamp(0.0, 1.0) } else { 0.0 };
-    let fiber_ratio = if bio_r > 0.1 && h2o_r <= 0.05 { (bio_r + hc_r).clamp(0.0, 1.0) } else { 0.0 };
-    let fluid_ratio = if h2o_r > 0.6 && bio_r < 0.05 { h2o_r } else { 0.0 };
-    // Polymer/velvet textiles (Bio + HC) should render with soft fabric sheen, not oil-slick iridescence
-    if fiber_ratio > 0.12 && glint_vol < 0.01 {
+    let s_r = (sulfur_vol / safe_v).clamp(0.0, 1.0);
+    let ex_r = (exotic_vol / safe_v).clamp(0.0, 1.0);
+    let stone_r = (stone_vol / safe_v).clamp(0.0, 1.0);
+    // Keep AlSi/Ca architectural stone free of crystal micro-glint squares
+    if stone_r > 0.25 && stone_r >= glint_vol && metallic <= 0.2 {
+        glint_vol = 0.0;
+    }
+
+    let h2o_melt_k = elements
+        .index_of("H2O")
+        .and_then(|i| elements.get(i))
+        .and_then(|d| d.melt_c)
+        .map(|c| 273.15 + c)
+        .unwrap_or(273.15);
+
+    // Phase-aware H2O (frozen Ice vs liquid Water), hydrated tissue (Bio + H2O),
+    // keratin hair (Bio + S), iridescent wing/membrane (Bio + Ex), and dry fiber (Bio + HC).
+    let organic_ratio = if bio_r > 0.1 && h2o_r > 0.05 {
+        subsurface = subsurface.max(0.58);
+        glint_vol = 0.0;
+        (bio_r + h2o_r).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if bio_r > 0.1 && s_r > 0.02 {
+        subsurface = subsurface.max(0.24);
+        glint_vol = 0.0;
+    }
+    if bio_r > 0.1 && ex_r > 0.02 {
+        thin_film = thin_film.max(0.85);
+        subsurface = subsurface.max(0.35);
+        glint_vol = 0.0;
+    }
+    let is_water_dom = h2o_r > 0.5 && bio_r < 0.05;
+    let fluid_ratio = if is_water_dom && ambient_temp_k >= h2o_melt_k {
+        h2o_r
+    } else {
+        0.0
+    };
+    if is_water_dom && ambient_temp_k < h2o_melt_k {
+        mineral_r = mineral_r.max(h2o_r);
+        subsurface = subsurface.max(0.55);
+        if finish_rough_w == 0.0 {
+            roughness = 0.08;
+        }
+        glint_vol = glint_vol.max(0.25);
+        if !has_explicit_pigment {
+            albedo = [0.72, 0.88, 0.98];
+        }
+    }
+    let fiber_ratio = if bio_r > 0.1 && h2o_r <= 0.05 && ex_r <= 0.02 && s_r <= 0.02 {
+        (bio_r + hc_r).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Polymer/velvet textiles (Bio + HC) render with soft fabric sheen, not oil-slick iridescence
+    if fiber_ratio > 0.12 && glint_vol < 0.01 && ex_r <= 0.02 {
         oil_vol = 0.0;
         thin_film = 0.0;
     }
@@ -850,7 +936,7 @@ fn synthesize_material_from_parts(
         roughness: roughness.clamp(0.04, 1.0),
         subsurface: subsurface.clamp(0.0, 1.0),
         temperature_k: ambient_temp_k,
-        exotic_flux: luminescence,
+        exotic_flux: luminescence.clamp(0.0, 0.45),
         oxidation_ratio: 0.0,
         wetness_ratio: 0.0,
         oil_coat_ratio: oil_vol.clamp(0.0, 1.0),
@@ -880,7 +966,6 @@ fn strip_plugin_prefix(editor_id: &str) -> String {
 impl SimWorld {
     pub fn from_archive(archive: &OpakArchive, cell_id: &str, seed: u64) -> Result<Self, String> {
         let elements = archive.payload.elements.clone();
-        let mut pools = ResourcePools::from_elements(&elements).map_err(|e| e.to_string())?;
 
         let cell_rec = archive
             .lookup(cell_id)
@@ -1171,13 +1256,6 @@ impl SimWorld {
                     let init_temp = pr.initial_temp_k.or(heat_temp_k).unwrap_or(ambient_temp_k);
                     let (comp, mut mat, mass_kg, volume_m3) =
                         synthesize_material_from_parts(parts, &elements, init_temp);
-                    for (sym, &mg) in &comp {
-                        if let Some(el_idx) = elements.index_of(sym) {
-                            pools
-                                .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Build, mg, &format!("spawn:{}", pr.ref_id))
-                                .map_err(|e| e.to_string())?;
-                        }
-                    }
                     if let Some(temp_k) = pr.initial_temp_k.or(heat_temp_k) {
                         mat.temperature_k = temp_k;
                     }
@@ -1347,13 +1425,6 @@ impl SimWorld {
                 } => {
                     let (comp, mut mat, mass_kg, volume_m3) =
                         synthesize_material_from_parts(parts, &elements, pr.initial_temp_k.unwrap_or(ambient_temp_k));
-                    for (sym, &mg) in &comp {
-                        if let Some(el_idx) = elements.index_of(sym) {
-                            pools
-                                .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Build, mg, &format!("spawn:{}", pr.ref_id))
-                                .map_err(|e| e.to_string())?;
-                        }
-                    }
                     if let Some(t) = pr.initial_temp_k {
                         mat.temperature_k = t;
                     }
@@ -1502,13 +1573,6 @@ impl SimWorld {
                 } => {
                     let (comp, mut mat, mass_kg, volume_m3) =
                         synthesize_material_from_parts(parts, &elements, pr.initial_temp_k.unwrap_or(ambient_temp_k));
-                    for (sym, &mg) in &comp {
-                        if let Some(el_idx) = elements.index_of(sym) {
-                            pools
-                                .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Build, mg, &format!("spawn:{}", pr.ref_id))
-                                .map_err(|e| e.to_string())?;
-                        }
-                    }
                     if let Some(t) = pr.initial_temp_k {
                         mat.temperature_k = t;
                     }
@@ -1621,14 +1685,10 @@ impl SimWorld {
                         &elements,
                         pr.initial_temp_k.unwrap_or(309.65),
                     );
-                    for (sym, &mg) in &comp {
-                        if let Some(el_idx) = elements.index_of(sym) {
-                            pools
-                                .transfer(el_idx, PoolBucket::Ambient, PoolBucket::Bound, mg, &format!("spawn:{}", pr.ref_id))
-                                .map_err(|e| e.to_string())?;
-                        }
-                    }
-                    mat.exotic_flux = mat.exotic_flux.max(if wing_span_m.is_some() { 1.2 } else { 0.0 });
+                    mat.exotic_flux = mat
+                        .exotic_flux
+                        .clamp(0.0, 0.45)
+                        .max(if wing_span_m.is_some() { 0.35 } else { 0.0 });
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -1652,10 +1712,21 @@ impl SimWorld {
                         skin_albedo_path: skin_albedo_path.clone(),
                         skin_normal_path: skin_normal_path.clone(),
                         skin_sss_path: skin_sss_path.clone(),
-                        diffuse_map: body_parts.values().find_map(|p| p.diffuse_map.clone()).or_else(|| skin_albedo_path.clone()),
-                        normal_map: body_parts.values().find_map(|p| p.normal_map.clone()).or_else(|| skin_normal_path.clone()),
-                        pbr_map: body_parts.values().find_map(|p| p.pbr_map.clone()).or_else(|| skin_sss_path.clone()),
-                        emissive_map: body_parts.values().find_map(|p| p.emissive_map.clone()),
+                        diffuse_map: body_parts
+                            .get("body")
+                            .and_then(|p| p.diffuse_map.clone())
+                            .or_else(|| skin_albedo_path.clone()),
+                        normal_map: body_parts
+                            .get("body")
+                            .and_then(|p| p.normal_map.clone())
+                            .or_else(|| skin_normal_path.clone()),
+                        pbr_map: body_parts
+                            .get("body")
+                            .and_then(|p| p.pbr_map.clone())
+                            .or_else(|| skin_sss_path.clone()),
+                        emissive_map: body_parts
+                            .get("body")
+                            .and_then(|p| p.emissive_map.clone()),
                         position: pr.position,
                         rotation_deg: pr.rotation_deg,
                         rotation_quat: oasis_core::skeleton::quat_from_euler_xyz_deg(pr.rotation_deg),
@@ -1830,7 +1901,6 @@ impl SimWorld {
             seed,
             rng: ChaCha8Rng::seed_from_u64(seed),
             elements,
-            pools,
             plugins: archive.payload.plugins.clone(),
             record_summaries,
             cell,
@@ -1942,7 +2012,6 @@ impl SimWorld {
         let c_idx = self.elements.index_of("C");
 
         let mut pending_events: Vec<(String, String, String)> = Vec::new();
-        let mut pending_pyrolysis: Vec<(usize, u64, String)> = Vec::new();
         let mut pending_replans: Vec<(usize, [f32; 3], MoveGait)> = Vec::new();
 
         // Phase 2: snapshot walk surfaces (Prefab floors/stairs/ramps/
@@ -2113,29 +2182,28 @@ impl SimWorld {
                 ent.material.oxidation_ratio = (ent.material.oxidation_ratio + 0.0005).min(1.0);
             }
 
-            // 5. Bio pyrolysis if over 523.15 K (250 C), conserving exact mg in ResourcePools
+            // 5. Bio pyrolysis if over 523.15 K (250 C)
             if ent.material.temperature_k > 523.15 {
-                if let (Some(b_i), Some(_c_i)) = (bio_idx, c_idx) {
+                if bio_idx.is_some() && c_idx.is_some() {
                     let bio_mg = ent.composition_mg.get("Bio").copied().unwrap_or(0);
                     if bio_mg >= 1_000 {
                         let burn_mg = (bio_mg / 100).max(500).min(bio_mg);
                         ent.composition_mg.insert("Bio".to_string(), bio_mg - burn_mg);
                         *ent.composition_mg.entry("C".to_string()).or_insert(0) += burn_mg;
                         ent.material.char_ratio = (ent.material.char_ratio + 0.04).min(1.0);
-                        pending_pyrolysis.push((b_i, burn_mg, ent.ref_id.clone()));
                     }
                 }
             }
 
             // 6. Winged Program embodiment proximity resonance ("My wings glow when I see you")
             if ent.wing_span_m.is_some() {
-                let mut target_flux = 1.15 + ent.target_exotic_boost;
+                let mut target_flux = 0.35 + ent.target_exotic_boost * 0.45;
                 if let Some(vp) = visitor_pos {
                     let dx = ent.position[0] - vp[0];
                     let dz = ent.position[2] - vp[2];
                     let dist = (dx * dx + dz * dz).sqrt();
                     if dist < 5.5 {
-                        target_flux += (1.0 - dist / 5.5) * 1.8;
+                        target_flux += (1.0 - dist / 5.5) * 0.55;
                     }
                 }
                 ent.material.exotic_flux += (target_flux - ent.material.exotic_flux) * 0.08;
@@ -2149,13 +2217,6 @@ impl SimWorld {
                     && (goal[2] - wp.center[2]).abs() <= wp.size[2] * 0.5
             });
             self.plan_entity_move(idx, goal, gait, in_pool_goal);
-        }
-
-        for (b_i, burn_mg, ref_id) in pending_pyrolysis {
-            let bucket = PoolBucket::Build;
-            let _ = self
-                .pools
-                .transfer(b_i, bucket, PoolBucket::Waste, burn_mg, &format!("pyrolysis:{ref_id}"));
         }
 
         for (kind, actor, detail) in pending_events {
@@ -2441,7 +2502,6 @@ impl SimWorld {
             actor,
             nearby_entities,
             water_pool: self.cell.water_pool.clone(),
-            pools_conserved: self.pools.audit().all_conserved,
         })
     }
 
@@ -2454,7 +2514,6 @@ impl SimWorld {
             entities: self.entities.clone(),
             shader_features: self.shader_features.clone(),
             recent_events: self.events.iter().rev().take(20).cloned().collect(),
-            pools_audit: self.pools.audit(),
         }
     }
 }
@@ -2464,21 +2523,12 @@ pub fn run_headless_sim(
     cell_id: &str,
     ticks: u64,
     seed: u64,
-    pools_out: Option<&Path>,
 ) -> Result<HeadlessRunReport, String> {
     let archive = OpakArchive::open_mmap(opak_path)?;
     let mut world = SimWorld::from_archive(&archive, cell_id, seed)?;
     let t0 = Instant::now();
     world.step_ticks(ticks);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-    if let Some(out_path) = pools_out {
-        if let Some(parent) = out_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let serialized = serde_json::to_string_pretty(&world.pools).map_err(|e| e.to_string())?;
-        fs::write(out_path, serialized).map_err(|e| e.to_string())?;
-    }
 
     let final_actors = world
         .entities
@@ -2492,7 +2542,6 @@ pub fn run_headless_sim(
         ticks_executed: ticks,
         elapsed_ms,
         entity_count: world.entities.len(),
-        pools_audit: world.pools.audit(),
         recent_events: world.events.iter().rev().take(25).cloned().collect(),
         final_actors,
     })
@@ -2502,6 +2551,7 @@ pub fn run_headless_sim(
 mod tests {
     use super::*;
     use forge_pack::build_opak;
+    use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2535,18 +2585,23 @@ mod tests {
         let archive = OpakArchive::open_mmap(&path).unwrap();
         let mut world = SimWorld::from_archive(&archive, "sanctuary:cell_sanctuary_pool", 42).unwrap();
         let brazier_flames = [
-            ("flame_center", [0.0, 0.475, 0.0]),
-            ("flame_left", [-0.12, 0.455, 0.0]),
-            ("flame_right", [0.12, 0.455, 0.0]),
-            ("flame_front", [0.0, 0.455, 0.12]),
-            ("flame_back", [0.0, 0.455, -0.12]),
+            ("flame_center", [0.0, 0.995, 0.0]),
+            ("flame_left", [-0.12, 0.975, 0.0]),
+            ("flame_right", [0.12, 0.975, 0.0]),
+            ("flame_front", [0.0, 0.975, 0.12]),
+            ("flame_back", [0.0, 0.975, -0.12]),
         ];
         for _ in 0..2 { world.particles.step(0.1); }
         let particles = world.particles.render_instances();
-        for root in ["brazier_nw", "brazier_ne", "brazier_sw", "brazier_se"] {
+        for (root, light_ref) in [
+            ("brazier_nw", "brazier_light_nw"),
+            ("brazier_ne", "brazier_light_ne"),
+            ("brazier_sw", "brazier_light_sw"),
+            ("brazier_se", "brazier_light_se"),
+        ] {
             let brazier = world.entities.iter().find(|e| e.ref_id == root).unwrap();
-            let light = world.lights.iter().find(|l| l.source_ref_id == format!("{root}::light")).unwrap();
-            assert!((light.position[1] - brazier.position[1] - 0.535).abs() < 0.001);
+            let light = world.lights.iter().find(|l| l.source_ref_id == light_ref).unwrap();
+            assert!((light.position[1] - brazier.position[1] - 1.055).abs() < 0.001);
             for (flame, offset) in brazier_flames {
                 let id = format!("{root}::{flame}");
                 assert!(world.particles.emitter_enabled(&id).unwrap());
@@ -2603,7 +2658,7 @@ mod tests {
         .unwrap();
         fs::write(
             core.join("elements.yaml"),
-            "schema_version: 1\ngenesis_ambient_kg:\n  Bio: 1000\n  H2O: 5000\n  Ex: 10\nelements:\n  - index: 0\n    symbol: Bio\n    name: Biomass\n    category: Organic\n    density_kg_m3: 950.0\n    melt_c: null\n    boil_or_ignite_c: 250.0\n    thermal_conductivity: 0.2\n    base_albedo_rgb: [0.36, 0.25, 0.16]\n    metallic: 0.0\n    roughness: 0.8\n    subsurface: 0.4\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n  - index: 1\n    symbol: H2O\n    name: Water\n    category: Fluid\n    density_kg_m3: 1000.0\n    melt_c: 0.0\n    boil_or_ignite_c: 100.0\n    thermal_conductivity: 0.6\n    base_albedo_rgb: [0.15, 0.25, 0.30]\n    metallic: 0.0\n    roughness: 0.05\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n  - index: 2\n    symbol: Ex\n    name: Exotic Field\n    category: Field\n    density_kg_m3: 0.01\n    melt_c: null\n    boil_or_ignite_c: null\n    thermal_conductivity: 5.0\n    base_albedo_rgb: [0.66, 0.33, 0.97]\n    metallic: 0.2\n    roughness: 0.15\n    subsurface: 0.0\n    luminescence: 1.5\n    thin_film_iridescence: 0.8\n    oxidizes: false\n    pyrolyzes_to: null\n",
+            "schema_version: 1\nelements:\n  - index: 0\n    symbol: Bio\n    name: Biomass\n    category: Organic\n    density_kg_m3: 950.0\n    melt_c: null\n    boil_or_ignite_c: 250.0\n    thermal_conductivity: 0.2\n    base_albedo_rgb: [0.36, 0.25, 0.16]\n    metallic: 0.0\n    roughness: 0.8\n    subsurface: 0.4\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n  - index: 1\n    symbol: H2O\n    name: Water\n    category: Fluid\n    density_kg_m3: 1000.0\n    melt_c: 0.0\n    boil_or_ignite_c: 100.0\n    thermal_conductivity: 0.6\n    base_albedo_rgb: [0.15, 0.25, 0.30]\n    metallic: 0.0\n    roughness: 0.05\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n  - index: 2\n    symbol: Ex\n    name: Exotic Field\n    category: Field\n    density_kg_m3: 0.01\n    melt_c: null\n    boil_or_ignite_c: null\n    thermal_conductivity: 5.0\n    base_albedo_rgb: [0.66, 0.33, 0.97]\n    metallic: 0.2\n    roughness: 0.15\n    subsurface: 0.0\n    luminescence: 1.5\n    thin_film_iridescence: 0.8\n    oxidizes: false\n    pyrolyzes_to: null\n",
         )
         .unwrap();
         fs::write(
@@ -2695,9 +2750,6 @@ mod tests {
         world.step_ticks(5000);
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert!(elapsed_ms < 1000.0, "5000 ticks took {elapsed_ms}ms");
-        let audit = world.pools.audit();
-        assert!(audit.all_conserved);
-        assert_eq!(audit.total_delta_mg, 0);
 
         let sebile = world.perceive("sebile_01").unwrap().actor;
         assert!(sebile.material.wetness_ratio > 0.9);
@@ -2721,7 +2773,7 @@ mod tests {
         .unwrap();
         fs::write(
             core.join("elements.yaml"),
-            "schema_version: 1\ngenesis_ambient_kg:\n  Fe: 5000\nelements:\n  - index: 0\n    symbol: Fe\n    name: Iron\n    category: Metal\n    density_kg_m3: 7870.0\n    melt_c: 1538.0\n    boil_or_ignite_c: null\n    thermal_conductivity: 80.0\n    base_albedo_rgb: [0.56, 0.57, 0.58]\n    metallic: 1.0\n    roughness: 0.35\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: true\n    pyrolyzes_to: null\n",
+            "schema_version: 1\nelements:\n  - index: 0\n    symbol: Fe\n    name: Iron\n    category: Metal\n    density_kg_m3: 7870.0\n    melt_c: 1538.0\n    boil_or_ignite_c: null\n    thermal_conductivity: 80.0\n    base_albedo_rgb: [0.56, 0.57, 0.58]\n    metallic: 1.0\n    roughness: 0.35\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: true\n    pyrolyzes_to: null\n",
         )
         .unwrap();
         fs::write(
@@ -2776,7 +2828,6 @@ mod tests {
         let floor = world.entities.iter().find(|e| e.ref_id == "floor_01").unwrap();
         assert!(floor.material.temperature_k > world.cell.ambient_temp_k);
         assert!(floor.material.temperature_k < 400.0, "floor overheated to {}", floor.material.temperature_k);
-        assert!(world.pools.audit().all_conserved);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2785,7 +2836,6 @@ mod tests {
         let reg: ElementTable = serde_json::from_str(
             r#"{
               "schema_version": 1,
-              "genesis_ambient_kg": { "Bio": 1000, "H2O": 1000, "AlSi": 1000, "HC": 1000 },
               "symbol_to_index": { "Bio": 0, "H2O": 1, "AlSi": 2, "HC": 3 },
               "elements": [
                 {
@@ -2879,7 +2929,69 @@ mod tests {
         assert_eq!(ent_end.posture, "sitting_lounge");
         assert!((ent_end.position[0] - 0.80).abs() < 0.02);
         assert!((ent_end.position[2] - (-4.57)).abs() < 0.02);
-        assert!(world.pools.audit().all_conserved);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sebile_eye_emissive_does_not_leak_and_h2o_phase_transitions_to_ice() {
+        let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins");
+        let tmp_opak = std::env::temp_dir().join(format!(
+            "oasis_sim_mat_phase_{}.opak",
+            std::process::id()
+        ));
+        let build = build_opak(&plugins.join("loadorder.yaml"), &tmp_opak);
+        assert!(build.ok, "{:?}", build.validation.errors);
+        let archive = OpakArchive::open_mmap(&tmp_opak).unwrap();
+        let world = SimWorld::from_archive(&archive, "sanctuary:cell_sanctuary_pool", 42).unwrap();
+
+        let sebile = world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap();
+        assert_eq!(sebile.emissive_map, None, "eyes.emissive_map must not become entity default");
+        assert_eq!(
+            sebile.actor_parts["eyes"].emissive_map.as_deref(),
+            Some("textures/actors/sebile/violet_eye_e.png")
+        );
+
+        let wings_mat = synthesize_part_material(&sebile.actor_parts["wings"], &world.elements, 294.15);
+        assert!(wings_mat.thin_film_iridescence > 0.5, "wings should be iridescent: {}", wings_mat.thin_film_iridescence);
+        assert_eq!(wings_mat.glint_density, 0.0, "wings should not carry voxel glint");
+
+        let body_mat = synthesize_part_material(&sebile.actor_parts["body"], &world.elements, 309.65);
+        assert!(body_mat.organic_ratio > 0.5);
+        assert_eq!(body_mat.glint_density, 0.0);
+
+        let cushion = world
+            .entities
+            .iter()
+            .find(|e| e.base_editor_id == "sanctuary:item_plush_cushion")
+            .expect("plush cushion in sanctuary");
+        assert!(cushion.material.fiber_ratio > 0.7, "cushion must be fabric fiber");
+        assert_eq!(cushion.material.exotic_flux, 0.0, "cushion must not glow");
+        assert_eq!(cushion.material.thin_film_iridescence, 0.0, "cushion must not use fairy-wing thin film");
+
+        let warhammer = world
+            .entities
+            .iter()
+            .find(|e| e.base_editor_id == "core:item_runed_warhammer")
+            .expect("warhammer in sanctuary");
+        assert_eq!(warhammer.material.exotic_flux, 0.0, "warhammer must not glow");
+        assert_eq!(warhammer.material.thin_film_iridescence, 0.0, "warhammer must not carry wing thin film");
+
+        let h2o_part: PartComposition = serde_json::from_str(r#"{"material_mg": {"H2O": 1000000}}"#).unwrap();
+        let liquid = synthesize_part_material(&h2o_part, &world.elements, 290.0);
+        assert!(liquid.fluid_ratio > 0.9);
+        let ice = synthesize_part_material(&h2o_part, &world.elements, 260.0);
+        assert_eq!(ice.fluid_ratio, 0.0);
+        assert!(ice.mineral_ratio > 0.9, "Frozen H2O must transition to crystalline mineral ice phase");
+        assert!(ice.subsurface > 0.4);
+        assert!(ice.glint_density > 0.1);
+
+        let _ = fs::remove_file(tmp_opak);
     }
 }

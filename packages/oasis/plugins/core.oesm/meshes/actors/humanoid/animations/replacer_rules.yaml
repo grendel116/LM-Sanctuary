@@ -1,17 +1,5 @@
 schema_version: 1
 rules:
-  - priority: 100
-    clip: "sebile_lounge"
-    condition:
-      actor_id: "sanctuary:actor_sebile"
-      posture: "sitting_lounge"
-
-  - priority: 100
-    clip: "sebile_poolside"
-    condition:
-      actor_id: "sanctuary:actor_sebile"
-      posture: "sitting_poolside"
-
   - priority: 98
     clip: "sit_lounge"
     condition:

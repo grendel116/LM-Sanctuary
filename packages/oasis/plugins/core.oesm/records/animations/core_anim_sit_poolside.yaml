@@ -7,4 +7,4 @@ data:
   duration_s: 3.0
   looping: true
   full_body: true
-  clip_path: meshes/actors/humanoid/animations/sit_poolside.anim.yaml
+  clip_path: animations/sit_poolside.glb

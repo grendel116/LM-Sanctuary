@@ -1,5 +1,4 @@
 import { renderPluginInspector } from '#oasis/panels/pluginInspector.js';
-import { renderPoolMonitor } from '#oasis/panels/poolMonitor.js';
 import { CREATE_CATEGORIES, getFormSchema, validateFormData } from '#oasis/state/formSchemaRegistry.js';
 import { formatFormIdHex, stripPluginPrefix } from '#oasis/state/oasisStore.js';
 import { isPlaceableRecord } from '#oasis/state/recordTraits.js';
@@ -8,10 +7,10 @@ const OASIS_CUBE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="no
 
 const MODAL_TITLES = {
   plugins: 'Data — Plugins & OasisVfs Load Order',
-  pools: 'Resource Pools (Exact Milligram Conservation)',
-  elements: 'Element Table (Genre-Agnostic Primitives)',
+  elements: 'Element Table',
   form_inspector: 'Base Form Properties',
   script_inspector: 'Rhai Script',
+  object_scripts: 'Attached Scripts',
   character_rig: 'Humanoid Skeleton & Animation Replacer Rules',
   actor_perceive: 'Embodied Actor Telemetry (Sebile)',
   controls_map: 'Control Map (interface/controls.yaml)',
@@ -33,7 +32,7 @@ function renderElementsTable(doc, bodyEl, elements = []) {
   table.className = 'oasis-grid-table';
   const thead = doc.createElement('thead');
   const hrow = doc.createElement('tr');
-  for (const col of ['Symbol', 'Name', 'Category', 'Density (kg/m³)', 'Melt (K)', 'Metallic', 'Roughness']) {
+  for (const col of ['Symbol', 'Name', 'Category', 'Density (kg/m³)', 'Melt (°C)', 'Metallic', 'Roughness', 'Subsurface', 'Thin-Film']) {
     const th = doc.createElement('th');
     th.textContent = col;
     hrow.appendChild(th);
@@ -49,9 +48,11 @@ function renderElementsTable(doc, bodyEl, elements = []) {
       el.name || '—',
       el.category || '—',
       String(el.density_kg_m3 ?? '—'),
-      String(el.melting_point_k ?? '—'),
+      String(el.melt_c ?? '—'),
       String(el.metallic ?? '—'),
       String(el.roughness ?? '—'),
+      String(el.subsurface ?? '—'),
+      String(el.thin_film_iridescence ?? '—'),
     ]) {
       const td = doc.createElement('td');
       td.textContent = val;
@@ -492,6 +493,138 @@ function renderScriptInspector(doc, bodyEl, state, { onSaveScript, onSendScriptT
   });
 }
 
+function mergeObjectScriptsForModal(formScripts, refScripts) {
+  const baseList = Array.isArray(formScripts) ? formScripts : [];
+  const refList = Array.isArray(refScripts) ? refScripts : [];
+  const merged = baseList.map((att, idx) => {
+    const refMatch =
+      (refList[idx]?.id === att?.id ? refList[idx] : null) ||
+      refList.find((r) => r?.id === att?.id) ||
+      null;
+    return {
+      id: att?.id || '',
+      params: { ...(att?.params || {}), ...(refMatch?.params || {}) },
+    };
+  });
+  for (const r of refList) {
+    if (r?.id && !merged.some((m) => m.id === r.id)) {
+      merged.push({ id: r.id, params: { ...(r.params || {}) } });
+    }
+  }
+  return merged.filter((m) => Boolean(m.id));
+}
+
+function renderObjectScriptsModal(
+  doc,
+  bodyEl,
+  state,
+  { onInspectForm, onInspectScript, onSaveScript, onSendScriptToProgram }
+) {
+  const records = state.catalog?.records || [];
+  const scripts = state.catalog?.scripts || [];
+  const activeCell = records.find((r) => r.record_type === 'Cell' && r.editor_id === state.activeCellId) || null;
+  const refId = state.inspectedRefId || state.selectedRefId || null;
+  const placedRef = refId
+    ? (activeCell?.data?.placed_refs || []).find((pr) => pr.ref_id === refId) || null
+    : null;
+  const formId = state.inspectedFormId || placedRef?.base || state.selectedObjectId || null;
+  const rec = formId ? records.find((r) => r.editor_id === formId) || null : null;
+
+  const wrap = doc.createElement('section');
+  wrap.className = 'oasis-panel-section oasis-modal-stack';
+
+  const header = doc.createElement('div');
+  header.className = 'oasis-form-header';
+  const titleRow = doc.createElement('div');
+  titleRow.className = 'oasis-form-title-row';
+
+  const idEl = doc.createElement('div');
+  idEl.className = 'oasis-form-editor-id oasis-mono';
+  idEl.textContent = refId ? `${refId} -> ${formId || 'Unknown'}` : (formId || 'Selected Object');
+
+  const pills = doc.createElement('div');
+  pills.className = 'oasis-form-pills';
+  if (rec?.record_type) {
+    const pill = doc.createElement('span');
+    pill.className = 'oasis-form-pill';
+    pill.textContent = rec.record_type;
+    pills.appendChild(pill);
+  }
+  if (formId && onInspectForm) {
+    const formBtn = doc.createElement('button');
+    formBtn.type = 'button';
+    formBtn.className = 'oasis-btn oasis-btn-xs';
+    formBtn.dataset.ckAction = 'inspect-base-form';
+    formBtn.textContent = 'Inspect Base Form';
+    formBtn.addEventListener('click', () => onInspectForm(formId));
+    pills.appendChild(formBtn);
+  }
+  titleRow.append(idEl, pills);
+  header.appendChild(titleRow);
+  wrap.appendChild(header);
+
+  const attached = mergeObjectScriptsForModal(rec?.data?.scripts, placedRef?.scripts);
+  if (attached.length === 0) {
+    const empty = doc.createElement('p');
+    empty.className = 'oasis-muted';
+    empty.textContent = 'No scripts attached to this object.';
+    wrap.appendChild(empty);
+    bodyEl.appendChild(wrap);
+    return;
+  }
+
+  const se = state.scriptEditor || {};
+  for (const att of attached) {
+    const card = doc.createElement('div');
+    card.className = 'oasis-panel-section oasis-modal-stack';
+    const cardHdr = doc.createElement('div');
+    cardHdr.className = 'oasis-row-gap';
+
+    const sid = doc.createElement('strong');
+    sid.className = 'oasis-mono';
+    sid.textContent = att.id;
+    cardHdr.appendChild(sid);
+
+    if (onInspectScript) {
+      const openBtn = doc.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'oasis-btn oasis-btn-xs';
+      openBtn.dataset.scriptAction = 'open-script';
+      openBtn.dataset.scriptId = att.id;
+      openBtn.textContent = 'Open in Script Editor';
+      openBtn.addEventListener('click', () => onInspectScript(att.id));
+      cardHdr.appendChild(openBtn);
+    }
+    card.appendChild(cardHdr);
+
+    if (att.params && Object.keys(att.params).length > 0) {
+      const paramsPre = doc.createElement('pre');
+      paramsPre.className = 'oasis-code-block';
+      paramsPre.textContent = JSON.stringify(att.params, null, 2);
+      card.appendChild(paramsPre);
+    }
+
+    const sc = scripts.find((s) => s.header?.id === att.id) || null;
+    if (sc) {
+      renderOasisScriptSurface(doc, card, {
+        script: sc,
+        busy: Boolean(se.busy),
+        error: se.error || '',
+        onSaveScript,
+        onSendScriptToProgram,
+      });
+    } else {
+      const miss = doc.createElement('p');
+      miss.className = 'oasis-muted';
+      miss.textContent = `Script source '${att.id}' not loaded in catalog.`;
+      card.appendChild(miss);
+    }
+    wrap.appendChild(card);
+  }
+
+  bodyEl.appendChild(wrap);
+}
+
 function attachCodeTeachingBar(doc, { recordType, textarea, records = [], readOnly = false }) {
   const schema = getFormSchema(recordType);
   const hintEl = doc.createElement('div');
@@ -636,9 +769,10 @@ function renderCharacterRig(doc, bodyEl, state) {
     wrap.appendChild(p);
   }
 
-  const animAssets = (state.catalog?.vfs_assets || []).filter((a) =>
-    String(a.virtual_path || '').includes('.anim.yaml')
-  );
+  const animAssets = (state.catalog?.vfs_assets || []).filter((a) => {
+    const vp = String(a.virtual_path || '');
+    return vp.startsWith('animations/') && vp.endsWith('.glb');
+  });
   const clipHdr = doc.createElement('h4');
   clipHdr.textContent = `Animation Clips (${animAssets.length})`;
   wrap.appendChild(clipHdr);
@@ -653,7 +787,7 @@ function renderCharacterRig(doc, bodyEl, state) {
   wrap.appendChild(ul);
 
   const rigHdr = doc.createElement('h4');
-  rigHdr.textContent = 'meshes/actors/humanoid/skeleton.yaml';
+  rigHdr.textContent = 'meshes/actors/humanoid/skeleton.glb';
   const rigPre = doc.createElement('pre');
   rigPre.className = 'oasis-code-block';
   rigPre.textContent = md.rigText || 'No skeleton data loaded.';
@@ -1129,7 +1263,6 @@ function renderModelingPipelineModal(
 
   const labels = {
     blender_mcp: 'Blender Lab MCP (:9191)',
-    newera_3d: '3D New Era AI Rooms (:7878)',
     terrain_studio: 'Terrain Studio Offline (:5179)',
   };
 
@@ -1184,7 +1317,7 @@ function renderModelingPipelineModal(
   const kindSel = doc.createElement('select');
   kindSel.className = 'onboarding-input glass-select';
   for (const [val, txt] of [
-    ['true', 'Interior Room (3D New Era AI)'],
+    ['true', 'Interior Room (Blender MCP)'],
     ['false', 'Outdoor Landscape (Terrain Studio)'],
   ]) {
     const opt = doc.createElement('option');
@@ -1234,6 +1367,7 @@ export function syncCkModalDialog(
     onSaveForm,
     onRevertForm,
     onSendToProgram,
+    onInspectForm,
     onInspectScript,
     onSaveScript,
     onSendScriptToProgram,
@@ -1296,8 +1430,6 @@ export function syncCkModalDialog(
       onValidateCompile,
       onMutatePlugin,
     });
-  } else if (active === 'pools') {
-    renderPoolMonitor(body, state.catalog?.pools);
   } else if (active === 'elements') {
     renderElementsTable(doc, body, state.catalog?.elements || []);
   } else if (active === 'form_inspector') {
@@ -1313,6 +1445,13 @@ export function syncCkModalDialog(
     });
   } else if (active === 'script_inspector') {
     renderScriptInspector(doc, body, state, {
+      onSaveScript,
+      onSendScriptToProgram,
+    });
+  } else if (active === 'object_scripts') {
+    renderObjectScriptsModal(doc, body, state, {
+      onInspectForm,
+      onInspectScript,
       onSaveScript,
       onSendScriptToProgram,
     });

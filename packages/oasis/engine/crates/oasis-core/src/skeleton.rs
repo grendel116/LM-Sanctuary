@@ -1104,6 +1104,8 @@ pub struct AnimGraphPlayer {
     pub hit_stop_s: f32,
     pub pelvis_ik_y: f32,
     pub foot_lock_world_xz: [Option<[f32; 2]>; 2],
+    pub foot_step_from_xz: [[f32; 2]; 2],
+    pub foot_step_t: [f32; 2],
 }
 
 impl Default for AnimGraphPlayer {
@@ -1129,6 +1131,8 @@ impl Default for AnimGraphPlayer {
             hit_stop_s: 0.0,
             pelvis_ik_y: 0.0,
             foot_lock_world_xz: [None, None],
+            foot_step_from_xz: [[0.0; 2]; 2],
+            foot_step_t: [1.0, 1.0],
         }
     }
 }
@@ -1142,6 +1146,7 @@ fn is_locomotion_clip(name: &str) -> bool {
         || name.starts_with("jog")
         || name.starts_with("dash")
         || name.starts_with("wade")
+        || name == "prowl_fwd"
 }
 
 #[inline]
@@ -1233,6 +1238,20 @@ impl AnimGraphPlayer {
     /// Current evaluation time within the active clip.
     pub fn active_clip_time(&self) -> f32 {
         self.active_time
+    }
+
+    /// True when the active clip or ragdoll recovery explicitly poses legs off the floor.
+    pub fn clip_overrides_foot_ik(&self) -> bool {
+        self.recovery_pose.is_some()
+            || self.active_clip.starts_with("sit_")
+            || self.active_clip.starts_with("paddle_")
+            || self.active_clip.starts_with("hop_")
+            || self.active_clip.starts_with("rise_")
+    }
+
+    /// True when the active clip drives leg stepping instead of planting feet in place.
+    pub fn clip_drives_foot_locomotion(&self) -> bool {
+        self.clip_overrides_foot_ik() || is_locomotion_clip(&self.active_clip)
     }
 
     pub fn step_and_evaluate(
@@ -2065,8 +2084,79 @@ impl SkeletonPose {
         }
     }
 
-    /// Raises individual Left (`L`) and/or Right (`R`) 3rd-person arms into a poised spell/offhand
-    /// ready posture (and thrusts forward during `pulse` cast) without overriding the opposite arm.
+    /// Builds a dedicated upper-body spellcasting clip (`"spell_cast_rh"` / `"spell_cast_lh"`):
+    /// gathers arcane energy beside the chest, thrusts the palm forward to release Force Pulse,
+    /// and recovers smoothly while leaving the opposite hand untouched.
+    pub fn build_spell_cast_clip(right_hand: bool) -> AnimationClip {
+        let side = if right_hand { "R" } else { "L" };
+        let sign = if right_hand { -1.0f32 } else { 1.0f32 };
+        let mut tracks: BTreeMap<String, Vec<BoneKeyframe>> = BTreeMap::new();
+        let kf = |time_s: f32, rot_deg: [f32; 3]| BoneKeyframe {
+            time_s,
+            rot_deg,
+            rot_quat: None,
+            pos_offset: [0.0; 3],
+        };
+        tracks.insert(
+            "Chest".to_string(),
+            vec![
+                kf(0.0, [0.0, 0.0, 0.0]),
+                kf(0.14, [-4.0, -10.0 * sign, 0.0]),
+                kf(0.28, [8.0, 14.0 * sign, 0.0]),
+                kf(0.48, [0.0, 0.0, 0.0]),
+            ],
+        );
+        tracks.insert(
+            format!("Clavicle.{side}"),
+            vec![
+                kf(0.0, [-6.0, 0.0, 4.0 * sign]),
+                kf(0.14, [-12.0, -8.0 * sign, 8.0 * sign]),
+                kf(0.28, [-18.0, 10.0 * sign, 4.0 * sign]),
+                kf(0.48, [-6.0, 0.0, 4.0 * sign]),
+            ],
+        );
+        tracks.insert(
+            format!("UpperArm.{side}"),
+            vec![
+                kf(0.0, [-20.0, -8.0 * sign, 7.0 * sign]),
+                kf(0.14, [-10.0, -24.0 * sign, 16.0 * sign]),
+                kf(0.28, [-64.0, 6.0 * sign, 4.0 * sign]),
+                kf(0.48, [-20.0, -8.0 * sign, 7.0 * sign]),
+            ],
+        );
+        tracks.insert(
+            format!("Forearm.{side}"),
+            vec![
+                kf(0.0, [-45.0, 0.0, 0.0]),
+                kf(0.14, [-76.0, 0.0, 0.0]),
+                kf(0.28, [-8.0, 0.0, 0.0]),
+                kf(0.48, [-45.0, 0.0, 0.0]),
+            ],
+        );
+        tracks.insert(
+            format!("Hand.{side}"),
+            vec![
+                kf(0.0, [-10.0, 12.0 * sign, 0.0]),
+                kf(0.14, [18.0, 22.0 * sign, 0.0]),
+                kf(0.28, [-26.0, -10.0 * sign, 0.0]),
+                kf(0.48, [-10.0, 12.0 * sign, 0.0]),
+            ],
+        );
+        AnimationClip {
+            schema_version: 1,
+            name: if right_hand {
+                "spell_cast_rh".to_string()
+            } else {
+                "spell_cast_lh".to_string()
+            },
+            duration_s: 0.48,
+            looping: false,
+            tracks,
+        }
+    }
+
+    /// Raises individual Left (`L`) and/or Right (`R`) 3rd-person arms into an orb-cradling spell
+    /// ready posture (and drives the 3-stage palm-thrust cast during `pulse`), leaving the opposite arm free.
     pub fn apply_hand_ready_pose(
         &mut self,
         skel: &CompiledSkeleton,
@@ -2082,9 +2172,24 @@ impl SkeletonPose {
             if !ready {
                 continue;
             }
+            // Cast arc: 1.0->0.72 gather wind-up, 0.72->0.25 forward thrust, 0.25->0.0 follow-through.
+            let thrust = if pulse > 0.72 {
+                -((pulse - 0.72) / 0.28) * 0.42
+            } else if pulse > 0.0 {
+                (pulse / 0.72).sin() * 1.05
+            } else {
+                0.0
+            };
+            if let Some(&cl) = skel.name_to_idx.get(&format!("Clavicle.{side}")) {
+                let q = quat_mul(
+                    quat_from_axis_angle([1.0, 0.0, 0.0], -0.08 - 0.14 * thrust),
+                    quat_from_axis_angle([0.0, 1.0, 0.0], 0.12 * sign * thrust),
+                );
+                self.local_rot[cl] = quat_normalize(quat_mul(self.local_rot[cl], q));
+            }
             if let Some(&ua) = skel.name_to_idx.get(&format!("UpperArm.{side}")) {
-                let pitch = -0.34 - 0.62 * pulse;
-                let yaw = -0.14 * sign;
+                let pitch = -0.34 - 0.68 * thrust;
+                let yaw = -0.14 * sign + 0.18 * sign * thrust;
                 let roll = 0.12 * sign;
                 let q = quat_mul(
                     quat_from_axis_angle([1.0, 0.0, 0.0], pitch),
@@ -2096,9 +2201,16 @@ impl SkeletonPose {
                 self.local_rot[ua] = quat_normalize(quat_mul(self.local_rot[ua], q));
             }
             if let Some(&fa) = skel.name_to_idx.get(&format!("Forearm.{side}")) {
-                let bend = -0.78 + 0.62 * pulse;
+                let bend = (-0.78 + 0.64 * thrust).clamp(-1.25, -0.08);
                 let q = quat_from_axis_angle([1.0, 0.0, 0.0], bend);
                 self.local_rot[fa] = quat_normalize(quat_mul(self.local_rot[fa], q));
+            }
+            if let Some(&hd) = skel.name_to_idx.get(&format!("Hand.{side}")) {
+                let q = quat_mul(
+                    quat_from_axis_angle([1.0, 0.0, 0.0], -0.14 - 0.34 * thrust.max(0.0)),
+                    quat_from_axis_angle([0.0, 1.0, 0.0], 0.22 * sign),
+                );
+                self.local_rot[hd] = quat_normalize(quat_mul(self.local_rot[hd], q));
             }
         }
     }

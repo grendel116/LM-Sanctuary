@@ -199,8 +199,8 @@ def compute_attach_node_parent_inverse(rig: bpy.types.Object, bone_name: str) ->
 
 
 def ensure_rig_mount_bones_and_ik(context: bpy.types.Context, rig: bpy.types.Object, repo_root: Path) -> bool:
-    """Ensure existing .blend OasisHumanoid rigs have all skeleton.yaml bones, connected IK chains, and Auto-IK enabled without altering poses."""
-    skel_path = repo_root / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
+    """Ensure existing .blend OasisHumanoid rigs have all skeleton.glb bones, connected IK chains, and Auto-IK enabled without altering poses."""
+    skel_path = oasis_io.resolve_skeleton_path(repo_root)
     if not skel_path.is_file() or rig is None or rig.type != "ARMATURE":
         return False
     bones_def = oasis_io.parse_skeleton_yaml(skel_path)
@@ -346,7 +346,7 @@ def ensure_rig_mount_bones_and_ik(context: bpy.types.Context, rig: bpy.types.Obj
 
 
 class SANCTUARY_OT_import_rig(bpy.types.Operator):
-    """Build or refresh the OasisHumanoid Armature from core.oesm skeleton.yaml"""
+    """Build or refresh the OasisHumanoid Armature from core.oesm skeleton.glb"""
 
     bl_idname = "sanctuary.import_rig"
     bl_label = "Import Oasis Humanoid Rig"
@@ -354,14 +354,14 @@ class SANCTUARY_OT_import_rig(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         repo = Path(context.scene.sanctuary_repo_root)
-        skel_path = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
+        skel_path = oasis_io.resolve_skeleton_path(repo)
         if not skel_path.is_file():
-            self.report({"ERROR"}, f"Missing skeleton.yaml at {skel_path}")
+            self.report({"ERROR"}, f"Missing skeleton.glb at {skel_path}")
             return {"CANCELLED"}
 
         bones = oasis_io.parse_skeleton_yaml(skel_path)
         if not bones:
-            self.report({"ERROR"}, "No bones parsed from skeleton.yaml")
+            self.report({"ERROR"}, "No bones parsed from skeleton.glb")
             return {"CANCELLED"}
 
         # Remove existing OasisHumanoid if re-importing
@@ -501,7 +501,7 @@ class SANCTUARY_OT_import_actor_meshes(bpy.types.Operator):
                 core_m / "male_genitals.glb",
             ]
 
-        skel_path = repo / "packages" / "oasis" / "plugins" / "core.oesm" / "meshes" / "actors" / "humanoid" / "skeleton.yaml"
+        skel_path = oasis_io.resolve_skeleton_path(repo)
         bone_names = [str(b["name"]) for b in oasis_io.parse_skeleton_yaml(skel_path)] if skel_path.is_file() else []
 
         imported_count = 0
@@ -680,7 +680,7 @@ def export_attach_node_from_scene(scene: bpy.types.Scene) -> Path | None:
     act_id = str(node.get("oasis_activator_editor_id") or "").strip()
     if not script_id and not act_id:
         return None
-    repo = Path(getattr(scene, "sanctuary_repo_root", r"c:\LLM\LM-Sanctuary")).resolve()
+    repo = Path(getattr(scene, "sanctuary_repo_root", str(Path(__file__).resolve().parents[4]))).resolve()
     plugin_dir = oasis_io.resolve_active_plugin_dir(repo, str(bpy.data.filepath or ""))
     attach_offset = [float(node.location.x), float(node.location.y), float(node.location.z)]
     euler_xyz = node.matrix_basis.to_euler("XYZ")

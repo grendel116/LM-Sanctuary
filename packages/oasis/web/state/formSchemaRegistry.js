@@ -203,8 +203,8 @@ export const FORM_SCHEMAS = {
   },
   Skeleton: {
     summary: 'Rig bone hierarchy definition.',
-    template: { skeleton_path: 'meshes/actors/humanoid/skeleton.yaml' },
-    fields: [f('skeleton_path', 'string', 'VFS path to skeleton.yaml', { required: true })],
+    template: { skeleton_path: 'meshes/actors/humanoid/skeleton.glb' },
+    fields: [f('skeleton_path', 'string', 'VFS path to skeleton.glb', { required: true })],
   },
   Physics: {
     summary: 'XPBD softbody, wing, and cloth simulation parameters.',

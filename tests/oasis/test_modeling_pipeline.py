@@ -73,7 +73,7 @@ class TestModelingPipeline(unittest.TestCase):
             status = modeling_bridge.probe_modeling_services()
             self.assertTrue(status["ok"])
             self.assertTrue(status["services"]["blender_mcp"]["reachable"])
-            self.assertFalse(status["services"]["newera_3d"]["reachable"])
+            self.assertNotIn("newera_3d", status["services"])
 
     def test_modeling_bridge_starts_blender_mcp_headless(self):
         with (
@@ -287,14 +287,14 @@ class TestModelingPipeline(unittest.TestCase):
                     "ref_id": "prop_01",
                     "position": [0.0, 0.0, 0.0],
                 })
-        catalog.assert_called_once_with(cell_id="sanctuary:cell_test", audit_pools=False)
+        catalog.assert_called_once_with(cell_id="sanctuary:cell_test")
 
     def test_modeling_bridge_returns_empty_when_unreachable(self):
         with mock.patch.object(modeling_bridge, "_tcp_reachable", return_value=False):
             self.assertEqual(modeling_bridge.get_active_mcp_servers(), {})
-        with mock.patch.object(modeling_bridge, "_tcp_reachable", side_effect=[False, True]):
+        with mock.patch.object(modeling_bridge, "_tcp_reachable", return_value=True):
             servers = modeling_bridge.get_active_mcp_servers()
-            self.assertEqual(list(servers.keys()), ["newera_3d"])
+            self.assertEqual(list(servers.keys()), ["blender_mcp"])
 
     def test_inspect_and_prepare_oasis_glb_merges_parts_and_grounds_y(self):
         raw_single = _make_minimal_glb()

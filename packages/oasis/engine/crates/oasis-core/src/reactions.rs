@@ -58,6 +58,10 @@ impl ReactionPlayer {
         Self { active: Vec::new() }
     }
 
+    pub fn has_active(&self, event: ReactionEvent) -> bool {
+        self.active.iter().any(|a| a.row.event == event)
+    }
+
     pub fn trigger(&mut self, def: &ReactionsDef, event: ReactionEvent, scale: f32, reach_dir_local: [f32; 3]) -> Option<[f32; 3]> {
         let row = def.rows.iter().find(|r| r.event == event)?.clone();
         let s = scale.clamp(0.1, 2.5);

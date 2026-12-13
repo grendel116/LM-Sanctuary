@@ -20,6 +20,8 @@ if str(PACKAGES_DIR) not in sys.path:
 from shell.paths import (
     COMFY_DATA_DIR,
     DIST_WEB_DIR,
+    OASIS_DATA_DIR,
+    OASIS_DIR,
     ROOT_DIR,
     SANCTUARY_DATA_DIR,
     SANCTUARY_DIR,
@@ -415,6 +417,82 @@ def ensure_web_bundle() -> None:
         subprocess.check_call([node_exe, str(ROOT_DIR / "scripts" / "buildWeb.js")], cwd=str(ROOT_DIR))
 
 
+def _find_cargo_executable() -> str | None:
+    found = shutil.which("cargo")
+    if found:
+        return found
+    cargo_name = "cargo.exe" if os.name == "nt" else "cargo"
+    candidate = Path.home() / ".cargo" / "bin" / cargo_name
+    return str(candidate) if candidate.is_file() else None
+
+
+def _prepare_linux_alsa_shim(env: dict[str, str]) -> None:
+    """Create a temporary pkg-config + libasound.so shim when only runtime libasound.so.2 is present."""
+    if not sys.platform.startswith("linux"):
+        return
+    multiarch_dir = Path("/usr/lib/x86_64-linux-gnu")
+    lib_so2 = multiarch_dir / "libasound.so.2"
+    has_dev_lib = (multiarch_dir / "libasound.so").exists()
+    has_pkg_config = shutil.which("pkg-config") is not None
+    if has_pkg_config and has_dev_lib:
+        return
+    if not lib_so2.is_file():
+        return
+
+    shim_dir = OASIS_DATA_DIR / "tools" / "alsa_shim"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    if not has_dev_lib:
+        link_path = shim_dir / "libasound.so"
+        if not link_path.exists() and not link_path.is_symlink():
+            link_path.symlink_to(lib_so2)
+        existing_lib = env.get("LIBRARY_PATH", "")
+        env["LIBRARY_PATH"] = f"{shim_dir}{os.pathsep}{existing_lib}" if existing_lib else str(shim_dir)
+    if not has_pkg_config:
+        pkg_cfg = shim_dir / "pkg-config"
+        pkg_cfg.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--version' in args:\n"
+            "    print('0.29.2')\n"
+            "    raise SystemExit(0)\n"
+            "if 'alsa' in args:\n"
+            "    if '--modversion' in args:\n"
+            "        print('1.2.15')\n"
+            "    elif '--libs' in args:\n"
+            f"        print('-L{shim_dir} -lasound')\n"
+            "    raise SystemExit(0)\n"
+            "raise SystemExit(1)\n",
+            encoding="utf-8",
+        )
+        pkg_cfg.chmod(0o755)
+        existing_path = env.get("PATH", "")
+        env["PATH"] = f"{shim_dir}{os.pathsep}{existing_path}" if existing_path else str(shim_dir)
+
+
+def ensure_oasis_engine_binaries(force: bool = False) -> None:
+    """Builds release Oasis Rust binaries (`forge-pack`, `oasis-game`, etc.) when missing and Cargo is installed."""
+    engine_dir = OASIS_DIR / "engine"
+    if not (engine_dir / "Cargo.toml").is_file():
+        return
+    release_dir = engine_dir / "target" / "release"
+    suffix = ".exe" if os.name == "nt" else ""
+    required = (release_dir / f"forge-pack{suffix}", release_dir / f"oasis-game{suffix}")
+    if not force and all(p.is_file() for p in required):
+        return
+    cargo_exe = _find_cargo_executable()
+    if not cargo_exe:
+        print("[Setup] Note: Rust/Cargo not found; skipping Oasis engine build (install via https://rustup.rs).")
+        return
+    env = os.environ.copy()
+    cargo_bin_dir = str(Path(cargo_exe).parent)
+    env["PATH"] = f"{cargo_bin_dir}{os.pathsep}{env.get('PATH', '')}".strip(os.pathsep)
+    _prepare_linux_alsa_shim(env)
+    print("[Setup] Building Oasis engine binaries (cargo build --release --workspace)...")
+    subprocess.check_call([cargo_exe, "build", "--release", "--workspace"], cwd=str(engine_dir), env=env)
+    OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
 def main() -> int:
     force = "--force" in sys.argv or "--update" in sys.argv
     ensure_directories_and_env()
@@ -424,6 +502,7 @@ def main() -> int:
     ensure_ssl_certificates()
     ensure_llama_server_binary()
     ensure_web_bundle()
+    ensure_oasis_engine_binaries(force=force)
     return 0
 
 

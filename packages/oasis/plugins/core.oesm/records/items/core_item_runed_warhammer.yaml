@@ -29,8 +29,7 @@ data:
       material_mg:
         Fe: 4200000
         C: 150000
-      surface_coat_mg:
-        Ex: 20000
+      surface_coat_mg: {}
       pigment_rgb:
       - 0.46
       - 0.49

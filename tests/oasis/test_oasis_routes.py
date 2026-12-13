@@ -35,24 +35,23 @@ from oasis import cli as oasis_cli
 
 class OasisBuilderRoutesTests(unittest.TestCase):
     def test_left_hand_animation_controls_are_preserved(self):
-        from oasis.routes.oasis import inspect_form
+        from oasis.anim_io import load_skeleton_def, read_animation_form_tracks
+        from oasis.routes.oasis import _resolve_vfs_file, inspect_form
 
-        with (REPO_ROOT / "packages/oasis/plugins/core.oesm/meshes/actors/humanoid/skeleton.yaml").open(
-            encoding="utf-8"
-        ) as skeleton_file:
-            skeleton = yaml.safe_load(skeleton_file)
+        skeleton = load_skeleton_def(_resolve_vfs_file)
         bone_names = [bone["name"] for bone in skeleton["bones"]]
         for expected_bone in ("WeaponHand.L", "EquipNode.R", "EquipNode.L", "ShieldNode.L"):
             self.assertIn(expected_bone, bone_names)
 
-        for editor_id in (
-            "core:anim_attack_lh_jab",
-            "core:anim_bow_carry",
-            "core:anim_shield_carry",
-            "core:anim_shield_block",
+        for editor_id, expected_bone in (
+            ("core:anim_attack_lh_jab", "EquipNode.L"),
+            ("core:anim_bow_carry", "WeaponHand.L"),
+            ("core:anim_shield_carry", "ShieldNode.L"),
+            ("core:anim_shield_block", "EquipNode.L"),
         ):
             form = inspect_form(editor_id)
-            self.assertIn("EquipNode.L", form["data"]["tracks"])
+            tracks = read_animation_form_tracks(form, _resolve_vfs_file)["tracks"]
+            self.assertIn(expected_bone, tracks)
 
     def test_staged_animation_blend_compiles_with_opak_and_attaches_shield_prop(self):
         from oasis.forge3d import (
@@ -60,7 +59,8 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             detect_dcc_executable,
             plugin_animation_blend_path,
         )
-        from oasis.routes.oasis import _ensure_active_plugin, compile_world, inspect_form
+        from oasis.anim_io import read_animation_form_tracks
+        from oasis.routes.oasis import _ensure_active_plugin, _resolve_vfs_file, compile_world, inspect_form
 
         dcc_exe = detect_dcc_executable()
         if not dcc_exe:
@@ -138,8 +138,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             insp = inspect_form("core:anim_shield_block")
             self.assertEqual(insp["winning_plugin"], "test_active")
             self.assertEqual(insp["data"].get("preview_weapon"), "core:item_aegis_shield")
-            self.assertAlmostEqual(insp["data"]["tracks"]["Forearm.L"][0]["rot_deg"][0], -90.0, delta=1.0)
-            self.assertAlmostEqual(insp["data"]["tracks"]["ShieldNode.L"][0]["rot_deg"][0], 10.0, delta=1.0)
+            tracks = read_animation_form_tracks(insp, _resolve_vfs_file)["tracks"]
+            self.assertAlmostEqual(tracks["Forearm.L"][0]["rot_deg"][0], -90.0, delta=1.0)
+            self.assertAlmostEqual(tracks["ShieldNode.L"][0]["rot_deg"][0], 10.0, delta=1.0)
         finally:
             rev = self.client.post("/api/oasis/ck/forge3d/revert", json={"editor_id": "core:anim_shield_block"})
             self.assertEqual(rev.status_code, 200, msg=rev.get_data(as_text=True))
@@ -253,7 +254,6 @@ class OasisBuilderRoutesTests(unittest.TestCase):
                 ("PLUGINS_DIR", plugins_dir),
                 ("LOADORDER_PATH", plugins_dir / "loadorder.yaml"),
                 ("OPAK_PATH", tmp_root / "world.opak"),
-                ("POOLS_STATE_PATH", tmp_root / "pools_state.json"),
             ):
                 stack.enter_context(mock.patch.object(oasis_routes, attr, path))
             cls.tmp_root = tmp_root
@@ -280,8 +280,8 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(cat.status_code, 200)
         cdata = cat.get_json()
         self.assertTrue(cdata["ok"])
-        self.assertTrue(cdata["pools"]["audit"]["all_conserved"])
-        self.assertEqual(cdata["pools"]["audit"]["total_delta_mg"], 0)
+        self.assertNotIn("pools", cdata)
+        self.assertGreaterEqual(len(cdata["elements"]), 18)
         self.assertGreaterEqual(len(cdata["vfs_assets"]), 11)
         self.assertIn("light_placer_rules", cdata)
         self.assertEqual(cdata["active_plugin"], "test_active.oesp")
@@ -295,7 +295,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
 
         brazier_light = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:light_ember_brazier")
         self.assertEqual(brazier_light["record_type"], "Light")
-        self.assertEqual(brazier_light["data"]["emit_offset"], [0.0, 0.62, 0.0])
+        self.assertEqual(brazier_light["data"]["emit_offset"], [0.0, 0.0, 0.0])
         self.assertEqual(brazier_light["data"]["heat_temp_k"], 980.0)
         self.assertNotIn("mesh_path", brazier_light["data"])
 
@@ -382,7 +382,6 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         )
         self.assertEqual(create_item.status_code, 200, msg=create_item.get_data(as_text=True))
         ci_data = create_item.get_json()
-        self.assertTrue(ci_data["pools"]["audit"]["all_conserved"])
         self.assertTrue(any(r["editor_id"] == "test_active:item_test_urn" for r in ci_data["records"]))
 
         create_light = self.client.post(
@@ -669,8 +668,6 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         self.assertEqual(imp_res.status_code, 200, msg=imp_res.get_data(as_text=True))
         imp_data = imp_res.get_json()
         self.assertEqual(imp_data["editor_id"], "core:item_runed_warhammer")
-        self.assertTrue(imp_data["pools"]["audit"]["all_conserved"])
-        self.assertEqual(imp_data["pools"]["audit"]["total_delta_mg"], 0)
         imp_rec = next(r for r in imp_data["records"] if r["editor_id"] == "core:item_runed_warhammer")
         self.assertTrue(any((p.get("diffuse_map") or "").endswith("_d.png") for p in imp_rec["data"]["parts"].values()))
 
@@ -792,12 +789,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         # Reset isolated test_active.oesl before oasis.cli checks so CLI writes don't touch sanctuary.oesp
         self._reset_test_active_plugin()
 
-        # Verify oasis.cli simulate, audit-pools, inspect, list-forms, save-form, revert-form, headless-smoke
+        # Verify oasis.cli simulate, inspect, list-forms, save-form, revert-form, headless-smoke
         sim_data = oasis_cli.execute_cli(["simulate", "--ticks", "120"])
-        self.assertTrue(sim_data["pools_audit"]["all_conserved"])
-
-        audit_data = oasis_cli.execute_cli(["audit-pools"])
-        self.assertTrue(audit_data["all_conserved"])
+        self.assertEqual(sim_data["ticks_executed"], 120)
 
         insp_data = oasis_cli.execute_cli(["inspect", "--form", "core:item_short_sword"])
         self.assertEqual(insp_data["editor_id"], "core:item_short_sword")
@@ -818,7 +812,6 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             json.dumps(edited_sword),
         ])
         self.assertTrue(save_data["ok"])
-        self.assertTrue(save_data["pools_conserved"])
         self.assertEqual(save_data["record"]["data"]["dimensions_m"], [0.15, 0.76, 0.05])
 
         revert_data = oasis_cli.execute_cli(["revert-form", "--form", "core:item_short_sword"])
@@ -917,7 +910,6 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         smoke_json = json.loads(smoke.stdout)
         self.assertTrue(smoke_json["ok"])
         self.assertEqual(smoke_json["activate_key"], "KeyF")
-        self.assertTrue(smoke_json["pools_conserved"])
 
         # Regression: game_status_dict() and /api/oasis/ck/catalog must succeed while _GAME_PROC is alive
         import oasis.routes.oasis as oasis_mod
