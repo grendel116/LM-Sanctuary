@@ -157,7 +157,7 @@ export function promptUnlockVault({
       const st = await unlockKeePassXC(pw, previousPassword ? { previousPassword } : {});
       await setKeePassVaultMode(st?.vault_mode === 'keepassxc');
       await syncSocialAccountsWithServer().catch(() => {});
-      await refreshKeePassStatus().catch(() => {});
+      await refreshKeePassStatus(st).catch(() => {});
       emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: true });
       await onUnlocked?.(st);
       if (!previousPassword && st?.stale_encrypted_files?.length) {
@@ -569,10 +569,12 @@ export function openSettingsModal({
     }
   }
 
-  async function refreshVaultState() {
+  async function refreshVaultState(preloadedStatus = null) {
     if (connectionStore.get().mode !== 'online') return null;
     try {
-      const st = await fetchKeePassXCStatus();
+      const st = (preloadedStatus && typeof preloadedStatus === 'object')
+        ? preloadedStatus
+        : await fetchKeePassXCStatus();
       if (closed) return null;
       vaultStatus = st;
       if (st?.initialized && st?.database_unlocked) {
@@ -651,8 +653,8 @@ export function openSettingsModal({
           vaultStatus = res;
           await setKeePassVaultMode(res?.vault_mode === 'keepassxc');
           await syncSocialAccountsWithServer().catch(() => {});
-          await refreshKeePassStatus().catch(() => {});
-          await refreshVaultState();
+          await refreshKeePassStatus(res).catch(() => {});
+          await refreshVaultState(res);
           emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: Boolean(res?.database_unlocked) });
           vaultFeedback = '';
           vaultFeedbackIsError = false;
@@ -763,8 +765,8 @@ export function openSettingsModal({
           vaultStatus = await setupKeePassXCVault(p1.value);
           await setKeePassVaultMode(vaultStatus?.vault_mode === 'keepassxc');
           await syncSocialAccountsWithServer().catch(() => {});
-          await refreshKeePassStatus().catch(() => {});
-          await refreshVaultState();
+          await refreshKeePassStatus(vaultStatus).catch(() => {});
+          await refreshVaultState(vaultStatus);
           emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: true });
           vaultFeedback = '';
           vaultFeedbackIsError = false;
@@ -819,8 +821,8 @@ export function openSettingsModal({
           vaultStatus = await unlockKeePassXC(pw, previousPassword ? { previousPassword } : {});
           await setKeePassVaultMode(vaultStatus?.vault_mode === 'keepassxc');
           await syncSocialAccountsWithServer().catch(() => {});
-          await refreshKeePassStatus().catch(() => {});
-          await refreshVaultState();
+          await refreshKeePassStatus(vaultStatus).catch(() => {});
+          await refreshVaultState(vaultStatus);
           emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: true });
           vaultFeedback = '';
           vaultFeedbackIsError = false;
@@ -942,8 +944,8 @@ export function openSettingsModal({
           vaultStatus = await lockKeePassXC();
           await lockSocialVaultSession();
           vaultEntries = { entries: [], logins: [], api_keys: [] };
-          await refreshKeePassStatus().catch(() => {});
-          await refreshVaultState();
+          await refreshKeePassStatus(vaultStatus).catch(() => {});
+          await refreshVaultState(vaultStatus);
           emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: false });
           vaultFeedback = '';
           vaultFeedbackIsError = false;

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 from typing import Any
 
@@ -17,6 +18,15 @@ from shell.vault.social_vault import VaultLockedError, decrypt_data, encrypt_dat
 
 _ENCRYPTED_PREFIX = b"LM_SANCTUARY_SESSION_V1\n"
 _PROTECTED_PATTERNS = ("*/sessions/*.json", "*/journals.json", "*/quest_log.json", "*/databank.json")
+_ORIG_DECRYPT_DATA = decrypt_data
+_UNDECRYPTABLE_CACHE_LOCK = threading.Lock()
+_undecryptable_cache: tuple[tuple[Any, ...], list[str]] | None = None
+
+
+def _invalidate_undecryptable_cache() -> None:
+    global _undecryptable_cache
+    with _UNDECRYPTABLE_CACHE_LOCK:
+        _undecryptable_cache = None
 
 
 def _invalidate_codex_cache() -> None:
@@ -265,6 +275,7 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
 
     if target.is_file():
         target.unlink(missing_ok=True)
+    _invalidate_undecryptable_cache()
 
 
 def read_session_data(path: str | os.PathLike[str]) -> Any:
@@ -467,38 +478,99 @@ def _decrypt_any_active(ciphertext: bytes) -> bytes:
         raise
 
 
+def _active_probe_key() -> tuple[str, int] | None:
+    cached_key = getattr(social_vault, "_kxc_cached_key", None)
+    cached_fernet = getattr(social_vault, "_kxc_cached_fernet", None)
+    if cached_key is not None and cached_fernet is not None:
+        return (str(cached_key[0]), id(cached_fernet[1]))
+    return None
+
+
 def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
     """Identify legacy encrypted files and Codex entries written under an older .kdbx vault key."""
-    if not social_vault.is_keepassxc_vault_enabled():
+    global _undecryptable_cache
+    if (
+        not social_vault.is_keepassxc_vault_enabled()
+        and decrypt_data is _ORIG_DECRYPT_DATA
+        and getattr(social_vault.decrypt_data, "__module__", "") == "shell.vault.social_vault"
+    ):
         return []
     root = Path(programs_dir)
-    stale: list[str] = []
+    disk_targets: list[tuple[str, Path, int, int]] = []
     if root.is_dir():
         for pattern in _PROTECTED_PATTERNS:
             for path in sorted(root.glob(pattern)):
                 try:
-                    raw = path.read_bytes()
+                    pst = path.stat()
+                    disk_targets.append((path.relative_to(root).as_posix(), path, pst.st_mtime_ns, pst.st_size))
                 except OSError:
                     continue
-                if not raw.startswith(_ENCRYPTED_PREFIX):
-                    continue
-                try:
-                    _decrypt_any_active(raw[len(_ENCRYPTED_PREFIX) :])
-                except InvalidToken:
-                    stale.append(path.relative_to(root).as_posix())
-                except VaultLockedError:
-                    return []
 
-    for h in vault_store.list_entry_headers():
-        blob = vault_store.raw_entry_blob(h["id"])
-        if blob is None:
+    codex_db = social_vault.DATA_DIR / "codex.sqlite3"
+    try:
+        db_st = codex_db.stat()
+        codex_sig: tuple[int, int] | None = (db_st.st_mtime_ns, db_st.st_size)
+    except OSError:
+        codex_sig = None
+
+    can_cache = (
+        decrypt_data is _ORIG_DECRYPT_DATA
+        and getattr(social_vault.decrypt_data, "__module__", "") == "shell.vault.social_vault"
+        and getattr(social_vault.decrypt_data, "__name__", "") == "decrypt_data"
+    )
+    probe_key = _active_probe_key() if can_cache else None
+    disk_sig = tuple((rel, mtime_ns, size) for rel, _p, mtime_ns, size in disk_targets)
+    if can_cache and probe_key is not None:
+        cache_key = (
+            str(root),
+            str(social_vault.DATA_DIR),
+            codex_sig,
+            disk_sig,
+            id(decrypt_data),
+            id(social_vault.decrypt_data),
+            probe_key,
+        )
+        with _UNDECRYPTABLE_CACHE_LOCK:
+            if _undecryptable_cache is not None and _undecryptable_cache[0] == cache_key:
+                return list(_undecryptable_cache[1])
+
+    stale: list[str] = []
+    for rel, path, _mtime, _size in disk_targets:
+        try:
+            raw = path.read_bytes()
+        except OSError:
             continue
+        if not raw.startswith(_ENCRYPTED_PREFIX):
+            continue
+        try:
+            _decrypt_any_active(raw[len(_ENCRYPTED_PREFIX) :])
+        except InvalidToken:
+            stale.append(rel)
+        except VaultLockedError:
+            return []
+
+    for eid, blob in vault_store.iter_raw_entry_blobs():
         try:
             _decrypt_any_active(blob)
         except InvalidToken:
-            stale.append(f"codex/{h['id']}")
+            stale.append(f"codex/{eid}")
         except VaultLockedError:
             return []
+
+    if can_cache:
+        probe_after = _active_probe_key()
+        if probe_after is not None:
+            cache_key = (
+                str(root),
+                str(social_vault.DATA_DIR),
+                codex_sig,
+                disk_sig,
+                id(decrypt_data),
+                id(social_vault.decrypt_data),
+                probe_after,
+            )
+            with _UNDECRYPTABLE_CACHE_LOCK:
+                _undecryptable_cache = (cache_key, list(stale))
     return stale
 
 
@@ -536,11 +608,7 @@ def reencrypt_with_donor_keys(programs_dir: str | os.PathLike[str], donor_keys: 
                 reencrypted += 1
                 break
 
-    for h in vault_store.list_entry_headers():
-        eid = h["id"]
-        blob = vault_store.raw_entry_blob(eid)
-        if blob is None:
-            continue
+    for eid, blob in vault_store.iter_raw_entry_blobs():
         try:
             _decrypt_any_active(blob)
             continue
@@ -556,6 +624,7 @@ def reencrypt_with_donor_keys(programs_dir: str | os.PathLike[str], donor_keys: 
             reencrypted += 1
             break
 
+    _invalidate_undecryptable_cache()
     return reencrypted
 
 

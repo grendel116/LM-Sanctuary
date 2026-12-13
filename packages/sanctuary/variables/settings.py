@@ -1,5 +1,7 @@
 import os
 import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -14,6 +16,7 @@ from shell.paths import (
     SANCTUARY_USER_MD_PATH,
     SANCTUARY_USER_PROFILES_DIR,
     SANCTUARY_VARIABLES_DIR,
+    VAULT_DATA_DIR,
 )
 
 # Base directory of the Sanctuary package (packages/sanctuary/) and repository root
@@ -98,6 +101,23 @@ for _dir in (
     os.makedirs(_dir, exist_ok=True)
 
 
+def _codex_has_migrated_lorebook(program_id: str, filename: str) -> bool:
+    """Return True when a starter lorebook already exists (or was deleted) in codex.sqlite3."""
+    db_path = VAULT_DATA_DIR / "codex.sqlite3"
+    if not db_path.is_file():
+        return False
+    entry_id = f"codex:lorebook:{program_id}:{filename}"
+    try:
+        with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+            if conn.execute("SELECT 1 FROM codex_entries WHERE id = ?", (entry_id,)).fetchone() is not None:
+                return True
+            if conn.execute("SELECT 1 FROM codex_deletions WHERE id = ?", (entry_id,)).fetchone() is not None:
+                return True
+    except sqlite3.OperationalError:
+        return False
+    return False
+
+
 def _seed_runtime_defaults() -> None:
     """Seed missing starter builder profile and default Sebile card assets into data/ on boot."""
     starter_builder = Path(VARIABLES_DIR) / "user_profiles" / "builder.md"
@@ -111,7 +131,18 @@ def _seed_runtime_defaults() -> None:
         for src_file in src_sebile.rglob("*"):
             if not src_file.is_file():
                 continue
-            dest_file = dst_sebile / src_file.relative_to(src_sebile)
+            rel_path = src_file.relative_to(src_sebile)
+            dest_file = dst_sebile / rel_path
+            if rel_path.parts and rel_path.parts[0] == "lorebooks" and src_file.suffix == ".json":
+                if _codex_has_migrated_lorebook("sebile", src_file.name):
+                    if dest_file.is_file():
+                        dest_file.unlink(missing_ok=True)
+                        try:
+                            if dest_file.parent.is_dir() and not any(dest_file.parent.iterdir()):
+                                dest_file.parent.rmdir()
+                        except OSError:
+                            pass
+                    continue
             if not dest_file.exists():
                 dest_file.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_file, dest_file)

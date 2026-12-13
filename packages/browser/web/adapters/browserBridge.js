@@ -34,10 +34,12 @@ export function getBrowserHostKind() {
   return 'web-assistant';
 }
 
-export async function refreshKeePassStatus() {
+export async function refreshKeePassStatus(preloadedStatus = null) {
   if (connectionStore.get().mode !== 'online') return null;
   try {
-    const st = await fetchKeePassXCStatus();
+    const st = (preloadedStatus && typeof preloadedStatus === 'object')
+      ? preloadedStatus
+      : await fetchKeePassXCStatus();
     if (st && typeof st === 'object') {
       cachedKeePassStatus = st;
       await setKeePassVaultMode(st.vault_mode === 'keepassxc');

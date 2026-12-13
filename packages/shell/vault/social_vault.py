@@ -26,6 +26,10 @@ VAULT_MASTER_KEY_LOGIN = "lm-sanctuary-vault"
 
 _KXC_KEY_LOCK = threading.RLock()
 _kxc_cached_key: tuple[str, bytes] | None = None
+_kxc_cached_fernet: tuple[str, Fernet] | None = None
+_local_cached_fernet: tuple[Path, int, int, Fernet] | None = None
+_ACCOUNT_DB_INIT_LOCK = threading.Lock()
+_INITIALIZED_ACCOUNT_DBS: set[tuple[Path, int]] = set()
 
 
 class VaultLockedError(RuntimeError):
@@ -147,9 +151,11 @@ def _write_key_file(key_path: Path, key: bytes, exclusive: bool = False) -> None
 
 
 def clear_cached_vault_key() -> None:
-    global _kxc_cached_key
+    global _kxc_cached_key, _kxc_cached_fernet, _local_cached_fernet
     with _KXC_KEY_LOCK:
         _kxc_cached_key = None
+        _kxc_cached_fernet = None
+        _local_cached_fernet = None
 
 
 def is_keepassxc_vault_enabled() -> bool:
@@ -177,7 +183,7 @@ def _resolve_keepassxc_fernet_key(expected_hash: str) -> bytes:
     with _KXC_KEY_LOCK:
         try:
             db_hash, _ver = bridge.get_database_hash(trigger_unlock=False, timeout=1.5)
-        except (KeePassXCLockedError, KeePassXCUnavailableError) as exc:
+        except (KeePassXCLockedError, KeePassXCAssociationError, KeePassXCUnavailableError) as exc:
             clear_cached_vault_key()
             raise VaultLockedError(
                 "KeePassXC database is locked or unavailable. Unlock KeePassXC to access social credentials."
@@ -214,22 +220,24 @@ def _resolve_keepassxc_fernet_key(expected_hash: str) -> bytes:
         return key_bytes
 
 
+def _get_cached_kxc_fernet(key_bytes: bytes) -> Fernet:
+    global _kxc_cached_fernet
+    key_id = key_bytes.decode("ascii", errors="ignore")
+    with _KXC_KEY_LOCK:
+        if _kxc_cached_fernet is not None and _kxc_cached_fernet[0] == key_id:
+            return _kxc_cached_fernet[1]
+        cipher = Fernet(key_bytes)
+        _kxc_cached_fernet = (key_id, cipher)
+        return cipher
+
+
 def _fernet() -> Fernet:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    global _local_cached_fernet
     key_path = DATA_DIR / "social_vault.key"
     try:
-        stored_key = key_path.read_bytes()
-        if stored_key.startswith(_KXC_PREFIX):
-            expected_hash = stored_key[len(_KXC_PREFIX) :].decode("utf-8", errors="ignore").strip()
-            return Fernet(_resolve_keepassxc_fernet_key(expected_hash))
-        key = _decode_key_file(stored_key)
-        if not stored_key.startswith(_DPAPI_PREFIX) and (
-            not stored_key.startswith(_RAW_KEY_PREFIX) or os.name == "nt"
-        ):
-            _write_key_file(key_path, key)
-        elif os.name != "nt":
-            key_path.chmod(0o600)
+        st = key_path.stat()
     except FileNotFoundError:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
         generated = Fernet.generate_key()
         try:
             _write_key_file(key_path, generated, exclusive=True)
@@ -238,9 +246,37 @@ def _fernet() -> Fernet:
             stored_again = key_path.read_bytes()
             if stored_again.startswith(_KXC_PREFIX):
                 expected_hash = stored_again[len(_KXC_PREFIX) :].decode("utf-8", errors="ignore").strip()
-                return Fernet(_resolve_keepassxc_fernet_key(expected_hash))
+                return _get_cached_kxc_fernet(_resolve_keepassxc_fernet_key(expected_hash))
             key = _decode_key_file(stored_again)
-    return Fernet(key)
+        cipher = Fernet(key)
+        try:
+            st_new = key_path.stat()
+            with _KXC_KEY_LOCK:
+                _local_cached_fernet = (key_path, st_new.st_mtime_ns, st_new.st_size, cipher)
+        except OSError:
+            pass
+        return cipher
+
+    with _KXC_KEY_LOCK:
+        if _local_cached_fernet is not None and _local_cached_fernet[:3] == (key_path, st.st_mtime_ns, st.st_size):
+            return _local_cached_fernet[3]
+
+    stored_key = key_path.read_bytes()
+    if stored_key.startswith(_KXC_PREFIX):
+        expected_hash = stored_key[len(_KXC_PREFIX) :].decode("utf-8", errors="ignore").strip()
+        return _get_cached_kxc_fernet(_resolve_keepassxc_fernet_key(expected_hash))
+    key = _decode_key_file(stored_key)
+    if not stored_key.startswith(_DPAPI_PREFIX) and (
+        not stored_key.startswith(_RAW_KEY_PREFIX) or os.name == "nt"
+    ):
+        _write_key_file(key_path, key)
+    elif os.name != "nt" and (st.st_mode & 0o777) != 0o600:
+        key_path.chmod(0o600)
+    st_after = key_path.stat()
+    cipher = Fernet(key)
+    with _KXC_KEY_LOCK:
+        _local_cached_fernet = (key_path, st_after.st_mtime_ns, st_after.st_size, cipher)
+    return cipher
 
 
 def _mirror_account_to_keepassxc(account_id: str, meta: dict, secrets: dict) -> None:
@@ -262,7 +298,7 @@ def _mirror_account_to_keepassxc(account_id: str, meta: dict, secrets: dict) -> 
 
 def enable_keepassxc_vault(db_hash: str) -> dict:
     """Escrow the vault master key inside KeePassXC and remove the local key from disk."""
-    global _kxc_cached_key
+    global _kxc_cached_key, _kxc_cached_fernet, _local_cached_fernet
     clean_hash = str(db_hash or "").strip()
     if not clean_hash:
         raise ValueError("KeePassXC database hash is required")
@@ -331,6 +367,8 @@ def enable_keepassxc_vault(db_hash: str) -> dict:
 
     with _KXC_KEY_LOCK:
         _kxc_cached_key = (clean_hash, key)
+        _kxc_cached_fernet = None
+        _local_cached_fernet = None
 
     for acc in existing_accounts:
         acc_meta = acc.get("meta") if isinstance(acc, dict) else None
@@ -422,71 +460,105 @@ def decrypt_data(data: bytes) -> bytes:
 
 
 def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(_database_path(), timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS social_accounts (
-            account_id TEXT PRIMARY KEY,
-            platform TEXT NOT NULL,
-            metadata_json TEXT NOT NULL,
-            encrypted_secrets BLOB NOT NULL,
-            updated_at INTEGER NOT NULL
+    db_path = _database_path()
+    try:
+        st = db_path.stat()
+        if st.st_size > 0 and (db_path, st.st_ino) in _INITIALIZED_ACCOUNT_DBS:
+            conn = sqlite3.connect(db_path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            return conn
+    except OSError:
+        pass
+
+    with _ACCOUNT_DB_INIT_LOCK:
+        try:
+            st = db_path.stat()
+            if st.st_size > 0 and (db_path, st.st_ino) in _INITIALIZED_ACCOUNT_DBS:
+                conn = sqlite3.connect(db_path, timeout=10)
+                conn.row_factory = sqlite3.Row
+                return conn
+        except OSError:
+            pass
+
+        conn = sqlite3.connect(db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS social_accounts (
+                account_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                encrypted_secrets BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS social_drafts (
-            draft_id TEXT PRIMARY KEY,
-            encrypted_draft BLOB NOT NULL,
-            updated_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS social_drafts (
+                draft_id TEXT PRIMARY KEY,
+                encrypted_draft BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS social_draft_deletions (
-            draft_id TEXT PRIMARY KEY,
-            deleted_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS social_draft_deletions (
+                draft_id TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS social_linked_posts (
-            canonical_id TEXT PRIMARY KEY,
-            encrypted_record BLOB NOT NULL,
-            updated_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS social_linked_posts (
+                canonical_id TEXT PRIMARY KEY,
+                encrypted_record BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS social_linked_post_deletions (
-            canonical_id TEXT PRIMARY KEY,
-            deleted_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS social_linked_post_deletions (
+                canonical_id TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS browser_bookmarks (
-            bookmark_id TEXT PRIMARY KEY,
-            encrypted_bookmark BLOB NOT NULL,
-            updated_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS browser_bookmarks (
+                bookmark_id TEXT PRIMARY KEY,
+                encrypted_bookmark BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS browser_bookmark_deletions (
-            bookmark_id TEXT PRIMARY KEY,
-            deleted_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS browser_bookmark_deletions (
+                bookmark_id TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    return conn
+        if conn.in_transaction:
+            conn.commit()
+        row = conn.execute("PRAGMA freelist_count").fetchone()
+        if row is not None and int(row[0]) > 500:
+            try:
+                conn.execute("VACUUM")
+            except sqlite3.OperationalError:
+                pass
+        try:
+            st = db_path.stat()
+            if st.st_size > 0:
+                _INITIALIZED_ACCOUNT_DBS.add((db_path, st.st_ino))
+        except OSError:
+            pass
+        return conn
 
 
 def list_social_accounts() -> list[dict]:

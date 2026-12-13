@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from collections.abc import Collection
 from contextlib import closing
@@ -15,6 +16,8 @@ from shell.vault import social_vault
 from shell.vault.social_vault import VaultLockedError, decrypt_data, encrypt_data
 
 _UNSET = object()
+_CODEX_DB_INIT_LOCK = threading.Lock()
+_INITIALIZED_CODEX_DBS: set[tuple[Path, int]] = set()
 
 
 def _database_path() -> Path:
@@ -39,46 +42,80 @@ def _connect_readonly_if_exists() -> sqlite3.Connection | None:
 
 def _connect() -> sqlite3.Connection:
     require_unlocked()
-    conn = sqlite3.connect(_database_path(), timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS codex_entries (
-            id TEXT PRIMARY KEY,
-            kind TEXT NOT NULL,
-            domain TEXT NOT NULL,
-            parent_id TEXT,
-            updated_at INTEGER NOT NULL,
-            encrypted_blob BLOB NOT NULL
+    db_path = _database_path()
+    try:
+        st = db_path.stat()
+        if st.st_size > 0 and (db_path, st.st_ino) in _INITIALIZED_CODEX_DBS:
+            conn = sqlite3.connect(db_path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            return conn
+    except OSError:
+        pass
+
+    with _CODEX_DB_INIT_LOCK:
+        try:
+            st = db_path.stat()
+            if st.st_size > 0 and (db_path, st.st_ino) in _INITIALIZED_CODEX_DBS:
+                conn = sqlite3.connect(db_path, timeout=10)
+                conn.row_factory = sqlite3.Row
+                return conn
+        except OSError:
+            pass
+
+        conn = sqlite3.connect(db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS codex_entries (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                parent_id TEXT,
+                updated_at INTEGER NOT NULL,
+                encrypted_blob BLOB NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS codex_deletions (
-            id TEXT PRIMARY KEY,
-            deleted_at INTEGER NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS codex_deletions (
+                id TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS codex_crdt_updates (
-            doc_id TEXT NOT NULL,
-            channel TEXT NOT NULL,
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            updated_at INTEGER NOT NULL,
-            encrypted_blob BLOB NOT NULL
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS codex_crdt_updates (
+                doc_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                updated_at INTEGER NOT NULL,
+                encrypted_blob BLOB NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_codex_crdt_doc_chan_seq
-        ON codex_crdt_updates (doc_id, channel, seq)
-        """
-    )
-    return conn
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_codex_crdt_doc_chan_seq
+            ON codex_crdt_updates (doc_id, channel, seq)
+            """
+        )
+        if conn.in_transaction:
+            conn.commit()
+        row = conn.execute("PRAGMA freelist_count").fetchone()
+        if row is not None and int(row[0]) > 500:
+            try:
+                conn.execute("VACUUM")
+            except sqlite3.OperationalError:
+                pass
+        try:
+            st = db_path.stat()
+            if st.st_size > 0:
+                _INITIALIZED_CODEX_DBS.add((db_path, st.st_ino))
+        except OSError:
+            pass
+        return conn
 
 
 def _decrypt_entry_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -211,6 +248,21 @@ def list_entry_headers(
         }
         for r in rows
     ]
+
+
+def iter_raw_entry_blobs() -> list[tuple[str, bytes]]:
+    """Return (id, encrypted_blob) pairs for all codex_entries in one read-only query."""
+    conn = _connect_readonly_if_exists()
+    if conn is None:
+        return []
+    try:
+        with closing(conn):
+            rows = conn.execute(
+                "SELECT id, encrypted_blob FROM codex_entries ORDER BY updated_at DESC, id ASC"
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [(str(r["id"]), bytes(r["encrypted_blob"])) for r in rows]
 
 
 def raw_entry_blob(entry_id: str) -> bytes | None:
@@ -362,6 +414,7 @@ __all__ = [
     "get_entry",
     "has_entry",
     "is_deleted",
+    "iter_raw_entry_blobs",
     "list_crdt_updates",
     "list_deletions",
     "list_entries",

@@ -94,12 +94,14 @@ def _sync_unlocked_vault_master_key(
     password: str,
     previous_vault_path: Path | None = None,
     previous_password: str = "",
+    skip_donor_lookup: bool = False,
 ) -> None:
-    bridge.ensure_vault_master_key(
-        password=password,
-        previous_vault_path=previous_vault_path,
-        previous_password=previous_password,
-    )
+    if not skip_donor_lookup:
+        bridge.ensure_vault_master_key(
+            password=password,
+            previous_vault_path=previous_vault_path,
+            previous_password=previous_password,
+        )
     db_hash, _ver = bridge.get_database_hash()
     social_vault.enable_keepassxc_vault(db_hash)
 
@@ -165,7 +167,10 @@ def _recover_donor_encrypted_files(
 ) -> int:
     try:
         import sanctuary.variables.settings as vs
-        from sanctuary.utils.session_data import reencrypt_with_donor_keys
+        from sanctuary.utils.session_data import find_undecryptable_files, reencrypt_with_donor_keys
+
+        if not find_undecryptable_files(vs.PROGRAMS_DIR):
+            return 0
 
         active_resolved = bridge.vault_path().expanduser().resolve()
         candidates: list[Path] = []
@@ -357,16 +362,18 @@ def open_kdbx_file():
     bridge = get_keepassxc_bridge()
     prev_path = bridge.vault_path()
     carry_secret = ""
+    was_unlocked = bridge.is_unlocked()
+    donors_checked = False
 
     try:
-        target_secret = bridge.extract_master_key_from_file(file_path, password)
+        target_secret, predecrypted = bridge.decrypt_file_with_master_key(file_path, password)
     except KeePassXCAuthError as exc:
         return jsonify({"error": str(exc), "auth_failed": True}), 401
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
     if social_vault.is_keepassxc_vault_enabled() and not target_secret:
-        if bridge.is_unlocked():
+        if was_unlocked:
             try:
                 entries = bridge.get_logins(VAULT_MASTER_KEY_URL)
                 for ent in entries:
@@ -378,6 +385,7 @@ def open_kdbx_file():
             except Exception:
                 pass
         else:
+            donors_checked = True
             target_resolved = Path(file_path).expanduser().resolve()
             donors: list[Path] = []
             for candidate in (prev_path, bridge.data_dir / "sanctuary.kdbx"):
@@ -411,11 +419,16 @@ def open_kdbx_file():
                         "Enter the master password for your previous Sanctuary vault to migrate your encryption key."
                     )
 
-    if bridge.is_unlocked():
+    if was_unlocked:
         _flush_runner_sessions()
 
     try:
-        bridge.open_existing_vault(file_path, password, carry_master_secret=carry_secret)
+        bridge.open_existing_vault(
+            file_path,
+            password,
+            carry_master_secret=carry_secret,
+            _predecrypted=predecrypted,
+        )
     except KeePassXCAuthError as exc:
         return jsonify({"error": str(exc), "auth_failed": True}), 401
     except ValueError as exc:
@@ -426,6 +439,7 @@ def open_kdbx_file():
         password=password,
         previous_vault_path=prev_path,
         previous_password=prev_pw,
+        skip_donor_lookup=bool(target_secret or carry_secret or donors_checked),
     )
     if social_vault.is_keepassxc_vault_enabled():
         social_vault._fernet()

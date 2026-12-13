@@ -788,6 +788,7 @@ class InAppKeePassVault:
         self._lock = threading.RLock()
         self._composite_key: bytearray | None = None
         self._tree: etree._Element | None = None
+        self._cached_db_hash: str = ""
         self._preserved_inner_binaries: list[tuple[int, bytes]] = []
         self._loaded_stat: tuple[int, int] | None = None
         self._version = "KDBX 4.0"
@@ -823,6 +824,7 @@ class InAppKeePassVault:
             raw = self.vault_path().read_bytes()
             tree, binaries = Kdbx4Codec.decrypt(raw, bytes(self._composite_key))
             self._tree = tree
+            self._cached_db_hash = ""
             self._preserved_inner_binaries = binaries
             self._loaded_stat = cur_stat
         except Exception:
@@ -847,14 +849,22 @@ class InAppKeePassVault:
         return self._tree, self._composite_key
 
     def _compute_db_hash(self, tree: etree._Element) -> str:
+        if tree is self._tree and self._cached_db_hash:
+            return self._cached_db_hash
         root_group = tree.find("./Root/Group")
         uuid_b64 = root_group.findtext("UUID") if root_group is not None else ""
         if uuid_b64:
             try:
-                return hashlib.sha256(_b64d(uuid_b64)).hexdigest()
+                digest = hashlib.sha256(_b64d(uuid_b64)).hexdigest()
+                if tree is self._tree:
+                    self._cached_db_hash = digest
+                return digest
             except Exception:
                 pass
-        return hashlib.sha256(b"lm-sanctuary-kdbx4").hexdigest()
+        digest = hashlib.sha256(b"lm-sanctuary-kdbx4").hexdigest()
+        if tree is self._tree:
+            self._cached_db_hash = digest
+        return digest
 
     def _recycle_bin_uuid_b64(self, tree: etree._Element) -> str:
         return (tree.findtext("./Meta/RecycleBinUUID") or "").strip()
@@ -911,6 +921,7 @@ class InAppKeePassVault:
                 raise ValueError("Vault already exists. Unlock it instead.")
             ckey = composite_key_from_password(password)
             self._tree = _build_default_tree(db_name=db_name)
+            self._cached_db_hash = ""
             self._composite_key = bytearray(ckey)
             self._preserved_inner_binaries = []
             self._save_locked_tree()
@@ -934,6 +945,7 @@ class InAppKeePassVault:
                     self._composite_key[i] = 0
             self._composite_key = bytearray(ckey)
             self._tree = tree
+            self._cached_db_hash = ""
             self._preserved_inner_binaries = binaries
             self._loaded_stat = self._stat_vault()
             if self._on_unlock_callback:
@@ -948,6 +960,7 @@ class InAppKeePassVault:
         file_path: str | Path,
         password: str,
         carry_master_secret: str = "",
+        _predecrypted: tuple[etree._Element, list[tuple[int, bytes]]] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             clean_path = str(file_path or "").strip()
@@ -957,7 +970,10 @@ class InAppKeePassVault:
             if not target.is_file() or not target.name.lower().endswith(".kdbx"):
                 raise ValueError("Select a valid existing .kdbx file.")
             ckey = composite_key_from_password(password)
-            tree, binaries = Kdbx4Codec.decrypt(target.read_bytes(), ckey)
+            if _predecrypted is not None:
+                tree, binaries = _predecrypted
+            else:
+                tree, binaries = Kdbx4Codec.decrypt(target.read_bytes(), ckey)
 
             self.data_dir.mkdir(parents=True, exist_ok=True)
             default_target = (self.data_dir / "sanctuary.kdbx").resolve()
@@ -972,6 +988,7 @@ class InAppKeePassVault:
                     self._composite_key[i] = 0
             self._composite_key = bytearray(ckey)
             self._tree = tree
+            self._cached_db_hash = ""
             self._preserved_inner_binaries = binaries
             self._loaded_stat = self._stat_vault()
 
@@ -1006,13 +1023,19 @@ class InAppKeePassVault:
                 fallback = secret
         return fallback
 
-    def extract_master_key_from_file(self, file_path: str | Path, password: str) -> str:
+    def decrypt_file_with_master_key(
+        self, file_path: str | Path, password: str
+    ) -> tuple[str, tuple[etree._Element, list[tuple[int, bytes]]]]:
         target = Path(file_path).expanduser().resolve()
         if not target.is_file() or not target.name.lower().endswith(".kdbx"):
             raise ValueError("Select a valid existing .kdbx file.")
         raw = target.read_bytes()
-        tree, _binaries = Kdbx4Codec.decrypt(raw, composite_key_from_password(password))
-        return self._extract_master_key_from_tree(tree)
+        tree, binaries = Kdbx4Codec.decrypt(raw, composite_key_from_password(password))
+        return self._extract_master_key_from_tree(tree), (tree, binaries)
+
+    def extract_master_key_from_file(self, file_path: str | Path, password: str) -> str:
+        secret, _ = self.decrypt_file_with_master_key(file_path, password)
+        return secret
 
     def ensure_vault_master_key(
         self,
@@ -1076,6 +1099,7 @@ class InAppKeePassVault:
                     self._composite_key[i] = 0
             self._composite_key = None
             self._tree = None
+            self._cached_db_hash = ""
             self._preserved_inner_binaries = []
             self._loaded_stat = None
         if self._on_lock_callback:
@@ -1177,6 +1201,16 @@ class InAppKeePassVault:
             if not resolved_title:
                 parsed = urlparse(clean_url)
                 resolved_title = parsed.hostname or clean_login or "Login"
+
+            if target_entry is not None:
+                existing_fields = _entry_strings(target_entry)
+                if (
+                    existing_fields.get("Title", "") == resolved_title
+                    and existing_fields.get("UserName", "") == clean_login
+                    and existing_fields.get("Password", "") == str(password or "")
+                    and existing_fields.get("URL", "") == clean_url
+                ):
+                    return {"uuid": clean_uuid, "hash": self._compute_db_hash(tree)}
 
             _set_entry_string(target_entry, "Title", resolved_title, protect=False)
             _set_entry_string(target_entry, "UserName", clean_login, protect=False)
@@ -1503,6 +1537,7 @@ class InAppKeePassVault:
             if not self.is_initialized():
                 final_ckey = composite_key_from_password(master_password or import_password)
                 self._tree = imported_tree
+                self._cached_db_hash = ""
                 self._composite_key = bytearray(final_ckey)
                 self._preserved_inner_binaries = imported_bins
                 self._find_or_create_group(self._tree, "Browser Logins")

@@ -2816,9 +2816,9 @@ class OpenSourceRunner(BaseProgramRunner):
                             return
 
                     loaded_set = getattr(self, "_loaded_sessions", None)
-                    if self._has_nonempty_session(target_path):
-                        if isinstance(loaded_set, set) and session_id not in loaded_set:
-                            return
+                    is_loaded = isinstance(loaded_set, set) and session_id in loaded_set
+                    if isinstance(loaded_set, set) and not is_loaded and self._has_nonempty_session(target_path):
+                        return
 
                     memory_meta = self._get_memory_meta(session_id)
                     memory_meta.pop("unsummarized_buffer", None)
@@ -2835,7 +2835,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     }
                     if session_id in self.sessions_group_meta:
                         data["group_meta"] = self.sessions_group_meta[session_id]
-                    elif self._session_exists(target_path):
+                    elif not is_loaded and self._session_exists(target_path):
                         try:
                             existing = read_session_data(target_path)
                             if isinstance(existing, dict) and existing.get("group_meta"):

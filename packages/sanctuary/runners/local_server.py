@@ -272,7 +272,7 @@ def get_device_vram() -> tuple[int, int]:
     return 0, 0
 
 
-def resolve_runtime_profile(model_path: str) -> dict:
+def resolve_runtime_profile(model_path: str, *, already_loaded: bool = False) -> dict:
     """Programmatically derives context size, KV cache quantization, batch/ubatch sizes, GPU layer offload,
     and the conversational prompt crossover budget from GGUF metadata and physical GPU VRAM."""
     meta = read_gguf_metadata(model_path)
@@ -291,7 +291,11 @@ def resolve_runtime_profile(model_path: str) -> dict:
     else:
         margin_mib = 2048
 
-    effective_vram = min(total_vram, free_vram + 1024) if (total_vram > 0 and free_vram > 0) else total_vram
+    if total_vram > 0 and free_vram > 0:
+        headroom_base = free_vram + model_size_mib + 1024 if already_loaded else free_vram + 1024
+        effective_vram = min(total_vram, headroom_base)
+    else:
+        effective_vram = total_vram
     usable_vram = max(0, effective_vram - margin_mib) if effective_vram > 0 else 0
     vram_headroom = usable_vram - model_size_mib if total_vram > 0 else 4096
 
@@ -807,7 +811,7 @@ def start_local_server(model_key=None):
                     if val_base == target_base or val.lower() == model_key.lower():
                         _current_model = model_key
                         if not os.getenv("LOCAL_CHAT_BUDGET") or os.getenv("LOCAL_CONTEXT", "auto") == "auto":
-                            prof = resolve_runtime_profile(model_path)
+                            prof = resolve_runtime_profile(model_path, already_loaded=True)
                             os.environ["LOCAL_CONTEXT"] = prof["context_size"]
                             os.environ["LOCAL_CHAT_BUDGET"] = prof["chat_budget"]
                         return True, "Online (already running)"
