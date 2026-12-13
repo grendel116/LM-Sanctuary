@@ -87,6 +87,36 @@ def _resolve_real_git_index(cwd: str) -> Path | None:
     return cand if cand.is_absolute() else (Path(cwd) / cand).resolve()
 
 
+def _get_head_oid(cwd: str) -> str:
+    rc, out, _ = _run_git(["rev-parse", "--verify", "HEAD"], cwd=cwd, timeout=5.0)
+    return out.decode("utf-8", errors="replace").strip() if rc == 0 else ""
+
+
+def _tree_blob_map(cwd: str, tree_oid: str, paths: list[str]) -> dict[str, str]:
+    """Return `{rel_posix_path: blob_oid}` for `paths` inside `tree_oid`."""
+    if not tree_oid or not paths:
+        return {}
+    blobs: dict[str, str] = {}
+    for start in range(0, len(paths), 200):
+        chunk = paths[start : start + 200]
+        rc, out, _ = _run_git(
+            ["ls-tree", "-r", "-z", tree_oid, "--", *chunk],
+            cwd=cwd,
+            timeout=15.0,
+        )
+        if rc != 0 or not out:
+            continue
+        for entry in out.split(b"\0"):
+            if not entry or b"\t" not in entry:
+                continue
+            meta, raw_path = entry.split(b"\t", 1)
+            parts = meta.decode("utf-8", errors="replace").split()
+            if len(parts) >= 3:
+                rel = raw_path.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                blobs[rel] = parts[2]
+    return blobs
+
+
 def _write_worktree_tree(cwd: str) -> tuple[str, str]:
     """Snapshot `(worktree_tree_oid, staged_index_tree_oid)` without mutating `.git/index` or `HEAD`."""
     rc_idx, out_idx, _ = _run_git(["write-tree"], cwd=cwd, timeout=10.0)
@@ -293,6 +323,7 @@ def capture_workspace_checkpoint(cwd: str, *, session_id: str = "") -> dict[str,
     try:
         if _is_git_worktree(resolved_cwd):
             pre_tree, staged_tree = _write_worktree_tree(resolved_cwd)
+            head_oid = _get_head_oid(resolved_cwd)
             staging_dir = _oasis_staging_dir(resolved_cwd)
             had_staging = bool(staging_dir and staging_dir.is_dir())
             staging_digests = (
@@ -304,6 +335,7 @@ def capture_workspace_checkpoint(cwd: str, *, session_id: str = "") -> dict[str,
                 "id": ckpt_id,
                 "cwd": resolved_cwd,
                 "kind": "git",
+                "head_oid": head_oid,
                 "pre_tree": pre_tree,
                 "staged_tree": staged_tree,
                 "had_staging_dir": had_staging,
@@ -402,14 +434,32 @@ def finalize_workspace_checkpoint(
         return None
 
 
-def _apply_tree_delta(cwd_path: Path, from_tree: str, to_tree: str) -> tuple[list[str], list[str]]:
+def _apply_tree_delta(
+    cwd_path: Path,
+    from_tree: str,
+    to_tree: str,
+    *,
+    expected_current_tree: str = "",
+    protected_tree: str = "",
+) -> tuple[list[str], list[str]]:
     """Apply tree delta `from_tree -> to_tree` onto `cwd_path` via a temp index (preserving `.git/index`)."""
     cwd = str(cwd_path)
     diffs = _diff_git_trees(cwd, from_tree, to_tree)
+    cand_paths = [rel_path for _, rel_path in diffs]
+    live_tree = expected_current_tree or from_tree
+    cur_blobs = _tree_blob_map(cwd, live_tree, cand_paths) if (expected_current_tree or protected_tree) else {}
+    from_blobs = _tree_blob_map(cwd, from_tree, cand_paths) if expected_current_tree else cur_blobs
+    prot_blobs = _tree_blob_map(cwd, protected_tree, cand_paths) if protected_tree else {}
+
     updated: list[str] = []
     removed: list[str] = []
     to_checkout: list[str] = []
     for status, rel_path in diffs:
+        # Skip paths altered externally after finalize or committed at a newer HEAD.
+        if expected_current_tree and cur_blobs.get(rel_path) != from_blobs.get(rel_path):
+            continue
+        if protected_tree and cur_blobs.get(rel_path) == prot_blobs.get(rel_path):
+            continue
         target = (cwd_path / rel_path).resolve()
         if cwd_path not in target.parents:
             continue
@@ -476,20 +526,40 @@ def restore_workspace_checkpoint(
             pre_tree = str(ckpt.get("pre_tree") or "").strip()
             rc_cat, _, _ = _run_git(["cat-file", "-e", f"{pre_tree}^{{tree}}"], cwd=cwd, timeout=5.0)
             if pre_tree and rc_cat == 0:
-                if mid_turn or not ckpt.get("post_tree"):
-                    after_tree, _ = _write_worktree_tree(cwd)
+                cur_head = _get_head_oid(cwd)
+                ckpt_head = str(ckpt.get("head_oid") or "").strip()
+                cur_worktree_tree, _ = _write_worktree_tree(cwd)
+                prot_tree = ""
+                if cur_head and ckpt_head != cur_head:
+                    rc_ht, out_ht, _ = _run_git(["rev-parse", f"{cur_head}^{{tree}}"], cwd=cwd, timeout=5.0)
+                    if rc_ht == 0:
+                        prot_tree = out_ht.decode("utf-8", errors="replace").strip()
+                if not mid_turn and ckpt.get("post_tree"):
+                    delta_restored, delta_removed = _apply_tree_delta(
+                        cwd_path,
+                        str(ckpt["post_tree"]),
+                        pre_tree,
+                        expected_current_tree=cur_worktree_tree,
+                        protected_tree=prot_tree,
+                    )
                 else:
-                    after_tree = str(ckpt["post_tree"])
-                delta_restored, delta_removed = _apply_tree_delta(cwd_path, after_tree, pre_tree)
+                    delta_restored, delta_removed = _apply_tree_delta(
+                        cwd_path,
+                        cur_worktree_tree,
+                        pre_tree,
+                        protected_tree=prot_tree,
+                    )
                 restored.extend(delta_restored)
                 removed.extend(delta_removed)
 
+                rolled_paths = [*delta_restored, *delta_removed]
                 staged_tree = str(ckpt.get("staged_tree") or "").strip()
-                if staged_tree:
-                    rc_cur, out_cur, _ = _run_git(["write-tree"], cwd=cwd, timeout=10.0)
-                    cur_staged = out_cur.decode("utf-8", errors="replace").strip() if rc_cur == 0 else ""
-                    if cur_staged and cur_staged != staged_tree:
-                        _run_git(["read-tree", staged_tree], cwd=cwd, timeout=10.0)
+                if rolled_paths and staged_tree:
+                    same_head = bool(ckpt_head and cur_head and cur_head == ckpt_head)
+                    target_tree = staged_tree if same_head else (cur_head or staged_tree)
+                    for start in range(0, len(rolled_paths), 200):
+                        chunk = rolled_paths[start : start + 200]
+                        _run_git(["reset", "-q", target_tree, "--", *chunk], cwd=cwd, timeout=10.0)
 
             staging_dir = _oasis_staging_dir(cwd)
             should_check_staging = mid_turn or bool(ckpt.get("staging_changed"))

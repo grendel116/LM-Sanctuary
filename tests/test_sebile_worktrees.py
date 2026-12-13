@@ -201,3 +201,60 @@ def test_app_close_merges_and_deleted_turn_rollback_preserves_user_dirty_files(
 def test_invalid_worktree_task_ids_rejected(tmp_path: Path, bad_id: str) -> None:
     with pytest.raises(ValueError):
         WorktreeSandbox(bad_id, repo_dir=tmp_path)
+
+
+def test_checkpoint_rollback_preserves_subsequent_external_commits_and_git_index(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+
+    # 1. Finalized checkpoint rollback after an external git commit advances HEAD.
+    ckpt_fin = worktrees.capture_workspace_checkpoint(str(repo), session_id="ext_fin")
+    assert ckpt_fin is not None and ckpt_fin.get("head_oid")
+    (repo / "turn_only.py").write_text("TURN_ONLY = 1\n", encoding="utf-8")
+    (repo / "shared.py").write_text("TURN_SHARED = 1\n", encoding="utf-8")
+    final_ckpt = worktrees.finalize_workspace_checkpoint(ckpt_fin)
+    assert final_ckpt is not None
+
+    # Simulate Antigravity making changes + committing those paths to HEAD after the turn ended.
+    (repo / "shared.py").write_text("ANTIGRAVITY_COMMIT = 2\n", encoding="utf-8")
+    (repo / "victim.py").unlink()
+    (repo / "ext_added.py").write_text("EXT = True\n", encoding="utf-8")
+    _git(repo, "add", "shared.py", "victim.py", "ext_added.py")
+    _git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "external work")
+
+    rb_fin = worktrees.restore_workspace_checkpoint(final_ckpt, mid_turn=False)
+    assert rb_fin is not None
+    assert not (repo / "turn_only.py").exists()
+    assert (repo / "shared.py").read_text(encoding="utf-8") == "ANTIGRAVITY_COMMIT = 2\n"
+    assert not (repo / "victim.py").exists()
+    assert (repo / "ext_added.py").read_text(encoding="utf-8") == "EXT = True\n"
+    assert _git(repo, "status", "--porcelain") == ""
+
+    # 1b. If an external commit committed everything the turn produced, rollback is a clean no-op.
+    ckpt_committed = worktrees.capture_workspace_checkpoint(str(repo), session_id="ext_all")
+    assert ckpt_committed is not None
+    (repo / "committed_turn.py").write_text("COMMITTED = 1\n", encoding="utf-8")
+    fin_committed = worktrees.finalize_workspace_checkpoint(ckpt_committed)
+    assert fin_committed is not None
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "commit all")
+    assert worktrees.restore_workspace_checkpoint(fin_committed, mid_turn=False) is None
+    assert (repo / "committed_turn.py").read_text(encoding="utf-8") == "COMMITTED = 1\n"
+    assert _git(repo, "status", "--porcelain") == ""
+
+    # 2. Mid-turn checkpoint rollback when an external commit landed while the turn was open.
+    ckpt_mid = worktrees.capture_workspace_checkpoint(str(repo), session_id="ext_mid")
+    assert ckpt_mid is not None
+    (repo / "turn_uncommitted.py").write_text("UNCOMMITTED_TURN = 1\n", encoding="utf-8")
+    (repo / "shared.py").write_text("UNCOMMITTED_SHARED = 1\n", encoding="utf-8")
+
+    # External commit touches a separate tracked file + adds a new file, advancing HEAD.
+    (repo / "ext_mid_file.py").write_text("MID_EXT = True\n", encoding="utf-8")
+    _git(repo, "add", "ext_mid_file.py")
+    _git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "external mid-turn commit")
+
+    rb_mid = worktrees.restore_workspace_checkpoint(ckpt_mid, mid_turn=True)
+    assert rb_mid is not None
+    assert not (repo / "turn_uncommitted.py").exists()
+    assert (repo / "shared.py").read_text(encoding="utf-8") == "ANTIGRAVITY_COMMIT = 2\n"
+    assert (repo / "ext_mid_file.py").read_text(encoding="utf-8") == "MID_EXT = True\n"
+    assert _git(repo, "status", "--porcelain") == ""
