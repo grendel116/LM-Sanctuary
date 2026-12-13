@@ -1153,7 +1153,12 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
     had_reasoning = False
     usage_data: dict[str, Any] = {}
 
-    for raw_line in resp.iter_lines(decode_unicode=True):
+    try:
+        resp.encoding = "utf-8"
+    except Exception:
+        pass
+
+    for raw_line in resp.iter_lines(decode_unicode=False):
         if raw_line is None:
             continue
         line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
@@ -1320,6 +1325,7 @@ def chat_completion_step(
     timeout: float = 60.0,
     base_url: str | None = None,
     api_key: str | None = None,
+    logit_bias: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Execute a `/v1/chat/completions` step with SSE streaming, returning content, tool_calls, and token usage."""
     clean_tier = (tier or "fast").strip().lower()
@@ -1454,6 +1460,9 @@ def chat_completion_step(
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice
 
+    if logit_bias and is_local_endpoint(eff_base):
+        payload["logit_bias"] = logit_bias
+
     if skill_record and supports_coop_extensions(eff_base) and not sensitive and cfg["routing_policy"] != "private_tee":
         try:
             synced_slug = sync_skill(skill_record, timeout=6.0)
@@ -1490,6 +1499,13 @@ def chat_completion_step(
                 raise RuntimeError(
                     f"POST {endpoint_url} HTTP {resp.status_code} (model={chosen_model}): {resp.text[:400]}"
                 )
+
+            raw_enc = getattr(resp, "encoding", None)
+            if not raw_enc or str(raw_enc).lower() in ("iso-8859-1", "latin-1", "latin1"):
+                try:
+                    resp.encoding = "utf-8"
+                except Exception:
+                    pass
 
             ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type") or "").lower()
             if ctype.startswith("text/event-stream"):

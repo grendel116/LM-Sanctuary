@@ -28,6 +28,7 @@ from oasis import slm_sidecar
 from sanctuary.tools import journals, lorebook
 from sanctuary.utils.session_data import write_session_data
 from shell.codex import codex_bp, codex_graph, unregister_adapter_provider, vault_store
+from shell.codex.routes import invalidate_codex_cache, register_adapter_provider
 from shell.codex.adapters import (
     BrowserAdapter,
     FediverseAdapter,
@@ -35,7 +36,6 @@ from shell.codex.adapters import (
     SanctuaryAdapter,
     register_all_adapters,
 )
-from shell.codex.routes import register_adapter_provider
 from shell.vault import social_vault
 
 
@@ -378,6 +378,61 @@ class CodexAdaptersTestCase(unittest.TestCase):
         codex_graph.clear()
         with patch("shell.codex.vault_store.require_unlocked", side_effect=social_vault.VaultLockedError("locked")):
             self.assertEqual(slm_sidecar._codex_world_lore_snippet("cell_sanctuary_pool", "program:sebile"), "")
+
+    def test_program_card_block_sync_and_newer_disk_card_precedence(self) -> None:
+        import time
+
+        prog_dir = self.programs_dir / "aria"
+        prog_dir.mkdir(parents=True, exist_ok=True)
+        card_path = prog_dir / "aria.json"
+        card_path.write_text(
+            json.dumps({
+                "spec": "chara_card_v3",
+                "data": {
+                    "name": "Aria",
+                    "description": "Keeper of archives.",
+                    "personality": "Warm",
+                    "scenario": " Quiet hall.",
+                    "first_mes": "Hey there.",
+                    "system_prompt": "Old response style.",
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 1. Editing the system_prompt block via PUT syncs disk JSON, stored vault payload, and response
+        entry = self.client.get("/api/codex/entries/codex:program_card:aria").get_json()["entry"]
+        for blk in entry["blocks"]:
+            if blk.get("id") == "system_prompt":
+                blk["text"] = "Casual contractions: I'm, That's."
+        put_res = self.client.put("/api/codex/entries/codex:program_card:aria", json={"entry": entry})
+        self.assertEqual(put_res.status_code, 200)
+        put_entry = put_res.get_json()["entry"]
+        self.assertEqual(put_entry["payload"]["system_prompt"], "Casual contractions: I'm, That's.")
+        stored = vault_store.get_entry("codex:program_card:aria")
+        self.assertEqual(stored["payload"]["system_prompt"], "Casual contractions: I'm, That's.")
+        disk_raw = json.loads(card_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk_raw["data"]["system_prompt"], "Casual contractions: I'm, That's.")
+
+        # 2. When disk JSON is newer than vault updated_at, GET surfaces disk prompt while keeping Codex metadata
+        stale_vault = dict(stored)
+        stale_vault["properties"] = {"custom_flag": True}
+        stale_vault["payload"] = {**stored["payload"], "system_prompt": "Stale vault prompt.", "tabs": [{"id": "custom_tab"}]}
+        stale_vault["updated_at"] = 1_000_000
+        vault_store.put_entry(stale_vault)
+
+        disk_raw["data"]["system_prompt"] = "Disk edited prompt."
+        card_path.write_text(json.dumps(disk_raw), encoding="utf-8")
+        future_ts = time.time() + 10.0
+        os.utime(card_path, (future_ts, future_ts))
+        invalidate_codex_cache()
+
+        merged = self.client.get("/api/codex/entries/codex:program_card:aria").get_json()["entry"]
+        self.assertEqual(merged["payload"]["system_prompt"], "Disk edited prompt.")
+        sys_blk = next(b for b in merged["blocks"] if b.get("id") == "system_prompt")
+        self.assertEqual(sys_blk["text"], "Disk edited prompt.")
+        self.assertTrue(merged["properties"].get("custom_flag"))
+        self.assertEqual(merged["payload"].get("tabs"), [{"id": "custom_tab"}])
 
 
 if __name__ == "__main__":

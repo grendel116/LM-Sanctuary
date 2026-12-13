@@ -322,8 +322,10 @@ def generate_llama_cli_args(gguf_path: str = None, bias_weight: float = None) ->
         return []
 
     sign_str = "" if bias_weight < 0 else "+"
-    bias_str = ",".join(f"{t_id}{sign_str}{bias_weight}" for t_id in sorted(token_ids))
-    return ["--logit-bias", bias_str]
+    args: list[str] = []
+    for t_id in sorted(token_ids):
+        args.extend(["--logit-bias", f"{t_id}{sign_str}{bias_weight}"])
+    return args
 
 _PARAGRAPH_SPLIT_RE = re.compile(r'(\n+)')
 _NARRATION_OR_CODE_RE = re.compile(

@@ -232,6 +232,42 @@ class ProgramGenerationAndStoryModeTests(unittest.TestCase):
             last_user_normal = [m for m in msgs_normal if m.get("role") == "user"][-1]["content"]
             self.assertNotIn("STORY MODE REMINDER", last_user_normal)
 
+    def test_normal_formatting_defers_voice_to_response_instructions_without_short_word_override(self):
+        normal_fmt = program_config.get_message_formatting(False)
+        self.assertIn("RESPONSE INSTRUCTIONS", normal_fmt)
+        self.assertNotIn("short words, literal language, and simple sentences", normal_fmt)
+        self.assertIn("dialectical reasoning", normal_fmt)
+        self.assertIn("Use plain text without quotation marks", normal_fmt)
+
+    def test_post_injection_reinforces_session_owner_response_instructions_without_short_word_reminder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _TestRunner(tmp)
+            sid = "s_voice"
+            runner.sessions_program[sid] = "yuki"
+            runner.sessions_history[sid] = [
+                {"id": "first_mes_1", "role": "program", "text": "Hi."},
+                {"id": "usr_1", "role": "user", "text": "How's your morning?"},
+            ]
+            cards = {
+                "yuki": {"name": "Yuki", "system_prompt": "Keep casual contractions like I'm and That's."},
+                "sebile": {"name": "Sebile", "system_prompt": "Wrong owner"},
+            }
+            with (
+                patch("sebile.runner.get_active_program", return_value="sebile"),
+                patch("sanctuary.core.program_config._load_card_data", side_effect=lambda pid: cards[pid]),
+                patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+                patch("sanctuary.tools.lorebook.get_active_lore", return_value=([], [])),
+                patch("sanctuary.tools.journals.match_journals", return_value=[]),
+                patch("sebile.skill_retriever.retrieve_matched_skill_records", return_value=[]),
+            ):
+                msgs = OsHistoryAdapter(runner, sid, None, None, None).get_openai_messages("System prompt", "")
+            last_user = [m for m in msgs if m.get("role") == "user"][-1]["content"]
+            self.assertIn("# RESPONSE INSTRUCTIONS (FOLLOW STRICTLY)", last_user)
+            self.assertIn("Keep casual contractions like I'm and That's.", last_user)
+            self.assertNotIn("Wrong owner", last_user)
+            self.assertIn("[FORMAT REMINDER:", last_user)
+            self.assertNotIn("short words, literal language, and simple sentences", last_user)
+
 
 if __name__ == "__main__":
     unittest.main()

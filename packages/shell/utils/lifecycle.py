@@ -270,7 +270,7 @@ def shutdown():
     try:
         from sebile import worktrees as sebile_worktrees
 
-        sebile_worktrees.close_active_worktrees()
+        sebile_worktrees.close_active_worktrees(allow_merge=False)
     except Exception:
         pass
 

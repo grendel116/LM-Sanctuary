@@ -876,8 +876,11 @@ class HarnessGearingTests(unittest.TestCase):
         base_url = f"http://127.0.0.1:{srv.server_port}/v1"
 
         try:
-            with patch("oasis.routes.oasis.compile_world", return_value={"ok": True}):
-                # 1. Mid-turn Stop + rollback_cancelled_session reverts all turn mutations preserving pre-existing dirty/staged/untracked files
+            with (
+                patch("oasis.routes.oasis.compile_world", return_value={"ok": True}),
+                patch("sanctuary.adapters.vram_orchestrator.start_llm", return_value=True),
+            ):
+                # 1. Mid-turn Stop + rollback_cancelled_session discards temp state without reverting workspace files or staged index
                 ckpt_box = {"ckpt": worktrees.capture_workspace_checkpoint(str(repo), session_id="rb_stop_sess")}
                 payload = ProgramPayload(
                     id="sebile",
@@ -906,13 +909,12 @@ class HarnessGearingTests(unittest.TestCase):
                     with sebile_runner._ACTIVE_RUNS_LOCK:
                         sebile_runner._ACTIVE_RUNS.pop("rb_stop_sess", None)
 
-                self.assertIsNotNone(rb_summary)
-                self.assertTrue(rb_summary["oasis_restored"])
-                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 1\n")
-                self.assertEqual(victim_py.read_text(encoding="utf-8"), "KEEP = True\n")
-                self.assertFalse((repo / "created_by_turn.py").exists())
-                self.assertFalse((staging_dir / "records" / "objects" / "new.yaml").exists())
-                self.assertEqual(pre_oasis.read_text(encoding="utf-8"), "editor_id: staging:item_pre\n")
+                self.assertIsNone(rb_summary)
+                self.assertIsNone(ckpt_box["ckpt"])
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 999\n")
+                self.assertTrue((repo / "created_by_turn.py").is_file())
+                self.assertFalse(victim_py.exists())
+                self.assertTrue((staging_dir / "records" / "objects" / "new.yaml").is_file())
                 self.assertEqual(dirty_user_py.read_text(encoding="utf-8"), "USER_WIP = 42\n")
                 self.assertEqual(user_notes.read_text(encoding="utf-8"), "keep my notes\n")
                 staged_diff = subprocess.run(
@@ -923,8 +925,8 @@ class HarnessGearingTests(unittest.TestCase):
                 ).stdout.strip()
                 self.assertEqual(staged_diff, "staged.py")
 
-                # 2. Completed coding turn persists checkpoint; deleting earlier turn leaves work intact,
-                #    deleting latest coding turn rolls back files + coding_meta.
+                # 2. Deleting turns never reverts workspace files or staged index, while cleaning coding_meta / stale checkpoint metadata
+                app_py.write_text("BASE = 1\n", encoding="utf-8")
                 scenario["mode"] = "complete_turn"
                 scenario["step"] = 0
                 del_ckpt = worktrees.capture_workspace_checkpoint(str(repo), session_id="rb_del_sess")
@@ -976,12 +978,9 @@ class HarnessGearingTests(unittest.TestCase):
                 self.assertTrue((repo / "added.py").is_file())
 
                 self.assertTrue(asyncio.run(runner.delete_message_at("rb_del_sess", "prgm_latest", save=False)))
-                del_rb = runner.pop_last_delete_rollback("rb_del_sess")
-                self.assertIsNotNone(del_rb)
-                self.assertIn("app.py", del_rb["restored"])
-                self.assertIn("added.py", del_rb["removed"])
-                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 1\n")
-                self.assertFalse((repo / "added.py").exists())
+                self.assertIsNone(runner.pop_last_delete_rollback("rb_del_sess"))
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 77\n")
+                self.assertTrue((repo / "added.py").is_file())
                 self.assertEqual(dirty_user_py.read_text(encoding="utf-8"), "USER_WIP = 42\n")
                 self.assertEqual(
                     runner.sessions_memory_state["rb_del_sess"]["last_coding_turn"]["objective"],

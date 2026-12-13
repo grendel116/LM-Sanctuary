@@ -555,9 +555,34 @@ class SanctuaryAdapter:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_path, card_path)
+            new_payload = dict(payload)
+            for field in ("name", "description", "personality", "scenario", "first_mes", "system_prompt", "post_history_instructions"):
+                if field in target:
+                    new_payload[field] = target[field]
+            if "story_mode" in target:
+                new_payload["story_mode"] = bool(target["story_mode"])
+            new_updated_at = int(os.path.getmtime(card_path) * 1000)
+            new_title = str(target.get("name") or entry.get("title") or prog_id)
+            if (
+                new_payload != payload
+                or entry.get("title") != new_title
+                or int(entry.get("updated_at") or 0) != new_updated_at
+            ):
+                synced = dict(entry)
+                synced["title"] = new_title
+                synced["payload"] = new_payload
+                synced["updated_at"] = new_updated_at
+                try:
+                    vault_store.put_entry(synced)
+                except VaultLockedError:
+                    pass
             try:
+                from sanctuary import state as sanctuary_state
                 from sebile import runner as prog_runner
 
+                active_runner = getattr(sanctuary_state, "runner", None)
+                if active_runner is not None and isinstance(getattr(active_runner, "_sys_prompt_cache", None), dict):
+                    active_runner._sys_prompt_cache.clear()
                 updated_name = str(target.get("name") or "").strip()
                 if updated_name and hasattr(prog_runner, "_update_program_references"):
                     prog_runner._update_program_references(prog_id, prog_id, updated_name)

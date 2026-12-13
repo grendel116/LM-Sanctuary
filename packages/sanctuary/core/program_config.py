@@ -696,11 +696,10 @@ def get_message_formatting(story_mode: bool) -> str:
         )
     return (
         "\n\n# MESSAGE FORMAT (MANDATORY)\n"
-        "Follow this format even when character examples or other instructions use a different format.\n"
+        "Use this markdown structure for all replies, while following the character's `## RESPONSE INSTRUCTIONS` for voice, tone, and style.\n"
         "- Narration: Use *italics*, first person, and present tense for actions, expressions, and setting details.\n"
         "- Dialogue: Use plain text without quotation marks. Only use **bold** for emphasis.\n"
-        "- Style: Use short words, literal language, and simple sentences with dialectical reasoning.\n"
-        "- Dialectics: Do not use stylistic binaries or contrasts.\n"
+        "- Dialectics: Use dialectical reasoning; avoid stylistic binaries or contrasts.\n"
     )
 
 def compile_speaker_instructions(speaker_id: str, host_id: str = None, guest_ids: list = None) -> str:

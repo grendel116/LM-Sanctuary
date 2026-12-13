@@ -6,6 +6,7 @@ import asyncio
 import re
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -67,6 +68,19 @@ class BannedWordsRewriteTests(unittest.TestCase):
         fake = self._make_fake_llm("Their lives form a fabric of struggle.")
         out = asyncio.run(bw._rewrite_single_sentence(sentence, fake, None, banned_re))
         self.assertEqual(out, "Their lives form a fabric of struggle.")
+
+    def test_generate_llama_cli_args_repeats_logit_bias_flag_per_token(self):
+        with patch.object(bw, "resolve_token_ids", return_value={4560, 5224, 6463}):
+            args = bw.generate_llama_cli_args(bias_weight=-100.0)
+        self.assertEqual(
+            args,
+            [
+                "--logit-bias", "4560-100.0",
+                "--logit-bias", "5224-100.0",
+                "--logit-bias", "6463-100.0",
+            ],
+        )
+        self.assertFalse(any("," in item for item in args))
 
 
 if __name__ == "__main__":

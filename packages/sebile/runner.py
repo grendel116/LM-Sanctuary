@@ -1791,13 +1791,8 @@ class BaseProgramRunner:
             from sebile import worktrees
 
             if isinstance(checkpoint_sink.get("checkpoint"), dict):
-                rb = worktrees.restore_workspace_checkpoint(
-                    checkpoint_sink["checkpoint"],
-                    mid_turn=True,
-                )
-                if rb is not None and session_id:
-                    with _ACTIVE_RUNS_LOCK:
-                        _LAST_ROLLBACK_RESULTS[session_id] = rb
+                worktrees.discard_workspace_checkpoint(checkpoint_sink["checkpoint"])
+                checkpoint_sink["checkpoint"] = None
             _restore_coding_meta(mem_meta, pre_turn_coding_meta)
             lock = getattr(self, "_lock", None)
             if lock is not None:
@@ -1917,15 +1912,7 @@ class BaseProgramRunner:
                 ws_root_str = ""
             workdir_path = Path(ws_root_str) if (ws_root_str and os.path.isdir(ws_root_str)) else _runner_default_workdir()
 
-            if shift.tool_band == "coding" and not read_only_run:
-                try:
-                    checkpoint_sink["checkpoint"] = worktrees.capture_workspace_checkpoint(
-                        str(workdir_path),
-                        session_id=session_id,
-                    )
-                except Exception:
-                    pass
-            ckpt_box = {"ckpt": checkpoint_sink.get("checkpoint")}
+            ckpt_box = {"ckpt": None}
 
             persona_prompt = ""
             try:
@@ -1983,6 +1970,7 @@ class BaseProgramRunner:
                 coding_meta=(dict(mem_meta) if (mem_meta and is_coding_band) else {}),
                 prefetched_results=prefetched_results,
             )
+            adapter.speaker_id = speaker_id
             chat_initial_messages = adapter.get_openai_messages(
                 sys_inst=self._get_system_instructions(session_id, speaker_id=speaker_id),
                 rag_context=rag_context,
@@ -2136,16 +2124,22 @@ class BaseProgramRunner:
                     raise asyncio.CancelledError("Session cancelled by user request.")
             elif final_response_text and not final_response_text.startswith("Error:"):
                 async def _oh_rw(prompt: str, model: str = None, temperature: float = 0.4, **kwargs) -> str:
-                    if not cloud_reason:
-                        try:
-                            rw = await loop.run_in_executor(
-                                None,
-                                lambda: v1_client.chat_completion_step([{"role": "user", "content": prompt}], tier="fast"),
-                            )
-                            return self._sanitize_thinking_tags(rw.get("content", ""))
-                        except Exception:
-                            return ""
-                    return ""
+                    if session_id in cancelled_sessions:
+                        return ""
+                    rw_tier = "fast" if not cloud_reason else "local"
+                    try:
+                        rw = await loop.run_in_executor(
+                            None,
+                            lambda: v1_client.chat_completion_step(
+                                [{"role": "user", "content": prompt}],
+                                tier=rw_tier,
+                                temperature=temperature,
+                                max_tokens=int(kwargs.get("max_tokens") or 128),
+                            ),
+                        )
+                        return self._sanitize_thinking_tags(rw.get("content", ""))
+                    except Exception:
+                        return ""
 
                 final_response_text = await replace_banned_words_async(
                     text=final_response_text,
@@ -2158,12 +2152,10 @@ class BaseProgramRunner:
                 final_response_text = bot_msg["text"]
             created_bot_msg_id = bot_msg.get("id") if isinstance(bot_msg, dict) else None
             saved_meta = False
-            if isinstance(checkpoint_sink.get("checkpoint"), dict):
-                final_ckpt = dict(checkpoint_sink["checkpoint"])
-                final_ckpt["program_msg_id"] = str(created_bot_msg_id or "")
-                final_ckpt["user_msg_id"] = current_user_msg_id
-                final_ckpt["pre_coding_meta"] = pre_turn_coding_meta
-                mem_meta["last_turn_checkpoint"] = final_ckpt
+            if isinstance(mem_meta, dict) and "last_turn_checkpoint" in mem_meta:
+                stale_ckpt = mem_meta.pop("last_turn_checkpoint", None)
+                if isinstance(stale_ckpt, dict):
+                    worktrees.discard_workspace_checkpoint(stale_ckpt)
                 saved_meta = True
             if (
                 shift.phase in ("planning", "coding")
@@ -3560,7 +3552,7 @@ class OpenSourceRunner(BaseProgramRunner):
                     ):
                         from sebile import worktrees
 
-                        worktrees.restore_workspace_checkpoint(tail_ckpt, mid_turn=False)
+                        worktrees.discard_workspace_checkpoint(tail_ckpt)
                         _restore_coding_meta(mem_meta_now, tail_ckpt.get("pre_coding_meta"))
                         mem_meta_now.pop("last_turn_checkpoint", None)
                         original_memory = copy.deepcopy(self.sessions_memory_state.get(session_id))
@@ -3717,11 +3709,9 @@ class OpenSourceRunner(BaseProgramRunner):
                         if is_latest_coding_turn:
                             from sebile import worktrees
 
-                            rb = worktrees.restore_workspace_checkpoint(ckpt, mid_turn=False)
+                            worktrees.discard_workspace_checkpoint(ckpt)
                             _restore_coding_meta(mem_meta, ckpt.get("pre_coding_meta"))
                             mem_meta.pop("last_turn_checkpoint", None)
-                            if rb is not None:
-                                rb_store[session_id] = rb
 
                         was_user_dialogue = (
                             msg.get("role") == "user"
@@ -4803,26 +4793,19 @@ def cancel_all_program_sessions() -> int:
 
 
 def rollback_cancelled_session(session_id: str | None) -> dict[str, Any] | None:
-    """Restore any mid-turn workspace checkpoint for `session_id` and return the summary."""
+    """Discard any temporary checkpoint backup for `session_id` without reverting workspace files."""
     from sebile import worktrees
 
     key = session_id or "__default__"
     with _ACTIVE_RUNS_LOCK:
         entries = list(_ACTIVE_RUNS.get(key) or ())
-    latest_rb: dict[str, Any] | None = None
+        _LAST_ROLLBACK_RESULTS.pop(key, None)
     for entry in entries:
         box = entry.get("checkpoint_box")
         if isinstance(box, dict) and box.get("ckpt") is not None:
-            rb = worktrees.restore_workspace_checkpoint(box["ckpt"], mid_turn=True)
-            if rb is not None:
-                box["rollback"] = rb
-                latest_rb = rb
-            elif isinstance(box.get("rollback"), dict):
-                latest_rb = box["rollback"]
-    if latest_rb is None:
-        with _ACTIVE_RUNS_LOCK:
-            latest_rb = _LAST_ROLLBACK_RESULTS.pop(key, None)
-    return latest_rb
+            worktrees.discard_workspace_checkpoint(box["ckpt"])
+            box["ckpt"] = None
+    return None
 
 
 def _is_cloud_baton_downshift_error(text: str) -> bool:
@@ -4995,6 +4978,17 @@ def run_program(
     last_sig = ""
     consecutive_same_sig = 0
     has_coding_tools = _payload_has_coding_tools(payload)
+    step_logit_bias: dict[str, float] | None = None
+    if not has_coding_tools and (
+        target_tier == "local"
+        or (base_url and v1_client.is_local_endpoint(base_url))
+    ):
+        try:
+            from sanctuary.core.banned_words import get_logit_bias_dict
+
+            step_logit_bias = get_logit_bias_dict(base_url or v1_client.resolve_local_v1_base_url()) or None
+        except Exception:
+            step_logit_bias = None
     touched_harness_state = False
     last_resolved_model = target_model or ""
     retried_empty_visible = False
@@ -5058,18 +5052,21 @@ def run_program(
             )
             iterations += 1
 
+            step_kwargs: dict[str, Any] = {
+                "model": target_model,
+                "tier": target_tier,
+                "temperature": temperature,
+                "tools": tool_schemas or None,
+                "tool_choice": "auto",
+                "timeout": float(timeout),
+                "base_url": base_url,
+                "api_key": api_key,
+            }
+            if step_logit_bias:
+                step_kwargs["logit_bias"] = step_logit_bias
+
             try:
-                step = v1_client.chat_completion_step(
-                    messages,
-                    model=target_model,
-                    tier=target_tier,
-                    temperature=temperature,
-                    tools=tool_schemas or None,
-                    tool_choice="auto",
-                    timeout=float(timeout),
-                    base_url=base_url,
-                    api_key=api_key,
-                )
+                step = v1_client.chat_completion_step(messages, **step_kwargs)
             except Exception as exc:
                 return _finish("failed", last_content, error=f"{type(exc).__name__}: {exc}")
 

@@ -902,17 +902,8 @@ def start_local_server(model_key=None):
     from sanctuary.variables.settings import is_thinking_enabled
     if not is_thinking_enabled():
         cmd.extend(["--reasoning", "off", "--reasoning-budget", "0"])
-    # --- AUTOMATIC LOGIT BIAS INJECTION ---
-    try:
-        from sanctuary.core.banned_words import generate_llama_cli_args
-        # Generates token-level bias flags dynamically from the active model's GGUF file
-        bias_args = generate_llama_cli_args(model_path)
-        if bias_args:
-            cmd.extend(bias_args)
-            print("[llama-runner] Applied logit bias suppression rules from banned_words.json", flush=True)
-    except Exception as e:
-        print(f"[llama-runner] Warning: Could not apply logit bias: {e}", flush=True)
-    # --------------------------------------
+    # Banned-word logit_bias is applied per-request on conversational turns
+    # so local coding turns are not blocked from emitting technical words.
 
     try:
         from sanctuary.variables.settings import LOGS_DIR

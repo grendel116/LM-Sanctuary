@@ -938,15 +938,20 @@ def rollback_worktree_merge(target: str | dict[str, Any] | None) -> dict[str, An
     return restore_workspace_checkpoint(ckpt, mid_turn=False)
 
 
-def close_active_worktrees(*, merge_unverified: bool = False) -> list[dict[str, Any]]:
-    """Merge verified or `merge_on_close` worktrees and prune all active ephemeral worktrees."""
+def close_active_worktrees(*, merge_unverified: bool = False, allow_merge: bool = True) -> list[dict[str, Any]]:
+    """Prune active ephemeral worktrees (optionally merging verified or `merge_on_close` ones)."""
     with _WORKTREE_LOCK:
         active = list(_ACTIVE_WORKTREES.values())
     outcomes: list[dict[str, Any]] = []
     for sb in active:
         outcome: dict[str, Any] = {"task_id": sb.task_id, "merged": False, "pruned": False}
         try:
-            if not sb.merged and sb.path.is_dir() and (sb.verified or sb.merge_on_close or merge_unverified):
+            if (
+                allow_merge
+                and not sb.merged
+                and sb.path.is_dir()
+                and (sb.verified or sb.merge_on_close or merge_unverified)
+            ):
                 res = sb.merge_sync()
                 outcome.update(res)
         except Exception as exc:
@@ -961,4 +966,4 @@ def close_active_worktrees(*, merge_unverified: bool = False) -> list[dict[str, 
     return outcomes
 
 
-atexit.register(close_active_worktrees)
+atexit.register(lambda: close_active_worktrees(allow_merge=False))

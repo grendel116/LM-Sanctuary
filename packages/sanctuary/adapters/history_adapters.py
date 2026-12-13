@@ -641,11 +641,15 @@ class OsHistoryAdapter:
             raw_messages.append({"role": role, "content": content_text})
             turn_msg_ids.append(msg_id)
 
-        group_meta = getattr(self.runner_obj, "sessions_group_meta", {}).get(self.session_id)
+        group_meta = (getattr(self.runner_obj, "sessions_group_meta", None) or {}).get(self.session_id)
         if group_meta and group_meta.get("is_group"):
             active_prog = group_meta.get("host_id") or get_active_program()
         else:
-            active_prog = get_active_program()
+            active_prog = (
+                (getattr(self.runner_obj, "sessions_program", None) or {}).get(self.session_id)
+                or getattr(self.runner_obj, "program_id", None)
+                or get_active_program()
+            )
         story_active = is_story_mode(active_prog)
 
         directive = _STORY_MODE_DIRECTIVE_PROMPT if story_active else _MAIN_DIRECTIVE_PROMPT
@@ -663,7 +667,7 @@ class OsHistoryAdapter:
             )
         post_injection = self._cached_post_injection
         if not story_active:
-            fmt_note = "[FORMAT REMINDER: Narration in *italics* (first person, present tense); dialogue in plain text without quotation marks; use short words, literal language, and simple sentences.]"
+            fmt_note = "[FORMAT REMINDER: Narration in *italics* (first person, present tense); dialogue in plain text without quotation marks.]"
             post_injection = f"{post_injection}\n\n{fmt_note}" if post_injection else fmt_note
         if turn_directive:
             post_injection = f"{post_injection}\n\n{turn_directive}" if post_injection else turn_directive
@@ -682,29 +686,22 @@ class OsHistoryAdapter:
     def _build_post_injection(
         self, history, filtered_history, latest_user_idx, active_prog, story_active, rag_context, turn_directive, coding_mode: bool = False
     ) -> str:
-        from sanctuary.core.program_config import replace_placeholders
+        from sanctuary.core.program_config import _load_card_data, replace_placeholders
         from sanctuary.tools.lorebook import get_active_lore
-        from sanctuary.variables.settings import PROGRAMS_DIR
 
         post_blocks = []
 
         # 1. Card / mode / session-stable blocks (slowest-changing first)
+        speaker_prog = getattr(self, "speaker_id", None) or active_prog
+        resp_inst = ""
         try:
-            json_path = Path(PROGRAMS_DIR) / active_prog / f"{active_prog}.json"
-            if json_path.is_file():
-                mtime = json_path.stat().st_mtime
-                cache_key = str(json_path)
-                cached = _POST_INST_CACHE.get(cache_key)
-                if cached and cached[0] == mtime:
-                    post_inst = cached[1]
-                else:
-                    raw = json.loads(json_path.read_text(encoding="utf-8"))
-                    post_inst = raw.get("data", raw).get("post_history_instructions", "").strip()
-                    _POST_INST_CACHE[cache_key] = (mtime, post_inst)
-                if post_inst:
-                    post_blocks.append(replace_placeholders(post_inst))
+            card = _load_card_data(speaker_prog) or {}
+            post_inst = str(card.get("post_history_instructions") or "").strip()
+            if post_inst:
+                post_blocks.append(replace_placeholders(post_inst, program_id=speaker_prog))
+            resp_inst = str(card.get("system_prompt") or "").strip()
         except Exception as e:
-            print(f"Error loading post-history instructions: {e}", flush=True)
+            print(f"Error loading card post-history/response instructions: {e}", flush=True)
 
         if story_active:
             post_blocks.append(replace_placeholders(
@@ -809,6 +806,11 @@ class OsHistoryAdapter:
                 post_blocks.append(dyn_ctx)
         except Exception as e:
             print(f"[runtime context] Injection error: {e}")
+
+        if resp_inst:
+            post_blocks.append(
+                f"# RESPONSE INSTRUCTIONS (FOLLOW STRICTLY)\n{replace_placeholders(resp_inst, program_id=speaker_prog)}"
+            )
 
         if turn_directive:
             post_blocks.append(turn_directive)

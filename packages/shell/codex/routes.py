@@ -60,16 +60,37 @@ def _get_providers() -> list[tuple[str, Any]]:
 
 
 def _merge_adapter_and_vault(adapter_entry: dict[str, Any], vault_entry: dict[str, Any]) -> dict[str, Any]:
-    merged = dict(adapter_entry)
-    merged.update(vault_entry)
     a_payload = adapter_entry.get("payload") if isinstance(adapter_entry.get("payload"), dict) else {}
     v_payload = vault_entry.get("payload") if isinstance(vault_entry.get("payload"), dict) else {}
+    a_blocks = adapter_entry.get("blocks") if isinstance(adapter_entry.get("blocks"), list) else []
+    v_blocks = vault_entry.get("blocks") if isinstance(vault_entry.get("blocks"), list) else []
+
+    if (
+        adapter_entry.get("kind") == "program_card"
+        and int(adapter_entry.get("updated_at") or 0) > int(vault_entry.get("updated_at") or 0)
+    ):
+        merged = dict(vault_entry)
+        for key in ("title", "subtitle", "hero_image", "tags", "updated_at"):
+            if key in adapter_entry and adapter_entry[key] is not None:
+                merged[key] = adapter_entry[key]
+        if a_payload or v_payload:
+            merged["payload"] = {**v_payload, **a_payload}
+        if a_blocks:
+            a_by_id = {b["id"]: b for b in a_blocks if isinstance(b, dict) and b.get("id")}
+            extra_blocks = [
+                blk
+                for blk in v_blocks
+                if isinstance(blk, dict) and not blk.get("locked") and blk.get("id") not in a_by_id
+            ]
+            merged["blocks"] = [dict(b) for b in a_blocks] + extra_blocks
+        return merged
+
+    merged = dict(adapter_entry)
+    merged.update(vault_entry)
     if a_payload or v_payload:
         merged["payload"] = {**a_payload, **v_payload}
     if adapter_entry.get("source_ref") and not vault_entry.get("source_ref"):
         merged["source_ref"] = adapter_entry["source_ref"]
-    a_blocks = adapter_entry.get("blocks") if isinstance(adapter_entry.get("blocks"), list) else []
-    v_blocks = vault_entry.get("blocks") if isinstance(vault_entry.get("blocks"), list) else []
     if a_blocks and v_blocks:
         a_by_id = {b["id"]: b for b in a_blocks if isinstance(b, dict) and b.get("id")}
         merged_blocks = []
@@ -325,6 +346,9 @@ def put_entry(entry_id: str):
         if callable(put_fn):
             put_fn(saved)
 
+    refreshed = vault_store.get_entry(entry_id)
+    if refreshed is not None:
+        saved = refreshed
     codex_graph.upsert_entry(saved)
     invalidate_codex_cache()
     return jsonify({"ok": True, "entry": saved})
