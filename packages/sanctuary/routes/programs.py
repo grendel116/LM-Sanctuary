@@ -1938,6 +1938,12 @@ def finalize_imported_program(program_path, program_id, card_json):
     with open(os.path.join(program_path, f"{program_id}.json"), "w", encoding="utf-8") as f:
         json.dump(card_json, f, indent=2, ensure_ascii=False)
 
+    try:
+        from shell.codex.adapters import sync_program_card_to_codex
+        sync_program_card_to_codex(program_id)
+    except Exception as sync_err:
+        print(f"[finalize_imported_program] Codex sync warning for {program_id}: {sync_err}")
+
 
 @programs_bp.route('/api/programs/<program_id>/export/card', methods=['GET'])
 @st.requires_auth

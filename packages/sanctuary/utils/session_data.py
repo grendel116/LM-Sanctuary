@@ -444,14 +444,16 @@ def delete_program_codex_data(program_id: str) -> int:
         )
     ]
     if not matching_ids:
+        _invalidate_codex_cache()
         return 0
     vault_store.require_unlocked()
+    from shell.codex.graph import codex_graph
     deleted = 0
     for eid in matching_ids:
         if vault_store.delete_entry(eid):
+            codex_graph.remove_entry(eid)
             deleted += 1
-    if deleted:
-        _invalidate_codex_cache()
+    _invalidate_codex_cache()
     return deleted
 
 

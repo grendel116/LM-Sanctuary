@@ -677,7 +677,7 @@ _OPAK_CACHE: tuple[str, int, dict[str, Any]] | None = None
 
 
 def sync_program_card_to_codex(prog_id: str) -> None:
-    """Sync a Sanctuary program card change into any existing Codex overlay and invalidate cache."""
+    """Upsert a Sanctuary program card as a primary Codex entry, clearing any prior tombstone."""
     pid = str(prog_id or "").strip()
     if not pid:
         return
@@ -685,15 +685,18 @@ def sync_program_card_to_codex(prog_id: str) -> None:
     projected = adapter.get_entry(f"codex:program_card:{pid}")
     if projected is not None:
         try:
-            _sync_vault_overlay(
-                projected["id"],
-                {
-                    "title": projected["title"],
-                    "subtitle": projected["subtitle"],
-                    "payload": projected["payload"],
-                    "updated_at": projected["updated_at"],
-                },
-            )
+            existing = vault_store.get_entry(projected["id"])
+            if existing is not None:
+                merged = dict(existing)
+                for key in ("title", "subtitle", "blocks", "tags", "hero_image", "updated_at"):
+                    if key in projected and projected[key] is not None:
+                        merged[key] = projected[key]
+                if isinstance(projected.get("payload"), dict):
+                    merged["payload"] = {**(existing.get("payload") or {}), **projected["payload"]}
+                saved = vault_store.put_entry(merged)
+            else:
+                saved = vault_store.put_entry(dict(projected))
+            codex_graph.upsert_entry(saved)
         except VaultLockedError:
             pass
     invalidate_codex_cache()
