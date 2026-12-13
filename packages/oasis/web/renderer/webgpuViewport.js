@@ -577,8 +577,26 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
   const draws = [];
   const lights = [];
 
+  const cell = byId.get(activeCellId) || records.find((r) => r.record_type === 'Cell') || null;
+  const effectiveRefsRaw = cell ? resolveEffectiveRefs(cell, liveRefTransform, pendingCellRefEdits) : [];
+  const findMatchingActorRef = (actorRec) => {
+    if (!actorRec?.editor_id) return null;
+    if (selectedRefId) {
+      const exact = effectiveRefsRaw.find((r) => r.ref_id === selectedRefId && r.base === actorRec.editor_id);
+      if (exact) return exact;
+    }
+    return effectiveRefsRaw.find((r) => r.base === actorRec.editor_id) || null;
+  };
+  const resolveActorEffectiveMorphs = (actorRec, matchingRef) => {
+    const baseMorphs = actorRec?.data?.body_morphs;
+    const refMorphs = matchingRef?.body_morphs;
+    if (!baseMorphs && !refMorphs) return null;
+    return { ...(baseMorphs || {}), ...(refMorphs || {}) };
+  };
+
   if (previewMode === 'object' && selectedObjectId) {
     const rec = byId.get(selectedObjectId);
+    let isolatedActorPaletteFloats = null;
     if (
       rec?.record_type === 'Item' ||
       rec?.record_type === 'Object' ||
@@ -653,7 +671,9 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       }
     } else if (rec?.record_type === 'Actor') {
       const isSebile = rec.editor_id.includes('sebile');
-      const postureEval = evaluateActorPosturePalette(catalog, records, rec, null);
+      const matchingRef = findMatchingActorRef(rec);
+      const postureEval = evaluateActorPosturePalette(catalog, records, rec, matchingRef);
+      isolatedActorPaletteFloats = postureEval?.animEval?.paletteFloats || null;
       const actorPaletteOffset = postureEval ? 0.0 : -1.0;
       const skinPaths = {
         albedo: rec.data?.skin_albedo_path || null,
@@ -662,7 +682,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       };
       const bodyPartsObj = rec.data?.body_parts && !Array.isArray(rec.data.body_parts) ? rec.data.body_parts : {};
       const hints = computePartMaterialHints(rec.data?.body_parts, skinPaths);
-      const morphs = rec.data?.body_morphs || null;
+      const morphs = resolveActorEffectiveMorphs(rec, matchingRef);
       for (const [part, mpath] of Object.entries(rec.data?.body_meshes || {})) {
         const pSpec = bodyPartsObj[part] || null;
         const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
@@ -674,7 +694,10 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             }
           : null;
         const isSkin = isSkinActorSlot(part);
-        const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
+        const isFaceDecal = Boolean(
+          pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+        );
+        const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
         draws.push({
           meshPath: mpath,
           morphWeights: morphs,
@@ -709,12 +732,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               : isSkin ? 0.42
               : 0.48),
           tempK: 309.65,
-          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
+          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
           thinFilm: part === 'wings' ? 0.95 : 0.0,
           glint: 0.0,
           isWater: 0.0,
           isWing: part === 'wings' ? 1.0 : 0.0,
-          matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
+          isFaceDecal,
+          matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
           elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
@@ -746,7 +770,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             ? actorRec.data.body_parts
             : {};
         const hints = computePartMaterialHints(actorRec.data?.body_parts, skinPaths);
-        const morphs = actorRec.data?.body_morphs || null;
+        const matchingRef = findMatchingActorRef(actorRec);
+        const morphs = resolveActorEffectiveMorphs(actorRec, matchingRef);
         for (const [part, mpath] of Object.entries(actorRec.data?.body_meshes || {})) {
           const pSpec = bodyPartsObj[part] || null;
           const pMaps =
@@ -759,7 +784,10 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
                 }
               : null;
           const isSkin = isSkinActorSlot(part);
-          const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
+          const isFaceDecal = Boolean(
+            pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+          );
+          const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
           draws.push({
             meshPath: mpath,
             morphWeights: morphs,
@@ -782,11 +810,12 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             metallic: 0.0,
             roughness: isSkin ? 0.42 : 0.46,
             tempK: 309.65,
-            flux: 0.0,
+            flux: part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
             thinFilm: 0.0,
             isWater: 0.0,
             isWing: 0.0,
-            matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
+            isFaceDecal,
+            matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
             elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
           });
         }
@@ -954,14 +983,10 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       dialTop: [0.025, 0.022, 0.035],
       dialBottom: [0.01, 0.008, 0.014],
       grade: defaultGrade,
-      animPaletteFloats:
-        rec?.record_type === 'Actor'
-          ? evaluateActorPosturePalette(catalog, records, rec, null)?.animEval?.paletteFloats || null
-          : null,
+      animPaletteFloats: isolatedActorPaletteFloats,
     };
   }
 
-  const cell = byId.get(activeCellId) || records.find((r) => r.record_type === 'Cell');
   if (!cell) {
     return {
       draws,
@@ -1007,7 +1032,6 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     });
   }
 
-  const effectiveRefsRaw = resolveEffectiveRefs(cell, liveRefTransform, pendingCellRefEdits);
   const effectiveRefs = hideAbovePlane
     ? effectiveRefsRaw.filter(
         (ref) => (Number(ref.position?.[1]) || 0) <= (Number(activePlane) || 0) * 3.0
@@ -1118,7 +1142,10 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             }
           : null;
         const isSkin = isSkinActorSlot(part);
-        const isHair = part === 'hair' || part === 'facial_hair' || part === 'brows';
+        const isFaceDecal = Boolean(
+          pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+        );
+        const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
         draws.push({
           refId: ref.ref_id,
           editorId: ref.base,
@@ -1156,12 +1183,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               : isSkin ? 0.42
               : 0.5),
           tempK: 309.65,
-          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.45 : 0.0,
+          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
           thinFilm: part === 'wings' ? 0.95 : 0.0,
           glint: 0.0,
           isWater: 0.0,
           isWing: part === 'wings' ? 1.0 : 0.0,
-          matClass: isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
+          isFaceDecal,
+          matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
           elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
@@ -1431,6 +1459,8 @@ export function mountWebGpuViewport(
   let lastX = 0;
   let lastY = 0;
   let travelPx = 0;
+  let downButton = 0;
+  let downShiftKey = false;
   let startRay = null;
   let startRefSnapshot = null;
   let latestLivePatch = null;
@@ -1483,6 +1513,8 @@ export function mountWebGpuViewport(
     lastX = e.clientX;
     lastY = e.clientY;
     travelPx = 0;
+    downButton = e.button ?? 0;
+    downShiftKey = Boolean(e.shiftKey);
 
     if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
       dragMode = 'pan';
@@ -1586,6 +1618,7 @@ export function mountWebGpuViewport(
     lastY = e.clientY;
 
     if (dragMode === 'pan') {
+      if (downButton === 0 && travelPx < 4) return;
       const right = [Math.cos(camYaw), 0, -Math.sin(camYaw)];
       const isObj = st.previewMode === 'object';
       const activeDist = isObj ? objCamDist : camDist;
@@ -1676,7 +1709,7 @@ export function mountWebGpuViewport(
     activeAxis = null;
     canvas.style.cursor = hoveredAxis ? 'grab' : 'default';
 
-    if (mode === 'orbit-or-pick' && travelPx < 5) {
+    if ((mode === 'orbit-or-pick' || (mode === 'pan' && downButton === 0)) && travelPx < 5) {
       const st = getState();
       if (st.previewMode === 'cell') {
         const info = makeRayFromPointer(e.clientX, e.clientY);
@@ -1687,7 +1720,7 @@ export function mountWebGpuViewport(
           }
           const hit = pickRenderedDraw(info.ray.origin, info.ray.dir, draws, gpuMeshes, effectiveRefs, recordsById);
           onSelectRef?.(hit ? hit.refId : null, hit ? hit.editorId : null, {
-            shiftKey: Boolean(e.shiftKey),
+            shiftKey: Boolean(e.shiftKey || downShiftKey),
           });
         }
       }
@@ -1892,6 +1925,24 @@ export function mountWebGpuViewport(
           },
         ],
       };
+      const opaqueFragmentState = {
+        module: shaderModule,
+        entryPoint: 'fs_main',
+        targets: [{ format: 'rgba16float' }],
+      };
+      const cutoutFragmentState = {
+        module: shaderModule,
+        entryPoint: 'fs_cutout',
+        targets: [
+          {
+            format: 'rgba16float',
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+            },
+          },
+        ],
+      };
       const hdrFragmentState = {
         module: shaderModule,
         entryPoint: 'fs_main',
@@ -1909,7 +1960,15 @@ export function mountWebGpuViewport(
       const pipeline = device.createRenderPipeline({
         layout: scenePl,
         vertex: vertexState,
-        fragment: hdrFragmentState,
+        fragment: opaqueFragmentState,
+        primitive: { topology: 'triangle-list', cullMode: 'back' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
+      });
+
+      const cutoutPipeline = device.createRenderPipeline({
+        layout: scenePl,
+        vertex: vertexState,
+        fragment: cutoutFragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'back' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
       });
@@ -2293,20 +2352,44 @@ export function mountWebGpuViewport(
           },
         });
         pass.setBindGroup(0, sceneBg);
-        for (const transparentPass of [false, true]) {
-          pass.setPipeline(transparentPass ? transparentPipeline : pipeline);
-          draws.forEach((d, idx) => {
-            const isTrans = d.isWater > 0.5 || d.isWing > 0.5;
-            if (isTrans !== transparentPass) return;
-            const gm =
-              (d._meshKey && gpuMeshes.get(d._meshKey)) ||
-              (d.meshPath && gpuMeshes.get(`${d.meshPath}::`)) ||
-              gpuMeshes.get('__box__');
-            pass.setBindGroup(1, getSkinBindGroup(d.skinPaths));
-            pass.setVertexBuffer(0, gm.vbuf);
-            pass.setIndexBuffer(gm.ibuf, 'uint32');
-            pass.drawIndexed(gm.count, 1, 0, 0, idx);
-          });
+        const emitDraw = (d, idx) => {
+          const gm =
+            (d._meshKey && gpuMeshes.get(d._meshKey)) ||
+            (d.meshPath && gpuMeshes.get(`${d.meshPath}::`)) ||
+            gpuMeshes.get('__box__');
+          pass.setBindGroup(1, getSkinBindGroup(d.skinPaths));
+          pass.setVertexBuffer(0, gm.vbuf);
+          pass.setIndexBuffer(gm.ibuf, 'uint32');
+          pass.drawIndexed(gm.count, 1, 0, 0, idx);
+        };
+        const isTransparentDraw = (d) => d.isWater > 0.5 || d.isWing > 0.5;
+        const isCutoutDraw = (d) => !isTransparentDraw(d) && Boolean(d.isFaceDecal);
+
+        pass.setPipeline(pipeline);
+        draws.forEach((d, idx) => {
+          if (!isTransparentDraw(d) && !isCutoutDraw(d)) emitDraw(d, idx);
+        });
+
+        pass.setPipeline(cutoutPipeline);
+        draws.forEach((d, idx) => {
+          if (isCutoutDraw(d)) emitDraw(d, idx);
+        });
+
+        const transEntries = draws
+          .map((d, idx) => ({ d, idx }))
+          .filter(({ d }) => isTransparentDraw(d));
+        transEntries.sort((a, b) => {
+          const dist2 = (p) => {
+            const dx = (p?.[0] || 0) - eye[0];
+            const dy = (p?.[1] || 0) - eye[1];
+            const dz = (p?.[2] || 0) - eye[2];
+            return dx * dx + dy * dy + dz * dz;
+          };
+          return dist2(b.d.pos) - dist2(a.d.pos);
+        });
+        pass.setPipeline(transparentPipeline);
+        for (const { d, idx } of transEntries) {
+          emitDraw(d, idx);
         }
 
         if (wireVertCount > 0) {

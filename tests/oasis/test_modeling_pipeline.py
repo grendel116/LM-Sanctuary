@@ -458,6 +458,120 @@ class TestModelingPipeline(unittest.TestCase):
             self.assertEqual(doc_txt.count("diffuse_map:"), 2)
             self.assertEqual(doc_txt.count("pbr_map:"), 2)
 
+    def test_sanctuary_blender_presets_and_gui_launch(self):
+        import importlib.util
+        import types
+
+        presets_dir = REPO_ROOT / "packages" / "oasis" / "blender" / "presets"
+        kc_path = presets_dir / "Sanctuary_Native.py"
+        theme_path = presets_dir / "Sanctuary.xml"
+        self.assertTrue(kc_path.is_file())
+        self.assertTrue(theme_path.is_file())
+
+        kc_source = kc_path.read_text(encoding="utf-8")
+        compile(kc_source, str(kc_path), "exec")
+
+        fake_bpy = types.ModuleType("bpy")
+        fake_bpy.app = types.SimpleNamespace(background=False, timers=mock.MagicMock())
+        fake_bpy.types = types.SimpleNamespace(
+            Panel=type("Panel", (), {}),
+            Operator=type("Operator", (), {}),
+            Scene=type("Scene", (), {}),
+        )
+        fake_bpy.props = mock.MagicMock()
+        fake_bpy.ops = types.SimpleNamespace(
+            script=types.SimpleNamespace(execute_preset=mock.MagicMock()),
+            preferences=types.SimpleNamespace(keyconfig_activate=mock.MagicMock()),
+            wm=types.SimpleNamespace(save_userpref=mock.MagicMock()),
+        )
+        fake_bpy.context = types.SimpleNamespace(
+            preferences=types.SimpleNamespace(
+                themes=[types.SimpleNamespace(filepath="")],
+                keymap=types.SimpleNamespace(active_keyconfig="Blender"),
+            ),
+            window_manager=types.SimpleNamespace(
+                keyconfigs=types.SimpleNamespace(active=types.SimpleNamespace(name="Blender"))
+            ),
+            scene=types.SimpleNamespace(sanctuary_repo_root=str(REPO_ROOT)),
+        )
+        fake_mathutils = types.ModuleType("mathutils")
+        for attr in ("Euler", "Matrix", "Quaternion", "Vector"):
+            setattr(fake_mathutils, attr, mock.MagicMock())
+        fake_kdtree = types.ModuleType("mathutils.kdtree")
+        fake_kdtree.KDTree = mock.MagicMock()
+        fake_mathutils.kdtree = fake_kdtree
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts_dir = Path(tmp) / "blender_scripts"
+            stale_kc = scripts_dir / "presets" / "keyconfig" / "Skyrim_Native.py"
+            stale_kc.parent.mkdir(parents=True, exist_ok=True)
+            stale_kc.write_text("# stale", encoding="utf-8")
+            fake_bpy.utils = types.SimpleNamespace(user_resource=lambda kind: str(scripts_dir))
+
+            with mock.patch.dict(
+                sys.modules,
+                {"bpy": fake_bpy, "mathutils": fake_mathutils, "mathutils.kdtree": fake_kdtree},
+            ):
+                spec = importlib.util.spec_from_file_location("Sanctuary_Native", kc_path)
+                kc_mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(kc_mod)
+
+                items = [
+                    ("view3d.rotate", {"type": "MIDDLEMOUSE", "value": "PRESS"}, None),
+                    ("view3d.move", {"type": "MIDDLEMOUSE", "value": "PRESS", "shift": True}, None),
+                    ("view3d.zoom", {"type": "MIDDLEMOUSE", "value": "PRESS", "ctrl": True}, None),
+                    ("view3d.dolly", {"type": "MIDDLEMOUSE", "value": "PRESS", "ctrl": True, "shift": True}, None),
+                ]
+                kc_mod._patch_keymaps([("3D View", "VIEW_3D", {"items": items})])
+
+                move_events = [kmi for op, kmi, _ in items if op == "view3d.move"]
+                rotate_events = [kmi for op, kmi, _ in items if op == "view3d.rotate"]
+                self.assertIn({"type": "MIDDLEMOUSE", "value": "PRESS"}, move_events)
+                self.assertIn({"type": "MIDDLEMOUSE", "value": "PRESS", "shift": True}, move_events)
+                self.assertIn({"type": "RIGHTMOUSE", "value": "PRESS"}, rotate_events)
+
+                blender_dir = str((REPO_ROOT / "packages" / "oasis" / "blender").resolve())
+                sys.path.insert(0, blender_dir)
+                try:
+                    for mod_name in [k for k in list(sys.modules) if k == "sanctuary_oasis_tools" or k.startswith("sanctuary_oasis_tools.")]:
+                        sys.modules.pop(mod_name, None)
+                    import sanctuary_oasis_tools
+
+                    sanctuary_oasis_tools.apply_sanctuary_ui_presets(REPO_ROOT)
+                finally:
+                    if blender_dir in sys.path:
+                        sys.path.remove(blender_dir)
+                    for mod_name in [k for k in list(sys.modules) if k == "sanctuary_oasis_tools" or k.startswith("sanctuary_oasis_tools.")]:
+                        sys.modules.pop(mod_name, None)
+
+            self.assertFalse(stale_kc.exists())
+            installed_theme = scripts_dir / "presets" / "interface_theme" / "Sanctuary.xml"
+            installed_kc = scripts_dir / "presets" / "keyconfig" / "Sanctuary_Native.py"
+            self.assertTrue(installed_theme.is_file())
+            self.assertTrue(installed_kc.is_file())
+            fake_bpy.ops.script.execute_preset.assert_called_once_with(
+                filepath=str(installed_theme),
+                menu_idname="USERPREF_MT_interface_theme_presets",
+            )
+            fake_bpy.ops.preferences.keyconfig_activate.assert_called_once_with(
+                filepath=str(installed_kc),
+            )
+            fake_bpy.ops.wm.save_userpref.assert_called_once()
+
+            fake_repo = Path(tmp) / "repo"
+            blend_path = fake_repo / "actor.blend"
+            blend_path.parent.mkdir(parents=True, exist_ok=True)
+            blend_path.write_bytes(b"BLENDER")
+            with mock.patch.object(forge3d.subprocess, "Popen") as popen:
+                popen.return_value.pid = 77
+                pid = forge3d._launch_blender_gui(Path("blender"), blend_path, fake_repo, is_animation=False)
+            self.assertEqual(pid, 77)
+            gui_script = (fake_repo / "data" / "tmp" / "scratch" / "actor_gui.py").read_text(encoding="utf-8")
+            compile(gui_script, "<actor_gui>", "exec")
+            self.assertIn("apply_sanctuary_ui_presets", gui_script)
+            self.assertIn("show_backface_culling = True", gui_script)
+            self.assertNotIn("Skyrim_Native.py", gui_script)
+
 
 if __name__ == "__main__":
     unittest.main()

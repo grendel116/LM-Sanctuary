@@ -52,6 +52,7 @@ impl ApplicationHandler for OasisApp {
             sess.viewport_size = [sz.width.max(1), sz.height.max(1)];
             GameRenderer::new(Arc::clone(&win), &sess).expect("GameRenderer::new")
         };
+        win.request_redraw();
         self.window = Some(win);
         self.renderer = Some(rend);
         self.last_frame = Instant::now();
@@ -315,14 +316,11 @@ impl ApplicationHandler for OasisApp {
                         Err(_) => {}
                     }
                 }
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
             }
             _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window {
-            win.request_redraw();
         }
     }
 }
@@ -423,7 +421,7 @@ fn main() {
     spawn_ipc_server(Arc::clone(&shared), ipc_port);
 
     let event_loop = EventLoop::new().expect("EventLoop::new");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = OasisApp {
         session: shared,
         window: None,

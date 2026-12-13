@@ -1088,52 +1088,76 @@ pub fn gen_stylized_head_glb(female: bool, skel: Option<&CompiledSkeleton>) -> G
     b.build()
 }
 
-/// Large expressive stylized almond eye patches conformed flush to the head surface.
+fn push_curved_face_card(
+    b: &mut SculptBuf,
+    female: bool,
+    j_head: u16,
+    x_center: f32,
+    y_center: f32,
+    half_w: f32,
+    half_h: f32,
+    z_offset: f32,
+    gx: usize,
+    gy: usize,
+    flip_u: bool,
+) {
+    let base = b.vertices.len() as u32;
+    for iy in 0..=gy {
+        let v_grid = iy as f32 / gy as f32;
+        let dy = 1.0 - 2.0 * v_grid;
+        let y = y_center + dy * half_h;
+        for ix in 0..=gx {
+            let u_grid = ix as f32 / gx as f32;
+            let dx = 2.0 * u_grid - 1.0;
+            let x = x_center + dx * half_w;
+            let z = head_front_z(female, x, y) + z_offset;
+            let u = if flip_u { 1.0 - u_grid } else { u_grid };
+            b.vertices.push(GlbVertex {
+                pos: [x, y, z],
+                uv: [u, v_grid],
+                joints: [j_head, 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            });
+        }
+    }
+    let stride = gx + 1;
+    let inside = [x_center, y_center, 0.02];
+    for iy in 0..gy {
+        for ix in 0..gx {
+            let a = base + (iy * stride + ix) as u32;
+            let c_b = a + stride as u32;
+            let c = c_b + 1;
+            let d = a + 1;
+            b.push_outward_tri(a, c_b, c, inside);
+            b.push_outward_tri(a, c, d, inside);
+        }
+    }
+}
+
+/// Curved 2D eye + eyelash decal cards conformed to the head surface.
 pub fn gen_stylized_eyes_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
     let j_head = jidx(skel, "Head");
-    let eye_w = if female { 0.023 } else { 0.020 };
-    let eye_h = if female { 0.017 } else { 0.0135 };
-    let eye_y = if female { 1.584 } else { 1.588 };
-    let eye_x = if female { 0.035 } else { 0.034 };
+    let eye_x = if female { 0.037 } else { 0.035 };
+    let eye_y = if female { 1.585 } else { 1.588 };
+    let half_w = if female { 0.031 } else { 0.025 };
+    let half_h = if female { 0.022 } else { 0.017 };
 
-    let gx = 12usize;
-    let gy = 10usize;
     for sx in [-1.0f32, 1.0] {
-        let base = b.vertices.len() as u32;
-        for iy in 0..=gy {
-            let v_grid = iy as f32 / gy as f32;
-            let dy = (0.5 - v_grid) * 2.0;
-            for ix in 0..=gx {
-                let u_grid = ix as f32 / gx as f32;
-                let dx = (u_grid - 0.5) * 2.0;
-                let arch = (1.0 - 0.92 * dx * dx).max(0.0).powf(0.65);
-                let cat_tilt = (if female { 0.0030 } else { 0.0010 }) * sx * dx;
-                let x = sx * eye_x + dx * eye_w;
-                let y = eye_y + dy * eye_h * arch + cat_tilt;
-                let bulge = (1.0 - (dx * dx + dy * dy).min(1.0)) * 0.0020;
-                let z = head_front_z(female, x, y) + 0.0022 + bulge;
-                b.vertices.push(GlbVertex {
-                    pos: [x, y, z],
-                    uv: [0.5 + dx * 0.44, 0.5 - dy * arch * 0.45],
-                    joints: [j_head, 0, 0, 0],
-                    weights: [1.0, 0.0, 0.0, 0.0],
-                    ..Default::default()
-                });
-            }
-        }
-        let stride = gx + 1;
-        let inside = [sx * eye_x, eye_y, 0.02];
-        for iy in 0..gy {
-            for ix in 0..gx {
-                let a = base + (iy * stride + ix) as u32;
-                let c_b = a + stride as u32;
-                let c = c_b + 1;
-                let d = a + 1;
-                b.push_outward_tri(a, c_b, c, inside);
-                b.push_outward_tri(a, c, d, inside);
-            }
-        }
+        push_curved_face_card(
+            &mut b,
+            female,
+            j_head,
+            sx * eye_x,
+            eye_y,
+            half_w,
+            half_h,
+            0.0024,
+            8,
+            6,
+            sx < 0.0,
+        );
     }
     b.build()
 }
@@ -1171,49 +1195,53 @@ pub fn gen_stylized_lashes_glb(female: bool, skel: Option<&CompiledSkeleton>) ->
     b.build()
 }
 
+/// Curved 2D brow decal cards conformed to the head surface.
 pub fn gen_stylized_brows_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
     let j_head = jidx(skel, "Head");
-    let thick = if female { 0.0030 } else { 0.0052 };
-    let y0 = if female { 1.615 } else { 1.614 };
+    let brow_x = if female { 0.038 } else { 0.036 };
+    let brow_y = if female { 1.616 } else { 1.615 };
+    let half_w = if female { 0.028 } else { 0.026 };
+
     for sx in [-1.0f32, 1.0] {
-        let pts_xy = [
-            (sx * 0.015, y0, 1.0f32),
-            (sx * 0.032, y0 + 0.006, 1.05),
-            (sx * 0.049, y0 + 0.004, 0.75),
-            (sx * 0.060, y0 - 0.002, 0.32),
-        ];
-        let nodes: Vec<_> = pts_xy
-            .iter()
-            .map(|&(x, y, sc)| {
-                let z = head_front_z(female, x, y) + 0.0030;
-                ([x, y, z], thick * sc, thick * 0.65 * sc, j_head, j_head, 0.0)
-            })
-            .collect();
-        b.add_skinned_strand(&nodes, 6);
+        push_curved_face_card(
+            &mut b,
+            female,
+            j_head,
+            sx * brow_x,
+            brow_y,
+            half_w,
+            0.011,
+            0.0026,
+            8,
+            4,
+            sx < 0.0,
+        );
     }
     b.build()
 }
 
+/// Centered curved 2D mouth decal card conformed to the head surface.
 pub fn gen_stylized_mouth_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
     let j_head = jidx(skel, "Head");
-    let full = if female { 0.0048 } else { 0.0034 };
-    let pts_xy = [
-        (-0.018f32, 1.525f32, 0.45f32),
-        (-0.008, 1.523, 0.95),
-        (0.0, 1.522, 1.05),
-        (0.008, 1.523, 0.95),
-        (0.018, 1.525, 0.45),
-    ];
-    let nodes: Vec<_> = pts_xy
-        .iter()
-        .map(|&(x, y, sc)| {
-            let z = head_front_z(female, x, y) + 0.0025;
-            ([x, y, z], full * sc, full * 0.78 * sc, j_head, j_head, 0.0)
-        })
-        .collect();
-    b.add_skinned_strand(&nodes, 8);
+    let mouth_y = if female { 1.526 } else { 1.525 };
+    let half_w = if female { 0.024 } else { 0.025 };
+    let half_h = if female { 0.013 } else { 0.012 };
+
+    push_curved_face_card(
+        &mut b,
+        female,
+        j_head,
+        0.0,
+        mouth_y,
+        half_w,
+        half_h,
+        0.0024,
+        8,
+        4,
+        false,
+    );
     b.build()
 }
 
@@ -1618,7 +1646,15 @@ mod tests {
 
             let eyes_bytes = gen_stylized_eyes_glb(female, None).to_glb_bytes();
             let eyes = GlbMesh::from_glb_bytes(&eyes_bytes).unwrap();
-            assert!(eyes.vertices.iter().all(|v| v.norm[2] > 0.6));
+            assert!(eyes.vertices.iter().all(|v| v.norm[2] > 0.45));
+
+            let brows_bytes = gen_stylized_brows_glb(female, None).to_glb_bytes();
+            let brows = GlbMesh::from_glb_bytes(&brows_bytes).unwrap();
+            assert!(brows.vertices.iter().all(|v| v.norm[2] > 0.45));
+
+            let mouth_bytes = gen_stylized_mouth_glb(female, None).to_glb_bytes();
+            let mouth = GlbMesh::from_glb_bytes(&mouth_bytes).unwrap();
+            assert!(mouth.vertices.iter().all(|v| v.norm[2] > 0.45));
         }
 
         for hair in [

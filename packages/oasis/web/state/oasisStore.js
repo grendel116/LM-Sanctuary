@@ -175,6 +175,14 @@ export function stageCellRefPatch(patch) {
   });
 }
 
+export function resolveMatchingRefIdForObject(state, editorId) {
+  if (!editorId) return null;
+  const refs = getEffectivePlacedRefs(state);
+  const currentRef = refs.find((r) => r.ref_id === state.selectedRefId);
+  if (currentRef?.base === editorId) return null;
+  return refs.find((r) => r.base === editorId)?.ref_id || null;
+}
+
 export function getSelectedPlacedRef(state = oasisStore.get()) {
   const refs = getEffectivePlacedRefs(state);
   if (state.selectedRefId) {
@@ -1138,8 +1146,10 @@ export async function isolateObjectForForge(editorId, tab = null) {
         rec.record_type === 'Light')
   );
   const defaultTab = rec?.record_type === 'Light' ? 'emitter' : 'import';
+  const matchRefId = resolveMatchingRefIdForObject(st, editorId);
   oasisStore.set({
     selectedObjectId: editorId,
+    ...(matchRefId ? { selectedRefId: matchRefId } : {}),
     previewMode: 'object',
     objectForgeOpen: forgeable,
     liveEmitOffset: null,

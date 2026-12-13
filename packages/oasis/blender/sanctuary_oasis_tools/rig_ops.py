@@ -85,17 +85,33 @@ _IK_CHAIN_ROOTS = frozenset({
     "ClothBack.R.1",
 })
 
-_SECONDARY_PREFIXES = (
-    "Hair",
-    "Cloth",
+_SOFTBODY_PREFIXES = (
     "Breast",
     "Glute",
     "Belly",
     "ThighSoft",
-    "Anatomy",
     "Scrotum",
-    "Wing",
+    "Anatomy",
 )
+
+BONE_COLLECTION_ORDER = (
+    "Core Rig",
+    "Softbody",
+    "Hair",
+    "Wings",
+    "Cloth",
+    "Attach / Equip",
+)
+
+VISIBLE_COLLECTIONS_BY_MODE: dict[str, set[str]] = {
+    "base_body": {"Core Rig"},
+    "actor": {"Core Rig"},
+    "clothing": {"Core Rig", "Cloth"},
+    "wings": {"Core Rig", "Wings"},
+    "hair": {"Core Rig", "Hair"},
+    "animation": {"Core Rig"},
+    "all": set(BONE_COLLECTION_ORDER),
+}
 
 
 def oasis_to_blender_pos(pos: list[float] | tuple[float, float, float]) -> Vector:
@@ -103,8 +119,59 @@ def oasis_to_blender_pos(pos: list[float] | tuple[float, float, float]) -> Vecto
     return Vector((float(pos[0]), -float(pos[2]), float(pos[1])))
 
 
+def classify_bone_collection(name: str) -> str:
+    """Classify an OasisHumanoid bone name into one of the 6 rig bone collections."""
+    if name.startswith("Wing"):
+        return "Wings"
+    if name.startswith("Cloth"):
+        return "Cloth"
+    if name.startswith("Hair"):
+        return "Hair"
+    if name.startswith(_SOFTBODY_PREFIXES):
+        return "Softbody"
+    if name in HELD_ITEM_BONES:
+        return "Attach / Equip"
+    return "Core Rig"
+
+
 def _is_secondary_bone(name: str) -> bool:
-    return name.startswith(_SECONDARY_PREFIXES)
+    return classify_bone_collection(name) != "Core Rig"
+
+
+def organize_rig_bone_collections(
+    arm_obj: bpy.types.Object,
+    *,
+    context_mode: str = "base_body",
+) -> dict[str, bool]:
+    """Group all OasisHumanoid bones into 6 Bone Collections with context-aware visibility."""
+    arm_data = arm_obj.data
+    legacy = arm_data.collections.get("Physics / Secondary")
+    if legacy is not None:
+        arm_data.collections.remove(legacy)
+
+    collections: dict[str, Any] = {}
+    for col_name in BONE_COLLECTION_ORDER:
+        col = arm_data.collections.get(col_name) or arm_data.collections.new(col_name)
+        collections[col_name] = col
+
+    for bone in arm_data.bones:
+        target = classify_bone_collection(bone.name)
+        for col_name, col in collections.items():
+            if col_name == target:
+                col.assign(bone)
+            else:
+                try:
+                    col.unassign(bone)
+                except Exception:
+                    pass
+
+    visible_set = VISIBLE_COLLECTIONS_BY_MODE.get(context_mode, VISIBLE_COLLECTIONS_BY_MODE["base_body"])
+    state: dict[str, bool] = {}
+    for col_name, col in collections.items():
+        vis = col_name in visible_set
+        col.is_visible = vis
+        state[col_name] = vis
+    return state
 
 
 def find_or_check_rig(context: bpy.types.Context) -> bpy.types.Object | None:
@@ -402,18 +469,10 @@ class SANCTUARY_OT_import_rig(bpy.types.Operator):
         bpy.ops.object.mode_set(mode="POSE")
         if hasattr(arm_obj.pose, "use_auto_ik"):
             arm_obj.pose.use_auto_ik = True
-
-        # Separate primary animation bones from secondary physics/hair/cloth chains
-        sec_col = arm_data.collections.get("Physics / Secondary") or arm_data.collections.new("Physics / Secondary")
-        main_col = arm_data.collections.get("Core Rig") or arm_data.collections.new("Core Rig")
         for pb in arm_obj.pose.bones:
             pb.rotation_mode = "QUATERNION"
-            bone = arm_data.bones[pb.name]
-            if _is_secondary_bone(pb.name):
-                sec_col.assign(bone)
-            else:
-                main_col.assign(bone)
-        sec_col.is_visible = False
+
+        organize_rig_bone_collections(arm_obj, context_mode="base_body")
 
         bpy.ops.object.mode_set(mode="OBJECT")
         self.report({"INFO"}, f"Imported {RIG_NAME} ({len(bones)} bones)")
@@ -458,6 +517,129 @@ def read_glb_skin(path: Path) -> tuple[list[tuple[int, ...]], list[tuple[float, 
     return _read_vec4(attrs["JOINTS_0"]), _read_vec4(attrs["WEIGHTS_0"])
 
 
+def import_skinned_glb_to_rig(
+    context: bpy.types.Context,
+    glb_path: Path,
+    rig: bpy.types.Object,
+    bone_names: list[str],
+    *,
+    collection: bpy.types.Collection | None = None,
+    name_prefix: str = "",
+    is_reference_body: bool = False,
+) -> list[bpy.types.Object]:
+    """Import an Oasis GLB mesh, bind skin weights to `rig`, and optionally mark as ReferenceBody."""
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=str(glb_path))
+    added = [o for o in bpy.data.objects if o not in before]
+    skin = read_glb_skin(glb_path)
+    imported_meshes: list[bpy.types.Object] = []
+
+    for obj in added:
+        if obj.type == "MESH":
+            if collection is not None:
+                for old_col in list(obj.users_collection):
+                    old_col.objects.unlink(obj)
+                collection.objects.link(obj)
+            if name_prefix:
+                obj.name = f"{name_prefix}{obj.name}"
+                if getattr(obj, "data", None) is not None:
+                    obj.data.name = f"{name_prefix}{obj.data.name}"
+            obj.parent = rig
+            obj.matrix_parent_inverse.identity()
+            if is_reference_body:
+                obj["oasis_reference_body"] = True
+                obj["oasis_preview_prop"] = True
+                obj.color = (0.58, 0.56, 0.64, 0.45)
+            else:
+                obj.color = (0.86, 0.72, 0.64, 1.0)
+            if skin and bone_names and len(obj.vertex_groups) == 0:
+                joints, weights = skin
+                if len(obj.data.vertices) == len(joints) == len(weights):
+                    groups = [obj.vertex_groups.new(name=bn) for bn in bone_names]
+                    for vi, (j_row, w_row) in enumerate(zip(joints, weights)):
+                        for ji, w in zip(j_row, w_row):
+                            if w > 0.0 and ji < len(groups):
+                                groups[ji].add([vi], float(w), "REPLACE")
+            arm_mods = [m for m in obj.modifiers if m.type == "ARMATURE"]
+            mod = arm_mods[0] if arm_mods else obj.modifiers.new(name="OasisArmature", type="ARMATURE")
+            mod.object = rig
+            imported_meshes.append(obj)
+
+    for obj in added:
+        if obj.type == "ARMATURE" and obj != rig:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        elif obj.type == "EMPTY" and len(obj.children) == 0:
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+    return imported_meshes
+
+
+class SANCTUARY_OT_import_base_body(bpy.types.Operator):
+    """Import only the shared Oasis base body mesh onto OasisHumanoid"""
+
+    bl_idname = "sanctuary.import_base_body"
+    bl_label = "Import Base Body"
+    bl_options = {"REGISTER", "UNDO"}
+
+    as_reference: bpy.props.BoolProperty(
+        name="As Reference Body",
+        description="Import as non-exported ReferenceBody for fitting clothing & transferring morphs",
+        default=False,
+    )
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        repo = Path(context.scene.sanctuary_repo_root)
+        rig = find_or_check_rig(context)
+        if rig is None:
+            bpy.ops.sanctuary.import_rig()
+            rig = find_or_check_rig(context)
+        if rig is None:
+            self.report({"ERROR"}, "Could not create OasisHumanoid rig")
+            return {"CANCELLED"}
+
+        preset = getattr(context.scene, "sanctuary_actor_preset", "female")
+        rel_vpath = f"meshes/actors/humanoid/{'female' if preset == 'female' else 'male'}_body.glb"
+        body_glb = oasis_io.resolve_vfs_file(repo, rel_vpath)
+        if body_glb is None or not body_glb.is_file():
+            self.report({"ERROR"}, f"Base body mesh not found: {rel_vpath}")
+            return {"CANCELLED"}
+
+        skel_path = oasis_io.resolve_skeleton_path(repo)
+        bone_names = [str(b["name"]) for b in oasis_io.parse_skeleton_yaml(skel_path)] if skel_path.is_file() else []
+
+        target_col = None
+        if self.as_reference:
+            for obj in list(bpy.data.objects):
+                if obj.get("oasis_reference_body"):
+                    bpy.data.objects.remove(obj, do_unlink=True)
+            target_col = bpy.data.collections.get("ReferenceBody")
+            if target_col is None:
+                target_col = bpy.data.collections.new("ReferenceBody")
+                context.scene.collection.children.link(target_col)
+
+        imported = import_skinned_glb_to_rig(
+            context,
+            body_glb,
+            rig,
+            bone_names,
+            collection=target_col,
+            name_prefix="Ref_" if self.as_reference else "",
+            is_reference_body=bool(self.as_reference),
+        )
+        context_mode = "clothing" if self.as_reference else "base_body"
+        organize_rig_bone_collections(rig, context_mode=context_mode)
+        if imported and not self.as_reference:
+            context.view_layer.objects.active = imported[0]
+            imported[0].select_set(True)
+        else:
+            context.view_layer.objects.active = rig
+        self.report(
+            {"INFO"},
+            f"Imported {'reference ' if self.as_reference else ''}{preset} base body ({body_glb.name})",
+        )
+        return {"FINISHED"}
+
+
 class SANCTUARY_OT_import_actor_meshes(bpy.types.Operator):
     """Import Oasis actor GLB meshes and bind them to OasisHumanoid"""
 
@@ -484,7 +666,6 @@ class SANCTUARY_OT_import_actor_meshes(bpy.types.Operator):
                 core_m / "female_body.glb",
                 core_m / "female_head.glb",
                 core_m / "female_eyes.glb",
-                core_m / "female_lashes.glb",
                 core_m / "female_brows.glb",
                 core_m / "female_mouth.glb",
                 sanc_m / "fairy_wings.glb",
@@ -495,7 +676,6 @@ class SANCTUARY_OT_import_actor_meshes(bpy.types.Operator):
                 core_m / "male_body.glb",
                 core_m / "male_head.glb",
                 core_m / "male_eyes.glb",
-                core_m / "male_lashes.glb",
                 core_m / "male_brows.glb",
                 core_m / "male_mouth.glb",
                 core_m / "male_genitals.glb",
@@ -508,34 +688,9 @@ class SANCTUARY_OT_import_actor_meshes(bpy.types.Operator):
         for gp in glb_paths:
             if not gp.is_file():
                 continue
-            before = set(bpy.data.objects)
-            bpy.ops.import_scene.gltf(filepath=str(gp))
-            added = [o for o in bpy.data.objects if o not in before]
-            skin = read_glb_skin(gp)
-            for obj in added:
-                if obj.type == "MESH":
-                    obj.parent = rig
-                    obj.matrix_parent_inverse.identity()
-                    obj.color = (0.86, 0.72, 0.64, 1.0)
-                    if skin and bone_names and len(obj.vertex_groups) == 0:
-                        joints, weights = skin
-                        if len(obj.data.vertices) == len(joints) == len(weights):
-                            groups = [obj.vertex_groups.new(name=bn) for bn in bone_names]
-                            for vi, (j_row, w_row) in enumerate(zip(joints, weights)):
-                                for ji, w in zip(j_row, w_row):
-                                    if w > 0.0 and ji < len(groups):
-                                        groups[ji].add([vi], float(w), "REPLACE")
-                    # Rebind Armature modifier to OasisHumanoid
-                    arm_mods = [m for m in obj.modifiers if m.type == "ARMATURE"]
-                    mod = arm_mods[0] if arm_mods else obj.modifiers.new(name="OasisArmature", type="ARMATURE")
-                    mod.object = rig
-                    imported_count += 1
-            for obj in added:
-                if obj.type == "ARMATURE" and obj != rig:
-                    bpy.data.objects.remove(obj, do_unlink=True)
-                elif obj.type == "EMPTY" and len(obj.children) == 0:
-                    bpy.data.objects.remove(obj, do_unlink=True)
+            imported_count += len(import_skinned_glb_to_rig(context, gp, rig, bone_names))
 
+        organize_rig_bone_collections(rig, context_mode="actor")
         context.view_layer.objects.active = rig
         self.report({"INFO"}, f"Imported {imported_count} {preset} GLB meshes onto {rig.name}")
         return {"FINISHED"}

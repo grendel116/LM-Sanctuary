@@ -70,18 +70,45 @@ struct GltfBuffer {
 #[derive(Serialize, Deserialize)]
 struct GltfBufferView {
     buffer: usize,
-    #[serde(rename = "byteOffset")]
+    #[serde(rename = "byteOffset", default)]
     byte_offset: usize,
     #[serde(rename = "byteLength")]
     byte_length: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<u32>,
+    #[serde(rename = "byteStride", default, skip_serializing_if = "Option::is_none")]
+    byte_stride: Option<usize>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GltfAccessorSparseIndices {
+    #[serde(rename = "bufferView")]
+    buffer_view: usize,
+    #[serde(rename = "byteOffset", default)]
+    byte_offset: usize,
+    #[serde(rename = "componentType")]
+    component_type: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GltfAccessorSparseValues {
+    #[serde(rename = "bufferView")]
+    buffer_view: usize,
+    #[serde(rename = "byteOffset", default)]
+    byte_offset: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GltfAccessorSparse {
+    count: usize,
+    indices: GltfAccessorSparseIndices,
+    values: GltfAccessorSparseValues,
 }
 
 #[derive(Serialize, Deserialize)]
 struct GltfAccessor {
-    #[serde(rename = "bufferView")]
-    buffer_view: usize,
+    #[serde(rename = "bufferView", default, skip_serializing_if = "Option::is_none")]
+    buffer_view: Option<usize>,
     #[serde(rename = "byteOffset", default)]
     byte_offset: usize,
     #[serde(rename = "componentType")]
@@ -93,6 +120,8 @@ struct GltfAccessor {
     min: Option<Vec<f32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sparse: Option<GltfAccessorSparse>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,6 +162,7 @@ struct GltfScene {
 #[derive(Serialize, Deserialize)]
 struct GltfDoc {
     asset: GltfAsset,
+    #[serde(default)]
     scene: usize,
     scenes: Vec<GltfScene>,
     nodes: Vec<GltfNode>,
@@ -316,6 +346,7 @@ impl GlbMesh {
                 byte_offset: off,
                 byte_length: len,
                 target,
+                byte_stride: None,
             });
             idx
         };
@@ -325,13 +356,14 @@ impl GlbMesh {
         let idx_bv = add_view(idx_off, idx_len, Some(34963));
         let idx_acc = accessors.len();
         accessors.push(GltfAccessor {
-            buffer_view: idx_bv,
+            buffer_view: Some(idx_bv),
             byte_offset: 0,
             component_type: 5125,
             count: self.indices.len(),
             acc_type: "SCALAR".to_string(),
             min: None,
             max: None,
+            sparse: None,
         });
 
         let mut pos_flat = Vec::with_capacity(nv * 3);
@@ -366,78 +398,84 @@ impl GlbMesh {
         let pbv = add_view(po, pl, Some(34962));
         attributes.insert("POSITION".to_string(), accessors.len());
         accessors.push(GltfAccessor {
-            buffer_view: pbv,
+            buffer_view: Some(pbv),
             byte_offset: 0,
             component_type: 5126,
             count: nv,
             acc_type: "VEC3".to_string(),
             min: Some(min_p.to_vec()),
             max: Some(max_p.to_vec()),
+            sparse: None,
         });
 
         let (no, nl) = push_f32_slice(&mut bin, &norm_flat);
         let nbv = add_view(no, nl, Some(34962));
         attributes.insert("NORMAL".to_string(), accessors.len());
         accessors.push(GltfAccessor {
-            buffer_view: nbv,
+            buffer_view: Some(nbv),
             byte_offset: 0,
             component_type: 5126,
             count: nv,
             acc_type: "VEC3".to_string(),
             min: None,
             max: None,
+            sparse: None,
         });
 
         let (to, tl) = push_f32_slice(&mut bin, &tan_flat);
         let tbv = add_view(to, tl, Some(34962));
         attributes.insert("TANGENT".to_string(), accessors.len());
         accessors.push(GltfAccessor {
-            buffer_view: tbv,
+            buffer_view: Some(tbv),
             byte_offset: 0,
             component_type: 5126,
             count: nv,
             acc_type: "VEC4".to_string(),
             min: None,
             max: None,
+            sparse: None,
         });
 
         let (uo, ul) = push_f32_slice(&mut bin, &uv_flat);
         let ubv = add_view(uo, ul, Some(34962));
         attributes.insert("TEXCOORD_0".to_string(), accessors.len());
         accessors.push(GltfAccessor {
-            buffer_view: ubv,
+            buffer_view: Some(ubv),
             byte_offset: 0,
             component_type: 5126,
             count: nv,
             acc_type: "VEC2".to_string(),
             min: None,
             max: None,
+            sparse: None,
         });
 
         let (jo, jl) = push_u16_slice(&mut bin, &joints_flat);
         let jbv = add_view(jo, jl, Some(34962));
         attributes.insert("JOINTS_0".to_string(), accessors.len());
         accessors.push(GltfAccessor {
-            buffer_view: jbv,
+            buffer_view: Some(jbv),
             byte_offset: 0,
             component_type: 5123,
             count: nv,
             acc_type: "VEC4".to_string(),
             min: None,
             max: None,
+            sparse: None,
         });
 
         let (wo, wl) = push_f32_slice(&mut bin, &weights_flat);
         let wbv = add_view(wo, wl, Some(34962));
         attributes.insert("WEIGHTS_0".to_string(), accessors.len());
         accessors.push(GltfAccessor {
-            buffer_view: wbv,
+            buffer_view: Some(wbv),
             byte_offset: 0,
             component_type: 5126,
             count: nv,
             acc_type: "VEC4".to_string(),
             min: None,
             max: None,
+            sparse: None,
         });
 
         let mut targets = Vec::new();
@@ -454,13 +492,14 @@ impl GlbMesh {
             let mbv = add_view(mo, ml, None);
             let macc = accessors.len();
             accessors.push(GltfAccessor {
-                buffer_view: mbv,
+                buffer_view: Some(mbv),
                 byte_offset: 0,
                 component_type: 5126,
                 count: nv,
                 acc_type: "VEC3".to_string(),
                 min: None,
                 max: None,
+                sparse: None,
             });
             let mut tmap = BTreeMap::new();
             tmap.insert("POSITION".to_string(), macc);
@@ -565,56 +604,148 @@ impl GlbMesh {
         let mesh = doc.meshes.first().ok_or("GLB has no meshes")?;
         let prim = mesh.primitives.first().ok_or("GLB mesh has no primitives")?;
 
-        let read_acc = |acc_idx: usize| -> Result<(&GltfAccessor, &[u8]), String> {
-            let acc = doc.accessors.get(acc_idx).ok_or("Accessor OOB")?;
-            let bv = doc.buffer_views.get(acc.buffer_view).ok_or("BufferView OOB")?;
-            let start = bv.byte_offset + acc.byte_offset;
-            let end = bv.byte_offset + bv.byte_length;
-            if end > bin.len() {
+        let read_bv_slice = |bv_idx: usize, rel_offset: usize| -> Result<(&GltfBufferView, &[u8]), String> {
+            let bv = doc.buffer_views.get(bv_idx).ok_or("BufferView OOB")?;
+            let start = bv
+                .byte_offset
+                .checked_add(rel_offset)
+                .ok_or("BufferView offset overflow")?;
+            let end = bv
+                .byte_offset
+                .checked_add(bv.byte_length)
+                .ok_or("BufferView length overflow")?;
+            if end > bin.len() || start > end {
                 return Err("Accessor slice OOB".to_string());
             }
-            Ok((acc, &bin[start..end]))
+            Ok((bv, &bin[start..end]))
         };
 
-        let (idx_acc, idx_bytes) = read_acc(prim.indices)?;
+        let check_strided = |count: usize, elem_size: usize, stride: usize, len: usize| -> Result<(), String> {
+            if count > 0 {
+                let needed = (count - 1)
+                    .checked_mul(stride)
+                    .and_then(|v| v.checked_add(elem_size))
+                    .ok_or("Accessor size overflow")?;
+                if needed > len {
+                    return Err("Accessor slice OOB".to_string());
+                }
+            }
+            Ok(())
+        };
+
+        let read_acc = |acc_idx: usize| -> Result<(&GltfAccessor, &[u8], Option<usize>), String> {
+            let acc = doc.accessors.get(acc_idx).ok_or("Accessor OOB")?;
+            let bv_idx = acc.buffer_view.ok_or("Accessor missing bufferView")?;
+            let (bv, bytes) = read_bv_slice(bv_idx, acc.byte_offset)?;
+            Ok((acc, bytes, bv.byte_stride))
+        };
+
+        let read_vec3_f32 = |acc_idx: usize| -> Result<Vec<[f32; 3]>, String> {
+            let acc = doc.accessors.get(acc_idx).ok_or("Accessor OOB")?;
+            if acc.component_type != 5126 || acc.acc_type != "VEC3" {
+                return Err(format!("Expected VEC3 f32 accessor at {acc_idx}"));
+            }
+            let mut out = vec![[0.0_f32; 3]; acc.count];
+            if let Some(bv_idx) = acc.buffer_view {
+                let (bv, bytes) = read_bv_slice(bv_idx, acc.byte_offset)?;
+                let stride = bv.byte_stride.unwrap_or(12);
+                if stride < 12 {
+                    return Err("Invalid byteStride for VEC3".to_string());
+                }
+                check_strided(acc.count, 12, stride, bytes.len())?;
+                for (i, dst) in out.iter_mut().enumerate() {
+                    let o = i * stride;
+                    *dst = [
+                        f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()),
+                        f32::from_le_bytes(bytes[o + 4..o + 8].try_into().unwrap()),
+                        f32::from_le_bytes(bytes[o + 8..o + 12].try_into().unwrap()),
+                    ];
+                }
+            }
+            if let Some(sp) = &acc.sparse {
+                if sp.count > 0 {
+                    let (_, idx_bytes) = read_bv_slice(sp.indices.buffer_view, sp.indices.byte_offset)?;
+                    let idx_step = match sp.indices.component_type {
+                        5121 => 1usize,
+                        5123 => 2usize,
+                        5125 => 4usize,
+                        other => return Err(format!("Unsupported sparse index componentType {other}")),
+                    };
+                    let idx_needed = sp.count.checked_mul(idx_step).ok_or("Sparse index size overflow")?;
+                    if idx_needed > idx_bytes.len() {
+                        return Err("Sparse indices slice OOB".to_string());
+                    }
+                    let (_, val_bytes) = read_bv_slice(sp.values.buffer_view, sp.values.byte_offset)?;
+                    let val_needed = sp.count.checked_mul(12).ok_or("Sparse values size overflow")?;
+                    if val_needed > val_bytes.len() {
+                        return Err("Sparse values slice OOB".to_string());
+                    }
+                    for k in 0..sp.count {
+                        let target_idx = match sp.indices.component_type {
+                            5121 => idx_bytes[k] as usize,
+                            5123 => u16::from_le_bytes(idx_bytes[k * 2..k * 2 + 2].try_into().unwrap()) as usize,
+                            5125 => u32::from_le_bytes(idx_bytes[k * 4..k * 4 + 4].try_into().unwrap()) as usize,
+                            _ => unreachable!(),
+                        };
+                        if target_idx >= out.len() {
+                            return Err("Sparse accessor index OOB".to_string());
+                        }
+                        let vo = k * 12;
+                        out[target_idx] = [
+                            f32::from_le_bytes(val_bytes[vo..vo + 4].try_into().unwrap()),
+                            f32::from_le_bytes(val_bytes[vo + 4..vo + 8].try_into().unwrap()),
+                            f32::from_le_bytes(val_bytes[vo + 8..vo + 12].try_into().unwrap()),
+                        ];
+                    }
+                }
+            }
+            Ok(out)
+        };
+
+        let (idx_acc, idx_bytes, idx_stride) = read_acc(prim.indices)?;
+        let idx_elem = match idx_acc.component_type {
+            5125 => 4,
+            5123 => 2,
+            5121 => 1,
+            _ => return Err("Unsupported index componentType".to_string()),
+        };
+        let idx_step = idx_stride.unwrap_or(idx_elem);
+        check_strided(idx_acc.count, idx_elem, idx_step, idx_bytes.len())?;
         let mut indices = Vec::with_capacity(idx_acc.count);
         for c in 0..idx_acc.count {
+            let o = c * idx_step;
             let v = match idx_acc.component_type {
-                5125 => u32::from_le_bytes(idx_bytes[c * 4..c * 4 + 4].try_into().unwrap()),
-                5123 => u16::from_le_bytes(idx_bytes[c * 2..c * 2 + 2].try_into().unwrap()) as u32,
-                _ => return Err("Unsupported index componentType".to_string()),
+                5125 => u32::from_le_bytes(idx_bytes[o..o + 4].try_into().unwrap()),
+                5123 => u16::from_le_bytes(idx_bytes[o..o + 2].try_into().unwrap()) as u32,
+                5121 => idx_bytes[o] as u32,
+                _ => unreachable!(),
             };
             indices.push(v);
         }
 
         let pos_idx = *prim.attributes.get("POSITION").ok_or("GLB missing POSITION")?;
-        let (pos_acc, pos_bytes) = read_acc(pos_idx)?;
-        let nv = pos_acc.count;
+        let positions = read_vec3_f32(pos_idx)?;
+        let nv = positions.len();
         let mut vertices = vec![GlbVertex::default(); nv];
         for i in 0..nv {
-            let o = i * 12;
-            vertices[i].pos = [
-                f32::from_le_bytes(pos_bytes[o..o + 4].try_into().unwrap()),
-                f32::from_le_bytes(pos_bytes[o + 4..o + 8].try_into().unwrap()),
-                f32::from_le_bytes(pos_bytes[o + 8..o + 12].try_into().unwrap()),
-            ];
+            vertices[i].pos = positions[i];
         }
 
         if let Some(&n_idx) = prim.attributes.get("NORMAL") {
-            let (_, nb) = read_acc(n_idx)?;
+            let normals = read_vec3_f32(n_idx)?;
+            if normals.len() != nv {
+                return Err("NORMAL vertex count mismatch".to_string());
+            }
             for i in 0..nv {
-                let o = i * 12;
-                vertices[i].norm = [
-                    f32::from_le_bytes(nb[o..o + 4].try_into().unwrap()),
-                    f32::from_le_bytes(nb[o + 4..o + 8].try_into().unwrap()),
-                    f32::from_le_bytes(nb[o + 8..o + 12].try_into().unwrap()),
-                ];
+                vertices[i].norm = normals[i];
             }
         }
         if let Some(&t_idx) = prim.attributes.get("TANGENT") {
-            let (_, tb) = read_acc(t_idx)?;
+            let (_, tb, t_stride) = read_acc(t_idx)?;
+            let stride = t_stride.unwrap_or(16);
+            check_strided(nv, 16, stride, tb.len())?;
             for i in 0..nv {
-                let o = i * 16;
+                let o = i * stride;
                 vertices[i].tangent = [
                     f32::from_le_bytes(tb[o..o + 4].try_into().unwrap()),
                     f32::from_le_bytes(tb[o + 4..o + 8].try_into().unwrap()),
@@ -624,9 +755,11 @@ impl GlbMesh {
             }
         }
         if let Some(&u_idx) = prim.attributes.get("TEXCOORD_0") {
-            let (_, ub) = read_acc(u_idx)?;
+            let (_, ub, u_stride) = read_acc(u_idx)?;
+            let stride = u_stride.unwrap_or(8);
+            check_strided(nv, 8, stride, ub.len())?;
             for i in 0..nv {
-                let o = i * 8;
+                let o = i * stride;
                 vertices[i].uv = [
                     f32::from_le_bytes(ub[o..o + 4].try_into().unwrap()),
                     f32::from_le_bytes(ub[o + 4..o + 8].try_into().unwrap()),
@@ -634,32 +767,61 @@ impl GlbMesh {
             }
         }
         if let Some(&j_idx) = prim.attributes.get("JOINTS_0") {
-            let (ja, jb) = read_acc(j_idx)?;
+            let (ja, jb, j_stride) = read_acc(j_idx)?;
+            let elem = match ja.component_type {
+                5123 => 8,
+                5121 => 4,
+                other => return Err(format!("Unsupported JOINTS_0 componentType {other}")),
+            };
+            let stride = j_stride.unwrap_or(elem);
+            check_strided(nv, elem, stride, jb.len())?;
             for i in 0..nv {
+                let o = i * stride;
                 if ja.component_type == 5123 {
-                    let o = i * 8;
                     vertices[i].joints = [
                         u16::from_le_bytes(jb[o..o + 2].try_into().unwrap()),
                         u16::from_le_bytes(jb[o + 2..o + 4].try_into().unwrap()),
                         u16::from_le_bytes(jb[o + 4..o + 6].try_into().unwrap()),
                         u16::from_le_bytes(jb[o + 6..o + 8].try_into().unwrap()),
                     ];
-                } else if ja.component_type == 5121 {
-                    let o = i * 4;
+                } else {
                     vertices[i].joints = [jb[o] as u16, jb[o + 1] as u16, jb[o + 2] as u16, jb[o + 3] as u16];
                 }
             }
         }
         if let Some(&w_idx) = prim.attributes.get("WEIGHTS_0") {
-            let (_, wb) = read_acc(w_idx)?;
+            let (wa, wb, w_stride) = read_acc(w_idx)?;
+            let elem = match wa.component_type {
+                5126 => 16,
+                5123 => 8,
+                5121 => 4,
+                other => return Err(format!("Unsupported WEIGHTS_0 componentType {other}")),
+            };
+            let stride = w_stride.unwrap_or(elem);
+            check_strided(nv, elem, stride, wb.len())?;
             for i in 0..nv {
-                let o = i * 16;
-                vertices[i].weights = [
-                    f32::from_le_bytes(wb[o..o + 4].try_into().unwrap()),
-                    f32::from_le_bytes(wb[o + 4..o + 8].try_into().unwrap()),
-                    f32::from_le_bytes(wb[o + 8..o + 12].try_into().unwrap()),
-                    f32::from_le_bytes(wb[o + 12..o + 16].try_into().unwrap()),
-                ];
+                let o = i * stride;
+                vertices[i].weights = match wa.component_type {
+                    5126 => [
+                        f32::from_le_bytes(wb[o..o + 4].try_into().unwrap()),
+                        f32::from_le_bytes(wb[o + 4..o + 8].try_into().unwrap()),
+                        f32::from_le_bytes(wb[o + 8..o + 12].try_into().unwrap()),
+                        f32::from_le_bytes(wb[o + 12..o + 16].try_into().unwrap()),
+                    ],
+                    5123 => [
+                        u16::from_le_bytes(wb[o..o + 2].try_into().unwrap()) as f32 / 65535.0,
+                        u16::from_le_bytes(wb[o + 2..o + 4].try_into().unwrap()) as f32 / 65535.0,
+                        u16::from_le_bytes(wb[o + 4..o + 6].try_into().unwrap()) as f32 / 65535.0,
+                        u16::from_le_bytes(wb[o + 6..o + 8].try_into().unwrap()) as f32 / 65535.0,
+                    ],
+                    5121 => [
+                        wb[o] as f32 / 255.0,
+                        wb[o + 1] as f32 / 255.0,
+                        wb[o + 2] as f32 / 255.0,
+                        wb[o + 3] as f32 / 255.0,
+                    ],
+                    _ => unreachable!(),
+                };
             }
         }
 
@@ -671,15 +833,9 @@ impl GlbMesh {
         let mut morph_targets = Vec::new();
         for (ti, tmap) in prim.targets.iter().enumerate() {
             if let Some(&mp_acc) = tmap.get("POSITION") {
-                let (_, mb) = read_acc(mp_acc)?;
-                let mut deltas = Vec::with_capacity(nv);
-                for i in 0..nv {
-                    let o = i * 12;
-                    deltas.push([
-                        f32::from_le_bytes(mb[o..o + 4].try_into().unwrap()),
-                        f32::from_le_bytes(mb[o + 4..o + 8].try_into().unwrap()),
-                        f32::from_le_bytes(mb[o + 8..o + 12].try_into().unwrap()),
-                    ]);
+                let deltas = read_vec3_f32(mp_acc)?;
+                if deltas.len() != nv {
+                    return Err(format!("Morph target {ti} vertex count mismatch"));
                 }
                 let name = target_names
                     .get(ti)
@@ -773,5 +929,122 @@ mod tests {
         let morphed = mesh.evaluate_morph_weights(&weights);
         assert!((morphed[0].pos[0] - 0.1).abs() < 1e-6);
         assert!((morphed[0].pos[1] - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decodes_sparse_morph_target_accessors_without_buffer_view() {
+        let mut bin = Vec::new();
+        // bv 0: indices u16 [0, 1, 2]
+        let (io, il) = push_u16_slice(&mut bin, &[0, 1, 2]);
+        // bv 1: positions 3 * VEC3 f32
+        let (po, pl) = push_f32_slice(&mut bin, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        // bv 2: sparse indices u16 [1] (padded to 4 bytes)
+        let (sio, sil) = push_u16_slice(&mut bin, &[1]);
+        // bv 3: sparse values VEC3 f32 [0.25, -0.1, 0.05]
+        let (svo, svl) = push_f32_slice(&mut bin, &[0.25, -0.1, 0.05]);
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+
+        let doc = GltfDoc {
+            asset: GltfAsset {
+                version: "2.0".to_string(),
+                generator: Some("SparseTest".to_string()),
+            },
+            scene: 0,
+            scenes: vec![GltfScene { nodes: vec![0] }],
+            nodes: vec![GltfNode { mesh: Some(0) }],
+            meshes: vec![GltfMesh {
+                primitives: vec![GltfPrimitive {
+                    attributes: BTreeMap::from([("POSITION".to_string(), 1)]),
+                    indices: 0,
+                    targets: vec![BTreeMap::from([("POSITION".to_string(), 2)])],
+                    name: None,
+                }],
+                extras: Some(GltfMeshExtras {
+                    target_names: vec!["Lusty".to_string()],
+                }),
+            }],
+            buffers: vec![GltfBuffer {
+                byte_length: bin.len(),
+            }],
+            buffer_views: vec![
+                GltfBufferView { buffer: 0, byte_offset: io, byte_length: il, target: Some(34963), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: po, byte_length: pl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: sio, byte_length: sil, target: None, byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: svo, byte_length: svl, target: None, byte_stride: None },
+            ],
+            accessors: vec![
+                GltfAccessor {
+                    buffer_view: Some(0),
+                    byte_offset: 0,
+                    component_type: 5123,
+                    count: 3,
+                    acc_type: "SCALAR".to_string(),
+                    min: None,
+                    max: None,
+                    sparse: None,
+                },
+                GltfAccessor {
+                    buffer_view: Some(1),
+                    byte_offset: 0,
+                    component_type: 5126,
+                    count: 3,
+                    acc_type: "VEC3".to_string(),
+                    min: None,
+                    max: None,
+                    sparse: None,
+                },
+                GltfAccessor {
+                    buffer_view: None,
+                    byte_offset: 0,
+                    component_type: 5126,
+                    count: 3,
+                    acc_type: "VEC3".to_string(),
+                    min: None,
+                    max: None,
+                    sparse: Some(GltfAccessorSparse {
+                        count: 1,
+                        indices: GltfAccessorSparseIndices {
+                            buffer_view: 2,
+                            byte_offset: 0,
+                            component_type: 5123,
+                        },
+                        values: GltfAccessorSparseValues {
+                            buffer_view: 3,
+                            byte_offset: 0,
+                        },
+                    }),
+                },
+            ],
+        };
+
+        let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(0x20);
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let parsed = GlbMesh::from_glb_bytes(&glb).expect("sparse morph GLB should parse");
+        assert_eq!(parsed.morph_targets.len(), 1);
+        assert_eq!(parsed.morph_targets[0].name, "Lusty");
+        assert_eq!(
+            parsed.morph_targets[0].pos_deltas,
+            vec![[0.0, 0.0, 0.0], [0.25, -0.1, 0.05], [0.0, 0.0, 0.0]]
+        );
+        let morphed = parsed.evaluate_morph_weights(&BTreeMap::from([("Lusty".to_string(), 1.0)]));
+        assert!((morphed[1].pos[0] - 1.25).abs() < 1e-6);
+        assert!((morphed[1].pos[1] - (-0.1)).abs() < 1e-6);
+        assert!((morphed[1].pos[2] - 0.05).abs() < 1e-6);
     }
 }

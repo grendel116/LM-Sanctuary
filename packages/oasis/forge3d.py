@@ -1081,13 +1081,31 @@ def _launch_blender_gui(
     repo_root: Path,
     *,
     is_animation: bool = False,
+    rig_mode: str = "actor",
+    slot_vpaths: dict[str, str] | None = None,
+    model_glb_relpath: str | None = None,
 ) -> int:
     dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     gui_boot = dcc_dir / f"{blend_path.stem}_gui.py"
+    effective_rig_mode = "animation" if is_animation else rig_mode
+    sync_lines: list[str] = []
+    if slot_vpaths:
+        sync_lines.append(f"    bpy.context.scene['oasis_actor_slot_paths'] = {json.dumps(json.dumps(slot_vpaths))}")
+    if model_glb_relpath:
+        sync_lines.append(f"    bpy.context.scene['oasis_model_glb_relpath'] = {json.dumps(model_glb_relpath)}")
+        sync_lines.append(f"    bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(model_glb_relpath)}")
+    rig_vis_lines = [
+        "    rig = bpy.data.objects.get('OasisHumanoid')",
+        "    if rig is not None:",
+        "        try:",
+        "            import sanctuary_oasis_tools",
+        f"            sanctuary_oasis_tools.rig_ops.organize_rig_bone_collections(rig, context_mode={json.dumps(effective_rig_mode)})",
+        "        except Exception:",
+        "            pass",
+    ]
     mode_lines = (
         [
-            "    rig = bpy.data.objects.get('OasisHumanoid')",
             "    if rig is not None:",
             "        try:",
             "            from pathlib import Path as _P",
@@ -1124,17 +1142,13 @@ def _launch_blender_gui(
         ]
     )
     gui_lines = [
-        "import bpy, os",
+        "import bpy",
         *_sanctuary_tools_bootstrap_lines(repo_root),
         "def _sanctuary_gui_setup():",
-        "    theme_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'interface_theme', 'Sanctuary.xml')",
-        "    if os.path.isfile(theme_path) and getattr(bpy.context.preferences.themes[0], 'filepath', '') != theme_path:",
-        "        try: bpy.ops.script.execute_preset(filepath=theme_path, menu_idname='USERPREF_MT_interface_theme_presets')",
-        "        except Exception: pass",
-        "    kc_path = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'presets', 'keyconfig', 'Skyrim_Native.py')",
-        "    if os.path.isfile(kc_path):",
-        "        try: bpy.ops.preferences.keyconfig_activate(filepath=kc_path)",
-        "        except Exception: pass",
+        "    import sanctuary_oasis_tools",
+        "    sanctuary_oasis_tools.apply_sanctuary_ui_presets(bpy.context.scene.sanctuary_repo_root)",
+        *sync_lines,
+        *rig_vis_lines,
         *mode_lines,
         "    for win in bpy.context.window_manager.windows:",
         "        for area in win.screen.areas:",
@@ -1143,6 +1157,8 @@ def _launch_blender_gui(
         "                space.show_region_ui = True",
         "                if hasattr(space, 'shading') and space.shading is not None:",
         "                    space.shading.color_type = 'OBJECT'",
+        "                    if hasattr(space.shading, 'show_backface_culling'):",
+        "                        space.shading.show_backface_culling = True",
         *view_lines,
         "    return None",
         "bpy.app.timers.register(_sanctuary_gui_setup, first_interval=0.15)",
@@ -1552,6 +1568,7 @@ def launch_dcc_for_actor_assembly(
             "if hasattr(arm_obj.pose, 'use_auto_ik'): arm_obj.pose.use_auto_ik = True",
             "bpy.ops.object.mode_set(mode='OBJECT')",
             "arm_obj.show_in_front = True",
+            "rig_ops.organize_rig_bone_collections(arm_obj, context_mode='actor')",
             "bone_names = [bone['name'] for bone in bones]",
             "def read_glb_skin(path):",
             "    raw = open(path, 'rb').read()",
@@ -1634,7 +1651,14 @@ def launch_dcc_for_actor_assembly(
         created_blend = True
 
     if slot_vpaths:
-        pid = _launch_blender_gui(dcc_exe, blend_path, repo_root, is_animation=False)
+        pid = _launch_blender_gui(
+            dcc_exe,
+            blend_path,
+            repo_root,
+            is_animation=False,
+            rig_mode="actor",
+            slot_vpaths=slot_vpaths,
+        )
     else:
         proc = subprocess.Popen(
             [str(dcc_exe), str(blend_path)],
@@ -1649,6 +1673,187 @@ def launch_dcc_for_actor_assembly(
         "blend_path": str(blend_path),
         "created_blend": created_blend,
         "mesh_parts": [part["name"] for part in parts],
+        "shared_rig": "OasisHumanoid",
+    }
+
+
+def _rig_build_lines(bones: list[dict[str, Any]], *, context_mode: str) -> list[str]:
+    return [
+        f"bones = {bones!r}",
+        "from sanctuary_oasis_tools import rig_ops",
+        "arm_data = bpy.data.armatures.new('OasisHumanoid')",
+        "arm_obj = bpy.data.objects.new('OasisHumanoid', arm_data)",
+        "bpy.context.scene.collection.objects.link(arm_obj)",
+        "bpy.context.view_layer.objects.active = arm_obj",
+        "arm_obj.select_set(True)",
+        "bpy.ops.object.mode_set(mode='EDIT')",
+        "def _vadd(a, b): return (a[0] + b[0], a[1] + b[1], a[2] + b[2])",
+        "def _vconv(v): return (float(v[0]), -float(v[2]), float(v[1]))",
+        "bone_heads = {}",
+        "edit_bones = {}",
+        "for bone in bones:",
+        "    parent_name = bone.get('parent')",
+        "    local = _vconv(bone.get('rest_pos', [0.0, 0.0, 0.0]))",
+        "    head = _vadd(bone_heads[parent_name], local) if parent_name else local",
+        "    bone_heads[bone['name']] = head",
+        "    eb = arm_data.edit_bones.new(bone['name'])",
+        "    eb.head = head",
+        "    eb.tail = _vadd(head, (0.0, 0.0, 0.08))",
+        "    if parent_name: eb.parent = edit_bones[parent_name]",
+        "    edit_bones[bone['name']] = eb",
+        "rig_ops.apply_edit_bones_ik_layout(arm_data.edit_bones)",
+        "bpy.ops.object.mode_set(mode='POSE')",
+        "if hasattr(arm_obj.pose, 'use_auto_ik'): arm_obj.pose.use_auto_ik = True",
+        f"rig_ops.organize_rig_bone_collections(arm_obj, context_mode={json.dumps(context_mode)})",
+        "bpy.ops.object.mode_set(mode='OBJECT')",
+        "arm_obj.show_in_front = True",
+        "bone_names = [bone['name'] for bone in bones]",
+    ]
+
+
+def _run_blender_build_script(dcc_exe: Path, blend_path: Path, py_script: str, label: str) -> None:
+    blend_path.parent.mkdir(parents=True, exist_ok=True)
+    script_path = blend_path.with_suffix(".py")
+    script_path.write_text(py_script, encoding="utf-8")
+    try:
+        build_proc = subprocess.run(
+            [str(dcc_exe), "--background", "--python-exit-code", "1", "--python", str(script_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Blender timed out while building {label}; script: {script_path}") from exc
+    build_output = "\n".join(part for part in (build_proc.stdout, build_proc.stderr) if part).strip()
+    if build_proc.returncode != 0 or not blend_path.is_file() or blend_path.stat().st_size == 0:
+        detail = build_output[-4000:] or f"Blender did not produce {blend_path.name}."
+        raise RuntimeError(f"Blender {label} failed: {detail}")
+    script_path.unlink(missing_ok=True)
+
+
+def launch_dcc_for_base_body(
+    body_glb_path: Path,
+    staged_relpath: str,
+    repo_root: Path,
+    *,
+    bones: list[dict[str, Any]],
+    blend_path: Path,
+    editor_id: str | None = None,
+    reuse_existing: bool = True,
+) -> dict[str, Any]:
+    """Open ONLY the shared base body mesh + OasisHumanoid (secondary bones hidden)."""
+    if not bones or any(not bone.get("name") for bone in bones):
+        raise ValueError("Actor skeleton has no named bones")
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    created_blend = False
+    if not (reuse_existing and blend_path.is_file() and blend_path.stat().st_size > 0):
+        meta_lines = [
+            f"bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(staged_relpath)}",
+            f"bpy.context.scene['oasis_model_glb_relpath'] = {json.dumps(staged_relpath)}",
+        ]
+        if editor_id:
+            meta_lines.append(f"bpy.context.scene['oasis_model_editor_id'] = {json.dumps(editor_id)}")
+        lines = [
+            "import bpy",
+            "from pathlib import Path",
+            "bpy.ops.wm.read_factory_settings(use_empty=True)",
+            *_sanctuary_tools_bootstrap_lines(repo_root),
+            *_rig_build_lines(bones, context_mode="base_body"),
+            f"rig_ops.import_skinned_glb_to_rig(bpy.context, Path({json.dumps(str(body_glb_path))}), arm_obj, bone_names, is_reference_body=False)",
+            *meta_lines,
+            f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
+        ]
+        _run_blender_build_script(dcc_exe, blend_path, "\n".join(lines) + "\n", "base body scene")
+        created_blend = True
+
+    pid = _launch_blender_gui(
+        dcc_exe,
+        blend_path,
+        repo_root,
+        is_animation=False,
+        rig_mode="base_body",
+        model_glb_relpath=staged_relpath,
+    )
+    return {
+        "ok": True,
+        "pid": pid,
+        "dcc_exe": str(dcc_exe),
+        "blend_path": str(blend_path),
+        "created_blend": created_blend,
+        "glb_path": str(body_glb_path),
+        "rig_mode": "base_body",
+        "shared_rig": "OasisHumanoid",
+    }
+
+
+def launch_dcc_for_clothing(
+    editor_id: str,
+    worn_glb_path: Path,
+    staged_relpath: str,
+    repo_root: Path,
+    *,
+    body_glb_path: Path | None,
+    bones: list[dict[str, Any]],
+    blend_path: Path,
+    reuse_existing: bool = True,
+) -> dict[str, Any]:
+    """Open an outfit/armor GLB + ReferenceBody + OasisHumanoid (Cloth bones visible)."""
+    if not bones or any(not bone.get("name") for bone in bones):
+        raise ValueError("Actor skeleton has no named bones")
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe:
+        raise FileNotFoundError(
+            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+        )
+    created_blend = False
+    if not (reuse_existing and blend_path.is_file() and blend_path.stat().st_size > 0):
+        ref_lines: list[str] = []
+        if body_glb_path is not None:
+            ref_lines = [
+                "ref_col = bpy.data.collections.new('ReferenceBody')",
+                "bpy.context.scene.collection.children.link(ref_col)",
+                f"rig_ops.import_skinned_glb_to_rig(bpy.context, Path({json.dumps(str(body_glb_path))}), arm_obj, bone_names, collection=ref_col, name_prefix='Ref_', is_reference_body=True)",
+            ]
+        lines = [
+            "import bpy",
+            "from pathlib import Path",
+            "bpy.ops.wm.read_factory_settings(use_empty=True)",
+            *_sanctuary_tools_bootstrap_lines(repo_root),
+            *_rig_build_lines(bones, context_mode="clothing"),
+            *ref_lines,
+            "outfit_col = bpy.data.collections.new('Outfit')",
+            "bpy.context.scene.collection.children.link(outfit_col)",
+            f"rig_ops.import_skinned_glb_to_rig(bpy.context, Path({json.dumps(str(worn_glb_path))}), arm_obj, bone_names, collection=outfit_col, is_reference_body=False)",
+            f"bpy.context.scene.sanctuary_mesh_export_relpath = {json.dumps(staged_relpath)}",
+            f"bpy.context.scene['oasis_model_editor_id'] = {json.dumps(editor_id)}",
+            f"bpy.context.scene['oasis_model_glb_relpath'] = {json.dumps(staged_relpath)}",
+            f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
+        ]
+        _run_blender_build_script(dcc_exe, blend_path, "\n".join(lines) + "\n", "clothing scene")
+        created_blend = True
+
+    pid = _launch_blender_gui(
+        dcc_exe,
+        blend_path,
+        repo_root,
+        is_animation=False,
+        rig_mode="clothing",
+        model_glb_relpath=staged_relpath,
+    )
+    return {
+        "ok": True,
+        "pid": pid,
+        "dcc_exe": str(dcc_exe),
+        "editor_id": editor_id,
+        "blend_path": str(blend_path),
+        "created_blend": created_blend,
+        "glb_path": str(worn_glb_path),
+        "rig_mode": "clothing",
         "shared_rig": "OasisHumanoid",
     }
 

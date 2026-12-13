@@ -18,7 +18,6 @@ data:
     genital: meshes/actors/humanoid/male_genitals.glb
     head: meshes/actors/humanoid/male_head.glb
     eyes: meshes/actors/humanoid/male_eyes.glb
-    lashes: meshes/actors/humanoid/male_lashes.glb
     brows: meshes/actors/humanoid/male_brows.glb
     mouth: meshes/actors/humanoid/male_mouth.glb
     hair: meshes/actors/visitor/asym_fringe_hair.glb
@@ -47,14 +46,6 @@ data:
       - 1.0
       finish_roughness: 0.05
       diffuse_map: textures/actors/visitor/amber_eye_d.png
-    lashes:
-      material_mg:
-        Bio: 3000
-      pigment_rgb:
-      - 0.015
-      - 0.01
-      - 0.008
-      finish_roughness: 0.4
     hair:
       material_mg:
         Bio: 220000
@@ -77,15 +68,17 @@ data:
       material_mg:
         Bio: 10000
       pigment_rgb:
-      - 0.028
-      - 0.013
-      - 0.007
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.44
+      diffuse_map: textures/actors/visitor/visitor_brows_d.png
     mouth:
       material_mg:
         Bio: 22000
       pigment_rgb:
-      - 0.38
-      - 0.16
-      - 0.14
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.35
+      diffuse_map: textures/actors/visitor/visitor_mouth_d.png

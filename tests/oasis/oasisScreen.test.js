@@ -12,10 +12,16 @@ import {
   fetchGlbMesh,
   getCachedParsedGlb,
   loadRgbaTextureFromUrl,
+  parseGlb,
 } from '#oasis/renderer/glbLoader.js';
-import { collectPreviewDraws } from '#oasis/renderer/webgpuViewport.js';
+import {
+  ELEMENTAL_PBR_WGSL,
+  POST_TONEMAP_WGSL,
+} from '#oasis/renderer/shaders/elementalPbrWgsl.js';
+import { collectPreviewDraws, mountWebGpuViewport } from '#oasis/renderer/webgpuViewport.js';
 import {
   importActorMeshSlot,
+  isolateObjectForForge,
   oasisStore,
   resetOasisStoreForTests,
   saveSelectedRefCurrentTransform,
@@ -2319,4 +2325,320 @@ test('3D Preview plain click selects reference while Shift+Click opens attached 
 
   handleSelect(null, null, { shiftKey: true });
   assert.equal(openedScripts.length, 1, 'Shift+Click on empty space must not open scripts modal');
+});
+
+test('mountWebGpuViewport Shift+Left-Click picks cell object instead of swallowing click as pan', () => {
+  const dom = installMockDom();
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevAdd = globalThis.addEventListener;
+  const prevRem = globalThis.removeEventListener;
+  const globalListeners = new Map();
+  globalThis.addEventListener = (type, fn) => {
+    const list = globalListeners.get(type) || [];
+    list.push(fn);
+    globalListeners.set(type, list);
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    const list = globalListeners.get(type) || [];
+    globalListeners.set(type, list.filter((f) => f !== fn));
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      gpu: {
+        requestAdapter: async () => null,
+      },
+    },
+  });
+
+  try {
+    const picked = [];
+    const state = {
+      previewMode: 'cell',
+      activeCellId: 'sanctuary:cell_test',
+      gizmoMode: 'select',
+      catalog: {
+        records: [
+          {
+            editor_id: 'sanctuary:object_test_brazier',
+            record_type: 'Object',
+            data: { dimensions_m: [1.2, 1.4, 1.2], scripts: [{ id: 'core:warm_hands' }] },
+          },
+          {
+            editor_id: 'sanctuary:cell_test',
+            record_type: 'Cell',
+            data: {
+              placed_refs: [
+                {
+                  ref_id: 'brazier_center',
+                  base: 'sanctuary:object_test_brazier',
+                  position: [0, 0.7, 0],
+                  rotation_deg: [0, 0, 0],
+                  scale: 1,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    const host = dom.document.createElement('div');
+    const handle = mountWebGpuViewport(host, {
+      getState: () => state,
+      onSelectRef: (refId, editorId, opts) => picked.push({ refId, editorId, opts }),
+    });
+    const canvas = host.querySelector('.oasis-webgpu-canvas');
+    assert.ok(canvas, 'canvas should mount when navigator.gpu is exposed');
+
+    canvas.dispatchEvent({
+      type: 'pointerdown',
+      button: 0,
+      shiftKey: true,
+      clientX: 200,
+      clientY: 200,
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+      preventDefault() {},
+    });
+    for (const fn of globalListeners.get('pointermove') || []) {
+      fn({ button: 0, shiftKey: true, clientX: 201, clientY: 201 });
+    }
+    for (const fn of globalListeners.get('pointerup') || []) {
+      fn({ button: 0, shiftKey: true, clientX: 201, clientY: 201 });
+    }
+    handle.destroy();
+
+    assert.deepEqual(picked, [
+      {
+        refId: 'brazier_center',
+        editorId: 'sanctuary:object_test_brazier',
+        opts: { shiftKey: true },
+      },
+    ]);
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    else delete globalThis.navigator;
+    globalThis.addEventListener = prevAdd;
+    globalThis.removeEventListener = prevRem;
+    dom.restore();
+  }
+});
+
+test('parseGlb decodes sparse-only morph target accessors without bufferView', () => {
+  const binBuf = new ArrayBuffer(64);
+  const bv = new DataView(binBuf);
+  // 0..8: 3x u16 indices [0, 1, 2] padded to 8
+  bv.setUint16(0, 0, true);
+  bv.setUint16(2, 1, true);
+  bv.setUint16(4, 2, true);
+  // 8..44: 3x VEC3 f32 positions
+  [0, 0, 0, 1, 0, 0, 0, 1, 0].forEach((val, idx) => bv.setFloat32(8 + idx * 4, val, true));
+  // 44..48: sparse index u16 [1] (padded to 4)
+  bv.setUint16(44, 1, true);
+  // 48..60: sparse delta VEC3 f32 [0.25, -0.1, 0.05]
+  [0.25, -0.1, 0.05].forEach((val, idx) => bv.setFloat32(48 + idx * 4, val, true));
+
+  const doc = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{
+      primitives: [{ attributes: { POSITION: 1 }, indices: 0, targets: [{ POSITION: 2 }] }],
+      extras: { targetNames: ['Lusty'] },
+    }],
+    buffers: [{ byteLength: 64 }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 6 },
+      { buffer: 0, byteOffset: 8, byteLength: 36 },
+      { buffer: 0, byteOffset: 44, byteLength: 2 },
+      { buffer: 0, byteOffset: 48, byteLength: 12 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5123, count: 3, type: 'SCALAR' },
+      { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+      {
+        componentType: 5126,
+        count: 3,
+        type: 'VEC3',
+        sparse: {
+          count: 1,
+          indices: { bufferView: 2, byteOffset: 0, componentType: 5123 },
+          values: { bufferView: 3, byteOffset: 0 },
+        },
+      },
+    ],
+  };
+
+  let jsonText = JSON.stringify(doc);
+  while (Buffer.byteLength(jsonText, 'utf8') % 4 !== 0) jsonText += ' ';
+  const jsonBytes = Buffer.from(jsonText, 'utf8');
+  const totalLen = 12 + 8 + jsonBytes.byteLength + 8 + binBuf.byteLength;
+  const glb = new ArrayBuffer(totalLen);
+  const hv = new DataView(glb);
+  hv.setUint32(0, 0x46546c67, true);
+  hv.setUint32(4, 2, true);
+  hv.setUint32(8, totalLen, true);
+  hv.setUint32(12, jsonBytes.byteLength, true);
+  hv.setUint32(16, 0x4e4f534a, true);
+  new Uint8Array(glb, 20, jsonBytes.byteLength).set(jsonBytes);
+  const binHdrOff = 20 + jsonBytes.byteLength;
+  hv.setUint32(binHdrOff, binBuf.byteLength, true);
+  hv.setUint32(binHdrOff + 4, 0x004e4942, true);
+  new Uint8Array(glb, binHdrOff + 8, binBuf.byteLength).set(new Uint8Array(binBuf));
+
+  const parsed = parseGlb(glb);
+  assert.equal(parsed.morphTargets.length, 1);
+  assert.equal(parsed.morphTargets[0].name, 'Lusty');
+  const d = Array.from(parsed.morphTargets[0].posDeltas);
+  assert.deepEqual(d.slice(0, 3), [0, 0, 0]);
+  assert.ok(Math.abs(d[3] - 0.25) < 1e-6);
+  assert.ok(Math.abs(d[4] - -0.1) < 1e-6);
+  assert.ok(Math.abs(d[5] - 0.05) < 1e-6);
+  assert.deepEqual(d.slice(6, 9), [0, 0, 0]);
+});
+
+test('WebGPU WGSL shaders expose required fragment entry points', () => {
+  assert.match(ELEMENTAL_PBR_WGSL, /@fragment\s+fn\s+fs_main\b/);
+  assert.match(ELEMENTAL_PBR_WGSL, /@fragment\s+fn\s+fs_cutout\b/);
+  assert.match(POST_TONEMAP_WGSL, /@fragment\s+fn\s+fs_main\b/);
+});
+
+test('collectPreviewDraws applies staged/live ref body_morphs in Isolated Actor and Animation previews', () => {
+  resetOasisStoreForTests();
+  try {
+    const catalog = {
+      records: [
+        {
+          editor_id: 'sanctuary:actor_sebile',
+          record_type: 'Actor',
+          data: {
+            sex: 'female',
+            body_morphs: { Regular: 0.35, Athletic: 0.65 },
+            body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' },
+          },
+        },
+        {
+          editor_id: 'sanctuary:anim_idle',
+          record_type: 'Animation',
+          data: { clip_name: 'idle_breathe', duration_s: 1.0, tracks: {} },
+        },
+        {
+          editor_id: 'sanctuary:cell_sanctuary_pool',
+          record_type: 'Cell',
+          data: {
+            placed_refs: [
+              { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -2], body_morphs: { Athletic: 0.5 } },
+            ],
+          },
+        },
+      ],
+    };
+
+    oasisStore.set({
+      catalog,
+      activeCellId: 'sanctuary:cell_sanctuary_pool',
+      selectedRefId: 'sebile_01',
+      selectedObjectId: 'sanctuary:actor_sebile',
+      previewMode: 'object',
+    });
+
+    stageCellRefPatch({ ref_id: 'sebile_01', body_morphs: { Regular: 0.1, Athletic: 0.95, Luscious: 0.6 } });
+    const isoBody = collectPreviewDraws(oasisStore.get()).draws.find(
+      (d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb'
+    );
+    assert.deepEqual(isoBody?.morphWeights, { Regular: 0.1, Athletic: 0.95, Luscious: 0.6 });
+
+    oasisStore.set({
+      selectedObjectId: 'sanctuary:anim_idle',
+      animEditor: { editorId: 'sanctuary:anim_idle', previewActor: 'sanctuary:actor_sebile', timeS: 0 },
+    });
+    const animBody = collectPreviewDraws(oasisStore.get()).draws.find(
+      (d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb'
+    );
+    assert.deepEqual(animBody?.morphWeights, { Regular: 0.1, Athletic: 0.95, Luscious: 0.6 });
+  } finally {
+    resetOasisStoreForTests();
+  }
+});
+
+test('Mounted Bodyslide slider drag syncs selected actor ref and preserves slider DOM across input events', async () => {
+  resetOasisStoreForTests();
+  const dom = installMockDom();
+  const host = dom.document.createElement('div');
+  dom.document.body.appendChild(host);
+  const handle = mountOasisScreen(host, { skipInitialFetch: true });
+
+  try {
+    oasisStore.set({
+      status: 'ready',
+      activeCellId: 'sanctuary:cell_sanctuary_pool',
+      selectedRefId: 'floor_01',
+      catalog: {
+        plugins: [],
+        elements: [],
+        vfs_assets: [],
+        body_morphs: {
+          'meshes/actors/humanoid/female_body.glb': ['Petite', 'Regular', 'Athletic', 'Luscious'],
+        },
+        records: [
+          {
+            editor_id: 'core:object_floor',
+            record_type: 'Object',
+            data: { mesh_path: 'meshes/stone_floor.glb' },
+          },
+          {
+            editor_id: 'sanctuary:actor_sebile',
+            record_type: 'Actor',
+            data: {
+              sex: 'female',
+              body_morphs: { Regular: 0.35, Athletic: 0.65 },
+              body_meshes: { body: 'meshes/actors/humanoid/female_body.glb' },
+            },
+          },
+          {
+            editor_id: 'sanctuary:cell_sanctuary_pool',
+            record_type: 'Cell',
+            data: {
+              placed_refs: [
+                { ref_id: 'floor_01', base: 'core:object_floor', position: [0, 0, 0] },
+                { ref_id: 'sebile_01', base: 'sanctuary:actor_sebile', position: [0, 0, -2] },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    await isolateObjectForForge('sanctuary:actor_sebile');
+    assert.equal(oasisStore.get().selectedRefId, 'sebile_01');
+
+    const athleticSlider = host.querySelector('[aria-label="Morph Athletic"]');
+    assert.ok(athleticSlider, 'Bodyslide slider for Athletic should render after isolating Sebile');
+
+    athleticSlider.value = '0.85';
+    athleticSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    assert.equal(
+      host.querySelector('[aria-label="Morph Athletic"]'),
+      athleticSlider,
+      'Slider DOM element must not be destroyed on first drag input event'
+    );
+
+    athleticSlider.value = '0.95';
+    athleticSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    assert.equal(
+      host.querySelector('[aria-label="Morph Athletic"]'),
+      athleticSlider,
+      'Slider DOM element must survive continuous drag input events'
+    );
+
+    const isoBody = collectPreviewDraws(oasisStore.get()).draws.find(
+      (d) => d.meshPath === 'meshes/actors/humanoid/female_body.glb'
+    );
+    assert.equal(isoBody?.morphWeights?.Athletic, 0.95);
+  } finally {
+    handle.destroy();
+    resetOasisStoreForTests();
+    dom.restore();
+  }
 });

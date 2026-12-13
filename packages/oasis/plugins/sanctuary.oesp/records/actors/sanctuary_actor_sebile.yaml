@@ -26,10 +26,11 @@ data:
         Bio: 8000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.36
-      - 0.4
-      - 0.52
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.42
+      diffuse_map: textures/actors/sebile/sebile_brows_d.png
     eyes:
       material_mg:
         Bio: 40000
@@ -52,24 +53,16 @@ data:
       - 0.8
       - 0.94
       finish_roughness: 0.34
-    lashes:
-      material_mg:
-        Bio: 4000
-      surface_coat_mg: {}
-      pigment_rgb:
-      - 0.02
-      - 0.014
-      - 0.035
-      finish_roughness: 0.35
     mouth:
       material_mg:
         Bio: 22000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.54
-      - 0.16
-      - 0.22
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.3
+      diffuse_map: textures/actors/sebile/sebile_mouth_d.png
     wings:
       material_mg:
         Bio: 180000
@@ -84,14 +77,13 @@ data:
   skin_sss_path: textures/actors/humanoid/skin_sss_roughness.png
   skeleton_path: meshes/actors/humanoid/skeleton.glb
   body_meshes:
-    body: meshes/actors/edited/actor_sebile/body_de210eec.glb
-    brows: meshes/actors/edited/actor_sebile/brows.glb
+    body: meshes/actors/humanoid/female_body.glb
+    brows: meshes/actors/humanoid/female_brows.glb
     ears: meshes/actors/edited/actor_sebile/ears.glb
-    eyes: meshes/actors/edited/actor_sebile/eyes.glb
+    eyes: meshes/actors/humanoid/female_eyes.glb
     hair: meshes/actors/edited/actor_sebile/hair.glb
     head: meshes/actors/edited/actor_sebile/head.glb
-    lashes: meshes/actors/edited/actor_sebile/lashes.glb
-    mouth: meshes/actors/edited/actor_sebile/mouth.glb
+    mouth: meshes/actors/humanoid/female_mouth.glb
     wings: meshes/actors/edited/actor_sebile/wings.glb
   anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
   wing_span_m: 1.45

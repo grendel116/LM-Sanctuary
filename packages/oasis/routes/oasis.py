@@ -2062,6 +2062,8 @@ def oasis_ck_forge3d_open_dcc():
             detect_dcc_executable,
             launch_dcc_for_actor_assembly,
             launch_dcc_for_animation,
+            launch_dcc_for_base_body,
+            launch_dcc_for_clothing,
             launch_dcc_for_model,
             staged_animation_blend_path,
             staged_model_blend_path,
@@ -2104,6 +2106,38 @@ def oasis_ck_forge3d_open_dcc():
                 return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' has no bones"}), 400
 
             safe_id = _safe_file_stem(editor_id.split(":", 1)[-1])
+            if body.get("slot") == "body" or body.get("mode") == "base_body":
+                body_vpath = mesh_paths.get("body")
+                if not isinstance(body_vpath, str) or not body_vpath:
+                    return jsonify({"ok": False, "error": f"Actor '{editor_id}' has no 'body' mesh"}), 400
+                src_body = _resolve_vfs_file(body_vpath)
+                if src_body is None or not src_body.is_file():
+                    return jsonify({"ok": False, "error": f"Actor body mesh '{body_vpath}' not found in VFS"}), 404
+                clean_body_vp = body_vpath.replace(chr(92), "/").lstrip("/")
+
+                def _do_stage_base_body() -> tuple[Path, Path]:
+                    pdir = _ensure_active_plugin()
+                    dest = pdir / clean_body_vp
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if src_body.resolve() != dest.resolve():
+                        shutil.copy2(src_body, dest)
+                    return pdir, dest
+
+                plugin_dir, target_body = _run_plugin_tx(_do_stage_base_body)
+                blend_path = staged_model_blend_path(f"{editor_id}_base_body", plugin_dir)
+                res = launch_dcc_for_base_body(
+                    target_body,
+                    clean_body_vp,
+                    OASIS_DIR.parents[1],
+                    bones=bones,
+                    blend_path=blend_path,
+                    editor_id=editor_id,
+                )
+                if res.get("created_blend") and target_body.is_file():
+                    os.utime(target_body, None)
+                ensure_world_compiled(force=bool(res.get("created_blend")))
+                return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
+
             src_parts: dict[str, Path] = {}
             staged_slot_vpaths: dict[str, str] = {}
             for part, mesh_vpath in mesh_paths.items():
@@ -2182,7 +2216,58 @@ def oasis_ck_forge3d_open_dcc():
             res = launch_dcc_for_animation(editor_id, clip_name, OASIS_DIR.parents[1], target_anim)
             return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
 
-        mesh_vpath = (rec.get("data") or {}).get("mesh_path")
+        rdata = dict(rec.get("data") or {})
+        item_class = str(rdata.get("item_class") or "")
+        if item_class == "Armor" and body.get("mesh_kind") != "ground":
+            worn_vpath = rdata.get("worn_mesh_path")
+            if not worn_vpath and editor_id == "sanctuary:item_silk_sanctuary_wrap":
+                worn_vpath = "meshes/armor/silk_sanctuary_wrap.glb"
+            if isinstance(worn_vpath, str) and worn_vpath:
+                worn_disk = _resolve_vfs_file(worn_vpath)
+                if worn_disk is not None and worn_disk.is_file():
+                    from oasis.anim_io import load_skeleton_def
+
+                    skeleton_data = load_skeleton_def(_resolve_vfs_file)
+                    bones = skeleton_data.get("bones") or []
+                    staged_worn_vp = worn_vpath.replace("\\", "/").lstrip("/")
+                    plugin_dir = _ensure_active_plugin()
+                    try:
+                        in_active = worn_disk.resolve().is_relative_to(plugin_dir.resolve())
+                    except ValueError:
+                        in_active = False
+                    if not in_active:
+                        def _do_stage_worn() -> Path:
+                            pdir = _ensure_active_plugin()
+                            dest = pdir / Path(*staged_worn_vp.split("/"))
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(worn_disk, dest)
+                            return dest
+
+                        target_worn = _run_plugin_tx(_do_stage_worn)
+                    else:
+                        target_worn = worn_disk
+                    ref_body_vp = (
+                        "meshes/actors/humanoid/female_body.glb"
+                        if str(body.get("sex") or "").lower() == "female"
+                        else "meshes/actors/humanoid/male_body.glb"
+                    )
+                    ref_body_disk = _resolve_vfs_file(ref_body_vp)
+                    blend_path = staged_model_blend_path(f"{editor_id}_clothing", plugin_dir)
+                    res = launch_dcc_for_clothing(
+                        editor_id,
+                        target_worn,
+                        staged_worn_vp,
+                        OASIS_DIR.parents[1],
+                        body_glb_path=ref_body_disk,
+                        bones=bones,
+                        blend_path=blend_path,
+                    )
+                    if res.get("created_blend") and target_worn.is_file():
+                        os.utime(target_worn, None)
+                    ensure_world_compiled(force=bool(res.get("created_blend")))
+                    return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
+
+        mesh_vpath = rdata.get("mesh_path")
         if not mesh_vpath:
             return jsonify({"ok": False, "error": f"Record '{editor_id}' has no mesh_path"}), 400
         src_disk = _resolve_vfs_file(mesh_vpath)

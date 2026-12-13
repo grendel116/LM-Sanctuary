@@ -47,6 +47,7 @@ import {
   refreshModelingStatus,
   refreshSlmStatus,
   renameBaseObject,
+  resolveMatchingRefIdForObject,
   revertObjectOverride,
   saveBaseFormOverride,
   saveScriptSource,
@@ -859,7 +860,11 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
           } else if (rec.record_type === 'Animation') {
             void loadAnimationForPreview(rec.editor_id);
           } else {
-            oasisStore.set({ selectedObjectId: rec.editor_id });
+            const matchRefId = resolveMatchingRefIdForObject(oasisStore.get(), rec.editor_id);
+            oasisStore.set({
+              selectedObjectId: rec.editor_id,
+              ...(matchRefId ? { selectedRefId: matchRefId } : {}),
+            });
           }
         },
         onInspectObject: (rec) => openFormInspector(rec.editor_id),
@@ -871,9 +876,9 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       });
     }
 
-    // Morph-slider drags only change liveRefTransform.body_morphs; rebuilding the
-    // panel mid-drag would destroy the slider being dragged.
-    const { body_morphs: _live, ...liveRest } = st.liveRefTransform || {};
+    // Morph-slider drags only change liveRefTransform.body_morphs (plus ref_id);
+    // rebuilding the panel mid-drag would destroy the slider being dragged.
+    const { ref_id: _rid, body_morphs: _live, ...liveRest } = st.liveRefTransform || {};
     const editingInCellView =
       Boolean(
         doc.activeElement &&
@@ -904,7 +909,10 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         refSelectedOnly: st.refSelectedOnly,
         refActiveOnly: st.refActiveOnly,
         onSelectCell: (cid) => oasisStore.set({ activeCellId: cid, previewMode: 'cell', pendingCellRefEdits: {}, liveRefTransform: null }),
-        onSelectRef: (rid, edId) => selectCellReference(rid, edId),
+        onSelectRef: createPreviewSelectRefHandler({
+          onSelect: selectCellReference,
+          onOpenScripts: openObjectScriptsModal,
+        }),
         onInspectBase: (edId) => openFormInspector(edId),
         onSendRefToProgram: (_ref, baseRec) => {
           if (baseRec) sendRecordToProgram(baseRec);

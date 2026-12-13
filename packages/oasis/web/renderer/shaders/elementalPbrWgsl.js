@@ -277,8 +277,7 @@ fn water_caustics(xz: vec2<f32>, t: f32) -> f32 {
   return pow(clamp(1.0 - min(c1, c2) * 0.48, 0.0, 1.0), 4.0);
 }
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_shade(in: VsOut) -> vec4<f32> {
   let inst = instances[in.inst_idx];
   let bypass = frame.accent_rgb.w > 0.5;
   let time_s = frame.camera_pos.w;
@@ -530,7 +529,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   if (!bypass) {
     color += blackbody_rgb(temp_k);
-    if (inst.extra_flags.w <= 0.5) {
+    if (inst.extra_flags.w <= 0.5 && inst.skin_meta.z < 0.5) {
       color += frame.accent_rgb.rgb * exotic_flux * 0.14;
     }
     if (exotic_flux > 0.01) {
@@ -543,6 +542,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  return fs_shade(in);
+}
+
+@fragment
+fn fs_cutout(in: VsOut) -> @location(0) vec4<f32> {
+  let out = fs_shade(in);
+  if (out.a < 0.05) {
+    discard;
+  }
+  return out;
 }
 `;
 

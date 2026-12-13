@@ -11,8 +11,6 @@ function readAccessor(gltf, binBytes, accessorIdx) {
   if (accessorIdx === undefined || accessorIdx === null) return null;
   const acc = gltf.accessors?.[accessorIdx];
   if (!acc) return null;
-  const bv = gltf.bufferViews?.[acc.bufferView];
-  if (!bv) return null;
 
   const numComps =
     acc.type === 'SCALAR' ? 1 :
@@ -20,58 +18,63 @@ function readAccessor(gltf, binBytes, accessorIdx) {
     acc.type === 'VEC3' ? 3 :
     acc.type === 'VEC4' ? 4 : 1;
 
+  const compType = acc.componentType;
   const compBytes =
-    acc.componentType === 5126 ? 4 : // FLOAT
-    acc.componentType === 5125 ? 4 : // UNSIGNED_INT
-    acc.componentType === 5123 ? 2 : // UNSIGNED_SHORT
-    acc.componentType === 5121 ? 1 : 4; // UNSIGNED_BYTE
+    compType === 5126 ? 4 : // FLOAT
+    compType === 5125 ? 4 : // UNSIGNED_INT
+    compType === 5123 ? 2 : // UNSIGNED_SHORT
+    compType === 5121 ? 1 : 0; // UNSIGNED_BYTE
+  if (!compBytes) return null;
 
-  const byteOffset = (bv.byteOffset || 0) + (acc.byteOffset || 0);
-  const stride = bv.byteStride || numComps * compBytes;
-  const view = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength);
   const count = acc.count || 0;
+  const out =
+    compType === 5126 ? new Float32Array(count * numComps) :
+    compType === 5125 ? new Uint32Array(count * numComps) :
+    new Uint16Array(count * numComps);
 
-  if (acc.componentType === 5126) {
-    const out = new Float32Array(count * numComps);
+  const view = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength);
+  const readComp = (ct, pos) => (
+    ct === 5126 ? view.getFloat32(pos, true) :
+    ct === 5125 ? view.getUint32(pos, true) :
+    ct === 5123 ? view.getUint16(pos, true) :
+    view.getUint8(pos)
+  );
+
+  if (acc.bufferView !== undefined && acc.bufferView !== null) {
+    const bv = gltf.bufferViews?.[acc.bufferView];
+    if (!bv) return null;
+    const byteOffset = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    const stride = bv.byteStride || numComps * compBytes;
     for (let i = 0; i < count; i++) {
       const base = byteOffset + i * stride;
       for (let c = 0; c < numComps; c++) {
-        out[i * numComps + c] = view.getFloat32(base + c * 4, true);
+        out[i * numComps + c] = readComp(compType, base + c * compBytes);
       }
     }
-    return out;
   }
-  if (acc.componentType === 5125) {
-    const out = new Uint32Array(count * numComps);
-    for (let i = 0; i < count; i++) {
-      const base = byteOffset + i * stride;
+
+  const sp = acc.sparse;
+  if (sp && sp.count > 0) {
+    const idxBv = gltf.bufferViews?.[sp.indices?.bufferView];
+    const valBv = gltf.bufferViews?.[sp.values?.bufferView];
+    if (!idxBv || !valBv) return null;
+    const idxCt = sp.indices.componentType;
+    const idxStep = idxCt === 5125 ? 4 : idxCt === 5123 ? 2 : idxCt === 5121 ? 1 : 0;
+    if (!idxStep) return null;
+    const idxOff = (idxBv.byteOffset || 0) + (sp.indices.byteOffset || 0);
+    const valOff = (valBv.byteOffset || 0) + (sp.values.byteOffset || 0);
+    const valStride = numComps * compBytes;
+    for (let k = 0; k < sp.count; k++) {
+      const targetIdx = readComp(idxCt, idxOff + k * idxStep);
+      if (targetIdx >= count) continue;
+      const valBase = valOff + k * valStride;
       for (let c = 0; c < numComps; c++) {
-        out[i * numComps + c] = view.getUint32(base + c * 4, true);
+        out[targetIdx * numComps + c] = readComp(compType, valBase + c * compBytes);
       }
     }
-    return out;
   }
-  if (acc.componentType === 5123) {
-    const out = new Uint16Array(count * numComps);
-    for (let i = 0; i < count; i++) {
-      const base = byteOffset + i * stride;
-      for (let c = 0; c < numComps; c++) {
-        out[i * numComps + c] = view.getUint16(base + c * 2, true);
-      }
-    }
-    return out;
-  }
-  if (acc.componentType === 5121) {
-    const out = new Uint16Array(count * numComps);
-    for (let i = 0; i < count; i++) {
-      const base = byteOffset + i * stride;
-      for (let c = 0; c < numComps; c++) {
-        out[i * numComps + c] = view.getUint8(base + c);
-      }
-    }
-    return out;
-  }
-  return null;
+
+  return out;
 }
 
 export function parseGlb(arrayBuffer) {
@@ -312,7 +315,12 @@ export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0) 
   const res = await fetch(`/api/oasis/vfs/${requestPath}`);
   if (!res.ok) return null;
   const blob = await res.blob();
-  const bmp = await createImageBitmap(blob);
+  let bmp;
+  try {
+    bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
+  } catch {
+    bmp = await createImageBitmap(blob);
+  }
   if (generation !== assetCacheGeneration) {
     bmp.close?.();
     return null;

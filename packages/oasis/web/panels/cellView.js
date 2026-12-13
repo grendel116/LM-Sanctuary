@@ -234,7 +234,10 @@ export function renderCellView(
         morphPanel.appendChild(empty);
       }
       const previewMorphs = () => {
-        emitStagePatch();
+        onPreviewMorphs?.({
+          ref_id: selectedRef.ref_id,
+          body_morphs: currentMorphs(),
+        });
       };
       for (const name of names) {
         const lbl = doc.createElement('label');
@@ -317,7 +320,7 @@ export function renderCellView(
       tr.className = 'is-selected-row';
       selectedRowEl = tr;
     }
-    tr.addEventListener('click', () => onSelectRef?.(ref.ref_id, ref.base));
+    tr.addEventListener('click', (e) => onSelectRef?.(ref.ref_id, ref.base, { shiftKey: Boolean(e?.shiftKey) }));
     tr.addEventListener('dblclick', () => {
       onSelectRef?.(ref.ref_id, ref.base);
       onCenterRef?.(ref.ref_id);

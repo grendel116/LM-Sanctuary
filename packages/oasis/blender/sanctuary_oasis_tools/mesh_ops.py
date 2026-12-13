@@ -13,6 +13,10 @@ from . import anim_ops, oasis_io
 from .rig_ops import find_or_check_rig
 
 
+_EXPORTING_ON_SAVE = False
+_persistent = getattr(getattr(bpy.app, "handlers", None), "persistent", lambda fn: fn)
+
+
 def _remap_glb_skin_to_oasis_skeleton(glb_path: Path, skel_path: Path) -> None:
     """Remap glTF skin joint indices in JOINTS_0 to Oasis skeleton.glb bone indices (0..N-1)."""
     if not skel_path.is_file() or not glb_path.is_file():
@@ -177,7 +181,10 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
             if not targets:
                 continue
             out_path = plugin_dir / str(rel).strip().lstrip("/\\")
-            exported.append(_export_mesh_objects_to_glb(ctx, targets, out_path, skel_path))
+            out_p = _export_mesh_objects_to_glb(ctx, targets, out_path, skel_path)
+            if out_p.is_file():
+                os.utime(out_p, None)
+            exported.append(out_p)
         return exported
 
     rel = str(scene.get("oasis_model_glb_relpath") or "").strip().lstrip("/\\")
@@ -191,8 +198,34 @@ def export_model_from_scene(scene: bpy.types.Scene) -> list[Path]:
     targets = visible or meshes
     if not targets:
         raise ValueError("No MESH objects in scene to export")
-    exported.append(_export_mesh_objects_to_glb(ctx, targets, plugin_dir / rel, skel_path))
+    out_p = _export_mesh_objects_to_glb(ctx, targets, plugin_dir / rel, skel_path)
+    if out_p.is_file():
+        os.utime(out_p, None)
+    exported.append(out_p)
     return exported
+
+
+@_persistent
+def on_save_export_oasis_assets(_dummy=None) -> None:
+    """Auto-export tracked Oasis Actor/Model/Outfit GLB(s) when saving a .blend in Blender GUI."""
+    global _EXPORTING_ON_SAVE
+    if bpy.app.background or _EXPORTING_ON_SAVE:
+        return
+    scene = getattr(bpy.context, "scene", None)
+    if scene is None:
+        return
+    if not (scene.get("oasis_actor_slot_paths") or scene.get("oasis_model_glb_relpath")):
+        return
+    _EXPORTING_ON_SAVE = True
+    try:
+        exported = export_model_from_scene(scene)
+        if exported:
+            names = ", ".join(p.name for p in exported)
+            print(f"[Sanctuary Oasis] Exported on save: {names}", flush=True)
+    except Exception as exc:
+        print(f"[Sanctuary Oasis] Save export skipped: {exc}", flush=True)
+    finally:
+        _EXPORTING_ON_SAVE = False
 
 
 class SANCTUARY_OT_export_glb(bpy.types.Operator):

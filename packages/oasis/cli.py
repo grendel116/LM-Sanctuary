@@ -370,6 +370,54 @@ def _exec_bake_pbr_maps(
     }
 
 
+def _exec_conform_clothing(
+    clothing_path_raw: str,
+    body_path_raw: str,
+    out_path_raw: str | None = None,
+    *,
+    transfer_weights: bool = False,
+    preserve_cloth_weights: bool = True,
+) -> dict[str, Any]:
+    from oasis import anim_io, clothing_morph
+    from oasis.routes import oasis as oasis_routes
+
+    cloth_src = _resolve_input_path(clothing_path_raw)
+    if not cloth_src.is_file():
+        raise FileNotFoundError(f"Clothing GLB not found: {cloth_src}")
+    body_src = _resolve_input_path(body_path_raw)
+    if not body_src.is_file():
+        raise FileNotFoundError(f"Body GLB not found: {body_src}")
+    out_path = _resolve_input_path(out_path_raw) if out_path_raw else cloth_src
+
+    cloth_bone_indices: set[int] = set()
+    if preserve_cloth_weights:
+        try:
+            skel = anim_io.load_skeleton_def(oasis_routes._resolve_vfs_file)
+            cloth_bone_indices = {
+                idx
+                for idx, bone in enumerate(skel.get("bones") or [])
+                if str(bone.get("name") or "").startswith("Cloth")
+            }
+        except Exception:
+            cloth_bone_indices = set()
+
+    out_bytes, report = clothing_morph.conform_clothing_glb_to_body_glb(
+        cloth_src.read_bytes(),
+        body_src.read_bytes(),
+        transfer_weights=transfer_weights,
+        preserve_cloth_weights=preserve_cloth_weights,
+        cloth_bone_indices=cloth_bone_indices,
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(out_bytes)
+    return {
+        **report,
+        "clothing": str(cloth_src),
+        "body": str(body_src),
+        "out": str(out_path),
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m oasis.cli", description="Oasis Engine & 3D Forge CLI")
     sub = p.add_subparsers(dest="subcommand", required=True)
@@ -505,6 +553,14 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--mass-mg", type=int, default=5000000)
         sp.add_argument("--cell", default="sanctuary:cell_sanctuary_pool")
         sp.add_argument("--smoke-ticks", type=int, default=60)
+
+    for name in ("conform-clothing", "conform_clothing"):
+        sp = sub.add_parser(name, help="Transfer BodySlide-style morph targets (and optional skin weights) from body GLB to clothing GLB")
+        sp.add_argument("--clothing", required=True, help="Input clothing .glb path")
+        sp.add_argument("--body", required=True, help="Reference base body .glb path with morph targets")
+        sp.add_argument("--out", default=None, help="Output .glb path (defaults to overwriting --clothing)")
+        sp.add_argument("--transfer-weights", action="store_true", help="Transfer top-4 bone weights from body")
+        sp.add_argument("--no-preserve-cloth", action="store_true", help="Do not preserve existing Cloth* bone weights")
 
     return p
 
@@ -756,6 +812,14 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
                 timeout=60.0,
             )
         return report
+    if cmd == "conform-clothing":
+        return _exec_conform_clothing(
+            args.clothing,
+            args.body,
+            args.out,
+            transfer_weights=bool(args.transfer_weights),
+            preserve_cloth_weights=not bool(args.no_preserve_cloth),
+        )
     raise ValueError(f"Unknown oasis.cli subcommand '{cmd}'")
 
 

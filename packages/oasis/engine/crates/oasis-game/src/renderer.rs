@@ -15,6 +15,14 @@ const SHADOW_TILE_SIZE: u32 = 512;
 const SHADOW_ATLAS_COLUMNS: u32 = SHADOW_ATLAS_SIZE / SHADOW_TILE_SIZE;
 const MAX_SHADOW_TILES: usize = (SHADOW_ATLAS_COLUMNS * SHADOW_ATLAS_COLUMNS) as usize;
 const MAX_LIGHTS: usize = 256;
+const POINT_SHADOW_FACE_DIRS: [[f32; 3]; 6] = [
+    [1.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, -1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.0, 0.0, -1.0],
+];
 const MAX_CAPSULES: usize = 64;
 const PARTICLE_INSTANCE_FLOATS: usize = 9;
 const INSTANCE_FLOATS: usize = 40; // 160 bytes
@@ -208,6 +216,7 @@ fn create_hdr_and_depth(
 }
 
 pub struct GameRenderer {
+    window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -216,6 +225,7 @@ pub struct GameRenderer {
     hdr_view: wgpu::TextureView,
     shadow_atlas_view: wgpu::TextureView,
     scene_pipeline: wgpu::RenderPipeline,
+    cutout_pipeline: wgpu::RenderPipeline,
     transparent_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -251,7 +261,7 @@ impl GameRenderer {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
         let surface = instance
-            .create_surface(window)
+            .create_surface(Arc::clone(&window))
             .map_err(|e| format!("Failed to create wgpu surface: {e}"))?;
         let adapter = instance
             .enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::PRIMARY)
@@ -281,15 +291,6 @@ impl GameRenderer {
             })
             .ok_or("No compatible DX12/Vulkan GPU adapter found")?;
         let adapter_info = adapter.get_info();
-        eprintln!(
-            "[oasis-gpu] Selected adapter: {} ({:?}, {:?}, driver: {} {})",
-            adapter_info.name,
-            adapter_info.device_type,
-            adapter_info.backend,
-            adapter_info.driver,
-            adapter_info.driver_info
-        );
-
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("oasis_game_device"),
@@ -302,6 +303,11 @@ impl GameRenderer {
         .map_err(|e| format!("Failed to create wgpu device: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
+        };
         let format = caps
             .formats
             .iter()
@@ -309,15 +315,26 @@ impl GameRenderer {
             .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
 
+        eprintln!(
+            "[oasis-gpu] Selected adapter: {} ({:?}, {:?}, driver: {} {}, present={:?}, supported={:?})",
+            adapter_info.name,
+            adapter_info.device_type,
+            adapter_info.backend,
+            adapter_info.driver,
+            adapter_info.driver_info,
+            present_mode,
+            caps.present_modes
+        );
+
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
 
@@ -792,6 +809,47 @@ impl GameRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &scene_shader,
                 entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let cutout_entry = if session.assets.shader_wgsl.contains("fn fs_cutout") {
+            "fs_cutout"
+        } else {
+            "fs_main"
+        };
+        let cutout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("oasis_cutout_reverse_z_pipeline"),
+            layout: Some(&scene_pl),
+            vertex: wgpu::VertexState {
+                module: &scene_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: std::slice::from_ref(&vertex_layout),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &scene_shader,
+                entry_point: Some(cutout_entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba16Float,
@@ -1365,10 +1423,17 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             );
         }
 
-        // Pre-bake morphed actor body meshes for each placed actor's physique preset & weight
+        // Pre-bake morphed actor body meshes (and conformed worn clothing) for each placed actor's physique preset & weight
+        const WORN_WRAP_PATH: &str = "meshes/armor/silk_sanctuary_wrap.glb";
+        let worn_wrap_has_morphs = session
+            .assets
+            .meshes
+            .get(WORN_WRAP_PATH)
+            .is_some_and(|m| !m.morph_targets.is_empty());
         for ent in &session.world.entities {
             if ent.kind == "Actor" {
-                for vpath in ent.body_meshes.values() {
+                let extra_wrap = worn_wrap_has_morphs.then_some(WORN_WRAP_PATH);
+                for vpath in ent.body_meshes.values().map(String::as_str).chain(extra_wrap) {
                     if let Some(mesh) = session.assets.meshes.get(vpath) {
                         let key = format!("{}::{}", ent.ref_id, vpath);
                         let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
@@ -1439,6 +1504,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         };
 
         Ok(Self {
+            window,
             surface,
             device,
             queue,
@@ -1447,6 +1513,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             hdr_view,
             shadow_atlas_view,
             scene_pipeline,
+            cutout_pipeline,
             transparent_pipeline,
             shadow_pipeline,
             post_pipeline,
@@ -1597,6 +1664,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             source_ref_id: Option<String>,
             light_pos: [f32; 3],
             light_radius: f32,
+            face_dir: [f32; 3],
         }
         let mut light_floats: Vec<f32> = Vec::new();
         let mut shadow_casters: Vec<ShadowCasterTile> = Vec::new();
@@ -1640,12 +1708,14 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     let fov_rad = (l.outer_cos.clamp(-1.0, 1.0).acos() * 2.0).clamp(0.5, 2.2);
                     let lproj = mat4_std_perspective(fov_rad, 1.0, 0.2, l.radius_m.max(2.0));
                     let lvp = mat4_mul(&lproj, &lview);
+                    let dlen = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-5);
                     shadow_casters.push(ShadowCasterTile {
                         tile: first_tile,
                         lvp,
                         source_ref_id: src_ref,
                         light_pos: l.position,
                         light_radius: l.radius_m,
+                        face_dir: [dir[0] / dlen, dir[1] / dlen, dir[2] / dlen],
                     });
                     (first_tile as f32, lvp)
                 } else {
@@ -1656,6 +1726,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             source_ref_id: src_ref.clone(),
                             light_pos: l.position,
                             light_radius: l.radius_m,
+                            face_dir: POINT_SHADOW_FACE_DIRS[face],
                         });
                     }
                     (first_tile as f32, [0.0; 16])
@@ -1681,12 +1752,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         }
 
         // Build actor joint palettes & bone capsules + draw list
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum DrawPass {
+            Opaque,
+            Cutout,
+            Transparent,
+        }
         struct DrawItem {
             mesh_key: Option<String>,
             inst_idx: u32,
             skin_ref_id: Option<String>,
             ref_id: Option<String>,
-            is_transparent: bool,
+            pass_kind: DrawPass,
             shadow_only: bool,
             world_pos: [f32; 3],
             bound_radius: f32,
@@ -1712,7 +1789,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 inst_idx: idx,
                 skin_ref_id: None,
                 ref_id: None,
-                is_transparent: true,
+                pass_kind: DrawPass::Transparent,
                 shadow_only: false,
                 world_pos: wp.center,
                 bound_radius: wp.size[0].max(wp.size[2]) * 0.5,
@@ -1814,8 +1891,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     let part_skin_key = format!("{}::{}", ent.ref_id, part_name);
                     let has_part_maps = self.actor_skin_bgs.contains_key(&part_skin_key);
                     let is_wing_part = has_ex || part_name == "wings";
-                    let is_hair_part =
-                        (!has_h2o && has_sulfur) || matches!(part_name.as_str(), "hair" | "facial_hair" | "brows");
+                    let is_face_decal = has_part_maps
+                        && matches!(part_name.as_str(), "eyes" | "brows" | "lashes" | "mouth");
+                    let is_hair_part = (!has_h2o && has_sulfur)
+                        || matches!(part_name.as_str(), "hair" | "facial_hair")
+                        || (part_name == "brows" && !is_face_decal);
                     let is_eye_part = part_name == "eyes";
                     let is_lash_part = part_name == "lashes";
                     let (albedo, metallic, rough, subsurf, flux, thin_film, is_wing, mat_class, use_tex, p_glint, p_elem_ratios) =
@@ -1835,19 +1915,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 [0.0, 0.0, 0.0, 0.0],
                             )
                         } else if is_eye_part {
-                            let m = p_mat.unwrap_or(ent.material);
                             (
                                 part_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
                                 0.0,
                                 part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.05),
                                 0.05,
-                                if part_spec.and_then(|p| p.emissive_map.as_ref()).is_some() { 0.45 } else { 0.0 },
+                                if part_spec.and_then(|p| p.emissive_map.as_ref()).is_some() { 0.32 } else { 0.0 },
                                 0.0,
                                 0.0,
                                 0.0,
                                 if has_part_maps { 1.0 } else { 0.0 },
                                 0.0,
-                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                                [0.0, 0.0, 0.0, 0.0],
                             )
                         } else if is_lash_part {
                             let m = p_mat.unwrap_or_default();
@@ -1863,6 +1942,22 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 if has_part_maps { 1.0 } else { 0.0 },
                                 0.0,
                                 [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                            )
+                        } else if is_face_decal {
+                            (
+                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
+                                0.0,
+                                part_spec
+                                    .and_then(|p| p.finish_roughness)
+                                    .unwrap_or(if part_name == "mouth" { 0.32 } else { 0.40 }),
+                                if part_name == "mouth" { 0.25 } else { 0.05 },
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                1.0,
+                                0.0,
+                                [0.0, 0.0, 0.0, 0.0],
                             )
                         } else if is_hair_part {
                             let m = p_mat.unwrap_or(ent.material);
@@ -1896,19 +1991,39 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             )
                         } else {
                             let m = p_mat.unwrap_or(ent.material);
-                            (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.98, 0.88, 0.86] } else { [0.94, 0.82, 0.76] }),
-                                m.metallic,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.32, 0.52)),
-                                m.subsurface.max(0.58),
-                                0.0,
-                                0.0,
-                                0.0,
-                                1.0,
-                                if has_part_maps || ent.skin_albedo_path.is_some() { 1.0 } else { 0.0 },
-                                m.glint_density,
-                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
-                            )
+                            let is_skin_part = matches!(
+                                part_name.as_str(),
+                                "body" | "head" | "ears" | "genital" | "genitals"
+                            ) || part_name.starts_with("seam_");
+                            if is_skin_part {
+                                (
+                                    part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.98, 0.88, 0.86] } else { [0.94, 0.82, 0.76] }),
+                                    m.metallic,
+                                    part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.32, 0.52)),
+                                    m.subsurface.max(0.58),
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    1.0,
+                                    if has_part_maps || ent.skin_albedo_path.is_some() { 1.0 } else { 0.0 },
+                                    m.glint_density,
+                                    [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                                )
+                            } else {
+                                (
+                                    part_spec.and_then(|p| p.pigment_rgb).unwrap_or(m.base_albedo_rgb),
+                                    m.metallic,
+                                    part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness),
+                                    m.subsurface,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    if has_part_maps { 1.0 } else { 0.0 },
+                                    m.glint_density,
+                                    [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                                )
+                            }
                         };
 
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
@@ -1929,7 +2044,13 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         inst_idx: idx,
                         skin_ref_id: Some(if has_part_maps { part_skin_key } else { ent.ref_id.clone() }),
                         ref_id: Some(ent.ref_id.clone()),
-                        is_transparent: is_wing_part,
+                        pass_kind: if is_wing_part {
+                            DrawPass::Transparent
+                        } else if is_face_decal {
+                            DrawPass::Cutout
+                        } else {
+                            DrawPass::Opaque
+                        },
                         shadow_only: hide_player_head && is_head_part,
                         world_pos: ent.position,
                         bound_radius: 1.8 * ent.scale,
@@ -1937,7 +2058,15 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 }
                 if is_player && session.player_wearing_wrap {
                     let wrap_path = "meshes/armor/silk_sanctuary_wrap.glb";
-                    if self.static_meshes.contains_key(wrap_path) {
+                    let morphed_key = format!("{}::{}", ent.ref_id, wrap_path);
+                    let resolved_wrap_key = if self.static_meshes.contains_key(&morphed_key) {
+                        Some(morphed_key)
+                    } else if self.static_meshes.contains_key(wrap_path) {
+                        Some(wrap_path.to_string())
+                    } else {
+                        None
+                    };
+                    if let Some(wrap_key) = resolved_wrap_key {
                         let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
                         inst_floats.extend_from_slice(&model);
                         inst_floats.extend_from_slice(&[0.68, 0.56, 0.88, 0.0]);
@@ -1947,11 +2076,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         inst_floats.extend_from_slice(&[0.0, palette_offset, 0.0, 0.24]);
                         inst_floats.extend_from_slice(&[0.0, 0.0, 1.0, 0.0]);
                         draws.push(DrawItem {
-                            mesh_key: Some(wrap_path.to_string()),
+                            mesh_key: Some(wrap_key),
                             inst_idx: idx,
                             skin_ref_id: None,
                             ref_id: Some("worn_silk_wrap".to_string()),
-                            is_transparent: false,
+                            pass_kind: DrawPass::Opaque,
                             shadow_only: false,
                             world_pos: ent.position,
                             bound_radius: 1.2 * ent.scale,
@@ -1975,7 +2104,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 inst_idx: idx,
                                 skin_ref_id: None,
                                 ref_id: Some(format!("equipped_{}", ed.ref_id)),
-                                is_transparent: false,
+                                pass_kind: DrawPass::Opaque,
                                 shadow_only: false,
                                 world_pos: ent.position,
                                 bound_radius: 1.8 * ent.scale,
@@ -2004,7 +2133,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             inst_idx: idx,
                             skin_ref_id: None,
                             ref_id: Some(format!("equipped_spell_{:?}", orb.hand)),
-                            is_transparent: true,
+                            pass_kind: DrawPass::Transparent,
                             shadow_only: false,
                             world_pos: orb.pos,
                             bound_radius: 0.5,
@@ -2083,7 +2212,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             None
                         },
                         ref_id: Some(ent.ref_id.clone()),
-                        is_transparent: false,
+                        pass_kind: DrawPass::Opaque,
                         shadow_only: false,
                         world_pos: draw_pos,
                         bound_radius: ent.dimensions_m[0].max(ent.dimensions_m[1]).max(ent.dimensions_m[2]) * 0.75 * ent.scale,
@@ -2115,7 +2244,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     inst_idx: idx,
                     skin_ref_id: None,
                     ref_id: None,
-                    is_transparent: true,
+                    pass_kind: DrawPass::Transparent,
                     shadow_only: false,
                     world_pos: pos,
                     bound_radius: 0.5,
@@ -2169,7 +2298,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     inst_idx: idx,
                     skin_ref_id: None,
                     ref_id: None,
-                    is_transparent: false,
+                    pass_kind: DrawPass::Opaque,
                     shadow_only: false,
                     world_pos: p,
                     bound_radius: 0.5,
@@ -2269,13 +2398,15 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 label: Some("oasis_frame_enc"),
             });
 
-        // 1. Single-pass Shadow Atlas pass with per-light radius culling
-        for caster in &shadow_casters {
-            let dyn_offset = (caster.tile * 256) as u64;
-            self.queue
-                .write_buffer(&self.shadow_uniform_buf, dyn_offset, to_bytes(&caster.lvp));
-        }
+        // 1. Single-pass Shadow Atlas pass with per-light radius + face-hemisphere culling
         if !shadow_casters.is_empty() {
+            let mut shadow_staging = vec![0u8; shadow_casters.len() * 256];
+            for caster in &shadow_casters {
+                let off = caster.tile * 256;
+                shadow_staging[off..off + 64].copy_from_slice(to_bytes(&caster.lvp));
+            }
+            self.queue
+                .write_buffer(&self.shadow_uniform_buf, 0, &shadow_staging);
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("oasis_shadow_atlas_pass"),
                 color_attachments: &[],
@@ -2304,7 +2435,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 );
                 spass.set_bind_group(0, &self.shadow_bg, &[dyn_offset]);
                 for d in &draws {
-                    if d.is_transparent {
+                    if d.pass_kind != DrawPass::Opaque {
                         continue;
                     }
                     if caster.source_ref_id.is_some() && d.ref_id == caster.source_ref_id {
@@ -2315,6 +2446,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     let dz = d.world_pos[2] - caster.light_pos[2];
                     let max_r = caster.light_radius + d.bound_radius;
                     if dx * dx + dy * dy + dz * dz > max_r * max_r {
+                        continue;
+                    }
+                    if dx * caster.face_dir[0] + dy * caster.face_dir[1] + dz * caster.face_dir[2] + d.bound_radius < 0.0 {
                         continue;
                     }
                     if let Some(k) = &d.mesh_key {
@@ -2328,7 +2462,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             }
         }
 
-        // 2. HDR Reverse-Z Scene pass (opaque then transparent)
+        // 2. HDR Reverse-Z Scene pass (opaque -> face-card cutout -> back-to-front transparent)
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("oasis_hdr_reverse_z_pass"),
@@ -2357,34 +2491,58 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 occlusion_query_set: None,
             });
             pass.set_bind_group(0, &self.scene_bg, &[]);
-            for transparent_pass in [false, true] {
-                pass.set_pipeline(if transparent_pass {
-                    &self.transparent_pipeline
+            let emit_draw = |pass: &mut wgpu::RenderPass<'_>, d: &DrawItem| {
+                let skin_bg = d
+                    .skin_ref_id
+                    .as_ref()
+                    .and_then(|id| self.actor_skin_bgs.get(id))
+                    .unwrap_or(&self.default_skin_bg);
+                pass.set_bind_group(1, skin_bg, &[]);
+                if let Some(k) = &d.mesh_key {
+                    if let Some(gm) = self.static_meshes.get(k) {
+                        pass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..gm.index_count, 0, d.inst_idx..(d.inst_idx + 1));
+                    }
                 } else {
-                    &self.scene_pipeline
-                });
-                for d in &draws {
-                    if d.is_transparent != transparent_pass || d.shadow_only {
-                        continue;
-                    }
-                    let skin_bg = d
-                        .skin_ref_id
-                        .as_ref()
-                        .and_then(|id| self.actor_skin_bgs.get(id))
-                        .unwrap_or(&self.default_skin_bg);
-                    pass.set_bind_group(1, skin_bg, &[]);
-                    if let Some(k) = &d.mesh_key {
-                        if let Some(gm) = self.static_meshes.get(k) {
-                            pass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                            pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..gm.index_count, 0, d.inst_idx..(d.inst_idx + 1));
-                        }
-                    } else {
-                        pass.set_vertex_buffer(0, self.unit_box.vbuf.slice(..));
-                        pass.set_index_buffer(self.unit_box.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..self.unit_box.index_count, 0, d.inst_idx..(d.inst_idx + 1));
-                    }
+                    pass.set_vertex_buffer(0, self.unit_box.vbuf.slice(..));
+                    pass.set_index_buffer(self.unit_box.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..self.unit_box.index_count, 0, d.inst_idx..(d.inst_idx + 1));
                 }
+            };
+
+            pass.set_pipeline(&self.scene_pipeline);
+            for d in &draws {
+                if !d.shadow_only && d.pass_kind == DrawPass::Opaque {
+                    emit_draw(&mut pass, d);
+                }
+            }
+
+            pass.set_pipeline(&self.cutout_pipeline);
+            for d in &draws {
+                if !d.shadow_only && d.pass_kind == DrawPass::Cutout {
+                    emit_draw(&mut pass, d);
+                }
+            }
+
+            let mut trans_indices: Vec<usize> = draws
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| (!d.shadow_only && d.pass_kind == DrawPass::Transparent).then_some(i))
+                .collect();
+            trans_indices.sort_by(|&a, &b| {
+                let dist2 = |idx: usize| {
+                    let p = draws[idx].world_pos;
+                    let dx = p[0] - eye[0];
+                    let dy = p[1] - eye[1];
+                    let dz = p[2] - eye[2];
+                    dx * dx + dy * dy + dz * dz
+                };
+                dist2(b).total_cmp(&dist2(a))
+            });
+            pass.set_pipeline(&self.transparent_pipeline);
+            for idx in trans_indices {
+                emit_draw(&mut pass, &draws[idx]);
             }
             if !particle_instance_data.is_empty() {
                 pass.set_bind_group(0, &self.particle_bg, &[]);
@@ -2467,6 +2625,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
+        self.window.pre_present_notify();
         output.present();
         Ok(())
     }
@@ -2488,12 +2647,18 @@ mod tests {
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::Performance,
         }, None)).unwrap();
-        let shader_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins")
-            .join("core.oesm").join("shaders");
+        let plugins_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
+        let shader_dir = plugins_dir.join("core.oesm").join("shaders");
         let scene = std::fs::read_to_string(shader_dir.join("elemental_pbr.wgsl")).unwrap();
+        let sanctuary_scene = std::fs::read_to_string(
+            plugins_dir.join("sanctuary.oesp").join("shaders").join("elemental_pbr.wgsl"),
+        )
+        .unwrap();
         let shadow = std::fs::read_to_string(shader_dir.join("shadow_depth.wgsl")).unwrap();
-        for source in [&scene, &shadow] {
+        assert!(scene.contains("fn fs_cutout"), "core elemental_pbr.wgsl missing fs_cutout");
+        assert!(sanctuary_scene.contains("fn fs_cutout"), "sanctuary elemental_pbr.wgsl missing fs_cutout");
+        for source in [&scene, &sanctuary_scene, &shadow] {
             let _shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("shadow validation"),
                 source: wgpu::ShaderSource::Wgsl(source.as_str().into()),

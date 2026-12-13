@@ -13,12 +13,12 @@ Copy-Item -Recurse -Force $src $dst
 
 Write-Host "Installed sanctuary_oasis_tools to: $dst"
 
-$presetSrc = Join-Path $PSScriptRoot "presets\Skyrim_Native.py"
+$presetSrc = Join-Path $PSScriptRoot "presets\Sanctuary_Native.py"
 $presetDir = "$env:APPDATA\Blender Foundation\Blender\5.3\scripts\presets\keyconfig"
 if (Test-Path $presetSrc) {
     New-Item -ItemType Directory -Force -Path $presetDir | Out-Null
-    Copy-Item -Force $presetSrc (Join-Path $presetDir "Skyrim_Native.py")
-    Write-Host "Installed keyconfig preset: $(Join-Path $presetDir 'Skyrim_Native.py')"
+    Copy-Item -Force $presetSrc (Join-Path $presetDir "Sanctuary_Native.py")
+    Write-Host "Installed keyconfig preset: $(Join-Path $presetDir 'Sanctuary_Native.py')"
 }
 
 $themeSrc = Join-Path $PSScriptRoot "presets\Sanctuary.xml"

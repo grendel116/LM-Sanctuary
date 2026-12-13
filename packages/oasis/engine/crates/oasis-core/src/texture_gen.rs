@@ -530,62 +530,327 @@ fn build_skin_sss_roughness_png(size: u32) -> Vec<u8> {
     encode_rgba8_png(size, size, &rgba)
 }
 
-/// Build a stylized iris+sclera+pupil+catchlight PNG (or emissive-only map when `emissive_only` is true).
+fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = (edge1 - edge0).max(1e-6);
+    let t = ((x - edge0) / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn dist_to_tapered_polyline(u: f32, v: f32, pts: &[(f32, f32, f32)]) -> f32 {
+    let mut best = f32::INFINITY;
+    for win in pts.windows(2) {
+        let (ax, ay, ar) = win[0];
+        let (bx, by, br) = win[1];
+        let abx = bx - ax;
+        let aby = by - ay;
+        let len2 = (abx * abx + aby * aby).max(1e-8);
+        let t = (((u - ax) * abx + (v - ay) * aby) / len2).clamp(0.0, 1.0);
+        let px = ax + abx * t;
+        let py = ay + aby * t;
+        let r = ar + (br - ar) * t;
+        let d = (u - px).hypot(v - py) - r;
+        if d < best {
+            best = d;
+        }
+    }
+    best
+}
+
+fn lerp_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let w = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * w,
+        a[1] + (b[1] - a[1]) * w,
+        a[2] + (b[2] - a[2]) * w,
+    ]
+}
+
+/// Build an SDF-antialiased 2D eye + eyelash decal PNG (`u=0` inner corner, `u=1` outer corner).
+pub fn build_stylized_eye_card_png(
+    iris_top_rgb: [f32; 3],
+    iris_bot_rgb: [f32; 3],
+    lash_rgb: [f32; 3],
+    female: bool,
+    emissive_only: bool,
+    size: u32,
+) -> Vec<u8> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let aa = 1.6 / size as f32;
+    let uc = 0.46f32;
+    let vc = 0.53f32;
+    let ew = 0.34f32;
+    let eh = if female { 0.25f32 } else { 0.19f32 };
+
+    let mut upper_pts: Vec<(f32, f32, f32)> = Vec::with_capacity(28);
+    let mut crease_pts: Vec<(f32, f32, f32)> = Vec::with_capacity(18);
+    let mut lower_pts: Vec<(f32, f32, f32)> = Vec::with_capacity(14);
+    for i in 0..=20 {
+        let t = i as f32 / 20.0;
+        let dx = -1.0 + 2.0 * t;
+        let arch = (1.0 - 0.88 * dx * dx).max(0.0).powf(0.65);
+        let cat_lift = (if female { 0.075 } else { 0.020 }) * dx;
+        let u = uc + dx * ew;
+        let v = vc - cat_lift - eh * arch;
+        let r = if female {
+            0.014 + 0.028 * t.powf(0.8)
+        } else {
+            0.010 + 0.011 * (1.0 - (2.0 * t - 1.0).abs() * 0.45)
+        };
+        upper_pts.push((u, v, r));
+        if i >= 2 && i <= 18 {
+            crease_pts.push((u, v - (if female { 0.068 } else { 0.055 }), 0.0045));
+        }
+        if i >= 10 {
+            let v_low = vc - cat_lift + eh * arch;
+            let lr = if female { 0.010 * (1.0 - (t - 0.5) * 0.5) } else { 0.0065 };
+            lower_pts.push((u, v_low, lr));
+        }
+    }
+    if female {
+        let last = *upper_pts.last().unwrap();
+        upper_pts.push((last.0 + 0.055, last.1 - 0.034, 0.024));
+        upper_pts.push((last.0 + 0.105, last.1 - 0.072, 0.004));
+    }
+
+    let iris_r = if female { 0.195f32 } else { 0.165f32 };
+    let pupil_r = iris_r * 0.43;
+
+    for y in 0..size {
+        let v = (y as f32 + 0.5) / size as f32;
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32;
+            let idx = ((y * size + x) * 4) as usize;
+            if !(0.06..=0.94).contains(&u) || !(0.06..=0.94).contains(&v) {
+                continue;
+            }
+
+            let dx = (u - uc) / ew;
+            let cat_lift = (if female { 0.075 } else { 0.020 }) * dx;
+            let dy = (v - vc + cat_lift) / eh;
+            let arch = (1.0 - 0.88 * dx * dx).max(0.001).powf(0.65);
+            let sd_y = (dy.abs() - arch) * eh;
+            let sd_x = (dx.abs() - 1.0) * ew;
+            let sd_eye = if dx.abs() < 1.0 && dy.abs() < arch {
+                sd_y.max(sd_x)
+            } else {
+                sd_y.max(0.0).hypot(sd_x.max(0.0))
+            };
+
+            let ix = u - uc;
+            let iy = (v - vc) * 0.86;
+            let r = ix.hypot(iy);
+            let ang = iy.atan2(ix);
+            let c1 = (u - (uc - 0.068)).hypot(v - (vc - 0.088)) < 0.039;
+            let c2 = (u - (uc + 0.064)).hypot(v - (vc + 0.062)) < 0.018;
+
+            if emissive_only {
+                let mut emit = [0.0f32; 3];
+                let mut ea = 0.0f32;
+                if sd_eye < aa {
+                    let eye_mask = 1.0 - smoothstep_f32(-aa, aa, sd_eye);
+                    if c1 || c2 {
+                        emit = [0.96, 0.90, 1.0];
+                        ea = eye_mask;
+                    } else if r >= pupil_r * 1.05 && r <= iris_r * 0.92 {
+                        let grad = ((v - (vc - iris_r * 0.35)) / (iris_r * 1.15)).clamp(0.0, 1.0);
+                        let glow = grad * 0.62;
+                        emit = [iris_bot_rgb[0] * glow, iris_bot_rgb[1] * glow, iris_bot_rgb[2] * glow];
+                        ea = eye_mask * glow.clamp(0.0, 1.0);
+                    }
+                }
+                rgba[idx] = (emit[0].clamp(0.0, 1.0) * 255.0) as u8;
+                rgba[idx + 1] = (emit[1].clamp(0.0, 1.0) * 255.0) as u8;
+                rgba[idx + 2] = (emit[2].clamp(0.0, 1.0) * 255.0) as u8;
+                rgba[idx + 3] = (ea.clamp(0.0, 1.0) * 255.0) as u8;
+                continue;
+            }
+
+            let alpha_eye = 1.0 - smoothstep_f32(-aa, aa, sd_eye);
+            let sd_lash = dist_to_tapered_polyline(u, v, &upper_pts);
+            let alpha_lash = 1.0 - smoothstep_f32(-aa, aa, sd_lash);
+            let sd_lower = dist_to_tapered_polyline(u, v, &lower_pts);
+            let alpha_lower = (1.0 - smoothstep_f32(-aa, aa, sd_lower)) * 0.82;
+            let sd_crease = dist_to_tapered_polyline(u, v, &crease_pts);
+            let alpha_crease = (1.0 - smoothstep_f32(-aa, aa, sd_crease)) * 0.42;
+
+            let total_alpha = alpha_eye.max(alpha_lash).max(alpha_lower).max(alpha_crease);
+            if total_alpha <= 0.002 {
+                continue;
+            }
+
+            let lid_ao = (1.0 - ((-dy - 0.15).max(0.0) / 0.85) * 0.24).clamp(0.74, 1.0);
+            let corner_blush = ((-dx - 0.55).max(0.0) / 0.45).clamp(0.0, 1.0) * 0.14;
+            let sclera = [
+                (0.97 * lid_ao) + corner_blush * 0.03,
+                (0.96 * lid_ao) * (1.0 - corner_blush * 0.35),
+                (0.98 * lid_ao) * (1.0 - corner_blush * 0.25),
+            ];
+            let grad = ((v - (vc - iris_r)) / (2.0 * iris_r)).clamp(0.0, 1.0);
+            let ray = 0.89 + 0.11 * (ang * 24.0).sin();
+            let iris_col = [
+                ((iris_top_rgb[0] * (1.0 - grad) + iris_bot_rgb[0] * grad) * ray).clamp(0.0, 1.0),
+                ((iris_top_rgb[1] * (1.0 - grad) + iris_bot_rgb[1] * grad) * ray).clamp(0.0, 1.0),
+                ((iris_top_rgb[2] * (1.0 - grad) + iris_bot_rgb[2] * grad) * ray).clamp(0.0, 1.0),
+            ];
+            let limbal_col = [iris_top_rgb[0] * 0.18, iris_top_rgb[1] * 0.18, iris_top_rgb[2] * 0.18];
+            let pupil_col = [0.02, 0.015, 0.035];
+
+            let mut eye_rgb = sclera;
+            let limbal_t = 1.0 - smoothstep_f32(iris_r - aa * 2.0, iris_r + aa * 2.0, r);
+            eye_rgb = lerp_rgb(eye_rgb, limbal_col, limbal_t);
+            let iris_t = 1.0 - smoothstep_f32(iris_r * 0.87 - aa * 2.0, iris_r * 0.87 + aa * 2.0, r);
+            eye_rgb = lerp_rgb(eye_rgb, iris_col, iris_t);
+            let pupil_t = 1.0 - smoothstep_f32(pupil_r - aa * 1.5, pupil_r + aa * 1.5, r);
+            eye_rgb = lerp_rgb(eye_rgb, pupil_col, pupil_t);
+            if c1 || c2 {
+                eye_rgb = [1.0, 0.99, 1.0];
+            }
+
+            let crease_rgb = [lash_rgb[0] * 1.5 + 0.22, lash_rgb[1] * 1.3 + 0.16, lash_rgb[2] * 1.4 + 0.20];
+            let mut rgb = if alpha_eye > 0.01 { eye_rgb } else { lash_rgb };
+            if alpha_eye <= 0.01 && alpha_crease > alpha_lash && alpha_crease > alpha_lower {
+                rgb = crease_rgb;
+            }
+            rgb = lerp_rgb(rgb, crease_rgb, alpha_crease * (1.0 - alpha_lash));
+            rgb = lerp_rgb(rgb, lash_rgb, alpha_lower);
+            rgb = lerp_rgb(rgb, lash_rgb, alpha_lash);
+
+            rgba[idx] = (rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 2] = (rgb[2].clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 3] = (total_alpha.clamp(0.0, 1.0) * 255.0) as u8;
+        }
+    }
+    encode_rgba8_png(size, size, &rgba)
+}
+
+/// Backwards-compatible wrapper emitting a stylized eye + lash card PNG.
 pub fn build_stylized_eye_png(
     iris_top_rgb: [f32; 3],
     iris_bot_rgb: [f32; 3],
     emissive_only: bool,
     size: u32,
 ) -> Vec<u8> {
+    build_stylized_eye_card_png(
+        iris_top_rgb,
+        iris_bot_rgb,
+        [0.05, 0.035, 0.08],
+        true,
+        emissive_only,
+        size,
+    )
+}
+
+/// Build an SDF-antialiased 2D eyebrow decal PNG (`u=0` inner corner, `u=1` outer tail).
+pub fn build_stylized_brow_card_png(brow_rgb: [f32; 3], female: bool, size: u32) -> Vec<u8> {
     let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let aa = 1.8 / size as f32;
+    let pts: &[(f32, f32, f32)] = if female {
+        &[
+            (0.12, 0.62, 0.052),
+            (0.28, 0.52, 0.056),
+            (0.48, 0.47, 0.054),
+            (0.64, 0.47, 0.045),
+            (0.78, 0.53, 0.030),
+            (0.88, 0.63, 0.011),
+        ]
+    } else {
+        &[
+            (0.12, 0.56, 0.070),
+            (0.30, 0.50, 0.072),
+            (0.52, 0.47, 0.068),
+            (0.72, 0.49, 0.054),
+            (0.88, 0.57, 0.022),
+        ]
+    };
+
     for y in 0..size {
-        let v = y as f32 / size as f32;
+        let v = (y as f32 + 0.5) / size as f32;
         for x in 0..size {
-            let u = x as f32 / size as f32;
-            let dx = u - 0.5;
-            let dy = (v - 0.5) * 0.88; // slight tall almond iris
-            let r = (dx * dx + dy * dy).sqrt();
-            let ang = dy.atan2(dx);
+            let u = (x as f32 + 0.5) / size as f32;
+            if !(0.06..=0.94).contains(&u) || !(0.06..=0.94).contains(&v) {
+                continue;
+            }
+            let sd = dist_to_tapered_polyline(u, v, pts);
+            let alpha = 1.0 - smoothstep_f32(-aa, aa, sd);
+            if alpha <= 0.002 {
+                continue;
+            }
+            let stroke = 0.88 + 0.12 * ((u * 46.0 + v * 14.0) * std::f32::consts::PI).sin();
+            let idx = ((y * size + x) * 4) as usize;
+            rgba[idx] = ((brow_rgb[0] * stroke).clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 1] = ((brow_rgb[1] * stroke).clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 2] = ((brow_rgb[2] * stroke).clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 3] = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+        }
+    }
+    encode_rgba8_png(size, size, &rgba)
+}
 
-            // Catchlights
-            let c1 = ((u - 0.38).powi(2) + (v - 0.36).powi(2)).sqrt() < 0.068;
-            let c2 = ((u - 0.61).powi(2) + (v - 0.62).powi(2)).sqrt() < 0.030;
+/// Build an SDF-antialiased 2D mouth/lip decal PNG (centered at `u = 0.5`).
+pub fn build_stylized_mouth_card_png(lip_rgb: [f32; 3], female: bool, size: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let aa = 1.8 / size as f32;
+    let half_span = if female { 0.31f32 } else { 0.33f32 };
 
-            let rgb = if emissive_only {
-                if c1 || c2 {
-                    [0.95, 0.88, 1.0]
-                } else if (0.14..=0.33).contains(&r) {
-                    let grad = ((v - 0.32) / 0.36).clamp(0.0, 1.0);
-                    let glow = grad * 0.55;
-                    [iris_bot_rgb[0] * glow, iris_bot_rgb[1] * glow, iris_bot_rgb[2] * glow]
+    for y in 0..size {
+        let v = (y as f32 + 0.5) / size as f32;
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32;
+            if !(0.06..=0.94).contains(&u) || !(0.06..=0.94).contains(&v) {
+                continue;
+            }
+            let du = ((u - 0.5).abs() / half_span).min(1.3);
+            let env = (1.0 - du * du).max(0.0);
+            let smile_lift = 0.045 * du.min(1.0).powi(2);
+            let v_seam = 0.50 - smile_lift + 0.012 * (du.min(1.0) * std::f32::consts::PI).cos();
+
+            let (alpha, rgb) = if female {
+                let bow = ((du - 0.24).abs() / 0.24).min(1.0);
+                let upper_h = (0.105 - 0.025 * (1.0 - bow * bow)) * env.powf(0.8);
+                let lower_h = 0.145 * env.powf(0.75);
+                let dv = v - v_seam;
+                let sd_v = if dv < 0.0 { (-dv) - upper_h } else { dv - lower_h };
+                let sd_u = ((u - 0.5).abs() - half_span) * 0.9;
+                let sd = if (u - 0.5).abs() < half_span { sd_v.max(sd_u) } else { sd_v.max(0.0).hypot(sd_u.max(0.0)) };
+                let a = 1.0 - smoothstep_f32(-aa * 1.4, aa * 1.4, sd);
+                let seam_t = 1.0 - smoothstep_f32(0.008, 0.032, dv.abs());
+                let base_lip = if dv < 0.0 {
+                    [lip_rgb[0] * 0.92, lip_rgb[1] * 0.90, lip_rgb[2] * 0.92]
                 } else {
-                    [0.0, 0.0, 0.0]
-                }
-            } else if c1 || c2 {
-                [1.0, 0.99, 1.0]
-            } else if r < 0.135 {
-                [0.04, 0.03, 0.06]
-            } else if r < 0.33 {
-                let grad = ((v - 0.25) / 0.50).clamp(0.0, 1.0);
-                let ray = 0.88 + 0.12 * (ang * 24.0).sin();
-                [
-                    ((iris_top_rgb[0] * (1.0 - grad) + iris_bot_rgb[0] * grad) * ray).clamp(0.0, 1.0),
-                    ((iris_top_rgb[1] * (1.0 - grad) + iris_bot_rgb[1] * grad) * ray).clamp(0.0, 1.0),
-                    ((iris_top_rgb[2] * (1.0 - grad) + iris_bot_rgb[2] * grad) * ray).clamp(0.0, 1.0),
-                ]
-            } else if r < 0.365 {
-                [iris_top_rgb[0] * 0.26, iris_top_rgb[1] * 0.26, iris_top_rgb[2] * 0.26]
+                    let sheen = (1.0 - ((u - 0.5) / 0.14).powi(2) - ((v - (v_seam + 0.075)) / 0.045).powi(2)).max(0.0);
+                    lerp_rgb([lip_rgb[0] * 1.04, lip_rgb[1] * 1.02, lip_rgb[2] * 1.04], [1.0, 0.94, 0.96], sheen * 0.38)
+                };
+                let seam_col = [lip_rgb[0] * 0.36, lip_rgb[1] * 0.30, lip_rgb[2] * 0.34];
+                (a, lerp_rgb(base_lip, seam_col, seam_t * 0.85))
             } else {
-                // Warm ivory sclera with subtle top-lid shadow
-                let lid_ao = (1.0 - ((0.28 - v).max(0.0) / 0.28) * 0.22).clamp(0.75, 1.0);
-                [0.97 * lid_ao, 0.96 * lid_ao, 0.98 * lid_ao]
+                let dv = v - v_seam;
+                let seam_thick = 0.024 * env.powf(0.55) + 0.008;
+                let sd_seam = dv.abs() - seam_thick;
+                let sd_u = ((u - 0.5).abs() - half_span) * 0.9;
+                let sd = if (u - 0.5).abs() < half_span { sd_seam.max(sd_u) } else { sd_seam.max(0.0).hypot(sd_u.max(0.0)) };
+                let a_seam = 1.0 - smoothstep_f32(-aa * 1.3, aa * 1.3, sd);
+                let lower_h = 0.088 * env.powf(0.8);
+                let sd_low = (dv - 0.015).max(0.0) - lower_h;
+                let a_low = if dv > 0.0 && (u - 0.5).abs() < half_span * 0.72 {
+                    (1.0 - smoothstep_f32(-aa * 2.0, aa * 2.0, sd_low)) * 0.42
+                } else {
+                    0.0
+                };
+                let a = a_seam.max(a_low);
+                let seam_col = [lip_rgb[0] * 0.52, lip_rgb[1] * 0.46, lip_rgb[2] * 0.46];
+                let low_col = [lip_rgb[0] * 0.92, lip_rgb[1] * 0.88, lip_rgb[2] * 0.88];
+                (a, lerp_rgb(low_col, seam_col, a_seam))
             };
 
+            if alpha <= 0.002 {
+                continue;
+            }
             let idx = ((y * size + x) * 4) as usize;
-            rgba[idx] = (rgb[0] * 255.0) as u8;
-            rgba[idx + 1] = (rgb[1] * 255.0) as u8;
-            rgba[idx + 2] = (rgb[2] * 255.0) as u8;
-            rgba[idx + 3] = 255;
+            rgba[idx] = (rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 2] = (rgb[2].clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 3] = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
         }
     }
     encode_rgba8_png(size, size, &rgba)
@@ -641,11 +906,19 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed creating {}: {e}", sebile_tex.display()))?;
     write_if_changed_atomic(
         &sebile_tex.join("violet_eye_d.png"),
-        &build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], false, 128),
+        &build_stylized_eye_card_png([0.30, 0.06, 0.64], [0.76, 0.30, 0.98], [0.025, 0.015, 0.045], true, false, 512),
     )?;
     write_if_changed_atomic(
         &sebile_tex.join("violet_eye_e.png"),
-        &build_stylized_eye_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], true, 128),
+        &build_stylized_eye_card_png([0.30, 0.06, 0.64], [0.76, 0.30, 0.98], [0.025, 0.015, 0.045], true, true, 512),
+    )?;
+    write_if_changed_atomic(
+        &sebile_tex.join("sebile_brows_d.png"),
+        &build_stylized_brow_card_png([0.36, 0.40, 0.54], true, 512),
+    )?;
+    write_if_changed_atomic(
+        &sebile_tex.join("sebile_mouth_d.png"),
+        &build_stylized_mouth_card_png([0.64, 0.24, 0.34], true, 512),
     )?;
 
     let visitor_tex = plugins_dir.join("core.oesm/textures/actors/visitor");
@@ -653,7 +926,15 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed creating {}: {e}", visitor_tex.display()))?;
     write_if_changed_atomic(
         &visitor_tex.join("amber_eye_d.png"),
-        &build_stylized_eye_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], false, 128),
+        &build_stylized_eye_card_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], [0.05, 0.03, 0.025], false, false, 512),
+    )?;
+    write_if_changed_atomic(
+        &visitor_tex.join("visitor_brows_d.png"),
+        &build_stylized_brow_card_png([0.14, 0.075, 0.04], false, 512),
+    )?;
+    write_if_changed_atomic(
+        &visitor_tex.join("visitor_mouth_d.png"),
+        &build_stylized_mouth_card_png([0.48, 0.25, 0.22], false, 512),
     )?;
     Ok(())
 }
@@ -668,5 +949,24 @@ mod tests {
         let (w, h, rgba) = decode_png_rgba8(&png).unwrap();
         assert_eq!((w, h), (16, 16));
         assert_eq!(rgba.len(), 16 * 16 * 4);
+    }
+
+    #[test]
+    fn face_card_textures_have_transparent_margins_and_opaque_centers() {
+        let cards = [
+            build_stylized_eye_card_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], [0.06, 0.04, 0.10], true, false, 128),
+            build_stylized_brow_card_png([0.36, 0.40, 0.54], true, 128),
+            build_stylized_mouth_card_png([0.64, 0.24, 0.34], true, 128),
+            build_stylized_eye_card_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], [0.05, 0.03, 0.025], false, false, 128),
+            build_stylized_brow_card_png([0.14, 0.075, 0.04], false, 128),
+            build_stylized_mouth_card_png([0.48, 0.25, 0.22], false, 128),
+        ];
+        for png in cards {
+            let (w, h, rgba) = decode_png_rgba8(&png).unwrap();
+            assert_eq!((w, h), (128, 128));
+            assert_eq!(rgba[3], 0, "corner pixel must be transparent");
+            let center_idx = ((64 * 128 + 64) * 4) + 3;
+            assert_eq!(rgba[center_idx], 255, "center pixel must be opaque");
+        }
     }
 }
