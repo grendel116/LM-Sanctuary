@@ -192,7 +192,46 @@ impl SculptBuf {
         }
     }
 
-    /// Integrated seamless torso loft with continuous anatomical bust/pectoral and glute contours.
+    /// Smooth C1 compactly supported dome `(1 - (d/r)^2)^2` on `|d| < r`.
+    #[inline]
+    fn c1_dome(d: f32, r: f32) -> f32 {
+        let t = (d / r).abs();
+        if t >= 1.0 {
+            0.0
+        } else {
+            let u = 1.0 - t * t;
+            u * u
+        }
+    }
+
+    /// Broad hemispherical C1 dome `smoothstep(1, 0, (d/r)^2)` on `|d| < r` (no pointy cone tip).
+    #[inline]
+    fn round_dome(d: f32, r: f32) -> f32 {
+        let t = (d / r).abs();
+        if t >= 1.0 {
+            0.0
+        } else {
+            let t2 = t * t;
+            let u = 1.0 - t2;
+            u * u * (1.0 + 2.0 * t2)
+        }
+    }
+
+    /// Cubic Hermite smoothstep from `e0` to `e1`.
+    #[inline]
+    fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Polynomial smooth maximum so bilateral anatomical domes merge without additive spikes.
+    #[inline]
+    fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+        let h = (k - (a - b).abs()).max(0.0) / k.max(1e-5);
+        a.max(b) + h * h * k * 0.25
+    }
+
+    /// Integrated seamless torso loft with continuous anatomical bust/pectoral and bilateral glute contours.
     fn add_sculpted_torso(
         &mut self,
         rings: &[([f32; 3], f32, f32, f32, f32, u16, u16, f32)],
@@ -227,54 +266,69 @@ impl SculptBuf {
                 let mut soft_j = 0u16;
                 let mut soft_w = 0.0f32;
 
-                // Continuous C-infinity anatomical modulation + regional CBPC soft-tissue skinning
-                if sa > 0.05 {
+                // Smooth spherical anatomical modulation + Gaussian-tapered CBPC soft-tissue skinning.
+                // Note: at a = PI/2 + ang_from_front, cos(a) = -sin(ang) so ang < 0 is +X (Left).
+                if sa > 0.02 {
                     let ang_from_front = a - PI * 0.5;
-                    let ang_l = (ang_from_front + 0.50) / 0.40;
-                    let ang_r = (ang_from_front - 0.50) / 0.40;
-                    let lobe_l = (-ang_l * ang_l).exp();
-                    let lobe_r = (-ang_r * ang_r).exp();
                     if female {
-                        let dy = (y - 1.248) / 0.054;
-                        let vy = (-dy * dy).exp();
-                        let bust = vy * (lobe_l + lobe_r);
-                        z += bust * 0.048;
-                        x += vy * (lobe_r - lobe_l) * 0.008;
-                        let bw = (vy * (if x >= 0.0 { lobe_l } else { lobe_r }) * 0.84).clamp(0.0, 0.84);
+                        let vy_r = if y >= 1.246 { 0.092 } else { 0.068 };
+                        let dy = (y - 1.246) / vy_r;
+                        let lobe_l = Self::round_dome(dy.hypot((ang_from_front + 0.46) / 0.58), 1.0);
+                        let lobe_r = Self::round_dome(dy.hypot((ang_from_front - 0.46) / 0.58), 1.0);
+                        let lobes = Self::smooth_max(lobe_l, lobe_r, 0.12);
+                        z += lobes * 0.036;
+                        x += (lobe_r - lobe_l) * 0.004;
+                        let b_gauss = (-((y - 1.248) / 0.042).powi(2)
+                            - ((ang_from_front.abs() - 0.46) / 0.38).powi(2))
+                        .exp();
+                        let bw = (b_gauss * 0.56).clamp(0.0, 0.56);
                         if bw > soft_w {
                             soft_w = bw;
                             soft_j = if x >= 0.0 { j_bl } else { j_br };
                         }
                     } else {
-                        let dy = (y - 1.278) / 0.048;
-                        let vy = (-dy * dy).exp();
-                        let pec = vy * (lobe_l + lobe_r);
-                        z += pec * 0.022;
-                        let bw = (vy * (if x >= 0.0 { lobe_l } else { lobe_r }) * 0.58).clamp(0.0, 0.58);
+                        let vy_r = if y >= 1.274 { 0.072 } else { 0.056 };
+                        let dy = (y - 1.274) / vy_r;
+                        let lobe_l = Self::round_dome(dy.hypot((ang_from_front + 0.50) / 0.64), 1.0);
+                        let lobe_r = Self::round_dome(dy.hypot((ang_from_front - 0.50) / 0.64), 1.0);
+                        let lobes = Self::smooth_max(lobe_l, lobe_r, 0.16);
+                        z += lobes * 0.012;
+                        let b_gauss = (-((y - 1.274) / 0.040).powi(2)
+                            - ((ang_from_front.abs() - 0.50) / 0.40).powi(2))
+                        .exp();
+                        let bw = (b_gauss * 0.40).clamp(0.0, 0.40);
                         if bw > soft_w {
                             soft_w = bw;
                             soft_j = if x >= 0.0 { j_bl } else { j_br };
                         }
                     }
-                    let belly_w = ((-((y - 1.01) / 0.075).powi(2)).exp()
-                        * (-(ang_from_front / 0.58).powi(2)).exp()
-                        * 0.70)
-                        .clamp(0.0, 0.70);
+                    let belly_w = (Self::round_dome((y - 1.01) / 0.115, 1.0)
+                        * Self::round_dome(ang_from_front / 0.78, 1.0)
+                        * 0.58)
+                        .clamp(0.0, 0.58);
                     if belly_w > soft_w {
                         soft_w = belly_w;
                         soft_j = j_belly;
                     }
-                } else if sa < -0.05 {
+                } else if sa < -0.02 {
+                    // Note: at a = 1.5*PI + ang_from_back, cos(a) = +sin(ang) so ang > 0 is +X (Left).
                     let ang_from_back = a - PI * 1.5;
-                    let ang_l = (ang_from_back + 0.44) / 0.44;
-                    let ang_r = (ang_from_back - 0.44) / 0.44;
-                    let dy = (y - 0.885) / 0.058;
-                    let gl_l = (-ang_l * ang_l).exp();
-                    let gl_r = (-ang_r * ang_r).exp();
-                    let vy = (-dy * dy).exp();
-                    let glute = vy * (gl_l + gl_r);
+                    let vy_r = if y >= 0.868 { 0.112 } else { 0.088 };
+                    let dy = (y - 0.868) / vy_r;
+                    let gl_l = Self::round_dome(dy.hypot((ang_from_back - 0.46) / 0.72), 1.0);
+                    let gl_r = Self::round_dome(dy.hypot((ang_from_back + 0.46) / 0.72), 1.0);
+                    let cheeks = Self::smooth_max(gl_l, gl_r, 0.14);
+                    // Confine sacral cleft strictly below lumbar back (y <= 0.928) so back has zero grooves
+                    let cleft_y = Self::round_dome(y - 0.860, 0.068);
+                    let cleft_depth = if female { 0.34 } else { 0.48 };
+                    let cleft = 1.0 - cleft_depth * cleft_y * Self::round_dome(ang_from_back, 0.26);
+                    let glute = cheeks * cleft;
                     z -= glute * (if female { 0.032 } else { 0.022 });
-                    let gw = (vy * (if x >= 0.0 { gl_l } else { gl_r }) * 0.78).clamp(0.0, 0.78);
+                    x += (gl_l - gl_r) * (if female { 0.004 } else { 0.002 });
+                    let g_gauss = (-((y - 0.868) / 0.048).powi(2)
+                        - ((ang_from_back.abs() - 0.46) / 0.42).powi(2))
+                    .exp();
+                    let gw = (g_gauss * 0.48).clamp(0.0, 0.48);
                     if gw > soft_w {
                         soft_w = gw;
                         soft_j = if x >= 0.0 { j_gl } else { j_gr };
@@ -392,8 +446,12 @@ impl SculptBuf {
                 let b = a + stride as u32;
                 let c = b + 1;
                 let d = a + 1;
-                self.push_outward_tri(a, c, b, center);
-                self.push_outward_tri(a, d, c, center);
+                if i + 1 < stacks {
+                    self.indices.extend_from_slice(&[a, c, b]);
+                }
+                if i > 0 {
+                    self.indices.extend_from_slice(&[a, d, c]);
+                }
             }
         }
     }
@@ -443,20 +501,13 @@ impl SculptBuf {
             }
         }
         for ni in 0..(n_nodes - 1) {
-            let p_a = nodes[ni].0;
-            let p_b = nodes[ni + 1].0;
-            let inside = [
-                (p_a[0] + p_b[0]) * 0.5,
-                (p_a[1] + p_b[1]) * 0.5,
-                (p_a[2] + p_b[2]) * 0.5,
-            ];
             for si in 0..radial_segs {
                 let i0 = base + (ni * stride + si) as u32;
                 let i1 = i0 + 1;
                 let i2 = i0 + stride as u32;
                 let i3 = i2 + 1;
-                self.push_outward_tri(i0, i1, i2, inside);
-                self.push_outward_tri(i1, i3, i2, inside);
+                // Orthonormal right-handed frame (axis_x, axis_z, t) makes [i0,i1,i2] & [i1,i3,i2] strictly outward CCW
+                self.indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
             }
         }
         let (p0, _, _, ja0, jb0, b0) = nodes[0];
@@ -542,20 +593,13 @@ impl SculptBuf {
             }
         }
         for ni in 0..(n_nodes - 1) {
-            let p_a = nodes[ni].0;
-            let p_b = nodes[ni + 1].0;
-            let inside = [
-                (p_a[0] + p_b[0]) * 0.5,
-                (p_a[1] + p_b[1]) * 0.5,
-                (p_a[2] + p_b[2]) * 0.5,
-            ];
             for si in 0..radial_segs {
                 let i0 = base + (ni * stride + si) as u32;
                 let i1 = i0 + 1;
                 let i2 = i0 + stride as u32;
                 let i3 = i2 + 1;
-                self.push_outward_tri(i0, i1, i2, inside);
-                self.push_outward_tri(i1, i3, i2, inside);
+                // Orthonormal right-handed frame (axis_x, axis_z, t) makes [i0,i1,i2] & [i1,i3,i2] strictly outward CCW
+                self.indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
             }
         }
         let (p0, _, _, _, ja0, jb0, b0) = nodes[0];
@@ -701,117 +745,162 @@ struct PhysiqueMorphParams {
     arm_rad: f32,
 }
 
-/// Smooth C2 anatomical regional weight morphing (3BA / GT / HIMBO style):
-/// scales limbs radially around their own skeleton bone axes so hands and feet stay
-/// locked to `Hand.L/R` and `Foot.L/R`, while sculpting natural bust/pec projection & sag,
-/// glute shelf fullness, waist taper, and lower-belly contour.
+/// Smooth spherical C1 anatomical regional morphing using explicit part ranges (`torso_end`, `arms_end`)
+/// so limbs scale around their own bone axes with hands and feet locked to `Hand.L/R` and `Foot.L/R`,
+/// while sculpting broad rounded bilateral glutes, hip-to-thigh flow, waist taper, belly, and bust/pecs.
 fn build_physique_morph_delta(
     verts: &[GlbVertex],
     female: bool,
     p: PhysiqueMorphParams,
+    torso_end: usize,
+    arms_end: usize,
 ) -> Vec<[f32; 3]> {
     let sh_x = if female { 0.158f32 } else { 0.188f32 };
     let hip_x = if female { 0.095f32 } else { 0.092f32 };
-    let gauss = |y: f32, center: f32, sigma: f32| -> f32 {
-        let d = (y - center) / sigma;
-        (-d * d).exp()
-    };
-    let smooth = |e0: f32, e1: f32, x: f32| -> f32 {
-        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
 
     verts
         .iter()
-        .map(|v| {
+        .enumerate()
+        .map(|(idx, v)| {
             let [x, y, z] = v.pos;
             let ax = x.abs();
             let sx = if x >= 0.0 { 1.0f32 } else { -1.0f32 };
 
-            // 1. Arms: radial thickening around arm bone axis, tapering to 0 at wrist (y <= 0.84)
-            let arm_mask = smooth(0.142, 0.168, ax) * smooth(0.83, 0.92, y) * (1.0 - smooth(1.33, 1.38, y));
-            if arm_mask > 0.5 && ax > sh_x - 0.015 {
-                let arm_cx = sx * (sh_x + 0.028);
-                let arm_cz = 0.006;
-                let k = (p.arm_rad - 1.0) * arm_mask;
-                return [(x - arm_cx) * k, 0.0, (z - arm_cz) * k];
+            // 1. Arms (`torso_end..arms_end`): radial scaling around arm bone axis + chest-width shoulder tracking
+            if idx >= torso_end && idx < arms_end {
+                let wrist_fade = SculptBuf::smoothstep(0.83, 0.93, y);
+                let sh_fade = SculptBuf::smoothstep(sh_x - 0.020, sh_x + 0.018, ax)
+                    * (1.0 - SculptBuf::smoothstep(1.33, 1.37, y));
+                let k = (p.arm_rad - 1.0) * wrist_fade * sh_fade;
+                let arm_cx = sx * (sh_x + 0.030);
+                let arm_cz = 0.008;
+                let lat_shift = sx * ax.min(sh_x + 0.028) * (p.chest_w - 1.0) * SculptBuf::smoothstep(0.88, 1.18, y);
+                return [(x - arm_cx) * k + lat_shift, 0.0, (z - arm_cz) * k];
             }
 
-            // 2. Legs: radial thickening around leg bone axis, tapering to 0 at ankle (y <= 0.15)
-            if y < 0.825 {
-                let ankle_fade = smooth(0.13, 0.28, y);
-                let upper_thigh_boost = gauss(y, 0.74, 0.12);
-                let calf_boost = gauss(y, 0.36, 0.09) * 0.55;
-                let k_rad = (p.thigh_rad - 1.0) * ankle_fade * (0.65 + 0.55 * upper_thigh_boost + calf_boost);
+            // 2. Legs (`arms_end..`): radial scaling around leg axis; feet locked, tucked top rings damped
+            if idx >= arms_end {
+                let ankle_fade = SculptBuf::smoothstep(0.12, 0.27, y);
+                let upper_tuck = 1.0 - SculptBuf::smoothstep(0.85, 0.92, y);
+                let upper_thigh_boost = SculptBuf::round_dome(y - 0.75, 0.16);
+                let calf_boost = SculptBuf::round_dome(y - 0.355, 0.115) * 0.50;
+                let k_rad = (p.thigh_rad - 1.0)
+                    * ankle_fade
+                    * upper_tuck
+                    * (0.68 + 0.50 * upper_thigh_boost + calf_boost);
                 let leg_cx = sx * hip_x;
-                let mut dx = (x - leg_cx) * k_rad;
+                let inner_damp = 1.0 - 0.28 * SculptBuf::smoothstep(hip_x + 0.02, hip_x - 0.02, ax);
+                let mut dx = (x - leg_cx) * k_rad * inner_damp;
                 let mut dz = z * k_rad;
-                // Posterior hamstring/lower-glute fullness & soft inner thigh contour
+                let hip_track = SculptBuf::smoothstep(0.74, 0.90, y);
+                dx += sx * hip_x * (p.hip_w - 1.0) * 0.32 * hip_track;
                 if z < 0.0 {
-                    dz += -p.glute_proj * 0.018 * gauss(y, 0.79, 0.07) * ((-z / 0.08).clamp(0.0, 1.0));
-                }
-                if ax < hip_x {
-                    dx *= 0.72; // Prevent excessive inner-thigh clipping while keeping fullness
+                    let fold = SculptBuf::round_dome(y - 0.815, 0.085) * ((-z) / 0.082).clamp(0.0, 1.0);
+                    dz -= p.glute_proj * 0.014 * fold;
                 }
                 return [dx, 0.0, dz];
             }
 
-            // 3. Torso (0.80..1.42): smooth C2 hip, glute, waist, belly, and bust/pectoral envelopes
-            let neck_guard = 1.0 - smooth(1.35, 1.42, y);
+            // 3. Torso (`0..torso_end`): monotonic C1 hip->waist->chest lateral scaling + rounded anatomical contours
+            let neck_guard = 1.0 - SculptBuf::smoothstep(1.34, 1.40, y);
             if neck_guard <= 1e-4 {
                 return [0.0, 0.0, 0.0];
             }
 
-            let hip_env = gauss(y, 0.89, 0.075);
-            let waist_env = gauss(y, 1.045, 0.075);
-            let chest_env = gauss(y, 1.255, 0.085);
-            let w_sum = (hip_env + waist_env + chest_env).max(1e-4);
-            let lat_scale = (hip_env * p.hip_w + waist_env * p.waist_w + chest_env * p.chest_w) / w_sum
-                + (1.0 - w_sum.min(1.0)) * 0.0;
+            let lat_scale = if y <= 1.045 {
+                let t = SculptBuf::smoothstep(0.885, 1.045, y);
+                p.hip_w + (p.waist_w - p.hip_w) * t
+            } else {
+                let t = SculptBuf::smoothstep(1.045, 1.260, y);
+                p.waist_w + (p.chest_w - p.waist_w) * t
+            };
 
             let mut dx = x * (lat_scale - 1.0) * neck_guard;
             let mut dy = 0.0f32;
-            let mut dz = z * ((lat_scale - 1.0) * 0.65) * neck_guard;
+            let mut dz = z * ((lat_scale - 1.0) * 0.45) * neck_guard;
 
-            // Posterior glute shelf & fullness (-Z)
-            if z < -0.005 {
-                let glute_y = gauss(y, 0.88, 0.062);
-                let cheek_x = gauss(ax, if female { 0.072 } else { 0.066 }, 0.058);
-                let back_fac = ((-z - 0.005) / 0.095).clamp(0.0, 1.0);
-                let g_amt = p.glute_proj * glute_y * (0.45 + 0.55 * cheek_x) * back_fac * neck_guard;
-                dz -= g_amt * 0.036;
-                dy -= g_amt.max(0.0) * 0.009 * smooth(0.89, 0.83, y);
-                dx += sx * g_amt * 0.012 * cheek_x;
+            // Posterior bilateral rounded glute cheeks (-Z), keeping sacral cleft strictly below lumbar back
+            if z < -0.004 {
+                let glute_r = if y >= 0.868 { 0.112 } else { 0.088 };
+                let cheek_cx = if female { 0.068 } else { 0.064 };
+                let cheek_rx = if female { 0.095 } else { 0.088 };
+                let d_glute = ((y - 0.868) / glute_r).hypot((ax - cheek_cx) / cheek_rx);
+                let glute_dome = SculptBuf::round_dome(d_glute, 1.0);
+                let broad_y = SculptBuf::round_dome(y - 0.868, glute_r);
+                let cleft_y = SculptBuf::round_dome(y - 0.860, 0.068);
+                let cleft_damp = 1.0 - 0.10 * cleft_y * SculptBuf::round_dome(ax, 0.038);
+                let back_fac = SculptBuf::smoothstep(-0.005, -0.085, z);
+                let g_amt = p.glute_proj * (0.52 * broad_y + 0.48 * glute_dome) * cleft_damp * back_fac * neck_guard;
+                dz -= g_amt * 0.026;
+                dy -= g_amt.max(0.0) * 0.003 * SculptBuf::smoothstep(0.87, 0.80, y);
+                dx += sx * g_amt * 0.010 * glute_dome;
             }
 
             // Anterior lower-abdomen / belly curve (+Z)
             if z > 0.008 {
-                let belly_y = gauss(y, 0.995, 0.072);
-                let mid_x = gauss(ax, 0.0, 0.095);
-                let front_fac = ((z - 0.008) / 0.085).clamp(0.0, 1.0);
+                let belly_y = SculptBuf::round_dome(y - 1.00, 0.115);
+                let mid_x = SculptBuf::c1_dome(ax, 0.135);
+                let front_fac = SculptBuf::smoothstep(0.008, 0.088, z);
                 let b_amt = p.belly_proj * belly_y * mid_x * front_fac * neck_guard;
                 dz += b_amt * 0.032;
                 dy -= b_amt.max(0.0) * 0.006;
             }
 
-            // Bust / Pectoral dual-lobe forward projection, lateral swell, and natural gravity sag
+            // Bust / Pectoral 2D rounded dual-lobe projection without excessive static underbust droop
             if z > 0.010 {
-                let bust_center_y = if female { 1.245 } else { 1.265 };
-                let bust_lobe_x = if female { 0.068 } else { 0.076 };
-                let bust_y = gauss(y, bust_center_y, if female { 0.058 } else { 0.052 });
-                let lobe_x = gauss(ax, bust_lobe_x, if female { 0.054 } else { 0.062 });
-                let front_fac = ((z - 0.010) / 0.090).clamp(0.0, 1.0);
-                let lobe_w = bust_y * (0.30 + 0.70 * lobe_x) * front_fac * neck_guard;
-                dz += p.bust_proj * lobe_w * (if female { 0.046 } else { 0.026 });
-                dx += sx * p.bust_proj * lobe_w * (if female { 0.015 } else { 0.010 }) * lobe_x;
-                // Gravity-driven natural lower-pole fullness & drop at higher bust mass
-                let lower_pole = smooth(bust_center_y + 0.03, bust_center_y - 0.05, y);
-                dy -= p.bust_sag * lobe_w * (0.45 + 0.55 * lower_pole) * 0.024;
+                let bust_cy = if female { 1.246 } else { 1.274 };
+                let bust_r = if y >= bust_cy {
+                    if female { 0.092 } else { 0.072 }
+                } else if female {
+                    0.068
+                } else {
+                    0.058
+                };
+                let lobe_cx = if female { 0.066 } else { 0.076 };
+                let lobe_rx = if female { 0.082 } else { 0.088 };
+                let d_bust = ((y - bust_cy) / bust_r).hypot((ax - lobe_cx) / lobe_rx);
+                let lobe_dome = SculptBuf::round_dome(d_bust, 1.0);
+                let broad_y = SculptBuf::round_dome(y - bust_cy, bust_r);
+                let front_fac = SculptBuf::smoothstep(0.010, 0.090, z);
+                let lobe_w = (0.24 * broad_y + 0.76 * lobe_dome) * front_fac * neck_guard;
+                dz += p.bust_proj * lobe_w * (if female { 0.038 } else { 0.012 });
+                dx += sx * p.bust_proj * lobe_w * (if female { 0.012 } else { 0.006 }) * lobe_dome;
+                let lower_pole = SculptBuf::smoothstep(bust_cy + 0.03, bust_cy - 0.05, y);
+                dy -= p.bust_sag * lobe_w * (0.45 + 0.55 * lower_pole) * (if female { 0.008 } else { 0.002 });
             }
 
             [dx, dy, dz]
         })
         .collect()
+}
+
+fn female_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams)] {
+    &[
+        (
+            "Petite",
+            PhysiqueMorphParams { hip_w: 0.91, glute_proj: -0.25, waist_w: 0.89, belly_proj: -0.15, chest_w: 0.92, bust_proj: -0.35, bust_sag: 0.0, thigh_rad: 0.90, arm_rad: 0.90 },
+        ),
+        (
+            "Regular",
+            PhysiqueMorphParams { hip_w: 0.98, glute_proj: 0.20, waist_w: 0.94, belly_proj: -0.02, chest_w: 1.01, bust_proj: 0.175, bust_sag: 0.085, thigh_rad: 0.995, arm_rad: 0.98 },
+        ),
+        (
+            "Athletic",
+            PhysiqueMorphParams { hip_w: 1.06, glute_proj: 0.58, waist_w: 0.98, belly_proj: 0.04, chest_w: 1.08, bust_proj: 0.52, bust_sag: 0.28, thigh_rad: 1.10, arm_rad: 1.07 },
+        ),
+        (
+            "Chubby",
+            PhysiqueMorphParams { hip_w: 1.18, glute_proj: 1.05, waist_w: 1.18, belly_proj: 1.10, chest_w: 1.15, bust_proj: 1.05, bust_sag: 0.78, thigh_rad: 1.22, arm_rad: 1.18 },
+        ),
+        (
+            "Lusty",
+            PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.55, waist_w: 0.93, belly_proj: 0.05, chest_w: 1.04, bust_proj: 0.62, bust_sag: 0.32, thigh_rad: 1.05, arm_rad: 0.98 },
+        ),
+        (
+            "Luscious",
+            PhysiqueMorphParams { hip_w: 1.17, glute_proj: 1.25, waist_w: 0.95, belly_proj: 0.22, chest_w: 1.14, bust_proj: 1.35, bust_sag: 0.92, thigh_rad: 1.18, arm_rad: 1.05 },
+        ),
+    ]
 }
 
 fn male_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams)] {
@@ -857,29 +946,48 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
     } else {
         (0.148, 0.128, 0.175, 0.118)
     };
+    let pelv_d = if female { 0.098 } else { 0.094 };
+    let bk = if female { 1.03 } else { 1.01 };
+    let fr_hi = if female { 1.03 } else { 1.00 };
+    let fr_mid = if female { 1.04 } else { 1.01 };
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
 
-    // Seamless sculpted torso with integrated bust/pectorals and glutes
+    // Dense 25-ring monotonic seamless torso (48 radial segs) with clean waist taper and lumbar curve
     b.add_sculpted_torso(
         &[
-            ([0.0, 0.81, 0.0], 0.072, 0.062, 1.0, 1.1, j_pelv, j_pelv, 0.0),
-            ([0.0, 0.86, -0.004], hip_w * 0.96, 0.108, 0.95, 1.16, j_pelv, j_pelv, 0.0),
-            ([0.0, 0.90, -0.005], hip_w, 0.112, 0.95, 1.18, j_pelv, j_pelv, 0.0),
-            ([0.0, 0.96, 0.0], hip_w * 0.86, 0.100, 0.95, 1.12, j_pelv, j_sp0, 0.4),
-            ([0.0, 1.04, 0.004], waist_w, 0.088, 0.96, 1.02, j_sp0, j_sp1, 0.35),
-            ([0.0, 1.12, 0.004], waist_w * 1.10, 0.094, 0.98, 1.03, j_sp1, j_chest, 0.4),
-            ([0.0, 1.19, 0.003], chest_w * 0.88, chest_d * 0.94, 1.04, 1.02, j_chest, j_chest, 0.0),
-            ([0.0, 1.25, 0.002], chest_w * 0.98, chest_d, 1.08, 1.02, j_chest, j_chest, 0.0),
-            ([0.0, 1.31, 0.0], chest_w, chest_d * 0.96, 1.04, 1.00, j_chest, j_chest, 0.0),
-            ([0.0, 1.36, -0.004], chest_w * 0.88, 0.092, 0.98, 1.00, j_chest, j_neck, 0.25),
-            ([0.0, 1.41, 0.0], 0.060, 0.056, 1.0, 1.0, j_neck, j_neck, 0.0),
-            ([0.0, 1.48, 0.004], 0.048, 0.048, 1.0, 1.0, j_neck, j_neck, 0.0),
+            ([0.0, 0.788, -0.002], 0.056, 0.060, 0.94, 1.01, j_pelv, j_pelv, 0.0),
+            ([0.0, 0.808, -0.005], hip_w * 0.72, 0.084, 0.94, 1.02, j_pelv, j_pelv, 0.0),
+            ([0.0, 0.830, -0.007], hip_w * 0.88, 0.092, 0.95, 1.02, j_pelv, j_pelv, 0.0),
+            ([0.0, 0.855, -0.008], hip_w * 0.96, pelv_d * 0.99, 0.95, bk, j_pelv, j_pelv, 0.0),
+            ([0.0, 0.880, -0.007], hip_w, pelv_d, 0.95, bk, j_pelv, j_pelv, 0.0),
+            ([0.0, 0.908, -0.005], hip_w * 0.99, pelv_d * 0.98, 0.95, bk, j_pelv, j_sp0, 0.12),
+            ([0.0, 0.938, -0.002], lerp(hip_w, waist_w, 0.16), pelv_d * 0.95, 0.95, 1.02, j_pelv, j_sp0, 0.25),
+            ([0.0, 0.970, 0.002], lerp(hip_w, waist_w, 0.46), 0.090, 0.95, 1.01, j_pelv, j_sp0, 0.45),
+            ([0.0, 1.006, 0.004], lerp(hip_w, waist_w, 0.80), 0.087, 0.96, 1.00, j_sp0, j_sp1, 0.20),
+            ([0.0, 1.045, 0.005], waist_w, 0.086, 0.96, 1.00, j_sp0, j_sp1, 0.38),
+            ([0.0, 1.085, 0.004], lerp(waist_w, chest_w, 0.18), 0.089, 0.97, 1.01, j_sp1, j_chest, 0.25),
+            ([0.0, 1.125, 0.004], lerp(waist_w, chest_w, 0.42), 0.093, 0.99, 1.02, j_sp1, j_chest, 0.42),
+            ([0.0, 1.160, 0.003], lerp(waist_w, chest_w, 0.65), chest_d * 0.90, 1.00, 1.02, j_sp1, j_chest, 0.72),
+            ([0.0, 1.192, 0.003], lerp(waist_w, chest_w, 0.82), chest_d * 0.95, fr_hi, 1.02, j_chest, j_chest, 0.0),
+            ([0.0, 1.220, 0.002], lerp(waist_w, chest_w, 0.92), chest_d * 0.99, fr_mid, 1.02, j_chest, j_chest, 0.0),
+            ([0.0, 1.246, 0.002], lerp(waist_w, chest_w, 0.97), chest_d * 1.01, fr_mid, 1.02, j_chest, j_chest, 0.0),
+            ([0.0, 1.272, 0.001], chest_w, chest_d * 1.00, fr_mid, 1.01, j_chest, j_chest, 0.0),
+            ([0.0, 1.298, 0.0], chest_w, chest_d * 0.98, fr_hi, 1.00, j_chest, j_chest, 0.0),
+            ([0.0, 1.326, -0.001], chest_w * 0.97, chest_d * 0.93, 1.00, 1.00, j_chest, j_chest, 0.0),
+            ([0.0, 1.356, -0.003], chest_w * 0.88, 0.090, 0.98, 1.00, j_chest, j_neck, 0.22),
+            ([0.0, 1.385, -0.002], chest_w * 0.54, 0.068, 0.99, 1.00, j_chest, j_neck, 0.60),
+            ([0.0, 1.412, 0.0], 0.056, 0.053, 1.0, 1.0, j_neck, j_neck, 0.0),
+            ([0.0, 1.445, 0.002], 0.050, 0.049, 1.0, 1.0, j_neck, j_neck, 0.0),
+            ([0.0, 1.480, 0.004], 0.047, 0.047, 1.0, 1.0, j_neck, j_neck, 0.0),
+            ([0.0, 1.495, 0.004], 0.045, 0.045, 1.0, 1.0, j_neck, j_neck, 0.0),
         ],
-        36,
+        48,
         female,
         skel,
     );
+    let torso_end = b.vertices.len();
 
-    // Welded continuous arms with sculpted hands & thumbs
+    // Swept orthonormal arms anchored inside Chest (`sh_x - 0.068`) with consistent CCW outward winding
     for (side, sx) in [("L", 1.0f32), ("R", -1.0f32)] {
         let j_clav = jidx(skel, &format!("Clavicle.{side}"));
         let j_ua = jidx(skel, &format!("UpperArm.{side}"));
@@ -888,20 +996,25 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
         let sh_x = if female { 0.158 } else { 0.188 };
         let r_arm = if female { 1.0 } else { 1.14 };
 
-        b.add_skinned_loft(
+        b.add_skinned_strand(
             &[
-                ([sx * (sh_x - 0.032), 1.335, -0.004], 0.048 * r_arm, 0.048 * r_arm, 1.0, 1.0, j_chest, j_clav, 0.5),
-                ([sx * (sh_x + 0.004), 1.330, 0.0], 0.048 * r_arm, 0.048 * r_arm, 1.0, 1.0, j_clav, j_ua, 0.55),
-                ([sx * (sh_x + 0.022), 1.295, 0.0], 0.044 * r_arm, 0.044 * r_arm, 1.0, 1.0, j_ua, j_ua, 0.0),
-                ([sx * (sh_x + 0.026), 1.18, 0.0], 0.039 * r_arm, 0.039 * r_arm, 1.0, 1.0, j_ua, j_ua, 0.0),
-                ([sx * (sh_x + 0.028), 1.07, 0.005], 0.035 * r_arm, 0.035 * r_arm, 1.0, 1.0, j_ua, j_fa, 0.5),
-                ([sx * (sh_x + 0.032), 0.95, 0.015], 0.034 * r_arm, 0.034 * r_arm, 1.0, 1.0, j_fa, j_fa, 0.0),
-                ([sx * (sh_x + 0.035), 0.84, 0.022], 0.024 * r_arm, 0.022 * r_arm, 1.0, 1.0, j_fa, j_hd, 0.55),
-                ([sx * (sh_x + 0.035), 0.78, 0.026], 0.022 * r_arm, 0.032 * r_arm, 1.0, 1.0, j_hd, j_hd, 0.0),
-                ([sx * (sh_x + 0.032), 0.72, 0.028], 0.014 * r_arm, 0.024 * r_arm, 1.0, 1.0, j_hd, j_hd, 0.0),
+                ([sx * (sh_x - 0.068), 1.316, -0.004], 0.044 * r_arm, 0.044 * r_arm, j_chest, j_clav, 0.20),
+                ([sx * (sh_x - 0.032), 1.324, -0.002], 0.045 * r_arm, 0.045 * r_arm, j_chest, j_clav, 0.50),
+                ([sx * (sh_x - 0.002), 1.318, -0.001], 0.045 * r_arm, 0.044 * r_arm, j_clav, j_ua, 0.45),
+                ([sx * (sh_x + 0.020), 1.298, 0.0], 0.044 * r_arm, 0.043 * r_arm, j_clav, j_ua, 0.78),
+                ([sx * (sh_x + 0.031), 1.268, 0.0], 0.041 * r_arm, 0.041 * r_arm, j_ua, j_ua, 0.0),
+                ([sx * (sh_x + 0.032), 1.230, 0.0], 0.039 * r_arm, 0.039 * r_arm, j_ua, j_ua, 0.0),
+                ([sx * (sh_x + 0.032), 1.175, 0.0], 0.037 * r_arm, 0.038 * r_arm, j_ua, j_ua, 0.0),
+                ([sx * (sh_x + 0.032), 1.095, 0.003], 0.035 * r_arm, 0.035 * r_arm, j_ua, j_fa, 0.35),
+                ([sx * (sh_x + 0.033), 1.040, 0.008], 0.035 * r_arm, 0.035 * r_arm, j_ua, j_fa, 0.65),
+                ([sx * (sh_x + 0.034), 0.960, 0.014], 0.033 * r_arm, 0.033 * r_arm, j_fa, j_fa, 0.0),
+                ([sx * (sh_x + 0.035), 0.890, 0.019], 0.028 * r_arm, 0.027 * r_arm, j_fa, j_hd, 0.25),
+                ([sx * (sh_x + 0.035), 0.840, 0.022], 0.023 * r_arm, 0.022 * r_arm, j_fa, j_hd, 0.58),
+                ([sx * (sh_x + 0.035), 0.795, 0.025], 0.022 * r_arm, 0.031 * r_arm, j_hd, j_hd, 0.0),
+                ([sx * (sh_x + 0.034), 0.755, 0.027], 0.019 * r_arm, 0.029 * r_arm, j_hd, j_hd, 0.0),
+                ([sx * (sh_x + 0.032), 0.720, 0.028], 0.013 * r_arm, 0.023 * r_arm, j_hd, j_hd, 0.0),
             ],
-            16,
-            true,
+            20,
         );
         b.add_skinned_strand(
             &[
@@ -909,11 +1022,12 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
                 ([sx * (sh_x + 0.018), 0.755, 0.058], 0.009, 0.009, j_hd, j_hd, 0.0),
                 ([sx * (sh_x + 0.014), 0.738, 0.064], 0.005, 0.005, j_hd, j_hd, 0.0),
             ],
-            8,
+            12,
         );
     }
+    let arms_end = b.vertices.len();
 
-    // Welded continuous legs & contoured feet (`y = 0.0..0.88`)
+    // Welded continuous legs tucked smoothly into pelvis & contoured feet (`y = 0.0..0.92`)
     for (side, sx) in [("L", 1.0f32), ("R", -1.0f32)] {
         let j_th = jidx(skel, &format!("Thigh.{side}"));
         let j_cf = jidx(skel, &format!("Calf.{side}"));
@@ -924,15 +1038,25 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
         let leg_start = b.vertices.len();
         b.add_skinned_loft(
             &[
-                ([sx * hip_x, 0.88, 0.0], th_r, th_r * 1.02, 1.0, 1.05, j_pelv, j_th, 0.65),
-                ([sx * hip_x, 0.68, 0.005], th_r * 0.86, th_r * 0.88, 1.0, 1.0, j_th, j_th, 0.0),
-                ([sx * hip_x, 0.49, 0.005], 0.052, 0.052, 1.0, 1.0, j_th, j_cf, 0.5),
-                ([sx * hip_x, 0.35, -0.006], 0.053, 0.056, 0.95, 1.15, j_cf, j_cf, 0.0),
-                ([sx * hip_x, 0.14, -0.004], 0.036, 0.038, 1.0, 1.0, j_cf, j_ft, 0.45),
-                ([sx * hip_x, 0.06, 0.006], 0.035, 0.044, 1.0, 1.0, j_ft, j_ft, 0.0),
-                ([sx * hip_x, 0.005, 0.035], 0.042, 0.085, 1.25, 0.75, j_ft, j_ft, 0.0),
+                ([sx * (hip_x * 0.62), 0.920, -0.008], 0.030, 0.032, 0.95, 1.00, j_pelv, j_th, 0.25),
+                ([sx * (hip_x * 0.80), 0.885, -0.006], 0.054, 0.060, 0.95, 1.02, j_pelv, j_th, 0.50),
+                ([sx * (hip_x * 0.90), 0.848, -0.004], th_r * 0.82, th_r * 0.90, 0.96, 1.05, j_pelv, j_th, 0.72),
+                ([sx * (hip_x * 0.95), 0.812, -0.002], th_r * 0.90, th_r * 0.95, 0.98, 1.08, j_th, j_th, 0.0),
+                ([sx * hip_x, 0.760, 0.001], th_r * 0.91, th_r * 0.95, 1.0, 1.05, j_th, j_th, 0.0),
+                ([sx * hip_x, 0.680, 0.004], th_r * 0.86, th_r * 0.88, 1.0, 1.01, j_th, j_th, 0.0),
+                ([sx * hip_x, 0.615, 0.005], 0.063, 0.064, 1.0, 1.0, j_th, j_th, 0.0),
+                ([sx * hip_x, 0.540, 0.005], 0.055, 0.056, 1.0, 1.0, j_th, j_cf, 0.25),
+                ([sx * hip_x, 0.485, 0.004], 0.051, 0.052, 1.0, 1.0, j_th, j_cf, 0.55),
+                ([sx * hip_x, 0.420, -0.002], 0.052, 0.054, 0.97, 1.10, j_cf, j_cf, 0.0),
+                ([sx * hip_x, 0.345, -0.006], 0.053, 0.056, 0.95, 1.14, j_cf, j_cf, 0.0),
+                ([sx * hip_x, 0.255, -0.005], 0.044, 0.046, 0.98, 1.06, j_cf, j_cf, 0.0),
+                ([sx * hip_x, 0.165, -0.004], 0.036, 0.038, 1.0, 1.0, j_cf, j_ft, 0.35),
+                ([sx * hip_x, 0.110, 0.0], 0.034, 0.038, 1.0, 1.0, j_cf, j_ft, 0.70),
+                ([sx * hip_x, 0.058, 0.008], 0.035, 0.045, 1.0, 1.0, j_ft, j_ft, 0.0),
+                ([sx * hip_x, 0.022, 0.024], 0.039, 0.068, 1.18, 0.82, j_ft, j_ft, 0.0),
+                ([sx * hip_x, 0.005, 0.035], 0.041, 0.084, 1.24, 0.76, j_ft, j_ft, 0.0),
             ],
-            16,
+            24,
             true,
         );
         let j_th_soft = jidx(skel, &format!("ThighSoft.{side}"));
@@ -951,37 +1075,12 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
                 }
             }
         }
-        b.add_skinned_ellipsoid([sx * hip_x, 0.024, 0.078], [0.042, 0.024, 0.068], 6, 12, j_ft);
+        b.add_skinned_ellipsoid([sx * hip_x, 0.024, 0.078], [0.042, 0.024, 0.068], 10, 16, j_ft);
     }
 
     let mut mesh = b.build();
     let specs: &[(&str, PhysiqueMorphParams)] = if female {
-        &[
-            (
-                "Petite",
-                PhysiqueMorphParams { hip_w: 0.91, glute_proj: -0.25, waist_w: 0.89, belly_proj: -0.15, chest_w: 0.92, bust_proj: -0.35, bust_sag: 0.0, thigh_rad: 0.90, arm_rad: 0.90 },
-            ),
-            (
-                "Regular",
-                PhysiqueMorphParams { hip_w: 0.98, glute_proj: 0.20, waist_w: 0.94, belly_proj: -0.02, chest_w: 1.01, bust_proj: 0.175, bust_sag: 0.085, thigh_rad: 0.995, arm_rad: 0.98 },
-            ),
-            (
-                "Athletic",
-                PhysiqueMorphParams { hip_w: 1.06, glute_proj: 0.58, waist_w: 0.98, belly_proj: 0.04, chest_w: 1.08, bust_proj: 0.52, bust_sag: 0.28, thigh_rad: 1.10, arm_rad: 1.07 },
-            ),
-            (
-                "Chubby",
-                PhysiqueMorphParams { hip_w: 1.18, glute_proj: 1.05, waist_w: 1.18, belly_proj: 1.10, chest_w: 1.15, bust_proj: 1.05, bust_sag: 0.78, thigh_rad: 1.22, arm_rad: 1.18 },
-            ),
-            (
-                "Lusty",
-                PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.55, waist_w: 0.93, belly_proj: 0.05, chest_w: 1.04, bust_proj: 0.62, bust_sag: 0.32, thigh_rad: 1.05, arm_rad: 0.98 },
-            ),
-            (
-                "Luscious",
-                PhysiqueMorphParams { hip_w: 1.17, glute_proj: 1.25, waist_w: 0.95, belly_proj: 0.22, chest_w: 1.14, bust_proj: 1.35, bust_sag: 0.92, thigh_rad: 1.18, arm_rad: 1.05 },
-            ),
-        ]
+        female_physique_morph_specs()
     } else {
         male_physique_morph_specs()
     };
@@ -989,7 +1088,7 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
     for &(name, params) in specs {
         mesh.morph_targets.push(MorphTarget {
             name: name.to_string(),
-            pos_deltas: build_physique_morph_delta(&mesh.vertices, female, params),
+            pos_deltas: build_physique_morph_delta(&mesh.vertices, female, params, torso_end, arms_end),
         });
     }
     mesh
@@ -1474,8 +1573,8 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
     let slices = 24usize;
     let stride = slices + 1;
     let half_t = 0.002f32;
-    let rx_base = if female { 0.178 } else { 0.164 };
-    let rz_base = if female { 0.128 } else { 0.122 };
+    let rx_base = if female { 0.178 } else { 0.168 };
+    let rz_base = if female { 0.132 } else { 0.126 };
 
     let skin_wrap = |frac_y: f32, ca: f32, sa: f32| -> ([u16; 4], [f32; 4]) {
         if frac_y <= 0.10 {
@@ -1531,9 +1630,10 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
             let a = u * PI * 2.0;
             let ca = a.cos();
             let sa = a.sin();
+            let z_mod = if sa < 0.0 { 1.16 } else { 1.0 };
             let (joints, weights) = skin_wrap(frac, ca, sa);
             b.vertices.push(GlbVertex {
-                pos: [ca * (rx + half_t), y, sa * (rz + half_t)],
+                pos: [ca * (rx + half_t), y, sa * (rz * z_mod + half_t)],
                 uv: [u, frac],
                 joints,
                 weights,
@@ -1553,9 +1653,10 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
             let a = u * PI * 2.0;
             let ca = a.cos();
             let sa = a.sin();
+            let z_mod = if sa < 0.0 { 1.16 } else { 1.0 };
             let (joints, weights) = skin_wrap(frac, ca, sa);
             b.vertices.push(GlbVertex {
-                pos: [ca * (rx - half_t), y, sa * (rz - half_t)],
+                pos: [ca * (rx - half_t), y, sa * (rz * z_mod - half_t)],
                 uv: [u, frac],
                 joints,
                 weights,
@@ -1601,7 +1702,40 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
         b.push_outward_tri(ob0, ib0, ib1, [0.0, 0.62, 0.0]);
     }
 
-    b.build()
+    let mut mesh = b.build();
+    for &(name, p) in male_physique_morph_specs()
+        .iter()
+        .chain(female_physique_morph_specs().iter().filter(|(n, _)| *n != "Regular"))
+    {
+        let pos_deltas = mesh
+            .vertices
+            .iter()
+            .map(|v| {
+                let [x, y, z] = v.pos;
+                let hem_t = SculptBuf::smoothstep(0.88, 0.56, y);
+                let rad_w = p.hip_w * (1.0 - 0.35 * hem_t) + p.thigh_rad * (0.35 * hem_t);
+                let dx = x * (rad_w - 1.0);
+                let mut dz = z * ((rad_w - 1.0) * 0.70);
+                if z < 0.0 {
+                    dz -= p.glute_proj
+                        * 0.032
+                        * SculptBuf::smoothstep(-0.02, -0.10, z)
+                        * SculptBuf::smoothstep(0.55, 0.88, y);
+                } else if z > 0.0 {
+                    dz += p.belly_proj
+                        * 0.022
+                        * SculptBuf::smoothstep(0.02, 0.10, z)
+                        * SculptBuf::smoothstep(0.75, 0.92, y);
+                }
+                [dx, 0.0, dz]
+            })
+            .collect();
+        mesh.morph_targets.push(MorphTarget {
+            name: name.to_string(),
+            pos_deltas,
+        });
+    }
+    mesh
 }
 
 #[cfg(test)]
@@ -1754,5 +1888,187 @@ mod tests {
             .zip(&genitals.vertices)
             .any(|(after, before)| (after.pos[0] - before.pos[0]).abs() > 1e-5
                 || (after.pos[2] - before.pos[2]).abs() > 1e-5));
+    }
+
+    #[test]
+    fn stylized_body_glutes_are_bilateral_smooth_and_feet_grounded() {
+        for female in [true, false] {
+            let mesh = GlbMesh::from_glb_bytes(&gen_stylized_humanoid_body_glb(female, None).to_glb_bytes()).unwrap();
+            let morph_cases: Vec<(&str, std::collections::BTreeMap<String, f32>)> = if female {
+                vec![
+                    ("base", std::collections::BTreeMap::new()),
+                    ("sebile_live", std::collections::BTreeMap::from([("Regular".to_string(), 1.0), ("Luscious".to_string(), 0.42)])),
+                    ("sebile_base", std::collections::BTreeMap::from([("Athletic".to_string(), 0.65), ("Regular".to_string(), 0.35)])),
+                ]
+            } else {
+                vec![
+                    ("base", std::collections::BTreeMap::new()),
+                    ("visitor_live", std::collections::BTreeMap::from([("Small".to_string(), 1.0), ("Heroic".to_string(), 0.3)])),
+                    ("muscular", std::collections::BTreeMap::from([("Muscular".to_string(), 0.6), ("Regular".to_string(), 0.4)])),
+                ]
+            };
+
+            for (label, morphs) in &morph_cases {
+                let morphed = mesh.evaluate_morph_weights(morphs);
+                let verts = if morphs.is_empty() { &mesh.vertices } else { &morphed };
+                let min_y = verts.iter().map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+                assert!(
+                    (-0.005..=0.005).contains(&min_y),
+                    "feet must stay grounded (female={female}, {label}): min_y={min_y}"
+                );
+
+                // Bilateral cheek apex must protrude further back (-Z) than midline cleft without being overly harsh
+                let cheek_min_z = verts
+                    .iter()
+                    .filter(|v| (0.83..=0.92).contains(&v.pos[1]) && (0.045..=0.095).contains(&v.pos[0].abs()) && v.pos[2] < -0.09)
+                    .map(|v| v.pos[2])
+                    .fold(f32::INFINITY, f32::min);
+                let mid_min_z = verts
+                    .iter()
+                    .filter(|v| (0.83..=0.92).contains(&v.pos[1]) && v.pos[0].abs() < 0.025 && v.pos[2] < -0.08)
+                    .map(|v| v.pos[2])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    mid_min_z > cheek_min_z + 0.003 && (mid_min_z - cheek_min_z) < 0.024,
+                    "glute cheeks must round softly past midline without a central point or harsh cleft (female={female}, {label}): cheek_z={cheek_min_z:.4}, mid_z={mid_min_z:.4}"
+                );
+
+                // Lower/lumbar back above y=0.935 must stay convex across midline with zero vertical cleft grooves
+                let back_mid_z = verts[..25 * 49]
+                    .iter()
+                    .filter(|v| (0.94..=1.08).contains(&v.pos[1]) && v.pos[0].abs() < 0.015 && v.pos[2] < -0.05)
+                    .map(|v| v.pos[2])
+                    .fold(f32::INFINITY, f32::min);
+                let back_side_z = verts[..25 * 49]
+                    .iter()
+                    .filter(|v| (0.94..=1.08).contains(&v.pos[1]) && (0.030..=0.065).contains(&v.pos[0].abs()) && v.pos[2] < -0.05)
+                    .map(|v| v.pos[2])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    back_mid_z <= back_side_z + 0.002,
+                    "lumbar back must remain smooth without sacral cleft grooves (female={female}, {label}): mid={back_mid_z:.4}, side={back_side_z:.4}"
+                );
+
+                // Posterior vertical profile through torso glute rings (midline strip excludes thighs) must have no sharp shelf jumps
+                let mut rings: std::collections::BTreeMap<i32, f32> = std::collections::BTreeMap::new();
+                for v in verts[..25 * 49].iter().filter(|v| (0.80..=0.97).contains(&v.pos[1]) && v.pos[0].abs() < 0.012 && v.pos[2] < -0.05) {
+                    let y_mm = (v.pos[1] * 1000.0).round() as i32;
+                    rings
+                        .entry(y_mm)
+                        .and_modify(|z| *z = z.min(v.pos[2]))
+                        .or_insert(v.pos[2]);
+                }
+                let zs: Vec<f32> = rings.values().copied().collect();
+                assert!(zs.len() >= 6, "expected dense pelvis rings (female={female}, {label})");
+                let max_step = zs.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                assert!(
+                    max_step <= 0.035,
+                    "excessive posterior glute vertical step (female={female}, {label}): max_step={max_step:.4}"
+                );
+
+                let neck_drift = mesh
+                    .vertices
+                    .iter()
+                    .zip(verts)
+                    .filter(|(a, _)| a.pos[1] >= 1.41)
+                    .map(|(a, b)| (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]).hypot(a.pos[2] - b.pos[2]))
+                    .fold(0.0f32, f32::max);
+                assert!(neck_drift < 1e-4, "neck collar must remain invariant under morphs (female={female}, {label}): drift={neck_drift}");
+            }
+        }
+    }
+
+    #[test]
+    fn stylized_body_has_consistent_outward_winding_and_monotonic_waist() {
+        for female in [true, false] {
+            let mesh = GlbMesh::from_glb_bytes(&gen_stylized_humanoid_body_glb(female, None).to_glb_bytes()).unwrap();
+            let mut half_edges = std::collections::HashSet::with_capacity(mesh.indices.len());
+            let mut signed_vol = 0.0f64;
+            for tri in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [tri[0], tri[1], tri[2]];
+                for edge in [(a, b), (b, c), (c, a)] {
+                    assert!(
+                        half_edges.insert(edge),
+                        "duplicate directed half-edge {edge:?} indicates inverted triangle winding (female={female})"
+                    );
+                }
+                let p0 = mesh.vertices[a as usize].pos;
+                let p1 = mesh.vertices[b as usize].pos;
+                let p2 = mesh.vertices[c as usize].pos;
+                let cross = cross3(p1, p2);
+                signed_vol += (p0[0] * cross[0] + p0[1] * cross[1] + p0[2] * cross[2]) as f64;
+            }
+            assert!(signed_vol > 0.0, "expected positive enclosed mesh volume (female={female}): {signed_vol}");
+
+            let morph_cases: Vec<std::collections::BTreeMap<String, f32>> = if female {
+                vec![
+                    std::collections::BTreeMap::new(),
+                    std::collections::BTreeMap::from([("Regular".to_string(), 1.0), ("Luscious".to_string(), 0.42)]),
+                ]
+            } else {
+                vec![
+                    std::collections::BTreeMap::new(),
+                    std::collections::BTreeMap::from([("Small".to_string(), 1.0), ("Heroic".to_string(), 0.3)]),
+                    std::collections::BTreeMap::from([("Muscular".to_string(), 1.0)]),
+                ]
+            };
+            for morphs in &morph_cases {
+                let morphed = mesh.evaluate_morph_weights(morphs);
+                let verts = if morphs.is_empty() { &mesh.vertices } else { &morphed };
+                let rings: Vec<(f32, f32)> = (0..25)
+                    .map(|ri| {
+                        let ring = &verts[ri * 49..(ri + 1) * 49];
+                        let y = ring[0].pos[1];
+                        let max_x = ring.iter().map(|v| v.pos[0]).fold(0.0f32, f32::max);
+                        (y, max_x)
+                    })
+                    .collect();
+
+                let lower: Vec<f32> = rings.iter().filter(|(y, _)| (0.879..=1.046).contains(y)).map(|(_, w)| *w).collect();
+                assert!(lower.windows(2).all(|w| w[1] <= w[0] + 0.001), "hip->waist width must decrease monotonically (female={female}): {lower:?}");
+
+                let upper: Vec<f32> = rings.iter().filter(|(y, _)| (1.044..=1.275).contains(y)).map(|(_, w)| *w).collect();
+                assert!(upper.windows(2).all(|w| w[1] >= w[0] - 0.001), "waist->chest width must increase monotonically (female={female}): {upper:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn silk_wrap_has_450_verts_morphs_and_clears_morphed_glutes() {
+        let wrap = GlbMesh::from_glb_bytes(&gen_silk_wrap_glb(false, None).to_glb_bytes()).unwrap();
+        assert_eq!(wrap.vertices.len(), 450);
+        for name in ["Small", "Regular", "Muscular", "Large", "Toned", "Heroic", "Petite", "Athletic", "Chubby", "Lusty", "Luscious"] {
+            assert!(
+                wrap.morph_targets.iter().any(|t| t.name == name),
+                "silk_wrap missing morph target {name}"
+            );
+        }
+
+        let male = GlbMesh::from_glb_bytes(&gen_stylized_humanoid_body_glb(false, None).to_glb_bytes()).unwrap();
+        let female = GlbMesh::from_glb_bytes(&gen_stylized_humanoid_body_glb(true, None).to_glb_bytes()).unwrap();
+        let cases: Vec<(&GlbMesh, std::collections::BTreeMap<String, f32>, &str)> = vec![
+            (&male, std::collections::BTreeMap::from([("Small".to_string(), 1.0), ("Heroic".to_string(), 0.3)]), "visitor_live"),
+            (&male, std::collections::BTreeMap::from([("Muscular".to_string(), 1.0)]), "male_muscular"),
+            (&male, std::collections::BTreeMap::from([("Heroic".to_string(), 1.0)]), "male_heroic"),
+            (&female, std::collections::BTreeMap::from([("Regular".to_string(), 1.0), ("Luscious".to_string(), 0.42)]), "sebile_live"),
+        ];
+        for (body, morphs, label) in cases {
+            let bw = body.evaluate_morph_weights(&morphs);
+            let ww = wrap.evaluate_morph_weights(&morphs);
+            let body_back_z = bw[..25 * 49]
+                .iter()
+                .filter(|v| (0.84..=0.92).contains(&v.pos[1]) && v.pos[0].abs() < 0.14 && v.pos[2] < -0.05)
+                .map(|v| v.pos[2])
+                .fold(f32::INFINITY, f32::min);
+            let wrap_back_z = ww
+                .iter()
+                .filter(|v| (0.84..=0.92).contains(&v.pos[1]) && v.pos[0].abs() < 0.14 && v.pos[2] < -0.05)
+                .map(|v| v.pos[2])
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                wrap_back_z < body_back_z - 0.004,
+                "wrap must clear morphed posterior glutes on {label}: wrap_z={wrap_back_z:.4}, body_z={body_back_z:.4}"
+            );
+        }
     }
 }

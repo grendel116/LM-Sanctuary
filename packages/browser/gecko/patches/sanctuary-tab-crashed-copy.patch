@@ -1,0 +1,18 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+LM-Sanctuary: Use neutral wording for the tab crash heading.
+
+diff --git a/browser/locales/en-US/browser/aboutTabCrashed.ftl b/browser/locales/en-US/browser/aboutTabCrashed.ftl
+--- a/browser/locales/en-US/browser/aboutTabCrashed.ftl
++++ b/browser/locales/en-US/browser/aboutTabCrashed.ftl
+@@ -6,7 +6,7 @@ crashed-title = Tab crash reporter
+ crashed-close-tab-button = Close Tab
+ crashed-restore-tab-button = Restore This Tab
+ crashed-restore-all-button = Restore All Crashed Tabs
+-crashed-header = Gah. Your tab just crashed.
++crashed-header = This tab crashed.
+ crashed-offer-help = We can help!
+ crashed-single-offer-help-message = Choose { crashed-restore-tab-button } to reload the page.
+ crashed-multiple-offer-help-message = Choose { crashed-restore-tab-button } or { crashed-restore-all-button } to reload the page/pages.

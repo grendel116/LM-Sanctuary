@@ -1056,6 +1056,16 @@ def rebrand_packaged_dist(target_dir: Path, repo_root: Path = REPO_ROOT) -> dict
         if updated_mf != mf_txt:
             browser_replacements["chrome/chrome.manifest"] = updated_mf.encode("utf-8")
 
+    crashed_ftl_src = _read_omni_jar_entry(browser_jar, "localization/en-US/browser/aboutTabCrashed.ftl")
+    if crashed_ftl_src is not None:
+        crashed_txt = crashed_ftl_src.decode("utf-8", errors="ignore")
+        updated_crashed = crashed_txt.replace(
+            "crashed-header = Gah. Your tab just crashed.",
+            "crashed-header = This tab crashed.",
+        )
+        if updated_crashed != crashed_txt:
+            browser_replacements["localization/en-US/browser/aboutTabCrashed.ftl"] = updated_crashed.encode("utf-8")
+
     omni_changed = _rewrite_omni_jar_entries(dist_path / "omni.ja", root_replacements)
     browser_omni_changed = _rewrite_omni_jar_entries(dist_path / "browser" / "omni.ja", browser_replacements)
     return {"omni_changed": omni_changed, "browser_omni_changed": browser_omni_changed}
