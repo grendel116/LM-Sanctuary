@@ -286,12 +286,12 @@ def set_tts_voice_for_program(program_id: str, voice: str):
     if "program_voices" not in settings:
         settings["program_voices"] = {}
     settings["program_voices"][program_id] = voice
-    
+
     # Also sync global key and environment variable if this program is active
     if settings.get("active_program") == program_id:
         settings["tts_voice"] = voice
         os.environ["TTS_VOICE"] = voice
-        
+
     _save_settings(settings)
 
 
@@ -1182,9 +1182,11 @@ class BaseProgramRunner:
             f"RELATIONSHIP/MEMORY:\n{memory_context[:2400]}\n\n"
             f"RECENT CONVERSATION:\n{transcript}"
         )
+        prev_ts = next((m.get("timestamp") for m in reversed(visible[:-1]) if m.get("timestamp")), None)
         persona = program_config.compile_runtime_instructions(
             getattr(self, "program_id", None),
             coding=False,
+            previous_message_ts=prev_ts,
         )
 
         async def _request_local_preflight(repair_text: str = "") -> str:
@@ -1346,10 +1348,6 @@ class BaseProgramRunner:
         facts = str(technical_summary or "").strip()
         if not facts:
             return ""
-        persona = program_config.compile_runtime_instructions(
-            getattr(self, "program_id", None),
-            coding=False,
-        )
         visible = [
             message
             for message in history
@@ -1358,6 +1356,12 @@ class BaseProgramRunner:
             and not str(message.get("id") or "").startswith(("sys_", "itm_", "tool_", "port_"))
             and str(message.get("text") or "").strip()
         ][-4:]
+        prev_ts = next((m.get("timestamp") for m in reversed(visible[:-1]) if m.get("timestamp")), None)
+        persona = program_config.compile_runtime_instructions(
+            getattr(self, "program_id", None),
+            coding=False,
+            previous_message_ts=prev_ts,
+        )
         recent = "\n\n".join(
             f"{'USER' if item.get('role') == 'user' else 'SEBILE'}: "
             + str(item.get("text") or "").strip()[:900]
@@ -1367,9 +1371,7 @@ class BaseProgramRunner:
             "Present this completed coding-run result to the user as yourself. "
             "Use the full active persona, relationship context, and normal response formatting. "
             "Preserve the technical facts exactly: completed work, changed files, verification, "
-            "errors, and remaining work. Do not invent work or claim success. If the result says "
-            "the run stopped without an edit, say that clearly and identify the next concrete action. "
-            "Do not ask the user to paste workspace files that the coding harness can inspect. "
+            "errors, and remaining work. Do not invent work or claim success. "
             "Do not emit tool calls, JSON, or a coding checklist.\n\n"
             f"RELATIONSHIP/MEMORY:\n{memory_context[:2400]}\n\n"
             f"RECENT CONVERSATION:\n{recent}\n\n"
@@ -4599,6 +4601,13 @@ def _build_worker_system_prompt(payload: ProgramPayload, workdir: Path) -> str:
         "Ground answers in inspected files/command output. Edit only inside workdir/SCRATCH_DIR (prefer apply_patch).",
         "Only summarize changed files if you actually wrote or modified files; otherwise reply normally.",
     ]
+    try:
+        from sanctuary.core.program_config import load_dynamic_runtime_context
+        dyn_ctx = load_dynamic_runtime_context().strip()
+        if dyn_ctx:
+            contract_lines.extend(["", dyn_ctx])
+    except Exception:
+        pass
     if compiled:
         return f"{compiled}\n\n" + "\n".join(contract_lines)
     return "\n".join(contract_lines)
