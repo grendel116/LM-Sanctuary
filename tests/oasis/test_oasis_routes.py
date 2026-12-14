@@ -1069,11 +1069,83 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         mod_b_entry = next(p for p in dis_json["plugins"] if p["path"] == "test_mod_b.oesp")
         self.assertFalse(mod_b_entry["enabled"])
 
-        # Re-enable and restore test_active as active; clean up test_mod_b
+        # Re-enable and restore test_active as active; verify Delete on built-ins is rejected and custom delete removes dir
         en = self.client.post("/api/oasis/ck/plugins", json={"action": "set_active", "plugin": "test_active.oesp"})
         self.assertEqual(en.status_code, 200)
         self.assertEqual(en.get_json()["active_plugin"], "test_active.oesp")
+
+        bad_del_core = self.client.post("/api/oasis/ck/plugins", json={"action": "delete", "plugin": "core.oesm"})
+        self.assertEqual(bad_del_core.status_code, 400)
+        bad_del_sanct = self.client.post("/api/oasis/ck/plugins", json={"action": "delete", "plugin": "sanctuary.oesp"})
+        self.assertEqual(bad_del_sanct.status_code, 400)
+
+        self.assertTrue((oasis_routes.PLUGINS_DIR / "test_mod_b.oesp").is_dir())
+        deleted = self.client.post("/api/oasis/ck/plugins", json={"action": "delete", "plugin": "test_mod_b.oesp"})
+        self.assertEqual(deleted.status_code, 200, msg=deleted.get_data(as_text=True))
+        del_json = deleted.get_json()
+        self.assertFalse(any(p["path"] == "test_mod_b.oesp" for p in del_json["plugins"]))
+        self.assertFalse((oasis_routes.PLUGINS_DIR / "test_mod_b.oesp").exists())
         self._reset_test_active_plugin()
+
+    def test_loadorder_reconciles_deleted_and_missing_shipped_plugins(self):
+        app = Flask(__name__)
+        app.register_blueprint(oasis_bp)
+        client = app.test_client()
+
+        fake_repo = self.tmp_root / "reconcile_repo"
+        fake_pkg_dir = fake_repo / "packages" / "oasis" / "plugins"
+        fake_user_dir = fake_repo / "data" / "oasis" / "plugins"
+        fake_pkg_dir.mkdir(parents=True, exist_ok=True)
+        fake_user_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(OASIS_PLUGINS_DIR / "loadorder.yaml", fake_pkg_dir / "loadorder.yaml")
+        for sub in ("core.oesm", "sanctuary.oesp"):
+            dest = fake_pkg_dir / sub
+            try:
+                dest.symlink_to(OASIS_PLUGINS_DIR / sub, target_is_directory=True)
+            except OSError:
+                shutil.copytree(OASIS_PLUGINS_DIR / sub, dest)
+
+        stale_lo = fake_user_dir / "loadorder.yaml"
+        stale_lo.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "plugins": [
+                        {"path": "core.oesm", "enabled": True},
+                        {"path": "spirit_crystal", "enabled": False},
+                    ],
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        try:
+            with (
+                mock.patch.object(oasis_routes, "OASIS_PLUGINS_DIR", fake_pkg_dir),
+                mock.patch.object(oasis_routes, "PLUGINS_DIR", fake_pkg_dir),
+                mock.patch.object(oasis_routes, "LOADORDER_PATH", fake_pkg_dir / "loadorder.yaml"),
+                mock.patch.object(oasis_routes, "USER_PLUGINS_DIR", fake_user_dir),
+                mock.patch.object(oasis_routes, "OPAK_PATH", fake_repo / "world.opak"),
+            ):
+                res = client.get("/api/oasis/ck/catalog")
+                self.assertEqual(res.status_code, 200, msg=res.get_data(as_text=True))
+                data = res.get_json()
+                plugin_paths = [p["path"] for p in data["plugins"]]
+                self.assertEqual(plugin_paths[:2], ["core.oesm", "sanctuary.oesp"])
+                self.assertNotIn("spirit_crystal", plugin_paths)
+                self.assertEqual(data["active_plugin"], "sanctuary.oesp")
+
+                reconciled_disk = yaml.safe_load(stale_lo.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    reconciled_disk["plugins"],
+                    [
+                        {"path": "core.oesm", "enabled": True},
+                        {"path": "sanctuary.oesp", "enabled": True},
+                    ],
+                )
+                self.assertEqual(reconciled_disk["active_plugin"], "sanctuary.oesp")
+        finally:
+            shutil.rmtree(fake_repo, ignore_errors=True)
 
 
 if __name__ == "__main__":

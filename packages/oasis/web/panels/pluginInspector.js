@@ -172,6 +172,17 @@ export function renderPluginInspector(
     dnBtn.addEventListener('click', () => onMutatePlugin?.({ action: 'move_down', plugin: folder }));
 
     actBar.append(setActBtn, upBtn, dnBtn);
+    if (!isMasterCore && folder !== 'sanctuary.oesp' && p.id !== 'sanctuary') {
+      const delBtn = doc.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'oasis-btn-xs oasis-btn-danger';
+      delBtn.dataset.pluginDelete = folder;
+      delBtn.disabled = isCompiling;
+      delBtn.textContent = 'Delete';
+      delBtn.title = `Delete ${folder} from load order and disk`;
+      delBtn.addEventListener('click', () => onMutatePlugin?.({ action: 'delete', plugin: folder }));
+      actBar.appendChild(delBtn);
+    }
     tdAct.appendChild(actBar);
 
     tr.append(tdChk, tdSlot, tdName, tdKind, tdCount, tdStatus, tdAct);

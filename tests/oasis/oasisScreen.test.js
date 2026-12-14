@@ -1480,6 +1480,14 @@ test('Data (Plugins & VFS) modal manages enable/disable, Set Active, load order 
     modal.querySelector('[data-plugin-action="create-plugin"]').click();
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(pluginCalls[2], { action: 'create', id: 'my_armor_mod', set_active: true, cell_id: 'sanctuary:cell_sanctuary_pool' });
+
+    assert.equal(modal.querySelector('[data-plugin-delete="core.oesm"]'), null);
+    assert.equal(modal.querySelector('[data-plugin-delete="sanctuary.oesp"]'), null);
+    const deleteCustomBtn = modal.querySelector('[data-plugin-delete="custom_mod.oesp"]');
+    assert.ok(deleteCustomBtn);
+    deleteCustomBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(pluginCalls[3], { action: 'delete', plugin: 'custom_mod.oesp', cell_id: 'sanctuary:cell_sanctuary_pool' });
   } finally {
     globalThis.fetch = prevFetch;
     handle.destroy();

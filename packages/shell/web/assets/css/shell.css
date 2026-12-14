@@ -7874,6 +7874,17 @@ progress.threads-import-progress::-moz-progress-bar {
   cursor: pointer;
 }
 
+.oasis-btn-danger {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.oasis-btn-danger:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.8);
+  background: rgba(239, 68, 68, 0.2);
+  color: #fecaca;
+}
+
 .oasis-object-link {
   background: none;
   border: none;

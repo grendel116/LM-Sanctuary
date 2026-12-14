@@ -35,14 +35,160 @@ def _is_default_plugins_root() -> bool:
     return PLUGINS_DIR.resolve() == OASIS_PLUGINS_DIR.resolve()
 
 
+def _has_valid_plugin_dir(folder_name: str) -> bool:
+    for pdir in _plugin_layers(folder_name):
+        if (pdir / "plugin.yaml").is_file():
+            return True
+        if folder_name.lower().endswith((".oesm", ".oesp", ".oesl")):
+            try:
+                if any(pdir.iterdir()):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def _discover_plugin_folders_on_disk() -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    if _is_default_plugins_root() and LOADORDER_PATH.is_file():
+        shipped = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+        for entry in shipped.get("plugins") or []:
+            folder = str(entry.get("path") or "").strip() if isinstance(entry, dict) else ""
+            if folder and folder not in seen and _has_valid_plugin_dir(folder):
+                seen.add(folder)
+                ordered.append(folder)
+
+    roots = [PLUGINS_DIR, USER_PLUGINS_DIR] if _is_default_plugins_root() else [PLUGINS_DIR]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            folder = child.name
+            if folder in seen:
+                continue
+            if (child / "plugin.yaml").is_file() or (
+                folder.lower().endswith((".oesm", ".oesp", ".oesl")) and any(child.iterdir())
+            ):
+                seen.add(folder)
+                ordered.append(folder)
+    return ordered
+
+
+def _reconcile_loadorder_file(target_lo: Path) -> Path:
+    raw_target = target_lo.read_text(encoding="utf-8") if target_lo.is_file() else ""
+    lo_data = yaml.safe_load(raw_target) if raw_target else {}
+    if not isinstance(lo_data, dict):
+        lo_data = {}
+
+    raw_entries = list(lo_data.get("plugins") or [])
+    discovered = _discover_plugin_folders_on_disk()
+    shipped_lo: dict[str, Any] = {}
+    if _is_default_plugins_root() and LOADORDER_PATH.is_file() and target_lo.resolve() != LOADORDER_PATH.resolve():
+        parsed_shipped = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8"))
+        if isinstance(parsed_shipped, dict):
+            shipped_lo = parsed_shipped
+    shipped_enabled_by_path = {
+        str(e.get("path") or "").strip(): bool(e.get("enabled", True))
+        for e in (shipped_lo.get("plugins") or [])
+        if isinstance(e, dict) and str(e.get("path") or "").strip()
+    }
+
+    cleaned: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        folder = str(entry.get("path") or "").strip()
+        if not folder or folder in seen_paths or not _has_valid_plugin_dir(folder):
+            continue
+        seen_paths.add(folder)
+        enabled = True if folder == "core.oesm" else bool(entry.get("enabled", True))
+        cleaned.append({"path": folder, "enabled": enabled})
+
+    missing = [folder for folder in discovered if folder not in seen_paths]
+    if missing:
+        if "core.oesm" in missing:
+            cleaned.insert(0, {"path": "core.oesm", "enabled": True})
+            seen_paths.add("core.oesm")
+        if "sanctuary.oesp" in missing:
+            core_idx = next((i for i, e in enumerate(cleaned) if e["path"] == "core.oesm"), -1)
+            cleaned.insert(
+                core_idx + 1,
+                {"path": "sanctuary.oesp", "enabled": shipped_enabled_by_path.get("sanctuary.oesp", True)},
+            )
+            seen_paths.add("sanctuary.oesp")
+        for folder in missing:
+            if folder not in seen_paths:
+                cleaned.append({"path": folder, "enabled": shipped_enabled_by_path.get(folder, True)})
+                seen_paths.add(folder)
+
+    core_entries = [e for e in cleaned if e["path"] == "core.oesm"]
+    other_entries = [e for e in cleaned if e["path"] != "core.oesm"]
+    cleaned = core_entries + other_entries
+
+    enabled_folders = [e["path"] for e in cleaned if e.get("enabled")]
+    cur_active = str(lo_data.get("active_plugin") or "").strip()
+    active_valid = False
+    if cur_active:
+        for e in cleaned:
+            if not e.get("enabled"):
+                continue
+            folder = e["path"]
+            pdir = _primary_plugin_dir(folder)
+            if folder == cur_active or (pdir is not None and _plugin_id_of(pdir) == cur_active):
+                cur_active = folder
+                active_valid = True
+                break
+    if not active_valid:
+        shipped_active = str(shipped_lo.get("active_plugin") or "").strip()
+        non_masters = [f for f in enabled_folders if not f.endswith(".oesm")]
+        if shipped_active and shipped_active in enabled_folders:
+            cur_active = shipped_active
+        elif "sanctuary.oesp" in enabled_folders:
+            cur_active = "sanctuary.oesp"
+        elif non_masters:
+            cur_active = non_masters[-1]
+        elif enabled_folders:
+            cur_active = enabled_folders[-1]
+        else:
+            cur_active = ""
+
+    next_lo: dict[str, Any] = {
+        "schema_version": int(lo_data.get("schema_version") or 1),
+        "plugins": cleaned,
+    }
+    if cur_active:
+        next_lo["active_plugin"] = cur_active
+
+    changed = (
+        cleaned != raw_entries
+        or cur_active != str(lo_data.get("active_plugin") or "").strip()
+        or int(lo_data.get("schema_version") or 0) != next_lo["schema_version"]
+    )
+    if changed and (cleaned or raw_entries):
+        dest = (
+            target_lo
+            if target_lo.is_file() and (not _is_default_plugins_root() or target_lo.resolve() != LOADORDER_PATH.resolve())
+            else _writable_loadorder_path()
+        )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(yaml.safe_dump(next_lo, sort_keys=False), encoding="utf-8")
+        return dest
+    return target_lo
+
+
 def _effective_loadorder_path(loadorder_path: Path | None = None) -> Path:
     if loadorder_path is not None:
         return loadorder_path
-    if _is_default_plugins_root():
-        user_lo = USER_PLUGINS_DIR / "loadorder.yaml"
-        if user_lo.is_file():
-            return user_lo
-    return LOADORDER_PATH
+    base = (
+        USER_PLUGINS_DIR / "loadorder.yaml"
+        if _is_default_plugins_root() and (USER_PLUGINS_DIR / "loadorder.yaml").is_file()
+        else LOADORDER_PATH
+    )
+    return _reconcile_loadorder_file(base)
 
 
 def _plugin_layers(folder_name: str) -> list[Path]:
@@ -2580,8 +2726,13 @@ def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None, s
     clean_id = str(pack_id or "").strip()
     if not _PACK_ID_RE.match(clean_id) or clean_id in ("core", "sanctuary"):
         raise ValueError("Invalid pack_id (must be alphanumeric/underscore/hyphen and not a reserved master id)")
-    src_dir = (PLUGINS_DIR / source_plugin).resolve() if source_plugin else get_active_plugin_dir()
-    if not src_dir.is_dir() or os.path.commonpath([str(src_dir), str(PLUGINS_DIR.resolve())]) != str(PLUGINS_DIR.resolve()):
+    folder_name = source_plugin or get_active_plugin_dir().name
+    src_dirs = _plugin_layers(folder_name)
+    allowed_roots = [PLUGINS_DIR.resolve()] + ([USER_PLUGINS_DIR.resolve()] if _is_default_plugins_root() else [])
+    if not src_dirs or not all(
+        any(os.path.commonpath([str(d.resolve()), str(root)]) == str(root) for root in allowed_roots)
+        for d in src_dirs
+    ):
         raise ValueError("Active plugin directory has no records to export")
 
     filter_stems = {str(eid).split(":", 1)[-1].strip() for eid in (editor_ids or []) if str(eid).strip()}
@@ -2595,9 +2746,8 @@ def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None, s
         "description": f"Self-contained Oasis light plugin pack ({clean_id}).",
     }
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("plugin.yaml", yaml.safe_dump(manifest, sort_keys=False))
+    files_by_rel: dict[str, Path] = {}
+    for src_dir in src_dirs:
         for root_name in ("records", *_ASSET_ROOTS):
             sub = src_dir / root_name
             if not sub.is_dir():
@@ -2609,8 +2759,13 @@ def _export_oesl_pack_bytes(pack_id: str, editor_ids: list[str] | None = None, s
                     continue
                 if root_name == "records" and filter_stems and fpath.stem not in filter_stems:
                     continue
-                rel = fpath.relative_to(src_dir).as_posix()
-                zf.write(fpath, rel)
+                files_by_rel[fpath.relative_to(src_dir).as_posix()] = fpath
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("plugin.yaml", yaml.safe_dump(manifest, sort_keys=False))
+        for rel, fpath in sorted(files_by_rel.items()):
+            zf.write(fpath, rel)
     return buf.getvalue()
 
 
@@ -2653,8 +2808,8 @@ def _import_oesl_pack_bytes(raw_bytes: bytes) -> dict[str, Any]:
             raise ValueError(f"Invalid or reserved pack id in plugin.yaml: {pack_id!r}")
 
         folder_name = f"{pack_id}.oesl"
-        dest_dir = (PLUGINS_DIR / folder_name).resolve()
-        plugins_root = PLUGINS_DIR.resolve()
+        plugins_root = (USER_PLUGINS_DIR if _is_default_plugins_root() else PLUGINS_DIR).resolve()
+        dest_dir = (plugins_root / folder_name).resolve()
         if os.path.commonpath([str(dest_dir), str(plugins_root)]) != str(plugins_root):
             raise ValueError("Invalid destination plugin directory")
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -2668,16 +2823,18 @@ def _import_oesl_pack_bytes(raw_bytes: bytes) -> dict[str, Any]:
             target.write_bytes(zf.read(info))
             written += 1
 
-    if LOADORDER_PATH.is_file():
-        lo_data = yaml.safe_load(LOADORDER_PATH.read_text(encoding="utf-8")) or {}
+    eff_lo = _effective_loadorder_path()
+    write_lo = _writable_loadorder_path()
+    if eff_lo.is_file():
+        lo_data = yaml.safe_load(eff_lo.read_text(encoding="utf-8")) or {}
     else:
         lo_data = {"schema_version": 1, "plugins": []}
     plugins = list(lo_data.get("plugins") or [])
     if not any(p.get("path") == folder_name for p in plugins):
         plugins.append({"path": folder_name, "enabled": True})
         lo_data["plugins"] = plugins
-        LOADORDER_PATH.parent.mkdir(parents=True, exist_ok=True)
-        LOADORDER_PATH.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+        write_lo.parent.mkdir(parents=True, exist_ok=True)
+        write_lo.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
 
     return {"ok": True, "pack_id": pack_id, "plugin_dir": folder_name, "file_count": written}
 
@@ -2853,6 +3010,44 @@ def oasis_ck_plugins_mutate():
             plugins.append({"path": folder, "enabled": True})
             if body.get("set_active", True):
                 lo_data["active_plugin"] = folder
+
+        elif action == "delete":
+            idx = _find_idx(str(body.get("plugin") or body.get("path") or ""))
+            folder = str(plugins[idx].get("path") or "")
+            pdir_primary = _primary_plugin_dir(folder) or (PLUGINS_DIR / folder)
+            pid = _plugin_id_of(pdir_primary)
+            if folder in ("core.oesm", "sanctuary.oesp") or pid in ("core", "sanctuary"):
+                raise ValueError(f"Built-in plugin '{folder}' cannot be deleted")
+            writable_root = (USER_PLUGINS_DIR if _is_default_plugins_root() else PLUGINS_DIR).resolve()
+            wdir = (writable_root / folder).resolve()
+            if _is_default_plugins_root() and (PLUGINS_DIR / folder).is_dir() and not wdir.is_dir():
+                raise ValueError(f"Built-in plugin '{folder}' cannot be deleted from packages/")
+            plugins.pop(idx)
+            if lo_data.get("active_plugin") in (folder, pid):
+                lo_data.pop("active_plugin", None)
+            deleted_dir_backup: tuple[Path, Path] | None = None
+            if wdir.is_dir() and os.path.commonpath([str(wdir), str(writable_root)]) == str(writable_root) and wdir != writable_root:
+                stash = writable_root / f".deleting_{folder}_{int(time.time() * 1000)}"
+                wdir.rename(stash)
+                deleted_dir_backup = (wdir, stash)
+            lo_data["plugins"] = plugins
+            write_lo.write_text(yaml.safe_dump(lo_data, sort_keys=False), encoding="utf-8")
+            build = compile_world()
+            if not build.get("ok"):
+                if deleted_dir_backup is not None:
+                    deleted_dir_backup[1].rename(deleted_dir_backup[0])
+                if orig_lo is not None:
+                    write_lo.write_bytes(orig_lo)
+                else:
+                    write_lo.unlink(missing_ok=True)
+                compile_world()
+                errs = build.get("validation", {}).get("errors") or []
+                msg = "; ".join(f"{e.get('code', 'ERR')}: {e.get('message', '')}" for e in errs) or "Load order validation failed"
+                return jsonify({"ok": False, "error": msg, "validation": build.get("validation")}), 400
+            if deleted_dir_backup is not None:
+                shutil.rmtree(deleted_dir_backup[1], ignore_errors=True)
+            return jsonify(build_ck_catalog(cell_id=cell_id))
+
         else:
             raise ValueError(f"Unsupported plugin action '{action}'")
 
