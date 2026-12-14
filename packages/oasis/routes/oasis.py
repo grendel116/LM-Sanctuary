@@ -68,7 +68,7 @@ _GAME_PROC: subprocess.Popen[bytes] | None = None
 _EVENTS_LOCK = threading.Lock()
 _PROGRAM_ACTIVATION_EVENTS: list[dict[str, Any]] = []
 
-_ASSET_ROOTS = ("meshes", "animations", "textures", "light_placer", "shaders", "materials", "scripts", "sound", "interface")
+_ASSET_ROOTS = ("meshes", "animations", "textures", "light_placer", "shaders", "materials", "scripts", "sound", "interface", "data")
 
 
 def resolve_engine_binary(name: str) -> Path:
@@ -382,7 +382,7 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
                 [
                     str(exe),
                     "--plugins",
-                    str(PLUGINS_DIR),
+                    str(_effective_loadorder_path().parent),
                     "--opak",
                     str(OPAK_PATH),
                     "--cell",
@@ -655,7 +655,7 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
     payload = _read_opak_payload()
     src_map = index_record_source_files()
     plugin_entries, active_plugin_folder = list_loadorder_plugins(payload.get("plugins", []))
-    active_plugin_id = _plugin_id_of(PLUGINS_DIR / active_plugin_folder)
+    active_plugin_id = _plugin_id_of(_primary_plugin_dir(active_plugin_folder) or (PLUGINS_DIR / active_plugin_folder))
     skel_def = load_skeleton_def(_resolve_vfs_file)
     records: list[dict[str, Any]] = []
     for r in payload.get("records", []):
@@ -824,9 +824,15 @@ def _rename_scalar(value: Any, old_id: str, new_id: str) -> Any:
 
 def _iter_record_yaml_paths() -> list[Path]:
     paths: list[Path] = []
-    for plugin_dir in sorted(PLUGINS_DIR.iterdir()):
-        if not plugin_dir.is_dir() or not plugin_dir.name.endswith((".oesm", ".oesp", ".oesl")):
+    seen_dirs: set[Path] = set()
+    plugin_dirs = list(_enabled_plugin_dirs()) + (sorted(PLUGINS_DIR.iterdir()) if PLUGINS_DIR.is_dir() else [])
+    for plugin_dir in plugin_dirs:
+        if not plugin_dir.is_dir():
             continue
+        resolved = plugin_dir.resolve()
+        if resolved in seen_dirs:
+            continue
+        seen_dirs.add(resolved)
         records_root = plugin_dir / "records"
         scan_root = records_root if records_root.is_dir() else plugin_dir
         for ypath in list(scan_root.rglob("*.yaml")) + list(scan_root.rglob("*.yml")):
@@ -933,7 +939,8 @@ _revert_staged_record_files = _revert_plugin_record_files
 def _run_plugin_tx(mutator_fn, *, target_dir: Path | None = None):
     import shutil
 
-    orig_lo = LOADORDER_PATH.read_bytes()
+    eff_lo = _effective_loadorder_path()
+    orig_lo = eff_lo.read_bytes()
     pdir = target_dir or get_active_plugin_dir()
     had_dir = pdir.exists()
     snapshot: dict[Path, bytes] = {}
@@ -946,7 +953,7 @@ def _run_plugin_tx(mutator_fn, *, target_dir: Path | None = None):
                 snapshot[rel] = p.read_bytes()
 
     def _restore() -> None:
-        LOADORDER_PATH.write_bytes(orig_lo)
+        eff_lo.write_bytes(orig_lo)
         if pdir.exists():
             for child in list(pdir.iterdir()):
                 if child.name == "animations":
@@ -1348,6 +1355,10 @@ _ALLOWED_CREATE_TYPES = {
     "Grade",
     "Wind",
     "Shader",
+    "Cell",
+    "Map",
+    "Article",
+    "Board",
 }
 
 

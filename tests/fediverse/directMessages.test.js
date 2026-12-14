@@ -287,3 +287,235 @@ test('Messages Direct tab does not re-render on a health-poll tick that changes 
     dom.restore?.();
   }
 });
+
+test('Direct Messages: renders profile pictures, usernames, and toggles reactions on Bluesky and Fediverse DMs', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+
+  let bskyMessages = [
+    {
+      id: 'b_msg_2',
+      sender: { did: 'did:plc:me' },
+      text: 'How are things?',
+      sentAt: '2026-11-25T10:02:00.000Z',
+      reactions: [{ value: '❤️', sender: { did: 'did:plc:alice' } }],
+    },
+    {
+      id: 'b_msg_1',
+      sender: { did: 'did:plc:alice' },
+      text: 'Hey from Bluesky',
+      sentAt: '2026-11-25T10:00:00.000Z',
+      reactions: [{ value: '❤️', sender: { did: 'did:plc:me' } }],
+    },
+  ];
+  let fediFavourited = false;
+  let fediFavCount = 1;
+  const bskyAddCalls = [];
+  const bskyRemoveCalls = [];
+  const fediFavActions = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u.includes('/api/v1/conversations')) {
+      return jsonResponse([
+        {
+          id: 'f_convo_react',
+          unread: false,
+          accounts: [
+            {
+              id: 'u_bob',
+              username: 'bob',
+              acct: 'bob@mastodon.social',
+              display_name: 'Bob',
+              avatar: 'https://cdn.example/bob.png',
+            },
+          ],
+          last_status: {
+            id: 'st_react_1',
+            visibility: 'direct',
+            content: '<p>Fediverse DM check</p>',
+            created_at: '2026-11-25T10:00:00.000Z',
+            favourites_count: fediFavCount,
+            favourited: fediFavourited,
+            account: {
+              id: 'u_bob',
+              acct: 'bob@mastodon.social',
+              username: 'bob',
+              display_name: 'Bob',
+              avatar: 'https://cdn.example/bob.png',
+            },
+          },
+        },
+      ]);
+    }
+    if (u.includes('/api/v1/statuses/st_react_1/context')) {
+      return jsonResponse({ ancestors: [], descendants: [] });
+    }
+    if (u.includes('/api/v1/statuses/st_react_1/favourite') && method === 'POST') {
+      fediFavActions.push('favourite');
+      fediFavourited = true;
+      fediFavCount = 2;
+      return jsonResponse({
+        id: 'st_react_1',
+        visibility: 'direct',
+        content: '<p>Fediverse DM check</p>',
+        created_at: '2026-11-25T10:00:00.000Z',
+        favourites_count: fediFavCount,
+        favourited: fediFavourited,
+        account: {
+          id: 'u_bob',
+          acct: 'bob@mastodon.social',
+          username: 'bob',
+          display_name: 'Bob',
+          avatar: 'https://cdn.example/bob.png',
+        },
+      });
+    }
+    if (u.includes('/api/v1/statuses/st_react_1/unfavourite') && method === 'POST') {
+      fediFavActions.push('unfavourite');
+      fediFavourited = false;
+      fediFavCount = 1;
+      return jsonResponse({
+        id: 'st_react_1',
+        visibility: 'direct',
+        content: '<p>Fediverse DM check</p>',
+        created_at: '2026-11-25T10:00:00.000Z',
+        favourites_count: fediFavCount,
+        favourited: fediFavourited,
+        account: {
+          id: 'u_bob',
+          acct: 'bob@mastodon.social',
+          username: 'bob',
+          display_name: 'Bob',
+          avatar: 'https://cdn.example/bob.png',
+        },
+      });
+    }
+    if (u.includes('/xrpc/chat.bsky.convo.listConvos')) {
+      return jsonResponse({
+        convos: [
+          {
+            id: 'b_convo_react',
+            status: 'accepted',
+            unreadCount: 0,
+            members: [
+              { did: 'did:plc:me', handle: 'me.bsky.social', displayName: 'Me', avatar: 'https://cdn.example/me.jpg' },
+              { did: 'did:plc:alice', handle: 'alice.bsky.social', displayName: 'Alice', avatar: 'https://cdn.example/alice.jpg' },
+            ],
+            lastMessage: { text: 'How are things?' },
+          },
+        ],
+      });
+    }
+    if (u.includes('/xrpc/chat.bsky.convo.getLog')) {
+      return jsonResponse({ cursor: 'c1', logs: [] });
+    }
+    if (u.includes('/xrpc/chat.bsky.convo.getMessages')) {
+      return jsonResponse({ messages: bskyMessages });
+    }
+    if (u.includes('/xrpc/chat.bsky.convo.addReaction') && method === 'POST') {
+      const payload = JSON.parse(init.body || '{}');
+      bskyAddCalls.push(payload);
+      bskyMessages = bskyMessages.map((m) => (
+        m.id === payload.messageId
+          ? { ...m, reactions: [...(m.reactions || []), { value: payload.value, sender: { did: 'did:plc:me' } }] }
+          : m
+      ));
+      return jsonResponse({ message: { id: payload.messageId } });
+    }
+    if (u.includes('/xrpc/chat.bsky.convo.removeReaction') && method === 'POST') {
+      const payload = JSON.parse(init.body || '{}');
+      bskyRemoveCalls.push(payload);
+      bskyMessages = bskyMessages.map((m) => (
+        m.id === payload.messageId
+          ? {
+              ...m,
+              reactions: (m.reactions || []).filter(
+                (r) => !(r.value === payload.value && r.sender?.did === 'did:plc:me')
+              ),
+            }
+          : m
+      ));
+      return jsonResponse({ message: { id: payload.messageId } });
+    }
+    return jsonResponse({});
+  };
+
+  let ctrl = null;
+  try {
+    await setupAccounts();
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    ctrl = mountMessagesScreen(host, {
+      onOpenCompose: () => {},
+      onOpenAccounts: () => {},
+    });
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Open Bluesky DM thread
+    const bskyRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('Alice'));
+    bskyRow.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const peerRow = host.querySelector('.message-row.program-row');
+    const userRow = host.querySelector('.message-row.user-row');
+    assert.ok(peerRow && userRow);
+    assert.equal(peerRow.querySelector('.avatar')?.src, 'https://cdn.example/alice.jpg');
+    assert.equal(userRow.querySelector('.avatar')?.src, 'https://cdn.example/me.jpg');
+    assert.equal(peerRow.querySelector('.dm-sender-label')?.textContent, 'Alice');
+    assert.equal(peerRow.querySelector('.dm-sender-handle')?.textContent, '@alice.bsky.social');
+    assert.equal(userRow.querySelector('.dm-sender-label')?.textContent, 'Me');
+    assert.equal(userRow.querySelector('.dm-sender-handle')?.textContent, '@me.bsky.social');
+
+    // Add 👍 reaction to own message via reaction picker
+    const addBtn = userRow.querySelector('.dm-reaction-add-btn');
+    assert.ok(addBtn);
+    addBtn.click();
+    const thumbPickerBtn = Array.from(userRow.querySelectorAll('.dm-reaction-picker-btn')).find((b) => b.textContent === '👍');
+    assert.ok(thumbPickerBtn);
+    thumbPickerBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(bskyAddCalls.length, 1);
+    assert.deepEqual(bskyAddCalls[0], { convoId: 'b_convo_react', messageId: 'b_msg_2', value: '👍' });
+
+    // Toggle off active ❤️ reaction on peer message
+    const activeHeartChip = host.querySelector('.message-row.program-row .dm-reaction-chip.is-active');
+    assert.ok(activeHeartChip);
+    activeHeartChip.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(bskyRemoveCalls.length, 1);
+    assert.deepEqual(bskyRemoveCalls[0], { convoId: 'b_convo_react', messageId: 'b_msg_1', value: '❤️' });
+
+    // Switch back and open Fediverse DM thread
+    host.querySelector('.back-nav-btn')?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const fediRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('Bob'));
+    fediRow.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const fediMsgRow = host.querySelector('.message-row.program-row');
+    assert.equal(fediMsgRow.querySelector('.avatar')?.src, 'https://cdn.example/bob.png');
+    assert.equal(fediMsgRow.querySelector('.dm-sender-label')?.textContent, 'Bob');
+    assert.equal(fediMsgRow.querySelector('.dm-sender-handle')?.textContent, '@bob@mastodon.social');
+    const heartChip = fediMsgRow.querySelector('.dm-reaction-chip');
+    assert.ok(heartChip);
+    assert.equal(heartChip.querySelector('.dm-reaction-count')?.textContent, '1');
+    heartChip.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const updatedChip = host.querySelector('.message-row.program-row .dm-reaction-chip.is-active');
+    assert.ok(updatedChip);
+    assert.equal(updatedChip.querySelector('.dm-reaction-count')?.textContent, '2');
+    updatedChip.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(fediFavActions, ['favourite', 'unfavourite']);
+  } finally {
+    ctrl?.destroy?.();
+    globalThis.fetch = prevFetch;
+    resetAuthStoreForTests();
+    dom.restore?.();
+  }
+});

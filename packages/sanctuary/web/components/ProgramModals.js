@@ -318,9 +318,17 @@ export function openImportProgramModal({ onCreated } = {}) {
     impBtn.textContent = 'Importing...';
     try {
       const res = await importTavernCard(selectedFile);
+      invalidateCodexClientCache();
       if (res?.program_id) {
         bumpProgramAvatarVersion(res.program_id);
         await selectProgram(res.program_id);
+      }
+      if (typeof globalThis.CustomEvent === 'function') {
+        globalThis.dispatchEvent?.(
+          new globalThis.CustomEvent('sanctuary:codex-updated', {
+            detail: { programId: res?.program_id || '' },
+          })
+        );
       }
       modal.close();
       await onCreated?.(res);
@@ -379,7 +387,15 @@ export function openImportProgramModal({ onCreated } = {}) {
     genBtn.textContent = 'Generating Persona...';
     try {
       const res = await createProgramFromDescription({ name, description });
+      invalidateCodexClientCache();
       if (res?.program_id) await selectProgram(res.program_id);
+      if (typeof globalThis.CustomEvent === 'function') {
+        globalThis.dispatchEvent?.(
+          new globalThis.CustomEvent('sanctuary:codex-updated', {
+            detail: { programId: res?.program_id || '' },
+          })
+        );
+      }
       modal.close();
       await onCreated?.(res);
     } catch (err) {

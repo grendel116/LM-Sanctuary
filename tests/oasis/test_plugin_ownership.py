@@ -10,9 +10,9 @@ class PluginOwnershipTests(unittest.TestCase):
     def test_record_and_mesh_ownership(self):
         cases = (
             ("core.oesm", "actors", "core:actor_visitor", None),
-            ("core.oesm", "items", "core:item_short_sword", "meshes/weapons/sanctuary_short_sword.glb"),
-            ("core.oesm", "items", "core:item_recurve_bow", "meshes/weapons/sanctuary_recurve_bow.glb"),
-            ("core.oesm", "items", "core:item_aegis_shield", "meshes/weapons/sanctuary_aegis_shield.glb"),
+            ("sanctuary.oesp", "items", "core:item_short_sword", "meshes/weapons/sanctuary_short_sword.glb"),
+            ("sanctuary.oesp", "items", "core:item_recurve_bow", "meshes/weapons/sanctuary_recurve_bow.glb"),
+            ("sanctuary.oesp", "items", "core:item_aegis_shield", "meshes/weapons/sanctuary_aegis_shield.glb"),
             ("sanctuary.oesp", "actors", "sanctuary:actor_sebile", None),
             ("sanctuary.oesp", "cells", "sanctuary:cell_sanctuary_pool", None),
             ("sanctuary.oesp", "prefabs", "sanctuary:object_stone_chamber_floor", "meshes/forged/object_stone_chamber_floor_cf33d302.glb"),

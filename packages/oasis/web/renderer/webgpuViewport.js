@@ -1440,7 +1440,9 @@ export function mountWebGpuViewport(
   hostEl.appendChild(wrap);
 
   let destroyed = false;
+  let deviceLost = false;
   let rafId = null;
+  let gpuCleanup = null;
   let lastCameraNonce = 0;
   let resizeObserver = null;
   let viewportSizeDirty = true;
@@ -1760,7 +1762,14 @@ export function mountWebGpuViewport(
       const adapter = await globalThis.navigator.gpu.requestAdapter();
       if (!adapter) throw new Error('No WebGPU GPUAdapter found.');
       const device = await adapter.requestDevice();
-      if (destroyed) return;
+      if (destroyed) {
+        device.destroy?.();
+        return;
+      }
+      device.lost?.then((info) => {
+        deviceLost = true;
+        if (!destroyed) hud.textContent = `WebGPU Device Lost: ${info?.message || info?.reason || 'reset'}`;
+      });
 
       const ctx = canvas.getContext('webgpu');
       const format = globalThis.navigator.gpu.getPreferredCanvasFormat();
@@ -1796,8 +1805,9 @@ export function mountWebGpuViewport(
       };
       uploadMesh('__box__', createBoxFallback());
 
+      const MAX_INSTANCES = 1024;
       const uniformBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const instBuf = device.createBuffer({ size: 256 * 160, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const instBuf = device.createBuffer({ size: MAX_INSTANCES * 160, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const lightBuf = device.createBuffer({ size: 256 * 128, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const paletteBuf = device.createBuffer({ size: 16 * 128 * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const capsuleBuf = device.createBuffer({ size: 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -2048,19 +2058,61 @@ export function mountWebGpuViewport(
       let postBg = null;
       let depthW = 0;
       let depthH = 0;
+      const maxTexDim = Math.min(4096, device.limits?.maxTextureDimension2D || 4096);
       const tStart = performance.now();
       let lastFrameNow = tStart;
       let animPlayClockS = 0.0;
 
+      gpuCleanup = () => {
+        for (const [key, mesh] of gpuMeshes) {
+          try {
+            mesh.vbuf?.destroy?.();
+            mesh.ibuf?.destroy?.();
+          } catch {}
+        }
+        gpuMeshes.clear();
+        for (const res of [
+          depthTex,
+          hdrTex,
+          shadowAtlasTex,
+          uniformBuf,
+          instBuf,
+          lightBuf,
+          paletteBuf,
+          capsuleBuf,
+          postUniformBuf,
+          wireBuf,
+        ]) {
+          try {
+            res?.destroy?.();
+          } catch {}
+        }
+        try {
+          ctx?.unconfigure?.();
+        } catch {}
+      };
+
       const renderFrame = () => {
-        if (destroyed) return;
+        if (destroyed || deviceLost) return;
+        const visRect = canvas.getBoundingClientRect?.() || wrap.getBoundingClientRect?.();
+        if (
+          doc?.hidden ||
+          hostEl.hidden ||
+          wrap.closest?.('[hidden]') ||
+          (visRect && (visRect.width < 2 || visRect.height < 2))
+        ) {
+          lastFrameNow = performance.now();
+          rafId = globalThis.requestAnimationFrame?.(renderFrame);
+          return;
+        }
+        try {
         const nowMs = performance.now();
         const frameDt = Math.min(0.05, Math.max(0.0, (nowMs - lastFrameNow) * 0.001));
         lastFrameNow = nowMs;
         const { cssW, cssH } = getViewportCssSize();
         const dpr = globalThis.devicePixelRatio || 1;
-        const w = Math.max(1, Math.round(cssW * dpr));
-        const h = Math.max(1, Math.round(cssH * dpr));
+        const w = Math.min(maxTexDim, Math.max(2, Math.round(cssW * dpr)));
+        const h = Math.min(maxTexDim, Math.max(2, Math.round(cssH * dpr)));
         if (viewportSizeDirty || canvas.width !== w || canvas.height !== h || !depthTex || depthW !== w || depthH !== h) {
           viewportSizeDirty = false;
           canvas.width = w;
@@ -2124,7 +2176,12 @@ export function mountWebGpuViewport(
           evalAnimT
         );
         if (animPaletteFloats) {
-          device.queue.writeBuffer(paletteBuf, 0, animPaletteFloats);
+          const maxPalFloats = Math.floor(paletteBuf.size / 4);
+          const palSlice =
+            animPaletteFloats.length > maxPalFloats
+              ? animPaletteFloats.subarray(0, maxPalFloats)
+              : animPaletteFloats;
+          device.queue.writeBuffer(paletteBuf, 0, palSlice);
         }
 
         const fitBounds = computeDrawsWorldBounds(draws, gpuMeshes, drawMeshKey);
@@ -2196,7 +2253,8 @@ export function mountWebGpuViewport(
 
         const instFloats = [];
         const usedMeshKeys = new Set(['__box__']);
-        for (const d of draws) {
+        const renderDraws = draws.slice(0, MAX_INSTANCES);
+        for (const d of renderDraws) {
           const meshKey = drawMeshKey(d);
           d._meshKey = meshKey;
           if (d.meshPath) {
@@ -2247,7 +2305,9 @@ export function mountWebGpuViewport(
           );
         }
 
-        for (const g of gizmoDraws) {
+        const gizmoBudget = Math.max(0, MAX_INSTANCES - renderDraws.length);
+        const renderGizmoDraws = gizmoDraws.slice(0, gizmoBudget);
+        for (const g of renderGizmoDraws) {
           instFloats.push(
             ...g.model,
             g.color[0], g.color[1], g.color[2], 0.0,
@@ -2260,7 +2320,12 @@ export function mountWebGpuViewport(
         }
 
         if (instFloats.length > 0) {
-          device.queue.writeBuffer(instBuf, 0, new Float32Array(instFloats));
+          const maxInstFloats = MAX_INSTANCES * 40;
+          const bounded =
+            instFloats.length > maxInstFloats
+              ? new Float32Array(instFloats.slice(0, maxInstFloats))
+              : new Float32Array(instFloats);
+          device.queue.writeBuffer(instBuf, 0, bounded);
         }
 
         const lightFloats = [];
@@ -2366,16 +2431,16 @@ export function mountWebGpuViewport(
         const isCutoutDraw = (d) => !isTransparentDraw(d) && Boolean(d.isFaceDecal);
 
         pass.setPipeline(pipeline);
-        draws.forEach((d, idx) => {
+        renderDraws.forEach((d, idx) => {
           if (!isTransparentDraw(d) && !isCutoutDraw(d)) emitDraw(d, idx);
         });
 
         pass.setPipeline(cutoutPipeline);
-        draws.forEach((d, idx) => {
+        renderDraws.forEach((d, idx) => {
           if (isCutoutDraw(d)) emitDraw(d, idx);
         });
 
-        const transEntries = draws
+        const transEntries = renderDraws
           .map((d, idx) => ({ d, idx }))
           .filter(({ d }) => isTransparentDraw(d));
         transEntries.sort((a, b) => {
@@ -2399,15 +2464,15 @@ export function mountWebGpuViewport(
           pass.draw(wireVertCount);
         }
 
-        if (gizmoDraws.length > 0) {
+        if (renderGizmoDraws.length > 0) {
           const box = gpuMeshes.get('__box__');
           pass.setPipeline(gizmoPipeline);
           pass.setBindGroup(0, sceneBg);
           pass.setBindGroup(1, defaultSkinBg);
           pass.setVertexBuffer(0, box.vbuf);
           pass.setIndexBuffer(box.ibuf, 'uint32');
-          const baseIdx = draws.length;
-          for (let i = 0; i < gizmoDraws.length; i += 1) {
+          const baseIdx = renderDraws.length;
+          for (let i = 0; i < renderGizmoDraws.length; i += 1) {
             pass.drawIndexed(box.count, 1, 0, 0, baseIdx + i);
           }
         }
@@ -2444,7 +2509,12 @@ export function mountWebGpuViewport(
           : 'None';
         hud.hidden = st.showViewportHud === false;
         hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Plane: ${Number(st.activePlane) || 0}${st.hideAbovePlane ? ' (hide above)' : ''} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
-        rafId = globalThis.requestAnimationFrame?.(renderFrame);
+        } catch (err) {
+          if (!destroyed) hud.textContent = `WebGPU Error: ${err?.message || String(err)}`;
+        }
+        if (!destroyed && !deviceLost) {
+          rafId = globalThis.requestAnimationFrame?.(renderFrame);
+        }
       };
       rafId = globalThis.requestAnimationFrame?.(renderFrame);
     } catch (err) {
@@ -2466,6 +2536,8 @@ export function mountWebGpuViewport(
       globalThis.removeEventListener?.('pointermove', onPointerMove);
       globalThis.removeEventListener?.('pointerup', onPointerUp);
       canvas.removeEventListener('wheel', onWheel);
+      gpuCleanup?.();
+      gpuCleanup = null;
       hostEl.replaceChildren();
     },
   };

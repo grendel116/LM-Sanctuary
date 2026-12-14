@@ -4,7 +4,7 @@ editor_id: core:anim_hop_launch
 data:
   clip_name: hop_launch
   category: Locomotion
-  duration_s: 0.45
+  duration_s: 0.4545
   looping: false
   full_body: true
   clip_path: animations/hop_launch.glb

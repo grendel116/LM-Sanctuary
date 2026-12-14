@@ -793,6 +793,10 @@ async function captureRecordSnapshot(win, state, tabId, rec) {
   if (!win || !rec?.browser || !tabId) {
     return { ok: false };
   }
+  const curSpec = String(rec.browser?.currentURI?.spec || "");
+  if (rec.tab?.getAttribute?.("crashed") === "true" || curSpec.startsWith("about:")) {
+    return { ok: false };
+  }
   if (rec.capturePromise) {
     return rec.capturePromise;
   }
@@ -922,11 +926,41 @@ function getFocusedManagedBrowser(state) {
   return rec.browser;
 }
 
-function reloadManagedBrowser(browser, bypassCache = false) {
+function reviveCrashedOrLoad(win, tab, browser, destUrl = "", { onlyIfCrashedUri = true } = {}) {
+  if (!browser) {
+    return;
+  }
+  let revivedViaSessionStore = false;
+  try {
+    if (tab && typeof win?.SessionStore?.reviveCrashedTab === "function") {
+      win.SessionStore.reviveCrashedTab(tab);
+      revivedViaSessionStore = true;
+    }
+  } catch {
+    // Fall through to URL reload below
+  }
+  const curSpec = String(browser.currentURI?.spec || "");
+  if (
+    destUrl &&
+    (!revivedViaSessionStore || !onlyIfCrashedUri || !curSpec || curSpec === "about:blank" || curSpec.startsWith("about:tabcrashed"))
+  ) {
+    kickOffManagedLoad(browser, destUrl, {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    });
+  }
+}
+
+function reloadManagedBrowser(browser, bypassCache = false, { win = null, tab = null, fallbackUrl = "" } = {}) {
   if (!browser) {
     return;
   }
   try {
+    const curSpec = String(browser.currentURI?.spec || "");
+    const isCrashed = tab?.getAttribute?.("crashed") === "true" || curSpec.startsWith("about:tabcrashed");
+    if (isCrashed) {
+      reviveCrashedOrLoad(win, tab, browser, fallbackUrl);
+      return;
+    }
     if (bypassCache && typeof browser.reloadWithFlags === "function") {
       const flags = Ci.nsIWebNavigation?.LOAD_FLAGS_BYPASS_CACHE || 0;
       browser.reloadWithFlags(flags);
@@ -1531,7 +1565,13 @@ export const SanctuaryWindowHost = {
       if (event.key === "F5" || (isMod && !event.altKey && key === "r")) {
         event.preventDefault();
         event.stopPropagation();
-        reloadManagedBrowser(getFocusedManagedBrowser(state), Boolean(event.shiftKey));
+        const target = getFocusedManagedBrowser(state);
+        const found = findTabEntryByBrowser(state, target);
+        reloadManagedBrowser(target, Boolean(event.shiftKey), {
+          win,
+          tab: found?.[1]?.tab || null,
+          fallbackUrl: found?.[1]?.url || "",
+        });
         return;
       }
       if (isMod && !event.altKey && !event.shiftKey && key === "p") {
@@ -1572,7 +1612,12 @@ export const SanctuaryWindowHost = {
         event.preventDefault();
         event.stopPropagation();
         if (isManagedTarget) {
-          reloadManagedBrowser(targetBrowser, cmdId === "Browser:ReloadSkipCache");
+          const found = findTabEntryByBrowser(state, targetBrowser);
+          reloadManagedBrowser(targetBrowser, cmdId === "Browser:ReloadSkipCache", {
+            win,
+            tab: found?.[1]?.tab || null,
+            fallbackUrl: found?.[1]?.url || "",
+          });
         }
       } else if (cmdId === "Browser:Stop") {
         if (isManagedTarget) {
@@ -1727,9 +1772,73 @@ export const SanctuaryWindowHost = {
       }
     };
 
+    const onBrowserCrashed = event => {
+      if (event?.detail?.isTopFrame === false) {
+        return;
+      }
+      const targetBrowser = event?.target;
+      if (!targetBrowser) {
+        return;
+      }
+      const now = Date.now();
+      const shellTab = resolveShellTab(win, state);
+      const targetTab = win.gBrowser?.getTabForBrowser?.(targetBrowser) || null;
+      const targetSpec = String(targetBrowser?.currentURI?.spec || "");
+      const isShellCrash = Boolean(
+        (shellTab && (targetTab === shellTab || targetBrowser === shellTab.linkedBrowser)) ||
+          isShellOriginUrl(targetSpec)
+      );
+
+      if (isShellCrash) {
+        state.shellCrashTimestamps = (state.shellCrashTimestamps || []).filter(t => now - t < 30000);
+        if (state.shellCrashTimestamps.length >= 3) {
+          return;
+        }
+        state.shellCrashTimestamps.push(now);
+        const rawShellUrl =
+          Services?.prefs?.getStringPref?.("browser.sanctuary.shellUrl", "http://127.0.0.1:5000") ||
+          "http://127.0.0.1:5000";
+        const destUrl = isPrivateWindow(win) ? buildPrivateShellUrl("") : rawShellUrl;
+        const schedule = typeof win.setTimeout === "function" ? fn => win.setTimeout(fn, 150) : fn => fn();
+        schedule(() => {
+          if (state.unloaded) {
+            return;
+          }
+          const reviveTab = state.shellTab || targetTab;
+          reviveCrashedOrLoad(win, reviveTab, reviveTab?.linkedBrowser || targetBrowser, destUrl);
+        });
+        return;
+      }
+
+      const found =
+        findTabEntryByBrowser(state, targetBrowser) ||
+        (targetTab ? findTabEntryByTab(state, targetTab) : null);
+      if (!found) {
+        return;
+      }
+      const [tabId, rec] = found;
+      emitEvent(state, { type: "loading-change", tabId, loading: false });
+      const isVisiblePane = Boolean(
+        state.active && !state.overlayOpen && state.activePanes.some(p => p.tabId === tabId)
+      );
+      rec.crashTimestamps = (rec.crashTimestamps || []).filter(t => now - t < 30000);
+      if (!isVisiblePane || rec.crashTimestamps.length >= 2 || !rec.url) {
+        return;
+      }
+      rec.crashTimestamps.push(now);
+      const schedule = typeof win.setTimeout === "function" ? fn => win.setTimeout(fn, 150) : fn => fn();
+      schedule(() => {
+        if (state.unloaded || state.tabs.get(tabId) !== rec) {
+          return;
+        }
+        reviveCrashedOrLoad(win, rec.tab, rec.browser, rec.url);
+      });
+    };
+
     attachDownloadObserver(win, state);
     win.gBrowser?.addTabsProgressListener?.(tabsProgressListener);
     win.gBrowser?.addEventListener?.("pagetitlechanged", onPageTitleChanged);
+    win.gBrowser?.addEventListener?.("oop-browser-crashed", onBrowserCrashed);
     win.gBrowser?.tabContainer?.addEventListener?.("TabOpen", onTabOpen);
     win.gBrowser?.tabContainer?.addEventListener?.("TabSelect", onTabSelect);
     win.gBrowser?.tabContainer?.addEventListener?.("TabClose", onTabClose);
@@ -1749,6 +1858,7 @@ export const SanctuaryWindowHost = {
         win.document.removeEventListener("popuphiding", onPopupHiding);
         win.gBrowser?.removeTabsProgressListener?.(tabsProgressListener);
         win.gBrowser?.removeEventListener?.("pagetitlechanged", onPageTitleChanged);
+        win.gBrowser?.removeEventListener?.("oop-browser-crashed", onBrowserCrashed);
         win.gBrowser?.tabContainer?.removeEventListener?.("TabOpen", onTabOpen);
         win.gBrowser?.tabContainer?.removeEventListener?.("TabSelect", onTabSelect);
         win.gBrowser?.tabContainer?.removeEventListener?.("TabClose", onTabClose);
@@ -1842,7 +1952,12 @@ export const SanctuaryWindowHost = {
     }
     const browser = rec?.browser;
     if (browser) {
-      if (rec.url !== url) {
+      const curSpec = String(browser.currentURI?.spec || "");
+      const isCrashed = rec?.tab?.getAttribute?.("crashed") === "true" || curSpec.startsWith("about:tabcrashed");
+      if (isCrashed) {
+        rec.url = url;
+        reviveCrashedOrLoad(win, rec?.tab, browser, url, { onlyIfCrashedUri: false });
+      } else if (rec.url !== url) {
         rec.url = url;
         const triggeringPrincipal = Services.scriptSecurityManager.getSystemPrincipal();
         if (typeof browser.loadURI === "function") {

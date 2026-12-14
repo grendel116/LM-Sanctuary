@@ -21,6 +21,8 @@ pub struct OpakPayload {
     pub light_placer_rules: Vec<LightPlacerRule>,
     #[serde(default)]
     pub scripts: Vec<crate::scripts::ScriptAsset>,
+    #[serde(default)]
+    pub entity_data: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]

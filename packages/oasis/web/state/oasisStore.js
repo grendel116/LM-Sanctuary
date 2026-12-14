@@ -672,10 +672,12 @@ export async function apiJson(url, opts = {}) {
 export async function refreshCkCatalog(cellId = oasisStore.get().activeCellId) {
   try {
     const catalog = await apiJson(`/api/oasis/ck/catalog?cell=${encodeURIComponent(cellId)}`);
+    const nextCellId = getActiveCellRecord({ ...oasisStore.get(), catalog, activeCellId: cellId })?.editor_id || cellId;
     oasisStore.set({
       status: 'ready',
       error: null,
       catalog,
+      activeCellId: nextCellId,
       gameStatus: catalog.game || { running: false, pid: null },
     });
     return catalog;
@@ -902,10 +904,11 @@ export async function launchOasisGame() {
   }));
   notifyCkFeedback('ok', 'Launching Oasis…', 15000);
   try {
+    const cellId = getActiveCellRecord()?.editor_id || oasisStore.get().activeCellId;
     const res = await apiJson('/api/oasis/game/launch', {
       method: 'POST',
       timeoutMs: 30000,
-      body: JSON.stringify({ cell_id: oasisStore.get().activeCellId }),
+      body: JSON.stringify({ cell_id: cellId }),
     });
     oasisStore.set({ gameStatus: { running: Boolean(res.running), pid: res.pid ?? null, launching: false } });
     notifyCkFeedback('ok', `Oasis running${res.pid ? ` (PID ${res.pid})` : ''}`);

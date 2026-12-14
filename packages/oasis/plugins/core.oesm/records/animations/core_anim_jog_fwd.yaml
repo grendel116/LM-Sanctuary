@@ -4,7 +4,7 @@ editor_id: core:anim_jog_fwd
 data:
   clip_name: jog_fwd
   category: Locomotion
-  duration_s: 0.78
+  duration_s: 0.8485
   looping: true
   full_body: true
   clip_path: animations/jog_fwd.glb

@@ -6,6 +6,38 @@ use std::collections::BTreeMap;
 
 pub const MONSTER_DAZE_DURATION_S: f32 = 12.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionMode {
+    #[default]
+    Follow,
+    Sandbox,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyCompanionSlot {
+    pub slot: u8,
+    pub monster_editor_id: String,
+    pub unit_id: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u16>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub traits: Vec<String>,
+    #[serde(default)]
+    pub stats: BTreeMap<String, i64>,
+    pub hp: f32,
+    pub max_hp: f32,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    pub summoned_ref_id: Option<String>,
+    pub companion_mode: CompanionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_data: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonsterRecipeDef {
     pub editor_id: String,
@@ -23,6 +55,30 @@ pub struct MonsterRecipeDef {
     pub material: MaterialGpuState,
     pub mass_kg: f32,
     pub volume_m3: f32,
+    #[serde(default)]
+    pub diffuse_map: Option<String>,
+    #[serde(default)]
+    pub normal_map: Option<String>,
+    #[serde(default)]
+    pub pbr_map: Option<String>,
+    #[serde(default)]
+    pub emissive_map: Option<String>,
+    #[serde(default)]
+    pub data_path: Option<String>,
+    #[serde(default)]
+    pub companion_slot: Option<u8>,
+    #[serde(default)]
+    pub companion_level: Option<u16>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub traits: Vec<String>,
+    #[serde(default)]
+    pub stats: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub custom_data: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +96,14 @@ pub struct MonsterRuntime {
     pub jump_attack_dir: [f32; 2],
     #[serde(default)]
     pub jump_attack_hit_dealt: bool,
+    #[serde(default)]
+    pub is_companion: bool,
+    #[serde(default)]
+    pub companion_mode: CompanionMode,
+    #[serde(default)]
+    pub sandbox_dwell_s: f32,
+    #[serde(default)]
+    pub sandbox_step: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -53,6 +117,7 @@ pub struct MonsterHitResult {
 }
 
 impl MonsterRecipeDef {
+    #[allow(clippy::too_many_arguments)]
     pub fn from_record(
         editor_id: String,
         form_id: FormId,
@@ -68,6 +133,14 @@ impl MonsterRecipeDef {
         parts: &BTreeMap<String, oasis_core::records::PartComposition>,
         elements: &oasis_core::elements::ElementTable,
         ambient_temp_k: f32,
+        data_path: Option<String>,
+        companion_slot: Option<u8>,
+        companion_level: Option<u16>,
+        tags: Vec<String>,
+        traits: Vec<String>,
+        stats: BTreeMap<String, i64>,
+        actions: Vec<String>,
+        custom_data: Option<serde_json::Value>,
     ) -> Self {
         let (cost_mg, mut material, mass_kg, volume_m3) =
             synthesize_material_from_parts(parts, elements, ambient_temp_k);
@@ -75,6 +148,10 @@ impl MonsterRecipeDef {
             material.exotic_flux = material.exotic_flux.max(0.45);
             material.subsurface = 0.65;
         }
+        let diffuse_map = parts.values().find_map(|p| p.diffuse_map.clone());
+        let normal_map = parts.values().find_map(|p| p.normal_map.clone());
+        let pbr_map = parts.values().find_map(|p| p.pbr_map.clone());
+        let emissive_map = parts.values().find_map(|p| p.emissive_map.clone());
         Self {
             editor_id,
             form_id,
@@ -91,6 +168,18 @@ impl MonsterRecipeDef {
             material,
             mass_kg,
             volume_m3,
+            diffuse_map,
+            normal_map,
+            pbr_map,
+            emissive_map,
+            data_path,
+            companion_slot,
+            companion_level,
+            tags,
+            traits,
+            stats,
+            actions,
+            custom_data,
         }
     }
 }
@@ -129,10 +218,10 @@ fn spawn_monster_entity(
         skin_albedo_path: None,
         skin_normal_path: None,
         skin_sss_path: None,
-        diffuse_map: None,
-        normal_map: None,
-        pbr_map: None,
-        emissive_map: None,
+        diffuse_map: recipe.diffuse_map.clone(),
+        normal_map: recipe.normal_map.clone(),
+        pbr_map: recipe.pbr_map.clone(),
+        emissive_map: recipe.emissive_map.clone(),
         position,
         rotation_deg: rot_deg,
         rotation_quat: quat_from_euler_xyz_deg(rot_deg),
@@ -181,6 +270,10 @@ fn spawn_monster_entity(
             jump_attack_timer_s: 0.0,
             jump_attack_dir: [0.0, 0.0],
             jump_attack_hit_dealt: false,
+            is_companion: false,
+            companion_mode: CompanionMode::Follow,
+            sandbox_dwell_s: 1.5,
+            sandbox_step: 0,
         },
     );
 }
@@ -325,7 +418,13 @@ impl SimWorld {
         let targets: Vec<(String, [f32; 3])> = self
             .entities
             .iter()
-            .filter(|e| e.kind == "Monster" && self.monsters.contains_key(&e.ref_id))
+            .filter(|e| {
+                e.kind == "Monster"
+                    && self
+                        .monsters
+                        .get(&e.ref_id)
+                        .is_some_and(|m| !m.is_companion)
+            })
             .filter_map(|e| {
                 let dx = e.position[0] - origin[0];
                 let dz = e.position[2] - origin[2];
@@ -359,7 +458,13 @@ impl SimWorld {
         let target = self
             .entities
             .iter()
-            .filter(|e| e.kind == "Monster" && self.monsters.contains_key(&e.ref_id))
+            .filter(|e| {
+                e.kind == "Monster"
+                    && self
+                        .monsters
+                        .get(&e.ref_id)
+                        .is_some_and(|m| !m.is_companion)
+            })
             .filter_map(|e| {
                 let dx = e.position[0] - pt[0];
                 let dy = (e.position[1] + 0.30) - pt[1];
@@ -393,6 +498,155 @@ impl SimWorld {
         self.player_sp = (self.player_sp - cost).max(0.0);
         self.player_sp_regen_delay_s = 0.70;
         true
+    }
+
+    pub fn summon_party_companion(&mut self, slot_idx: usize) -> Result<String, String> {
+        let (monster_editor_id, unit_id, display_name, hp, companion_mode, existing_ref) = {
+            let slot = self
+                .player_party
+                .get(slot_idx)
+                .ok_or_else(|| format!("Party slot {} is empty", slot_idx + 1))?;
+            (
+                slot.monster_editor_id.clone(),
+                slot.unit_id.clone(),
+                slot.display_name.clone(),
+                slot.hp,
+                slot.companion_mode,
+                slot.summoned_ref_id.clone(),
+            )
+        };
+        if let Some(ref existing) = existing_ref {
+            if self.entities.iter().any(|e| e.ref_id == *existing) {
+                if let Some(mr) = self.monsters.get_mut(existing) {
+                    mr.companion_mode = companion_mode;
+                }
+                return Ok(existing.clone());
+            }
+        }
+        let recipe = self
+            .monster_recipes
+            .get(&monster_editor_id)
+            .cloned()
+            .ok_or_else(|| format!("Companion recipe '{monster_editor_id}' missing"))?;
+        let player_pos = self
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "visitor_01")
+            .map(|e| e.position)
+            .unwrap_or([0.0, 0.0, 2.5]);
+        let ref_id = format!("companion_{}_{:02}", unit_id, slot_idx + 1);
+        let grid = crate::navigation::NavGrid::from_world(
+            &self.cell,
+            &self.entities,
+            &ref_id,
+            player_pos,
+            false,
+        );
+        let offsets = [
+            [-1.30f32, -0.55f32],
+            [1.30, -0.55],
+            [0.0, -1.35],
+            [0.0, 1.35],
+            [-1.30, 0.55],
+            [1.30, 0.55],
+        ];
+        let mut spawn_pos = [
+            (player_pos[0] - 1.25).clamp(-self.cell.bounds_m[0] * 0.5 + 0.7, self.cell.bounds_m[0] * 0.5 - 0.7),
+            0.14,
+            (player_pos[2] - 0.45).clamp(-self.cell.bounds_m[2] * 0.5 + 0.7, self.cell.bounds_m[2] * 0.5 - 0.7),
+        ];
+        for [ox, oz] in offsets {
+            let cx = player_pos[0] + ox;
+            let cz = player_pos[2] + oz;
+            if grid.is_point_clear(cx, cz, true) {
+                spawn_pos = [cx, 0.14, cz];
+                break;
+            }
+        }
+        let dx = player_pos[0] - spawn_pos[0];
+        let dz = player_pos[2] - spawn_pos[2];
+        let yaw_deg = dx.atan2(dz).to_degrees();
+        spawn_monster_entity(
+            self,
+            ref_id.clone(),
+            &recipe,
+            spawn_pos,
+            yaw_deg,
+            hp,
+            recipe.cost_mg.clone(),
+        );
+        if let Some(mr) = self.monsters.get_mut(&ref_id) {
+            mr.is_companion = true;
+            mr.companion_mode = companion_mode;
+            mr.sandbox_dwell_s = 2.0;
+        }
+        if let Some(slot) = self.player_party.get_mut(slot_idx) {
+            slot.summoned_ref_id = Some(ref_id.clone());
+        }
+        self.push_event(
+            "companion_summoned",
+            &ref_id,
+            format!("{display_name} summoned"),
+        );
+        Ok(ref_id)
+    }
+
+    pub fn recall_party_companion(&mut self, slot_idx: usize) -> Result<(), String> {
+        let (ref_id_opt, display_name) = {
+            let slot = self
+                .player_party
+                .get_mut(slot_idx)
+                .ok_or_else(|| format!("Party slot {} is empty", slot_idx + 1))?;
+            (slot.summoned_ref_id.take(), slot.display_name.clone())
+        };
+        if let Some(ref_id) = ref_id_opt {
+            self.monsters.remove(&ref_id);
+            self.entities.retain(|e| e.ref_id != ref_id);
+            self.push_event(
+                "companion_recalled",
+                &ref_id,
+                format!("{display_name} recalled"),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn cycle_party_companion_state(&mut self, slot_idx: usize) -> Result<String, String> {
+        let (is_out, mode, display_name, slot_num) = {
+            let slot = self
+                .player_party
+                .get(slot_idx)
+                .ok_or_else(|| format!("Party slot {} is empty", slot_idx + 1))?;
+            (
+                slot.summoned_ref_id
+                    .as_ref()
+                    .is_some_and(|rid| self.entities.iter().any(|e| e.ref_id == *rid)),
+                slot.companion_mode,
+                slot.display_name.clone(),
+                slot.slot,
+            )
+        };
+        if !is_out {
+            if let Some(slot) = self.player_party.get_mut(slot_idx) {
+                slot.companion_mode = CompanionMode::Follow;
+            }
+            self.summon_party_companion(slot_idx)?;
+            Ok(format!("{display_name}: Following"))
+        } else if mode == CompanionMode::Follow {
+            if let Some(slot) = self.player_party.get_mut(slot_idx) {
+                slot.companion_mode = CompanionMode::Sandbox;
+                if let Some(ref rid) = slot.summoned_ref_id {
+                    if let Some(mr) = self.monsters.get_mut(rid) {
+                        mr.companion_mode = CompanionMode::Sandbox;
+                        mr.sandbox_dwell_s = 0.05;
+                    }
+                }
+            }
+            Ok(format!("{display_name}: Sandbox Mode"))
+        } else {
+            self.recall_party_companion(slot_idx)?;
+            Ok(format!("Recalled {display_name} (Slot {slot_num})"))
+        }
     }
 
     pub fn step_monsters_tick(&mut self, visitor_pos: Option<[f32; 3]>) {
@@ -434,6 +688,187 @@ impl SimWorld {
             let pos = self.entities[ent_idx].position;
             let ent_display = self.entities[ent_idx].display_name.clone();
             let ent_moving = self.entities[ent_idx].move_target.is_some();
+            let current_move_target = self.entities[ent_idx].move_target;
+            let is_companion = self
+                .monsters
+                .get(rid)
+                .is_some_and(|m| m.is_companion);
+
+            if is_companion {
+                let (mode, dwell_s, step_idx, bob) = {
+                    let Some(mr) = self.monsters.get_mut(rid) else {
+                        continue;
+                    };
+                    mr.hop_phase += FIXED_DT * 3.8;
+                    if !ent_moving {
+                        mr.sandbox_dwell_s = (mr.sandbox_dwell_s - FIXED_DT).max(0.0);
+                    }
+                    let bob = 0.14 + (mr.hop_phase * 0.7).sin() * 0.05;
+                    (mr.companion_mode, mr.sandbox_dwell_s, mr.sandbox_step, bob)
+                };
+                self.entities[ent_idx].rotation_deg[0] = 0.0;
+                self.entities[ent_idx].position[1] = bob;
+
+                match mode {
+                    CompanionMode::Follow => {
+                        if let Some(vp) = visitor_pos {
+                            let dx = vp[0] - pos[0];
+                            let dz = vp[2] - pos[2];
+                            let dist = (dx * dx + dz * dz).sqrt();
+                            if dist > 2.1 {
+                                let inv = 1.0 / dist.max(0.01);
+                                let ideal = [vp[0] - dx * inv * 1.3, 0.0, vp[2] - dz * inv * 1.3];
+                                let need_plan = !ent_moving
+                                    || (self.tick % 18 == 0
+                                        && current_move_target.is_some_and(|mt| {
+                                            ((mt[0] - ideal[0]).powi(2) + (mt[2] - ideal[2]).powi(2))
+                                                .sqrt()
+                                                > 0.75
+                                        }));
+                                if need_plan {
+                                    let grid = crate::navigation::NavGrid::from_world(
+                                        &self.cell,
+                                        &self.entities,
+                                        rid,
+                                        pos,
+                                        false,
+                                    );
+                                    let goal = if grid.is_point_clear(ideal[0], ideal[2], true) {
+                                        ideal
+                                    } else {
+                                        let mut best = [vp[0], 0.0, vp[2]];
+                                        let mut best_d = f32::MAX;
+                                        for [ox, oz] in [
+                                            [-1.35f32, 0.0],
+                                            [1.35, 0.0],
+                                            [0.0, -1.35],
+                                            [0.0, 1.35],
+                                        ] {
+                                            let cx = vp[0] + ox;
+                                            let cz = vp[2] + oz;
+                                            if grid.is_point_clear(cx, cz, true) {
+                                                let d_cur =
+                                                    ((cx - pos[0]).powi(2) + (cz - pos[2]).powi(2))
+                                                        .sqrt();
+                                                if d_cur < best_d {
+                                                    best_d = d_cur;
+                                                    best = [cx, 0.0, cz];
+                                                }
+                                            }
+                                        }
+                                        best
+                                    };
+                                    let gait = if dist > 4.2 {
+                                        MoveGait::Run
+                                    } else {
+                                        MoveGait::Walk
+                                    };
+                                    pending_moves.push((ent_idx, goal, gait));
+                                }
+                                if let Some(mr) = self.monsters.get_mut(rid) {
+                                    mr.sandbox_dwell_s = 3.2;
+                                }
+                            } else if !ent_moving {
+                                if dwell_s <= 0.0 {
+                                    let next_step = step_idx.wrapping_add(1);
+                                    let grid = crate::navigation::NavGrid::from_world(
+                                        &self.cell,
+                                        &self.entities,
+                                        rid,
+                                        pos,
+                                        false,
+                                    );
+                                    let mut picked = None;
+                                    for k in 0..8 {
+                                        let ang =
+                                            ((next_step + k) % 8) as f32 * std::f32::consts::FRAC_PI_4;
+                                        for rad in [2.4f32, 1.65] {
+                                            let cx = vp[0] + ang.cos() * rad;
+                                            let cz = vp[2] + ang.sin() * rad;
+                                            if grid.is_point_clear(cx, cz, true)
+                                                && ((cx - pos[0]).powi(2) + (cz - pos[2]).powi(2))
+                                                    .sqrt()
+                                                    > 0.9
+                                            {
+                                                picked = Some([cx, 0.0, cz]);
+                                                break;
+                                            }
+                                        }
+                                        if picked.is_some() {
+                                            break;
+                                        }
+                                    }
+                                    if let Some(goal) = picked {
+                                        pending_moves.push((ent_idx, goal, MoveGait::Walk));
+                                    }
+                                    if let Some(mr) = self.monsters.get_mut(rid) {
+                                        mr.sandbox_step = next_step;
+                                        mr.sandbox_dwell_s = 4.0;
+                                    }
+                                } else if dist > 0.25 {
+                                    self.entities[ent_idx].rotation_deg[1] =
+                                        dx.atan2(dz).to_degrees();
+                                }
+                            }
+                        }
+                    }
+                    CompanionMode::Sandbox => {
+                        if !ent_moving && dwell_s <= 0.0 {
+                            let next_step = step_idx.wrapping_add(1);
+                            const TOWER_POIS: [[f32; 3]; 8] = [
+                                [-0.625, 0.0, 3.125],
+                                [5.625, 0.0, 3.125],
+                                [-6.875, 0.0, 3.125],
+                                [-0.625, 0.0, -3.125],
+                                [5.625, 0.0, -1.875],
+                                [-6.875, 0.0, -1.875],
+                                [1.875, 0.0, 3.125],
+                                [-2.5, 0.0, 3.125],
+                            ];
+                            let grid = crate::navigation::NavGrid::from_world(
+                                &self.cell,
+                                &self.entities,
+                                rid,
+                                pos,
+                                false,
+                            );
+                            let mut chosen = None;
+                            for k in 0..TOWER_POIS.len() {
+                                let cand = TOWER_POIS[(next_step + k) % TOWER_POIS.len()];
+                                let d_cur =
+                                    ((cand[0] - pos[0]).powi(2) + (cand[2] - pos[2]).powi(2)).sqrt();
+                                if d_cur >= 1.2 && grid.is_point_clear(cand[0], cand[2], true) {
+                                    chosen = Some(cand);
+                                    break;
+                                }
+                            }
+                            if chosen.is_none() {
+                                if let Some((cand, _)) = crate::navigation::pick_roam_point(
+                                    &self.cell,
+                                    &self.entities,
+                                    rid,
+                                    pos,
+                                    6.5,
+                                    next_step,
+                                ) {
+                                    chosen = Some(cand);
+                                }
+                            }
+                            if let Some(goal) = chosen {
+                                pending_moves.push((ent_idx, goal, MoveGait::Walk));
+                            }
+                            if let Some(mr) = self.monsters.get_mut(rid) {
+                                mr.sandbox_step = next_step;
+                                mr.sandbox_dwell_s = 4.0;
+                            }
+                        }
+                    }
+                }
+                self.entities[ent_idx].rotation_quat =
+                    quat_from_euler_xyz_deg(self.entities[ent_idx].rotation_deg);
+                continue;
+            }
+
             let Some(mr) = self.monsters.get_mut(rid) else {
                 continue;
             };

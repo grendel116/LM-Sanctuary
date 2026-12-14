@@ -1,5 +1,6 @@
 import { createClassicModalDialog } from '#shell/components/SanctuaryDialog.js';
 import { getEntry, isVaultLockedError, saveEntry } from '#shell/queries/codexClient.js';
+import { fetchWrapper } from '#shell/queries/fetch/fetchWrapper.js';
 import { mountCodexInspector } from '#shell/components/CodexInspector.js';
 import { createCodexIconSpan } from '#shell/constants/codexIcons.js';
 import { mountCodexEntrySurface } from '#shell/app/codex.js';
@@ -42,6 +43,8 @@ export function createCodexEntryModal({
   const doc = globalThis.document;
   let activeTab = initialTab === 'details' ? 'details' : 'page';
   let vaultLocked = false;
+  let loadFailed = false;
+  let loadErrorMsg = '';
   let closed = false;
   let activeEntryId = entryId;
   let originalTitle = '';
@@ -90,9 +93,18 @@ export function createCodexEntryModal({
 
   async function persist(next) {
     if (vaultLocked || !next?.id) return;
+    if (
+      loadFailed &&
+      (!Array.isArray(next.blocks) || next.blocks.length === 0) &&
+      (!next.payload || Object.keys(next.payload).length === 0)
+    ) {
+      return;
+    }
     entry = next;
     try {
       const saved = await saveEntry(next.id, next);
+      loadFailed = false;
+      loadErrorMsg = '';
       if (saved?.entry) entry = saved.entry;
       onSaved?.(entry);
     } catch (err) {
@@ -175,6 +187,23 @@ export function createCodexEntryModal({
 
     if (!entry) return;
 
+    if (loadFailed) {
+      const errPanel = doc.createElement('div');
+      errPanel.className = 'empty-state codex-load-error-panel';
+      const errSub = doc.createElement('p');
+      errSub.textContent = loadErrorMsg || 'Could not load this Codex entry from the server.';
+      const retryBtn = doc.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'edit-btn edit-save-btn';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', () => {
+        void loadEntry(true);
+      });
+      errPanel.append(errSub, retryBtn);
+      scrollBody.appendChild(errPanel);
+      return;
+    }
+
     const surfaceHost = doc.createElement('div');
     surfaceHost.className = 'codex-modal-surface-host';
     scrollBody.appendChild(surfaceHost);
@@ -227,6 +256,8 @@ export function createCodexEntryModal({
 
   async function loadEntry(force = false) {
     if (closed) return;
+    loadFailed = false;
+    loadErrorMsg = '';
     if (activeEntryId) {
       try {
         const res = await getEntry(activeEntryId, force ? { force: true } : {});
@@ -238,17 +269,89 @@ export function createCodexEntryModal({
         if (isVaultLockedError(err)) {
           vaultLocked = true;
         } else {
-          entry = {
-            id: activeEntryId,
-            kind,
-            title: activeEntryId,
-            tags: [],
-            properties: {},
-            visibility: ['private'],
-            blocks: [],
-            payload: {},
-          };
-          originalTitle = entry.title;
+          let recovered = null;
+          if (kind === 'program_card' && activeEntryId.startsWith('codex:program_card:')) {
+            const progId = activeEntryId.slice('codex:program_card:'.length).trim();
+            if (progId) {
+              try {
+                const profile = await fetchWrapper(
+                  `/api/programs/profile?program_id=${encodeURIComponent(progId)}`,
+                  { responseType: 'json' }
+                );
+                if (
+                  profile &&
+                  typeof profile === 'object' &&
+                  !profile.error &&
+                  ('name' in profile ||
+                    'description' in profile ||
+                    'personality' in profile ||
+                    'first_mes' in profile ||
+                    'system_prompt' in profile)
+                ) {
+                  const imgDetails = profile?.extensions?.sanctuary?.image_details || {};
+                  const blocks = [
+                    { id: 'desc', kind: 'paragraph', text: String(profile.description || ''), locked: true, placeholder: 'Character description...', mentions: [], visibility: [] },
+                    { id: 'scenario_h', kind: 'heading', text: 'Scenario', locked: true, editable: false, mentions: [], visibility: [] },
+                    { id: 'scenario', kind: 'paragraph', text: String(profile.scenario || ''), locked: true, placeholder: 'Scenario & world context...', mentions: [], visibility: [] },
+                    { id: 'greeting_h', kind: 'heading', text: 'First Message', locked: true, editable: false, mentions: [], visibility: [] },
+                    { id: 'first_mes', kind: 'callout', variant: 'speech-bubble', text: String(profile.first_mes || ''), locked: true, placeholder: 'Opening greeting...', mentions: [], visibility: [] },
+                    { id: 'directives_h', kind: 'heading', text: 'Response Instructions', locked: true, editable: false, mentions: [], visibility: [] },
+                    { id: 'system_prompt', kind: 'paragraph', text: String(profile.system_prompt || ''), locked: true, placeholder: 'Response style & directives...', mentions: [], visibility: [] },
+                  ];
+                  if (profile.post_history_instructions) {
+                    blocks.push({ id: 'post_history_h', kind: 'heading', text: 'Post-History Instructions', locked: true, editable: false, mentions: [], visibility: [] });
+                    blocks.push({ id: 'post_history_instructions', kind: 'paragraph', text: String(profile.post_history_instructions), locked: true, mentions: [], visibility: [] });
+                  }
+                  recovered = {
+                    id: activeEntryId,
+                    kind: 'program_card',
+                    domain: 'sanctuary',
+                    title: String(profile.name || progId),
+                    subtitle: String(profile.personality || '').slice(0, 160),
+                    tags: [progId, ...(Array.isArray(profile.tags) ? profile.tags : [])],
+                    properties: {},
+                    visibility: [`program:${progId}`, 'gm_only'],
+                    blocks,
+                    payload: {
+                      program_id: progId,
+                      name: String(profile.name || ''),
+                      description: String(profile.description || ''),
+                      personality: String(profile.personality || ''),
+                      scenario: String(profile.scenario || ''),
+                      first_mes: String(profile.first_mes || ''),
+                      system_prompt: String(profile.system_prompt || ''),
+                      post_history_instructions: String(profile.post_history_instructions || ''),
+                      tts_voice: String(profile.tts_voice || 'af_heart'),
+                      story_mode: Boolean(profile.story_mode),
+                      positive_prompt: String(imgDetails.positive || ''),
+                      negative_prompt: String(imgDetails.negative || ''),
+                    },
+                  };
+                }
+              } catch {
+                // Profile fallback unavailable; surface load error cleanly below.
+              }
+            }
+          }
+          if (recovered) {
+            entry = recovered;
+            loadFailed = false;
+            originalTitle = recovered.title;
+          } else {
+            loadFailed = true;
+            loadErrorMsg = err?.message || 'Could not load this Codex entry from the server.';
+            entry = {
+              id: activeEntryId,
+              kind,
+              title: activeEntryId,
+              tags: [],
+              properties: {},
+              visibility: ['private'],
+              blocks: [],
+              payload: {},
+            };
+            originalTitle = entry.title;
+          }
         }
       }
     } else {

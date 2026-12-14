@@ -434,6 +434,96 @@ class CodexAdaptersTestCase(unittest.TestCase):
         self.assertTrue(merged["properties"].get("custom_flag"))
         self.assertEqual(merged["payload"].get("tabs"), [{"id": "custom_tab"}])
 
+    def test_adapter_error_isolation_tombstone_recovery_blank_stub_and_rename_purge(self) -> None:
+        from shell.codex.adapters import rename_program_codex_data, sync_program_card_to_codex
+
+        prog_dir = self.programs_dir / "rue"
+        prog_dir.mkdir(parents=True, exist_ok=True)
+        card_path = prog_dir / "rue.json"
+        card_path.write_text(
+            json.dumps({
+                "spec": "chara_card_v3",
+                "data": {
+                    "name": "Rue",
+                    "description": "Keeper of starlight.",
+                    "scenario": "Rooftop greenhouse",
+                    "first_mes": "Welcome back.",
+                    "system_prompt": "Stay concise.",
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 1. Poison codex_deletions while vault is locked, then call sync_program_card_to_codex while locked
+        vault_store.put_entry({
+            "id": "codex:program_card:rue",
+            "kind": "program_card",
+            "domain": "sanctuary",
+            "title": "Rue",
+        })
+        vault_store.delete_entry("codex:program_card:rue")
+        self.assertTrue(vault_store.is_deleted("codex:program_card:rue"))
+
+        with patch("shell.codex.vault_store.get_entry", side_effect=social_vault.VaultLockedError("locked")):
+            sync_program_card_to_codex("rue")
+        self.assertFalse(vault_store.is_deleted("codex:program_card:rue"))
+
+        # 2. Broken unrelated adapter (e.g., OasisAdapter ValueError) must not break GET/list; VaultLockedError still 503s
+        class _BrokenOasis:
+            def list_entries(self):
+                raise ValueError("Unsupported record_type for record file: 'Map'")
+
+        class _LockedAdapter:
+            def list_entries(self):
+                raise social_vault.VaultLockedError("locked")
+
+        register_adapter_provider("oasis", _BrokenOasis())
+        invalidate_codex_cache()
+        res = self.client.get("/api/codex/entries/codex:program_card:rue")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["entry"]["title"], "Rue")
+        self.assertTrue(vault_store.has_entry("codex:program_card:rue"))
+
+        register_adapter_provider("oasis", _LockedAdapter())
+        invalidate_codex_cache()
+        self.assertEqual(self.client.get("/api/codex/entries/codex:program_card:rue").status_code, 503)
+
+        register_adapter_provider("oasis", OasisAdapter(catalog_fn=lambda: {}, staging_records_dir=self.staging_records_dir))
+
+        # 3. Corrupted blank vault stub (title == id and blocks == []) recovers locked blocks & title
+        vault_store.put_entry({
+            "id": "codex:program_card:rue",
+            "kind": "program_card",
+            "domain": "sanctuary",
+            "title": "codex:program_card:rue",
+            "blocks": [],
+            "payload": {},
+        })
+        invalidate_codex_cache()
+        repaired = self.client.get("/api/codex/entries/codex:program_card:rue").get_json()["entry"]
+        self.assertEqual(repaired["title"], "Rue")
+        block_ids = {b["id"] for b in repaired["blocks"]}
+        self.assertTrue({"desc", "scenario", "first_mes", "system_prompt"}.issubset(block_ids))
+
+        # 4. Renaming program on disk & calling rename_program_codex_data migrates/removes old card; orphans purge
+        new_dir = self.programs_dir / "rue_prime"
+        shutil.move(prog_dir, new_dir)
+        shutil.move(new_dir / "rue.json", new_dir / "rue_prime.json")
+        rename_program_codex_data("rue", "rue_prime", "Rue Prime")
+        self.assertFalse(vault_store.has_entry("codex:program_card:rue"))
+
+        vault_store.put_entry({
+            "id": "codex:program_card:ghost_prog",
+            "kind": "program_card",
+            "domain": "sanctuary",
+            "title": "Ghost Prog",
+        })
+        invalidate_codex_cache()
+        all_ids = {e["id"] for e in self.client.get("/api/codex/entries").get_json()["entries"]}
+        self.assertIn("codex:program_card:rue_prime", all_ids)
+        self.assertNotIn("codex:program_card:ghost_prog", all_ids)
+        self.assertFalse(vault_store.has_entry("codex:program_card:ghost_prog"))
+
 
 if __name__ == "__main__":
     unittest.main()

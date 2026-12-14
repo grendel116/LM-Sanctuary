@@ -456,3 +456,193 @@ test('Matrix Space hierarchy channels, room-member user fallback, and KeePassXC 
     dom.cleanup?.();
   }
 });
+
+test('Matrix Messenger: resolves mxc:// avatars, displays member usernames, and sends/redacts m.reaction', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetConnectionStoreForTests();
+
+  const reactionPuts = [];
+  const redactionPuts = [];
+  const mediaDownloads = [];
+  let timelineChunk = [
+    {
+      event_id: '$ev_msg_1',
+      type: 'm.room.message',
+      sender: '@alice:inference.coop',
+      origin_server_ts: 1700000100000,
+      content: { msgtype: 'm.text', body: 'Cluster status green!' },
+    },
+    {
+      event_id: '$ev_react_me',
+      type: 'm.reaction',
+      sender: '@davy:inference.coop',
+      origin_server_ts: 1700000101000,
+      content: {
+        'm.relates_to': { rel_type: 'm.annotation', event_id: '$ev_msg_1', key: '👍' },
+      },
+    },
+    {
+      event_id: '$ev_react_redacted',
+      type: 'm.reaction',
+      sender: '@alice:inference.coop',
+      origin_server_ts: 1700000102000,
+      content: {
+        'm.relates_to': { rel_type: 'm.annotation', event_id: '$ev_msg_1', key: '😢' },
+      },
+    },
+    {
+      event_id: '$ev_redaction_1',
+      type: 'm.room.redaction',
+      sender: '@alice:inference.coop',
+      redacts: '$ev_react_redacted',
+      origin_server_ts: 1700000103000,
+      content: {},
+    },
+  ];
+
+  await upsertSocialAccount(
+    {
+      id: 'matrix:@davy:inference.coop',
+      platform: 'matrix',
+      instanceUrl: 'https://matrix.inference.coop',
+      serviceUrl: 'https://matrix.inference.coop',
+      userId: '@davy:inference.coop',
+      handle: '@davy:inference.coop',
+      acct: '@davy:inference.coop',
+      displayName: 'Davy',
+      avatar: 'mxc://inference.coop/davy_av',
+    },
+    { accessToken: 'mdat_live_react', refreshToken: 'mref_live_react' }
+  );
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u.includes('/_matrix/client/v3/sync')) {
+      return jsonResponse({
+        next_batch: 's_react_1',
+        rooms: {
+          join: {
+            '!general:inference.coop': {
+              state: {
+                events: [
+                  { type: 'm.room.name', content: { name: 'General' } },
+                  { type: 'm.room.canonical_alias', content: { alias: '#general:inference.coop' } },
+                  { type: 'm.room.avatar', content: { url: 'mxc://inference.coop/room_av' } },
+                ],
+              },
+              timeline: {
+                events: [
+                  {
+                    event_id: '$ev_msg_1',
+                    type: 'm.room.message',
+                    sender: '@alice:inference.coop',
+                    origin_server_ts: 1700000100000,
+                    content: { msgtype: 'm.text', body: 'Cluster status green!' },
+                  },
+                ],
+              },
+              unread_notifications: { notification_count: 0 },
+            },
+          },
+        },
+      });
+    }
+    if (u.includes('/joined_members')) {
+      return jsonResponse({
+        joined: {
+          '@davy:inference.coop': { display_name: 'Davy', avatar_url: 'mxc://inference.coop/davy_av' },
+          '@alice:inference.coop': { display_name: 'Alice Coop', avatar_url: 'mxc://inference.coop/alice_av' },
+        },
+      });
+    }
+    if (u.includes('/_matrix/client/v3/rooms/') && u.includes('/messages')) {
+      return jsonResponse({ chunk: [...timelineChunk].reverse() });
+    }
+    if (u.includes('/_matrix/client/v1/media/download/')) {
+      mediaDownloads.push(u);
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    }
+    if (u.includes('/send/m.reaction/') && method === 'PUT') {
+      const payload = JSON.parse(init.body || '{}');
+      reactionPuts.push(payload);
+      timelineChunk.push({
+        event_id: '$ev_react_fire',
+        type: 'm.reaction',
+        sender: '@davy:inference.coop',
+        origin_server_ts: 1700000104000,
+        content: payload,
+      });
+      return jsonResponse({ event_id: '$ev_react_fire' });
+    }
+    if (u.includes('/redact/') && method === 'PUT') {
+      redactionPuts.push(u);
+      timelineChunk = timelineChunk.filter((e) => e.event_id !== '$ev_react_me');
+      return jsonResponse({ event_id: '$ev_redact_done' });
+    }
+    return jsonResponse({});
+  };
+
+  try {
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    const screen = mountMessagesScreen(host, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    const roomRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('General'));
+    assert.ok(roomRow);
+    assert.match(roomRow.querySelector('.convo-avatar')?.src || '', /^blob:/);
+
+    roomRow.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    const msgRow = host.querySelector('.message-row.program-row');
+    assert.ok(msgRow);
+    assert.equal(msgRow.querySelector('.dm-sender-label')?.textContent, 'Alice Coop');
+    assert.equal(msgRow.querySelector('.dm-sender-handle')?.textContent, '@alice:inference.coop');
+    assert.match(msgRow.querySelector('.avatar')?.src || '', /^blob:/);
+    assert.ok(mediaDownloads.some((u) => u.includes('/alice_av')));
+    assert.ok(mediaDownloads.some((u) => u.includes('/room_av')));
+
+    // Redacted 😢 must not render; active 👍 must render
+    const chips = Array.from(msgRow.querySelectorAll('.dm-reaction-chip'));
+    assert.equal(chips.length, 1);
+    assert.ok(chips[0].classList.contains('is-active'));
+    assert.equal(chips[0].querySelector('.dm-reaction-emoji')?.textContent, '👍');
+
+    // Add 🔥 reaction
+    msgRow.querySelector('.dm-reaction-add-btn')?.click();
+    const fireBtn = Array.from(msgRow.querySelectorAll('.dm-reaction-picker-btn')).find((b) => b.textContent === '🔥');
+    assert.ok(fireBtn);
+    fireBtn.click();
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(reactionPuts.length, 1);
+    assert.deepEqual(reactionPuts[0], {
+      'm.relates_to': { rel_type: 'm.annotation', event_id: '$ev_msg_1', key: '🔥' },
+    });
+
+    // Click active 👍 chip to redact own reaction
+    const activeThumb = host.querySelector('.message-row.program-row .dm-reaction-chip.is-active');
+    assert.ok(activeThumb);
+    activeThumb.click();
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(redactionPuts.length, 1);
+    assert.match(redactionPuts[0], /\/redact\/%24ev_react_me\//);
+
+    screen.destroy?.();
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+    dom.cleanup?.();
+  }
+});

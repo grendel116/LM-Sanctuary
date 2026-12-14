@@ -445,7 +445,21 @@ impl SkyrimCamera {
         player_head_world: [f32; 3],
         room_half_extent: f32,
     ) -> ([f32; 3], [f32; 3]) {
+        self.compute_eye_and_target_in_bounds(
+            player_head_world,
+            [room_half_extent * 2.0, 5.78, room_half_extent * 2.0],
+        )
+    }
+
+    pub fn compute_eye_and_target_in_bounds(
+        &self,
+        player_head_world: [f32; 3],
+        bounds_m: [f32; 3],
+    ) -> ([f32; 3], [f32; 3]) {
         let anchor = player_head_world;
+        let hx = (bounds_m[0] * 0.5 - 0.25).max(0.5);
+        let hz = (bounds_m[2] * 0.5 - 0.25).max(0.5);
+        let max_y = (bounds_m[1] - 0.18).clamp(1.2, 5.6);
 
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
@@ -454,11 +468,14 @@ impl SkyrimCamera {
         if self.is_first_person_view() {
             let look_down = (-self.pitch).max(0.0);
             let lens_fwd = 0.22 + 0.09 * look_down.sin();
-            let eye = [
+            let mut eye = [
                 anchor[0] + sy * lens_fwd,
                 anchor[1] + 0.015 - 0.025 * look_down.sin(),
                 anchor[2] + cy * lens_fwd,
             ];
+            if anchor[2] <= 7.0 {
+                eye[1] = eye[1].clamp(0.25, max_y);
+            }
             let target = [
                 eye[0] + forward[0],
                 eye[1] + forward[1],
@@ -468,21 +485,48 @@ impl SkyrimCamera {
         }
 
         let right = [-cy, 0.0, sy];
-        let raw_y = anchor[1] - forward[1] * self.third_person_dist + 0.18;
-        let mut eye = [
-            anchor[0] - forward[0] * self.third_person_dist + right[0] * self.over_shoulder_x,
-            if anchor[2] <= 7.0 {
-                raw_y.clamp(0.25, 5.6)
-            } else {
-                raw_y.max(anchor[1] - 1.35)
-            },
-            anchor[2] - forward[2] * self.third_person_dist + right[2] * self.over_shoulder_x,
-        ];
-        if anchor[2] <= 7.0 {
-            let bound = room_half_extent - 0.35;
-            eye[0] = eye[0].clamp(-bound, bound);
-            eye[2] = eye[2].clamp(-bound, bound);
-        }
+        let eye = if anchor[2] <= 7.0 {
+            let origin = [
+                (anchor[0] + right[0] * self.over_shoulder_x).clamp(-hx, hx),
+                (anchor[1] + 0.18).clamp(0.25, max_y),
+                (anchor[2] + right[2] * self.over_shoulder_x).clamp(-hz, hz),
+            ];
+            let desired_eye = [
+                origin[0] - forward[0] * self.third_person_dist,
+                origin[1] - forward[1] * self.third_person_dist,
+                origin[2] - forward[2] * self.third_person_dist,
+            ];
+            let d = [
+                desired_eye[0] - origin[0],
+                desired_eye[1] - origin[1],
+                desired_eye[2] - origin[2],
+            ];
+            let mut t = 1.0f32;
+            for &(min_b, max_b, o, dir) in &[
+                (-hx, hx, origin[0], d[0]),
+                (0.25, max_y, origin[1], d[1]),
+                (-hz, hz, origin[2], d[2]),
+            ] {
+                if dir > 1e-6 {
+                    t = t.min((max_b - o) / dir);
+                } else if dir < -1e-6 {
+                    t = t.min((min_b - o) / dir);
+                }
+            }
+            let t = t.clamp(0.0, 1.0);
+            [
+                (origin[0] + d[0] * t).clamp(-hx, hx),
+                (origin[1] + d[1] * t).clamp(0.25, max_y),
+                (origin[2] + d[2] * t).clamp(-hz, hz),
+            ]
+        } else {
+            let raw_y = anchor[1] - forward[1] * self.third_person_dist + 0.18;
+            [
+                anchor[0] - forward[0] * self.third_person_dist + right[0] * self.over_shoulder_x,
+                raw_y.max(anchor[1] - 1.35),
+                anchor[2] - forward[2] * self.third_person_dist + right[2] * self.over_shoulder_x,
+            ]
+        };
 
         let look_at = [
             anchor[0] + forward[0] * 4.0 + right[0] * (self.over_shoulder_x * 0.4),
@@ -564,6 +608,39 @@ mod tests {
             eye[1] < 0.0,
             "3rd-person camera must descend into -3m courtyard, got eye_y={}",
             eye[1]
+        );
+    }
+
+    #[test]
+    fn third_person_camera_is_restrained_by_rectangular_walls_and_ceiling() {
+        let mut cam = SkyrimCamera::default();
+        cam.third_person_dist = 3.5;
+        cam.yaw = 0.0; // Facing +Z, so camera orbits toward -Z
+        cam.pitch = 0.85; // Looking steep up, so camera dips below; test -pitch next
+        let bounds = [18.4, 3.80, 11.2];
+        let max_y = bounds[1] - 0.18;
+        let hz = bounds[2] * 0.5 - 0.25;
+
+        // Backing toward North wall (-Z)
+        let (eye_wall, _) = cam.compute_eye_and_target_in_bounds([0.0, 1.57, -4.5], bounds);
+        assert!(
+            eye_wall[2] >= -hz - 1e-4,
+            "Camera eye Z must stay inside North wall (-{hz}), got {}",
+            eye_wall[2]
+        );
+
+        // Looking steep down (-pitch) near South wall (+Z) lifts camera up toward ceiling
+        cam.pitch = -1.1;
+        let (eye_ceil, _) = cam.compute_eye_and_target_in_bounds([0.0, 2.8, 4.8], bounds);
+        assert!(
+            eye_ceil[1] <= max_y + 1e-4,
+            "Camera eye Y must stay under ceiling ({max_y}), got {}",
+            eye_ceil[1]
+        );
+        assert!(
+            eye_ceil[2] <= hz + 1e-4,
+            "Camera eye Z must stay inside South wall (+{hz}), got {}",
+            eye_ceil[2]
         );
     }
 }

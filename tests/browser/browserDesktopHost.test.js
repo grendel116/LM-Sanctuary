@@ -1919,3 +1919,142 @@ test('SanctuaryModalStyle & SanctuaryWindowHost style protocol handler / standal
     dom.restore();
   }
 });
+
+test('SanctuaryWindowHost auto-revives crashed shellTab and active visible managed tabs on oop-browser-crashed', async () => {
+  const dom = installMockDom();
+  const prevChromeUtils = globalThis.ChromeUtils;
+  const prevServices = globalThis.Services;
+  const prevCi = globalThis.Ci;
+
+  globalThis.ChromeUtils = {
+    defineESModuleGetters() {},
+    importESModule() {
+      throw new Error('moz-src unavailable in node test');
+    },
+    generateQI() { return {}; },
+  };
+  globalThis.Ci = {
+    nsIWebProgressListener: { LOCATION_CHANGE_SESSION_STORE: 4, STATE_IS_NETWORK: 1, STATE_START: 2, STATE_STOP: 4 },
+    nsIWebNavigation: { LOAD_FLAGS_NONE: 0, LOAD_FLAGS_BYPASS_CACHE: 256, LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL: 512 },
+    nsIBrowserDOMWindow: { OPEN_CURRENTWINDOW: 1, OPEN_NEWTAB_BACKGROUND: 4, OPEN_PRINT_BROWSER: 7 },
+  };
+  globalThis.Services = {
+    obs: { addObserver() {} },
+    io: { newURI: (s) => ({ spec: s }) },
+    prefs: { getStringPref: (_k, d) => d || 'http://127.0.0.1:5000' },
+    scriptSecurityManager: {
+      getSystemPrincipal: () => ({ isSystemPrincipal: true }),
+      createNullPrincipal: () => ({ isNullPrincipal: true }),
+    },
+  };
+
+  try {
+    const { SanctuaryWindowHost } = await import('../../packages/browser/gecko/chrome/browser/components/sanctuary/SanctuaryWindowHost.sys.mjs');
+    const doc = dom.document;
+    const gBrowserListeners = new Map();
+    const hostEvents = [];
+    const revivedTabs = [];
+    const shellLoads = [];
+    const managedLoads = [];
+
+    const shellBrowser = doc.createElement('browser');
+    shellBrowser.currentURI = { spec: 'about:tabcrashed' };
+    shellBrowser.fixupAndLoadURIString = (uri) => shellLoads.push(uri);
+    const shellTab = doc.createElement('tab');
+    shellTab.linkedBrowser = shellBrowser;
+
+    const tabs = [shellTab];
+    let managedTab = null;
+    const fakeWin = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      setTimeout: (fn) => fn(),
+      SessionStore: {
+        reviveCrashedTab: (tab) => {
+          revivedTabs.push(tab);
+        },
+      },
+      document: {
+        documentElement: doc.documentElement,
+        head: doc.head,
+        getElementById: (id) => doc.getElementById(id),
+        createXULElement: (tag) => doc.createElement(tag),
+        createElementNS: (_ns, tag) => doc.createElement(tag),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      gBrowser: {
+        tabs,
+        selectedTab: shellTab,
+        get selectedBrowser() { return shellBrowser; },
+        tabContainer: { addEventListener() {}, removeEventListener() {} },
+        addEventListener(type, fn) {
+          const arr = gBrowserListeners.get(type) || [];
+          arr.push(fn);
+          gBrowserListeners.set(type, arr);
+        },
+        removeEventListener(type, fn) {
+          gBrowserListeners.set(type, (gBrowserListeners.get(type) || []).filter((f) => f !== fn));
+        },
+        addTabsProgressListener() {},
+        removeTabsProgressListener() {},
+        getTabForBrowser: (b) => (b === shellBrowser ? shellTab : b === managedTab?.linkedBrowser ? managedTab : null),
+        getBrowserForTab: (t) => t?.linkedBrowser || null,
+        getPanel: (b) => b?._panel || null,
+        hideTab() {},
+        addTab: () => {
+          const b = doc.createElement('browser');
+          b.currentURI = { spec: 'about:blank' };
+          b.fixupAndLoadURIString = (uri) => managedLoads.push(uri);
+          const p = doc.createElement('notificationbox');
+          b._panel = p;
+          doc.body.appendChild(p);
+          const t = doc.createElement('tab');
+          t.linkedBrowser = b;
+          managedTab = t;
+          tabs.push(t);
+          return t;
+        },
+        removeTab() {},
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    const mockActor = {
+      browsingContext: { top: { embedderElement: shellBrowser } },
+      sendAsyncMessage(_name, payload) {
+        hostEvents.push(payload);
+      },
+    };
+
+    SanctuaryWindowHost.mount(fakeWin);
+    await SanctuaryWindowHost.loadTab(fakeWin, mockActor, { tabId: 'tab-crash', url: 'https://example.org/' });
+    SanctuaryWindowHost.syncLayout(fakeWin, mockActor, {
+      active: true,
+      overlayOpen: false,
+      focusedPane: 'primary',
+      panes: [{ tabId: 'tab-crash', pane: 'primary', x: 0, y: 0, width: 800, height: 600 }],
+    });
+
+    const crashHandlers = gBrowserListeners.get('oop-browser-crashed') || [];
+    assert.ok(crashHandlers.length >= 1, 'oop-browser-crashed handler should be registered');
+
+    // 1. Shell tab top-frame crash revives SessionStore and reloads shellUrl when URI is about:tabcrashed
+    for (const fn of crashHandlers) fn({ target: shellBrowser, detail: { isTopFrame: true } });
+    assert.ok(revivedTabs.includes(shellTab));
+    assert.ok(shellLoads.includes('http://127.0.0.1:5000'));
+
+    // 2. Managed visible pane crash emits loading-change false and auto-revives
+    managedTab.linkedBrowser.currentURI = { spec: 'about:tabcrashed' };
+    for (const fn of crashHandlers) fn({ target: managedTab.linkedBrowser, detail: { isTopFrame: true } });
+    assert.ok(hostEvents.some((e) => e.type === 'loading-change' && e.tabId === 'tab-crash' && e.loading === false));
+    assert.ok(revivedTabs.includes(managedTab));
+    assert.ok(managedLoads.includes('https://example.org/'));
+  } finally {
+    globalThis.ChromeUtils = prevChromeUtils;
+    globalThis.Services = prevServices;
+    globalThis.Ci = prevCi;
+    dom.restore();
+  }
+});

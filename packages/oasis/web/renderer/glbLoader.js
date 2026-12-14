@@ -300,7 +300,11 @@ export function clearAssetCaches() {
   assetCacheGeneration += 1;
   meshCache.clear();
   for (const { texture } of textureCache.values()) {
-    texture.destroy();
+    try {
+      texture?.destroy?.();
+    } catch {
+      // Ignore already-destroyed GPU texture
+    }
   }
   textureCache.clear();
 }
@@ -310,7 +314,16 @@ export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0) 
   const requestPath = assetRev
     ? `${virtualPath}${virtualPath.includes('?') ? '&' : '?'}rev=${encodeURIComponent(assetRev)}`
     : virtualPath;
-  if (textureCache.has(requestPath)) return textureCache.get(requestPath).view;
+  const cached = textureCache.get(requestPath);
+  if (cached && cached.device === device) return cached.view;
+  if (cached && cached.device !== device) {
+    try {
+      cached.texture?.destroy?.();
+    } catch {
+      // Ignore stale texture from destroyed GPUDevice
+    }
+    textureCache.delete(requestPath);
+  }
   const generation = assetCacheGeneration;
   const res = await fetch(`/api/oasis/vfs/${requestPath}`);
   if (!res.ok) return null;
@@ -340,6 +353,6 @@ export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0) 
   );
   const view = tex.createView();
   bmp.close?.();
-  textureCache.set(requestPath, { texture: tex, view });
+  textureCache.set(requestPath, { device, texture: tex, view });
   return view;
 }

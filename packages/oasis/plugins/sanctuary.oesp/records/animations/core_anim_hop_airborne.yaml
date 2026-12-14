@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_hop_airborne
-data:
-  clip_name: hop_airborne
-  category: Locomotion
-  duration_s: 2.0833
-  looping: true
-  full_body: true
-  clip_path: animations/hop_airborne.glb

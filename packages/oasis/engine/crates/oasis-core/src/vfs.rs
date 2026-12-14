@@ -14,6 +14,7 @@ const ASSET_ROOTS: &[&str] = &[
     "scripts",
     "sound",
     "interface",
+    "data",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

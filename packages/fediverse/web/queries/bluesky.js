@@ -1775,10 +1775,7 @@ export async function searchBskyFeedGenerators(opts = {}) {
 }
 
 function sleep(ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t?.unref?.();
-  });
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function uploadBskyBlob({
@@ -2111,6 +2108,28 @@ export async function sendBskyConvoMessage(opts) {
     endpoint: 'chat.bsky.convo.sendMessage',
     method: 'POST',
     json: { convoId, message: { text: String(text || '') } },
+    headers: { 'Atproto-Proxy': BLUESKY_CHAT_PROXY },
+  });
+}
+
+export async function addBskyConvoReaction(opts) {
+  const { convoId, messageId, value, ...auth } = opts;
+  return bskyRequest({
+    ...auth,
+    endpoint: 'chat.bsky.convo.addReaction',
+    method: 'POST',
+    json: { convoId, messageId, value: String(value || '') },
+    headers: { 'Atproto-Proxy': BLUESKY_CHAT_PROXY },
+  });
+}
+
+export async function removeBskyConvoReaction(opts) {
+  const { convoId, messageId, value, ...auth } = opts;
+  return bskyRequest({
+    ...auth,
+    endpoint: 'chat.bsky.convo.removeReaction',
+    method: 'POST',
+    json: { convoId, messageId, value: String(value || '') },
     headers: { 'Atproto-Proxy': BLUESKY_CHAT_PROXY },
   });
 }

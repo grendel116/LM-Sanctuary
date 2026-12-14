@@ -1348,3 +1348,59 @@ test('mountCodexScreen persists folder and group collapse state across remounts'
     globalThis.fetch = prevFetch;
   }
 });
+
+test('openCodexModal recovers program_card from /api/programs/profile on Codex GET failure and refuses empty stub overwrite when recovery fails', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  const requests = [];
+  let allowProfileFallback = true;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    requests.push({ url: u, method: init?.method || 'GET', body: String(init?.body || '') });
+    if (u.includes('/api/codex/entries/codex%3Aprogram_card%3A')) {
+      return jsonRes({ error: 'Adapter boom' }, 500);
+    }
+    if (u.includes('/api/programs/profile?program_id=rue') && allowProfileFallback) {
+      return jsonRes({
+        name: 'Rue',
+        description: 'Starlight keeper.',
+        personality: 'Warm',
+        scenario: 'Observatory',
+        first_mes: 'Hello there.',
+        system_prompt: 'Be helpful.',
+        tts_voice: 'af_heart',
+      });
+    }
+    return jsonRes({ error: 'Profile unavailable' }, 500);
+  };
+
+  try {
+    invalidateCodexClientCache();
+    // 1. Recover populated program_card via /api/programs/profile fallback
+    const modal = await openCodexModal({
+      entryId: 'codex:program_card:rue',
+      kind: 'program_card',
+    });
+    const titleInput = dom.document.querySelector('#codex-entry-modal .codex-inline-title');
+    assert.equal(titleInput?.value, 'Rue');
+    assert.ok(dom.document.querySelector('#codex-entry-modal [data-block-id="desc"]'));
+    modal.close();
+
+    // 2. When both getEntry and profile fallback fail, show Retry panel and never PUT blank {} / [] over server
+    allowProfileFallback = false;
+    requests.length = 0;
+    const modalErr = await openCodexModal({
+      entryId: 'codex:program_card:rue',
+      kind: 'program_card',
+    });
+    assert.ok(dom.document.querySelector('#codex-entry-modal .codex-load-error-panel'));
+    const saveBtn = dom.document.querySelector('#codex-entry-modal [data-ck-action="save-program"]');
+    assert.equal(saveBtn, null);
+    assert.equal(requests.some((r) => r.method === 'PUT'), false);
+    modalErr.close();
+  } finally {
+    globalThis.fetch = prevFetch;
+    dom.restore();
+  }
+});

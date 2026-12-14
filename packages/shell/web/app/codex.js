@@ -2451,6 +2451,10 @@ export function mountCodexScreen(container, opts = {}) {
   const offOnline = onSanctuaryEvent('sanctuary:online', () => {
     if (vaultLocked) void refreshList({ force: true });
   });
+  const onCodexUpdated = () => {
+    if (!vaultLocked) void refreshList({ force: true });
+  };
+  globalThis.addEventListener?.('sanctuary:codex-updated', onCodexUpdated);
   const unsubAuth = authStore.subscribe((st) => {
     if (vaultLocked && st && st.vaultLocked === false) {
       void refreshList({ force: true });
@@ -2475,6 +2479,7 @@ export function mountCodexScreen(container, opts = {}) {
       clearTimeout(titleSaveTimer);
       offVaultChanged?.();
       offOnline?.();
+      globalThis.removeEventListener?.('sanctuary:codex-updated', onCodexUpdated);
       unsubAuth?.();
       doc.removeEventListener('click', onDocClickCloseCtx);
       doc.removeEventListener('keydown', onDocKeyCloseCtx);

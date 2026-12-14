@@ -1108,6 +1108,7 @@ impl GameSession {
             world.cell.water_pool.clone(),
             &assets.physics_rig,
         );
+        xpbd.sanctuary_alcoves = world.cell.cell_editor_id == "sanctuary:cell_sanctuary_pool";
         let mut anim_players = BTreeMap::new();
         let mut reaction_players = BTreeMap::new();
         let mut active_seat_y = BTreeMap::new();
@@ -1242,6 +1243,22 @@ impl GameSession {
                         half: [0.92 * s, 1.50 * s, 0.14 * s],
                     });
                 }
+            } else if (ent.kind == "Object" || ent.kind.starts_with("Prefab:"))
+                && oasis_core::records::collision::blocks_nav(ent.collision_flags, ent.state_open)
+            {
+                let yaw_q = oasis_core::records::collision::yaw_quadrant(ent.rotation_deg[1]);
+                let (mut hx, mut hz) = (
+                    ent.dimensions_m[0] * 0.5 * ent.scale,
+                    ent.dimensions_m[2] * 0.5 * ent.scale,
+                );
+                if yaw_q % 2 == 1 {
+                    std::mem::swap(&mut hx, &mut hz);
+                }
+                let hy = ent.dimensions_m[1] * 0.5 * ent.scale;
+                xpbd.static_obstacles.push(StaticObstacle::Box {
+                    center: [ent.position[0], ent.position[1] + hy, ent.position[2]],
+                    half: [hx.max(0.08), hy.max(0.08), hz.max(0.08)],
+                });
             } else if ent
                 .activators
                 .iter()
@@ -1331,6 +1348,15 @@ impl GameSession {
             .filter(|e| e.base_editor_id == "sanctuary:object_stone_door" && e.state_open)
             .map(|e| (e.ref_id.clone(), true))
             .collect();
+        let has_sanctuary_kit = assets.consumables.contains_key("core:item_potion_health")
+            || world.cell.cell_editor_id.starts_with("sanctuary:");
+        let mut tween_ui = crate::tween_ui::TweenUiState::default();
+        if has_sanctuary_kit {
+            tween_ui.quick_slots[0] = Some(crate::tween_ui::QuickBinding::SpellForcePulse {
+                hand: EquipHand::Right,
+            });
+            tween_ui.active_quick_slot = Some(0);
+        }
         Ok(Self {
             world,
             assets,
@@ -1394,20 +1420,32 @@ impl GameSession {
             last_player_heart_world: [0.0, 1.28, 4.2],
             flying_arrows: Vec::new(),
             nocked_arrow: None,
-            tween_ui: crate::tween_ui::TweenUiState::default(),
+            tween_ui,
             inventory_weapons: Vec::new(),
-            ammo_inventory: BTreeMap::from([("core:proj_wooden_arrow".to_string(), 5)]),
+            ammo_inventory: if has_sanctuary_kit {
+                BTreeMap::from([("core:proj_wooden_arrow".to_string(), 5)])
+            } else {
+                BTreeMap::new()
+            },
             arrow_recovery_bonus: 0.0,
-            consumable_inventory: BTreeMap::from([
-                ("core:item_potion_health".to_string(), 2),
-                ("core:item_potion_magic".to_string(), 2),
-                ("core:item_potion_stamina".to_string(), 2),
-                ("core:item_potion_eagle_eye".to_string(), 1),
-                ("core:item_spellbook_mend".to_string(), 1),
-                ("core:item_poison_venom".to_string(), 3),
-            ]),
+            consumable_inventory: if has_sanctuary_kit {
+                BTreeMap::from([
+                    ("core:item_potion_health".to_string(), 2),
+                    ("core:item_potion_magic".to_string(), 2),
+                    ("core:item_potion_stamina".to_string(), 2),
+                    ("core:item_potion_eagle_eye".to_string(), 1),
+                    ("core:item_spellbook_mend".to_string(), 1),
+                    ("core:item_poison_venom".to_string(), 3),
+                ])
+            } else {
+                BTreeMap::new()
+            },
             active_stat_bonuses: Vec::new(),
-            known_spells: vec![FORCE_PULSE_SPELL_ID.to_string()],
+            known_spells: if has_sanctuary_kit {
+                vec![FORCE_PULSE_SPELL_ID.to_string()]
+            } else {
+                Vec::new()
+            },
             weapon_poisons: BTreeMap::new(),
             spell_cooldown_s: 0.0,
             left_cast_pulse_s: 0.0,
@@ -2271,6 +2309,20 @@ impl GameSession {
                 ] {
                     if self.input.take_pressed(act) {
                         crate::tween_ui::activate_quick_slot(self, slot);
+                    }
+                }
+                if self.input.take_pressed(GameAction::Party) && !self.world.player_party.is_empty() {
+                    if let Ok(msg) = self.world.cycle_party_companion_state(0) {
+                        let burst_pos = self
+                            .world
+                            .player_party
+                            .first()
+                            .and_then(|s| s.summoned_ref_id.as_ref())
+                            .and_then(|rid| self.world.entities.iter().find(|e| e.ref_id == *rid))
+                            .map(|e| [e.position[0], e.position[1] + 0.35, e.position[2]])
+                            .unwrap_or_else(|| self.current_player_pos());
+                        self.spawn_pop_burst(burst_pos, true, 0.72);
+                        self.status_flash = Some((msg, 1.8));
                     }
                 }
             }
@@ -8089,5 +8141,389 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&tmp_opak);
+    }
+
+    #[test]
+    fn party_companion_follow_sandbox_recall_and_custom_data_work() {
+        let shipped_core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join("core.oesm");
+        assert!(
+            shipped_core.join("plugin.yaml").is_file(),
+            "Missing {}",
+            shipped_core.display()
+        );
+
+        let tslug = std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace(':', "_");
+        let tmp_root = std::env::temp_dir().join(format!(
+            "oasis_companion_test_{}_{}",
+            std::process::id(),
+            tslug
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let test_plugin = tmp_root.join("companion_test.oesp");
+        for sub in [
+            "data/companions",
+            "scripts",
+            "records/monsters",
+            "records/prefabs",
+            "records/objects",
+            "records/actors",
+            "records/cells",
+        ] {
+            std::fs::create_dir_all(test_plugin.join(sub)).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&shipped_core, tmp_root.join("core.oesm")).unwrap();
+        #[cfg(not(unix))]
+        panic!("symlink helper expects unix");
+
+        let loadorder = tmp_root.join("loadorder.yaml");
+        std::fs::write(
+            &loadorder,
+            "schema_version: 1\nactive_plugin: companion_test.oesp\nplugins:\n  - path: core.oesm\n    enabled: true\n  - path: companion_test.oesp\n    enabled: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("plugin.yaml"),
+            "schema_version: 1\nid: companion_test\nkind: plugin\nversion: 0.1.0\nauthor: Test\ndescription: Generic companion verification plugin\nmasters:\n  - core\n",
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("data/companions/lynx.json"),
+            r#"{"codename":"astral_lynx","tier":2,"moves":["Arc Bolt","Blink"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("scripts/steward_mind.rhai"),
+            r#"
+fn on_tick(ctx) {
+    ctx.set("state", "neutral");
+    ctx.set("procedure", #{ type: "idle" });
+}
+fn on_dialogue(ctx) {
+    let msg = "";
+    let raw = ctx.get("player_message");
+    if type_of(raw) == "string" { msg = raw; }
+    let lower = msg.to_lower();
+    ctx.set("state", "socialize");
+    ctx.set("special", true);
+    ctx.set("procedure", #{ type: "dialogue_converse" });
+    if lower.contains("lynx") || lower.contains("companion") {
+        ctx.set("speech", "Astral Lynx carries Arcane Resonance in Slot 1.");
+    } else {
+        ctx.set("speech", "Welcome to Meridian Hall! Ask about your companion.");
+    }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("records/monsters/companion_test_monster_astral_lynx.yaml"),
+            r##"record_type: Monster
+local_id: 256
+editor_id: companion_test:monster_astral_lynx
+data:
+  display_name: Astral Lynx
+  species_kind: spirit_beast
+  mesh_path: meshes/architecture/floor_tile_2m.glb
+  dimensions_m: [0.55, 0.55, 0.75]
+  max_hp: 120.0
+  attack_damage: 18.0
+  move_speed_mps: 3.4
+  accent_hex: "#38BDF8"
+  description: Generic test companion unit.
+  data_path: data/companions/lynx.json
+  companion_slot: 1
+  companion_level: 25
+  tags: ["Arcane"]
+  traits: ["Resonance"]
+  stats:
+    HP: 120
+    SPD: 95
+  actions: ["Arc Bolt", "Blink"]
+  parts:
+    stone:
+      material_mg:
+        H2O: 3000000
+        Bio: 300000
+      surface_coat_mg: {}
+      pigment_rgb: [0.4, 0.75, 0.96]
+"##,
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("records/prefabs/companion_test_prefab_floor.yaml"),
+            r#"record_type: Prefab
+local_id: 257
+editor_id: companion_test:prefab_floor
+data:
+  display_name: Hall Floor
+  building_role: floor
+  collision_flags: 64
+  tile_span: [8, 5]
+  mesh_archetype: floor
+  mesh_path: meshes/architecture/floor_tile_2m.glb
+  dimensions_m: [20.0, 0.12, 12.5]
+  parts:
+    stone:
+      material_mg:
+        Si: 60000000
+        Ca: 30000000
+      surface_coat_mg: {}
+      pigment_rgb: [0.7, 0.75, 0.8]
+  activators: []
+  scripts: []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("records/objects/companion_test_object_desk.yaml"),
+            r#"record_type: Object
+local_id: 258
+editor_id: companion_test:object_desk
+data:
+  display_name: Reception Desk
+  mesh_archetype: desk
+  mesh_path: meshes/architecture/wall_segment_2m.glb
+  dimensions_m: [3.2, 1.1, 1.0]
+  collision_flags: 1
+  colliders:
+    - offset_m: [0.0, 0.55, 0.0]
+      shape:
+        kind: box
+        half_extents_m: [1.6, 0.55, 0.5]
+  parts:
+    wood:
+      material_mg:
+        Bio: 4000000
+      surface_coat_mg: {}
+      pigment_rgb: [0.3, 0.4, 0.6]
+  scripts: []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("records/actors/companion_test_actor_steward.yaml"),
+            r#"record_type: Actor
+local_id: 259
+editor_id: companion_test:actor_steward
+data:
+  display_name: Hall Steward
+  archetype: humanoid
+  sex: female
+  height_m: 1.68
+  skeleton_path: meshes/actors/humanoid/skeleton.glb
+  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
+  skin_albedo_path: textures/actors/humanoid/female_skin_albedo.png
+  body_meshes:
+    body: meshes/actors/humanoid/female_body.glb
+    head: meshes/actors/humanoid/female_head.glb
+  body_parts:
+    body:
+      material_mg:
+        Bio: 44000000
+        Ca: 3200000
+        H2O: 11000000
+      surface_coat_mg: {}
+      pigment_rgb: [0.95, 0.86, 0.84]
+    head:
+      material_mg:
+        Bio: 4200000
+      surface_coat_mg: {}
+      pigment_rgb: [0.95, 0.86, 0.84]
+  mind:
+    controller: program
+    program_id: hall_steward
+    default_posture: standing
+  scripts:
+    - id: companion_test:steward_mind
+      params: {}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            test_plugin.join("records/cells/companion_test_cell_hall.yaml"),
+            r#"record_type: Cell
+local_id: 260
+editor_id: companion_test:cell_hall
+data:
+  display_name: Meridian Hall
+  interior: true
+  ambient_temp_k: 294.15
+  bounds_m: [20.0, 6.0, 12.5]
+  placed_refs:
+    - ref_id: floor_01
+      base: companion_test:prefab_floor
+      position: [0.0, -0.12, 0.0]
+      rotation_deg: [0.0, 0.0, 0.0]
+      scale: 1.0
+      disabled: false
+      plane: 0
+      is_roof: false
+      state_open: false
+    - ref_id: desk_01
+      base: companion_test:object_desk
+      position: [2.0, 0.0, 1.5]
+      rotation_deg: [0.0, 0.0, 0.0]
+      scale: 1.0
+      disabled: false
+      plane: 0
+      is_roof: false
+      state_open: false
+    - ref_id: steward_01
+      base: companion_test:actor_steward
+      position: [-0.5, 0.0, 1.5]
+      rotation_deg: [0.0, 0.0, 0.0]
+      scale: 1.0
+      posture: standing
+    - ref_id: visitor_01
+      base: core:actor_visitor
+      position: [-0.5, 0.0, 4.0]
+      rotation_deg: [0.0, 180.0, 0.0]
+      scale: 1.0
+      posture: standing
+"#,
+        )
+        .unwrap();
+
+        let tmp_opak = tmp_root.join("test.opak");
+        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
+        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
+
+        let mut sess = GameSession::new(
+            &tmp_opak,
+            &loadorder,
+            "companion_test:cell_hall",
+            "http://127.0.0.1:9".to_string(),
+        )
+        .expect("GameSession::new companion_test:cell_hall");
+
+        // 1. Non-Sanctuary rectangular bounds, Box obstacle, and empty fantasy starter inventory
+        assert!(sess.ammo_inventory.is_empty());
+        assert!(sess.consumable_inventory.is_empty());
+        assert!(sess.known_spells.is_empty());
+        assert!(sess.tween_ui.quick_slots.iter().all(|s| s.is_none()));
+        assert_eq!(sess.world.cell.bounds_m, [20.0, 6.0, 12.5]);
+        assert!(!sess.xpbd.sanctuary_alcoves);
+        let (blocked_xz, _) = sess.xpbd.clamp_chamber_walkable([0.0, 8.0], 0.0, 0.34);
+        assert!(blocked_xz[1] < 6.25);
+        assert!(sess.xpbd.static_obstacles.iter().any(|o| matches!(
+            o,
+            oasis_core::xpbd::StaticObstacle::Box { center, .. }
+                if (center[0] - 2.0).abs() < 0.3 && (center[2] - 1.5).abs() < 0.3
+        )));
+
+        // 2. Attendant dialogue works via Rhai on_dialogue
+        sess.behavior
+            .open_dialogue(&sess.world, "steward_01", "http://127.0.0.1:9");
+        assert!(sess.behavior.dialogue.active_speech.contains("Meridian Hall"));
+        sess.behavior.dialogue.input_buf = "tell me about my companion".to_string();
+        sess.behavior
+            .submit_player_message(&sess.world, "http://127.0.0.1:9");
+        assert!(sess.behavior.dialogue.active_speech.contains("Astral Lynx"));
+        sess.behavior.close_dialogue();
+
+        // 3. Generic Slot 1 companion, custom JSON payload, Follow & [P] cycling
+        assert_eq!(sess.world.player_party.len(), 1);
+        let slot1 = &sess.world.player_party[0];
+        assert_eq!(slot1.slot, 1);
+        assert_eq!(slot1.unit_id, "astral_lynx");
+        assert_eq!(slot1.display_name, "Astral Lynx");
+        assert_eq!(slot1.level, Some(25));
+        assert_eq!(slot1.tags, vec!["Arcane".to_string()]);
+        assert_eq!(slot1.traits, vec!["Resonance".to_string()]);
+        assert_eq!(slot1.stats.get("HP").copied(), Some(120));
+        assert_eq!(slot1.stats.get("SPD").copied(), Some(95));
+        assert_eq!(
+            slot1.custom_data.as_ref().and_then(|v| v["tier"].as_i64()),
+            Some(2)
+        );
+        assert_eq!(slot1.companion_mode, oasis_sim::CompanionMode::Follow);
+        assert_eq!(slot1.summoned_ref_id.as_deref(), Some("companion_astral_lynx_01"));
+
+        let player_start = sess.current_player_pos();
+        let comp_start = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "companion_astral_lynx_01")
+            .expect("companion_astral_lynx_01")
+            .position;
+        sess.input.on_key(KeyCode::KeyD, true);
+        for _ in 0..75 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.on_key(KeyCode::KeyD, false);
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        let player_after = sess.current_player_pos();
+        let player_moved = ((player_after[0] - player_start[0]).powi(2)
+            + (player_after[2] - player_start[2]).powi(2))
+        .sqrt();
+        assert!(player_moved > 1.2);
+        let comp_follow = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "companion_astral_lynx_01")
+            .expect("companion_astral_lynx_01")
+            .position;
+        let dist_before = ((comp_start[0] - player_after[0]).powi(2)
+            + (comp_start[2] - player_after[2]).powi(2))
+        .sqrt();
+        let dist_after = ((comp_follow[0] - player_after[0]).powi(2)
+            + (comp_follow[2] - player_after[2]).powi(2))
+        .sqrt();
+        assert!(dist_after < dist_before);
+
+        let press_p = |s: &mut GameSession| {
+            s.input.on_key(KeyCode::KeyP, true);
+            s.step_frame(FIXED_DT);
+            s.input.on_key(KeyCode::KeyP, false);
+        };
+        press_p(&mut sess);
+        assert_eq!(
+            sess.world.player_party[0].companion_mode,
+            oasis_sim::CompanionMode::Sandbox
+        );
+        for _ in 0..45 {
+            sess.step_frame(FIXED_DT);
+        }
+        let comp_sandbox = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "companion_astral_lynx_01")
+            .expect("companion in sandbox")
+            .position;
+        assert!(comp_sandbox[0].abs() <= 10.0 && comp_sandbox[2].abs() <= 6.25);
+
+        press_p(&mut sess);
+        assert!(sess.world.player_party[0].summoned_ref_id.is_none());
+        assert!(!sess.world.entities.iter().any(|e| e.ref_id == "companion_astral_lynx_01"));
+
+        press_p(&mut sess);
+        assert_eq!(
+            sess.world.player_party[0].companion_mode,
+            oasis_sim::CompanionMode::Follow
+        );
+        assert_eq!(
+            sess.world.player_party[0].summoned_ref_id.as_deref(),
+            Some("companion_astral_lynx_01")
+        );
+        assert!(sess.world.entities.iter().any(|e| e.ref_id == "companion_astral_lynx_01"));
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 }

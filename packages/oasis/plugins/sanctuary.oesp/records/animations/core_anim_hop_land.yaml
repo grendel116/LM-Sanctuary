@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_hop_land
-data:
-  clip_name: hop_land
-  category: Locomotion
-  duration_s: 0.4848
-  looping: false
-  full_body: false
-  clip_path: animations/hop_land.glb

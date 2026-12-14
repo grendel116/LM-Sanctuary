@@ -319,8 +319,8 @@ def list_entries(
     return [_decrypt_entry_row(r) for r in rows]
 
 
-def delete_entry(entry_id: str, deleted_at: int | None = None) -> bool:
-    """Delete a CodexEntry and record a deletion tombstone."""
+def delete_entry(entry_id: str, deleted_at: int | None = None, *, record_tombstone: bool = True) -> bool:
+    """Delete a CodexEntry and optionally record a deletion tombstone."""
     key = str(entry_id or "").strip()
     if not key:
         return False
@@ -328,15 +328,53 @@ def delete_entry(entry_id: str, deleted_at: int | None = None) -> bool:
     with closing(_connect()) as conn:
         with conn:
             cur = conn.execute("DELETE FROM codex_entries WHERE id = ?", (key,))
-            conn.execute(
-                """
-                INSERT INTO codex_deletions (id, deleted_at)
-                VALUES (?, ?)
-                ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at
-                """,
-                (key, ts),
-            )
+            if record_tombstone:
+                conn.execute(
+                    """
+                    INSERT INTO codex_deletions (id, deleted_at)
+                    VALUES (?, ?)
+                    ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at
+                    """,
+                    (key, ts),
+                )
     return cur.rowcount > 0
+
+
+def clear_deletion_tombstones_for_program(program_id: str) -> int:
+    """Remove plaintext deletion tombstones for a recreated/on-disk program (safe while vault locked)."""
+    pid = str(program_id or "").strip()
+    if not pid:
+        return 0
+    db_path = social_vault.DATA_DIR / "codex.sqlite3"
+    if not db_path.is_file():
+        return 0
+    try:
+        with closing(sqlite3.connect(db_path, timeout=10)) as conn:
+            with conn:
+                cur = conn.execute(
+                    """
+                    DELETE FROM codex_deletions
+                    WHERE id = ?
+                       OR id = ?
+                       OR id LIKE ?
+                       OR id LIKE ?
+                       OR id LIKE ?
+                       OR id LIKE ?
+                       OR id LIKE ?
+                    """,
+                    (
+                        f"codex:program_card:{pid}",
+                        f"codex:program:{pid}",
+                        f"codex:session:{pid}:%",
+                        f"codex:lorebook:{pid}:%",
+                        f"codex:lore_entry:{pid}:%",
+                        f"codex:quest:{pid}:%",
+                        f"codex:databank_doc:{pid}:%",
+                    ),
+                )
+                return int(cur.rowcount or 0)
+    except sqlite3.OperationalError:
+        return 0
 
 
 def is_deleted(entry_id: str) -> bool:
@@ -410,6 +448,7 @@ def list_crdt_updates(
 __all__ = [
     "VaultLockedError",
     "append_crdt_update",
+    "clear_deletion_tombstones_for_program",
     "delete_entry",
     "get_entry",
     "has_entry",

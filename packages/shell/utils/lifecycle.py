@@ -223,10 +223,111 @@ def track(proc: subprocess.Popen) -> subprocess.Popen:
     return proc
 
 
+def terminate_processes_on_port(
+    port: int,
+    name_substrings: tuple[str, ...] = (),
+    grace: float = 2.0,
+) -> int:
+    """Terminate processes listening on `port` (cross-platform via psutil), returning count stopped."""
+    try:
+        import psutil
+    except ImportError:
+        return 0
+
+    port_num = int(port)
+    self_pid = os.getpid()
+    needles = tuple(s.lower() for s in name_substrings if s)
+    candidate_pids: set[int] = set()
+
+    try:
+        for conn in psutil.net_connections(kind="inet"):
+            laddr = getattr(conn, "laddr", None)
+            pid = getattr(conn, "pid", None)
+            if (
+                laddr
+                and getattr(laddr, "port", None) == port_num
+                and getattr(conn, "status", None) == psutil.CONN_LISTEN
+                and pid
+                and pid != self_pid
+            ):
+                candidate_pids.add(int(pid))
+    except Exception:
+        pass
+
+    port_str = str(port_num)
+    targets: list = []
+    seen_pids: set[int] = set()
+    try:
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            pid = int(proc.info.get("pid") or 0)
+            if pid <= 0 or pid == self_pid or pid in seen_pids:
+                continue
+            name = (proc.info.get("name") or "").lower()
+            cmdline_list = [str(arg) for arg in (proc.info.get("cmdline") or [])]
+            cmd_lower = " ".join(cmdline_list).lower()
+            name_matches = not needles or any(n in name or n in cmd_lower for n in needles)
+            has_port_flag = False
+            for idx, arg in enumerate(cmdline_list):
+                low = arg.lower()
+                if low == f"--port={port_str}" or low == f"-p={port_str}":
+                    has_port_flag = True
+                    break
+                if low in ("--port", "-p") and idx + 1 < len(cmdline_list) and cmdline_list[idx + 1] == port_str:
+                    has_port_flag = True
+                    break
+            if (pid in candidate_pids and name_matches) or (needles and name_matches and has_port_flag):
+                seen_pids.add(pid)
+                targets.append(proc)
+    except Exception:
+        pass
+
+    if not targets:
+        return 0
+
+    for proc in targets:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+    _, alive = psutil.wait_procs(targets, timeout=max(0.2, grace))
+    for proc in alive:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    if alive:
+        psutil.wait_procs(alive, timeout=1.0)
+    return len(targets)
+
+
 def _terminate_children(grace: float = 3.0):
     with _children_lock:
         running = [p for p in _children if p.poll() is None]
         _children.clear()
+
+    descendants = []
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+
+    if psutil is not None:
+        seen_pids = {p.pid for p in running if getattr(p, "pid", None)}
+        for proc in running:
+            try:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    if child.pid not in seen_pids:
+                        seen_pids.add(child.pid)
+                        descendants.append(child)
+            except Exception:
+                pass
+
+    for child in descendants:
+        try:
+            child.terminate()
+        except Exception:
+            pass
 
     for proc in running:
         try:
@@ -238,9 +339,17 @@ def _terminate_children(grace: float = 3.0):
     for proc in running:
         try:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except Exception:
+        except BaseException:
             try:
                 proc.kill()
+            except Exception:
+                pass
+
+    if psutil is not None and descendants:
+        _, alive = psutil.wait_procs(descendants, timeout=max(0.1, min(1.0, deadline - time.monotonic())))
+        for child in alive:
+            try:
+                child.kill()
             except Exception:
                 pass
 
@@ -253,28 +362,38 @@ def shutdown():
             return
         _shutdown_done = True
 
-    try:
-        from sebile import scheduler
-
-        scheduler.stop_scheduler()
-    except Exception:
-        pass
-
-    try:
-        from sebile import runner as sebile_runner
-
-        sebile_runner.cancel_all_program_sessions()
-    except Exception:
-        pass
-
-    try:
-        from sebile import worktrees as sebile_worktrees
-
-        sebile_worktrees.close_active_worktrees(allow_merge=False)
-    except Exception:
-        pass
+    # Prevent a second SIGTERM/SIGINT from raising SystemExit/KeyboardInterrupt mid-shutdown.
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except Exception:
+                pass
 
     _terminate_children()
+
+    # Tear down Sebile only if already imported in this process (never cold-import in atexit).
+    sched_mod = sys.modules.get("sebile.scheduler")
+    if sched_mod is not None and hasattr(sched_mod, "stop_scheduler"):
+        try:
+            sched_mod.stop_scheduler()
+        except Exception:
+            pass
+
+    runner_mod = sys.modules.get("sebile.runner")
+    if runner_mod is not None and hasattr(runner_mod, "cancel_all_program_sessions"):
+        try:
+            runner_mod.cancel_all_program_sessions()
+        except Exception:
+            pass
+
+    wt_mod = sys.modules.get("sebile.worktrees")
+    if wt_mod is not None and hasattr(wt_mod, "close_active_worktrees"):
+        try:
+            wt_mod.close_active_worktrees(allow_merge=False)
+        except Exception:
+            pass
 
 
 def _bind_children_to_job():
@@ -336,6 +455,14 @@ def _bind_children_to_job():
         print(f"[lifecycle] Could not bind Job Object: {e}", flush=True)
 
 
+def _on_sigterm(*_):
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    except Exception:
+        pass
+    sys.exit(0)
+
+
 def install():
     """Sets up exit handling. Call once from the main thread of the entry-point process.
 
@@ -349,4 +476,4 @@ def install():
     _bind_children_to_job()
     atexit.register(shutdown)
     # Route SIGTERM through normal interpreter exit so atexit runs.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, _on_sigterm)

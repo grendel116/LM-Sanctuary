@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_stroll_bwd
-data:
-  clip_name: stroll_bwd
-  category: Locomotion
-  duration_s: 1.2698
-  looping: true
-  full_body: true
-  clip_path: animations/stroll_bwd.glb

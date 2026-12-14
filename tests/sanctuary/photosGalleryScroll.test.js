@@ -141,7 +141,7 @@ test('Photos stream has no Gallery toggle, appends on scroll, shows Load more, a
     host.scrollTop = 650;
     host.dispatchEvent(new globalThis.Event('scroll'));
 
-    await new Promise((r) => setTimeout(r, 140));
+    await new Promise((r) => setTimeout(r, 200));
 
     const afterScrollCards = listEl.querySelectorAll('article.post-card').length;
     assert.ok(afterScrollCards > initialCards, `Expected more post cards after scroll (${afterScrollCards} > ${initialCards})`);

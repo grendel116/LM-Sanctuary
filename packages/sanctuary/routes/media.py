@@ -179,6 +179,11 @@ def crop_profile_picture():
         dest_path = os.path.join(portraits_dir, 'profile.png')
         cropped.save(dest_path, 'PNG')
         st.broadcast_media_change(program_id, profile=True)
+        try:
+            from shell.codex.adapters import sync_program_card_to_codex
+            sync_program_card_to_codex(program_id)
+        except Exception:
+            pass
         
         print(f"[PROFILE CROP] program={program_id}, source={source_path}, crop=({x},{y},{w},{h}), dest={dest_path}")
         return jsonify({

@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_idle_breathe
-data:
-  clip_name: idle_breathe
-  category: Posture & Idle
-  duration_s: 2.7778
-  looping: true
-  full_body: true
-  clip_path: animations/idle_breathe.glb

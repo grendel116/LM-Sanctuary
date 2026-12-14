@@ -485,6 +485,7 @@ pub struct XpbdWorld {
     pub impact_spring: ImpactSpringDef,
     pub bounds_m: [f32; 3],
     pub water_pool: Option<WaterPoolSpec>,
+    pub sanctuary_alcoves: bool,
     pub bodies: Vec<XpbdRigidBody>,
     pub joints: Vec<XpbdArticulatedJoint>,
     pub static_obstacles: Vec<StaticObstacle>,
@@ -1003,6 +1004,8 @@ impl XpbdWorld {
                 excluded.insert((a.min(b), a.max(b)));
             }
         }
+        let sanctuary_alcoves = water_pool.is_some()
+            || ((bounds_m[0] - 14.0).abs() < 1e-3 && (bounds_m[2] - 14.0).abs() < 1e-3);
         Self {
             gravity: [0.0, -9.81, 0.0],
             substeps: rig.substeps.max(4),
@@ -1010,6 +1013,7 @@ impl XpbdWorld {
             impact_spring: rig.impact_spring,
             bounds_m,
             water_pool,
+            sanctuary_alcoves,
             bodies: Vec::new(),
             joints: Vec::new(),
             static_obstacles: Vec::new(),
@@ -2135,7 +2139,9 @@ impl XpbdWorld {
     /// + `static_obstacles` walkable boundary and floor height query.
     pub fn clamp_chamber_walkable(&self, pos_xz: [f32; 2], y_cur: f32, radius: f32) -> ([f32; 2], f32) {
         Self::clamp_chamber_walkable_raw(
+            self.bounds_m,
             self.water_pool.as_ref(),
+            self.sanctuary_alcoves,
             &self.static_obstacles,
             pos_xz,
             y_cur,
@@ -2146,7 +2152,9 @@ impl XpbdWorld {
     /// Query exact walkable support height and surface normal at `(x, z)` for foot/ankle IK.
     pub fn support_height_and_normal(&self, x: f32, z: f32, y_cur: f32) -> (f32, [f32; 3]) {
         let (_, fy) = Self::clamp_chamber_walkable_raw(
+            self.bounds_m,
             self.water_pool.as_ref(),
+            self.sanctuary_alcoves,
             &self.static_obstacles,
             [x, z],
             y_cur,
@@ -2154,28 +2162,36 @@ impl XpbdWorld {
         );
         let eps = 0.06f32;
         let (_, fx1) = Self::clamp_chamber_walkable_raw(
+            self.bounds_m,
             self.water_pool.as_ref(),
+            self.sanctuary_alcoves,
             &self.static_obstacles,
             [x + eps, z],
             y_cur,
             0.04,
         );
         let (_, fx0) = Self::clamp_chamber_walkable_raw(
+            self.bounds_m,
             self.water_pool.as_ref(),
+            self.sanctuary_alcoves,
             &self.static_obstacles,
             [x - eps, z],
             y_cur,
             0.04,
         );
         let (_, fz1) = Self::clamp_chamber_walkable_raw(
+            self.bounds_m,
             self.water_pool.as_ref(),
+            self.sanctuary_alcoves,
             &self.static_obstacles,
             [x, z + eps],
             y_cur,
             0.04,
         );
         let (_, fz0) = Self::clamp_chamber_walkable_raw(
+            self.bounds_m,
             self.water_pool.as_ref(),
+            self.sanctuary_alcoves,
             &self.static_obstacles,
             [x, z - eps],
             y_cur,
@@ -2187,7 +2203,9 @@ impl XpbdWorld {
     }
 
     fn clamp_chamber_walkable_raw(
+        bounds_m: [f32; 3],
         water_pool: Option<&WaterPoolSpec>,
+        sanctuary_alcoves: bool,
         static_obstacles: &[StaticObstacle],
         pos_xz: [f32; 2],
         y_cur: f32,
@@ -2195,46 +2213,54 @@ impl XpbdWorld {
     ) -> ([f32; 2], f32) {
         let mut x = pos_xz[0];
         let mut z = pos_xz[1];
-        let wall_half = 7.0f32;
-        let alc_outer = 8.25f32;
-        let bay_half = 2.016f32;
-
-        // Solid perimeter wall & alcove AABBs with smooth Euclidean corner push-out (no teleport snaps)
-        let wall_boxes: [([f32; 2], [f32; 2]); 10] = [
-            // Solid South wall behind sealed stone door
-            ([-9.5, wall_half], [9.5, 9.5]),
-            // North wall left/right flanks + alcove back wall
-            ([-9.5, -9.5], [-bay_half, -wall_half]),
-            ([bay_half, -9.5], [9.5, -wall_half]),
-            ([-bay_half - 0.5, -9.5], [bay_half + 0.5, -alc_outer]),
-            // West wall north/south flanks + alcove back wall
-            ([-9.5, -9.5], [-wall_half, -bay_half]),
-            ([-9.5, bay_half], [-wall_half, 9.5]),
-            ([-9.5, -bay_half - 0.5], [-alc_outer, bay_half + 0.5]),
-            // East wall north/south flanks + alcove back wall
-            ([wall_half, -9.5], [9.5, -bay_half]),
-            ([wall_half, bay_half], [9.5, 9.5]),
-            ([alc_outer, -bay_half - 0.5], [9.5, bay_half + 0.5]),
-        ];
-        for (mn, mx) in wall_boxes {
-            push_circle_out_of_aabb_xz(&mut x, &mut z, mn[0], mx[0], mn[1], mx[1], radius);
-        }
-
-        // Protruding room-facing pilasters flanking the 3 bays on all 4 walls (matches gen_chamber_floor_glb)
-        for &px in &[-6.78f32, -2.4, 2.4, 6.78] {
-            let hw = if px.abs() > 6.0 { 0.22 } else { 0.24 };
-            // North & South wall pilasters
-            push_circle_out_of_aabb_xz(&mut x, &mut z, px - hw, px + hw, -7.0, -6.56, radius);
-            push_circle_out_of_aabb_xz(&mut x, &mut z, px - hw, px + hw, 6.56, 7.0, radius);
-            // West & East wall pilasters
-            push_circle_out_of_aabb_xz(&mut x, &mut z, -7.0, -6.56, px - hw, px + hw, radius);
-            push_circle_out_of_aabb_xz(&mut x, &mut z, 6.56, 7.0, px - hw, px + hw, radius);
-        }
-
         let mut floor_y = 0.0f32;
-        // Alcove raised dais step (+0.08m)
-        if z < -wall_half || x < -wall_half || x > wall_half {
-            floor_y = floor_y.max(0.08);
+
+        if sanctuary_alcoves {
+            let wall_half = 7.0f32;
+            let alc_outer = 8.25f32;
+            let bay_half = 2.016f32;
+
+            // Solid perimeter wall & alcove AABBs with smooth Euclidean corner push-out (no teleport snaps)
+            let wall_boxes: [([f32; 2], [f32; 2]); 10] = [
+                // Solid South wall behind sealed stone door
+                ([-9.5, wall_half], [9.5, 9.5]),
+                // North wall left/right flanks + alcove back wall
+                ([-9.5, -9.5], [-bay_half, -wall_half]),
+                ([bay_half, -9.5], [9.5, -wall_half]),
+                ([-bay_half - 0.5, -9.5], [bay_half + 0.5, -alc_outer]),
+                // West wall north/south flanks + alcove back wall
+                ([-9.5, -9.5], [-wall_half, -bay_half]),
+                ([-9.5, bay_half], [-wall_half, 9.5]),
+                ([-9.5, -bay_half - 0.5], [-alc_outer, bay_half + 0.5]),
+                // East wall north/south flanks + alcove back wall
+                ([wall_half, -9.5], [9.5, -bay_half]),
+                ([wall_half, bay_half], [9.5, 9.5]),
+                ([alc_outer, -bay_half - 0.5], [9.5, bay_half + 0.5]),
+            ];
+            for (mn, mx) in wall_boxes {
+                push_circle_out_of_aabb_xz(&mut x, &mut z, mn[0], mx[0], mn[1], mx[1], radius);
+            }
+
+            // Protruding room-facing pilasters flanking the 3 bays on all 4 walls (matches gen_chamber_floor_glb)
+            for &px in &[-6.78f32, -2.4, 2.4, 6.78] {
+                let hw = if px.abs() > 6.0 { 0.22 } else { 0.24 };
+                // North & South wall pilasters
+                push_circle_out_of_aabb_xz(&mut x, &mut z, px - hw, px + hw, -7.0, -6.56, radius);
+                push_circle_out_of_aabb_xz(&mut x, &mut z, px - hw, px + hw, 6.56, 7.0, radius);
+                // West & East wall pilasters
+                push_circle_out_of_aabb_xz(&mut x, &mut z, -7.0, -6.56, px - hw, px + hw, radius);
+                push_circle_out_of_aabb_xz(&mut x, &mut z, 6.56, 7.0, px - hw, px + hw, radius);
+            }
+
+            // Alcove raised dais step (+0.08m)
+            if z < -wall_half || x < -wall_half || x > wall_half {
+                floor_y = floor_y.max(0.08);
+            }
+        } else {
+            let hx = (bounds_m[0] * 0.5 - radius).max(0.5);
+            let hz = (bounds_m[2] * 0.5 - radius).max(0.5);
+            x = x.clamp(-hx, hx);
+            z = z.clamp(-hz, hz);
         }
         // Pool basin & coping rim
         if let Some(wp) = water_pool {
@@ -2316,8 +2342,11 @@ impl XpbdWorld {
         let obstacles = self.static_obstacles.clone();
         let pool = self.water_pool.clone();
 
+        let bounds_m = self.bounds_m;
+        let sanctuary_alcoves = self.sanctuary_alcoves;
+
         let support_at = |x: f32, z: f32, y_pt: f32| -> f32 {
-            let mut fy: f32 = if z < -7.0 || x < -7.0 || x > 7.0 { 0.08 } else { 0.0 };
+            let mut fy: f32 = if sanctuary_alcoves && (z < -7.0 || x < -7.0 || x > 7.0) { 0.08 } else { 0.0 };
             if let Some(wp) = &pool {
                 let dx = (x - wp.center[0]).abs();
                 let dz = (z - wp.center[2]).abs();
@@ -2365,7 +2394,9 @@ impl XpbdWorld {
                 XpbdShape::RoundCushion { half_thickness, .. } => half_thickness.max(0.08),
             };
             let ([cx, cz], _) = Self::clamp_chamber_walkable_raw(
+                bounds_m,
                 pool.as_ref(),
+                sanctuary_alcoves,
                 &obstacles,
                 [b.pos[0], b.pos[2]],
                 b.pos[1] - r,

@@ -11,7 +11,7 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
 - **Two-tier plugins (immutable source + writable user layer):**
   - `packages/oasis/plugins/{core.oesm,sanctuary.oesp}` are git-tracked base plugins (`loadorder.yaml`: `core.oesm` -> `sanctuary.oesp`). Never write runtime edits into `packages/`.
   - `data/oasis/plugins/<active_plugin>/` overlays `packages/oasis/plugins/` at runtime (with an optional `data/oasis/plugins/loadorder.yaml`). All non-destructive Form overrides, new Forms, `.glb` uploads, and `.blend` exports write strictly under `data/oasis/plugins/<active_plugin>/`.
-- **Direct Blender-compatible `.glb` assets (no YAML translation):**
+- **Direct Blender-compatible `.glb` assets:**
   - **Meshes:** `meshes/**/*.glb` (`mesh_path`)
   - **Skeleton:** `meshes/actors/humanoid/skeleton.glb` (`core:actor_skeleton_humanoid`)
   - **Animations:** `animations/<clip_name>.glb` (`clip_path` on `Animation` Forms) loaded natively by Rust (`oasis-core`/`oasis-game`), Python (`anim_io.py`), Blender, and the WebGPU preview (`glbLoader.js`).
@@ -29,10 +29,10 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
 - **Direct Base Master Edits:** Only when asked to permanently modify base plugins (`core.oesm`, `sanctuary.oesp`), edit `defining_file` directly, then run `python -m oasis.cli compile && python -m oasis.cli headless-smoke --ticks 60`.
 
 ## 3. Architecture & Source Map
-- **Plugins & Material Table (`packages/oasis/plugins/`):**
-  - `core.oesm/elements.yaml`: Material & shader primitive table (density, thermal phase `melt_c`, base albedo, roughness, subsurface, thin-film iridescence, luminescence) driving procedural shading across meshes without resource budgets or scarcity caps.
+- **Plugins & Conservation (`packages/oasis/plugins/`):**
+  - `core.oesm/elements.yaml`: Closed periodic-table element budgets (`H2O`, `CaCO3`, `SiO2`, `Fe`, `Cu`, `C`, `Au`, `N2`, `O2`, `Ex`). Every `Item` part's `material_mg` draws from planetary `ResourcePoolDef` pools (`delta_mg == 0` invariant).
 - **Rust Workspace (`packages/oasis/engine/crates/`):**
-  - `oasis-core`: Record schemas (`records.rs`), binary `.opak` codec (`opak.rs`), skeletal GLB loader & procedural arm/pose layers (`skeleton.rs`), procedural `.glb` generators (`mesh_gen.rs`), element table (`elements.rs`), XPBD (`xpbd.rs`).
+  - `oasis-core`: Record schemas (`records.rs`), binary `.opak` codec (`opak.rs`), skeletal GLB loader & procedural arm/pose layers (`skeleton.rs`), procedural `.glb` generators (`mesh_gen.rs`), conservation (`pools.rs`), XPBD (`xpbd.rs`).
   - `forge-pack`: CLI compiler/validator/asset generator (`validate`, `build`, `inspect`, `init-assets`).
   - `oasis-sim` & `oasis-mcp`: Headless tick runner and MCP binary.
   - `oasis-game`: Standalone `winit` + `wgpu` 3D game (`camera.rs`, `game_state.rs`, `input.rs`, `renderer.rs`, `selection.rs`, `tween_ui.rs`, `behavior.rs`, `shaders/world.wgsl`).
@@ -47,8 +47,7 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
 - **`Actor`**: `display_name`, `program_id`, `skeleton_path` (`meshes/actors/humanoid/skeleton.glb`), `height_m`, `body_morphs` (`{Petite: 0.2, Athletic: 0.6}`), `body_meshes`, `Packages`, `stats`, `starting_Loadout`.
 - **`Light`**: `light_kind`, `color_rgb`, `lumen_fade`, `radius_m`, `emit_offset`, `heat_temp_k`.
 
-## 5. Build & Verification Traps
-- **`forge-pack` path trap:** Running from `packages/oasis/engine` makes `../../plugins` wrong; always pass `packages/oasis/plugins/loadorder.yaml` (file path, not dir) to `forge-pack`.
-- **Rust workspace build:** Always run `cargo build --workspace` (not `-p` alone) and verify binary timestamps.
-- **Compile & smoke test:** `.venv/bin/python -m oasis.cli compile && .venv/bin/python -m oasis.cli headless-smoke --ticks 60`
-- **Targeted tests:** Frontend: `node --test --test-reporter=tap tests/oasis/*.test.js` (run `node scripts/buildWeb.js` after editing `packages/*/web/`). Python: `.venv/bin/python -m pytest <test_file> -q` (run single files so mock-DOM globals do not collide).
+## 5. Build & Verification Commands
+- **Rust tests & release build:** `cd packages/oasis/engine && cargo test --workspace` / `cargo build --release --workspace` (on Windows, move aside running `oasis-game.exe` first).
+- **Compile & smoke test:** `python -m oasis.cli compile && python -m oasis.cli headless-smoke --ticks 60`
+- **Backend & frontend tests:** `python -m pytest tests/oasis/ -q` and `node --test --test-reporter=tap tests/oasis/*.test.js` (run `node scripts/buildWeb.js` after editing `packages/*/web/`).

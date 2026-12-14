@@ -2573,8 +2573,8 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
       });
     }
     if (u.includes('/api/codex/entries/codex%3Aprogram_card%3A')) {
-      if (opts?.method === 'PUT') {
-        return new Response(JSON.stringify({ ok: true, entry: JSON.parse(opts.body) }), {
+      if (init?.method === 'PUT') {
+        return new Response(JSON.stringify({ ok: true, entry: JSON.parse(init.body) }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });

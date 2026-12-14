@@ -679,6 +679,12 @@ def update_program_palette():
         from sanctuary.core.mood_inversion import get_program_mood_metadata
         mood_meta = get_program_mood_metadata(program_id)
 
+        try:
+            from shell.codex.adapters import sync_program_card_to_codex
+            sync_program_card_to_codex(program_id)
+        except Exception:
+            pass
+
         return jsonify({
             'status': 'success',
             'program_id': program_id,
@@ -981,9 +987,9 @@ def rename_program():
                     st.runner.program_id = new_id
             st.broadcast_status()
             try:
-                from shell.codex.adapters import sync_program_card_to_codex
+                from shell.codex.adapters import rename_program_codex_data
 
-                sync_program_card_to_codex(new_id)
+                rename_program_codex_data(program_id, new_id, new_name)
             except Exception:
                 pass
             
@@ -1913,7 +1919,9 @@ def finalize_imported_program(program_path, program_id, card_json):
             "sad": f"{program_id.title()} is now empathetic and gentle."
         }
 
-    colors = card_json.pop("_colors", None) or card_json.pop("colors", None) or {}
+    colors = card_json.pop("_colors", None) or card_json.pop("colors", None)
+    if not isinstance(colors, dict):
+        colors = {}
     main_color = normalize_hex_color(colors.get("main_color"))
 
     # Write inversion.json
@@ -1928,9 +1936,17 @@ def finalize_imported_program(program_path, program_id, card_json):
     os.makedirs(os.path.join(program_path, 'portraits'), exist_ok=True)
 
     # Stamp program_id into the sanctuary extension
-    if card_json.get("data"):
-        exts = card_json["data"].setdefault("extensions", {})
-        exts.setdefault("sanctuary", {})["program_id"] = program_id
+    data_obj = card_json.get("data")
+    if isinstance(data_obj, dict):
+        exts = data_obj.get("extensions")
+        if not isinstance(exts, dict):
+            exts = {}
+            data_obj["extensions"] = exts
+        sanc_ext = exts.get("sanctuary")
+        if not isinstance(sanc_ext, dict):
+            sanc_ext = {}
+            exts["sanctuary"] = sanc_ext
+        sanc_ext["program_id"] = program_id
     else:
         # Flat format compatibility
         card_json["program_id"] = program_id
@@ -2128,61 +2144,85 @@ def import_tavern_program():
 
         # --- Convert to chara_card_v3 (bypass LLM — use the card data directly) ---
         spec = chara.get('spec', '')
-        if spec == 'chara_card_v3':
-            # Already v3 — use verbatim
-            card_v3 = chara
-            if not isinstance(card_v3.get('data'), dict):
-                card_v3['data'] = {}
-            data_block = card_v3['data']
+        raw_data = chara.get('data') if isinstance(chara.get('data'), dict) and chara.get('data') else chara
+        if not isinstance(raw_data, dict):
+            raw_data = {}
+        def _pick(field, default):
+            val = raw_data.get(field)
+            if val is None or val == "":
+                val = chara.get(field)
+            return default if val is None else val
+
+        raw_exts = _pick("extensions", {})
+        exts_dict = dict(raw_exts) if isinstance(raw_exts, dict) else {}
+        raw_sanc = exts_dict.get("sanctuary")
+        sanc_dict = dict(raw_sanc) if isinstance(raw_sanc, dict) else {}
+        exts_dict["sanctuary"] = sanc_dict
+
+        if spec == 'chara_card_v3' and isinstance(chara.get('data'), dict) and chara.get('data'):
+            # Already v3 — normalize nested extensions defensively
+            card_v3 = dict(chara)
+            data_block = dict(chara['data'])
+            data_block["extensions"] = exts_dict
+            card_v3['data'] = data_block
         else:
             # v1 / v2 flat or wrapped — normalise to v3
-            data_block = chara.get('data', chara)
+            tags_val = _pick("tags", [])
+            alt_greetings = _pick("alternate_greetings", [])
             card_v3 = {
                 "spec": "chara_card_v3",
                 "spec_version": "3.0",
                 "data": {
-                    "name": data_block.get("name", "Program"),
-                    "description": data_block.get("description", ""),
-                    "personality": data_block.get("personality", ""),
-                    "scenario": data_block.get("scenario", ""),
-                    "first_mes": data_block.get("first_mes", ""),
-                    "mes_example": data_block.get("mes_example", ""),
-                    "system_prompt": data_block.get("system_prompt", ""),
-                    "post_history_instructions": data_block.get("post_history_instructions", ""),
-                    "creator_notes": data_block.get("creator_notes", ""),
-                    "tags": data_block.get("tags", []),
-                    "creator": data_block.get("creator", ""),
-                    "character_version": data_block.get("character_version", "1.0"),
-                    "alternate_greetings": data_block.get("alternate_greetings", []),
-                    "character_book": data_block.get("character_book"),
-                    "extensions": data_block.get("extensions", {}),
+                    "name": _pick("name", "Program"),
+                    "description": _pick("description", ""),
+                    "personality": _pick("personality", ""),
+                    "scenario": _pick("scenario", ""),
+                    "first_mes": _pick("first_mes", ""),
+                    "mes_example": _pick("mes_example", ""),
+                    "system_prompt": _pick("system_prompt", ""),
+                    "post_history_instructions": _pick("post_history_instructions", ""),
+                    "creator_notes": _pick("creator_notes", ""),
+                    "tags": tags_val if isinstance(tags_val, list) else [],
+                    "creator": _pick("creator", ""),
+                    "character_version": _pick("character_version", "1.0"),
+                    "alternate_greetings": alt_greetings if isinstance(alt_greetings, list) else [],
+                    "character_book": _pick("character_book", None),
+                    "extensions": exts_dict,
                 }
             }
-            # Remove None character_book
             if card_v3["data"]["character_book"] is None:
                 del card_v3["data"]["character_book"]
 
-        name = card_v3["data"].get("name", "Program").strip()
+        name = str(card_v3["data"].get("name") or "Program").strip() or "Program"
         program_id = re.sub(r'[^a-zA-Z0-9_\-]', '', name).lower() or ("program_" + str(int(time.time())))
         program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         if os.path.exists(program_path):
             return jsonify({'error': f"Program folder '{program_id}' already exists"}), 400
 
         # Ensure sanctuary extension block
-        exts = card_v3["data"].setdefault("extensions", {})
-        sanctuary = exts.setdefault("sanctuary", {})
+        exts = card_v3["data"].get("extensions")
+        if not isinstance(exts, dict):
+            exts = {}
+            card_v3["data"]["extensions"] = exts
+        sanctuary = exts.get("sanctuary")
+        if not isinstance(sanctuary, dict):
+            sanctuary = {}
+            exts["sanctuary"] = sanctuary
         sanctuary["program_id"] = program_id
-        if "image_details" not in sanctuary:
+        if not isinstance(sanctuary.get("image_details"), dict):
             sanctuary["image_details"] = {"positive": "", "negative": ""}
 
         # Derive inversion and color from existing extensions or use defaults
-        inversion = sanctuary.pop("inversion", None) or card_v3.pop("_inversion", None) or {
+        raw_inv = sanctuary.pop("inversion", None) or card_v3.pop("_inversion", None)
+        inversion = raw_inv if isinstance(raw_inv, dict) and raw_inv else {
             "intimate": f"{name} is now deeply affectionate and tender.",
             "excited": f"{name} is now playful and energetic.",
             "intense": f"{name} is now focused and direct.",
             "sad": f"{name} is now empathetic and gentle."
         }
-        main_color = normalize_hex_color(sanctuary.pop("main_color", None) or card_v3.pop("_colors", {}).get("main_color", None))
+        raw_colors = card_v3.pop("_colors", None)
+        colors_dict = raw_colors if isinstance(raw_colors, dict) else {}
+        main_color = normalize_hex_color(sanctuary.pop("main_color", None) or colors_dict.get("main_color", None))
 
         card_v3["_inversion"] = inversion
         card_v3["_colors"] = {"main_color": main_color}

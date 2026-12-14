@@ -2,7 +2,9 @@ pub mod monsters;
 pub mod navigation;
 pub mod script_vm;
 
-pub use monsters::{MonsterHitResult, MonsterRecipeDef, MonsterRuntime};
+pub use monsters::{
+    CompanionMode, MonsterHitResult, MonsterRecipeDef, MonsterRuntime, PartyCompanionSlot,
+};
 pub use navigation::{
     has_line_of_sight, pick_roam_point, plan_foot_route, CollisionMap, MoveGait,
 };
@@ -572,6 +574,8 @@ pub struct WorldSnapshot {
     pub entities: Vec<SimEntity>,
     pub shader_features: Vec<ShaderFeatureState>,
     pub recent_events: Vec<SimEvent>,
+    #[serde(default)]
+    pub player_party: Vec<PartyCompanionSlot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -582,6 +586,8 @@ pub struct HeadlessRunReport {
     pub entity_count: usize,
     pub recent_events: Vec<SimEvent>,
     pub final_actors: Vec<SimEntity>,
+    #[serde(default)]
+    pub player_party: Vec<PartyCompanionSlot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -590,6 +596,8 @@ pub struct ActorPerception {
     pub actor: SimEntity,
     pub nearby_entities: Vec<NearbyEntityInfo>,
     pub water_pool: Option<WaterPoolSpec>,
+    #[serde(default)]
+    pub player_party: Vec<PartyCompanionSlot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -673,6 +681,7 @@ pub struct SimWorld {
     pub player_trail: VecDeque<[f32; 3]>,
     pub monster_recipes: BTreeMap<String, MonsterRecipeDef>,
     pub monsters: BTreeMap<String, MonsterRuntime>,
+    pub player_party: Vec<PartyCompanionSlot>,
     pub wild_spawn_timer_s: f32,
     pub next_monster_uid: u32,
     pub player_hp: f32,
@@ -967,9 +976,20 @@ impl SimWorld {
     pub fn from_archive(archive: &OpakArchive, cell_id: &str, seed: u64) -> Result<Self, String> {
         let elements = archive.payload.elements.clone();
 
-        let cell_rec = archive
-            .lookup(cell_id)
-            .ok_or_else(|| format!("Cell '{cell_id}' not found in .opak archive"))?;
+        let cell_rec = match archive.lookup(cell_id) {
+            Some(rec) => rec,
+            None if cell_id == "sanctuary:cell_sanctuary_pool" => archive
+                .payload
+                .records
+                .iter()
+                .find(|r| {
+                    !r.deleted
+                        && !r.disabled
+                        && r.record_type == oasis_core::records::RecordType::Cell
+                })
+                .ok_or_else(|| format!("Cell '{cell_id}' not found in .opak archive"))?,
+            None => return Err(format!("Cell '{cell_id}' not found in .opak archive")),
+        };
 
         let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, mut placed_refs, root_linked_cells, root_origin_m) =
             match &cell_rec.data {
@@ -1806,8 +1826,17 @@ impl SimWorld {
                 accent_hex,
                 description,
                 parts,
+                data_path,
+                companion_slot,
+                companion_level,
+                tags,
+                traits,
+                stats,
+                actions,
+                ..
             } = &rec.data
             {
+                let custom_data = archive.payload.entity_data.get(&rec.editor_id).cloned();
                 monster_recipes.insert(
                     rec.editor_id.clone(),
                     MonsterRecipeDef::from_record(
@@ -1827,6 +1856,14 @@ impl SimWorld {
                         parts,
                         &elements,
                         ambient_temp_k,
+                        data_path.clone(),
+                        *companion_slot,
+                        *companion_level,
+                        tags.clone(),
+                        traits.clone(),
+                        stats.clone(),
+                        actions.clone(),
+                        custom_data,
                     ),
                 );
             }
@@ -1917,6 +1954,7 @@ impl SimWorld {
             player_trail: VecDeque::with_capacity(32),
             monster_recipes,
             monsters: BTreeMap::new(),
+            player_party: Vec::new(),
             wild_spawn_timer_s: 300.0,
             next_monster_uid: 0,
             player_hp: 100.0,
@@ -1930,6 +1968,54 @@ impl SimWorld {
             player_mp_regen_delay_s: 0.0,
             player_block_mitigation: 0.0,
         };
+        let mut companions: Vec<MonsterRecipeDef> = world
+            .monster_recipes
+            .values()
+            .filter(|r| r.companion_slot.is_some())
+            .cloned()
+            .collect();
+        companions.sort_by(|a, b| {
+            a.companion_slot
+                .unwrap_or(u8::MAX)
+                .cmp(&b.companion_slot.unwrap_or(u8::MAX))
+                .then_with(|| a.editor_id.cmp(&b.editor_id))
+        });
+        for recipe in companions {
+            let slot = recipe.companion_slot.unwrap_or(1);
+            let raw_id = strip_plugin_prefix(&recipe.editor_id);
+            let unit_id: String = raw_id
+                .strip_prefix("monster_")
+                .unwrap_or(&raw_id)
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let display_name = recipe.display_name.clone();
+            world.player_party.push(PartyCompanionSlot {
+                slot,
+                monster_editor_id: recipe.editor_id,
+                unit_id,
+                display_name,
+                level: recipe.companion_level,
+                tags: recipe.tags,
+                traits: recipe.traits,
+                stats: recipe.stats,
+                hp: recipe.max_hp,
+                max_hp: recipe.max_hp,
+                actions: recipe.actions,
+                summoned_ref_id: None,
+                companion_mode: CompanionMode::Follow,
+                custom_data: recipe.custom_data,
+            });
+        }
+        if !world.player_party.is_empty() {
+            let _ = world.summon_party_companion(0);
+        }
         Ok(world)
     }
 
@@ -2502,6 +2588,7 @@ impl SimWorld {
             actor,
             nearby_entities,
             water_pool: self.cell.water_pool.clone(),
+            player_party: self.player_party.clone(),
         })
     }
 
@@ -2514,6 +2601,7 @@ impl SimWorld {
             entities: self.entities.clone(),
             shader_features: self.shader_features.clone(),
             recent_events: self.events.iter().rev().take(20).cloned().collect(),
+            player_party: self.player_party.clone(),
         }
     }
 }
@@ -2544,6 +2632,7 @@ pub fn run_headless_sim(
         entity_count: world.entities.len(),
         recent_events: world.events.iter().rev().take(25).cloned().collect(),
         final_actors,
+        player_party: world.player_party.clone(),
     })
 }
 

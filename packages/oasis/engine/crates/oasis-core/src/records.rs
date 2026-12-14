@@ -1058,6 +1058,22 @@ pub enum ResolvedRecordData {
         accent_hex: String,
         description: String,
         parts: BTreeMap<String, PartComposition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        companion_slot: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        companion_level: Option<u16>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        traits: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        stats: BTreeMap<String, i64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scripts: Vec<crate::scripts::ScriptAttachment>,
     },
     Light {
         #[serde(default, skip_serializing_if = "Option::is_none")]

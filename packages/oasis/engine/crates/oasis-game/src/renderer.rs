@@ -636,6 +636,35 @@ impl GameRenderer {
         }
 
         let mut actor_skin_bgs = BTreeMap::new();
+        for (vpath, tview) in &uploaded_views {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(vpath),
+                layout: &skin_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(tview),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&neutral_norm),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&neutral_sss),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&neutral_emissive),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&tex_sampler),
+                    },
+                ],
+            });
+            actor_skin_bgs.insert(vpath.clone(), bg);
+        }
         for ent in &session.world.entities {
             let has_maps = ent.kind == "Actor"
                 || ent.diffuse_map.is_some()
@@ -1583,10 +1612,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
         let cam_head_pos = session.camera_head_pos();
 
-        let (eye, target) = session.camera.compute_eye_and_target(
-            cam_head_pos,
-            session.world.cell.bounds_m[0] * 0.5,
-        );
+        let (eye, target) = session
+            .camera
+            .compute_eye_and_target_in_bounds(cam_head_pos, session.world.cell.bounds_m);
         let proj = mat4_reverse_z_perspective(
             session.camera.fov_deg.to_radians(),
             self.config.width as f32 / self.config.height.max(1) as f32,
@@ -1858,13 +1886,13 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     }
                     let is_head_part = matches!(
                         part_name.as_str(),
-                        "head" | "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair" | "ears"
+                        "head" | "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair" | "ears" | "cap" | "hat"
                     );
                     let part_spec = ent.actor_parts.get(part_name).or_else(|| {
                         if is_head_part
                             && !matches!(
                                 part_name.as_str(),
-                                "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair"
+                                "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair" | "cap" | "hat"
                             )
                         {
                             ent.actor_parts.get("body")
@@ -2207,7 +2235,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         mesh_key: Some(mpath.clone()),
                         inst_idx: idx,
                         skin_ref_id: if has_custom_maps {
-                            Some(ent.ref_id.clone())
+                            if self.actor_skin_bgs.contains_key(&ent.ref_id) {
+                                Some(ent.ref_id.clone())
+                            } else {
+                                ent.diffuse_map.clone()
+                            }
                         } else {
                             None
                         },

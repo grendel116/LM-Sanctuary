@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_paddle_tread
-data:
-  clip_name: paddle_tread
-  category: Swimming
-  duration_s: 2.8986
-  looping: true
-  full_body: true
-  clip_path: animations/paddle_tread.glb

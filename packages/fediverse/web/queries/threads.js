@@ -221,10 +221,7 @@ function isReachableThreadsMediaUrl(url) {
 }
 
 function sleep(ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t?.unref?.();
-  });
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**

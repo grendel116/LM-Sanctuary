@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_paddle_bwd
-data:
-  clip_name: paddle_bwd
-  category: Swimming
-  duration_s: 1.4035
-  looping: true
-  full_body: true
-  clip_path: animations/paddle_bwd.glb

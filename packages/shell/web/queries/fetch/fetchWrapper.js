@@ -11,13 +11,25 @@ function isMultipartOrBinaryBody(value) {
 }
 
 function buildCompositeSignal(callerSignal, timeoutMs) {
-  const timeoutSignal = Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? AbortSignal.timeout(timeoutMs)
-    : null;
+  let timeoutId = null;
+  let timeoutSignal = null;
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const timeoutController = new AbortController();
+    timeoutSignal = timeoutController.signal;
+    timeoutId = setTimeout(() => {
+      timeoutController.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    }, timeoutMs);
+  }
+  const cleanup = () => {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
   const signals = [callerSignal, timeoutSignal].filter(Boolean);
-  if (signals.length === 0) return undefined;
-  if (signals.length === 1) return signals[0];
-  return AbortSignal.any(signals);
+  if (signals.length === 0) return { signal: undefined, cleanup };
+  if (signals.length === 1) return { signal: signals[0], cleanup };
+  return { signal: AbortSignal.any(signals), cleanup };
 }
 
 const THREADS_REFRESH_TOO_SOON_MSG =
@@ -199,7 +211,7 @@ export async function fetchWrapper(url, options = {}) {
     init.body = reqBody;
   }
 
-  const mergedSignal = buildCompositeSignal(signal, timeoutMs);
+  const { signal: mergedSignal, cleanup } = buildCompositeSignal(signal, timeoutMs);
   if (mergedSignal) {
     init.signal = mergedSignal;
   }
@@ -236,6 +248,7 @@ export async function fetchWrapper(url, options = {}) {
   try {
     res = await fetchImpl(url, init);
   } catch (err) {
+    cleanup();
     if (err instanceof FetchError) {
       throw err;
     }
@@ -251,6 +264,8 @@ export async function fetchWrapper(url, options = {}) {
       isAborted,
     });
   }
+
+  cleanup();
 
   if (!res.ok) {
     const errorBody = await parseErrorBody(res);

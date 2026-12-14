@@ -26,7 +26,7 @@ export const TREE_GROUPS = [
   {
     id: 'World',
     label: 'World',
-    children: ['Cell', 'Weather', 'Grade', 'Wind'],
+    children: ['Cell', 'Map', 'Weather', 'Grade', 'Wind', 'Article', 'Board'],
   },
   {
     id: 'Effects',
@@ -67,6 +67,9 @@ export const CREATE_CATEGORIES = [
   'Grade',
   'Wind',
   'Shader',
+  'Map',
+  'Article',
+  'Board',
 ];
 
 const f = (key, type, doc, opts = {}) => ({ key, type, doc, ...opts });

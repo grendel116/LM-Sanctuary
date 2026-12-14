@@ -4,7 +4,7 @@ editor_id: core:anim_sit_poolside
 data:
   clip_name: sit_poolside
   category: Posture & Idle
-  duration_s: 3.0
+  duration_s: 3.2
   looping: true
   full_body: true
   clip_path: animations/sit_poolside.glb

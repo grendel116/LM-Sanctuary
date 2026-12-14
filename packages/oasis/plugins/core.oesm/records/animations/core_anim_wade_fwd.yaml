@@ -4,7 +4,7 @@ editor_id: core:anim_wade_fwd
 data:
   clip_name: wade_fwd
   category: Locomotion
-  duration_s: 1.2
+  duration_s: 1.626
   looping: true
   full_body: true
   clip_path: animations/wade_fwd.glb

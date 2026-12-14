@@ -901,7 +901,7 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
         write_if_changed_atomic(&p, &bytes)?;
     }
 
-    let sebile_tex = plugins_dir.join("sanctuary.oesp/textures/actors/sebile");
+    let sebile_tex = plugins_dir.join("core.oesm/textures/actors/sebile");
     fs::create_dir_all(&sebile_tex)
         .map_err(|e| format!("Failed creating {}: {e}", sebile_tex.display()))?;
     write_if_changed_atomic(

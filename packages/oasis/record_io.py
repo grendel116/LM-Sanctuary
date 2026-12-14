@@ -7,10 +7,13 @@ import re
 RECORD_FOLDERS = {
     "Actor": "actors",
     "Animation": "animations",
+    "Article": "articles",
+    "Board": "boards",
     "Cell": "cells",
     "Grade": "grades",
     "Item": "items",
     "Light": "lights",
+    "Map": "maps",
     "Monster": "monsters",
     "Object": "objects",
     "Particle": "particles",

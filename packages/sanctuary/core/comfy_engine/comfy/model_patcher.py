@@ -1299,8 +1299,9 @@ class ModelPatcher:
         self.model_patches_to(self.offload_device)
         if unpatch_all:
             self.unpatch_model(self.offload_device, unpatch_weights=unpatch_all)
-        for callback in self.get_all_callbacks(CallbacksMP.ON_DETACH):
-            callback(self, unpatch_all)
+        if CallbacksMP is not None:
+            for callback in self.get_all_callbacks(CallbacksMP.ON_DETACH):
+                callback(self, unpatch_all)
         return self.model
 
     def current_loaded_device(self):
@@ -1315,8 +1316,9 @@ class ModelPatcher:
         self.clean_hooks()
         if hasattr(self.model, "current_patcher"):
             self.model.current_patcher = None
-        for callback in self.get_all_callbacks(CallbacksMP.ON_CLEANUP):
-            callback(self)
+        if CallbacksMP is not None:
+            for callback in self.get_all_callbacks(CallbacksMP.ON_CLEANUP):
+                callback(self)
 
     def add_callback(self, call_type: str, callback: Callable):
         self.add_callback_with_key(call_type, None, callback)

@@ -374,7 +374,7 @@ export async function completeMatrixOidcFlow({ pending, code }) {
       handle: profile.userId,
       acct: profile.userId,
       displayName: profile.displayName || profile.userId,
-      avatar: '',
+      avatar: profile.avatarMxc || '',
       userId: profile.userId,
     },
     secrets: {
@@ -412,7 +412,7 @@ export async function loginMatrixWithSecret({ homeserverInput, secret }) {
           handle: profile.userId,
           acct: profile.userId,
           displayName: profile.displayName || profile.userId,
-          avatar: '',
+          avatar: profile.avatarMxc || '',
           userId: profile.userId,
         },
         secrets: {
@@ -452,7 +452,7 @@ export async function loginMatrixWithSecret({ homeserverInput, secret }) {
         handle: profile.userId,
         acct: profile.userId,
         displayName: profile.displayName || profile.userId,
-        avatar: '',
+        avatar: profile.avatarMxc || '',
         userId: profile.userId,
       },
       secrets: {
@@ -476,7 +476,7 @@ export async function loginMatrixWithSecret({ homeserverInput, secret }) {
             handle: profile.userId,
             acct: profile.userId,
             displayName: profile.displayName || profile.userId,
-            avatar: '',
+            avatar: profile.avatarMxc || '',
             userId: profile.userId,
           },
           secrets: {
@@ -565,20 +565,27 @@ export async function listMatrixConversations({
     const isSpace = createEv?.content?.type === 'm.space';
     const nameEv = stateEvents.find((e) => e?.type === 'm.room.name');
     const aliasEv = stateEvents.find((e) => e?.type === 'm.room.canonical_alias');
+    const roomAvatarEv = stateEvents.find((e) => e?.type === 'm.room.avatar' && e.content?.url);
     const memberEv = stateEvents.find(
       (e) => e?.type === 'm.room.member' && e.state_key === userId && e.sender && e.sender !== userId
     );
     const inviter = memberEv?.sender || directRoomToPeer.get(roomId) || '';
+    const inviterMemberEv = inviter
+      ? stateEvents.find((e) => e?.type === 'm.room.member' && e.state_key === inviter && e.content?.avatar_url)
+      : null;
     const roomName = String(nameEv?.content?.name || '').trim();
     const alias = String(aliasEv?.content?.alias || '').trim();
     const label = roomName || alias || inviter || roomId;
+    const avatar = String(
+      roomAvatarEv?.content?.url || memberEv?.content?.avatar_url || inviterMemberEv?.content?.avatar_url || ''
+    ).trim();
 
     convos.push({
       id: roomId,
       network: 'matrix',
       displayName: isSpace ? `${label} (Space)` : label,
       handle: alias || inviter || roomId,
-      avatar: '',
+      avatar,
       snippet: isSpace
         ? 'Space invitation — accept to see cooperative rooms'
         : (inviter ? `Invited by ${inviter}` : 'Room invitation'),
@@ -623,6 +630,7 @@ export async function listMatrixConversations({
       || (joinObj?.timeline?.events || []).some((e) => e?.type === 'm.room.encrypted');
     const nameEv = stateEvents.find((e) => e?.type === 'm.room.name' && e.content?.name);
     const aliasEv = stateEvents.find((e) => e?.type === 'm.room.canonical_alias' && e.content?.alias);
+    const roomAvatarEv = stateEvents.find((e) => e?.type === 'm.room.avatar' && e.content?.url);
 
     let peerMxid = directRoomToPeer.get(roomId) || '';
     const memberEvents = stateEvents.filter(
@@ -635,12 +643,15 @@ export async function listMatrixConversations({
     }
     const peerEvent = peerMxid ? memberEvents.find((e) => e.state_key === peerMxid) : null;
     const peerDisplayName = String(peerEvent?.content?.displayname || '').trim();
+    const peerAvatar = String(peerEvent?.content?.avatar_url || '').trim();
+    const roomAvatar = String(roomAvatarEv?.content?.url || '').trim();
 
     const roomName = String(nameEv?.content?.name || '').trim();
     const roomAlias = String(aliasEv?.content?.alias || '').trim();
     const isDirect = Boolean(peerMxid && !roomName);
     const displayName = roomName || peerDisplayName || roomAlias || peerMxid || roomId;
     const handle = isDirect ? peerMxid : (roomAlias || roomId);
+    const avatar = isDirect ? (peerAvatar || roomAvatar) : (roomAvatar || peerAvatar);
 
     const { snippet, ts } = summarizeTimelineSnippet(joinObj?.timeline?.events || [], userId);
     const unreadCount = Number(joinObj?.unread_notifications?.notification_count || 0);
@@ -650,7 +661,7 @@ export async function listMatrixConversations({
       network: 'matrix',
       displayName,
       handle,
-      avatar: '',
+      avatar,
       snippet: snippet || (encrypted ? 'Encrypted room' : (isDirect ? 'Direct Matrix chat' : 'Matrix room')),
       unread: unreadCount > 0,
       unreadCount,
@@ -706,7 +717,7 @@ export async function listMatrixConversations({
           network: 'matrix',
           displayName: name,
           handle: alias || rid,
-          avatar: '',
+          avatar: String(r?.avatar_url || '').trim(),
           snippet: topic
             ? `${prefix}${topic}`.slice(0, 140)
             : `${prefix}${members > 0 ? `${members} members · ` : ''}Tap to join channel`,
@@ -776,6 +787,7 @@ export async function fetchMatrixMediaBlobUrl({
 export async function getMatrixRoomMessages({
   homeserverUrl,
   roomId,
+  ownUserId = '',
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
@@ -784,18 +796,87 @@ export async function getMatrixRoomMessages({
   limit = 50,
 }) {
   const encRoom = encodeURIComponent(roomId);
-  const res = await matrixAuthedRequest(
-    `/_matrix/client/v3/rooms/${encRoom}/messages?dir=b&limit=${Number(limit) || 50}`,
-    {
-      homeserverUrl,
-      accessToken,
-      refreshToken,
-      tokenEndpoint,
-      clientId,
-      onSessionRefreshed,
+  const authOpts = {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+  };
+  const [res, membersRes] = await Promise.all([
+    matrixAuthedRequest(
+      `/_matrix/client/v3/rooms/${encRoom}/messages?dir=b&limit=${Number(limit) || 50}`,
+      authOpts
+    ),
+    matrixAuthedRequest(
+      `/_matrix/client/v3/rooms/${encRoom}/joined_members`,
+      { ...authOpts, timeoutMs: 10000 }
+    ).catch(() => ({ joined: {} })),
+  ]);
+
+  const memberProfiles = new Map();
+  if (membersRes?.joined && typeof membersRes.joined === 'object') {
+    for (const [uid, info] of Object.entries(membersRes.joined)) {
+      if (!uid) continue;
+      memberProfiles.set(String(uid), {
+        displayName: String(info?.display_name || '').trim(),
+        avatarMxc: String(info?.avatar_url || '').trim(),
+      });
     }
-  );
+  }
+
   const chunk = Array.isArray(res?.chunk) ? [...res.chunk].reverse() : [];
+  for (const ev of [...(Array.isArray(res?.state) ? res.state : []), ...chunk]) {
+    if (ev?.type === 'm.room.member' && ev.state_key) {
+      const uid = String(ev.state_key);
+      const prev = memberProfiles.get(uid) || { displayName: '', avatarMxc: '' };
+      const dn = String(ev.content?.displayname || '').trim();
+      const av = String(ev.content?.avatar_url || '').trim();
+      memberProfiles.set(uid, {
+        displayName: dn || prev.displayName,
+        avatarMxc: av || prev.avatarMxc,
+      });
+    }
+  }
+
+  const redactedEventIds = new Set();
+  for (const ev of chunk) {
+    if (ev?.type === 'm.room.redaction') {
+      const targetId = String(ev.redacts || ev.content?.redacts || '').trim();
+      if (targetId) redactedEventIds.add(targetId);
+    }
+  }
+
+  const reactionsByTarget = new Map();
+  for (const ev of chunk) {
+    if (!ev || ev.type !== 'm.reaction' || !ev.content) continue;
+    if (ev.event_id && redactedEventIds.has(ev.event_id)) continue;
+    const rel = ev.content['m.relates_to'];
+    if (!rel || rel.rel_type !== 'm.annotation') continue;
+    const targetId = String(rel.event_id || '').trim();
+    const emoji = String(rel.key || '').trim();
+    if (!targetId || !emoji) continue;
+    let byEmoji = reactionsByTarget.get(targetId);
+    if (!byEmoji) {
+      byEmoji = new Map();
+      reactionsByTarget.set(targetId, byEmoji);
+    }
+    let entry = byEmoji.get(emoji);
+    if (!entry) {
+      entry = { emoji, count: 0, senders: [], reactedByMe: false, ownReactionEventId: '' };
+      byEmoji.set(emoji, entry);
+    }
+    const sender = String(ev.sender || '');
+    if (sender && entry.senders.includes(sender)) continue;
+    entry.count += 1;
+    if (sender) entry.senders.push(sender);
+    if (ownUserId && sender === ownUserId) {
+      entry.reactedByMe = true;
+      if (ev.event_id) entry.ownReactionEventId = String(ev.event_id);
+    }
+  }
+
   const messages = [];
   let hasEncryptedEvents = false;
   let lastEventId = '';
@@ -816,25 +897,42 @@ export async function getMatrixRoomMessages({
     const mxcUrl = typeof ev.content.url === 'string' && ev.content.url.startsWith('mxc://')
       ? ev.content.url
       : '';
+    const sender = String(ev.sender || '');
+    const profile = memberProfiles.get(sender);
+    const msgReactionMap = new Map(reactionsByTarget.get(ev.event_id || '') || []);
+    const bundledAnnotations = ev.unsigned?.['m.relations']?.['m.annotation']?.chunk;
+    if (Array.isArray(bundledAnnotations)) {
+      for (const ann of bundledAnnotations) {
+        if (!ann || (ann.type && ann.type !== 'm.reaction')) continue;
+        const emoji = String(ann.key || '').trim();
+        const count = Number(ann.count || 0);
+        if (!emoji || count <= 0 || msgReactionMap.has(emoji)) continue;
+        msgReactionMap.set(emoji, {
+          emoji,
+          count,
+          senders: [],
+          reactedByMe: false,
+          ownReactionEventId: '',
+        });
+      }
+    }
     messages.push({
       id: ev.event_id || '',
-      sender: String(ev.sender || ''),
+      sender,
+      senderDisplayName: profile?.displayName || '',
+      senderAvatar: profile?.avatarMxc || '',
       msgtype,
       text: msgtype === 'm.emote' ? `* ${ev.sender} ${body}` : body,
       html: formattedHtml,
       mxcUrl,
       timestamp: Number(ev.origin_server_ts || 0),
+      reactions: [...msgReactionMap.values()],
     });
   }
 
   if (lastEventId) {
     void matrixAuthedRequest(`/_matrix/client/v3/rooms/${encRoom}/read_markers`, {
-      homeserverUrl,
-      accessToken,
-      refreshToken,
-      tokenEndpoint,
-      clientId,
-      onSessionRefreshed,
+      ...authOpts,
       method: 'POST',
       json: {
         'm.fully_read': lastEventId,
@@ -844,6 +942,75 @@ export async function getMatrixRoomMessages({
   }
 
   return { messages, hasEncryptedEvents };
+}
+
+export async function sendMatrixReaction({
+  homeserverUrl,
+  roomId,
+  targetEventId,
+  emoji,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (!roomId || !targetEventId || !emoji) {
+    throw new Error('Room ID, target event ID, and reaction emoji are required.');
+  }
+  const encRoom = encodeURIComponent(roomId);
+  const txnId = `r${Date.now()}.${randomChars(8)}`;
+  return matrixAuthedRequest(
+    `/_matrix/client/v3/rooms/${encRoom}/send/m.reaction/${encodeURIComponent(txnId)}`,
+    {
+      homeserverUrl,
+      accessToken,
+      refreshToken,
+      tokenEndpoint,
+      clientId,
+      onSessionRefreshed,
+      method: 'PUT',
+      json: {
+        'm.relates_to': {
+          rel_type: 'm.annotation',
+          event_id: targetEventId,
+          key: emoji,
+        },
+      },
+    }
+  );
+}
+
+export async function redactMatrixEvent({
+  homeserverUrl,
+  roomId,
+  eventId,
+  reason = '',
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (!roomId || !eventId) {
+    throw new Error('Room ID and event ID are required to redact.');
+  }
+  const encRoom = encodeURIComponent(roomId);
+  const encEvent = encodeURIComponent(eventId);
+  const txnId = `d${Date.now()}.${randomChars(8)}`;
+  return matrixAuthedRequest(
+    `/_matrix/client/v3/rooms/${encRoom}/redact/${encEvent}/${encodeURIComponent(txnId)}`,
+    {
+      homeserverUrl,
+      accessToken,
+      refreshToken,
+      tokenEndpoint,
+      clientId,
+      onSessionRefreshed,
+      method: 'PUT',
+      json: reason ? { reason } : {},
+    }
+  );
 }
 
 export async function uploadMatrixMedia({

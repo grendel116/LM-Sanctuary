@@ -565,6 +565,22 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _resolve_cli_cell(cell_arg: str, oasis_routes: Any) -> str:
+    payload = oasis_routes._read_opak_payload()
+    cells = [
+        r
+        for r in payload.get("records", [])
+        if r.get("record_type") == "Cell" and not r.get("deleted")
+    ]
+    if any(r.get("editor_id") == cell_arg for r in cells):
+        return cell_arg
+    if not cells:
+        return cell_arg
+    active_id = oasis_routes._plugin_id_of(oasis_routes.get_active_plugin_dir())
+    preferred = next((r for r in cells if r.get("defining_plugin") == active_id), None) or cells[0]
+    return str(preferred.get("editor_id") or cell_arg)
+
+
 def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
     from oasis import forge3d
     from oasis.routes import oasis as oasis_routes
@@ -573,7 +589,8 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
     cmd = str(args.subcommand).replace("_", "-").lower()
 
     if cmd == "perceive":
-        return perceive_actor(actor_id=args.actor, cell_id=args.cell)
+        target_cell = _resolve_cli_cell(args.cell, oasis_routes)
+        return perceive_actor(actor_id=args.actor, cell_id=target_cell)
     if cmd == "act":
         return act_actor(
             args.action,
@@ -685,17 +702,19 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
     if cmd == "init-assets":
         return oasis_routes._run_cli_json("forge-pack", ["init-assets", str(oasis_routes.PLUGINS_DIR)], timeout=60.0)
     if cmd == "simulate":
-        return oasis_routes.run_headless_simulation(cell_id=args.cell, ticks=max(1, int(args.ticks)))
+        target_cell = _resolve_cli_cell(args.cell, oasis_routes)
+        return oasis_routes.run_headless_simulation(cell_id=target_cell, ticks=max(1, int(args.ticks)))
     if cmd == "headless-smoke":
+        target_cell = _resolve_cli_cell(args.cell, oasis_routes)
         return oasis_routes._run_cli_json(
             "oasis-game",
             [
                 "--plugins",
-                str(oasis_routes.PLUGINS_DIR),
+                str(oasis_routes._effective_loadorder_path().parent),
                 "--opak",
                 str(oasis_routes.OPAK_PATH),
                 "--cell",
-                args.cell,
+                target_cell,
                 "--headless-smoke",
                 str(max(1, int(args.ticks))),
             ],
@@ -797,15 +816,16 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
                 mass_mg=args.mass_mg,
             )
         if args.smoke_ticks > 0:
+            target_cell = _resolve_cli_cell(args.cell, oasis_routes)
             report["smoke"] = oasis_routes._run_cli_json(
                 "oasis-game",
                 [
                     "--plugins",
-                    str(oasis_routes.PLUGINS_DIR),
+                    str(oasis_routes._effective_loadorder_path().parent),
                     "--opak",
                     str(oasis_routes.OPAK_PATH),
                     "--cell",
-                    args.cell,
+                    target_cell,
                     "--headless-smoke",
                     str(int(args.smoke_ticks)),
                 ],

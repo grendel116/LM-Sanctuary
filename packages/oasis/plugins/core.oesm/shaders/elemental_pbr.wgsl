@@ -352,7 +352,7 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     }
 
     // Element-driven mineral stone tile joints & wet margin near horizontal pool floor
-    if (mineral_r > 0.55 && fiber_r < 0.08 && abs(N.y) > 0.85 && in.world_pos.y < 0.18) {
+    if (inst.skin_meta.z < 0.5 && mineral_r > 0.55 && fiber_r < 0.08 && abs(N.y) > 0.85 && in.world_pos.y < 0.18) {
       let tile_uv = in.world_pos.xz * 0.85;
       let f = fract(tile_uv);
       let cell_id = floor(tile_uv);

@@ -1,9 +1,0 @@
-record_type: Animation
-override: core:anim_groove_dance
-data:
-  clip_name: groove_dance
-  category: Emote
-  duration_s: 1.1364
-  looping: true
-  full_body: true
-  clip_path: animations/groove_dance.glb

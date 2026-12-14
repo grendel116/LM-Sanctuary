@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
+import logging
 import threading
 import time
 from typing import Any
 
 from flask import Blueprint, jsonify, request, send_file
+
+logger = logging.getLogger(__name__)
 
 from shell.codex import crdt_sync, tiler, vault_store
 from shell.codex.graph import codex_graph
@@ -87,37 +90,52 @@ def _merge_adapter_and_vault(adapter_entry: dict[str, Any], vault_entry: dict[st
 
     merged = dict(adapter_entry)
     merged.update(vault_entry)
+    if (
+        isinstance(vault_entry.get("title"), str)
+        and vault_entry["title"].strip() == adapter_entry.get("id")
+        and adapter_entry.get("title")
+    ):
+        merged["title"] = adapter_entry["title"]
     if a_payload or v_payload:
         merged["payload"] = {**a_payload, **v_payload}
     if adapter_entry.get("source_ref") and not vault_entry.get("source_ref"):
         merged["source_ref"] = adapter_entry["source_ref"]
-    if a_blocks and v_blocks:
-        a_by_id = {b["id"]: b for b in a_blocks if isinstance(b, dict) and b.get("id")}
-        merged_blocks = []
-        seen_ids: set[str] = set()
-        for blk in v_blocks:
-            if not isinstance(blk, dict):
-                continue
-            bid = blk.get("id")
-            if bid:
-                seen_ids.add(bid)
-            tmpl = a_by_id.get(bid) if bid else None
-            if tmpl:
-                next_blk = dict(blk)
-                for flag in ("locked", "editable", "placeholder"):
-                    if flag in tmpl:
-                        next_blk[flag] = tmpl[flag]
-                merged_blocks.append(next_blk)
-            else:
-                merged_blocks.append(blk)
-        missing_locked = [
-            dict(b)
-            for b in a_blocks
-            if isinstance(b, dict) and b.get("locked") and b.get("id") and b["id"] not in seen_ids
-        ]
-        if missing_locked:
-            merged_blocks = missing_locked + merged_blocks
-        merged["blocks"] = merged_blocks
+    if a_blocks and "blocks" in vault_entry:
+        if not v_blocks:
+            merged["blocks"] = [dict(b) for b in a_blocks]
+        else:
+            a_by_id = {b["id"]: b for b in a_blocks if isinstance(b, dict) and b.get("id")}
+            was_blank_stub = (
+                vault_entry.get("title") == adapter_entry.get("id")
+                and all(not str(b.get("text") or "").strip() for b in v_blocks if isinstance(b, dict))
+            )
+            merged_blocks = []
+            seen_ids: set[str] = set()
+            for blk in v_blocks:
+                if not isinstance(blk, dict):
+                    continue
+                bid = blk.get("id")
+                if bid:
+                    seen_ids.add(bid)
+                tmpl = a_by_id.get(bid) if bid else None
+                if tmpl:
+                    next_blk = dict(blk)
+                    for flag in ("locked", "editable", "placeholder"):
+                        if flag in tmpl:
+                            next_blk[flag] = tmpl[flag]
+                    if was_blank_stub and tmpl.get("locked") and tmpl.get("text"):
+                        next_blk["text"] = tmpl["text"]
+                    merged_blocks.append(next_blk)
+                else:
+                    merged_blocks.append(blk)
+            missing_locked = [
+                dict(b)
+                for b in a_blocks
+                if isinstance(b, dict) and b.get("locked") and b.get("id") and b["id"] not in seen_ids
+            ]
+            if missing_locked:
+                merged_blocks = missing_locked + merged_blocks
+            merged["blocks"] = merged_blocks
     return merged
 
 
@@ -140,20 +158,77 @@ def _collect_all_entries(force: bool = False) -> list[dict[str, Any]]:
     for entry in vault_store.list_entries(exclude_kinds=_INTERNAL_CONTAINER_KINDS):
         by_id[entry["id"]] = entry
 
-    for _name, provider in _get_providers():
+    providers = _get_providers()
+    sanctuary_provider = next((p for name, p in providers if name == "sanctuary"), None)
+    disk_program_ids: set[str] = set()
+    cleared_pids: set[str] = set()
+
+    for _name, provider in providers:
         list_fn = getattr(provider, "list_entries", None)
         if not callable(list_fn):
             continue
-        for raw in list_fn() or ():
+        try:
+            provider_entries = list_fn() or ()
+        except VaultLockedError:
+            raise
+        except Exception as exc:
+            logger.warning("[codex] Adapter %r list_entries failed: %s", _name, exc)
+            continue
+
+        for raw in provider_entries:
             if not isinstance(raw, dict) or not raw.get("id"):
                 continue
             eid = str(raw["id"])
+            if _name == "sanctuary" and raw.get("kind") == "program_card" and eid.startswith("codex:program_card:"):
+                pid = eid[len("codex:program_card:") :].strip()
+                if pid:
+                    disk_program_ids.add(pid)
+                    if eid in deleted_ids and pid not in cleared_pids:
+                        cleared_pids.add(pid)
+                        vault_store.clear_deletion_tombstones_for_program(pid)
+                        deleted_ids.discard(eid)
+                        deleted_ids = {
+                            did
+                            for did in deleted_ids
+                            if not (
+                                did.startswith(f"codex:session:{pid}:")
+                                or did.startswith(f"codex:lorebook:{pid}:")
+                                or did.startswith(f"codex:lore_entry:{pid}:")
+                                or did.startswith(f"codex:quest:{pid}:")
+                                or did.startswith(f"codex:databank_doc:{pid}:")
+                                or did == f"codex:program:{pid}"
+                            )
+                        }
             if eid in deleted_ids:
                 continue
             if eid in by_id:
                 by_id[eid] = _merge_adapter_and_vault(raw, by_id[eid])
             else:
+                if _name == "sanctuary" and raw.get("kind") == "program_card":
+                    try:
+                        by_id[eid] = vault_store.put_entry(raw)
+                        continue
+                    except VaultLockedError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("[codex] Failed to backfill %s: %s", eid, exc)
                 by_id[eid] = raw
+
+    if sanctuary_provider is not None:
+        orphan_card_ids = [
+            eid
+            for eid, item in list(by_id.items())
+            if item.get("kind") == "program_card"
+            and eid.startswith("codex:program_card:")
+            and eid[len("codex:program_card:") :].strip() not in disk_program_ids
+        ]
+        for orphan_id in orphan_card_ids:
+            try:
+                if sanctuary_provider.get_entry(orphan_id) is None:
+                    by_id.pop(orphan_id, None)
+                    vault_store.delete_entry(orphan_id, record_tombstone=False)
+            except Exception as exc:
+                logger.warning("[codex] Failed to purge orphan %s: %s", orphan_id, exc)
 
     entries = list(by_id.values())
     codex_graph.rebuild(entries)
@@ -169,12 +244,30 @@ def _find_entry(entry_id: str) -> dict[str, Any] | None:
         if _CACHED_BY_ID and entry_id in _CACHED_BY_ID:
             return _CACHED_BY_ID[entry_id]
 
+    providers = _get_providers()
+    sanctuary_provider = next((p for name, p in providers if name == "sanctuary"), None)
+    if entry_id.startswith("codex:program_card:") and sanctuary_provider is not None:
+        pid = entry_id[len("codex:program_card:") :].strip()
+        disk_entry = sanctuary_provider.get_entry(entry_id)
+        if disk_entry is not None and vault_store.is_deleted(entry_id):
+            vault_store.clear_deletion_tombstones_for_program(pid)
+        elif disk_entry is None:
+            if vault_store.has_entry(entry_id):
+                vault_store.delete_entry(entry_id, record_tombstone=False)
+            return None
+
     vault_entry = vault_store.get_entry(entry_id)
     if vault_entry is not None:
-        for _name, provider in _get_providers():
+        for _name, provider in providers:
             get_fn = getattr(provider, "get_entry", None)
             if callable(get_fn):
-                adapter_entry = get_fn(entry_id)
+                try:
+                    adapter_entry = get_fn(entry_id)
+                except VaultLockedError:
+                    raise
+                except Exception as exc:
+                    logger.warning("[codex] Adapter %r get_entry(%s) failed: %s", _name, entry_id, exc)
+                    continue
                 if isinstance(adapter_entry, dict):
                     return _merge_adapter_and_vault(adapter_entry, vault_entry)
         return vault_entry
@@ -182,11 +275,24 @@ def _find_entry(entry_id: str) -> dict[str, Any] | None:
     if vault_store.is_deleted(entry_id):
         return None
 
-    for _name, provider in _get_providers():
+    for _name, provider in providers:
         get_fn = getattr(provider, "get_entry", None)
         if callable(get_fn):
-            adapter_entry = get_fn(entry_id)
+            try:
+                adapter_entry = get_fn(entry_id)
+            except VaultLockedError:
+                raise
+            except Exception as exc:
+                logger.warning("[codex] Adapter %r get_entry(%s) failed: %s", _name, entry_id, exc)
+                continue
             if isinstance(adapter_entry, dict):
+                if _name == "sanctuary" and adapter_entry.get("kind") == "program_card":
+                    try:
+                        return vault_store.put_entry(adapter_entry)
+                    except VaultLockedError:
+                        raise
+                    except Exception:
+                        pass
                 return adapter_entry
     return None
 

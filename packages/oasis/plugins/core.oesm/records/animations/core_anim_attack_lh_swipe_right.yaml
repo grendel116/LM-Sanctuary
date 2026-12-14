@@ -4,7 +4,7 @@ editor_id: core:anim_attack_lh_swipe_right
 data:
   clip_name: attack_lh_swipe_right
   category: Combat 1H (Left Hand)
-  duration_s: 0.54
+  duration_s: 0.56
   looping: false
   full_body: false
   preview_weapon: core:item_short_sword

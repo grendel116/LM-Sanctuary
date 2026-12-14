@@ -77,19 +77,6 @@ def _bookmark_to_codex(bm: dict[str, Any]) -> dict[str, Any]:
 class BrowserAdapter:
     """Projects browser bookmarks into Codex and syncs edits back to social_vault."""
 
-    def get_entry(self, entry_id: str) -> dict[str, Any] | None:
-        if entry_id.startswith("codex:program_card:"):
-            prog_id = entry_id[len("codex:program_card:") :].strip()
-            if not prog_id:
-                return None
-            prog_path = os.path.join(_programs_dir(), prog_id)
-            if not os.path.isdir(prog_path):
-                return None
-            for item in self._project_program(prog_id, prog_path):
-                if item.get("id") == entry_id:
-                    return item
-        return None
-
     def list_entries(self) -> list[dict[str, Any]]:
         data = social_vault.list_browser_bookmarks()
         return [_bookmark_to_codex(bm) for bm in data.get("bookmarks") or () if bm.get("id")]
@@ -189,19 +176,6 @@ def _draft_to_codex(draft: dict[str, Any]) -> dict[str, Any]:
 class FediverseAdapter:
     """Projects social_drafts into Codex with write-through (saved_post entries live in vault_store)."""
 
-    def get_entry(self, entry_id: str) -> dict[str, Any] | None:
-        if entry_id.startswith("codex:program_card:"):
-            prog_id = entry_id[len("codex:program_card:") :].strip()
-            if not prog_id:
-                return None
-            prog_path = os.path.join(_programs_dir(), prog_id)
-            if not os.path.isdir(prog_path):
-                return None
-            for item in self._project_program(prog_id, prog_path):
-                if item.get("id") == entry_id:
-                    return item
-        return None
-
     def list_entries(self) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         for draft in social_vault.list_social_drafts().get("drafts") or ():
@@ -286,19 +260,41 @@ class SanctuaryAdapter:
             for item in self._project_program(prog_id, prog_path):
                 if item.get("id") == entry_id:
                     return item
+        elif entry_id.startswith("codex:lore_entry:"):
+            parts = entry_id.split(":", 3)
+            if len(parts) < 4:
+                return None
+            prog_id = parts[2].strip()
+            if not prog_id:
+                return None
+            prog_path = os.path.join(_programs_dir(), prog_id)
+            if os.path.isdir(prog_path):
+                for item in self._project_program(prog_id, prog_path):
+                    if item.get("id") == entry_id:
+                        return item
+            try:
+                lb_entries = vault_store.list_entries(domain="sanctuary", kind="lorebook")
+            except VaultLockedError:
+                raise
+            except Exception:
+                lb_entries = []
+            for lb_entry in lb_entries:
+                payload = lb_entry.get("payload") or {}
+                book = payload.get("book")
+                if not isinstance(book, dict):
+                    continue
+                lb_pid = str(payload.get("program_id") or "").strip()
+                if not lb_pid:
+                    lb_parts = str(lb_entry.get("id") or "").split(":", 3)
+                    lb_pid = lb_parts[2] if len(lb_parts) >= 4 else ""
+                if lb_pid != prog_id:
+                    continue
+                fname = str(payload.get("filename") or lb_entry.get("subtitle") or "lorebook.json")
+                vis = lb_entry.get("visibility") or _program_vis(prog_id)
+                for item in self._project_lorebook(prog_id, fname, book, vis):
+                    if item.get("id") == entry_id:
+                        return item
         return None
-
-    def list_entries(self) -> list[dict[str, Any]]:
-        pdir = _programs_dir()
-        if not os.path.isdir(pdir):
-            return []
-        entries: list[dict[str, Any]] = []
-        for prog_id in sorted(os.listdir(pdir)):
-            prog_path = os.path.join(pdir, prog_id)
-            if not os.path.isdir(prog_path):
-                continue
-            entries.extend(self._project_program(prog_id, prog_path))
-        return entries
 
     def _project_program(self, prog_id: str, prog_path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -706,6 +702,8 @@ def sync_program_card_to_codex(prog_id: str) -> None:
     pid = str(prog_id or "").strip()
     if not pid:
         return
+    # Clear stale deletion tombstones first (safe even if vault is currently locked).
+    vault_store.clear_deletion_tombstones_for_program(pid)
     adapter = SanctuaryAdapter()
     projected = adapter.get_entry(f"codex:program_card:{pid}")
     if projected is not None:
@@ -713,9 +711,19 @@ def sync_program_card_to_codex(prog_id: str) -> None:
             existing = vault_store.get_entry(projected["id"])
             if existing is not None:
                 merged = dict(existing)
-                for key in ("title", "subtitle", "blocks", "tags", "hero_image", "updated_at"):
+                for key in ("title", "subtitle", "tags", "hero_image", "updated_at"):
                     if key in projected and projected[key] is not None:
                         merged[key] = projected[key]
+                p_blocks = projected.get("blocks") if isinstance(projected.get("blocks"), list) else []
+                e_blocks = existing.get("blocks") if isinstance(existing.get("blocks"), list) else []
+                if p_blocks:
+                    p_by_id = {b["id"]: b for b in p_blocks if isinstance(b, dict) and b.get("id")}
+                    extra_blocks = [
+                        blk
+                        for blk in e_blocks
+                        if isinstance(blk, dict) and not blk.get("locked") and blk.get("id") not in p_by_id
+                    ]
+                    merged["blocks"] = [dict(b) for b in p_blocks] + extra_blocks
                 if isinstance(projected.get("payload"), dict):
                     merged["payload"] = {**(existing.get("payload") or {}), **projected["payload"]}
                 saved = vault_store.put_entry(merged)
@@ -725,6 +733,81 @@ def sync_program_card_to_codex(prog_id: str) -> None:
         except VaultLockedError:
             pass
     invalidate_codex_cache()
+
+
+def rename_program_codex_data(old_id: str, new_id: str, new_name: str | None = None) -> None:
+    """Migrate Codex program_card and child entries when a program is renamed."""
+    old_pid = str(old_id or "").strip()
+    new_pid = str(new_id or "").strip()
+    if not new_pid:
+        return
+    vault_store.clear_deletion_tombstones_for_program(new_pid)
+    if not old_pid or old_pid == new_pid:
+        sync_program_card_to_codex(new_pid)
+        return
+
+    old_card_id = f"codex:program_card:{old_pid}"
+    new_card_id = f"codex:program_card:{new_pid}"
+    try:
+        old_card = vault_store.get_entry(old_card_id)
+        if old_card is not None and vault_store.get_entry(new_card_id) is None:
+            migrated_card = dict(old_card)
+            migrated_card["id"] = new_card_id
+            if new_name:
+                migrated_card["title"] = str(new_name).strip()
+            migrated_payload = dict(old_card.get("payload") or {})
+            migrated_payload["program_id"] = new_pid
+            if new_name:
+                migrated_payload["name"] = str(new_name).strip()
+            migrated_card["payload"] = migrated_payload
+            migrated_card["visibility"] = _program_vis(new_pid)
+            saved_new = vault_store.put_entry(migrated_card)
+            codex_graph.upsert_entry(saved_new)
+
+        if vault_store.has_entry(old_card_id):
+            vault_store.delete_entry(old_card_id, record_tombstone=True)
+            codex_graph.remove_entry(old_card_id)
+
+        old_prefixes = (
+            (f"codex:session:{old_pid}:", f"codex:session:{new_pid}:"),
+            (f"codex:lorebook:{old_pid}:", f"codex:lorebook:{new_pid}:"),
+            (f"codex:quest:{old_pid}:", f"codex:quest:{new_pid}:"),
+            (f"codex:databank_doc:{old_pid}:", f"codex:databank_doc:{new_pid}:"),
+        )
+        for header in vault_store.list_entry_headers():
+            hid = str(header.get("id") or "")
+            is_child = header.get("parent_id") == old_card_id or any(hid.startswith(p) for p, _ in old_prefixes)
+            if not is_child:
+                continue
+            entry = vault_store.get_entry(hid)
+            if entry is None:
+                continue
+            next_id = hid
+            for old_p, new_p in old_prefixes:
+                if hid.startswith(old_p):
+                    next_id = new_p + hid[len(old_p) :]
+                    break
+            updated = dict(entry)
+            updated["id"] = next_id
+            if updated.get("parent_id") == old_card_id:
+                updated["parent_id"] = new_card_id
+            payload = dict(updated.get("payload") or {})
+            if payload.get("program_id") == old_pid:
+                payload["program_id"] = new_pid
+            updated["payload"] = payload
+            vis = list(updated.get("visibility") or [])
+            updated["visibility"] = [
+                f"program:{new_pid}" if v == f"program:{old_pid}" else v
+                for v in vis
+            ] or _program_vis(new_pid)
+            saved_child = vault_store.put_entry(updated)
+            codex_graph.upsert_entry(saved_child)
+            if next_id != hid:
+                vault_store.delete_entry(hid, record_tombstone=True)
+                codex_graph.remove_entry(hid)
+    except VaultLockedError:
+        pass
+    sync_program_card_to_codex(new_pid)
 
 
 def _default_oasis_catalog() -> dict[str, Any]:
@@ -787,7 +870,10 @@ class OasisAdapter:
             data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
             rec_payload = dict(rec)
             if callable(staging_override_relpath) and not rec_payload.get("staging_file"):
-                rec_payload["staging_file"] = staging_override_relpath(eid, rtype)
+                try:
+                    rec_payload["staging_file"] = staging_override_relpath(eid, rtype)
+                except ValueError:
+                    rec_payload["staging_file"] = f"records/{rtype.lower()}/{eid}.yaml"
             entries.append({
                 "id": f"codex:oasis_form:{eid}",
                 "kind": "oasis_form",

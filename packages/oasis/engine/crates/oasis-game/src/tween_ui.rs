@@ -43,7 +43,8 @@ pub enum UiClickAction {
     ToggleWearable,
     DropGear(usize),
     BindQuickSlot { slot: usize, binding: QuickBinding },
-    BeckonSebile,
+    BeckonActor(String),
+    CyclePartyCompanion(usize),
     ActivateQuickSlot(usize),
     UseConsumable(String),
     OpenCodex(String),
@@ -66,15 +67,8 @@ impl Default for TweenUiState {
         Self {
             screen: MenuScreen::Closed,
             selected_idx: 0,
-            quick_slots: [
-                Some(QuickBinding::SpellForcePulse {
-                    hand: EquipHand::Right,
-                }),
-                None,
-                None,
-                None,
-            ],
-            active_quick_slot: Some(0),
+            quick_slots: [None, None, None, None],
+            active_quick_slot: None,
             click_regions: Vec::new(),
             hovered_hub_screen: None,
             key_selected_hub_screen: None,
@@ -315,10 +309,18 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
                     select_gear_with_f_key(sess, sess.tween_ui.selected_idx);
                 }
                 MenuScreen::Social => {
-                    sess.behavior
-                        .beckon_actor(&mut sess.world, "sebile_01", &sess.sanctuary_url);
-                    sess.status_flash = Some(("Called Sebile over".to_string(), 1.6));
-                    sess.tween_ui.close();
+                    if let Some(target_id) = sess
+                        .world
+                        .entities
+                        .iter()
+                        .find(|e| e.kind == "Actor" && e.ref_id != "visitor_01")
+                        .map(|e| (e.ref_id.clone(), e.display_name.clone()))
+                    {
+                        sess.behavior
+                            .beckon_actor(&mut sess.world, &target_id.0, &sess.sanctuary_url);
+                        sess.status_flash = Some((format!("Called {} over", target_id.1), 1.6));
+                        sess.tween_ui.close();
+                    }
                 }
                 _ => {}
             }
@@ -415,12 +417,25 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
             play_ui_sfx(sess, "ui_select");
             sess.status_flash = Some((format!("Bound to Quick Slot [{}]", slot + 1), 1.4));
         }
-        UiClickAction::BeckonSebile => {
+        UiClickAction::BeckonActor(ref_id) => {
+            let disp = sess
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == ref_id)
+                .map(|e| e.display_name.clone())
+                .unwrap_or_else(|| ref_id.clone());
             sess.behavior
-                .beckon_actor(&mut sess.world, "sebile_01", &sess.sanctuary_url);
-            sess.status_flash = Some(("Called Sebile over".to_string(), 1.6));
+                .beckon_actor(&mut sess.world, &ref_id, &sess.sanctuary_url);
+            sess.status_flash = Some((format!("Called {disp} over"), 1.6));
             sess.tween_ui.close();
             play_ui_sfx(sess, "ui_close");
+        }
+        UiClickAction::CyclePartyCompanion(slot_idx) => {
+            if let Ok(msg) = sess.world.cycle_party_companion_state(slot_idx) {
+                sess.status_flash = Some((msg, 1.8));
+                play_ui_sfx(sess, "ui_select");
+            }
         }
         UiClickAction::ActivateQuickSlot(slot) => {
             activate_quick_slot_with_hand(sess, slot, Some(EquipHand::Right));
@@ -602,14 +617,21 @@ fn hand_tag_for_weapon(sess: &GameSession, ref_id: &str) -> Option<&'static str>
 }
 
 fn collect_gear_entries(sess: &GameSession) -> Vec<GearEntry> {
-    let spell_tag = hand_tag_for_spell(sess);
-    let mut list = vec![GearEntry {
-        label: "Force Pulse".to_string(),
-        subtitle: "Spell (1H) · 14 MP · Kinetic Shockwave".to_string(),
-        slot_tag: spell_tag,
-        equipped: spell_tag.is_some(),
-        kind: GearKind::SpellForcePulse,
-    }];
+    let mut list = Vec::new();
+    if sess
+        .known_spells
+        .iter()
+        .any(|s| s == crate::game_state::FORCE_PULSE_SPELL_ID)
+    {
+        let spell_tag = hand_tag_for_spell(sess);
+        list.push(GearEntry {
+            label: "Force Pulse".to_string(),
+            subtitle: "Spell (1H) · 14 MP · Kinetic Shockwave".to_string(),
+            slot_tag: spell_tag,
+            equipped: spell_tag.is_some(),
+            kind: GearKind::SpellForcePulse,
+        });
+    }
     for w in &sess.inventory_weapons {
         let hand_kind = if w.is_shield() {
             "LH Shield · RMB Block"
@@ -1220,7 +1242,27 @@ pub fn append_sandbox_hud(
             }
             let sx = (nx * 0.5 + 0.5) * sw;
             let sy = (0.5 - ny * 0.5) * sh;
-            let badge = if mr.dazed_remaining_s > 0.0 {
+            let badge = if mr.is_companion {
+                let mode_tag = match mr.companion_mode {
+                    oasis_sim::CompanionMode::Follow => "Following",
+                    oasis_sim::CompanionMode::Sandbox => "Sandbox",
+                };
+                let slot_info = sess
+                    .world
+                    .player_party
+                    .iter()
+                    .find(|s| s.summoned_ref_id.as_deref() == Some(ent.ref_id.as_str()));
+                let mut meta = Vec::new();
+                if let Some(tags) = slot_info.map(|s| &s.tags).filter(|t| !t.is_empty()) {
+                    meta.push(tags.join("/"));
+                }
+                meta.push(mode_tag.to_string());
+                if let Some(lv) = slot_info.and_then(|s| s.level) {
+                    format!("{} Lv.{} [{}]", ent.display_name, lv, meta.join(" · "))
+                } else {
+                    format!("{} [{}]", ent.display_name, meta.join(" · "))
+                }
+            } else if mr.dazed_remaining_s > 0.0 {
                 format!(
                     "{} (DAZED {}s)",
                     ent.display_name,
@@ -1229,13 +1271,17 @@ pub fn append_sandbox_hud(
             } else {
                 format!("{}  {:.0}/{:.0}", ent.display_name, mr.hp, mr.max_hp)
             };
-            let bw = (badge.len() as f32 * 6.8 + 18.0).clamp(110.0, 260.0);
-            let bg = if mr.dazed_remaining_s > 0.0 {
+            let bw = (badge.len() as f32 * 6.8 + 18.0).clamp(110.0, 290.0);
+            let bg = if mr.is_companion {
+                [0.24, 0.08, 0.18, 0.90]
+            } else if mr.dazed_remaining_s > 0.0 {
                 [0.24, 0.14, 0.04, 0.92]
             } else {
                 [0.06, 0.14, 0.22, 0.86]
             };
-            let fg = if mr.dazed_remaining_s > 0.0 {
+            let fg = if mr.is_companion {
+                [1.0, 0.72, 0.88, 0.98]
+            } else if mr.dazed_remaining_s > 0.0 {
                 [1.0, 0.82, 0.34, 0.98]
             } else {
                 [0.54, 0.92, 1.0, 0.96]
@@ -1309,7 +1355,7 @@ fn render_violet_header_and_nav(
     draw_flat(verts, 0.0, 0.0, sw, 56.0, [0.04, 0.07, 0.15, 0.88], sw, sh);
     draw_flat(verts, 0.0, 54.0, sw, 2.0, [accent[0], accent[1], accent[2], 0.65], sw, sh);
 
-    // Bold Pokemon-Violet top-left screen badge + title
+    // Bold Violet top-left screen badge + title
     push_quad(
         verts,
         28.0,
@@ -1406,6 +1452,15 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
     let cell_name = sess.world.cell.display_name.clone();
     let plugin_count = sess.world.plugins.len();
 
+    let social_label = sess
+        .world
+        .entities
+        .iter()
+        .find(|e| e.kind == "Actor" && e.ref_id != "visitor_01")
+        .map(|e| e.display_name.clone())
+        .unwrap_or_else(|| "Residents".to_string());
+    let map_sub = format!("{} Layout", sess.world.cell.display_name);
+
     let cards = [
         (
             cx - 145.0,
@@ -1437,8 +1492,8 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
             290.0,
             118.0,
             "[O] SOCIAL",
-            "Residents & Visitors",
-            "Sebile".to_string(),
+            "Party & Residents",
+            social_label,
             [0.07, 0.20, 0.20, 0.94],
             [0.38, 0.94, 0.74, 0.98],
             MenuScreen::Social,
@@ -1449,7 +1504,7 @@ fn render_tween_hub(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32,
             290.0,
             118.0,
             "[M] MAP",
-            "Sanctuary Layout",
+            &map_sub,
             cell_name,
             [0.20, 0.14, 0.08, 0.94],
             [1.0, 0.82, 0.40, 0.98],
@@ -2131,6 +2186,50 @@ fn render_world_info_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, 
         sess.known_spells.join(", ")
     };
     let consumable_stacks: u32 = sess.consumable_inventory.values().copied().sum();
+    let party_line = if let Some(slot1) = sess.world.player_party.first() {
+        let lv = slot1.level.map(|l| format!(" Lv.{l}")).unwrap_or_default();
+        let meta: Vec<String> = slot1
+            .tags
+            .iter()
+            .cloned()
+            .chain(slot1.traits.iter().cloned())
+            .collect();
+        if meta.is_empty() {
+            format!("Party [{}]: {}{}", slot1.slot, slot1.display_name, lv)
+        } else {
+            format!(
+                "Party [{}]: {}{} ({})",
+                slot1.slot,
+                slot1.display_name,
+                lv,
+                meta.join(", ")
+            )
+        }
+    } else {
+        "Sandbox Core: Open Sanctuary Testbed".to_string()
+    };
+    let party_detail = if let Some(slot1) = sess.world.player_party.first() {
+        let mut parts = Vec::new();
+        if !slot1.stats.is_empty() {
+            let stats_str = slot1
+                .stats
+                .iter()
+                .map(|(k, v)| format!("{k} {v}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            parts.push(stats_str);
+        }
+        if !slot1.actions.is_empty() {
+            parts.push(format!("Actions: {}", slot1.actions.len()));
+        }
+        if parts.is_empty() {
+            format!("HP {:.0}/{:.0}", slot1.hp, slot1.max_hp)
+        } else {
+            parts.join(" | ")
+        }
+    } else {
+        "Add cells, creatures & mechanics via plugins.".to_string()
+    };
     let right_rows = [
         format!(
             "Health: {:.0} / {:.0}",
@@ -2148,8 +2247,8 @@ fn render_world_info_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, 
         format!("Weapons Carried: {}", sess.inventory_weapons.len()),
         format!("Consumables Carried: {consumable_stacks}"),
         format!("Known Spells: {spells}"),
-        "Sandbox Core: Open Sanctuary Testbed".to_string(),
-        "Add cells, creatures & mechanics via plugins.".to_string(),
+        party_line,
+        party_detail,
     ];
     for (i, line) in right_rows.iter().enumerate() {
         push_text(
@@ -2193,80 +2292,192 @@ fn render_social_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: 
         sw,
         sh,
     );
-    if let Some(seb) = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01") {
+    let residents: Vec<(String, String, String)> = sess
+        .world
+        .entities
+        .iter()
+        .filter(|e| e.kind == "Actor" && e.ref_id != "visitor_01")
+        .map(|e| (e.ref_id.clone(), e.display_name.clone(), e.posture.clone()))
+        .collect();
+    let mut card_y = content_y + 54.0;
+    for (rid, disp, posture) in residents.iter().take(2) {
         draw_card(
             verts,
             rx + 24.0,
-            content_y + 54.0,
+            card_y,
             rw - 48.0,
-            118.0,
+            94.0,
             [0.08, 0.16, 0.28, 0.94],
             sw,
             sh,
         );
         push_text(
             verts,
-            "Sebile",
+            disp,
             rx + 42.0,
-            content_y + 72.0,
-            1.32,
+            card_y + 18.0,
+            1.26,
             [0.98, 0.94, 0.84, 1.0],
             sw,
             sh,
         );
         push_text(
             verts,
-            friendly_activity(&seb.posture),
+            friendly_activity(posture),
             rx + 42.0,
-            content_y + 102.0,
-            1.0,
+            card_y + 48.0,
+            0.96,
             [0.82, 0.88, 0.98, 0.94],
             sw,
             sh,
         );
+        let call_lbl = format!("[F] Call {disp}");
+        let btn_w = (call_lbl.len() as f32 * 7.2 + 28.0).clamp(160.0, 260.0);
+        draw_btn(
+            verts,
+            &mut regions,
+            rx + rw - btn_w - 44.0,
+            card_y + 28.0,
+            btn_w,
+            38.0,
+            &call_lbl,
+            [0.96, 0.94, 0.84, 0.98],
+            [0.08, 0.11, 0.20, 1.0],
+            UiClickAction::BeckonActor(rid.clone()),
+            sw,
+            sh,
+        );
+        card_y += 104.0;
+    }
+
+    let party_y = card_y.max(content_y + 168.0) + 12.0;
+    push_text(
+        verts,
+        "PARTY COMPANIONS",
+        rx + 24.0,
+        party_y,
+        1.08,
+        [1.0, 0.68, 0.86, 0.98],
+        sw,
+        sh,
+    );
+    if let Some(slot1) = sess.world.player_party.first().cloned() {
+        let py = party_y + 26.0;
+        draw_card(
+            verts,
+            rx + 24.0,
+            py,
+            rw - 48.0,
+            124.0,
+            [0.14, 0.08, 0.18, 0.94],
+            sw,
+            sh,
+        );
+        let state_lbl = if slot1.summoned_ref_id.is_none() {
+            "In Party (Recalled)"
+        } else {
+            match slot1.companion_mode {
+                oasis_sim::CompanionMode::Follow => "Out · Following",
+                oasis_sim::CompanionMode::Sandbox => "Out · Sandbox",
+            }
+        };
+        let lv = slot1.level.map(|l| format!("   Lv.{l}")).unwrap_or_default();
+        let tags_lbl = if slot1.tags.is_empty() {
+            String::new()
+        } else {
+            format!("   [{}]", slot1.tags.join("/"))
+        };
+        let traits_lbl = if slot1.traits.is_empty() {
+            String::new()
+        } else {
+            format!("   {}", slot1.traits.join(", "))
+        };
+        push_text(
+            verts,
+            &format!("[{}] {}{}{}{}", slot1.slot, slot1.display_name, lv, tags_lbl, traits_lbl),
+            rx + 42.0,
+            py + 16.0,
+            1.14,
+            [1.0, 0.84, 0.94, 1.0],
+            sw,
+            sh,
+        );
+        let stats_lbl = if slot1.stats.is_empty() {
+            format!("HP: {:.0}/{:.0}", slot1.hp, slot1.max_hp)
+        } else {
+            slot1
+                .stats
+                .iter()
+                .map(|(k, v)| format!("{k} {v}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        push_text(
+            verts,
+            &stats_lbl,
+            rx + 42.0,
+            py + 46.0,
+            0.90,
+            [0.88, 0.92, 0.98, 0.94],
+            sw,
+            sh,
+        );
+        let actions_lbl = if slot1.actions.is_empty() {
+            format!("Status: {state_lbl}")
+        } else {
+            format!("Actions: {}   |   Status: {state_lbl}", slot1.actions.join(", "))
+        };
+        push_text(
+            verts,
+            &actions_lbl,
+            rx + 42.0,
+            py + 74.0,
+            0.90,
+            [0.74, 0.92, 0.88, 0.94],
+            sw,
+            sh,
+        );
+        let mode_btn = if slot1.summoned_ref_id.is_none() {
+            format!("[P] Summon {}", slot1.display_name)
+        } else if slot1.companion_mode == oasis_sim::CompanionMode::Follow {
+            "[P] Sandbox Mode".to_string()
+        } else {
+            format!("[P] Recall {}", slot1.display_name)
+        };
         draw_btn(
             verts,
             &mut regions,
             rx + rw - 230.0,
-            content_y + 92.0,
+            py + 66.0,
             186.0,
             38.0,
-            "[F] Call Sebile Over",
-            [0.96, 0.94, 0.84, 0.98],
-            [0.08, 0.11, 0.20, 1.0],
-            UiClickAction::BeckonSebile,
+            &mode_btn,
+            [0.98, 0.72, 0.88, 0.98],
+            [0.10, 0.06, 0.14, 1.0],
+            UiClickAction::CyclePartyCompanion(0),
+            sw,
+            sh,
+        );
+    } else {
+        push_text(
+            verts,
+            "No other visitors in The Sanctuary right now.",
+            rx + 24.0,
+            party_y + 30.0,
+            0.98,
+            [0.76, 0.82, 0.94, 0.90],
             sw,
             sh,
         );
     }
-    push_text(
-        verts,
-        "OTHER VISITORS",
-        rx + 24.0,
-        content_y + 198.0,
-        1.08,
-        [0.98, 0.84, 0.46, 0.98],
-        sw,
-        sh,
-    );
-    push_text(
-        verts,
-        "No other visitors in The Sanctuary right now.",
-        rx + 24.0,
-        content_y + 228.0,
-        0.98,
-        [0.76, 0.82, 0.94, 0.90],
-        sw,
-        sh,
-    );
 
     sess.tween_ui.click_regions.extend(regions);
-    render_violet_footer(
-        verts,
-        "[F] Call Sebile Over   [B/I/O/M] Switch Menu   [Esc] Back",
-        sw,
-        sh,
-    );
+    let footer_hint = if !sess.world.player_party.is_empty() {
+        "[P] Cycle Companion   [F] Call Resident   [B/I/O/M] Switch Menu   [Esc] Back"
+    } else {
+        "[F] Call Sebile Over   [B/I/O/M] Switch Menu   [Esc] Back"
+    };
+    render_violet_footer(verts, footer_hint, sw, sh);
 }
 
 fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32, sh: f32) {
@@ -2593,6 +2804,56 @@ fn append_resource_bars(
     sw: f32,
     sh: f32,
 ) {
+    if let Some(slot1) = sess.world.player_party.first() {
+        let mode_lbl = if slot1.summoned_ref_id.is_none() {
+            "In Party"
+        } else {
+            match slot1.companion_mode {
+                oasis_sim::CompanionMode::Follow => "Follow",
+                oasis_sim::CompanionMode::Sandbox => "Sandbox",
+            }
+        };
+        let card_y = qb_y - 110.0;
+        let card_w = 276.0;
+        draw_card(verts, qb_x, card_y, card_w, 34.0, [0.14, 0.06, 0.14, 0.90], sw, sh);
+        draw_flat(verts, qb_x, card_y, card_w, 2.5, [0.98, 0.54, 0.82, 0.98], sw, sh);
+        let lv = slot1.level.map(|l| format!(" Lv.{l}")).unwrap_or_default();
+        let tag_suffix = if slot1.tags.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", slot1.tags.join("/"))
+        };
+        let sub_line = match slot1.traits.first() {
+            Some(tr) => format!("{tr} · {mode_lbl} · [P] Mode"),
+            None => format!("{mode_lbl} · [P] Mode"),
+        };
+        push_text(
+            verts,
+            &format!(
+                "PARTY [{}] {}{}{}",
+                slot1.slot,
+                slot1.display_name.to_uppercase(),
+                lv,
+                tag_suffix
+            ),
+            qb_x + 8.0,
+            card_y + 6.0,
+            0.78,
+            [1.0, 0.86, 0.94, 0.98],
+            sw,
+            sh,
+        );
+        push_text(
+            verts,
+            &sub_line,
+            qb_x + 8.0,
+            card_y + 19.0,
+            0.72,
+            [0.78, 0.90, 0.98, 0.92],
+            sw,
+            sh,
+        );
+    }
     // Stacked Magic (MP), Stamina (SP), and Health (HP) bars (bottom-left)
     let bar_w = 186.0;
     draw_resource_bar(

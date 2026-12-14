@@ -252,6 +252,7 @@ pub(crate) struct ActiveStepOwned {
     state: Option<String>,
     detection_zone: Option<String>,
     thought: Option<String>,
+    speech: Option<String>,
 }
 
 /// Distance-based Behavior Tree evaluation interval:
@@ -391,6 +392,9 @@ pub(crate) fn find_nearest_enemy(
         .filter(|e| e.kind == "Monster")
         .filter_map(|e| {
             let mr = world.monsters.get(&e.ref_id)?;
+            if mr.is_companion {
+                return None;
+            }
             let d = dist_xz(from_pos, e.position);
             (d <= max_dist).then(|| {
                 (
@@ -544,6 +548,7 @@ fn eval_actor_mind_script(
     let mut state_val: Option<String> = None;
     let mut zone_val: Option<String> = None;
     let mut thought_val: Option<String> = None;
+    let mut speech_val: Option<String> = None;
     let mut curious = false;
     let mut special = false;
     let mut card_id: Option<String> = None;
@@ -598,6 +603,14 @@ fn eval_actor_mind_script(
                         snap.insert(("thought".to_string(), None), serde_json::json!(s));
                     }
                 }
+                "speech" => {
+                    if let Some(s) = w.value.as_str() {
+                        if !s.trim().is_empty() {
+                            speech_val = Some(s.to_string());
+                            snap.insert(("speech".to_string(), None), serde_json::json!(s));
+                        }
+                    }
+                }
                 "slm_directive" => {
                     if let Some(s) = w.value.as_str() {
                         slm_directive = Some(s.to_string());
@@ -647,6 +660,7 @@ fn eval_actor_mind_script(
         state: state_val,
         detection_zone: zone_val,
         thought: thought_val,
+        speech: speech_val,
     })
 }
 
@@ -800,21 +814,35 @@ fn spawn_slm_decide_async(
     actor_ref_id: String,
     default_speaker: String,
     default_accent: [f32; 3],
+    fallback_speech: Option<String>,
     sink: Arc<Mutex<Vec<SlmDecisionResult>>>,
 ) {
     thread::spawn(move || {
         let push_err = |msg: String| {
             if let Ok(mut guard) = sink.lock() {
-                guard.push(SlmDecisionResult {
-                    req_seq,
-                    is_dialogue_turn,
-                    actor_ref_id: actor_ref_id.clone(),
-                    speaker: default_speaker.clone(),
-                    accent_rgb: default_accent,
-                    action: "stay".to_string(),
-                    speech: String::new(),
-                    offline_notice: Some(msg),
-                });
+                if let Some(ref fb) = fallback_speech {
+                    guard.push(SlmDecisionResult {
+                        req_seq,
+                        is_dialogue_turn,
+                        actor_ref_id: actor_ref_id.clone(),
+                        speaker: default_speaker.clone(),
+                        accent_rgb: default_accent,
+                        action: "stay".to_string(),
+                        speech: fb.clone(),
+                        offline_notice: None,
+                    });
+                } else {
+                    guard.push(SlmDecisionResult {
+                        req_seq,
+                        is_dialogue_turn,
+                        actor_ref_id: actor_ref_id.clone(),
+                        speaker: default_speaker.clone(),
+                        accent_rgb: default_accent,
+                        action: "stay".to_string(),
+                        speech: String::new(),
+                        offline_notice: Some(msg),
+                    });
+                }
             }
         };
         let trimmed = sanctuary_url
@@ -890,6 +918,16 @@ fn spawn_slm_decide_async(
                     .get("offline_notice")
                     .and_then(|s| s.as_str())
                     .map(str::to_string);
+                let final_speech = if speech.trim().is_empty() {
+                    fallback_speech.clone().unwrap_or(speech)
+                } else {
+                    speech
+                };
+                let final_notice = if !final_speech.trim().is_empty() {
+                    None
+                } else {
+                    offline_notice
+                };
                 if let Ok(mut guard) = sink.lock() {
                     guard.push(SlmDecisionResult {
                         req_seq,
@@ -898,8 +936,8 @@ fn spawn_slm_decide_async(
                         speaker,
                         accent_rgb: accent,
                         action,
-                        speech,
-                        offline_notice,
+                        speech: final_speech,
+                        offline_notice: final_notice,
                     });
                 }
             }
@@ -1029,6 +1067,7 @@ impl BehaviorSystem {
                 state: None,
                 detection_zone: None,
                 thought: None,
+                speech: None,
             })
         });
         let fallback_pkg = || {
@@ -1043,7 +1082,7 @@ impl BehaviorSystem {
                         .and_then(|id| world.behavior_packages.get(id))
                 })
         };
-        let (active_state, active_zone, active_thought, pkg, brain) = match active_owned {
+        let (active_state, active_zone, active_thought, scripted_speech, pkg, brain) = match active_owned {
             Some(a) => {
                 let brain = a
                     .step
@@ -1051,19 +1090,41 @@ impl BehaviorSystem {
                     .clone()
                     .filter(|b| b.enabled)
                     .or_else(|| a.pkg.slm_brain.clone().filter(|b| b.enabled));
-                (a.state, a.detection_zone, a.thought, Some(a.pkg), brain)
+                (a.state, a.detection_zone, a.thought, a.speech, Some(a.pkg), brain)
             }
             None => match fallback_pkg() {
                 Some(p) => (
                     rt_snapshot.as_ref().and_then(|r| r.behavior_state.clone()),
                     rt_snapshot.as_ref().and_then(|r| r.detection_zone.clone()),
                     rt_snapshot.as_ref().and_then(|r| r.last_thought.clone()),
+                    None,
                     Some(p.clone()),
                     p.slm_brain.clone().filter(|b| b.enabled),
                 ),
-                None => (None, None, None, None, None),
+                None => (None, None, None, None, None, None),
             },
         };
+        let actor_accent = parse_hex_rgb(actor.accent_hex.as_deref(), [0.659, 0.333, 0.969]);
+        if is_dialogue_turn {
+            if let Some(ref sp) = scripted_speech {
+                self.dialogue.active_speech = sp.clone();
+                self.dialogue.offline_notice = None;
+                self.dialogue.speaking_elapsed_s = 0.0;
+                let char_count = sp.chars().count();
+                self.dialogue.speaking_duration_s =
+                    (char_count as f32 * 0.034).clamp(1.4, 4.8);
+                let ttl = (5.0 + sp.len() as f32 * 0.055).clamp(6.0, 12.5);
+                self.bubbles.insert(
+                    actor_ref_id.to_string(),
+                    ActiveSpeechBubble {
+                        speaker_name: actor.display_name.clone(),
+                        speech: sp.clone(),
+                        accent_rgb: actor_accent,
+                        ttl_s: ttl,
+                    },
+                );
+            }
+        }
         let (pkg_id, goal, allowed, action_priorities, card_id, inline_persona) = match (&pkg, &brain) {
             (Some(p), Some(b)) => (
                 p.editor_id.clone(),
@@ -1077,7 +1138,12 @@ impl BehaviorSystem {
                 b.card_id.clone().or_else(|| actor.program_id.clone()),
                 b.inline_persona.clone(),
             ),
-            (Some(_), None) => return,
+            (Some(_), None) => {
+                if is_dialogue_turn {
+                    self.dialogue.awaiting_slm = false;
+                }
+                return;
+            }
             (None, _) => (
                 "dialogue".to_string(),
                 "Respond warmly and in character.".to_string(),
@@ -1166,7 +1232,8 @@ impl BehaviorSystem {
             payload,
             actor_ref_id.to_string(),
             actor.display_name.clone(),
-            parse_hex_rgb(actor.accent_hex.as_deref(), [0.659, 0.333, 0.969]),
+            actor_accent,
+            scripted_speech,
             Arc::clone(&self.pending_results),
         );
     }
@@ -1244,15 +1311,17 @@ impl BehaviorSystem {
                 && res.req_seq == self.dialogue.pending_req_seq
             {
                 self.dialogue.awaiting_slm = false;
-                self.dialogue.active_speech = res.speech.clone();
-                self.dialogue.offline_notice = res.offline_notice.clone();
-                self.dialogue.speaking_elapsed_s = 0.0;
-                let char_count = res.speech.chars().count();
-                self.dialogue.speaking_duration_s = if char_count == 0 {
-                    0.0
-                } else {
-                    (char_count as f32 * 0.034).clamp(1.4, 4.8)
-                };
+                if !res.speech.trim().is_empty() || self.dialogue.active_speech.trim().is_empty() {
+                    self.dialogue.active_speech = res.speech.clone();
+                    self.dialogue.offline_notice = res.offline_notice.clone();
+                    self.dialogue.speaking_elapsed_s = 0.0;
+                    let char_count = res.speech.chars().count();
+                    self.dialogue.speaking_duration_s = if char_count == 0 {
+                        0.0
+                    } else {
+                        (char_count as f32 * 0.034).clamp(1.4, 4.8)
+                    };
+                }
             }
             if !res.speech.is_empty() {
                 let text_len = res.speech.len();
@@ -1462,6 +1531,7 @@ impl BehaviorSystem {
                         state: None,
                         detection_zone: None,
                         thought: None,
+                        speech: None,
                     })
                 });
                 if let Some(rt) = self.actors.get_mut(&actor_id) {
@@ -2882,6 +2952,7 @@ target_emitter_ref_ids: Vec::new(),
             player_max_mp: 100.0,
             player_mp_regen_delay_s: 0.0,
             player_block_mitigation: 0.0,
+            player_party: Vec::new(),
         };
 
         // Phase 1: visitor dances -> alert state with ObserveDancer & curious = true
@@ -3015,6 +3086,10 @@ target_emitter_ref_ids: Vec::new(),
                 jump_attack_timer_s: 0.0,
                 jump_attack_dir: [0.0, 0.0],
                 jump_attack_hit_dealt: false,
+                is_companion: false,
+                companion_mode: oasis_sim::CompanionMode::Follow,
+                sandbox_dwell_s: 0.0,
+                sandbox_step: 0,
             },
         );
         world.entities.push(slime);

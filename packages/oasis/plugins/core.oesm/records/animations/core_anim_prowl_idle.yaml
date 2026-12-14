@@ -4,7 +4,7 @@ editor_id: core:anim_prowl_idle
 data:
   clip_name: prowl_idle
   category: Locomotion
-  duration_s: 2.6
+  duration_s: 3.0877
   looping: true
   full_body: true
   clip_path: animations/prowl_idle.glb

@@ -926,6 +926,7 @@ pub fn compile_plugins(
     }
 
     let mut active_by_editor: BTreeMap<String, &ResolvedRecord> = BTreeMap::new();
+    let mut entity_data: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     for rec in &resolved_records {
         active_by_editor.insert(rec.editor_id.clone(), rec);
     }
@@ -1019,7 +1020,7 @@ pub fn compile_plugins(
         match &rec.data {
             ResolvedRecordData::Item {
                 mesh_path,
-                activators,
+                activators: _,
                 parts,
                 collision_flags,
                 creation_rule,
@@ -1283,6 +1284,7 @@ pub fn compile_plugins(
             ResolvedRecordData::Monster {
                 mesh_path,
                 parts,
+                data_path,
                 ..
             } => {
                 check_vfs_asset(mesh_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
@@ -1305,6 +1307,30 @@ pub fn compile_plugins(
                         &rec.editor_id,
                         &mut errors,
                     );
+                    for opt_map in [&part.diffuse_map, &part.normal_map, &part.pbr_map, &part.emissive_map] {
+                        if let Some(mp) = opt_map {
+                            check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                        }
+                    }
+                }
+                if let Some(dp) = data_path {
+                    check_vfs_asset(dp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    if let Ok(raw_json) = vfs.read_to_string(dp) {
+                        match serde_json::from_str::<serde_json::Value>(&raw_json) {
+                            Ok(val) => {
+                                entity_data.insert(rec.editor_id.clone(), val);
+                            }
+                            Err(e) => {
+                                push_err(
+                                    &mut errors,
+                                    "E_DATA_JSON_INVALID",
+                                    &rec.winning_plugin,
+                                    Path::new(&rec.editor_id),
+                                    format!("Invalid JSON data asset '{dp}' for '{}': {e}", rec.editor_id),
+                                );
+                            }
+                        }
+                    }
                 }
             }
             ResolvedRecordData::Light { .. } => {}
@@ -1752,9 +1778,10 @@ pub fn compile_plugins(
                     validate_att(&mut errors, att, &format!("Item '{}'", rec.editor_id));
                 }
             }
-            ResolvedRecordData::Actor { scripts, .. } => {
+            ResolvedRecordData::Actor { scripts, .. }
+            | ResolvedRecordData::Monster { scripts, .. } => {
                 for att in scripts {
-                    validate_att(&mut errors, att, &format!("Actor '{}'", rec.editor_id));
+                    validate_att(&mut errors, att, &format!("Entity '{}'", rec.editor_id));
                 }
             }
             ResolvedRecordData::Cell { placed_refs, .. } => {
@@ -1855,6 +1882,7 @@ pub fn compile_plugins(
             vfs_assets: vfs.manifest(),
             light_placer_rules,
             scripts,
+            entity_data,
         })
     } else {
         None

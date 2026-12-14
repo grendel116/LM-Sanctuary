@@ -385,24 +385,9 @@ _server_lock = threading.Lock()
 
 
 def _cleanup_stale_port_process(port: int):
-    """Terminates any stale process listening on the specified port."""
-    if os.name != 'nt':
-        return
+    """Terminates any stale process listening on the specified port across Linux and Windows."""
     try:
-        flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
-        output = subprocess.check_output(["netstat", "-ano"], shell=False, creationflags=flags).decode('utf-8', errors='ignore')
-        for line in output.splitlines():
-            if f":{port}" in line and "LISTENING" in line:
-                parts = line.strip().split()
-                if len(parts) >= 5:
-                    pid = int(parts[-1])
-                    if pid != os.getpid():
-                        try:
-                            import psutil
-                            proc = psutil.Process(pid)
-                            proc.kill()
-                        except Exception:
-                            subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        lifecycle.terminate_processes_on_port(int(port), name_substrings=(), grace=1.5)
     except Exception:
         pass
 

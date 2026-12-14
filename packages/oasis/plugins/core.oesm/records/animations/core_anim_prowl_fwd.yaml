@@ -4,7 +4,7 @@ editor_id: core:anim_prowl_fwd
 data:
   clip_name: prowl_fwd
   category: Locomotion
-  duration_s: 1.0
+  duration_s: 1.3793
   looping: true
   full_body: true
   clip_path: animations/prowl_fwd.glb

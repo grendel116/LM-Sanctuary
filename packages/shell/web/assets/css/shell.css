@@ -2542,6 +2542,131 @@ dialog.classic-modal-dialog .empty-state {
   margin-block-start: 4px;
 }
 
+.human-dm-thread .message-row.user-row {
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.human-dm-thread .message-row.program-row {
+  align-items: flex-start;
+}
+
+.human-dm-thread .avatar-container,
+.human-dm-thread .avatar {
+  inline-size: 38px;
+  block-size: 38px;
+}
+
+.human-dm-thread .avatar {
+  cursor: default;
+}
+
+.human-dm-thread .avatar:hover {
+  transform: none;
+}
+
+.human-dm-thread .message {
+  padding: 12px 16px;
+  gap: 6px;
+}
+
+.dm-message-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 2px;
+  font-size: 0.78rem;
+}
+
+.dm-message-header .message-timestamp {
+  flex-shrink: 0;
+  margin-right: 0;
+}
+
+.dm-sender-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+}
+
+.dm-sender-label {
+  font-weight: 600;
+  color: var(--text-color, #ececf1);
+}
+
+.dm-sender-handle {
+  font-size: 0.73rem;
+  color: var(--shell-muted);
+}
+
+.dm-reactions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 4px;
+}
+
+.dm-reaction-chip,
+.dm-reaction-add-btn,
+.dm-reaction-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-color, #ececf1);
+  font-size: 0.78rem;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.dm-reaction-chip:hover:not(:disabled),
+.dm-reaction-add-btn:hover:not(:disabled),
+.dm-reaction-picker-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.dm-reaction-chip.is-active,
+.dm-reaction-picker-btn.is-active {
+  background: rgba(147, 112, 219, 0.24);
+  border-color: var(--primary-accent, #9370db);
+}
+
+.dm-reaction-chip:disabled,
+.dm-reaction-add-btn:disabled,
+.dm-reaction-picker-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.dm-reaction-add-btn {
+  padding: 2px 7px;
+  color: var(--shell-muted);
+}
+
+.dm-reaction-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: rgba(15, 14, 22, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.dm-reaction-picker[hidden] {
+  display: none;
+}
+
 .human-dm-input {
   min-inline-size: 0;
 }

@@ -4,7 +4,7 @@ editor_id: core:anim_shield_block
 data:
   clip_name: shield_block
   category: Combat Carry
-  duration_s: 1.6
+  duration_s: 2.0
   looping: true
   full_body: false
   preview_weapon: core:item_aegis_shield

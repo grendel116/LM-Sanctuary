@@ -690,29 +690,38 @@ impl SculptBuf {
 }
 
 fn head_dims(female: bool) -> (f32, f32, f32, f32) {
-    let rx = if female { 0.092 } else { 0.096 };
-    let ry = if female { 0.116 } else { 0.122 };
-    let rz = if female { 0.102 } else { 0.106 };
-    (rx, ry, rz, 1.578)
+    let rx = if female { 0.093 } else { 0.096 };
+    let ry = if female { 0.122 } else { 0.122 };
+    let rz = if female { 0.104 } else { 0.106 };
+    let cy = if female { 1.572 } else { 1.578 };
+    (rx, ry, rz, cy)
 }
 
 fn eval_head_point(female: bool, ny: f32, nx: f32, nz: f32) -> [f32; 3] {
     let (rx_base, ry_base, rz_base, center_y) = head_dims(female);
     let jaw_t = ((-ny).max(0.0)).powf(1.25);
-    let width_scale = 1.0 - jaw_t * (if female { 0.36 } else { 0.28 });
-    let depth_scale = 1.0 - jaw_t * 0.16;
+    let width_scale = 1.0 - jaw_t * (if female { 0.24 } else { 0.28 });
+    let depth_scale = 1.0 - jaw_t * (if female { 0.06 } else { 0.16 });
 
     let mut x = nx * rx_base * width_scale;
     let mut y = center_y + ny * ry_base;
     let mut z = nz * rz_base * depth_scale;
 
-    if nz > 0.22 {
+    if nz > 0.20 {
+        if female {
+            let face_plane_w = (-(ny + 0.35).powi(2) / 0.18).exp() * (-(nx).powi(2) / 0.35).exp();
+            z += face_plane_w * 0.008;
+        }
         let cheek_w = (-(ny + 0.18).powi(2) / 0.05).exp() * (-(nx.abs() - 0.52).powi(2) / 0.06).exp();
         z += cheek_w * 0.010;
         let eye_w = (-(ny - 0.06).powi(2) / 0.025).exp() * (-(nx.abs() - 0.36).powi(2) / 0.04).exp();
         z -= eye_w * 0.006;
-        let nose_w = (-(ny + 0.12).powi(2) / 0.018).exp() * (-(nx).powi(2) / 0.015).exp();
-        z += nose_w * 0.018;
+        let nose_w = if female {
+            (-(ny + 0.10).powi(2) / 0.032).exp() * (-(nx).powi(2) / 0.018).exp()
+        } else {
+            (-(ny + 0.12).powi(2) / 0.018).exp() * (-(nx).powi(2) / 0.015).exp()
+        };
+        z += nose_w * (if female { 0.013 } else { 0.018 });
         y -= nose_w * 0.002;
         let chin_w = (-(ny + 0.85).powi(2) / 0.04).exp() * (-(nx).powi(2) / 0.06).exp();
         z += chin_w * 0.010;
@@ -726,7 +735,7 @@ fn head_front_z(female: bool, x: f32, y: f32) -> f32 {
     let ny = ((y - center_y) / ry_base).clamp(-0.96, 0.96);
     let sin_p = (1.0 - ny * ny).sqrt().max(0.08);
     let jaw_t = ((-ny).max(0.0)).powf(1.25);
-    let width_scale = 1.0 - jaw_t * (if female { 0.36 } else { 0.28 });
+    let width_scale = 1.0 - jaw_t * (if female { 0.24 } else { 0.28 });
     let nx = (x / (rx_base * width_scale)).clamp(-sin_p * 0.96, sin_p * 0.96);
     let nz = (sin_p * sin_p - nx * nx).max(0.001).sqrt();
     eval_head_point(female, ny, nx, nz)[2]
@@ -932,7 +941,7 @@ fn male_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams)]
     ]
 }
 
-/// Clean-room Pokemon-stylized smooth humanoid body (`female` or naked `male` with sculpted anatomy).
+/// Clean-room anime-stylized smooth humanoid body (`female` or naked `male` with sculpted anatomy).
 pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
     let j_pelv = jidx(skel, "Pelvis");
@@ -1126,7 +1135,7 @@ pub fn gen_stylized_humanoid_genitals_glb(skel: Option<&CompiledSkeleton>) -> Gl
     mesh
 }
 
-/// Smooth stylized anime/Pokemon head with outward winding, tapered jaw, nose tip, and male ears.
+/// Smooth stylized anime head with outward winding, tapered jaw, nose tip, and male ears.
 pub fn gen_stylized_head_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
     let j_neck = jidx(skel, "Neck");
@@ -1178,13 +1187,41 @@ pub fn gen_stylized_head_glb(female: bool, skel: Option<&CompiledSkeleton>) -> G
         }
     }
 
-    if !female {
+    if female {
+        for sx in [-1.0f32, 1.0] {
+            b.add_skinned_ellipsoid([sx * 0.088, 1.568, -0.006], [0.010, 0.022, 0.014], 6, 10, j_head);
+        }
+    } else {
         for sx in [-1.0f32, 1.0] {
             b.add_skinned_ellipsoid([sx * 0.094, 1.572, -0.006], [0.012, 0.026, 0.016], 6, 10, j_head);
         }
     }
 
-    b.build()
+    let mut mesh = b.build();
+    if female {
+        for v in &mut mesh.vertices {
+            if v.pos[1] > 1.45 && v.pos[1] < 1.59 && v.pos[2] > 0.010 {
+                let y_w = ((1.59 - v.pos[1]) / 0.025).clamp(0.0, 1.0);
+                let front_w = (((v.pos[2] - 0.010) / 0.045).clamp(0.0, 1.0)) * y_w;
+                let target_n = norm3([
+                    v.norm[0] * 0.65,
+                    v.norm[1].clamp(-0.08, 0.30) * 0.35,
+                    v.norm[2].max(0.70) + 0.35,
+                ]);
+                let mix = front_w * 0.88;
+                v.norm = norm3([
+                    v.norm[0] * (1.0 - mix) + target_n[0] * mix,
+                    v.norm[1] * (1.0 - mix) + target_n[1] * mix,
+                    v.norm[2] * (1.0 - mix) + target_n[2] * mix,
+                ]);
+                let t3 = [v.tangent[0], v.tangent[1], v.tangent[2]];
+                let d = dot3(t3, v.norm);
+                let ortho = norm3([t3[0] - v.norm[0] * d, t3[1] - v.norm[1] * d, t3[2] - v.norm[2] * d]);
+                v.tangent = [ortho[0], ortho[1], ortho[2], v.tangent[3]];
+            }
+        }
+    }
+    mesh
 }
 
 fn push_curved_face_card(

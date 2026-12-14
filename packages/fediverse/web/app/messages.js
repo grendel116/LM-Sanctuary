@@ -8,14 +8,17 @@ import {
   openProgramCardModal,
 } from '#sanctuary/components/ProgramModals.js';
 import { showAlert, showConfirm } from '#shell/components/SanctuaryDialog.js';
+import { invalidateCodexClientCache } from '#shell/queries/codexClient.js';
 import {
   acceptBskyConvo,
+  addBskyConvoReaction,
   describeBskyChatRefusal,
   getBskyConvoForMembers,
   getBskyConvoLog,
   getBskyConvoMessages,
   getBskyProfile,
   listBskyConvos,
+  removeBskyConvoReaction,
   searchBskyActors,
   sendBskyConvoMessage,
   updateBskyConvoRead,
@@ -29,6 +32,7 @@ import {
   publishStatus,
   renderSanitizedHtml,
   searchFediverse,
+  toggleFavourite,
   uploadMedia,
 } from '#fediverse/queries/fediverse.js';
 import {
@@ -38,8 +42,10 @@ import {
   isMatrixHandleOrRoom,
   listMatrixConversations,
   listMatrixPeerUsers,
+  redactMatrixEvent,
   searchMatrixRooms,
   searchMatrixUsers,
+  sendMatrixReaction,
   sendMatrixRoomMessage,
   startOrJoinMatrixTarget,
   uploadMatrixMedia,
@@ -71,6 +77,150 @@ const EDIT_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="non
 const TRASH_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path></svg>`;
 const PLUS_CHAT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>`;
 const USER_PLUS_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><line x1="19" y1="8" x2="19" y2="14"></line><line x1="22" y1="11" x2="16" y2="11"></line></svg>`;
+
+const MATRIX_AVATAR_CACHE_LIMIT = 128;
+const matrixAvatarBlobCache = new Map();
+const matrixAvatarInFlight = new Map();
+const DEFAULT_REACTION_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🔥'];
+
+function formatHandleTag(rawHandle) {
+  const s = String(rawHandle || '').trim();
+  if (!s) return '';
+  if (s.startsWith('@') || s.startsWith('#') || s.startsWith('!')) return s;
+  return `@${s}`;
+}
+
+function cacheMatrixAvatarBlobUrl(mxcUri, blobUrl) {
+  if (!mxcUri || !blobUrl) return;
+  if (matrixAvatarBlobCache.has(mxcUri)) {
+    matrixAvatarBlobCache.delete(mxcUri);
+  } else if (matrixAvatarBlobCache.size >= MATRIX_AVATAR_CACHE_LIMIT) {
+    const oldestKey = matrixAvatarBlobCache.keys().next().value;
+    const oldestUrl = matrixAvatarBlobCache.get(oldestKey);
+    matrixAvatarBlobCache.delete(oldestKey);
+    if (oldestUrl && oldestUrl !== blobUrl) {
+      try { URL?.revokeObjectURL?.(oldestUrl); } catch {}
+    }
+  }
+  matrixAvatarBlobCache.set(mxcUri, blobUrl);
+}
+
+function bindAvatarImage(imgEl, rawAvatarUrl, { mxAuth = null } = {}) {
+  if (!imgEl) return;
+  const raw = String(rawAvatarUrl || '').trim();
+  if (!imgEl.dataset.avatarErrorBound) {
+    imgEl.dataset.avatarErrorBound = '1';
+    imgEl.addEventListener?.('error', () => {
+      if (imgEl.src !== DEFAULT_AVATAR_DATA_URI) {
+        imgEl.src = DEFAULT_AVATAR_DATA_URI;
+      }
+    });
+  }
+
+  if (raw.startsWith('mxc://')) {
+    const cached = matrixAvatarBlobCache.get(raw);
+    if (cached) {
+      delete imgEl.dataset.pendingMxc;
+      imgEl.src = cached;
+      return;
+    }
+    imgEl.src = DEFAULT_AVATAR_DATA_URI;
+    imgEl.dataset.pendingMxc = raw;
+    let pending = matrixAvatarInFlight.get(raw);
+    if (!pending) {
+      pending = Promise.resolve(mxAuth)
+        .then(async (auth) => {
+          let resolvedAuth = auth;
+          if (!resolvedAuth?.homeserverUrl || !resolvedAuth?.accessToken) {
+            const mx = await getAuthenticatedAccount('matrix').catch(() => null);
+            if (mx?.secrets?.accessToken) {
+              resolvedAuth = {
+                homeserverUrl: mx.meta?.instanceUrl || mx.meta?.serviceUrl,
+                accessToken: mx.secrets.accessToken,
+                refreshToken: mx.secrets.refreshToken,
+                tokenEndpoint: mx.secrets.tokenEndpoint,
+                clientId: mx.secrets.clientId,
+                onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
+              };
+            }
+          }
+          if (!resolvedAuth?.homeserverUrl || !resolvedAuth?.accessToken) return '';
+          return fetchMatrixMediaBlobUrl({
+            ...resolvedAuth,
+            mxcUri: raw,
+          });
+        })
+        .then((blobUrl) => {
+          if (blobUrl) cacheMatrixAvatarBlobUrl(raw, blobUrl);
+          return blobUrl || '';
+        })
+        .catch(() => '')
+        .finally(() => {
+          matrixAvatarInFlight.delete(raw);
+        });
+      matrixAvatarInFlight.set(raw, pending);
+    }
+    void pending.then((blobUrl) => {
+      if (blobUrl && imgEl.dataset.pendingMxc === raw) {
+        imgEl.src = blobUrl;
+      }
+    });
+    return;
+  }
+
+  delete imgEl.dataset.pendingMxc;
+  imgEl.src = cleanMastodonMediaUrl(raw) || DEFAULT_AVATAR_DATA_URI;
+}
+
+function aggregateBskyMessageReactions(rawReactions = [], ownDid = '') {
+  const byEmoji = new Map();
+  for (const r of Array.isArray(rawReactions) ? rawReactions : []) {
+    const emoji = String(r?.value || '').trim();
+    const senderDid = String(r?.sender?.did || '').trim();
+    if (!emoji) continue;
+    let entry = byEmoji.get(emoji);
+    if (!entry) {
+      entry = { emoji, count: 0, senders: [], reactedByMe: false };
+      byEmoji.set(emoji, entry);
+    }
+    if (senderDid && entry.senders.includes(senderDid)) continue;
+    entry.count += 1;
+    if (senderDid) entry.senders.push(senderDid);
+    if (ownDid && senderDid === ownDid) {
+      entry.reactedByMe = true;
+    }
+  }
+  return [...byEmoji.values()];
+}
+
+function buildFediverseStatusReactions(st) {
+  const list = [];
+  const favCount = Number(st?.counts?.likes || 0);
+  const reactedByMe = Boolean(st?.viewerState?.favourited);
+  if (favCount > 0 || reactedByMe) {
+    list.push({
+      emoji: '❤️',
+      count: Math.max(favCount, reactedByMe ? 1 : 0),
+      senders: [],
+      reactedByMe,
+    });
+  }
+  const rawReactions = st?.raw?.reactions || st?.raw?.emoji_reactions || [];
+  if (Array.isArray(rawReactions)) {
+    for (const r of rawReactions) {
+      const emoji = String(r?.name || r?.emoji || '').trim();
+      const count = Number(r?.count || 0);
+      if (!emoji || count <= 0 || emoji === '❤️') continue;
+      list.push({
+        emoji,
+        count,
+        senders: [],
+        reactedByMe: Boolean(r?.me),
+      });
+    }
+  }
+  return list;
+}
 
 function normalizeSessionItem(raw, progMeta = {}) {
   if (typeof raw === 'string') {
@@ -338,8 +488,8 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
   const avatarImg = doc.createElement('img');
   avatarImg.className = 'convo-avatar dm-header-avatar';
-  avatarImg.src = cleanMastodonMediaUrl(convo?.avatar) || DEFAULT_AVATAR_DATA_URI;
   avatarImg.alt = convo?.displayName || convo?.handle || 'Peer avatar';
+  bindAvatarImage(avatarImg, convo?.avatar || '');
 
   const metaCol = doc.createElement('div');
   metaCol.className = 'dm-header-meta';
@@ -350,9 +500,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
   const peerHandle = doc.createElement('span');
   peerHandle.className = 'post-author-handle';
   const rawConvoHandle = String(convo?.handle || '').trim();
-  peerHandle.textContent = rawConvoHandle
-    ? (rawConvoHandle.startsWith('#') || rawConvoHandle.startsWith('!') ? rawConvoHandle : `@${rawConvoHandle.replace(/^@/, '')}`)
-    : '';
+  peerHandle.textContent = formatHandleTag(rawConvoHandle);
   metaCol.append(peerTitle, peerHandle);
   titleArea.append(backBtn, avatarImg, metaCol);
 
@@ -378,18 +526,41 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     streamEl.appendChild(promptEl);
   }
 
-  function buildDmBubbleRow({ isMe, senderLabel = '', text = '', html = '', emojis = [], media = [], mxcLoader = null, timestamp = '' }) {
+  function buildDmBubbleRow({
+    isMe,
+    senderName = '',
+    senderHandle = '',
+    senderLabel = '',
+    avatarUrl = '',
+    mxAuth = null,
+    text = '',
+    html = '',
+    emojis = [],
+    media = [],
+    mxcLoader = null,
+    timestamp = '',
+    reactions = [],
+    reactionOptions = DEFAULT_REACTION_EMOJIS,
+    onToggleReaction = null,
+  }) {
     const row = doc.createElement('div');
     row.className = `message-row ${isMe ? 'user-row' : 'program-row'}`;
 
-    if (!isMe) {
-      const avatarContainer = doc.createElement('div');
+    const displayName = String(
+      senderName || senderLabel || (isMe ? 'You' : (convo?.displayName || convo?.handle || 'Peer'))
+    ).trim();
+    const resolvedAvatar = avatarUrl || (!isMe ? convo?.avatar : '') || '';
+    let avatarContainer = null;
+    if (!isMe || resolvedAvatar) {
+      avatarContainer = doc.createElement('div');
       avatarContainer.className = 'avatar-container';
       const pImg = doc.createElement('img');
       pImg.className = 'avatar';
-      pImg.src = cleanMastodonMediaUrl(convo?.avatar) || DEFAULT_AVATAR_DATA_URI;
-      pImg.alt = convo?.displayName || convo?.handle || 'Peer';
+      pImg.alt = displayName || 'User';
+      bindAvatarImage(pImg, resolvedAvatar, { mxAuth });
       avatarContainer.appendChild(pImg);
+    }
+    if (!isMe && avatarContainer) {
       row.appendChild(avatarContainer);
     }
 
@@ -400,24 +571,34 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     bubble.className = `message ${isMe ? 'user' : 'program'}`;
 
     const formattedTime = formatDmTimestamp(timestamp);
-    if (formattedTime || (!isMe && senderLabel)) {
-      const actions = doc.createElement('div');
-      actions.className = 'message-actions';
-      if (!isMe && senderLabel) {
-        const senderEl = doc.createElement('strong');
-        senderEl.className = 'dm-sender-label';
-        senderEl.style.marginRight = '6px';
-        senderEl.textContent = senderLabel;
-        actions.appendChild(senderEl);
-      }
-      if (formattedTime) {
-        const timeEl = doc.createElement('span');
-        timeEl.className = 'message-timestamp';
-        timeEl.textContent = formattedTime;
-        actions.appendChild(timeEl);
-      }
-      bubble.appendChild(actions);
+    const cleanHandle = String(senderHandle || '').trim();
+    const normDisplay = displayName.replace(/^@/, '').toLowerCase();
+    const normHandle = cleanHandle.replace(/^@/, '').toLowerCase();
+    const headerBar = doc.createElement('div');
+    headerBar.className = 'dm-message-header';
+
+    const identity = doc.createElement('div');
+    identity.className = 'dm-sender-identity';
+    const senderEl = doc.createElement('strong');
+    senderEl.className = 'dm-sender-label';
+    senderEl.textContent = displayName;
+    identity.appendChild(senderEl);
+
+    if (cleanHandle && normHandle !== normDisplay) {
+      const handleEl = doc.createElement('span');
+      handleEl.className = 'dm-sender-handle post-author-handle';
+      handleEl.textContent = formatHandleTag(cleanHandle);
+      identity.appendChild(handleEl);
     }
+    headerBar.appendChild(identity);
+
+    if (formattedTime) {
+      const timeEl = doc.createElement('span');
+      timeEl.className = 'message-timestamp';
+      timeEl.textContent = formattedTime;
+      headerBar.appendChild(timeEl);
+    }
+    bubble.appendChild(headerBar);
 
     const textDiv = doc.createElement('div');
     textDiv.className = 'message-text';
@@ -462,8 +643,103 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
       });
     }
 
+    const normalizedReactions = (Array.isArray(reactions) ? reactions : []).filter(
+      (r) => r?.emoji && Number(r?.count || 0) > 0
+    );
+    const canReact = typeof onToggleReaction === 'function';
+    if (normalizedReactions.length > 0 || canReact) {
+      const reactionsRow = doc.createElement('div');
+      reactionsRow.className = 'dm-reactions-row';
+
+      let reactionBusy = false;
+      const runReactionToggle = async (emoji, existing) => {
+        if (!canReact || reactionBusy || threadDestroyed) return;
+        reactionBusy = true;
+        const btns = Array.from(reactionsRow.querySelectorAll('button'));
+        for (const b of btns) b.disabled = true;
+        try {
+          await onToggleReaction(emoji, existing);
+        } finally {
+          if (!threadDestroyed) {
+            reactionBusy = false;
+            for (const b of btns) b.disabled = false;
+          }
+        }
+      };
+
+      for (const r of normalizedReactions) {
+        const chip = doc.createElement('button');
+        chip.type = 'button';
+        chip.className = `dm-reaction-chip${r.reactedByMe ? ' is-active' : ''}`;
+        chip.setAttribute('aria-pressed', r.reactedByMe ? 'true' : 'false');
+        chip.setAttribute('aria-label', `${r.emoji} reaction (${r.count})`);
+        if (Array.isArray(r.senders) && r.senders.length > 0) {
+          chip.title = `${r.emoji} ${r.senders.join(', ')}`;
+        }
+        const emojiSpan = doc.createElement('span');
+        emojiSpan.className = 'dm-reaction-emoji';
+        emojiSpan.textContent = r.emoji;
+        const countSpan = doc.createElement('span');
+        countSpan.className = 'dm-reaction-count';
+        countSpan.textContent = String(r.count);
+        chip.append(emojiSpan, countSpan);
+        if (canReact) {
+          chip.addEventListener('click', () => {
+            void runReactionToggle(r.emoji, r);
+          });
+        } else {
+          chip.disabled = true;
+        }
+        reactionsRow.appendChild(chip);
+      }
+
+      if (canReact) {
+        const addBtn = doc.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'dm-reaction-add-btn';
+        addBtn.setAttribute('aria-label', 'Add reaction');
+        addBtn.setAttribute('aria-expanded', 'false');
+        addBtn.title = 'React';
+        addBtn.textContent = '☺+';
+
+        const picker = doc.createElement('div');
+        picker.className = 'dm-reaction-picker';
+        picker.hidden = true;
+        const options = Array.isArray(reactionOptions) && reactionOptions.length > 0
+          ? reactionOptions
+          : DEFAULT_REACTION_EMOJIS;
+        for (const emoji of options) {
+          const existingMatch = normalizedReactions.find((r) => r.emoji === emoji) || null;
+          const pBtn = doc.createElement('button');
+          pBtn.type = 'button';
+          pBtn.className = `dm-reaction-picker-btn${existingMatch?.reactedByMe ? ' is-active' : ''}`;
+          pBtn.setAttribute('aria-label', `React with ${emoji}`);
+          pBtn.textContent = emoji;
+          pBtn.addEventListener('click', () => {
+            picker.hidden = true;
+            addBtn.setAttribute('aria-expanded', 'false');
+            void runReactionToggle(emoji, existingMatch);
+          });
+          picker.appendChild(pBtn);
+        }
+
+        addBtn.addEventListener('click', () => {
+          const nextHidden = !picker.hidden;
+          picker.hidden = nextHidden;
+          addBtn.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+        });
+
+        reactionsRow.append(addBtn, picker);
+      }
+
+      bubble.appendChild(reactionsRow);
+    }
+
     bubblesContainer.appendChild(bubble);
     row.appendChild(bubblesContainer);
+    if (isMe && avatarContainer) {
+      row.appendChild(avatarContainer);
+    }
     return row;
   }
 
@@ -529,14 +805,22 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
         return;
       }
 
-      const data = await getMatrixRoomMessages({
+      const mxAuth = {
         homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
-        roomId: convo.id,
         accessToken: mx.secrets.accessToken,
         refreshToken: mx.secrets.refreshToken,
         tokenEndpoint: mx.secrets.tokenEndpoint,
         clientId: mx.secrets.clientId,
         onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
+      };
+      if (convo?.avatar) {
+        bindAvatarImage(avatarImg, convo.avatar, { mxAuth });
+      }
+      const ownUserId = String(mx.meta?.userId || mx.meta?.acct || '');
+      const data = await getMatrixRoomMessages({
+        ...mxAuth,
+        roomId: convo.id,
+        ownUserId,
       });
       if (threadDestroyed) return;
       if (data.hasEncryptedEvents && data.messages.length === 0) {
@@ -554,28 +838,55 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
         streamEl.replaceChildren(emptyEl);
         return;
       }
-      const ownUserId = String(mx.meta?.userId || mx.meta?.acct || '');
       streamEl.replaceChildren(
         ...data.messages.map((m) => {
           const isMe = Boolean(ownUserId && m.sender === ownUserId);
           const isImageMsg = m.msgtype === 'm.image' && m.mxcUrl;
+          const senderName = m.senderDisplayName
+            || (isMe ? (mx.meta?.displayName || '') : (!convo.isRoom ? (convo.displayName || '') : ''))
+            || m.sender;
+          const avatarUrl = m.senderAvatar
+            || (isMe ? (mx.meta?.avatar || '') : (!convo.isRoom ? (convo.avatar || '') : ''));
           return buildDmBubbleRow({
             isMe,
-            senderLabel: convo.isRoom && !isMe ? m.sender : '',
+            senderName,
+            senderHandle: m.sender || '',
+            avatarUrl,
+            mxAuth,
             text: m.text || '',
             html: m.html || '',
             mxcLoader: isImageMsg
               ? () => fetchMatrixMediaBlobUrl({
-                  homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
+                  ...mxAuth,
                   mxcUri: m.mxcUrl,
-                  accessToken: mx.secrets.accessToken,
-                  refreshToken: mx.secrets.refreshToken,
-                  tokenEndpoint: mx.secrets.tokenEndpoint,
-                  clientId: mx.secrets.clientId,
-                  onSessionRefreshed: (tok) => updateAccountTokens(mx.meta.id, tok),
                 })
               : null,
             timestamp: m.timestamp || '',
+            reactions: m.reactions || [],
+            reactionOptions: DEFAULT_REACTION_EMOJIS,
+            onToggleReaction: m.id
+              ? async (emoji, existing) => {
+                  try {
+                    if (existing?.reactedByMe && existing?.ownReactionEventId) {
+                      await redactMatrixEvent({
+                        ...mxAuth,
+                        roomId: convo.id,
+                        eventId: existing.ownReactionEventId,
+                      });
+                    } else {
+                      await sendMatrixReaction({
+                        ...mxAuth,
+                        roomId: convo.id,
+                        targetEventId: m.id,
+                        emoji,
+                      });
+                    }
+                    await loadMessages();
+                  } catch (err) {
+                    showAlert('Reaction Failed', describeFetchError(err, 'Unable to update reaction.'));
+                  }
+                }
+              : null,
           });
         })
       );
@@ -586,11 +897,14 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     if (convo.network === 'bluesky') {
       const bsky = await getAuthenticatedAccount('bluesky');
       if (!bsky || threadDestroyed) return;
-      const data = await getBskyConvoMessages({
+      const bskyAuth = {
         serviceUrl: bsky.meta.serviceUrl,
         accessJwt: bsky.secrets.accessJwt,
         refreshJwt: bsky.secrets.refreshJwt,
         onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
+      };
+      const data = await getBskyConvoMessages({
+        ...bskyAuth,
         convoId: convo.id,
       });
       if (threadDestroyed) return;
@@ -602,14 +916,59 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
         streamEl.replaceChildren(emptyEl);
         return;
       }
+      const membersByDid = new Map();
+      for (const member of convo.rawConvo?.members || []) {
+        if (member?.did) membersByDid.set(member.did, member);
+      }
+      const ownDid = String(bsky.meta?.did || '');
       streamEl.replaceChildren(
-        ...msgs.map((m) =>
-          buildDmBubbleRow({
-            isMe: Boolean(bsky.meta?.did && m.sender?.did === bsky.meta.did),
+        ...msgs.map((m) => {
+          const senderDid = String(m.sender?.did || '');
+          const isMe = Boolean(ownDid && senderDid === ownDid);
+          const member = senderDid ? membersByDid.get(senderDid) : null;
+          const senderName = member?.displayName
+            || (isMe ? (bsky.meta?.displayName || bsky.meta?.handle || 'You') : (convo.displayName || convo.handle || 'Peer'));
+          const senderHandle = member?.handle || (isMe ? (bsky.meta?.handle || '') : (convo.handle || ''));
+          const avatarUrl = member?.avatar || (isMe ? (bsky.meta?.avatar || '') : (convo.avatar || ''));
+          const reactions = aggregateBskyMessageReactions(m.reactions, ownDid);
+          return buildDmBubbleRow({
+            isMe,
+            senderName,
+            senderHandle,
+            avatarUrl,
             text: m.text || '',
             timestamp: m.sentAt || '',
-          })
-        )
+            reactions,
+            reactionOptions: DEFAULT_REACTION_EMOJIS,
+            onToggleReaction: m.id
+              ? async (emoji, existing) => {
+                  try {
+                    if (existing?.reactedByMe) {
+                      await removeBskyConvoReaction({
+                        ...bskyAuth,
+                        convoId: convo.id,
+                        messageId: m.id,
+                        value: emoji,
+                      });
+                    } else {
+                      await addBskyConvoReaction({
+                        ...bskyAuth,
+                        convoId: convo.id,
+                        messageId: m.id,
+                        value: emoji,
+                      });
+                    }
+                    await loadMessages();
+                  } catch (err) {
+                    showAlert(
+                      'Reaction Failed',
+                      describeBskyChatRefusal(err, convo.handle) || describeFetchError(err, 'Unable to update reaction.')
+                    );
+                  }
+                }
+              : null,
+          });
+        })
       );
       scrollStreamToBottom();
       return;
@@ -647,23 +1006,58 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
       }
       const ownId = String(fedi?.meta?.userId || '');
       const ownAcct = String(fedi?.meta?.acct || fedi?.meta?.handle || '').replace(/^@/, '').toLowerCase();
-      streamEl.replaceChildren(
-        ...threadStatuses.map((st) => {
-          const stId = String(st?.author?.id || '');
-          const stAcct = String(st?.author?.acct || st?.author?.username || '').replace(/^@/, '').toLowerCase();
-          const isMe = Boolean(
-            (ownId && stId && stId === ownId)
-            || (ownAcct && stAcct && stAcct === ownAcct)
-          );
-          return buildDmBubbleRow({
-            isMe,
-            html: st.contentHtml || '',
-            emojis: st.emojis || [],
-            media: st.media || [],
-            timestamp: st.createdAt || '',
-          });
-        })
-      );
+      const renderFediverseThread = () => {
+        if (threadDestroyed) return;
+        streamEl.replaceChildren(
+          ...threadStatuses.map((st) => {
+            const stId = String(st?.author?.id || '');
+            const stAcct = String(st?.author?.acct || st?.author?.username || '').replace(/^@/, '').toLowerCase();
+            const isMe = Boolean(
+              (ownId && stId && stId === ownId)
+              || (ownAcct && stAcct && stAcct === ownAcct)
+            );
+            const senderName = st?.author?.displayName
+              || st?.author?.username
+              || (isMe ? (fedi?.meta?.displayName || 'You') : (convo.displayName || convo.handle || 'Peer'));
+            const senderHandle = st?.author?.acct
+              || (isMe ? (fedi?.meta?.acct || fedi?.meta?.handle || '') : (convo.handle || ''));
+            const avatarUrl = st?.author?.avatar
+              || (isMe ? (fedi?.meta?.avatar || '') : (convo.avatar || ''));
+            return buildDmBubbleRow({
+              isMe,
+              senderName,
+              senderHandle,
+              avatarUrl,
+              html: st.contentHtml || '',
+              emojis: st.emojis || [],
+              media: st.media || [],
+              timestamp: st.createdAt || '',
+              reactions: buildFediverseStatusReactions(st),
+              reactionOptions: ['❤️'],
+              onToggleReaction: (st?.id && fedi?.meta?.instanceUrl && fedi?.secrets?.accessToken)
+                ? async () => {
+                    try {
+                      const updated = await toggleFavourite({
+                        instanceUrl: fedi.meta.instanceUrl,
+                        accessToken: fedi.secrets.accessToken,
+                        statusId: st.id,
+                        favourited: Boolean(st.viewerState?.favourited),
+                      });
+                      const idx = threadStatuses.findIndex((item) => item?.id === st.id);
+                      if (idx >= 0 && updated) {
+                        threadStatuses[idx] = updated;
+                      }
+                      renderFediverseThread();
+                    } catch (err) {
+                      showAlert('Reaction Failed', describeFetchError(err, 'Unable to update reaction.'));
+                    }
+                  }
+                : null,
+            });
+          })
+        );
+      };
+      renderFediverseThread();
       scrollStreamToBottom();
     }
   }
@@ -873,14 +1267,41 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
         input.value = '';
         syncInputState();
         if (streamEl.querySelector('.empty-state, .loading-state-card')) streamEl.replaceChildren();
-        streamEl.appendChild(
-          buildDmBubbleRow({
+        let liveStatus = created || null;
+        const appendOwnFediRow = () => {
+          const nextRow = buildDmBubbleRow({
             isMe: true,
+            senderName: liveStatus?.author?.displayName || fedi.meta?.displayName || 'You',
+            senderHandle: liveStatus?.author?.acct || fedi.meta?.acct || fedi.meta?.handle || '',
+            avatarUrl: liveStatus?.author?.avatar || fedi.meta?.avatar || '',
             text,
-            media: created?.media?.length ? created.media : (uploaded ? [uploaded] : []),
-            timestamp: created?.createdAt || Date.now(),
-          })
-        );
+            media: liveStatus?.media?.length ? liveStatus.media : (uploaded ? [uploaded] : []),
+            timestamp: liveStatus?.createdAt || Date.now(),
+            reactions: buildFediverseStatusReactions(liveStatus),
+            reactionOptions: ['❤️'],
+            onToggleReaction: liveStatus?.id
+              ? async () => {
+                  try {
+                    const updated = await toggleFavourite({
+                      instanceUrl: fedi.meta.instanceUrl,
+                      accessToken: fedi.secrets.accessToken,
+                      statusId: liveStatus.id,
+                      favourited: Boolean(liveStatus.viewerState?.favourited),
+                    });
+                    if (updated) liveStatus = updated;
+                    const replacement = appendOwnFediRow();
+                    rowEl.replaceWith(replacement);
+                    rowEl = replacement;
+                  } catch (err) {
+                    showAlert('Reaction Failed', describeFetchError(err, 'Unable to update reaction.'));
+                  }
+                }
+              : null,
+          });
+          return nextRow;
+        };
+        let rowEl = appendOwnFediRow();
+        streamEl.appendChild(rowEl);
         scrollStreamToBottom();
       }
       onMessageSent?.(convo);
@@ -942,6 +1363,7 @@ export function mountMessagesScreen(containerEl, {
   let matrixMemberRoomIds = [];
   let matrixNeedsReconnect = false;
   let matrixLoadError = '';
+  let matrixAuthOpts = null;
   let newDmDraft = '';
   let dmSearchForm = null;
   let dmLoading = false;
@@ -1228,6 +1650,14 @@ export function mountMessagesScreen(containerEl, {
         const mxHs = matrixAuth.meta.instanceUrl || matrixAuth.meta.serviceUrl;
         const mxOwnUid = matrixAuth.meta.userId || matrixAuth.meta.acct || '';
         const mxRefresh = (tok) => updateAccountTokens(matrixAuth.meta.id, tok);
+        matrixAuthOpts = {
+          homeserverUrl: mxHs,
+          accessToken: matrixAuth.secrets.accessToken,
+          refreshToken: matrixAuth.secrets.refreshToken,
+          tokenEndpoint: matrixAuth.secrets.tokenEndpoint,
+          clientId: matrixAuth.secrets.clientId,
+          onSessionRefreshed: mxRefresh,
+        };
         tasks.push(
           listMatrixConversations({
             homeserverUrl: mxHs,
@@ -1275,6 +1705,7 @@ export function mountMessagesScreen(containerEl, {
             })
         );
       } else {
+        matrixAuthOpts = null;
         matrixConvos = [];
         matrixDiscoverableChannels = [];
         matrixPeerUsers = [];
@@ -1976,8 +2407,8 @@ export function mountMessagesScreen(containerEl, {
       avatarWrap.className = 'convo-avatar-wrap';
       const img = doc.createElement('img');
       img.className = 'convo-avatar';
-      img.src = convo.avatar || DEFAULT_AVATAR_DATA_URI;
       img.alt = convo.displayName;
+      bindAvatarImage(img, convo.avatar || '', { mxAuth: convo.network === 'matrix' ? matrixAuthOpts : null });
       avatarWrap.appendChild(img);
       if (isUnread) {
         const badge = doc.createElement('span');
@@ -2304,6 +2735,14 @@ export function mountMessagesScreen(containerEl, {
         showConfirm('Delete Program', `Delete "${prog.name || prog.id}" and its history?`, async () => {
           try {
             await deleteProgram(prog.id);
+            invalidateCodexClientCache();
+            if (typeof globalThis.CustomEvent === 'function') {
+              globalThis.dispatchEvent?.(
+                new globalThis.CustomEvent('sanctuary:codex-updated', {
+                  detail: { programId: prog.id, deleted: true },
+                })
+              );
+            }
             await purgeCachedProgramData(prog.id);
             selectedGroupIds.delete(prog.id);
             sessionsByProgram.delete(prog.id);
