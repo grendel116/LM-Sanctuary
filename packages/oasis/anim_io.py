@@ -64,10 +64,10 @@ def quat_to_euler_xyz_deg(q_in: list[float]) -> list[float]:
     ]
 
 
-def load_skeleton_def(resolve_vfs_fn) -> dict[str, Any]:
-    glb_disk = resolve_vfs_fn("meshes/actors/humanoid/skeleton.glb")
+def load_skeleton_def(resolve_vfs_fn, skeleton_vpath: str = "meshes/actors/humanoid/skeleton.glb") -> dict[str, Any]:
+    glb_disk = resolve_vfs_fn(skeleton_vpath)
     if glb_disk is None or not glb_disk.is_file():
-        raise FileNotFoundError("meshes/actors/humanoid/skeleton.glb not found in VFS")
+        raise FileNotFoundError(f"{skeleton_vpath} not found in VFS")
     gltf, _ = _unpack_glb_chunks(glb_disk.read_bytes())
     nodes = gltf.get("nodes") or []
     parent_of: dict[int, int] = {}
@@ -89,8 +89,10 @@ def load_skeleton_def(resolve_vfs_fn) -> dict[str, Any]:
         tr = node.get("translation")
         rest_pos = [float(tr[0]), float(tr[1]), float(tr[2])] if isinstance(tr, list) and len(tr) >= 3 else [0.0, 0.0, 0.0]
         bones.append({"name": name, "parent": pname or None, "rest_pos": rest_pos})
-    aliases = ((gltf.get("extras") or {}).get("retarget_aliases")) or {}
-    return {"schema_version": 1, "bones": bones, "retarget_aliases": aliases}
+    extras = gltf.get("extras") or {}
+    aliases = extras.get("retarget_aliases") or {}
+    sockets = extras.get("sockets") or {}
+    return {"schema_version": 1, "bones": bones, "retarget_aliases": aliases, "sockets": sockets}
 
 
 def _resolve_bone_name(raw_name: str, skel_def: dict[str, Any]) -> str | None:

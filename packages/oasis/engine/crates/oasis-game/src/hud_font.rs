@@ -198,25 +198,31 @@ pub(crate) fn push_text(
     let cw = CELL_W as f32 * scale;
     let ch = CELL_H as f32 * scale;
     let mut cx = x_px;
-    for b in text.bytes() {
-        let code = if (32..=126).contains(&b) {
-            b
-        } else if b == 0xC2 || b == 0xB7 {
-            // Normalize middot UTF-8 bytes gracefully to '.'
-            if b == 0xC2 { continue; }
-            b'.'
-        } else {
-            b' '
+    let mut one = [0u8; 1];
+    for c_in in text.chars() {
+        let seq: &[u8] = match c_in {
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' => b"'",
+            '\u{201C}' | '\u{201D}' => b"\"",
+            '\u{2014}' | '\u{2013}' | '\u{2212}' => b"-",
+            '\u{2026}' => b"...",
+            '\u{00B7}' | '\u{2022}' => b".",
+            c if c.is_ascii() && (32..=126).contains(&(c as u32)) => {
+                one[0] = c as u8;
+                &one
+            }
+            _ => b" ",
         };
-        let idx = (code - 32) as u32;
-        let col = (idx % ATLAS_COLS) as f32;
-        let row = (idx / ATLAS_COLS) as f32;
-        let u0 = (col * CELL_W as f32) / ATLAS_W as f32;
-        let v0 = (row * CELL_H as f32) / ATLAS_H as f32;
-        let u1 = ((col + 1.0) * CELL_W as f32) / ATLAS_W as f32;
-        let v1 = ((row + 1.0) * CELL_H as f32) / ATLAS_H as f32;
-        push_quad(verts, cx, y_px, cw, ch, [u0, v0], [u1, v1], color, 0.0, 0.0, sw, sh);
-        cx += adv;
+        for &code in seq {
+            let idx = (code - 32) as u32;
+            let col = (idx % ATLAS_COLS) as f32;
+            let row = (idx / ATLAS_COLS) as f32;
+            let u0 = (col * CELL_W as f32) / ATLAS_W as f32;
+            let v0 = (row * CELL_H as f32) / ATLAS_H as f32;
+            let u1 = ((col + 1.0) * CELL_W as f32) / ATLAS_W as f32;
+            let v1 = ((row + 1.0) * CELL_H as f32) / ATLAS_H as f32;
+            push_quad(verts, cx, y_px, cw, ch, [u0, v0], [u1, v1], color, 0.0, 0.0, sw, sh);
+            cx += adv;
+        }
     }
 }
 
@@ -900,4 +906,41 @@ pub fn build_hud_vertices(
     }
 
     verts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_push_text_normalizes_unicode_quotes_and_dashes() {
+        let mut uni_verts = Vec::new();
+        let mut ascii_verts = Vec::new();
+        let color = [1.0, 1.0, 1.0, 1.0];
+        push_text(
+            &mut uni_verts,
+            "You\u{2019}re \u{201C}safe\u{201D}\u{2014}Let\u{2018}s go\u{2026}\u{00B7}",
+            10.0,
+            20.0,
+            1.0,
+            color,
+            1280.0,
+            720.0,
+        );
+        push_text(
+            &mut ascii_verts,
+            "You're \"safe\"-Let's go....",
+            10.0,
+            20.0,
+            1.0,
+            color,
+            1280.0,
+            720.0,
+        );
+        assert_eq!(uni_verts.len(), ascii_verts.len());
+        for (a, b) in uni_verts.iter().zip(ascii_verts.iter()) {
+            assert_eq!(a.pos_ndc, b.pos_ndc);
+            assert_eq!(a.uv, b.uv);
+        }
+    }
 }

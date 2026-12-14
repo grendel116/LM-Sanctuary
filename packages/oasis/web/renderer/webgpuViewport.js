@@ -1,10 +1,12 @@
 import {
   buildGizmoDraws,
+  computeDropToFloorY,
   computeGizmoScale,
   computeOrbitEye,
   computeRotateDrag,
   computeScaleDrag,
   computeTranslateDrag,
+  estimateRecordLocalBounds,
   intersectRayPlane,
   mat4Invert,
   mat4LookAt,
@@ -16,6 +18,22 @@ import {
   screenPointToWorldRay,
   snapValue,
 } from './gizmoMath.js';
+
+export { computeDropToFloorY };
+
+export function computePopScaleFactor(elapsedMs, durationMs = 170) {
+  if (elapsedMs == null || !Number.isFinite(elapsedMs) || elapsedMs < 0 || elapsedMs >= durationMs) {
+    return 1.0;
+  }
+  const t = elapsedMs / Math.max(1, durationMs);
+  if (t < 0.55) {
+    const u = t / 0.55;
+    const easeOut = 1.0 - (1.0 - u) * (1.0 - u);
+    return 0.2 + (1.14 - 0.2) * easeOut;
+  }
+  const u = (t - 0.55) / 0.45;
+  return 1.14 + (1.0 - 1.14) * u;
+}
 import { ELEMENTAL_PBR_WGSL, POST_TONEMAP_WGSL } from './shaders/elementalPbrWgsl.js';
 import {
   clearAssetCaches,
@@ -171,9 +189,94 @@ export function sampleAnimBoneTrack(tracks, boneName, timeS) {
   return { quat: keyQuat(last), rotDeg: keyDeg(last), posOffset: keyPos(last) };
 }
 
+const BUILTIN_BONE_ALIASES = {
+  pelvis: ['Pelvis', 'hips', 'Hips'],
+  Pelvis: ['pelvis', 'hips', 'Hips'],
+  spine_01: ['Spine0', 'spine', 'Spine'],
+  Spine0: ['spine_01', 'spine', 'Spine'],
+  spine_02: ['Spine1'],
+  Spine1: ['spine_02'],
+  spine_03: ['Chest', 'chest', 'upperChest', 'UpperChest', 'Spine2'],
+  Chest: ['spine_03', 'chest', 'upperChest', 'UpperChest', 'Spine2'],
+  neck_01: ['Neck', 'neck'],
+  Neck: ['neck_01', 'neck'],
+  head: ['Head'],
+  Head: ['head'],
+  clavicle_l: ['Clavicle.L', 'leftShoulder', 'LeftShoulder'],
+  'Clavicle.L': ['clavicle_l', 'leftShoulder', 'LeftShoulder'],
+  clavicle_r: ['Clavicle.R', 'rightShoulder', 'RightShoulder'],
+  'Clavicle.R': ['clavicle_r', 'rightShoulder', 'RightShoulder'],
+  upperarm_l: ['UpperArm.L', 'leftUpperArm', 'LeftUpperArm'],
+  'UpperArm.L': ['upperarm_l', 'leftUpperArm', 'LeftUpperArm'],
+  upperarm_r: ['UpperArm.R', 'rightUpperArm', 'RightUpperArm'],
+  'UpperArm.R': ['upperarm_r', 'rightUpperArm', 'RightUpperArm'],
+  lowerarm_l: ['Forearm.L', 'leftLowerArm', 'LeftLowerArm', 'ShieldNode.L'],
+  'Forearm.L': ['lowerarm_l', 'leftLowerArm', 'LeftLowerArm'],
+  lowerarm_r: ['Forearm.R', 'rightLowerArm', 'RightLowerArm'],
+  'Forearm.R': ['lowerarm_r', 'rightLowerArm', 'RightLowerArm'],
+  hand_l: ['Hand.L', 'leftHand', 'LeftHand', 'WeaponHand.L', 'EquipNode.L'],
+  'Hand.L': ['hand_l', 'leftHand', 'LeftHand', 'WeaponHand.L', 'EquipNode.L'],
+  hand_r: ['Hand.R', 'rightHand', 'RightHand', 'WeaponHand.R', 'EquipNode.R'],
+  'Hand.R': ['hand_r', 'rightHand', 'RightHand', 'WeaponHand.R', 'EquipNode.R'],
+  thigh_l: ['Thigh.L', 'leftUpperLeg'],
+  'Thigh.L': ['thigh_l', 'leftUpperLeg'],
+  thigh_r: ['Thigh.R', 'rightUpperLeg'],
+  'Thigh.R': ['thigh_r', 'rightUpperLeg'],
+  calf_l: ['Calf.L', 'leftLowerLeg'],
+  'Calf.L': ['calf_l', 'leftLowerLeg'],
+  calf_r: ['Calf.R', 'rightLowerLeg'],
+  'Calf.R': ['calf_r', 'rightLowerLeg'],
+  foot_l: ['Foot.L', 'leftFoot'],
+  'Foot.L': ['foot_l', 'leftFoot'],
+  foot_r: ['Foot.R', 'rightFoot'],
+  'Foot.R': ['foot_r', 'rightFoot'],
+};
+
+function resolveTrackBoneName(tracks, boneName, aliases) {
+  if (!tracks) return boneName;
+  if (Array.isArray(tracks[boneName])) return boneName;
+  for (const cand of BUILTIN_BONE_ALIASES[boneName] || []) {
+    if (Array.isArray(tracks[cand])) return cand;
+  }
+  if (aliases) {
+    for (const [aliasKey, target] of Object.entries(aliases)) {
+      if (target === boneName && Array.isArray(tracks[aliasKey])) return aliasKey;
+    }
+  }
+  return boneName;
+}
+
+function resolveBoneIdx(nameToIdx, aliases, name) {
+  if (!nameToIdx || !name) return undefined;
+  if (nameToIdx.has(name)) return nameToIdx.get(name);
+  const aliased = aliases?.[name];
+  if (aliased && nameToIdx.has(aliased)) return nameToIdx.get(aliased);
+  for (const cand of BUILTIN_BONE_ALIASES[name] || []) {
+    if (nameToIdx.has(cand)) return nameToIdx.get(cand);
+  }
+  const lower = String(name).toLowerCase();
+  for (const [k, idx] of nameToIdx.entries()) {
+    if (k.toLowerCase() === lower) return idx;
+  }
+  return undefined;
+}
+
+function resolveSocketWorldMat(animEval, skeletonDef, socketName) {
+  const sock = skeletonDef?.sockets?.[socketName];
+  if (!sock || !animEval?.worldMats) return null;
+  const bi = resolveBoneIdx(animEval.nameToIdx, skeletonDef?.retarget_aliases, sock.parent_bone);
+  if (bi === undefined || !animEval.worldMats[bi]) return null;
+  const localM = mat4FromQuatPos(
+    quatFromEulerXyzDeg(sock.local_euler_deg || [0, 0, 0]),
+    sock.local_pos || [0, 0, 0]
+  );
+  return mat4Mul(animEval.worldMats[bi], localM);
+}
+
 export function evaluateAnimationPalette(skeletonDef, tracks, timeS = 0) {
   const bones = skeletonDef?.bones || [];
   if (bones.length === 0) return null;
+  const aliases = skeletonDef?.retarget_aliases || null;
   const nameToIdx = new Map(bones.map((b, i) => [b.name, i]));
   const worldRest = new Array(bones.length);
   const worldMats = new Array(bones.length);
@@ -189,7 +292,8 @@ export function evaluateAnimationPalette(skeletonDef, tracks, timeS = 0) {
         : [rp[0], rp[1], rp[2]];
     worldRest[i] = wr;
 
-    const sampled = sampleAnimBoneTrack(tracks, b.name, timeS);
+    const tk = resolveTrackBoneName(tracks, b.name, aliases);
+    const sampled = sampleAnimBoneTrack(tracks, tk, timeS);
     const localM = mat4FromQuatPos(sampled.quat, [
       rp[0] + sampled.posOffset[0],
       rp[1] + sampled.posOffset[1],
@@ -208,6 +312,78 @@ export function evaluateAnimationPalette(skeletonDef, tracks, timeS = 0) {
     paletteFloats.set(skinM, i * 16);
   }
   return { worldMats, nameToIdx, paletteFloats };
+}
+
+export function evaluateBlendedAnimationPalette(
+  skeletonDef,
+  prevTracks,
+  prevTimeS = 0,
+  nextTracks,
+  nextTimeS = 0,
+  blendAlpha = 1.0
+) {
+  const bones = skeletonDef?.bones || [];
+  if (bones.length === 0) return null;
+  const alpha = Math.max(0, Math.min(1, Number(blendAlpha) ?? 1.0));
+  if (alpha >= 0.9999 || !prevTracks) return evaluateAnimationPalette(skeletonDef, nextTracks, nextTimeS);
+  if (alpha <= 0.0001 || !nextTracks) return evaluateAnimationPalette(skeletonDef, prevTracks, prevTimeS);
+
+  const nameToIdx = new Map(bones.map((b, i) => [b.name, i]));
+  const worldRest = new Array(bones.length);
+  const worldMats = new Array(bones.length);
+  const paletteFloats = new Float32Array(Math.max(128, bones.length) * 16);
+
+  for (let i = 0; i < bones.length; i += 1) {
+    const b = bones[i];
+    const rp = b.rest_pos || [0, 0, 0];
+    const pIdx = b.parent ? nameToIdx.get(b.parent) : undefined;
+    const wr =
+      pIdx !== undefined
+        ? [worldRest[pIdx][0] + rp[0], worldRest[pIdx][1] + rp[1], worldRest[pIdx][2] + rp[2]]
+        : [rp[0], rp[1], rp[2]];
+    worldRest[i] = wr;
+
+    const tkA = resolveTrackBoneName(prevTracks, b.name, skeletonDef?.retarget_aliases);
+    const tkB = resolveTrackBoneName(nextTracks, b.name, skeletonDef?.retarget_aliases);
+    const sA = sampleAnimBoneTrack(prevTracks, tkA, prevTimeS);
+    const sB = sampleAnimBoneTrack(nextTracks, tkB, nextTimeS);
+    const q = quatSlerp(sA.quat, sB.quat, alpha);
+    const posOff = [
+      sA.posOffset[0] + (sB.posOffset[0] - sA.posOffset[0]) * alpha,
+      sA.posOffset[1] + (sB.posOffset[1] - sA.posOffset[1]) * alpha,
+      sA.posOffset[2] + (sB.posOffset[2] - sA.posOffset[2]) * alpha,
+    ];
+    const localM = mat4FromQuatPos(q, [rp[0] + posOff[0], rp[1] + posOff[1], rp[2] + posOff[2]]);
+    const wm = pIdx !== undefined ? mat4Mul(worldMats[pIdx], localM) : localM;
+    worldMats[i] = wm;
+    const invBind = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -wr[0], -wr[1], -wr[2], 1]);
+    paletteFloats.set(mat4Mul(wm, invBind), i * 16);
+  }
+  return { worldMats, nameToIdx, paletteFloats };
+}
+
+export function evaluateClockLighting(phaseOrHour = 'day', baseTop = [0.022, 0.026, 0.044], baseBot = [0.010, 0.014, 0.024], baseExposure = 1.0) {
+  let phase = 'day';
+  if (typeof phaseOrHour === 'number') {
+    const h = ((phaseOrHour % 24) + 24) % 24;
+    phase = h >= 4 && h < 10 ? 'morning' : h >= 10 && h < 18 ? 'day' : 'night';
+  } else {
+    const p = String(phaseOrHour || 'day').toLowerCase();
+    phase = p === 'morning' || p === 'night' ? p : 'day';
+  }
+  const presets = {
+    morning: { top: [1.18, 1.04, 0.92], bot: [0.95, 0.85, 0.78], exp: 1.04, nightBoost: 0.35 },
+    day: { top: [1.35, 1.38, 1.42], bot: [1.10, 1.08, 1.05], exp: 1.08, nightBoost: 0.0 },
+    night: { top: [0.62, 0.68, 1.05], bot: [0.52, 0.56, 0.84], exp: 0.94, nightBoost: 1.35 },
+  };
+  const pr = presets[phase];
+  return {
+    phase,
+    dialTop: [baseTop[0] * pr.top[0], baseTop[1] * pr.top[1], baseTop[2] * pr.top[2]],
+    dialBottom: [baseBot[0] * pr.bot[0], baseBot[1] * pr.bot[1], baseBot[2] * pr.bot[2]],
+    exposure: baseExposure * pr.exp,
+    nightEmissiveBoost: pr.nightBoost,
+  };
 }
 
 function createBoxFallback() {
@@ -536,7 +712,8 @@ function resolvePostureClipName(posture) {
 }
 
 function evaluateActorPosturePalette(catalog, records, actorRec, ref = null) {
-  const skel = catalog?.skeleton;
+  const skelPath = actorRec?.data?.skeleton_path;
+  const skel = (skelPath && catalog?.skeletons?.[skelPath]) || catalog?.skeleton;
   if (!skel?.bones?.length) return null;
   const posture = ref?.posture || actorRec?.data?.mind?.default_posture || 'standing';
   const clipName = resolvePostureClipName(posture);
@@ -546,7 +723,7 @@ function evaluateActorPosturePalette(catalog, records, actorRec, ref = null) {
     null;
   if (!animRec) return null;
   const animEval = evaluateAnimationPalette(skel, animRec.data.tracks, 0);
-  return animEval ? { animEval, posture } : null;
+  return animEval ? { animEval, posture, skel } : null;
 }
 
 export function collectPreviewDraws(state, animTimeOverride = null) {
@@ -755,8 +932,11 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         ae.editorId === rec.editor_id && ae.tracks
           ? ae.tracks
           : rec.data?.tracks || {};
+      const animSkel =
+        (actorRec?.data?.skeleton_path && catalog?.skeletons?.[actorRec.data.skeleton_path]) ||
+        catalog.skeleton;
       const evalT = animTimeOverride != null ? animTimeOverride : Number(ae.timeS || 0);
-      const animEval = evaluateAnimationPalette(catalog.skeleton, activeTracks, evalT);
+      const animEval = evaluateAnimationPalette(animSkel, activeTracks, evalT);
       const paletteOffset = animEval ? 0.0 : -1.0;
 
       if (actorRec) {
@@ -855,11 +1035,18 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           pickupAct.weapon_class === 'bow' ||
           isShield ||
           pickupAct.equip_slot === 'left_hand';
-        const handIdx = isShield
-          ? (animEval.nameToIdx.get('ShieldNode.L') ?? animEval.nameToIdx.get('Forearm.L') ?? animEval.nameToIdx.get('Hand.L'))
-          : (animEval.nameToIdx.get(useLeftHand ? 'EquipNode.L' : 'EquipNode.R') ??
-             animEval.nameToIdx.get(useLeftHand ? 'WeaponHand.L' : 'WeaponHand.R'));
-        if (handIdx !== undefined) {
+        const sockName = isShield ? 'left_shield' : useLeftHand ? 'left_hand' : 'right_hand';
+        let mountMat = resolveSocketWorldMat(animEval, animSkel, sockName);
+        if (!mountMat) {
+          const handIdx = isShield
+            ? (resolveBoneIdx(animEval.nameToIdx, animSkel?.retarget_aliases, 'ShieldNode.L') ??
+               resolveBoneIdx(animEval.nameToIdx, animSkel?.retarget_aliases, 'Forearm.L') ??
+               resolveBoneIdx(animEval.nameToIdx, animSkel?.retarget_aliases, 'Hand.L'))
+            : (resolveBoneIdx(animEval.nameToIdx, animSkel?.retarget_aliases, useLeftHand ? 'EquipNode.L' : 'EquipNode.R') ??
+               resolveBoneIdx(animEval.nameToIdx, animSkel?.retarget_aliases, useLeftHand ? 'WeaponHand.L' : 'WeaponHand.R'));
+          if (handIdx !== undefined) mountMat = animEval.worldMats[handIdx];
+        }
+        if (mountMat) {
           const defaultArmOff = isShield
             ? [0.055, -0.13, 0.0]
             : [0, 0, 0];
@@ -875,7 +1062,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           const rotM = mat4FromQuatPos(quatFromEulerXyzDeg(rotDeg), [0, 0, 0]);
           const negOffM = mat4FromQuatPos([0, 0, 0, 1], [-gOff[0], -gOff[1], -gOff[2]]);
           const gripM = mat4Mul(attachM, mat4Mul(rotM, negOffM));
-          const customModelMat = mat4Mul(animEval.worldMats[handIdx], gripM);
+          const customModelMat = mat4Mul(mountMat, gripM);
           const whints = computePartMaterialHints(weapRec.data?.parts);
           draws.push({
             meshPath: weapRec.data.mesh_path,
@@ -1001,10 +1188,18 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
   }
 
   const gradeRec = cell.data?.location_grade ? byId.get(cell.data.location_grade) : null;
-  const dialTop = gradeRec?.data?.interior_top_lux || [0.022, 0.026, 0.044];
-  const dialBottom = gradeRec?.data?.interior_bottom_lux || [0.010, 0.014, 0.024];
+  const rawDialTop = gradeRec?.data?.interior_top_lux || [0.022, 0.026, 0.044];
+  const rawDialBot = gradeRec?.data?.interior_bottom_lux || [0.010, 0.014, 0.024];
+  const clockLight = evaluateClockLighting(
+    state.worldClockPhase ?? 'day',
+    rawDialTop,
+    rawDialBot,
+    gradeRec?.data?.exposure ?? defaultGrade.exposure
+  );
+  const dialTop = clockLight.dialTop;
+  const dialBottom = clockLight.dialBottom;
   const grade = {
-    exposure: gradeRec?.data?.exposure ?? defaultGrade.exposure,
+    exposure: clockLight.exposure,
     bloomIntensity: gradeRec?.data?.bloom_intensity ?? defaultGrade.bloomIntensity,
     bloomThreshold: gradeRec?.data?.bloom_threshold ?? defaultGrade.bloomThreshold,
     fogDensity: gradeRec?.data?.fog_density ?? defaultGrade.fogDensity,
@@ -1039,15 +1234,16 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     : effectiveRefsRaw;
   const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId && !r.disabled) || null;
   const cellPaletteChunks = [];
+  const nowMs = state.nowMs ?? (typeof performance !== 'undefined' ? performance.now() : 0);
 
-  for (const ref of effectiveRefs) {
-    if (ref.disabled) continue;
+  const emitRefDraws = (ref, isSel, isGhost = false) => {
     const base = byId.get(ref.base);
-    if (!base) continue;
+    if (!base) return;
     const pos = ref.position || [0, 0, 0];
     const rotDeg = ref.rotation_deg || [0, 0, 0];
-    const sc = ref.scale ?? 1.0;
-    const isSel = ref.ref_id === selectedRefId;
+    const popStartedAt = !isGhost ? state.popTweens?.[ref.ref_id] : null;
+    const popMult = popStartedAt != null ? computePopScaleFactor(nowMs - popStartedAt) : 1.0;
+    const sc = (ref.scale ?? 1.0) * popMult;
 
     if (base.record_type === 'Light') {
       const off = base.data?.emit_offset || [0, 0, 0];
@@ -1057,7 +1253,9 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const ox = off[0] * cy + off[2] * sy;
       const oz = -off[0] * sy + off[2] * cy;
       const emitWorldPos = [pos[0] + ox * sc, pos[1] + off[1] * sc, pos[2] + oz * sc];
-      lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
+      if (!isGhost) {
+        lights.push(resolveLightRecord(base, emitWorldPos, rotDeg));
+      }
 
       if (base.data?.mesh_path) {
         const hints = computePartMaterialHints(base.data?.parts);
@@ -1070,14 +1268,15 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           pos,
           rotDeg,
           scale: [sc, sc, sc],
-          albedo: isSel ? [1.0, 0.85, 0.25] : hints.pigment || [0.36, 0.34, 0.32],
+          albedo: isGhost ? [0.55, 0.85, 1.0] : isSel ? [1.0, 0.85, 0.25] : hints.pigment || [0.36, 0.34, 0.32],
           metallic: 0.72,
           roughness: hints.finishRoughness ?? 0.42,
           tempK: effTemp,
-          flux: isSel ? 0.6 : 0.15,
-          thinFilm: 0.0,
+          flux: isGhost ? 0.55 : isSel ? 0.6 : 0.15,
+          thinFilm: isGhost ? 0.6 : 0.0,
           isWater: 0.0,
           isWing: 0.0,
+          isGhost,
           matClass: 0.0,
           elemRatios: hints.elemRatios,
         });
@@ -1089,7 +1288,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           pos: emitWorldPos,
           rotDeg,
           scale: [0.18 * sc, 0.18 * sc, 0.18 * sc],
-          albedo: isSel ? [1.0, 0.9, 0.25] : [0.95, 0.85, 0.55],
+          albedo: isGhost ? [0.55, 0.85, 1.0] : isSel ? [1.0, 0.9, 0.25] : [0.95, 0.85, 0.55],
           metallic: 0.0,
           roughness: 0.2,
           tempK: Math.max(1450, base.data?.heat_temp_k || 1450),
@@ -1097,6 +1296,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           thinFilm: 0.0,
           isWater: 0.0,
           isWing: 0.0,
+          isGhost,
           matClass: 0.0,
         });
       }
@@ -1108,9 +1308,9 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       if (postureEval && cellPaletteChunks.length < 16) {
         const slotIdx = cellPaletteChunks.length;
         const { animEval, posture } = postureEval;
-        if (String(posture).startsWith('sitting')) {
+        if (!isGhost && String(posture).startsWith('sitting')) {
           const seatY = posture === 'sitting_lounge' ? 0.49 : 0.19;
-          const pelvIdx = animEval.nameToIdx?.get('Pelvis');
+          const pelvIdx = resolveBoneIdx(animEval.nameToIdx, postureEval.skel?.retarget_aliases, 'Pelvis');
           if (pelvIdx !== undefined && animEval.worldMats?.[pelvIdx]) {
             const targetPelvisActorY = (seatY - pos[1]) / Math.max(0.05, sc) + 0.085;
             const currentPelvisActorY = animEval.worldMats[pelvIdx][13];
@@ -1151,27 +1351,29 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           editorId: ref.base,
           meshPath: mpath,
           morphWeights: morphs,
-          skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
+          skinPaths: isGhost ? null : pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
           pos: actorPos,
           rotDeg,
           scale: [sc, sc, sc],
           paletteOffset: actorPaletteOffset,
-          albedo: isSel
-            ? [1.0, 0.9, 0.3]
-            : pSpec?.pigment_rgb ||
-              (part === 'eyes'
-                ? [1.0, 1.0, 1.0]
-                : part === 'lashes'
-                  ? (isSebile ? [0.020, 0.014, 0.035] : [0.015, 0.010, 0.008])
-                  : isHair
-                    ? (isSebile ? [0.74, 0.80, 0.94] : [0.055, 0.025, 0.012])
-                    : part === 'mouth'
-                      ? (isSebile ? [0.54, 0.16, 0.22] : [0.38, 0.16, 0.14])
-                      : part === 'wings'
-                        ? [0.72, 0.42, 0.98]
-                        : isSebile
-                          ? [0.98, 0.88, 0.86]
-                          : [0.94, 0.82, 0.76]),
+          albedo: isGhost
+            ? [0.58, 0.86, 1.0]
+            : isSel
+              ? [1.0, 0.9, 0.3]
+              : pSpec?.pigment_rgb ||
+                (part === 'eyes'
+                  ? [1.0, 1.0, 1.0]
+                  : part === 'lashes'
+                    ? (isSebile ? [0.020, 0.014, 0.035] : [0.015, 0.010, 0.008])
+                    : isHair
+                      ? (isSebile ? [0.74, 0.80, 0.94] : [0.055, 0.025, 0.012])
+                      : part === 'mouth'
+                        ? (isSebile ? [0.54, 0.16, 0.22] : [0.38, 0.16, 0.14])
+                        : part === 'wings'
+                          ? [0.72, 0.42, 0.98]
+                          : isSebile
+                            ? [0.98, 0.88, 0.86]
+                            : [0.94, 0.82, 0.76]),
           metallic: part === 'wings' ? 0.2 : 0.0,
           roughness:
             pSpec?.finish_roughness ??
@@ -1183,12 +1385,13 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               : isSkin ? 0.42
               : 0.5),
           tempK: 309.65,
-          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
-          thinFilm: part === 'wings' ? 0.95 : 0.0,
+          flux: isGhost ? 0.52 : part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
+          thinFilm: isGhost ? 0.7 : part === 'wings' ? 0.95 : 0.0,
           glint: 0.0,
           isWater: 0.0,
           isWing: part === 'wings' ? 1.0 : 0.0,
           isFaceDecal,
+          isGhost,
           matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
           elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
@@ -1196,41 +1399,50 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     } else if (
       base.record_type === 'Item' ||
       base.record_type === 'Object' ||
-      base.record_type === 'Prefab'
+      base.record_type === 'Prefab' ||
+      base.record_type === 'Monster'
     ) {
       const isItem = base.record_type === 'Item';
+      const isMonster = base.record_type === 'Monster';
       const hints = computePartMaterialHints(base.data?.parts);
       draws.push({
         refId: ref.ref_id,
         editorId: ref.base,
         meshPath: base.data?.mesh_path || null,
-        skinPaths: hints.skinPaths,
+        skinPaths: isGhost ? null : hints.skinPaths,
         pos,
         rotDeg,
         scale: [sc, sc, sc],
-        albedo: isSel
-          ? [1.0, 0.85, 0.25]
-          : hints.pigment
-            ? hints.pigment
-            : isItem && base.data?.item_class === 'Furniture'
-              ? [0.42, 0.24, 0.52]
-              : [0.44, 0.41, 0.39],
+        albedo: isGhost
+          ? [0.55, 0.85, 1.0]
+          : isSel
+            ? [1.0, 0.85, 0.25]
+            : hints.pigment
+              ? hints.pigment
+              : isMonster
+                ? [0.56, 0.44, 0.82]
+                : isItem && base.data?.item_class === 'Furniture'
+                  ? [0.42, 0.24, 0.52]
+                  : [0.44, 0.41, 0.39],
         metallic:
-            isItem && (base.data?.item_class === 'Weapon' || base.data?.item_class === 'Armor')
-              ? 0.85
-              : 0.05,
+          isItem && (base.data?.item_class === 'Weapon' || base.data?.item_class === 'Armor')
+            ? 0.85
+            : 0.05,
         roughness: hints.finishRoughness ?? 0.65,
         tempK: ref.initial_temp_k || 294.15,
-        flux: isSel ? 0.6 : 0.0,
-        thinFilm: 0.0,
+        flux: isGhost ? 0.52 : isSel ? 0.6 : 0.0,
+        thinFilm: isGhost ? 0.6 : 0.0,
         isWater: 0.0,
         isWing: 0.0,
+        isGhost,
         matClass: 0.0,
         elemRatios: hints.elemRatios,
       });
 
+      if (isGhost) return;
+
       const mpath = base.data?.mesh_path || '';
-      if (!isItem && base.data?.light) {
+      if (!isItem && !isMonster && base.data?.light) {
         const lightRecord = byId.get(base.data.light);
         if (lightRecord?.record_type === 'Light') {
           const off = lightRecord.data?.emit_offset || [0, 0, 0];
@@ -1293,6 +1505,135 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         }
       }
     }
+  };
+
+  for (const ref of effectiveRefs) {
+    if (ref.disabled) continue;
+    emitRefDraws(ref, ref.ref_id === selectedRefId, false);
+  }
+
+  // Linked neighboring cells streamed relative to root cell origin
+  const rootOrigin = Array.isArray(cell.data?.world_origin_m) ? cell.data.world_origin_m : [0, 0, 0];
+  const visitedLinks = new Set([cell.editor_id]);
+  for (const linkedId of cell.data?.linked_cells || []) {
+    if (!linkedId || visitedLinks.has(linkedId)) continue;
+    visitedLinks.add(linkedId);
+    const linkedCell = byId.get(linkedId);
+    if (!linkedCell || linkedCell.record_type !== 'Cell') continue;
+    const lOrig = Array.isArray(linkedCell.data?.world_origin_m) ? linkedCell.data.world_origin_m : [0, 0, 0];
+    const off = [lOrig[0] - rootOrigin[0], lOrig[1] - rootOrigin[1], lOrig[2] - rootOrigin[2]];
+    for (const lref of linkedCell.data?.placed_refs || []) {
+      if (lref.disabled) continue;
+      const lp = lref.position || [0, 0, 0];
+      emitRefDraws(
+        {
+          ...lref,
+          ref_id: `${linkedId}::${lref.ref_id}`,
+          position: [lp[0] + off[0], lp[1] + off[1], lp[2] + off[2]],
+        },
+        false,
+        false
+      );
+    }
+  }
+
+  // Wind-swaying & capsule-trample foliage patches (matClass = 4.0)
+  const emitFoliagePatches = (patches, offset = [0, 0, 0]) => {
+    for (const patch of patches || []) {
+      const windStr = Number(patch?.wind_strength ?? 0.25);
+      const trampleR = Number(patch?.trample_radius_m ?? 0.85);
+      for (const inst of patch?.instances || []) {
+        const s = Number(inst?.[3]) || 1.0;
+        draws.push({
+          refId: `__foliage_${patch.id}`,
+          editorId: patch.id,
+          meshPath: patch.mesh_path || null,
+          skinPaths: null,
+          pos: [(inst[0] || 0) + offset[0], (inst[1] || 0) + offset[1], (inst[2] || 0) + offset[2]],
+          rotDeg: [0, 0, 0],
+          scale: [s, s, s],
+          albedo: [0.22, 0.56, 0.24],
+          metallic: 0.0,
+          roughness: 0.72,
+          tempK: 294.15,
+          flux: 0.0,
+          thinFilm: windStr,
+          glint: trampleR,
+          isWater: 0.0,
+          isWing: 0.0,
+          matClass: 4.0,
+          elemRatios: [0, 0, 0, 0],
+        });
+      }
+    }
+  };
+  emitFoliagePatches(cell.data?.foliage_patches, [0, 0, 0]);
+
+  // SCENE Mode viewport start markers & waypoint previews
+  if (state.sceneModeOpen) {
+    const sceneRec =
+      (state.activeSceneId && byId.get(state.activeSceneId)) ||
+      (state.selectedObjectId && byId.get(state.selectedObjectId)?.record_type === 'Scene' && byId.get(state.selectedObjectId)) ||
+      records.find((r) => r.record_type === 'Scene') ||
+      null;
+    if (sceneRec?.record_type === 'Scene') {
+      for (const p of sceneRec.data?.participants || []) {
+        if (!Array.isArray(p?.start_pos)) continue;
+        draws.push({
+          refId: `__scene_marker_${p.actor_ref}`,
+          editorId: sceneRec.editor_id,
+          meshPath: null,
+          pos: [p.start_pos[0], (p.start_pos[1] || 0) + 0.15, p.start_pos[2]],
+          rotDeg: [0, p.start_yaw_deg || 0, 0],
+          scale: [0.35, 0.3, 0.35],
+          albedo: [0.32, 0.92, 0.68],
+          metallic: 0.1,
+          roughness: 0.25,
+          tempK: 1200,
+          flux: 0.8,
+          thinFilm: 0.4,
+          isWater: 0.0,
+          isWing: 0.0,
+          matClass: 0.0,
+        });
+      }
+      for (const stStep of sceneRec.data?.steps || []) {
+        if (stStep?.action?.kind === 'move_to' && Array.isArray(stStep.action.target)) {
+          draws.push({
+            refId: `__scene_waypoint_${stStep.actor_ref}_${stStep.phase}`,
+            editorId: sceneRec.editor_id,
+            meshPath: null,
+            pos: [stStep.action.target[0], (stStep.action.target[1] || 0) + 0.12, stStep.action.target[2]],
+            rotDeg: [0, 0, 0],
+            scale: [0.22, 0.22, 0.22],
+            albedo: [0.96, 0.78, 0.22],
+            metallic: 0.1,
+            roughness: 0.3,
+            tempK: 1100,
+            flux: 0.7,
+            thinFilm: 0.2,
+            isWater: 0.0,
+            isWing: 0.0,
+            matClass: 0.0,
+          });
+        }
+      }
+    }
+  }
+
+  if (state.placementGhost?.editorId && state.placementGhost?.pos) {
+    emitRefDraws(
+      {
+        ref_id: '__placement_ghost__',
+        base: state.placementGhost.editorId,
+        position: state.placementGhost.pos,
+        rotation_deg: state.placementGhost.rotDeg || [0, 0, 0],
+        scale: 1.0,
+        posture: state.placementGhost.posture || 'standing',
+      },
+      false,
+      true
+    );
   }
 
   let animPaletteFloats = null;
@@ -1317,6 +1658,7 @@ export function mountWebGpuViewport(
   let placementDragEditorId = null;
   let placementDragRecord = null;
   let placementPointerPos = null;
+  let placementYawDeg = 0;
 
   const wrap = doc.createElement('div');
   wrap.className = 'oasis-viewport-wrap';
@@ -1343,7 +1685,7 @@ export function mountWebGpuViewport(
     return { eye, vp, invVp };
   };
 
-  const computeDropWorldPos = (clientX, clientY) => {
+  const computeDropWorldPos = (clientX, clientY, targetRecord = null) => {
     const st = getState();
     const rect = wrap.getBoundingClientRect?.();
     if (!rect || rect.width <= 0 || rect.height <= 0) {
@@ -1357,54 +1699,80 @@ export function mountWebGpuViewport(
     const activePlaneY = (Number(st.activePlane) || 0) * 3.0;
     const hit = intersectRayPlane(ray.origin, ray.dir, [0, activePlaneY, 0], [0, 1, 0]);
     if (!hit) return [0.0, 0.0, 2.0];
-    return [
-      Math.max(-8, Math.min(8, snapValue(hit.point[0], st.gridStep, st.snapGrid))),
-      (Number(st.activePlane) || 0) * 3.0,
-      Math.max(-8, Math.min(8, snapValue(hit.point[2], st.gridStep, st.snapGrid))),
-    ];
+    const snapX = Math.max(-16, Math.min(16, snapValue(hit.point[0], st.gridStep, st.snapGrid)));
+    const snapZ = Math.max(-16, Math.min(16, snapValue(hit.point[2], st.gridStep, st.snapGrid)));
+    const records = st.catalog?.records || [];
+    const byId = new Map(records.map((r) => [r.editor_id, r]));
+    const cell = byId.get(st.activeCellId) || records.find((r) => r.record_type === 'Cell') || null;
+    const effectiveRefs = cell ? resolveEffectiveRefs(cell, st.liveRefTransform, st.pendingCellRefEdits) : [];
+    const localBounds = targetRecord ? estimateRecordLocalBounds(targetRecord) : null;
+    const dropY = computeDropToFloorY([snapX, activePlaneY, snapZ], cell?.data, localBounds, 1.0, {
+      placedRefs: effectiveRefs,
+      recordsById: byId,
+      activePlaneY,
+    });
+    return [snapX, dropY, snapZ];
   };
 
   const onDragOver = (e) => {
     e.preventDefault();
     wrap.classList.add('is-drop-target');
-    placementDragEditorId =
-      e.dataTransfer?.getData('text/oasis-editor-id') || placementDragEditorId;
+    const dtId = e.dataTransfer?.getData('text/oasis-editor-id') || e.dataTransfer?.getData('text/plain');
+    placementDragEditorId = dtId || getState().dragObjectEditorId || placementDragEditorId;
     if (placementDragEditorId) {
       const rec = (getState().catalog?.records || []).find(
         (candidate) => candidate.editor_id === placementDragEditorId
       );
       if (rec) {
+        const dropPos = computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0, rec);
         placementDragRecord = {
           recordType: rec.record_type,
           tileSpan: rec.data?.tile_span,
           collisionFlags: rec.data?.collision_flags,
-          position: computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0),
+          position: dropPos,
         };
-        placementPointerPos = [...placementDragRecord.position];
+        placementPointerPos = [...dropPos];
       }
     }
   };
-  const onDragLeave = () => {
+  const onDragLeave = (e) => {
+    if (e?.relatedTarget && wrap.contains?.(e.relatedTarget)) return;
     wrap.classList.remove('is-drop-target');
     placementDragEditorId = null;
     placementDragRecord = null;
     placementPointerPos = null;
+    placementYawDeg = 0;
   };
   const onDrop = (e) => {
     e.preventDefault();
     wrap.classList.remove('is-drop-target');
-    const editorId = e.dataTransfer?.getData('text/oasis-editor-id');
+    const editorId =
+      e.dataTransfer?.getData('text/oasis-editor-id') ||
+      e.dataTransfer?.getData('text/plain') ||
+      getState().dragObjectEditorId ||
+      placementDragEditorId;
     if (editorId) {
-      const dropPos = computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0);
-      onDropCreateRef?.(editorId, dropPos);
+      const rec = (getState().catalog?.records || []).find((c) => c.editor_id === editorId) || null;
+      const dropPos = computeDropWorldPos(e.clientX ?? 0, e.clientY ?? 0, rec);
+      onDropCreateRef?.(editorId, dropPos, [0, placementYawDeg, 0]);
     }
     placementDragEditorId = null;
     placementDragRecord = null;
     placementPointerPos = null;
+    placementYawDeg = 0;
+  };
+  const onWrapWheel = (e) => {
+    const activeDrag = placementDragEditorId || getState().dragObjectEditorId;
+    if (!activeDrag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = Number(getState().angleStep) || 15;
+    placementYawDeg = ((placementYawDeg + (e.deltaY > 0 ? step : -step)) % 360 + 360) % 360;
   };
   wrap.addEventListener('dragover', onDragOver);
   wrap.addEventListener('dragleave', onDragLeave);
   wrap.addEventListener('drop', onDrop);
+  wrap.addEventListener('wheel', onWrapWheel, { passive: false });
 
   if (!globalThis.navigator?.gpu) {
     const errBox = doc.createElement('div');
@@ -1423,6 +1791,7 @@ export function mountWebGpuViewport(
         wrap.removeEventListener('dragover', onDragOver);
         wrap.removeEventListener('dragleave', onDragLeave);
         wrap.removeEventListener('drop', onDrop);
+        wrap.removeEventListener('wheel', onWrapWheel);
         hostEl.replaceChildren();
       },
     };
@@ -1967,37 +2336,45 @@ export function mountWebGpuViewport(
         ],
       };
 
-      const pipeline = device.createRenderPipeline({
-        layout: scenePl,
-        vertex: vertexState,
-        fragment: opaqueFragmentState,
-        primitive: { topology: 'triangle-list', cullMode: 'back' },
-        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
-      });
+      const makePipeline = (desc) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
 
-      const cutoutPipeline = device.createRenderPipeline({
-        layout: scenePl,
-        vertex: vertexState,
-        fragment: cutoutFragmentState,
-        primitive: { topology: 'triangle-list', cullMode: 'back' },
-        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
-      });
-
-      const transparentPipeline = device.createRenderPipeline({
-        layout: scenePl,
-        vertex: vertexState,
-        fragment: hdrFragmentState,
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
-      });
-
-      const gizmoPipeline = device.createRenderPipeline({
-        layout: scenePl,
-        vertex: vertexState,
-        fragment: hdrFragmentState,
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
-      });
+      const [pipeline, cutoutPipeline, transparentPipeline, gizmoPipeline] = await Promise.all([
+        makePipeline({
+          layout: scenePl,
+          vertex: vertexState,
+          fragment: opaqueFragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'back' },
+          depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
+        }),
+        makePipeline({
+          layout: scenePl,
+          vertex: vertexState,
+          fragment: cutoutFragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'back' },
+          depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
+        }),
+        makePipeline({
+          layout: scenePl,
+          vertex: vertexState,
+          fragment: hdrFragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
+        }),
+        makePipeline({
+          layout: scenePl,
+          vertex: vertexState,
+          fragment: hdrFragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
+        }),
+      ]);
+      if (destroyed) {
+        device.destroy?.();
+        return;
+      }
 
       // Wireframe pipeline for [L] Light Radius / Cone gizmos
       const wireShader = device.createShaderModule({
@@ -2022,7 +2399,7 @@ export function mountWebGpuViewport(
           }
         `,
       });
-      const wirePipeline = device.createRenderPipeline({
+      const wirePipeline = await makePipeline({
         layout: 'auto',
         vertex: {
           module: wireShader,
@@ -2039,6 +2416,10 @@ export function mountWebGpuViewport(
         primitive: { topology: 'line-list' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' },
       });
+      if (destroyed) {
+        device.destroy?.();
+        return;
+      }
       const wireBindGroup = device.createBindGroup({
         layout: wirePipeline.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: { buffer: uniformBuf, size: 64 } }],
@@ -2046,12 +2427,16 @@ export function mountWebGpuViewport(
       const wireBuf = device.createBuffer({ size: 256 * 1024, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
 
       const postModule = device.createShaderModule({ code: POST_TONEMAP_WGSL });
-      const postPipeline = device.createRenderPipeline({
+      const postPipeline = await makePipeline({
         layout: 'auto',
         vertex: { module: postModule, entryPoint: 'vs_main' },
         fragment: { module: postModule, entryPoint: 'fs_main', targets: [{ format }] },
         primitive: { topology: 'triangle-list' },
       });
+      if (destroyed) {
+        device.destroy?.();
+        return;
+      }
 
       let depthTex = null;
       let hdrTex = null;
@@ -2171,8 +2556,21 @@ export function mountWebGpuViewport(
             evalAnimT = animPlayClockS;
           }
         }
+        const activeDragId = placementDragEditorId || st.dragObjectEditorId;
+        const previewState =
+          activeDragId && placementPointerPos && st.previewMode === 'cell'
+            ? {
+                ...st,
+                nowMs,
+                placementGhost: {
+                  editorId: activeDragId,
+                  pos: placementPointerPos,
+                  rotDeg: [0, placementYawDeg, 0],
+                },
+              }
+            : { ...st, nowMs };
         const { draws, lights, selectedRef, dialTop, dialBottom, grade, animPaletteFloats } = collectPreviewDraws(
-          st,
+          previewState,
           evalAnimT
         );
         if (animPaletteFloats) {
@@ -2531,6 +2929,7 @@ export function mountWebGpuViewport(
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
+      wrap.removeEventListener('wheel', onWrapWheel);
       canvas.removeEventListener('contextmenu', onContextMenu);
       canvas.removeEventListener('pointerdown', onPointerDown);
       globalThis.removeEventListener?.('pointermove', onPointerMove);

@@ -139,6 +139,24 @@ fn vs_main(
   } else if (inst.extra_flags.w > 0.5) {
     let flutter = sin(frame.camera_pos.w * 5.2 + abs(local_pos.x) * 4.5) * 0.075 * abs(local_pos.x);
     local_pos.z += flutter;
+  } else if (inst.skin_meta.x > 3.5) {
+    let t = frame.camera_pos.w;
+    let h = clamp(local_pos.y, 0.0, 2.0);
+    let wind_str = max(inst.extra_flags.x, 0.14);
+    let wp_pre = (model * vec4<f32>(local_pos, 1.0)).xyz;
+    let gust = sin(wp_pre.x * 1.9 + t * 2.4) * cos(wp_pre.z * 1.7 - t * 1.9);
+    local_pos.x += gust * wind_str * h * 0.26;
+    local_pos.z += cos(wp_pre.z * 2.3 + t * 2.1) * wind_str * h * 0.18;
+    let trample_r = max(inst.extra_flags.y, 0.55);
+    let delta_xz = wp_pre.xz - frame.camera_pos.xz;
+    let dist = length(delta_xz);
+    if (dist < trample_r && wp_pre.y < frame.camera_pos.y + 1.4) {
+      let push = (1.0 - dist / trample_r) * h * 0.45;
+      let dir_xz = delta_xz / max(dist, 0.001);
+      local_pos.x += dir_xz.x * push;
+      local_pos.z += dir_xz.y * push;
+      local_pos.y -= push * 0.35;
+    }
   }
 
   let wp = (model * vec4<f32>(local_pos, 1.0)).xyz;
@@ -454,8 +472,9 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
       let sin1 = sqrt(max(1.0 - th1 * th1, 0.0));
       let sin2 = sqrt(max(1.0 - th2 * th2, 0.0));
       let exp1 = mix(46.0, 140.0, wetness);
-      let lobe1 = pow(sin1, exp1) * 0.55;
-      let lobe2 = pow(sin2, 22.0) * 0.35 * mix(albedo * 1.35, vec3<f32>(1.0), 0.25);
+      let crown_mask = pow(ndoth, 4.0);
+      let lobe1 = pow(sin1, exp1) * crown_mask * 0.12;
+      let lobe2 = pow(sin2, 24.0) * pow(ndoth, 2.0) * 0.16 * (albedo * 1.6);
       let hair_diff = jimenez_sss_wrap(ndotl_signed, 0.28);
       let root_tip = mix(0.80, 1.05, clamp(in.uv.x, 0.0, 1.0));
       direct += (albedo * root_tip * hair_diff / 3.14159265 + (vec3<f32>(lobe1) + lobe2) * ndotl) * radiance;
@@ -471,6 +490,12 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     } else if (is_ice) {
       let cryo_sss = jimenez_sss_wrap(ndotl_signed, subsurface) * vec3<f32>(0.55, 0.82, 1.0);
       direct += (k_d * (albedo / 3.14159265) * mix(vec3<f32>(ndotl), cryo_sss, 0.45) + spec * ndotl) * radiance;
+    } else if (!bypass && inst.skin_meta.x > 2.5 && inst.skin_meta.x < 3.5) {
+      let toony = clamp(inst.skin_meta.w, 0.05, 0.98);
+      let ramp = smoothstep(-0.14 + toony * 0.14, 0.18 - toony * 0.08, ndotl_signed);
+      let toon_col = mix(albedo * vec3<f32>(0.54, 0.52, 0.66), albedo, ramp);
+      let rim_toon = pow(1.0 - ndotv, 4.0) * 0.22;
+      direct += (toon_col * 0.85 + vec3<f32>(rim_toon) + spec * max(ndotl, 0.1) * 0.25) * radiance;
     } else if (!bypass && inst.extra_flags.w > 0.5) {
       let wrap_trans = max(dot(-N, L), 0.0) * 0.55 + ndotl * 0.65;
       direct += (albedo * (wrap_trans / 3.14159265) + spec * max(ndotl, 0.15)) * radiance;
@@ -484,8 +509,20 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     }
   }
 
+  let cavity = clamp(1.0 - (length(dpdx(in.world_norm)) + length(dpdy(in.world_norm))) * 0.28, 0.62, 1.0);
+  var contact_shadow = 1.0;
+  let sc_caps = min(u32(frame.fx_flags.w), 4u);
+  for (var ci = 0u; ci < sc_caps; ci = ci + 1u) {
+    let cap = capsules[ci];
+    let foot_d = length(in.world_pos.xz - cap.p0_r.xz);
+    let dy_foot = abs(in.world_pos.y - max(cap.p0_r.y - cap.p0_r.w, 0.0));
+    if (dy_foot < 0.35 && foot_d < 0.55 && N.y > 0.4) {
+      contact_shadow = min(contact_shadow, mix(0.45, 1.0, smoothstep(0.10, 0.55, foot_d)));
+    }
+  }
+  let ao_eff = ao * cavity * contact_shadow;
   let hemi = N.y * 0.5 + 0.5;
-  let dial_ambient = mix(frame.ambient_bottom.rgb, frame.ambient_top.rgb, hemi) * ao;
+  let dial_ambient = mix(frame.ambient_bottom.rgb, frame.ambient_top.rgb, hemi) * ao_eff;
   var color = albedo * dial_ambient + direct;
 
   if (!bypass && organic_r > 0.1) {
@@ -721,13 +758,22 @@ fn agx_tonemap(val: vec3<f32>) -> vec3<f32> {
   return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn aces_filmic_tonemap(x: vec3<f32>) -> vec3<f32> {
+  let a = 2.51;
+  let b = 0.03;
+  let c = 2.43;
+  let d = 0.59;
+  let e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let hdr = textureSampleLevel(hdr_tex, hdr_sampler, in.uv, 0.0).rgb;
   let bloom = soft_bloom(in.uv, post.params.z) * post.params.y;
   let exposed = (hdr + bloom) * post.params.x;
 
-  var mapped = agx_tonemap(exposed);
+  var mapped = mix(agx_tonemap(exposed), aces_filmic_tonemap(exposed), 0.55);
   let contrast = max(post.grade.x, 0.5);
   mapped = clamp((mapped - 0.5) * contrast + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
 

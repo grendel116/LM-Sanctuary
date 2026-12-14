@@ -625,16 +625,56 @@ export function computeScaleDrag({
   return snapGrid ? Math.max(0.1, snapValue(raw, 0.05, true)) : Number(raw.toFixed(3));
 }
 
-export function computeDropToFloorY(pos, cellData, localBounds = null, scale = 1.0) {
-  let floorSurfaceY = 0.0;
+export function computeDropToFloorY(pos, cellData, localBounds = null, scale = 1.0, options = {}) {
+  const basePlaneY = Number.isFinite(options?.activePlaneY) ? Number(options.activePlaneY) : 0.0;
+  let floorSurfaceY = basePlaneY;
+  let insideWaterPool = false;
   const wp = cellData?.water_pool;
-  if (wp?.center && wp?.size) {
+  if (wp?.center && wp?.size && Math.abs(basePlaneY) < 0.01) {
     const halfW = (wp.size[0] || 0) * 0.5;
     const halfD = (wp.size[2] || 0) * 0.5;
     if (Math.abs(pos[0] - wp.center[0]) <= halfW && Math.abs(pos[2] - wp.center[2]) <= halfD) {
       floorSurfaceY = (wp.center[1] || 0) - (wp.size[1] || 0) * 0.5;
+      insideWaterPool = true;
     }
   }
+
+  const placedRefs = Array.isArray(options?.placedRefs) ? options.placedRefs : null;
+  const recordsById = options?.recordsById instanceof Map ? options.recordsById : null;
+  const excludeRefId = options?.excludeRefId || null;
+  if (placedRefs && recordsById) {
+    for (const ref of placedRefs) {
+      if (!ref || ref.disabled || ref.ref_id === excludeRefId) continue;
+      const baseRec = recordsById.get(ref.base);
+      if (!baseRec) continue;
+      if (baseRec.record_type !== 'Object' && baseRec.record_type !== 'Prefab' && baseRec.record_type !== 'Item') {
+        continue;
+      }
+      const b = estimateRecordLocalBounds(baseRec);
+      if (insideWaterPool && b.isEnvironmentShell) continue;
+      const rScale = Number(ref.scale) || 1.0;
+      const spanX = (b.max[0] - b.min[0]) * rScale;
+      const spanZ = (b.max[2] - b.min[2]) * rScale;
+      if (spanX < 0.25 || spanZ < 0.25) continue;
+
+      const rPos = ref.position || [0, 0, 0];
+      const yawRad = ((Number(ref.rotation_deg?.[1]) || 0) * Math.PI) / 180.0;
+      const cy = Math.cos(yawRad);
+      const sy = Math.sin(yawRad);
+      const dx = pos[0] - (Number(rPos[0]) || 0);
+      const dz = pos[2] - (Number(rPos[2]) || 0);
+      const localX = (dx * cy - dz * sy) / Math.max(0.05, rScale);
+      const localZ = (dx * sy + dz * cy) / Math.max(0.05, rScale);
+      if (localX < b.min[0] || localX > b.max[0] || localZ < b.min[2] || localZ > b.max[2]) {
+        continue;
+      }
+      const topY = (Number(rPos[1]) || 0) + b.max[1] * rScale;
+      if (topY > floorSurfaceY) {
+        floorSurfaceY = topY;
+      }
+    }
+  }
+
   const minY = Array.isArray(localBounds?.min) ? Number(localBounds.min[1]) || 0.0 : 0.0;
   const scl = Number(scale) || 1.0;
   return Number((floorSurfaceY - minY * scl).toFixed(3));

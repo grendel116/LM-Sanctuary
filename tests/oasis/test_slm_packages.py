@@ -106,6 +106,13 @@ class OasisSlmPackagesTests(unittest.TestCase):
         self.assertGreater(sent_payload["presence_penalty"], 0.0)
         self.assertEqual(len(slm_sidecar._ACTOR_TURNS["sebile_01"]), 2)
 
+    def test_extract_spoken_only_normalizes_smart_punctuation(self) -> None:
+        raw = "*smiles* You\u2019re here\u2014let\u2019s \u201cwarm up\u201d\u2026"
+        self.assertEqual(
+            slm_sidecar._extract_spoken_only(raw),
+            'You\'re here-let\'s "warm up"...',
+        )
+
     def test_game_activation_does_not_switch_sanctuary_active_program(self) -> None:
         app = Flask(__name__)
         app.register_blueprint(oasis_bp)

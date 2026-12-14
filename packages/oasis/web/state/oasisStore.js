@@ -90,11 +90,19 @@ function createInitialState() {
     cameraCommand: null,
     liveRefTransform: null,
     pendingCellRefEdits: {},
+    dragObjectEditorId: null,
+    popTweens: {},
     shaderDockOpen: false,
     abBypass: false,
     shaderSearch: '',
     scriptBrowserOpen: false,
     scriptSearch: '',
+    worldClockPhase: 'day',
+    sceneModeOpen: false,
+    activeSceneId: null,
+    scenePreviewPlaying: false,
+    scenePreviewTimeS: 0,
+    foliageBrushActive: false,
     catalog: null,
     validation: null,
     compileProgress: { active: false, pct: 0, label: '' },
@@ -827,7 +835,7 @@ export async function saveSelectedRefCurrentTransform() {
   return lastCatalog;
 }
 
-export async function placeObjectInActiveCell(editorId, position = [0.0, 0.0, 2.0]) {
+export async function placeObjectInActiveCell(editorId, position = [0.0, 0.0, 2.0], rotationDeg = [0, 0, 0]) {
   if (!editorId) return null;
   const short = String(editorId).split(':').pop() || 'ref';
   const refId = `placed_${short}_${Date.now().toString(36).slice(-4)}`;
@@ -835,11 +843,19 @@ export async function placeObjectInActiveCell(editorId, position = [0.0, 0.0, 2.
     ref_id: refId,
     base: editorId,
     position,
-    rotation_deg: [0, 0, 0],
+    rotation_deg: rotationDeg,
     scale: 1.0,
     disabled: false,
   });
-  oasisStore.set({ selectedRefId: refId, previewMode: 'cell' });
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  oasisStore.set((prev) => {
+    const nextTweens = {};
+    for (const [k, t0] of Object.entries(prev.popTweens || {})) {
+      if (now - t0 < 500) nextTweens[k] = t0;
+    }
+    nextTweens[refId] = now;
+    return { selectedRefId: refId, previewMode: 'cell', popTweens: nextTweens };
+  });
   return { refId, catalog };
 }
 
@@ -1392,10 +1408,10 @@ export async function openObjectInDcc(editorId) {
 
 function pickInitialAnimBone(tracks) {
   const keys = Object.keys(tracks || {});
-  for (const pref of ['UpperArm.R', 'UpperArm.L', 'Chest', 'Pelvis', 'Spine0']) {
+  for (const pref of ['upperarm_r', 'upperarm_l', 'spine_03', 'pelvis', 'UpperArm.R', 'UpperArm.L', 'Chest', 'Pelvis', 'Spine0']) {
     if (keys.includes(pref)) return pref;
   }
-  return keys[0] || 'UpperArm.R';
+  return keys[0] || 'upperarm_r';
 }
 
 export async function loadAnimationForPreview(editorId) {
@@ -1547,6 +1563,8 @@ export function mirrorAnimationLR() {
   const mirrorBoneName = (name) => {
     if (name.includes('.L')) return name.replace('.L', '.R');
     if (name.includes('.R')) return name.replace('.R', '.L');
+    if (name.endsWith('_l')) return `${name.slice(0, -2)}_r`;
+    if (name.endsWith('_r')) return `${name.slice(0, -2)}_l`;
     return name;
   };
   oasisStore.set((prev) => {

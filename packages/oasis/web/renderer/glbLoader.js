@@ -1,3 +1,164 @@
+export const MAP_VRM_HUMANOID_TO_OASIS = {
+  hips: 'Pelvis',
+  spine: 'Spine',
+  chest: 'Chest',
+  upperChest: 'Chest',
+  neck: 'Neck',
+  head: 'Head',
+  leftShoulder: 'Clavicle.L',
+  leftUpperArm: 'UpperArm.L',
+  leftLowerArm: 'Forearm.L',
+  leftHand: 'Hand.L',
+  rightShoulder: 'Clavicle.R',
+  rightUpperArm: 'UpperArm.R',
+  rightLowerArm: 'Forearm.R',
+  rightHand: 'Hand.R',
+  leftUpperLeg: 'Thigh.L',
+  leftLowerLeg: 'Calf.L',
+  leftFoot: 'Foot.L',
+  rightUpperLeg: 'Thigh.R',
+  rightLowerLeg: 'Calf.R',
+  rightFoot: 'Foot.R',
+};
+
+export function extractVrmMetadataFromGltf(gltf) {
+  const exts = gltf?.extensions;
+  if (!exts || typeof exts !== 'object') return null;
+  const nodes = Array.isArray(gltf?.nodes) ? gltf.nodes : [];
+  const nodeName = (idx) => {
+    const n = nodes[idx];
+    return typeof n?.name === 'string' && n.name.trim() ? n.name : `node_${idx}`;
+  };
+  const humanoidBoneMap = {};
+  const springChains = [];
+  const mtoonMaterials = [];
+  let version = null;
+
+  if (exts.VRMC_vrm) {
+    version = '1.0';
+    const bones = exts.VRMC_vrm?.humanoid?.humanBones || {};
+    for (const [vname, entry] of Object.entries(bones)) {
+      if (Number.isInteger(entry?.node)) {
+        humanoidBoneMap[nodeName(entry.node)] = MAP_VRM_HUMANOID_TO_OASIS[vname] || vname;
+      }
+    }
+    const springs = exts.VRMC_springBone?.springs || [];
+    for (const sp of springs) {
+      const joints = Array.isArray(sp?.joints) ? sp.joints : [];
+      const first = joints[0] || {};
+      springChains.push({
+        comment: sp?.name || 'spring',
+        stiffness: Number(first.stiffness ?? 1.0),
+        gravityPower: Number(first.gravityPower ?? 0.2),
+        dragForce: Number(first.dragForce ?? 0.4),
+        hitRadius: Number(first.hitRadius ?? 0.03),
+        bones: joints.filter((j) => Number.isInteger(j?.node)).map((j) => nodeName(j.node)),
+      });
+    }
+  } else if (exts.VRM) {
+    version = '0.x';
+    for (const entry of exts.VRM?.humanoid?.humanBones || []) {
+      if (entry?.bone && Number.isInteger(entry?.node)) {
+        humanoidBoneMap[nodeName(entry.node)] = MAP_VRM_HUMANOID_TO_OASIS[entry.bone] || entry.bone;
+      }
+    }
+    for (const bg of exts.VRM?.secondaryAnimation?.boneGroups || []) {
+      springChains.push({
+        comment: bg?.comment || 'chain',
+        stiffness: Number(bg?.stiffiness ?? bg?.stiffness ?? 1.0),
+        gravityPower: Number(bg?.gravityPower ?? 0.2),
+        dragForce: Number(bg?.dragForce ?? 0.4),
+        hitRadius: Number(bg?.hitRadius ?? 0.03),
+        bones: Array.isArray(bg?.bones) ? bg.bones.filter(Number.isInteger).map(nodeName) : [],
+      });
+    }
+    for (const mp of exts.VRM?.materialProperties || []) {
+      const vec = mp?.vectorProperties || {};
+      const flt = mp?.floatProperties || {};
+      mtoonMaterials.push({
+        name: mp?.name || 'mtoon',
+        shadeColor: Array.isArray(vec._ShadeColor) ? vec._ShadeColor.slice(0, 3).map(Number) : [0.6, 0.6, 0.7],
+        toonyFactor: Math.max(0, Math.min(1, Number(flt._ShadeToony ?? 0.85))),
+        rimColor: Array.isArray(vec._RimColor) ? vec._RimColor.slice(0, 3).map(Number) : [0.9, 0.9, 1.0],
+      });
+    }
+  } else {
+    return null;
+  }
+  return { version, humanoidBoneMap, mtoonMaterials, springChains };
+}
+
+export function stepVrmSpringBones(chains, stateMap, actorVel = [0, 0, 0], dt = 1 / 60) {
+  const dtS = Math.max(0.001, Math.min(0.05, Number(dt) || 0.016));
+  for (const chain of chains || []) {
+    const damp = Math.max(0.05, 1.0 - Math.max(0, Math.min(0.95, chain.dragForce ?? 0.4)));
+    for (const bone of chain.bones || []) {
+      let entry = stateMap.get(bone);
+      if (!entry) {
+        entry = { prev: [0, -0.15, 0], curr: [0, -0.15, 0] };
+        stateMap.set(bone, entry);
+      }
+      const { prev, curr } = entry;
+      const gx = curr[0] + (curr[0] - prev[0]) * damp - (actorVel[0] || 0) * dtS * 0.25;
+      const gy = curr[1] + (curr[1] - prev[1]) * damp - (chain.gravityPower ?? 0.2) * 9.81 * dtS * dtS;
+      const gz = curr[2] + (curr[2] - prev[2]) * damp - (actorVel[2] || 0) * dtS * 0.25;
+      const stiff = Math.max(0, Math.min(0.95, (chain.stiffness ?? 1.0) * dtS * 8.0));
+      let nx = gx + (0 - gx) * stiff;
+      let ny = gy + (-0.15 - gy) * stiff;
+      let nz = gz + (0 - gz) * stiff;
+      const len = Math.max(1e-4, Math.hypot(nx, ny, nz));
+      const next = [(nx / len) * 0.15, (ny / len) * 0.15, (nz / len) * 0.15];
+      entry.prev = curr;
+      entry.curr = next;
+    }
+  }
+}
+
+export function parseSpatialShaderTraits(source = '') {
+  const out = {
+    isSpatial: true,
+    windSpeed: 2.2,
+    windStrength: 0.25,
+    trampleRadiusM: 0.85,
+    toonyFactor: 0.0,
+    albedoTint: null,
+    roughnessOverride: null,
+  };
+  const readNum = (line, key) => {
+    if (!line.includes(key) || !line.includes('=')) return null;
+    const raw = line.split('=').slice(1).join('=').split(';')[0].trim();
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : null;
+  };
+  for (const rawLine of String(source || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    if (line.includes('shader_type')) out.isSpatial = line.includes('spatial');
+    const ws = readNum(line, 'wind_speed');
+    if (ws != null) out.windSpeed = Math.max(0, Math.min(20, ws));
+    const wstr = readNum(line, 'wind_strength');
+    if (wstr != null) out.windStrength = Math.max(0, Math.min(3, wstr));
+    const tr = readNum(line, 'trample_radius');
+    if (tr != null) out.trampleRadiusM = Math.max(0, Math.min(6, tr));
+    const ty = readNum(line, 'toony');
+    if (ty != null) out.toonyFactor = Math.max(0, Math.min(1, ty));
+    if (line.includes('ROUGHNESS')) {
+      const r = readNum(line, 'ROUGHNESS');
+      if (r != null) out.roughnessOverride = Math.max(0.04, Math.min(1, r));
+    }
+    if (line.includes('ALBEDO') && line.includes('vec3')) {
+      const m = line.match(/vec3\s*\(\s*([^)]+)\)/);
+      if (m) {
+        const vals = m[1].split(',').map((s) => Number(s.trim())).filter(Number.isFinite);
+        if (vals.length >= 3) {
+          out.albedoTint = vals.slice(0, 3).map((v) => Math.max(0, Math.min(1, v)));
+        }
+      }
+    }
+  }
+  return out;
+}
+
 const GLB_MAGIC = 0x46546c67;
 const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
@@ -205,6 +366,7 @@ export function parseGlb(arrayBuffer) {
     weights,
     indices,
     morphTargets,
+    vrmMeta: extractVrmMetadataFromGltf(gltf),
   };
 }
 

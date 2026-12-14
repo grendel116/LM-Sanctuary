@@ -1106,15 +1106,7 @@ export function mountProgramThread(containerEl, {
     h1.textContent = `Sanctuary — ${displayName}`;
     syncPlaceholder();
 
-    if (generating) {
-      statusText.textContent = '';
-    } else if (conn.mode === 'online') {
-      statusText.textContent = '';
-    } else if (conn.mode === 'offline') {
-      statusText.textContent = 'Offline';
-    } else {
-      statusText.textContent = '';
-    }
+    statusText.textContent = '';
 
     const isSessionForCurrentProgram =
       !state.activeProgramId || state.activeProgramId === currentProgramId;

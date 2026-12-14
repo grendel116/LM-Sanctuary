@@ -896,27 +896,32 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
         ("skin_detail_normal.png", build_skin_detail_normal_png(256)),
         ("skin_sss_roughness.png", build_skin_sss_roughness_png(256)),
     ];
+    let write_if_missing = |p: &Path, data: &[u8]| -> Result<(), String> {
+        if !p.is_file() {
+            write_if_changed_atomic(p, data)?;
+        }
+        Ok(())
+    };
     for (name, bytes) in files {
-        let p = tex_dir.join(name);
-        write_if_changed_atomic(&p, &bytes)?;
+        write_if_missing(&tex_dir.join(name), &bytes)?;
     }
 
     let sebile_tex = plugins_dir.join("core.oesm/textures/actors/sebile");
     fs::create_dir_all(&sebile_tex)
         .map_err(|e| format!("Failed creating {}: {e}", sebile_tex.display()))?;
-    write_if_changed_atomic(
+    write_if_missing(
         &sebile_tex.join("violet_eye_d.png"),
         &build_stylized_eye_card_png([0.30, 0.06, 0.64], [0.76, 0.30, 0.98], [0.025, 0.015, 0.045], true, false, 512),
     )?;
-    write_if_changed_atomic(
+    write_if_missing(
         &sebile_tex.join("violet_eye_e.png"),
         &build_stylized_eye_card_png([0.30, 0.06, 0.64], [0.76, 0.30, 0.98], [0.025, 0.015, 0.045], true, true, 512),
     )?;
-    write_if_changed_atomic(
+    write_if_missing(
         &sebile_tex.join("sebile_brows_d.png"),
         &build_stylized_brow_card_png([0.36, 0.40, 0.54], true, 512),
     )?;
-    write_if_changed_atomic(
+    write_if_missing(
         &sebile_tex.join("sebile_mouth_d.png"),
         &build_stylized_mouth_card_png([0.64, 0.24, 0.34], true, 512),
     )?;
@@ -924,15 +929,15 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
     let visitor_tex = plugins_dir.join("core.oesm/textures/actors/visitor");
     fs::create_dir_all(&visitor_tex)
         .map_err(|e| format!("Failed creating {}: {e}", visitor_tex.display()))?;
-    write_if_changed_atomic(
+    write_if_missing(
         &visitor_tex.join("amber_eye_d.png"),
         &build_stylized_eye_card_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], [0.05, 0.03, 0.025], false, false, 512),
     )?;
-    write_if_changed_atomic(
+    write_if_missing(
         &visitor_tex.join("visitor_brows_d.png"),
         &build_stylized_brow_card_png([0.14, 0.075, 0.04], false, 512),
     )?;
-    write_if_changed_atomic(
+    write_if_missing(
         &visitor_tex.join("visitor_mouth_d.png"),
         &build_stylized_mouth_card_png([0.48, 0.25, 0.22], false, 512),
     )?;

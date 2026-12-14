@@ -1849,6 +1849,7 @@ mod tests {
         let skeleton = CompiledSkeleton::from_def(&SkeletonDef {
             schema_version: 1,
             retarget_aliases: Default::default(),
+            sockets: Default::default(),
             bones: vec![
                 BoneDef {
                     name: "Root".into(),

@@ -49,6 +49,380 @@ pub struct GlbMeshPart {
     pub index_count: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VrmSpringBoneChain {
+    pub comment: String,
+    pub stiffness: f32,
+    pub gravity_power: f32,
+    pub drag_force: f32,
+    pub hit_radius: f32,
+    pub bones: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VrmMtoonMaterial {
+    pub name: String,
+    pub shade_color: [f32; 3],
+    pub toony_factor: f32,
+    pub rim_color: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VrmMetadata {
+    pub version: String,
+    pub humanoid_bone_map: BTreeMap<String, String>,
+    pub mtoon_materials: Vec<VrmMtoonMaterial>,
+    pub spring_chains: Vec<VrmSpringBoneChain>,
+}
+
+pub fn map_vrm_humanoid_bone_to_oasis(vrm_bone: &str) -> Option<&'static str> {
+    match vrm_bone.trim() {
+        "hips" => Some("Pelvis"),
+        "spine" => Some("Spine"),
+        "chest" | "upperChest" => Some("Chest"),
+        "neck" => Some("Neck"),
+        "head" => Some("Head"),
+        "leftShoulder" => Some("Clavicle.L"),
+        "leftUpperArm" => Some("UpperArm.L"),
+        "leftLowerArm" => Some("Forearm.L"),
+        "leftHand" => Some("Hand.L"),
+        "rightShoulder" => Some("Clavicle.R"),
+        "rightUpperArm" => Some("UpperArm.R"),
+        "rightLowerArm" => Some("Forearm.R"),
+        "rightHand" => Some("Hand.R"),
+        "leftUpperLeg" => Some("Thigh.L"),
+        "leftLowerLeg" => Some("Calf.L"),
+        "leftFoot" => Some("Foot.L"),
+        "rightUpperLeg" => Some("Thigh.R"),
+        "rightLowerLeg" => Some("Calf.R"),
+        "rightFoot" => Some("Foot.R"),
+        _ => None,
+    }
+}
+
+pub fn extract_vrm_metadata(bytes: &[u8]) -> Result<Option<VrmMetadata>, String> {
+    if bytes.len() < 20 {
+        return Err("GLB/VRM truncated".to_string());
+    }
+    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if magic != GLB_MAGIC || version != GLB_VERSION {
+        return Err("Invalid GLB/VRM header".to_string());
+    }
+    let chunk_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let chunk_type = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if chunk_type != CHUNK_JSON || 20usize.saturating_add(chunk_len) > bytes.len() {
+        return Err("Missing glTF JSON chunk".to_string());
+    }
+    let gltf: serde_json::Value = serde_json::from_slice(&bytes[20..20 + chunk_len])
+        .map_err(|e| format!("Invalid glTF JSON chunk: {e}"))?;
+    let Some(exts) = gltf.get("extensions").and_then(|v| v.as_object()) else {
+        return Ok(None);
+    };
+    let nodes = gltf.get("nodes").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let node_name = |idx: u64| -> String {
+        nodes
+            .get(idx as usize)
+            .and_then(|n| n.get("name"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("node_{idx}"))
+    };
+
+    let mut humanoid_bone_map = BTreeMap::new();
+    let mut mtoon_materials = Vec::new();
+    let mut spring_chains = Vec::new();
+    let version_tag: String;
+
+    if let Some(vrm1) = exts.get("VRMC_vrm").and_then(|v| v.as_object()) {
+        version_tag = "1.0".to_string();
+        if let Some(bones) = vrm1
+            .get("humanoid")
+            .and_then(|h| h.get("humanBones"))
+            .and_then(|b| b.as_object())
+        {
+            for (vname, val) in bones {
+                if let Some(node_idx) = val.get("node").and_then(|n| n.as_u64()) {
+                    let target = map_vrm_humanoid_bone_to_oasis(vname)
+                        .unwrap_or(vname.as_str())
+                        .to_string();
+                    humanoid_bone_map.insert(node_name(node_idx), target);
+                }
+            }
+        }
+        if let Some(sb) = exts.get("VRMC_springBone").and_then(|v| v.as_object()) {
+            if let Some(springs) = sb.get("springs").and_then(|v| v.as_array()) {
+                for sp in springs {
+                    let comment = sp.get("name").and_then(|s| s.as_str()).unwrap_or("spring").to_string();
+                    let joints = sp.get("joints").and_then(|j| j.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+                    let first = joints.first();
+                    let stiffness = first.and_then(|j| j.get("stiffness")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let gravity_power = first.and_then(|j| j.get("gravityPower")).and_then(|v| v.as_f64()).unwrap_or(0.2) as f32;
+                    let drag_force = first.and_then(|j| j.get("dragForce")).and_then(|v| v.as_f64()).unwrap_or(0.4) as f32;
+                    let hit_radius = first.and_then(|j| j.get("hitRadius")).and_then(|v| v.as_f64()).unwrap_or(0.03) as f32;
+                    let bones = joints
+                        .iter()
+                        .filter_map(|j| j.get("node").and_then(|n| n.as_u64()))
+                        .map(&node_name)
+                        .collect();
+                    spring_chains.push(VrmSpringBoneChain {
+                        comment,
+                        stiffness,
+                        gravity_power,
+                        drag_force,
+                        hit_radius,
+                        bones,
+                    });
+                }
+            }
+        }
+    } else if let Some(vrm0) = exts.get("VRM").and_then(|v| v.as_object()) {
+        version_tag = "0.x".to_string();
+        if let Some(hb) = vrm0.get("humanoid").and_then(|h| h.get("humanBones")).and_then(|b| b.as_array()) {
+            for entry in hb {
+                if let (Some(vname), Some(node_idx)) = (
+                    entry.get("bone").and_then(|s| s.as_str()),
+                    entry.get("node").and_then(|n| n.as_u64()),
+                ) {
+                    let target = map_vrm_humanoid_bone_to_oasis(vname)
+                        .unwrap_or(vname)
+                        .to_string();
+                    humanoid_bone_map.insert(node_name(node_idx), target);
+                }
+            }
+        }
+        if let Some(bgroups) = vrm0
+            .get("secondaryAnimation")
+            .and_then(|s| s.get("boneGroups"))
+            .and_then(|b| b.as_array())
+        {
+            for bg in bgroups {
+                let bones = bg
+                    .get("bones")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_u64()).map(&node_name).collect())
+                    .unwrap_or_default();
+                spring_chains.push(VrmSpringBoneChain {
+                    comment: bg.get("comment").and_then(|s| s.as_str()).unwrap_or("chain").to_string(),
+                    stiffness: bg.get("stiffiness").or_else(|| bg.get("stiffness")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+                    gravity_power: bg.get("gravityPower").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32,
+                    drag_force: bg.get("dragForce").and_then(|v| v.as_f64()).unwrap_or(0.4) as f32,
+                    hit_radius: bg.get("hitRadius").and_then(|v| v.as_f64()).unwrap_or(0.03) as f32,
+                    bones,
+                });
+            }
+        }
+        if let Some(mps) = vrm0.get("materialProperties").and_then(|v| v.as_array()) {
+            for mp in mps {
+                let name = mp.get("name").and_then(|s| s.as_str()).unwrap_or("mtoon").to_string();
+                let vecs = mp.get("vectorProperties").and_then(|v| v.as_object());
+                let flts = mp.get("floatProperties").and_then(|v| v.as_object());
+                let shade = vecs
+                    .and_then(|o| o.get("_ShadeColor"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| [
+                        a.first().and_then(|x| x.as_f64()).unwrap_or(0.6) as f32,
+                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.6) as f32,
+                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.7) as f32,
+                    ])
+                    .unwrap_or([0.6, 0.6, 0.7]);
+                let rim = vecs
+                    .and_then(|o| o.get("_RimColor"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| [
+                        a.first().and_then(|x| x.as_f64()).unwrap_or(0.9) as f32,
+                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.9) as f32,
+                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                    ])
+                    .unwrap_or([0.9, 0.9, 1.0]);
+                let toony_factor = flts.and_then(|o| o.get("_ShadeToony")).and_then(|v| v.as_f64()).unwrap_or(0.85) as f32;
+                mtoon_materials.push(VrmMtoonMaterial {
+                    name,
+                    shade_color: shade,
+                    toony_factor: toony_factor.clamp(0.0, 1.0),
+                    rim_color: rim,
+                });
+            }
+        }
+    } else {
+        return Ok(None);
+    }
+
+    Ok(Some(VrmMetadata {
+        version: version_tag,
+        humanoid_bone_map,
+        mtoon_materials,
+        spring_chains,
+    }))
+}
+
+pub fn step_vrm_spring_bones(
+    chains: &[VrmSpringBoneChain],
+    prev_tips: &mut BTreeMap<String, [f32; 3]>,
+    curr_tips: &mut BTreeMap<String, [f32; 3]>,
+    actor_vel: [f32; 3],
+    dt: f32,
+) {
+    let dt_s = dt.clamp(0.001, 0.05);
+    for chain in chains {
+        let damp = (1.0 - chain.drag_force.clamp(0.0, 0.95)).max(0.05);
+        for bone in &chain.bones {
+            let cur = curr_tips.get(bone).copied().unwrap_or([0.0, -0.15, 0.0]);
+            let prv = prev_tips.get(bone).copied().unwrap_or(cur);
+            let mut next = [
+                cur[0] + (cur[0] - prv[0]) * damp - actor_vel[0] * dt_s * 0.25,
+                cur[1] + (cur[1] - prv[1]) * damp - chain.gravity_power * 9.81 * dt_s * dt_s,
+                cur[2] + (cur[2] - prv[2]) * damp - actor_vel[2] * dt_s * 0.25,
+            ];
+            let stiff = (chain.stiffness * dt_s * 8.0).clamp(0.0, 0.95);
+            let rest = [0.0f32, -0.15, 0.0];
+            for axis in 0..3 {
+                next[axis] += (rest[axis] - next[axis]) * stiff;
+            }
+            let len = (next[0] * next[0] + next[1] * next[1] + next[2] * next[2]).sqrt().max(1e-4);
+            let target_len = 0.15;
+            next = [next[0] / len * target_len, next[1] / len * target_len, next[2] / len * target_len];
+            prev_tips.insert(bone.clone(), cur);
+            curr_tips.insert(bone.clone(), next);
+        }
+    }
+}
+
+pub struct GlbSummary {
+    pub is_vrm: bool,
+    pub vrm_version: Option<String>,
+    pub has_skin: bool,
+    pub mesh_count: usize,
+    pub vertex_count: usize,
+    pub aabb_min: [f32; 3],
+    pub aabb_max: [f32; 3],
+    pub dimensions_m: [f32; 3],
+    pub morph_targets: Vec<String>,
+    pub animation_names: Vec<String>,
+}
+
+pub fn inspect_glb_summary(bytes: &[u8], rel_path: &str) -> Result<GlbSummary, String> {
+    if bytes.len() < 20 {
+        return Err("GLB/VRM truncated".to_string());
+    }
+    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if magic != GLB_MAGIC || version != GLB_VERSION {
+        return Err("Invalid binary glTF header".to_string());
+    }
+    let chunk_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let chunk_type = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if chunk_type != CHUNK_JSON || 20usize.saturating_add(chunk_len) > bytes.len() {
+        return Err("Missing glTF JSON chunk".to_string());
+    }
+    let gltf: serde_json::Value = serde_json::from_slice(&bytes[20..20 + chunk_len])
+        .map_err(|e| format!("Invalid glTF JSON chunk: {e}"))?;
+
+    let accessors = gltf.get("accessors").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let meshes = gltf.get("meshes").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let skins = gltf.get("skins").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let animations = gltf.get("animations").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+
+    let mut min_v = [f32::INFINITY; 3];
+    let mut max_v = [f32::NEG_INFINITY; 3];
+    let mut vertex_count = 0usize;
+    let mut morph_targets = Vec::new();
+
+    for mesh in meshes {
+        if let Some(names) = mesh
+            .get("extras")
+            .and_then(|e| e.get("targetNames"))
+            .and_then(|t| t.as_array())
+        {
+            for tn in names {
+                if let Some(s) = tn.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !morph_targets.iter().any(|existing| existing == s) {
+                        morph_targets.push(s.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(prims) = mesh.get("primitives").and_then(|p| p.as_array()) {
+            for prim in prims {
+                if let Some(pos_idx) = prim
+                    .get("attributes")
+                    .and_then(|a| a.get("POSITION"))
+                    .and_then(|v| v.as_u64())
+                {
+                    if let Some(acc) = accessors.get(pos_idx as usize) {
+                        vertex_count += acc.get("count").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
+                        if let (Some(lo), Some(hi)) = (
+                            acc.get("min").and_then(|v| v.as_array()),
+                            acc.get("max").and_then(|v| v.as_array()),
+                        ) {
+                            if lo.len() >= 3 && hi.len() >= 3 {
+                                for axis in 0..3 {
+                                    if let (Some(lv), Some(hv)) = (lo[axis].as_f64(), hi[axis].as_f64()) {
+                                        if lv.is_finite() && hv.is_finite() {
+                                            min_v[axis] = min_v[axis].min(lv as f32);
+                                            max_v[axis] = max_v[axis].max(hv as f32);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !min_v[0].is_finite() {
+        min_v = [-0.25, 0.0, -0.25];
+        max_v = [0.25, 0.5, 0.25];
+    }
+    let dimensions_m = [
+        (max_v[0] - min_v[0]).max(0.05),
+        (max_v[1] - min_v[1]).max(0.05),
+        (max_v[2] - min_v[2]).max(0.05),
+    ];
+
+    let ext = gltf.get("extensions").and_then(|v| v.as_object());
+    let has_vrm0 = ext.map(|m| m.contains_key("VRM")).unwrap_or(false);
+    let has_vrm1 = ext.map(|m| m.contains_key("VRMC_vrm")).unwrap_or(false);
+    let is_vrm = rel_path.to_ascii_lowercase().ends_with(".vrm") || has_vrm0 || has_vrm1;
+    let vrm_version = if has_vrm1 {
+        Some("1.0".to_string())
+    } else if has_vrm0 {
+        Some("0.x".to_string())
+    } else if is_vrm {
+        Some("unknown".to_string())
+    } else {
+        None
+    };
+
+    let animation_names = animations
+        .iter()
+        .enumerate()
+        .map(|(idx, a)| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("clip_{idx}"))
+        })
+        .collect();
+
+    Ok(GlbSummary {
+        is_vrm,
+        vrm_version,
+        has_skin: !skins.is_empty(),
+        mesh_count: meshes.len(),
+        vertex_count,
+        aabb_min: min_v,
+        aabb_max: max_v,
+        dimensions_m,
+        morph_targets,
+        animation_names,
+    })
+}
+
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
 const GLB_VERSION: u32 = 2;
 const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
@@ -1046,5 +1420,55 @@ mod tests {
         assert!((morphed[1].pos[0] - 1.25).abs() < 1e-6);
         assert!((morphed[1].pos[1] - (-0.1)).abs() < 1e-6);
         assert!((morphed[1].pos[2] - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vrm_metadata_mapping_and_spring_bone_step() {
+        let gltf = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "nodes": [
+                { "name": "J_Bip_C_Hips" },
+                { "name": "J_Sec_Hair1_L" }
+            ],
+            "extensions": {
+                "VRMC_vrm": {
+                    "humanoid": {
+                        "humanBones": {
+                            "hips": { "node": 0 }
+                        }
+                    }
+                },
+                "VRMC_springBone": {
+                    "springs": [{
+                        "name": "HairLeft",
+                        "joints": [{ "node": 1, "stiffness": 1.2, "gravityPower": 0.4, "dragForce": 0.3, "hitRadius": 0.04 }]
+                    }]
+                }
+            }
+        });
+        let mut json_bytes = serde_json::to_vec(&gltf).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(0x20);
+        }
+        let total = 12 + 8 + json_bytes.len();
+        let mut vrm = Vec::with_capacity(total);
+        vrm.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        vrm.extend_from_slice(&2u32.to_le_bytes());
+        vrm.extend_from_slice(&(total as u32).to_le_bytes());
+        vrm.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        vrm.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        vrm.extend_from_slice(&json_bytes);
+
+        let meta = extract_vrm_metadata(&vrm).unwrap().expect("vrm meta");
+        assert_eq!(meta.version, "1.0");
+        assert_eq!(meta.humanoid_bone_map.get("J_Bip_C_Hips").map(String::as_str), Some("Pelvis"));
+        assert_eq!(meta.spring_chains.len(), 1);
+        assert_eq!(meta.spring_chains[0].bones, vec!["J_Sec_Hair1_L".to_string()]);
+
+        let mut prev = BTreeMap::new();
+        let mut curr = BTreeMap::new();
+        step_vrm_spring_bones(&meta.spring_chains, &mut prev, &mut curr, [2.0, 0.0, 0.0], 0.016);
+        let tip = curr.get("J_Sec_Hair1_L").expect("tip updated");
+        assert!(tip[0] < 0.0, "forward velocity should trail spring bone backwards");
     }
 }

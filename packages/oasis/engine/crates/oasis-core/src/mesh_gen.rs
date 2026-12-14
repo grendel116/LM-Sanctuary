@@ -1415,6 +1415,9 @@ pub fn ensure_core_and_sanctuary_assets(plugins_dir: &Path) -> Result<(), String
     ];
 
     for (path, bytes) in files {
+        if path.is_file() && path.to_string_lossy().contains("actors") {
+            continue;
+        }
         crate::texture_gen::write_if_changed_atomic(&path, &bytes)?;
     }
 

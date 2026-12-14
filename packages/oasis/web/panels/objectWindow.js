@@ -71,6 +71,8 @@ export function renderObjectWindow(
     onSendToProgram,
     onNewObject,
     onContextMenu,
+    onBeginDragObject,
+    onEndDragObject,
   }
 ) {
   const doc = globalThis.document;
@@ -287,7 +289,12 @@ export function renderObjectWindow(
               row.title = 'Drag into 3D Preview to place, right-click for actions, or double-click to inspect';
               row.addEventListener('dragstart', (e) => {
                 e.dataTransfer?.setData('text/oasis-editor-id', rec.editor_id);
+                e.dataTransfer?.setData('text/plain', rec.editor_id);
                 if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
+                onBeginDragObject?.(rec);
+              });
+              row.addEventListener('dragend', () => {
+                onEndDragObject?.(rec);
               });
             } else {
               row.title = 'Right-click for actions, or double-click to open Base Form Inspector';

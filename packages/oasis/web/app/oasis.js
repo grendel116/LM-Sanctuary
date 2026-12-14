@@ -304,7 +304,33 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     dataset: { ckAction: 'toggle-bypass' },
     onClick: () => oasisStore.set((p) => ({ abBypass: !p.abBypass })),
   });
-  fxGrp.append(scriptsBtn, bypassBtn);
+  const clockSel = doc.createElement('select');
+  clockSel.className = 'glass-select glass-select--sm oasis-toolbar-select';
+  clockSel.setAttribute('aria-label', 'Time of Day');
+  clockSel.dataset.ckAction = 'world-clock-phase';
+  for (const [val, lbl] of [['morning', 'Morning'], ['day', 'Day'], ['night', 'Night']]) {
+    const o = doc.createElement('option');
+    o.value = val;
+    o.textContent = lbl;
+    clockSel.appendChild(o);
+  }
+  clockSel.addEventListener('change', () => oasisStore.set({ worldClockPhase: clockSel.value || 'day' }));
+
+  const sceneModeBtn = makeToolBtn({
+    label: 'SCENE',
+    title: 'Toggle Scene Choreography Mode',
+    iconPath: 'M2 3h12v10H2V3zm4 3v4l4-2-4-2z',
+    dataset: { ckAction: 'toggle-scene-mode' },
+    onClick: () => oasisStore.set((p) => ({ sceneModeOpen: !p.sceneModeOpen })),
+  });
+  const foliageBtn = makeToolBtn({
+    label: 'Foliage',
+    title: 'Toggle Open-World Foliage Brush',
+    iconPath: 'M8 14V6M8 6c-3 0-5-2-5-4 3 0 5 2 5 4zm0 2c3 0 5-2 5-4-3 0-5 2-5 4z',
+    dataset: { ckAction: 'toggle-foliage-brush' },
+    onClick: () => oasisStore.set((p) => ({ foliageBrushActive: !p.foliageBrushActive })),
+  });
+  fxGrp.append(clockSel, sceneModeBtn, foliageBtn, scriptsBtn, bypassBtn);
 
   const feedbackBox = doc.createElement('div');
   feedbackBox.className = 'oasis-toolbar-feedback';
@@ -614,7 +640,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     }),
     onPreviewTransform: (patch) => oasisStore.set({ liveRefTransform: patch }),
     onCommitTransform: (patch) => void saveCellRefEdit(patch),
-    onDropCreateRef: (editorId, pos) => void placeObjectInActiveCell(editorId, pos),
+    onDropCreateRef: (editorId, pos, rotDeg = [0, 0, 0]) => void placeObjectInActiveCell(editorId, pos, rotDeg),
     onPreviewEmitOffset: (offset) => oasisStore.set({ liveEmitOffset: offset }),
     onCommitEmitOffset: (offset) => {
       const id = oasisStore.get().selectedObjectId;
@@ -771,6 +797,11 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
     pluginsBtn.classList.toggle('is-active', st.activeModal === 'plugins');
     scriptsBtn.classList.toggle('is-active', Boolean(st.scriptBrowserOpen));
     bypassBtn.classList.toggle('is-active', st.abBypass);
+    clockSel.value = st.worldClockPhase || 'day';
+    sceneModeBtn.classList.toggle('is-active', Boolean(st.sceneModeOpen));
+    sceneModeBtn.setAttribute('aria-pressed', String(Boolean(st.sceneModeOpen)));
+    foliageBtn.classList.toggle('is-active', Boolean(st.foliageBrushActive));
+    foliageBtn.setAttribute('aria-pressed', String(Boolean(st.foliageBrushActive)));
 
     const cp = st.compileProgress;
     const isCompiling = Boolean(cp?.active);
@@ -873,6 +904,8 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         onSendToProgram: (rec) => sendRecordToProgram(rec),
         onNewObject: (cat) => openCreateObjectModal(cat),
         onContextMenu: (menu) => openObjectContextMenu(menu),
+        onBeginDragObject: (rec) => oasisStore.set({ dragObjectEditorId: rec?.editor_id || null }),
+        onEndDragObject: () => oasisStore.set({ dragObjectEditorId: null }),
       });
     }
 

@@ -1,3 +1,4 @@
+use oasis_core::glb_mesh::inspect_glb_summary;
 use oasis_core::elements::{ElementTable, ElementsFile};
 use oasis_core::form_id::FormId;
 use oasis_core::opak::{OpakArchive, OpakPayload};
@@ -84,6 +85,200 @@ fn push_warn(
         file: file.display().to_string(),
         message: message.into(),
     });
+}
+
+fn collect_mesh_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read meshes directory {}: {e}", dir.display()))?
+        .filter_map(|res| res.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_mesh_files_recursive(&path, out)?;
+        } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+            if ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("vrm") {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_editor_stem(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "asset".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn collect_value_mesh_refs(val: &serde_json::Value, out: &mut BTreeSet<String>) {
+    let Some(map) = val.as_object() else {
+        return;
+    };
+    for key in ["mesh_path", "clip_path", "skeleton_path"] {
+        if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+            let clean = s.trim().replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
+            if !clean.is_empty() {
+                out.insert(clean);
+            }
+        }
+    }
+    if let Some(bm) = map.get("body_meshes").and_then(|v| v.as_object()) {
+        for v in bm.values() {
+            if let Some(s) = v.as_str() {
+                let clean = s.trim().replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
+                if !clean.is_empty() {
+                    out.insert(clean);
+                }
+            }
+        }
+    }
+}
+
+fn synthesize_auto_glb_record(
+    rel_posix: &str,
+    disk_path: &Path,
+    plugin_ns: &str,
+    default_elem_sym: &str,
+) -> Option<(RecordType, String, serde_json::Value)> {
+    let low = rel_posix.to_ascii_lowercase();
+    if low.starts_with("meshes/actors/edited/") {
+        return None;
+    }
+    let bytes = fs::read(disk_path).ok()?;
+    let summary = inspect_glb_summary(&bytes, rel_posix).ok()?;
+
+    let path_obj = Path::new(rel_posix);
+    let stem = sanitize_editor_stem(path_obj.file_stem().and_then(|s| s.to_str()).unwrap_or("asset"));
+    let parts: Vec<&str> = rel_posix.split('/').collect();
+    let category = parts
+        .get(1)
+        .copied()
+        .map(sanitize_editor_stem)
+        .unwrap_or_else(|| "prop".to_string());
+
+    let dims = summary.dimensions_m;
+    let aabb_min = summary.aabb_min;
+    let aabb_max = summary.aabb_max;
+    let center = [
+        (aabb_min[0] + aabb_max[0]) * 0.5,
+        (aabb_min[1] + aabb_max[1]) * 0.5,
+        (aabb_min[2] + aabb_max[2]) * 0.5,
+    ];
+    let half_extents = [
+        ((aabb_max[0] - aabb_min[0]) * 0.5).max(0.025),
+        ((aabb_max[1] - aabb_min[1]) * 0.5).max(0.025),
+        ((aabb_max[2] - aabb_min[2]) * 0.5).max(0.025),
+    ];
+    let collider = serde_json::json!({
+        "offset_m": center,
+        "rotation_deg": [0.0, 0.0, 0.0],
+        "mode": "static",
+        "friction": 0.65,
+        "restitution": 0.05,
+        "shape": { "kind": "box", "half_extents_m": half_extents }
+    });
+
+    if low.starts_with("meshes/actors/") && !summary.is_vrm && parts.len() > 3 {
+        return None;
+    }
+
+    if summary.is_vrm || low.starts_with("meshes/actors/") {
+        let editor_id = format!("{plugin_ns}:actor_{stem}");
+        let mut body_meshes = serde_json::Map::new();
+        body_meshes.insert("body".to_string(), serde_json::Value::String(rel_posix.to_string()));
+        let mut data = serde_json::Map::new();
+        data.insert("archetype".to_string(), serde_json::json!("humanoid"));
+        data.insert("height_m".to_string(), serde_json::json!(dims[1].clamp(0.4, 3.0)));
+        data.insert("mind".to_string(), serde_json::json!({
+            "controller": "reflex",
+            "default_posture": "standing",
+            "packages": []
+        }));
+        data.insert("body_parts".to_string(), serde_json::json!({}));
+        data.insert("body_meshes".to_string(), serde_json::Value::Object(body_meshes));
+        data.insert("auto_discovered".to_string(), serde_json::json!(true));
+        return Some((RecordType::Actor, editor_id, serde_json::Value::Object(data)));
+    }
+
+    if low.starts_with("meshes/monsters/") || low.starts_with("meshes/creatures/") {
+        let editor_id = format!("{plugin_ns}:monster_{stem}");
+        let mat = serde_json::json!({
+            "body": {
+                "material_mg": { default_elem_sym: 1_000_000 }
+            }
+        });
+        let data = serde_json::json!({
+            "species_kind": category,
+            "mesh_path": rel_posix,
+            "dimensions_m": dims,
+            "max_hp": 60.0,
+            "attack_damage": 8.0,
+            "move_speed_mps": 3.0,
+            "accent_hex": "#9B6BFF",
+            "description": format!("Auto-discovered creature mesh ({stem})"),
+            "parts": mat,
+            "auto_discovered": true,
+        });
+        return Some((RecordType::Monster, editor_id, data));
+    }
+
+    if low.starts_with("meshes/items/")
+        || low.starts_with("meshes/weapons/")
+        || low.starts_with("meshes/armor/")
+        || low.starts_with("meshes/potions/")
+        || low.starts_with("meshes/books/")
+        || low.starts_with("meshes/ammo/")
+    {
+        let item_class = match category.as_str() {
+            "weapons" => "Weapon",
+            "armor" => "Armor",
+            "potions" => "Potion",
+            "books" => "Book",
+            "ammo" => "Ammo",
+            _ => "Clutter",
+        };
+        let editor_id = format!("{plugin_ns}:item_{stem}");
+        let data = serde_json::json!({
+            "item_class": item_class,
+            "mesh_archetype": category,
+            "mesh_path": rel_posix,
+            "dimensions_m": dims,
+            "parts": {},
+            "colliders": [collider],
+            "auto_discovered": true,
+        });
+        return Some((RecordType::Item, editor_id, data));
+    }
+
+    let prefix = if category.is_empty() || category == "meshes" {
+        "object"
+    } else {
+        category.as_str()
+    };
+    let editor_id = format!("{plugin_ns}:{prefix}_{stem}");
+    let data = serde_json::json!({
+        "mesh_archetype": category,
+        "mesh_path": rel_posix,
+        "dimensions_m": dims,
+        "colliders": [collider],
+        "auto_discovered": true,
+    });
+    Some((RecordType::Object, editor_id, data))
 }
 
 fn collect_rhai_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -209,6 +404,8 @@ fn parse_resolved_data(
         RecordType::Article => "article",
         RecordType::Map => "map",
         RecordType::Board => "board",
+        RecordType::Quest => "quest",
+        RecordType::Scene => "scene",
     };
 
     let mut tagged = match raw {
@@ -687,6 +884,39 @@ pub fn compile_plugins(
     let mut working_records: Vec<WorkingRecord> = Vec::new();
     let mut editor_to_idx: BTreeMap<String, usize> = BTreeMap::new();
     let mut plugin_record_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut explicit_referenced_meshes: BTreeSet<String> = BTreeSet::new();
+
+    for lp in &loaded_plugins {
+        let mut by_rel: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+        for pdir in &lp.dirs {
+            let records_root = pdir.join("records");
+            let is_records_root = records_root.is_dir();
+            let scan_root = if is_records_root { &records_root } else { pdir };
+            let mut layer_files = Vec::new();
+            if collect_yaml_files(scan_root, is_records_root, &mut layer_files).is_ok() {
+                for f in layer_files {
+                    let rel = f.strip_prefix(pdir).unwrap_or(&f).to_path_buf();
+                    by_rel.insert(rel, f);
+                }
+            }
+        }
+        for file in by_rel.into_values() {
+            let Ok(raw) = fs::read_to_string(&file) else { continue; };
+            let docs: Vec<AuthoringRecord> = serde_yaml::from_str::<AuthoringRecord>(&raw)
+                .map(|s| vec![s])
+                .or_else(|_| serde_yaml::from_str::<Vec<AuthoringRecord>>(&raw))
+                .unwrap_or_default();
+            for rec in docs {
+                collect_value_mesh_refs(&rec.data, &mut explicit_referenced_meshes);
+            }
+        }
+    }
+
+    let default_elem_sym = element_table
+        .elements
+        .first()
+        .map(|e| e.symbol.as_str())
+        .unwrap_or("Fe");
 
     for lp in &loaded_plugins {
         let mut by_rel: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
@@ -895,6 +1125,83 @@ pub fn compile_plugins(
                 });
                 *plugin_record_counts.entry(lp.manifest.id.clone()).or_insert(0) += 1;
             }
+        }
+
+        // Zero-YAML .glb / .vrm auto-discovery for unreferenced meshes in <plugin>/meshes/**
+        let mut mesh_by_rel: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for pdir in &lp.dirs {
+            let meshes_root = pdir.join("meshes");
+            if !meshes_root.is_dir() {
+                continue;
+            }
+            let mut mfiles = Vec::new();
+            if collect_mesh_files_recursive(&meshes_root, &mut mfiles).is_ok() {
+                for f in mfiles {
+                    if let Ok(rel) = f.strip_prefix(pdir) {
+                        let rel_posix = rel.to_string_lossy().replace('\\', "/");
+                        mesh_by_rel.insert(rel_posix, f);
+                    }
+                }
+            }
+        }
+
+        let plugin_ns = lp
+            .manifest
+            .id
+            .split('.')
+            .next()
+            .unwrap_or(&lp.manifest.id)
+            .to_ascii_lowercase();
+        let mut next_auto_local_id = 1u32;
+        for (rel_posix, disk_path) in mesh_by_rel {
+            let rel_low = rel_posix.to_ascii_lowercase();
+            if explicit_referenced_meshes.contains(&rel_low) {
+                continue;
+            }
+            let Some((record_type, base_editor_id, raw_data)) =
+                synthesize_auto_glb_record(&rel_posix, &disk_path, &plugin_ns, default_elem_sym)
+            else {
+                continue;
+            };
+            let mut editor_id = base_editor_id.clone();
+            let mut suffix = 2u32;
+            while editor_to_idx.contains_key(&editor_id) {
+                editor_id = format!("{base_editor_id}_{suffix}");
+                suffix += 1;
+            }
+            while seen_local_ids.contains(&next_auto_local_id) {
+                next_auto_local_id = next_auto_local_id.saturating_add(1);
+            }
+            let local_id = next_auto_local_id;
+            seen_local_ids.insert(local_id);
+
+            let form_id = match (lp.full_slot, lp.light_slot) {
+                (Some(slot), None) => match FormId::new_full(slot, local_id) {
+                    Ok(fid) => fid,
+                    Err(_) => continue,
+                },
+                (None, Some(lslot)) => match FormId::new_light(lslot, local_id) {
+                    Ok(fid) => fid,
+                    Err(_) => continue,
+                },
+                _ => continue,
+            };
+
+            explicit_referenced_meshes.insert(rel_low);
+            let idx = working_records.len();
+            editor_to_idx.insert(editor_id.clone(), idx);
+            working_records.push(WorkingRecord {
+                form_id,
+                editor_id,
+                record_type,
+                disabled: false,
+                deleted: false,
+                defining_plugin: lp.manifest.id.clone(),
+                winning_plugin: lp.manifest.id.clone(),
+                override_chain: vec![lp.manifest.id.clone()],
+                raw_data,
+            });
+            *plugin_record_counts.entry(lp.manifest.id.clone()).or_insert(0) += 1;
         }
     }
 
@@ -1471,6 +1778,15 @@ pub fn compile_plugins(
                         );
                     }
                     check_ref(&pr.base, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    if let Some(warp) = &pr.door_warp {
+                        check_typed_ref(
+                            &warp.target_cell,
+                            RecordType::Cell,
+                            &rec.winning_plugin,
+                            &rec.editor_id,
+                            &mut errors,
+                        );
+                    }
                 }
                 for linked in linked_cells {
                     check_typed_ref(
@@ -2448,6 +2764,61 @@ mod tests {
         let (rep_big, _) = compile_plugins(&root.join("loadorder.yaml"));
         assert!(rep_big.ok, "{:?}", rep_big.errors);
         assert_eq!(rep_big.plugins[1].slot_display, "0x01");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auto_discovers_zero_yaml_glb_and_vrm_meshes() {
+        use oasis_core::glb_mesh::{GlbMesh, GlbVertex};
+
+        let root = temp_workspace("auto_glb");
+        write_minimal_core(&root);
+
+        let mod_a = root.join("mod_a.oesp");
+        fs::create_dir_all(mod_a.join("meshes/furniture")).unwrap();
+        fs::create_dir_all(mod_a.join("meshes/actors")).unwrap();
+        fs::write(
+            mod_a.join("plugin.yaml"),
+            "schema_version: 1\nid: mod_a\nversion: '0.1.0'\nauthor: test\nmasters: [core]\ndescription: auto glb test\n",
+        )
+        .unwrap();
+
+        let mut chair = GlbMesh {
+            vertices: vec![
+                GlbVertex { pos: [-0.4, 0.0, -0.4], ..Default::default() },
+                GlbVertex { pos: [0.4, 0.0, -0.4], ..Default::default() },
+                GlbVertex { pos: [0.0, 0.9, 0.4], ..Default::default() },
+            ],
+            indices: vec![0, 1, 2],
+            morph_targets: vec![],
+            parts: vec![],
+        };
+        chair.compute_smooth_normals_and_tangents();
+        let bytes = chair.to_glb_bytes();
+        fs::write(mod_a.join("meshes/furniture/oak_chair.glb"), &bytes).unwrap();
+        fs::write(mod_a.join("meshes/actors/traveler.vrm"), &bytes).unwrap();
+
+        fs::write(
+            root.join("loadorder.yaml"),
+            "schema_version: 1\nplugins:\n  - path: core.oesm\n    enabled: true\n  - path: mod_a.oesp\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let (rep, opak_opt) = compile_plugins(&root.join("loadorder.yaml"));
+        assert!(rep.ok, "compile errors: {:?}", rep.errors);
+        let payload = opak_opt.expect("OpakPayload");
+        let chair_rec = payload
+            .records
+            .iter()
+            .find(|r| r.editor_id == "mod_a:furniture_oak_chair")
+            .expect("expected auto-discovered oak_chair Object");
+        assert_eq!(chair_rec.record_type, RecordType::Object);
+        let actor_rec = payload
+            .records
+            .iter()
+            .find(|r| r.editor_id == "mod_a:actor_traveler")
+            .expect("expected auto-discovered traveler Actor from .vrm");
+        assert_eq!(actor_rec.record_type, RecordType::Actor);
         let _ = fs::remove_dir_all(root);
     }
 }

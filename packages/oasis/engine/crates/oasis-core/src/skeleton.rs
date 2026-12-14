@@ -255,11 +255,24 @@ pub struct BoneDef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct BoneSocket {
+    pub name: String,
+    pub parent_bone: String,
+    #[serde(default)]
+    pub local_pos: [f32; 3],
+    #[serde(default)]
+    pub local_euler_deg: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SkeletonDef {
     pub schema_version: u32,
     pub bones: Vec<BoneDef>,
     #[serde(default)]
     pub retarget_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sockets: BTreeMap<String, BoneSocket>,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +283,7 @@ pub struct CompiledSkeleton {
     pub rest_world_pos: Vec<[f32; 3]>,
     pub name_to_idx: BTreeMap<String, usize>,
     pub retarget_aliases: BTreeMap<String, String>,
+    pub sockets: BTreeMap<String, BoneSocket>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,7 +361,14 @@ impl SkeletonDef {
             buffers: Vec::new(),
             buffer_views: Vec::new(),
             accessors: Vec::new(),
-            extras: if self.retarget_aliases.is_empty() { None } else { Some(AnimGltfDocExtras { retarget_aliases: self.retarget_aliases.clone() }) },
+            extras: if self.retarget_aliases.is_empty() && self.sockets.is_empty() {
+                None
+            } else {
+                Some(AnimGltfDocExtras {
+                    retarget_aliases: self.retarget_aliases.clone(),
+                    sockets: self.sockets.clone(),
+                })
+            },
         };
         let mut json_bytes = serde_json::to_vec(&doc).unwrap_or_default();
         while json_bytes.len() % 4 != 0 { json_bytes.push(0x20); }
@@ -395,8 +416,11 @@ impl SkeletonDef {
             let rest_pos = node.translation.unwrap_or([0.0, 0.0, 0.0]);
             bones.push(BoneDef { name, parent, rest_pos });
         }
-        let retarget_aliases = doc.extras.map(|e| e.retarget_aliases).unwrap_or_default();
-        Ok(Self { schema_version: 1, bones, retarget_aliases })
+        let (retarget_aliases, sockets) = match doc.extras {
+            Some(e) => (e.retarget_aliases, e.sockets),
+            None => (BTreeMap::new(), BTreeMap::new()),
+        };
+        Ok(Self { schema_version: 1, bones, retarget_aliases, sockets })
     }
 }
 
@@ -449,6 +473,29 @@ impl CompiledSkeleton {
             rest_world_pos[i] = wp;
         }
 
+        let mut sockets = def.sockets.clone();
+        if sockets.is_empty() && (name_to_idx.contains_key("hand_r") || name_to_idx.contains_key("hand_l")) {
+            for (sname, parent_bone, local_pos, local_euler_deg) in [
+                ("right_hand", "hand_r", [-0.075f32, -0.015, 0.02], [0.0f32, 0.0, -90.0]),
+                ("left_hand", "hand_l", [0.075, -0.015, 0.02], [0.0, 0.0, 90.0]),
+                ("left_shield", "lowerarm_l", [0.12, 0.0, 0.0], [0.0, 0.0, 90.0]),
+                ("back_sheath", "spine_03", [-0.08, 0.10, -0.14], [0.0, 0.0, -35.0]),
+                ("hip_sheath_l", "pelvis", [0.15, -0.02, 0.02], [0.0, 0.0, 0.0]),
+            ] {
+                if name_to_idx.contains_key(parent_bone) {
+                    sockets.insert(
+                        sname.to_string(),
+                        BoneSocket {
+                            name: sname.to_string(),
+                            parent_bone: parent_bone.to_string(),
+                            local_pos,
+                            local_euler_deg,
+                        },
+                    );
+                }
+            }
+        }
+
         Ok(Self {
             names,
             parent_indices,
@@ -456,11 +503,49 @@ impl CompiledSkeleton {
             rest_world_pos,
             name_to_idx,
             retarget_aliases: def.retarget_aliases.clone(),
+            sockets,
         })
     }
 
     pub fn bone_index(&self, name: &str) -> Option<usize> {
-        self.name_to_idx.get(name).copied()
+        self.resolve_bone_name(name)
+            .and_then(|canonical| self.name_to_idx.get(canonical).copied())
+    }
+
+    pub fn socket_world_matrix(
+        &self,
+        world_mats: &[Mat4; MAX_BONES],
+        socket_name: &str,
+    ) -> Option<Mat4> {
+        let sock = self.sockets.get(socket_name)?;
+        let bi = self.bone_index(&sock.parent_bone)?;
+        let local_m = mat4_from_quat_pos(
+            quat_from_euler_xyz_deg(sock.local_euler_deg),
+            sock.local_pos,
+        );
+        Some(mat4_mul(&world_mats[bi], &local_m))
+    }
+
+    pub fn limb_rest_dir(&self, from: &str, to: &str, fallback: [f32; 3]) -> [f32; 3] {
+        if let (Some(a), Some(b)) = (self.bone_index(from), self.bone_index(to)) {
+            let pa = self.rest_world_pos[a];
+            let pb = self.rest_world_pos[b];
+            let d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if len > 1e-4 {
+                return [d[0] / len, d[1] / len, d[2] / len];
+            }
+        }
+        fallback
+    }
+
+    pub fn arm_down_offset(&self, is_left: bool) -> Quat {
+        let rest_dir = if is_left {
+            self.limb_rest_dir("UpperArm.L", "Forearm.L", [0.0, -1.0, 0.0])
+        } else {
+            self.limb_rest_dir("UpperArm.R", "Forearm.R", [0.0, -1.0, 0.0])
+        };
+        quat_between_vectors(rest_dir, [0.0, -1.0, 0.0])
     }
 
     pub fn resolve_bone_name<'a>(&'a self, raw: &'a str) -> Option<&'a str> {
@@ -468,17 +553,105 @@ impl CompiledSkeleton {
             return Some(k.as_str());
         }
         if let Some(mapped) = self.retarget_aliases.get(raw) {
-            if self.name_to_idx.contains_key(mapped) {
-                return Some(mapped.as_str());
+            if let Some((k, _)) = self.name_to_idx.get_key_value(mapped) {
+                return Some(k.as_str());
             }
         }
-        if let Some(stripped) = raw.strip_prefix("mixamorig:") {
+        let stripped = raw.strip_prefix("mixamorig:").unwrap_or(raw);
+        if stripped != raw {
             if let Some((k, _)) = self.name_to_idx.get_key_value(stripped) {
                 return Some(k.as_str());
             }
             if let Some(mapped) = self.retarget_aliases.get(stripped) {
-                if self.name_to_idx.contains_key(mapped) {
-                    return Some(mapped.as_str());
+                if let Some((k, _)) = self.name_to_idx.get_key_value(mapped) {
+                    return Some(k.as_str());
+                }
+            }
+        }
+        let lower = stripped.to_ascii_lowercase();
+        for k in self.name_to_idx.keys() {
+            if k.eq_ignore_ascii_case(&lower) {
+                return Some(k.as_str());
+            }
+        }
+        const EQUIV_GROUPS: &[&[&str]] = &[
+            &["root", "Root"],
+            &["pelvis", "Pelvis", "hips", "Hips"],
+            &["spine_01", "Spine0", "spine", "Spine"],
+            &["spine_02", "Spine1"],
+            &["spine_03", "Chest", "chest", "upperChest", "UpperChest", "Spine2"],
+            &["neck_01", "Neck", "neck"],
+            &["head", "Head"],
+            &["clavicle_l", "Clavicle.L", "leftShoulder", "LeftShoulder"],
+            &["clavicle_r", "Clavicle.R", "rightShoulder", "RightShoulder"],
+            &["upperarm_l", "UpperArm.L", "leftUpperArm", "LeftUpperArm", "LeftArm"],
+            &["upperarm_r", "UpperArm.R", "rightUpperArm", "RightUpperArm", "RightArm"],
+            &["lowerarm_l", "Forearm.L", "leftLowerArm", "LeftLowerArm", "LeftForeArm", "ShieldNode.L"],
+            &["lowerarm_r", "Forearm.R", "rightLowerArm", "RightLowerArm", "RightForeArm"],
+            &["hand_l", "Hand.L", "leftHand", "LeftHand", "WeaponHand.L", "EquipNode.L"],
+            &["hand_r", "Hand.R", "rightHand", "RightHand", "WeaponHand.R", "EquipNode.R"],
+            &["thigh_l", "Thigh.L", "leftUpperLeg", "LeftUpperLeg", "LeftUpLeg"],
+            &["thigh_r", "Thigh.R", "rightUpperLeg", "RightUpperLeg", "RightUpLeg"],
+            &["calf_l", "Calf.L", "leftLowerLeg", "LeftLowerLeg", "LeftLeg"],
+            &["calf_r", "Calf.R", "rightLowerLeg", "RightLowerLeg", "RightLeg"],
+            &["foot_l", "Foot.L", "leftFoot", "LeftFoot"],
+            &["foot_r", "Foot.R", "rightFoot", "RightFoot"],
+            &["ball_l", "Toe.L", "leftToes", "LeftToeBase"],
+            &["ball_r", "Toe.R", "rightToes", "RightToeBase"],
+            &["breast_l", "Breast.L"],
+            &["breast_r", "Breast.R"],
+            &["glute_l", "Glute.L"],
+            &["glute_r", "Glute.R"],
+            &["belly", "Belly"],
+            &["thigh_soft_l", "ThighSoft.L"],
+            &["thigh_soft_r", "ThighSoft.R"],
+            &["scrotum", "Scrotum"],
+            &["anatomy_01", "Anatomy.1"],
+            &["anatomy_02", "Anatomy.2"],
+            &["anatomy_03", "Anatomy.3"],
+            &["wing_root_l", "WingRoot.L"],
+            &["wing_mid_l", "WingMid.L"],
+            &["wing_tip_l", "WingTip.L"],
+            &["wing_root_r", "WingRoot.R"],
+            &["wing_mid_r", "WingMid.R"],
+            &["wing_tip_r", "WingTip.R"],
+            &["hair_front_l_1", "HairFront.L.1"],
+            &["hair_front_l_2", "HairFront.L.2"],
+            &["hair_front_l_3", "HairFront.L.3"],
+            &["hair_front_r_1", "HairFront.R.1"],
+            &["hair_front_r_2", "HairFront.R.2"],
+            &["hair_front_r_3", "HairFront.R.3"],
+            &["hair_side_l_1", "HairSide.L.1"],
+            &["hair_side_l_2", "HairSide.L.2"],
+            &["hair_side_l_3", "HairSide.L.3"],
+            &["hair_side_r_1", "HairSide.R.1"],
+            &["hair_side_r_2", "HairSide.R.2"],
+            &["hair_side_r_3", "HairSide.R.3"],
+            &["hair_back_1", "HairBack.1"],
+            &["hair_back_2", "HairBack.2"],
+            &["hair_back_3", "HairBack.3"],
+            &["hair_back_4", "HairBack.4"],
+            &["cloth_front_l_1", "ClothFront.L.1"],
+            &["cloth_front_l_2", "ClothFront.L.2"],
+            &["cloth_front_l_3", "ClothFront.L.3"],
+            &["cloth_front_r_1", "ClothFront.R.1"],
+            &["cloth_front_r_2", "ClothFront.R.2"],
+            &["cloth_front_r_3", "ClothFront.R.3"],
+            &["cloth_back_l_1", "ClothBack.L.1"],
+            &["cloth_back_l_2", "ClothBack.L.2"],
+            &["cloth_back_l_3", "ClothBack.L.3"],
+            &["cloth_back_r_1", "ClothBack.R.1"],
+            &["cloth_back_r_2", "ClothBack.R.2"],
+            &["cloth_back_r_3", "ClothBack.R.3"],
+        ];
+        for group in EQUIV_GROUPS {
+            if group.iter().any(|&alias| alias.eq_ignore_ascii_case(&lower)) {
+                for &cand in *group {
+                    for k in self.name_to_idx.keys() {
+                        if k.eq_ignore_ascii_case(cand) {
+                            return Some(k.as_str());
+                        }
+                    }
                 }
             }
         }
@@ -499,13 +672,19 @@ impl CompiledSkeleton {
         } else {
             0.0
         };
-        for i in 0..self.names.len() {
-            if let Some((q, pos_off)) = c.sample_bone_quat(&self.names[i], t) {
-                pose.local_rot[i] = q;
-                pose.local_pos[i] = [
-                    self.rest_local_pos[i][0] + pos_off[0],
-                    self.rest_local_pos[i][1] + pos_off[1],
-                    self.rest_local_pos[i][2] + pos_off[2],
+        for (track_name, _) in &c.tracks {
+            let Some(bi) = self.bone_index(track_name) else {
+                continue;
+            };
+            if track_name != &self.names[bi] && c.tracks.contains_key(&self.names[bi]) {
+                continue;
+            }
+            if let Some((q, pos_off)) = c.sample_bone_quat(track_name, t) {
+                pose.local_rot[bi] = q;
+                pose.local_pos[bi] = [
+                    self.rest_local_pos[bi][0] + pos_off[0],
+                    self.rest_local_pos[bi][1] + pos_off[1],
+                    self.rest_local_pos[bi][2] + pos_off[2],
                 ];
             }
         }
@@ -547,6 +726,44 @@ impl CompiledSkeleton {
         let pose = self.sample_clip_pose(clip, time_s);
         let (world_mats, _, palette) = self.pose_to_world_and_palette(&pose);
         (world_mats, palette)
+    }
+
+    /// Linearly blend joint translations and spherical-lerp rotations between two poses.
+    pub fn blend_poses(&self, a: &SkeletonPose, b: &SkeletonPose, alpha: f32) -> SkeletonPose {
+        let t = alpha.clamp(0.0, 1.0);
+        let mut out = SkeletonPose::from_rest(self);
+        let n = self.names.len().min(MAX_BONES);
+        for i in 0..n {
+            out.local_rot[i] = quat_slerp(a.local_rot[i], b.local_rot[i], t);
+            out.local_pos[i] = [
+                a.local_pos[i][0] + (b.local_pos[i][0] - a.local_pos[i][0]) * t,
+                a.local_pos[i][1] + (b.local_pos[i][1] - a.local_pos[i][1]) * t,
+                a.local_pos[i][2] + (b.local_pos[i][2] - a.local_pos[i][2]) * t,
+            ];
+        }
+        out
+    }
+
+    /// Evaluate cross-faded skinning palette between two animation clips.
+    pub fn evaluate_blended_animation_palette(
+        &self,
+        prev_clip: Option<&AnimationClip>,
+        prev_time_s: f32,
+        next_clip: Option<&AnimationClip>,
+        next_time_s: f32,
+        blend_alpha: f32,
+    ) -> [Mat4; MAX_BONES] {
+        let alpha = blend_alpha.clamp(0.0, 1.0);
+        if alpha >= 0.9999 {
+            return self.evaluate_palette(next_clip, next_time_s);
+        }
+        if alpha <= 0.0001 {
+            return self.evaluate_palette(prev_clip, prev_time_s);
+        }
+        let pose_a = self.sample_clip_pose(prev_clip, prev_time_s);
+        let pose_b = self.sample_clip_pose(next_clip, next_time_s);
+        let blended = self.blend_poses(&pose_a, &pose_b, alpha);
+        self.pose_to_world_and_palette(&blended).2
     }
 
     /// Evaluate skinning palette `[Mat4; MAX_BONES]` (world_pose[i] * inv_bind[i]).
@@ -636,6 +853,8 @@ struct AnimGltfScene {
 struct AnimGltfDocExtras {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     retarget_aliases: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sockets: BTreeMap<String, BoneSocket>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1302,23 +1521,50 @@ impl AnimGraphPlayer {
                         self.hold_time
                     };
                     let hold_pose = skel.sample_clip_pose(Some(hc), sample_t);
-                    for &bname in UPPER_BODY_MASK {
-                        if let Some(bi) = skel.bone_index(bname) {
-                            let share = match bname {
-                                "Spine0" | "Spine1" | "Chest" | "Neck" | "Head" => 0.55,
-                                _ => 1.0,
+                    let is_upper_descendant = |mut bi: usize| -> bool {
+                        for _ in 0..12 {
+                            let lname = skel.names[bi].to_ascii_lowercase();
+                            if matches!(
+                                lname.as_str(),
+                                "spine0" | "spine_01" | "spine1" | "spine_02" | "chest" | "spine_03"
+                                    | "neck" | "neck_01" | "head"
+                                    | "weaponhand.l" | "weaponhand.r" | "equipnode.l" | "equipnode.r" | "shieldnode.l"
+                            ) {
+                                return true;
+                            }
+                            let Some(pi) = skel.parent_indices[bi] else {
+                                return false;
                             };
-                            pose.local_rot[bi] = quat_slerp(
-                                pose.local_rot[bi],
-                                hold_pose.local_rot[bi],
-                                self.hold_weight * share,
-                            );
-                            if hc.tracks.contains_key(bname) {
-                                for axis in 0..3 {
-                                    pose.local_pos[bi][axis] +=
-                                        (hold_pose.local_pos[bi][axis] - pose.local_pos[bi][axis])
-                                            * self.hold_weight * share;
-                                }
+                            bi = pi;
+                        }
+                        false
+                    };
+                    for bi in 0..skel.names.len() {
+                        if !is_upper_descendant(bi) && !UPPER_BODY_MASK.iter().any(|m| skel.resolve_bone_name(m) == Some(skel.names[bi].as_str())) {
+                            continue;
+                        }
+                        let lname = skel.names[bi].to_ascii_lowercase();
+                        let share = if matches!(
+                            lname.as_str(),
+                            "spine0" | "spine_01" | "spine1" | "spine_02" | "chest" | "spine_03" | "neck" | "neck_01" | "head"
+                        ) {
+                            0.55
+                        } else {
+                            1.0
+                        };
+                        pose.local_rot[bi] = quat_slerp(
+                            pose.local_rot[bi],
+                            hold_pose.local_rot[bi],
+                            self.hold_weight * share,
+                        );
+                        let has_track = hc.tracks.keys().any(|tk| {
+                            tk == &skel.names[bi] || skel.resolve_bone_name(tk) == Some(skel.names[bi].as_str())
+                        });
+                        if has_track {
+                            for axis in 0..3 {
+                                pose.local_pos[bi][axis] +=
+                                    (hold_pose.local_pos[bi][axis] - pose.local_pos[bi][axis])
+                                        * self.hold_weight * share;
                             }
                         }
                     }
@@ -1355,11 +1601,16 @@ impl AnimGraphPlayer {
                         // Partial-body overlay: ONLY blend bones explicitly keyed in `ov_clip.tracks`
                         // so a Right-Hand attack never flails or T-poses the Left Arm (and vice versa).
                         for bname in ov_clip.tracks.keys() {
-                            if bname == "Pelvis"
-                                || bname == "Root"
-                                || bname.starts_with("Thigh")
-                                || bname.starts_with("Calf")
-                                || bname.starts_with("Foot")
+                            let lb = bname.to_ascii_lowercase();
+                            if matches!(lb.as_str(), "pelvis" | "root" | "hips")
+                                || lb.starts_with("thigh")
+                                || lb.starts_with("calf")
+                                || lb.starts_with("foot")
+                                || lb.starts_with("ball")
+                                || lb.starts_with("glute")
+                                || lb.starts_with("scrotum")
+                                || lb.starts_with("anatomy")
+                                || lb.starts_with("cloth")
                             {
                                 continue;
                             }
@@ -1806,7 +2057,7 @@ impl SkeletonPose {
         let oy = impact_offset[1].clamp(-0.35, 0.35);
         let oz = impact_offset[2].clamp(-0.35, 0.35);
 
-        if let Some(&pi) = skel.name_to_idx.get("Pelvis") {
+        if let Some(pi) = skel.bone_index("Pelvis") {
             let squash_y = -0.05 * weights.squash_stretch.clamp(0.0, 1.5);
             self.local_pos[pi][0] += ox * 0.25;
             self.local_pos[pi][1] += oy * 0.28 + squash_y;
@@ -1817,14 +2068,14 @@ impl SkeletonPose {
         let pitch_x = (oz * 1.4 - oy * 0.45 * weights.squash_stretch) * lean_gain;
         let roll_z = (-ox * 1.2) * lean_gain;
         for (bname, share) in [("Spine0", 0.30), ("Spine1", 0.35), ("Chest", 0.35)] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
+            if let Some(bi) = skel.bone_index(bname) {
                 let qx = quat_from_axis_angle([1.0, 0.0, 0.0], pitch_x * share);
                 let qz = quat_from_axis_angle([0.0, 0.0, 1.0], roll_z * share);
                 self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], quat_mul(qx, qz)));
             }
         }
 
-        if let Some(&hi) = skel.name_to_idx.get("Head") {
+        if let Some(hi) = skel.bone_index("Head") {
             let bob_gain = 0.35 + 0.75 * weights.head_bob.clamp(0.0, 1.5);
             let h_pitch = (-oz * 0.8 + oy * 0.6) * bob_gain;
             let qh = quat_from_axis_angle([1.0, 0.0, 0.0], h_pitch.clamp(-0.45, 0.45));
@@ -1834,12 +2085,16 @@ impl SkeletonPose {
         let spread = weights.arms_spread.clamp(0.0, 1.5);
         if spread > 0.01 {
             let flare = 0.42 * spread;
-            if let Some(&li) = skel.name_to_idx.get("UpperArm.L") {
-                let ql = quat_from_axis_angle([0.0, 0.0, 1.0], flare);
+            if let Some(li) = skel.bone_index("UpperArm.L") {
+                let ad = skel.arm_down_offset(true);
+                let q_raw = quat_from_axis_angle([0.0, 0.0, 1.0], flare);
+                let ql = quat_normalize(quat_mul(quat_conj(ad), quat_mul(q_raw, ad)));
                 self.local_rot[li] = quat_normalize(quat_mul(self.local_rot[li], ql));
             }
-            if let Some(&ri) = skel.name_to_idx.get("UpperArm.R") {
-                let qr = quat_from_axis_angle([0.0, 0.0, 1.0], -flare);
+            if let Some(ri) = skel.bone_index("UpperArm.R") {
+                let ad = skel.arm_down_offset(false);
+                let q_raw = quat_from_axis_angle([0.0, 0.0, 1.0], -flare);
+                let qr = quat_normalize(quat_mul(quat_conj(ad), quat_mul(q_raw, ad)));
                 self.local_rot[ri] = quat_normalize(quat_mul(self.local_rot[ri], qr));
             }
         }
@@ -1862,18 +2117,22 @@ impl SkeletonPose {
         };
         let reach_pitch = (-0.55 * d[2] - 0.35 * d[1]) * w;
         let reach_yaw = (0.35 * d[0]) * w;
-        for bname in ["UpperArm.L", "UpperArm.R"] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
-                let q = quat_mul(
+        for (bname, is_left) in [("UpperArm.L", true), ("UpperArm.R", false)] {
+            if let Some(bi) = skel.bone_index(bname) {
+                let ad = skel.arm_down_offset(is_left);
+                let q_raw = quat_mul(
                     quat_from_axis_angle([1.0, 0.0, 0.0], reach_pitch),
                     quat_from_axis_angle([0.0, 1.0, 0.0], reach_yaw),
                 );
+                let q = quat_normalize(quat_mul(quat_conj(ad), quat_mul(q_raw, ad)));
                 self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
             }
         }
-        for bname in ["Forearm.L", "Forearm.R"] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
-                let q = quat_from_axis_angle([1.0, 0.0, 0.0], -0.35 * w);
+        for (bname, is_left) in [("Forearm.L", true), ("Forearm.R", false)] {
+            if let Some(bi) = skel.bone_index(bname) {
+                let ad = skel.arm_down_offset(is_left);
+                let q_raw = quat_from_axis_angle([1.0, 0.0, 0.0], -0.35 * w);
+                let q = quat_normalize(quat_mul(quat_conj(ad), quat_mul(q_raw, ad)));
                 self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
             }
         }
@@ -1906,7 +2165,7 @@ impl SkeletonPose {
         let spine_yaw = -0.64 + y;
         let spine_pitch = -0.46 * p;
         for (bname, share) in [("Spine0", 0.25f32), ("Spine1", 0.35), ("Chest", 0.40)] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
+            if let Some(bi) = skel.bone_index(bname) {
                 let q_target = quat_mul(
                     quat_from_axis_angle([0.0, 1.0, 0.0], spine_yaw * share),
                     quat_from_axis_angle([1.0, 0.0, 0.0], spine_pitch * share),
@@ -1917,7 +2176,7 @@ impl SkeletonPose {
 
         // 2. Counter-rotate Neck & Head so eyes sight straight down the arrow toward target_dir
         for (bname, share) in [("Neck", 0.36f32), ("Head", 0.64)] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
+            if let Some(bi) = skel.bone_index(bname) {
                 let q_target = quat_mul(
                     quat_from_axis_angle([0.0, 1.0, 0.0], 0.64 * share),
                     quat_from_axis_angle([1.0, 0.0, 0.0], -0.46 * p * share),
@@ -1926,41 +2185,42 @@ impl SkeletonPose {
             }
         }
 
-        if let Some(&cl_l) = skel.name_to_idx.get("Clavicle.L") {
+        if let Some(cl_l) = skel.bone_index("Clavicle.L") {
             let q_cl = quat_from_axis_angle([0.0, 1.0, 0.0], -0.14);
             self.local_rot[cl_l] = quat_slerp(self.local_rot[cl_l], q_cl, w);
         }
-        if let Some(&cl_r) = skel.name_to_idx.get("Clavicle.R") {
+        if let Some(cl_r) = skel.bone_index("Clavicle.R") {
             let q_cr = quat_from_axis_angle([0.0, 1.0, 0.0], 0.18);
             self.local_rot[cl_r] = quat_slerp(self.local_rot[cl_r], q_cr, w);
         }
 
-        // 3. Left Bow Arm: align UpperArm.L (-Y rest axis) directly with actor-space target_dir
+        // 3. Left Bow Arm: align UpperArm.L rest axis directly with actor-space target_dir
         let (_, wr1, _) = skel.pose_to_world_and_palette(self);
-        if let Some(&ua_l) = skel.name_to_idx.get("UpperArm.L") {
+        let ua_l_rest = skel.limb_rest_dir("UpperArm.L", "Forearm.L", [0.0, -1.0, 0.0]);
+        if let Some(ua_l) = skel.bone_index("UpperArm.L") {
             let parent_q = skel
                 .parent_indices[ua_l]
                 .map(|pi| wr1[pi])
                 .unwrap_or_else(quat_identity);
-            let q_world = quat_between_vectors([0.0, -1.0, 0.0], target_dir);
+            let q_world = quat_between_vectors(ua_l_rest, target_dir);
             let q_local = quat_normalize(quat_mul(quat_conj(parent_q), q_world));
             self.local_rot[ua_l] = quat_slerp(self.local_rot[ua_l], q_local, w);
         }
-        if let Some(&fa_l) = skel.name_to_idx.get("Forearm.L") {
+        if let Some(fa_l) = skel.bone_index("Forearm.L") {
             let q_flex = quat_from_axis_angle([0.0, 0.0, 1.0], -0.05);
             self.local_rot[fa_l] = quat_slerp(self.local_rot[fa_l], q_flex, w);
         }
-        if let Some(&hd_l) = skel.name_to_idx.get("Hand.L") {
+        if let Some(hd_l) = skel.bone_index("Hand.L") {
             self.local_rot[hd_l] = quat_slerp(self.local_rot[hd_l], quat_identity(), w);
         }
 
         // 4. Right Draw Arm: analytical two-bone IK anchoring Hand.R straight behind Hand.L along -target_dir
         let (wm2, wr2, _) = skel.pose_to_world_and_palette(self);
-        if let (Some(&hl_i), Some(&ua_r), Some(&fa_r), Some(&hd_r)) = (
-            skel.name_to_idx.get("Hand.L"),
-            skel.name_to_idx.get("UpperArm.R"),
-            skel.name_to_idx.get("Forearm.R"),
-            skel.name_to_idx.get("Hand.R"),
+        if let (Some(hl_i), Some(ua_r), Some(fa_r), Some(hd_r)) = (
+            skel.bone_index("Hand.L"),
+            skel.bone_index("UpperArm.R"),
+            skel.bone_index("Forearm.R"),
+            skel.bone_index("Hand.R"),
         ) {
             let p_bow = [wm2[hl_i][12], wm2[hl_i][13], wm2[hl_i][14]];
             let p_sh = [wm2[ua_r][12], wm2[ua_r][13], wm2[ua_r][14]];
@@ -2038,16 +2298,18 @@ impl SkeletonPose {
                 clamped_string[2] - new_el[2],
             ];
 
+            let ua_r_rest = skel.limb_rest_dir("UpperArm.R", "Forearm.R", [0.0, -1.0, 0.0]);
+            let fa_r_rest = skel.limb_rest_dir("Forearm.R", "Hand.R", [0.0, -1.0, 0.0]);
             let parent_ua_q = skel
                 .parent_indices[ua_r]
                 .map(|pi| wr2[pi])
                 .unwrap_or_else(quat_identity);
-            let q_ua_world = quat_between_vectors([0.0, -1.0, 0.0], dir_ua);
+            let q_ua_world = quat_between_vectors(ua_r_rest, dir_ua);
             let q_ua_local = quat_normalize(quat_mul(quat_conj(parent_ua_q), q_ua_world));
             self.local_rot[ua_r] = quat_slerp(self.local_rot[ua_r], q_ua_local, w);
 
             let ua_world_blended = quat_normalize(quat_mul(parent_ua_q, self.local_rot[ua_r]));
-            let q_fa_world = quat_between_vectors([0.0, -1.0, 0.0], dir_fa);
+            let q_fa_world = quat_between_vectors(fa_r_rest, dir_fa);
             let q_fa_local = quat_normalize(quat_mul(quat_conj(ua_world_blended), q_fa_world));
             self.local_rot[fa_r] = quat_slerp(self.local_rot[fa_r], q_fa_local, w);
             self.local_rot[hd_r] = quat_slerp(self.local_rot[hd_r], quat_identity(), w);
@@ -2180,36 +2442,42 @@ impl SkeletonPose {
             } else {
                 0.0
             };
-            if let Some(&cl) = skel.name_to_idx.get(&format!("Clavicle.{side}")) {
+            let is_left = side == "L";
+            let ad = skel.arm_down_offset(is_left);
+            let conj_ad = quat_conj(ad);
+            if let Some(cl) = skel.bone_index(&format!("Clavicle.{side}")) {
                 let q = quat_mul(
                     quat_from_axis_angle([1.0, 0.0, 0.0], -0.08 - 0.14 * thrust),
                     quat_from_axis_angle([0.0, 1.0, 0.0], 0.12 * sign * thrust),
                 );
                 self.local_rot[cl] = quat_normalize(quat_mul(self.local_rot[cl], q));
             }
-            if let Some(&ua) = skel.name_to_idx.get(&format!("UpperArm.{side}")) {
+            if let Some(ua) = skel.bone_index(&format!("UpperArm.{side}")) {
                 let pitch = -0.34 - 0.68 * thrust;
                 let yaw = -0.14 * sign + 0.18 * sign * thrust;
                 let roll = 0.12 * sign;
-                let q = quat_mul(
+                let q_raw = quat_mul(
                     quat_from_axis_angle([1.0, 0.0, 0.0], pitch),
                     quat_mul(
                         quat_from_axis_angle([0.0, 1.0, 0.0], yaw),
                         quat_from_axis_angle([0.0, 0.0, 1.0], roll),
                     ),
                 );
+                let q = quat_normalize(quat_mul(conj_ad, quat_mul(q_raw, ad)));
                 self.local_rot[ua] = quat_normalize(quat_mul(self.local_rot[ua], q));
             }
-            if let Some(&fa) = skel.name_to_idx.get(&format!("Forearm.{side}")) {
+            if let Some(fa) = skel.bone_index(&format!("Forearm.{side}")) {
                 let bend = (-0.78 + 0.64 * thrust).clamp(-1.25, -0.08);
-                let q = quat_from_axis_angle([1.0, 0.0, 0.0], bend);
+                let q_raw = quat_from_axis_angle([1.0, 0.0, 0.0], bend);
+                let q = quat_normalize(quat_mul(conj_ad, quat_mul(q_raw, ad)));
                 self.local_rot[fa] = quat_normalize(quat_mul(self.local_rot[fa], q));
             }
-            if let Some(&hd) = skel.name_to_idx.get(&format!("Hand.{side}")) {
-                let q = quat_mul(
+            if let Some(hd) = skel.bone_index(&format!("Hand.{side}")) {
+                let q_raw = quat_mul(
                     quat_from_axis_angle([1.0, 0.0, 0.0], -0.14 - 0.34 * thrust.max(0.0)),
                     quat_from_axis_angle([0.0, 1.0, 0.0], 0.22 * sign),
                 );
+                let q = quat_normalize(quat_mul(conj_ad, quat_mul(q_raw, ad)));
                 self.local_rot[hd] = quat_normalize(quat_mul(self.local_rot[hd], q));
             }
         }
@@ -2228,16 +2496,18 @@ impl SkeletonPose {
             return;
         }
         let lift = (-0.34 - pitch_rad.clamp(-0.85, 0.85) * 0.62).clamp(-0.98, 0.25);
-        for (drawn, side) in [(left_drawn, "L"), (right_drawn, "R")] {
+        for (drawn, side, is_left) in [(left_drawn, "L", true), (right_drawn, "R", false)] {
             if !drawn {
                 continue;
             }
-            if let Some(&cl) = skel.name_to_idx.get(&format!("Clavicle.{side}")) {
+            let ad = skel.arm_down_offset(is_left);
+            if let Some(cl) = skel.bone_index(&format!("Clavicle.{side}")) {
                 let q = quat_from_axis_angle([1.0, 0.0, 0.0], lift * 0.28);
                 self.local_rot[cl] = quat_normalize(quat_mul(self.local_rot[cl], q));
             }
-            if let Some(&ua) = skel.name_to_idx.get(&format!("UpperArm.{side}")) {
-                let q = quat_from_axis_angle([1.0, 0.0, 0.0], lift * 0.72);
+            if let Some(ua) = skel.bone_index(&format!("UpperArm.{side}")) {
+                let q_raw = quat_from_axis_angle([1.0, 0.0, 0.0], lift * 0.72);
+                let q = quat_normalize(quat_mul(quat_conj(ad), quat_mul(q_raw, ad)));
                 self.local_rot[ua] = quat_normalize(quat_mul(self.local_rot[ua], q));
             }
         }
@@ -2255,13 +2525,13 @@ impl SkeletonPose {
             return;
         }
         let blend_bone = |pose: &mut Self, name: &str, target: Quat, alpha: f32| {
-            if let Some(&bi) = skel.name_to_idx.get(name) {
+            if let Some(bi) = skel.bone_index(name) {
                 pose.local_rot[bi] = quat_slerp(pose.local_rot[bi], target, alpha);
             }
         };
 
         for (bname, share) in [("Spine1", 0.35f32), ("Chest", 0.55)] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
+            if let Some(bi) = skel.bone_index(bname) {
                 let q = quat_mul(
                     quat_from_axis_angle([0.0, 1.0, 0.0], 0.16 * share * w),
                     quat_from_axis_angle([1.0, 0.0, 0.0], 0.08 * share * w),
@@ -2270,35 +2540,49 @@ impl SkeletonPose {
             }
         }
 
+        let ad_r = skel.arm_down_offset(false);
+        let ad_l = skel.arm_down_offset(true);
         if two_handed {
             // Slanted two-handed haft guard across chest (Right lower grip, Left upper brace)
-            let q_ua_r = quat_mul(
-                quat_from_axis_angle([0.0, 1.0, 0.0], 0.38),
-                quat_from_axis_angle([1.0, 0.0, 0.0], -1.28),
-            );
-            let q_fa_r = quat_mul(
+            let q_ua_r = quat_normalize(quat_mul(
+                quat_mul(
+                    quat_from_axis_angle([0.0, 1.0, 0.0], 0.38),
+                    quat_from_axis_angle([1.0, 0.0, 0.0], -1.28),
+                ),
+                ad_r,
+            ));
+            let q_fa_r_raw = quat_mul(
                 quat_from_axis_angle([1.0, 0.0, 0.0], -0.96),
                 quat_from_axis_angle([0.0, 0.0, 1.0], 0.45),
             );
-            let q_ua_l = quat_mul(
-                quat_from_axis_angle([0.0, 1.0, 0.0], -0.42),
-                quat_from_axis_angle([1.0, 0.0, 0.0], -1.48),
-            );
-            let q_fa_l = quat_from_axis_angle([1.0, 0.0, 0.0], -0.74);
+            let q_fa_r = quat_normalize(quat_mul(quat_conj(ad_r), quat_mul(q_fa_r_raw, ad_r)));
+            let q_ua_l = quat_normalize(quat_mul(
+                quat_mul(
+                    quat_from_axis_angle([0.0, 1.0, 0.0], -0.42),
+                    quat_from_axis_angle([1.0, 0.0, 0.0], -1.48),
+                ),
+                ad_l,
+            ));
+            let q_fa_l_raw = quat_from_axis_angle([1.0, 0.0, 0.0], -0.74);
+            let q_fa_l = quat_normalize(quat_mul(quat_conj(ad_l), quat_mul(q_fa_l_raw, ad_l)));
             blend_bone(self, "UpperArm.R", q_ua_r, w);
             blend_bone(self, "Forearm.R", q_fa_r, w);
             blend_bone(self, "UpperArm.L", q_ua_l, w);
             blend_bone(self, "Forearm.L", q_fa_l, w);
         } else {
             // Single Right-Hand cross-body blade parry
-            let q_ua_r = quat_mul(
-                quat_from_axis_angle([0.0, 1.0, 0.0], 0.46),
-                quat_from_axis_angle([1.0, 0.0, 0.0], -1.36),
-            );
-            let q_fa_r = quat_mul(
+            let q_ua_r = quat_normalize(quat_mul(
+                quat_mul(
+                    quat_from_axis_angle([0.0, 1.0, 0.0], 0.46),
+                    quat_from_axis_angle([1.0, 0.0, 0.0], -1.36),
+                ),
+                ad_r,
+            ));
+            let q_fa_r_raw = quat_mul(
                 quat_from_axis_angle([1.0, 0.0, 0.0], -0.88),
                 quat_from_axis_angle([0.0, 0.0, 1.0], 0.72),
             );
+            let q_fa_r = quat_normalize(quat_mul(quat_conj(ad_r), quat_mul(q_fa_r_raw, ad_r)));
             blend_bone(self, "UpperArm.R", q_ua_r, w);
             blend_bone(self, "Forearm.R", q_fa_r, w);
         }
@@ -2344,7 +2628,7 @@ impl SkeletonPose {
             0.0
         };
 
-        if let Some(&pi) = skel.name_to_idx.get("Pelvis") {
+        if let Some(pi) = skel.bone_index("Pelvis") {
             self.local_pos[pi][1] -= 0.088 * stance;
             self.local_pos[pi][0] += 0.125 * dx * stance;
             self.local_pos[pi][2] += 0.130 * dz * stance;
@@ -2354,7 +2638,7 @@ impl SkeletonPose {
         let spine_pitch = (0.26 * dz.clamp(-0.45, 1.0) + 0.08 * (1.0 - dz.abs())) * stance;
         let spine_roll = -0.18 * dx * stance;
         for (bname, share) in [("Spine0", 0.30), ("Spine1", 0.35), ("Chest", 0.35)] {
-            if let Some(&bi) = skel.name_to_idx.get(bname) {
+            if let Some(bi) = skel.bone_index(bname) {
                 let q = quat_mul(
                     quat_from_axis_angle([1.0, 0.0, 0.0], spine_pitch * share),
                     quat_from_axis_angle([0.0, 0.0, 1.0], spine_roll * share),
@@ -2385,18 +2669,18 @@ impl SkeletonPose {
         let lead_knee = 0.42 * stance + 0.58 * step_lift;
         let lead_ankle = -0.14 * dz * stance + 0.12 * step_lift;
 
-        if let Some(&bi) = skel.name_to_idx.get(lead_th) {
+        if let Some(bi) = skel.bone_index(lead_th) {
             let q = quat_mul(
                 quat_from_axis_angle([1.0, 0.0, 0.0], lead_pitch),
                 quat_from_axis_angle([0.0, 0.0, 1.0], lead_roll),
             );
             self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
         }
-        if let Some(&bi) = skel.name_to_idx.get(lead_cf) {
+        if let Some(bi) = skel.bone_index(lead_cf) {
             let q = quat_from_axis_angle([1.0, 0.0, 0.0], lead_knee);
             self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
         }
-        if let Some(&bi) = skel.name_to_idx.get(lead_ft) {
+        if let Some(bi) = skel.bone_index(lead_ft) {
             let q = quat_from_axis_angle([1.0, 0.0, 0.0], lead_ankle);
             self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
         }
@@ -2404,14 +2688,14 @@ impl SkeletonPose {
         // Trailing leg braces against push-off vector
         let trail_pitch = 0.32 * dz * stance;
         let trail_roll = -0.18 * dx * stance;
-        if let Some(&bi) = skel.name_to_idx.get(trail_th) {
+        if let Some(bi) = skel.bone_index(trail_th) {
             let q = quat_mul(
                 quat_from_axis_angle([1.0, 0.0, 0.0], trail_pitch),
                 quat_from_axis_angle([0.0, 0.0, 1.0], trail_roll),
             );
             self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
         }
-        if let Some(&bi) = skel.name_to_idx.get(trail_cf) {
+        if let Some(bi) = skel.bone_index(trail_cf) {
             let q = quat_from_axis_angle([1.0, 0.0, 0.0], 0.20 * stance);
             self.local_rot[bi] = quat_normalize(quat_mul(self.local_rot[bi], q));
         }
@@ -2450,6 +2734,7 @@ mod tests {
                 BoneDef { name: "Foot.R".into(), parent: Some("Calf.R".into()), rest_pos: [0.0, -0.38, 0.02] },
             ],
             retarget_aliases: aliases,
+            sockets: BTreeMap::new(),
         };
         CompiledSkeleton::from_def(&skel_def).unwrap()
     }
@@ -2481,6 +2766,7 @@ mod tests {
                 BoneDef { name: "WeaponHand.R".into(), parent: Some("Root".into()), rest_pos: [0.0; 3] },
             ],
             retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
         }).unwrap();
         let key = |pos_offset| BoneKeyframe {
             time_s: 0.0,
@@ -2755,5 +3041,84 @@ mod tests {
         let err_r = (locked_wm[fr_i][12] - pin_r[0]).hypot(locked_wm[fr_i][14] - pin_r[1]);
         assert!(err_l < 0.015, "Foot.L slid by {err_l:.4}m");
         assert!(err_r < 0.015, "Foot.R slid by {err_r:.4}m");
+    }
+
+    #[test]
+    fn blended_animation_palette_crossfades_midway() {
+        let skel = test_skeleton();
+        let clip_a = AnimationClip {
+            schema_version: 1,
+            name: "clip_a".to_string(),
+            duration_s: 1.0,
+            looping: true,
+            tracks: BTreeMap::new(),
+        };
+        let mut tracks_b = BTreeMap::new();
+        tracks_b.insert(
+            "UpperArm.L".to_string(),
+            vec![BoneKeyframe {
+                time_s: 0.0,
+                rot_deg: [0.0, 0.0, 90.0],
+                rot_quat: None,
+                pos_offset: [0.0, 0.0, 0.0],
+            }],
+        );
+        let clip_b = AnimationClip {
+            schema_version: 1,
+            name: "clip_b".to_string(),
+            duration_s: 1.0,
+            looping: true,
+            tracks: tracks_b,
+        };
+        let pal_0 = skel.evaluate_blended_animation_palette(Some(&clip_a), 0.0, Some(&clip_b), 0.0, 0.0);
+        let pal_mid = skel.evaluate_blended_animation_palette(Some(&clip_a), 0.0, Some(&clip_b), 0.0, 0.5);
+        let pal_1 = skel.evaluate_blended_animation_palette(Some(&clip_a), 0.0, Some(&clip_b), 0.0, 1.0);
+        assert_ne!(pal_0[6], pal_mid[6]);
+        assert_ne!(pal_mid[6], pal_1[6]);
+    }
+
+    #[test]
+    fn universal_bone_resolution_and_tpose_ik_and_sockets() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "pelvis".into(), parent: Some("root".into()), rest_pos: [0.0, 0.93, 0.0] },
+                BoneDef { name: "spine_01".into(), parent: Some("pelvis".into()), rest_pos: [0.0, 0.12, 0.0] },
+                BoneDef { name: "spine_03".into(), parent: Some("spine_01".into()), rest_pos: [0.0, 0.24, 0.0] },
+                BoneDef { name: "neck_01".into(), parent: Some("spine_03".into()), rest_pos: [0.0, 0.18, 0.0] },
+                BoneDef { name: "head".into(), parent: Some("neck_01".into()), rest_pos: [0.0, 0.08, 0.0] },
+                BoneDef { name: "clavicle_l".into(), parent: Some("spine_03".into()), rest_pos: [0.03, 0.13, 0.0] },
+                BoneDef { name: "upperarm_l".into(), parent: Some("clavicle_l".into()), rest_pos: [0.12, 0.0, 0.0] },
+                BoneDef { name: "lowerarm_l".into(), parent: Some("upperarm_l".into()), rest_pos: [0.24, 0.0, 0.0] },
+                BoneDef { name: "hand_l".into(), parent: Some("lowerarm_l".into()), rest_pos: [0.24, 0.0, 0.0] },
+                BoneDef { name: "clavicle_r".into(), parent: Some("spine_03".into()), rest_pos: [-0.03, 0.13, 0.0] },
+                BoneDef { name: "upperarm_r".into(), parent: Some("clavicle_r".into()), rest_pos: [-0.12, 0.0, 0.0] },
+                BoneDef { name: "lowerarm_r".into(), parent: Some("upperarm_r".into()), rest_pos: [-0.24, 0.0, 0.0] },
+                BoneDef { name: "hand_r".into(), parent: Some("lowerarm_r".into()), rest_pos: [-0.24, 0.0, 0.0] },
+                BoneDef { name: "thigh_l".into(), parent: Some("pelvis".into()), rest_pos: [0.11, 0.0, 0.0] },
+                BoneDef { name: "calf_l".into(), parent: Some("thigh_l".into()), rest_pos: [0.0, -0.41, 0.0] },
+                BoneDef { name: "foot_l".into(), parent: Some("calf_l".into()), rest_pos: [0.0, -0.46, 0.0] },
+                BoneDef { name: "thigh_r".into(), parent: Some("pelvis".into()), rest_pos: [-0.11, 0.0, 0.0] },
+                BoneDef { name: "calf_r".into(), parent: Some("thigh_r".into()), rest_pos: [0.0, -0.41, 0.0] },
+                BoneDef { name: "foot_r".into(), parent: Some("calf_r".into()), rest_pos: [0.0, -0.46, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+        })
+        .unwrap();
+        assert_eq!(skel.resolve_bone_name("Pelvis"), Some("pelvis"));
+        assert_eq!(skel.resolve_bone_name("Chest"), Some("spine_03"));
+        assert_eq!(skel.resolve_bone_name("WeaponHand.R"), Some("hand_r"));
+        assert_eq!(skel.resolve_bone_name("ShieldNode.L"), Some("lowerarm_l"));
+        let mut pose = SkeletonPose::from_rest(&skel);
+        pose.apply_archer_draw_pose(&skel, 1.0, 0.8, 0.0, 0.0);
+        let (wm, _, _) = skel.pose_to_world_and_palette(&pose);
+        let ua_l = skel.bone_index("upperarm_l").unwrap();
+        let hd_l = skel.bone_index("hand_l").unwrap();
+        assert!(wm[hd_l][14] - wm[ua_l][14] > 0.30, "T-pose bow arm must extend forward +Z");
+        let sock_m = skel.socket_world_matrix(&wm, "right_hand").expect("default right_hand socket");
+        let hr = skel.bone_index("hand_r").unwrap();
+        assert_ne!([sock_m[12], sock_m[13], sock_m[14]], [wm[hr][12], wm[hr][13], wm[hr][14]]);
     }
 }

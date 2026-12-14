@@ -331,6 +331,8 @@ pub enum RecordType {
     Article,
     Map,
     Board,
+    Quest,
+    Scene,
 }
 
 /// Authoring YAML record (either a new definition or a subrecord-level override).
@@ -467,6 +469,27 @@ pub enum MindController {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct DialogueTopicRule {
+    pub id: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub require_flags: Vec<String>,
+    #[serde(default)]
+    pub exclude_flags: Vec<String>,
+    #[serde(default)]
+    pub parent_topic: Option<String>,
+    pub response: String,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub set_flags: Vec<String>,
+    #[serde(default)]
+    pub trigger_scene: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct MindConfig {
     pub controller: MindController,
     #[serde(default)]
@@ -474,6 +497,8 @@ pub struct MindConfig {
     pub default_posture: String,
     #[serde(default)]
     pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dialogue_topics: Vec<DialogueTopicRule>,
 }
 
 fn default_decision_interval_s() -> f32 {
@@ -508,6 +533,12 @@ pub enum PackageCondition {
     ActorTempAboveK { temp_k: f32 },
     ActorWetnessAbove { ratio: f32 },
     PlayerWeaponDrawn { value: bool },
+    InCombat { value: bool },
+    NearbyCombatWithinM {
+        meters: f32,
+        #[serde(default = "default_true")]
+        value: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -551,6 +582,7 @@ pub enum PackageProcedure {
     /// Force the actor's posture directly (e.g. `grooving`) so NPC dance
     /// contagion uses the same mechanism the player's Key G path uses.
     SetPosture { posture: String },
+    ClearBattlefield { safe_radius_m: f32 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -684,6 +716,263 @@ pub struct LightPlacerFile {
     pub rules: Vec<LightPlacerRule>,
 }
 
+fn default_warp_trigger_radius_m() -> f32 {
+    1.4
+}
+
+fn default_wind_strength() -> f32 {
+    0.25
+}
+
+fn default_trample_radius() -> f32 {
+    0.85
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DoorWarpSpec {
+    pub target_cell: String,
+    #[serde(default)]
+    pub target_spawn_ref: Option<String>,
+    #[serde(default)]
+    pub target_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub target_yaw_deg: Option<f32>,
+    #[serde(default = "default_warp_trigger_radius_m")]
+    pub trigger_radius_m: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FoliagePatchDef {
+    pub id: String,
+    pub mesh_path: String,
+    #[serde(default)]
+    pub shader_path: Option<String>,
+    #[serde(default = "default_wind_strength")]
+    pub wind_strength: f32,
+    #[serde(default = "default_trample_radius")]
+    pub trample_radius_m: f32,
+    #[serde(default)]
+    pub instances: Vec<[f32; 4]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldClockPhase {
+    Morning,
+    Day,
+    Night,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ClockLightingState {
+    pub phase: WorldClockPhase,
+    pub time_of_day_h: f32,
+    pub ambient_top: [f32; 3],
+    pub ambient_bottom: [f32; 3],
+    pub exposure: f32,
+    pub night_emissive_boost: f32,
+    pub sun_dir: [f32; 3],
+    pub sun_color: [f32; 3],
+}
+
+pub fn clock_phase_of_hour(hour: f32) -> WorldClockPhase {
+    let h = hour.rem_euclid(24.0);
+    if (4.0..10.0).contains(&h) {
+        WorldClockPhase::Morning
+    } else if (10.0..18.0).contains(&h) {
+        WorldClockPhase::Day
+    } else {
+        WorldClockPhase::Night
+    }
+}
+
+pub fn evaluate_clock_lighting(
+    time_of_day_h: f32,
+    base_top: [f32; 3],
+    base_bottom: [f32; 3],
+    base_exposure: f32,
+) -> ClockLightingState {
+    let h = time_of_day_h.rem_euclid(24.0);
+    let phase = clock_phase_of_hour(h);
+    let (top_mul, bot_mul, exp_mul, night_emissive_boost, sun_dir, sun_color) = match phase {
+        WorldClockPhase::Morning => (
+            [1.18, 1.04, 0.92],
+            [0.95, 0.85, 0.78],
+            1.04,
+            0.35,
+            [-0.75, 0.42, 0.50],
+            [1.0, 0.84, 0.68],
+        ),
+        WorldClockPhase::Day => (
+            [1.35, 1.38, 1.42],
+            [1.10, 1.08, 1.05],
+            1.08,
+            0.0,
+            [-0.28, 0.88, 0.38],
+            [1.0, 0.98, 0.94],
+        ),
+        WorldClockPhase::Night => (
+            [0.62, 0.68, 1.05],
+            [0.52, 0.56, 0.84],
+            0.94,
+            1.35,
+            [0.35, 0.52, -0.78],
+            [0.42, 0.54, 0.92],
+        ),
+    };
+    ClockLightingState {
+        phase,
+        time_of_day_h: h,
+        ambient_top: [base_top[0] * top_mul[0], base_top[1] * top_mul[1], base_top[2] * top_mul[2]],
+        ambient_bottom: [base_bottom[0] * bot_mul[0], base_bottom[1] * bot_mul[1], base_bottom[2] * bot_mul[2]],
+        exposure: base_exposure * exp_mul,
+        night_emissive_boost,
+        sun_dir,
+        sun_color,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpatialShaderTraits {
+    pub is_spatial: bool,
+    pub wind_speed: f32,
+    pub wind_strength: f32,
+    pub trample_radius_m: f32,
+    pub toony_factor: f32,
+    pub albedo_tint: Option<[f32; 3]>,
+    pub roughness_override: Option<f32>,
+}
+
+impl Default for SpatialShaderTraits {
+    fn default() -> Self {
+        Self {
+            is_spatial: true,
+            wind_speed: 2.2,
+            wind_strength: 0.25,
+            trample_radius_m: 0.85,
+            toony_factor: 0.0,
+            albedo_tint: None,
+            roughness_override: None,
+        }
+    }
+}
+
+pub fn parse_spatial_shader_traits(source: &str) -> SpatialShaderTraits {
+    let mut out = SpatialShaderTraits::default();
+    let parse_f32_after = |line: &str, name: &str| -> Option<f32> {
+        if !line.contains(name) {
+            return None;
+        }
+        let eq = line.split_once('=')?.1;
+        let tok = eq.split(';').next()?.trim();
+        tok.parse::<f32>().ok().filter(|v| v.is_finite())
+    };
+    for raw in source.lines() {
+        let line = raw.trim();
+        if line.starts_with("//") || line.is_empty() {
+            continue;
+        }
+        if line.contains("shader_type") {
+            out.is_spatial = line.contains("spatial");
+        }
+        if let Some(v) = parse_f32_after(line, "wind_speed") {
+            out.wind_speed = v.clamp(0.0, 20.0);
+        }
+        if let Some(v) = parse_f32_after(line, "wind_strength") {
+            out.wind_strength = v.clamp(0.0, 3.0);
+        }
+        if let Some(v) = parse_f32_after(line, "trample_radius") {
+            out.trample_radius_m = v.clamp(0.0, 6.0);
+        }
+        if let Some(v) = parse_f32_after(line, "toony") {
+            out.toony_factor = v.clamp(0.0, 1.0);
+        }
+        if line.contains("ROUGHNESS") {
+            if let Some(v) = parse_f32_after(line, "ROUGHNESS") {
+                out.roughness_override = Some(v.clamp(0.04, 1.0));
+            }
+        }
+        if line.contains("ALBEDO") && line.contains("vec3") {
+            if let (Some(l), Some(r)) = (line.find("vec3"), line.rfind(')')) {
+                let inner = &line[l..r];
+                if let Some((_, args)) = inner.split_once('(') {
+                    let nums: Vec<f32> = args
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<f32>().ok())
+                        .collect();
+                    if nums.len() >= 3 {
+                        out.albedo_tint = Some([
+                            nums[0].clamp(0.0, 1.0),
+                            nums[1].clamp(0.0, 1.0),
+                            nums[2].clamp(0.0, 1.0),
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QuestCondition {
+    FlagSet { flag: String },
+    HasItem { item_id: String, #[serde(default = "default_min_count")] min_count: u32 },
+    InCell { cell_id: String },
+    ActorInCombat { actor_ref: String, in_combat: bool },
+    SceneCompleted { scene_id: String },
+    TopicVisited { actor_ref: String, topic_id: String },
+}
+
+fn default_min_count() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QuestObjectiveDef {
+    pub id: String,
+    pub description: String,
+    pub condition: QuestCondition,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SceneActorBinding {
+    pub actor_ref: String,
+    pub start_pos: [f32; 3],
+    #[serde(default)]
+    pub start_yaw_deg: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SceneAction {
+    MoveTo { target: [f32; 3], #[serde(default)] run: bool },
+    PlayAnim { posture: String, #[serde(default = "default_scene_wait")] duration_s: f32 },
+    Speak { text: String, #[serde(default = "default_scene_wait")] duration_s: f32 },
+    LookAt { target_id: String },
+    Wait { duration_s: f32 },
+    SetFlag { flag: String },
+}
+
+fn default_scene_wait() -> f32 {
+    2.5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScenePhaseStep {
+    pub phase: u32,
+    pub actor_ref: String,
+    pub action: SceneAction,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlacedRef {
@@ -712,6 +1001,8 @@ pub struct PlacedRef {
     pub light_enabled: Option<bool>,
     #[serde(default)]
     pub particle_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_warp: Option<DoorWarpSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<crate::scripts::ScriptAttachment>,
 }
@@ -1153,6 +1444,8 @@ pub enum ResolvedRecordData {
         /// Neighbor Cell editor_ids that stream into the same SimWorld.
         #[serde(default)]
         linked_cells: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        foliage_patches: Vec<FoliagePatchDef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         codex_id: Option<String>,
     },
@@ -1233,6 +1526,26 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         edges: Vec<BoardEdgeSpec>,
     },
+    Quest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default)]
+        stage_order: u32,
+        #[serde(default)]
+        objectives: Vec<QuestObjectiveDef>,
+    },
+    Scene {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default)]
+        interrupt_on_combat: bool,
+        #[serde(default)]
+        participants: Vec<SceneActorBinding>,
+        #[serde(default)]
+        steps: Vec<ScenePhaseStep>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1275,7 +1588,7 @@ pub struct SelectionPriorityConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::ResolvedRecordData;
+    use super::*;
     use super::collision::*;
 
     #[test]
@@ -1473,6 +1786,34 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(board, ResolvedRecordData::Board { .. }));
+
+        let quest: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "quest",
+            "display_name": "Test Quest",
+            "objectives": [{ "id": "obj1", "description": "Visit Hall", "condition": { "type": "in_cell", "cell_id": "core:hall" } }]
+        }))
+        .unwrap();
+        assert!(matches!(quest, ResolvedRecordData::Quest { .. }));
+
+        let scene: ResolvedRecordData = serde_json::from_value(serde_json::json!({
+            "kind": "scene",
+            "display_name": "Opening",
+            "participants": [{ "actor_ref": "npc_01", "start_pos": [1.0, 0.0, 2.0], "start_yaw_deg": 90.0 }],
+            "steps": [{ "phase": 0, "actor_ref": "npc_01", "action": { "kind": "speak", "text": "Welcome.", "duration_s": 2.0 } }]
+        }))
+        .unwrap();
+        assert!(matches!(scene, ResolvedRecordData::Scene { .. }));
+
+        let night = evaluate_clock_lighting(22.0, [0.1, 0.1, 0.2], [0.05, 0.05, 0.08], 1.0);
+        assert_eq!(night.phase, WorldClockPhase::Night);
+        assert!(night.night_emissive_boost > 1.0);
+
+        let traits = parse_spatial_shader_traits("shader_type spatial;\nuniform float wind_strength = 0.45;\nuniform float trample_radius = 1.2;\nROUGHNESS = 0.55;\nALBEDO = vec3(0.2, 0.7, 0.3);");
+        assert!(traits.is_spatial);
+        assert!((traits.wind_strength - 0.45).abs() < 1e-4);
+        assert!((traits.trample_radius_m - 1.2).abs() < 1e-4);
+        assert_eq!(traits.roughness_override, Some(0.55));
+        assert_eq!(traits.albedo_tint, Some([0.2, 0.7, 0.3]));
     }
 }
 

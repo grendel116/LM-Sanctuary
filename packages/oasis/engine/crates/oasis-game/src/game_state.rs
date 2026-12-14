@@ -84,6 +84,7 @@ pub struct LoadedAssets {
     pub meshes: BTreeMap<String, GlbMesh>,
     pub textures: BTreeMap<String, SkinTextureImage>,
     pub skeleton: CompiledSkeleton,
+    pub skeletons: BTreeMap<String, CompiledSkeleton>,
     pub spells: BTreeMap<String, SpellDef>,
     pub magic_effects: BTreeMap<String, oasis_core::records::MagicEffectArchetype>,
     pub ammo_items: BTreeMap<String, oasis_core::records::AmmoSpec>,
@@ -700,11 +701,17 @@ pub struct GameSession {
     pub spell_cooldown_s: f32,
     pub left_cast_pulse_s: f32,
     pub right_cast_pulse_s: f32,
+    pub time_of_day_h: f32,
     foot_contact_states: BTreeMap<String, [Option<bool>; 2]>,
     object_open_audio_states: BTreeMap<String, bool>,
 }
 
 impl LoadedAssets {
+    pub fn skeleton_for(&self, path: Option<&str>) -> &CompiledSkeleton {
+        path.and_then(|p| self.skeletons.get(p))
+            .unwrap_or(&self.skeleton)
+    }
+
     pub fn load_from_vfs(
         vfs: &OasisVfs,
         records: &[ResolvedRecord],
@@ -881,11 +888,18 @@ impl LoadedAssets {
         let mut clips = BTreeMap::new();
         let mut meshes = BTreeMap::new();
         let mut textures = BTreeMap::new();
+        let mut skeletons = BTreeMap::new();
+        skeletons.insert("meshes/actors/humanoid/skeleton.glb".to_string(), skeleton.clone());
 
         for summary in vfs.manifest() {
             let vp = &summary.virtual_path;
             if vp.ends_with("/skeleton.glb") {
                 continue;
+            } else if vp.contains("/skeleton_") && vp.ends_with(".glb") {
+                let bytes = vfs.read_bytes(vp)?;
+                let extra_def = SkeletonDef::from_glb_bytes(&bytes)?;
+                let extra_skel = CompiledSkeleton::from_def(&extra_def)?;
+                skeletons.insert(vp.clone(), extra_skel);
             } else if (vp.starts_with("animations/") && vp.ends_with(".glb")) || vp.ends_with(".anim.glb") {
                 let bytes = vfs.read_bytes(vp)?;
                 let fname = Path::new(vp)
@@ -940,6 +954,7 @@ impl LoadedAssets {
             meshes,
             textures,
             skeleton,
+            skeletons,
             spells,
             magic_effects,
             ammo_items,
@@ -1127,6 +1142,7 @@ impl GameSession {
                         prev_wet: false,
                     },
                 );
+                let actor_skel = assets.skeleton_for(ent.skeleton_path.as_deref());
                 xpbd.add_actor_rig(
                     &ent.ref_id,
                     ent.position,
@@ -1134,7 +1150,7 @@ impl GameSession {
                     ent.scale,
                     is_player,
                     ent.mass_kg,
-                    &assets.skeleton,
+                    actor_skel,
                     &assets.physics_rig,
                 );
                 if let Some(body_path) = ent.body_meshes.get("body") {
@@ -1450,6 +1466,7 @@ impl GameSession {
             spell_cooldown_s: 0.0,
             left_cast_pulse_s: 0.0,
             right_cast_pulse_s: 0.0,
+            time_of_day_h: 12.0,
             foot_contact_states: BTreeMap::new(),
             object_open_audio_states,
         })
@@ -2140,11 +2157,14 @@ impl GameSession {
             return [0.0, 1.57, 4.2];
         };
         if self.camera.is_first_person_view() {
-            // Anchor X/Z directly to entity position so strafe/walk head-bone sway never jitters the camera.
+            // Anchor X/Z directly to entity position so strafe/walk head-bone sway never jitters the camera;
+            // shift purely forward along view yaw when sneaking so the lens clears the crouched torso/head.
+            let sneak_fwd = if self.input.sneaking { 0.22 } else { 0.0 };
+            let (sy, cy) = self.camera.yaw.sin_cos();
             return [
-                ent.position[0],
+                ent.position[0] + sy * sneak_fwd,
                 ent.position[1] + self.first_person_head_local[1],
-                ent.position[2],
+                ent.position[2] + cy * sneak_fwd,
             ];
         }
         if self.actor_head_world.contains_key("visitor_01") {
@@ -3002,10 +3022,31 @@ impl GameSession {
                             }
                         },
                         SelectionAction::InspectGate => {
-                            self.status_flash = Some((
-                                "The heavy stone gate to the Interior Castle is sealed shut.".to_string(),
-                                2.2,
-                            ));
+                            let near_warp = self.world.door_warps.iter().find(|(rid, warp)| {
+                                self.world.entities.iter().any(|e| {
+                                    e.ref_id == **rid
+                                        && (e.position[0] - player_pos[0]).hypot(e.position[2] - player_pos[2]) <= warp.trigger_radius_m + 1.5
+                                })
+                            });
+                            if let Some((_rid, warp)) = near_warp {
+                                if let Some(target_pos) = warp.target_pos {
+                                    if let Some(p) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                                        p.position = target_pos;
+                                        if let Some(yaw) = warp.target_yaw_deg {
+                                            p.rotation_deg[1] = yaw;
+                                        }
+                                    }
+                                    self.world.cell.cell_editor_id = warp.target_cell.clone();
+                                    self.status_flash = Some((format!("Entered {}", warp.target_cell), 2.0));
+                                } else {
+                                    self.status_flash = Some((format!("Warp Gate -> {}", warp.target_cell), 2.2));
+                                }
+                            } else {
+                                self.status_flash = Some((
+                                    "The heavy stone gate to the Interior Castle is sealed shut.".to_string(),
+                                    2.2,
+                                ));
+                            }
                         }
                         SelectionAction::LiftOnly => {
                             self.status_flash =
@@ -4465,6 +4506,10 @@ impl GameSession {
             .find(|e| e.ref_id == "visitor_01")
             .map(|e| e.position)
             .unwrap_or([0.0; 3]);
+        self.world.step_active_scene(dt);
+        if let Some(promoted) = self.world.promote_linked_cell_at_pos(player_now) {
+            self.status_flash = Some((format!("Entered {promoted}"), 1.8));
+        }
         let sebile_now = self
             .world
             .entities
@@ -4566,7 +4611,8 @@ impl GameSession {
                 ap.foot_lock_world_xz = [None, None];
                 ap.foot_step_t = [1.0, 1.0];
             }
-            let mut pose = ap.step_and_evaluate(&self.assets.skeleton, &self.assets.clips, dt);
+            let actor_skel = self.assets.skeleton_for(ent.skeleton_path.as_deref());
+            let mut pose = ap.step_and_evaluate(actor_skel, &self.assets.clips, dt);
 
             if is_player && !self.hands.sheathed && self.hands.two_handed.is_none() {
                 let left_swinging =
@@ -4580,12 +4626,12 @@ impl GameSession {
                     matches!(self.hands.right, Some(HandItem::SpellForcePulse)) && !right_swinging;
                 if self.hands.left.is_some() && !left_swinging && has_shield_lh {
                     if let Some(clip) = self.assets.clips.get("shield_carry") {
-                        pose.blend_clip_tracks(&self.assets.skeleton, clip, self.time_s, 0.95);
+                        pose.blend_clip_tracks(actor_skel, clip, self.time_s, 0.95);
                     }
                 }
                 if left_ready || right_ready {
                     pose.apply_hand_ready_pose(
-                        &self.assets.skeleton,
+                        actor_skel,
                         left_ready,
                         right_ready,
                         self.left_cast_pulse_s,
@@ -4598,7 +4644,7 @@ impl GameSession {
                 if self.hands.has_shield_drawn() {
                     if let Some(clip) = self.assets.clips.get("shield_block") {
                         pose.blend_clip_tracks(
-                            &self.assets.skeleton,
+                            actor_skel,
                             clip,
                             self.time_s,
                             self.block_weight,
@@ -4606,7 +4652,7 @@ impl GameSession {
                     }
                 } else {
                     pose.apply_block_pose(
-                        &self.assets.skeleton,
+                        actor_skel,
                         self.block_weight,
                         self.hands.two_handed.is_some(),
                     );
@@ -4622,7 +4668,7 @@ impl GameSession {
                 let left_drawn = self.hands.two_handed.is_some() || self.hands.left.is_some();
                 let right_drawn = self.hands.two_handed.is_some() || self.hands.right.is_some();
                 pose.apply_first_person_arm_aim(
-                    &self.assets.skeleton,
+                    actor_skel,
                     self.camera.pitch,
                     left_drawn,
                     right_drawn,
@@ -4636,7 +4682,7 @@ impl GameSession {
                     0.15
                 };
                 pose.apply_archer_draw_pose(
-                    &self.assets.skeleton,
+                    actor_skel,
                     self.tdm.bow_aim_weight,
                     draw_pull_01,
                     self.tdm.bow_aim_yaw_residual_rad,
@@ -4645,7 +4691,7 @@ impl GameSession {
             }
             if is_player && self.player_grounded && matches!(ent.posture.as_str(), "standing" | "sneaking") {
                 apply_directional_lean(
-                    &self.assets.skeleton,
+                    actor_skel,
                     &mut pose,
                     self.tdm.lean_roll_rad,
                     self.tdm.lean_pitch_rad,
@@ -4664,7 +4710,7 @@ impl GameSession {
                     let loc_x = wx * acy - wz * asy;
                     let loc_z = wx * asy + wz * acy;
                     pose.apply_heavy_swing_brace(
-                        &self.assets.skeleton,
+                        actor_skel,
                         prog,
                         intensity,
                         [loc_x, loc_z],
@@ -4683,14 +4729,14 @@ impl GameSession {
                     weights.arms_spread = 0.0;
                 }
                 let imp_off = self.xpbd.actor_impact_offset(ai);
-                pose.apply_impact_spring(&self.assets.skeleton, imp_off, &weights);
+                pose.apply_impact_spring(actor_skel, imp_off, &weights);
             }
 
             // Align seated Pelvis height flush onto the active Sit activator surface
             if ent.posture.starts_with("sitting") {
                 if let (Some(&seat_y), Some(pelv_i)) = (
                     self.active_seat_y.get(&ent.ref_id),
-                    self.assets.skeleton.bone_index("Pelvis"),
+                    actor_skel.bone_index("Pelvis"),
                 ) {
                     pose.local_pos[pelv_i][1] =
                         ((seat_y - ent.position[1]) / ent.scale.max(0.05)) + 0.085;
@@ -4705,18 +4751,14 @@ impl GameSession {
                 && !ent.posture.starts_with("sitting")
                 && !ap.clip_overrides_foot_ik()
             {
-                let (pre_wm, _, _) = self.assets.skeleton.pose_to_world_and_palette(&pose);
+                let (pre_wm, _, _) = actor_skel.pose_to_world_and_palette(&pose);
                 let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
                 let s = ent.scale.max(0.05);
-                let fl = self
-                    .assets
-                    .skeleton
+                let fl = actor_skel
                     .bone_index("Foot.L")
                     .map(|i| [pre_wm[i][12], pre_wm[i][14]])
                     .unwrap_or([0.095, 0.02]);
-                let fr = self
-                    .assets
-                    .skeleton
+                let fr = actor_skel
                     .bone_index("Foot.R")
                     .map(|i| [pre_wm[i][12], pre_wm[i][14]])
                     .unwrap_or([-0.095, 0.02]);
@@ -4731,8 +4773,8 @@ impl GameSession {
                 let (ground_world_xz, lock_actor_xz, lift_y) = if use_stationary_foot_lock {
                     let step_goal_world_xz = if ap.active_clip == "groove_dance" {
                         let foot_bind = |name: &str, fallback: [f32; 2]| {
-                            self.assets.skeleton.bone_index(name).map_or(fallback, |i| {
-                                let r = self.assets.skeleton.rest_world_pos[i];
+                            actor_skel.bone_index(name).map_or(fallback, |i| {
+                                let r = actor_skel.rest_world_pos[i];
                                 [r[0], r[2]]
                             })
                         };
@@ -4812,7 +4854,7 @@ impl GameSession {
 
                 ik_foot_clearances = if let Some(lock_xz) = lock_actor_xz {
                     Some(apply_foot_ik_locked(
-                        &self.assets.skeleton,
+                        actor_skel,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
                         [lnl, lnr],
@@ -4823,7 +4865,7 @@ impl GameSession {
                     ))
                 } else {
                     Some(apply_foot_ik_detailed(
-                        &self.assets.skeleton,
+                        actor_skel,
                         &mut pose,
                         [(hl - ent.position[1]) / s, (hr - ent.position[1]) / s],
                         [lnl, lnr],
@@ -4846,14 +4888,14 @@ impl GameSession {
                             dx * sy + dz * cy,
                         ];
                         if ent.posture.starts_with("sitting") {
-                            apply_look_at_ik_with_spine(&self.assets.skeleton, &mut pose, local_t, 0.85);
+                            apply_look_at_ik_with_spine(actor_skel, &mut pose, local_t, 0.85);
                         } else {
-                            apply_look_at_ik(&self.assets.skeleton, &mut pose, local_t, 0.85);
+                            apply_look_at_ik(actor_skel, &mut pose, local_t, 0.85);
                         }
                     }
                 } else if !self.camera.is_first_person_view() && self.tdm.block_yaw_residual_rad.abs() > 0.01 {
                     apply_tdm_headtrack(
-                        &self.assets.skeleton,
+                        actor_skel,
                         &mut pose,
                         self.tdm.block_yaw_residual_rad,
                         0.0,
@@ -4881,7 +4923,7 @@ impl GameSession {
                     self.tdm.headtrack_yaw_rad += (target_yaw - self.tdm.headtrack_yaw_rad) * ht_alpha;
                     self.tdm.headtrack_pitch_rad += (target_pitch - self.tdm.headtrack_pitch_rad) * ht_alpha;
                     apply_tdm_headtrack(
-                        &self.assets.skeleton,
+                        actor_skel,
                         &mut pose,
                         self.tdm.headtrack_yaw_rad,
                         self.tdm.headtrack_pitch_rad,
@@ -4891,7 +4933,7 @@ impl GameSession {
             }
 
             let (world_mats, world_rots, palette) =
-                self.assets.skeleton.pose_to_world_and_palette(&pose);
+                actor_skel.pose_to_world_and_palette(&pose);
             if let Some(raw_clearances) = ik_foot_clearances {
                 let clearances = if is_player && !self.player_grounded {
                     [f32::INFINITY; 2]
@@ -4982,9 +5024,12 @@ impl GameSession {
 
         for (ai, (mut wm, mut pal, wetness)) in cached_world_mats.into_iter().enumerate() {
             let ref_id = self.xpbd.actors[ai].ref_id.clone();
-            self.xpbd
-                .write_actor_palette_from_ragdoll(ai, &self.assets.skeleton, &mut wm, &mut pal);
             let actor_ent = self.world.entities.iter().find(|e| e.ref_id == ref_id);
+            let actor_skel = self
+                .assets
+                .skeleton_for(actor_ent.and_then(|e| e.skeleton_path.as_deref()));
+            self.xpbd
+                .write_actor_palette_from_ragdoll(ai, actor_skel, &mut wm, &mut pal);
             let no_morphs = BTreeMap::new();
             let ctx = ActorSoftbodyCtx {
                 sex: actor_ent.and_then(|e| e.sex.as_deref()),
@@ -4998,7 +5043,7 @@ impl GameSession {
             };
             self.xpbd.step_actor_softbody_and_cloth(
                 ai,
-                &self.assets.skeleton,
+                actor_skel,
                 &self.assets.softbody_presets,
                 &ctx,
                 wind_world,
@@ -5007,7 +5052,7 @@ impl GameSession {
                 &mut pal,
             );
 
-            if let (Some(ent), Some(head_i)) = (actor_ent, self.assets.skeleton.bone_index("Head")) {
+            if let (Some(ent), Some(head_i)) = (actor_ent, actor_skel.bone_index("Head")) {
                 let s = ent.scale;
                 let local_head = [wm[head_i][12] * s, wm[head_i][13] * s, wm[head_i][14] * s];
                 if ref_id == "visitor_01" {
@@ -5050,15 +5095,21 @@ impl GameSession {
                         [ent.scale, ent.scale, ent.scale],
                     );
                     let equip_actor_m = actor_m;
-                    if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
-                        let hw = mat4_mul(&equip_actor_m, &wm[wh_i]);
+                    let hw_mat = actor_skel
+                        .socket_world_matrix(&wm, "right_hand")
+                        .or_else(|| actor_skel.bone_index("WeaponHand.R").map(|i| wm[i]));
+                    if let Some(hwm) = hw_mat {
+                        let hw = mat4_mul(&equip_actor_m, &hwm);
                         self.last_player_hand_world = [hw[12], hw[13], hw[14]];
                     }
-                    if let Some(hl_i) = self.assets.skeleton.bone_index("WeaponHand.L") {
-                        let hlw = mat4_mul(&equip_actor_m, &wm[hl_i]);
+                    let hlw_mat = actor_skel
+                        .socket_world_matrix(&wm, "left_hand")
+                        .or_else(|| actor_skel.bone_index("WeaponHand.L").map(|i| wm[i]));
+                    if let Some(hlwm) = hlw_mat {
+                        let hlw = mat4_mul(&equip_actor_m, &hlwm);
                         self.last_player_left_hand_world = [hlw[12], hlw[13], hlw[14]];
                     }
-                    if let Some(ch_i) = self.assets.skeleton.bone_index("Chest") {
+                    if let Some(ch_i) = actor_skel.bone_index("Chest") {
                         let cw = mat4_mul(&actor_m, &wm[ch_i]);
                         self.last_player_heart_world = [
                             cw[12] + cw[8] * 0.06,
@@ -5130,11 +5181,15 @@ impl GameSession {
                                                 hp[0],     hp[1],     hp[2],     1.0,
                                             ]
                                         } else {
-                                            let mount_i = self
-                                                .assets
-                                                .skeleton
-                                                .bone_index("EquipNode.L")
-                                                .unwrap_or(hl_i);
+                                        let mount_mat = actor_skel
+                                            .socket_world_matrix(&wm, "left_hand")
+                                            .or_else(|| {
+                                                actor_skel
+                                                    .bone_index("EquipNode.L")
+                                                    .or_else(|| actor_skel.bone_index("WeaponHand.L"))
+                                                    .map(|i| wm[i])
+                                            });
+                                        if let Some(mm) = mount_mat {
                                             let a_m = mat4_from_trs(
                                                 eq.attach_offset,
                                                 quat_from_euler_xyz_deg(eq.attach_euler_deg),
@@ -5151,7 +5206,10 @@ impl GameSession {
                                                 [1.0, 1.0, 1.0],
                                             );
                                             let grip_m = mat4_mul(&a_m, &mat4_mul(&rot_m, &neg_grip_t));
-                                            mat4_mul(&equip_actor_m, &mat4_mul(&wm[mount_i], &grip_m))
+                                            mat4_mul(&equip_actor_m, &mat4_mul(&mm, &grip_m))
+                                        } else {
+                                            equip_actor_m
+                                        }
                                         };
                                         self.actor_equipped_draws.push(EquippedDraw {
                                             ref_id: eq.ref_id.clone(),
@@ -5161,12 +5219,14 @@ impl GameSession {
                                     }
                                 }
                                 WeaponClass::Long | WeaponClass::Short | WeaponClass::Shield => {
-                                    if let (Some(wh_i), Some(hl_i)) = (
-                                        self.assets.skeleton.bone_index("WeaponHand.R"),
-                                        self.assets.skeleton.bone_index("WeaponHand.L"),
-                                    ) {
-                                        let p_r = [wm[wh_i][12], wm[wh_i][13], wm[wh_i][14]];
-                                        let hl_m = &wm[hl_i];
+                                    let rh_mat = actor_skel
+                                        .socket_world_matrix(&wm, "right_hand")
+                                        .or_else(|| actor_skel.bone_index("WeaponHand.R").map(|i| wm[i]));
+                                    let lh_mat = actor_skel
+                                        .socket_world_matrix(&wm, "left_hand")
+                                        .or_else(|| actor_skel.bone_index("WeaponHand.L").map(|i| wm[i]));
+                                    if let (Some(wh_m), Some(hl_m)) = (rh_mat, lh_mat) {
+                                        let p_r = [wh_m[12], wh_m[13], wh_m[14]];
                                         let p_l = [hl_m[12], hl_m[13], hl_m[14]];
                                         let norm3_safe = |v: [f32; 3], fallback: [f32; 3]| -> [f32; 3] {
                                             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -5183,7 +5243,7 @@ impl GameSession {
                                             [p_r[0] - p_l[0], p_r[1] - p_l[1], p_r[2] - p_l[2]],
                                             [0.0, 1.0, 0.0],
                                         );
-                                        let palm_z = [wm[wh_i][8], wm[wh_i][9], wm[wh_i][10]];
+                                        let palm_z = [wh_m[8], wh_m[9], wh_m[10]];
                                         let ref_fwd = norm3_safe(
                                             [
                                                 -palm_z[0] * 0.45,
@@ -5218,12 +5278,15 @@ impl GameSession {
                             if let Some(item_r) = &self.hands.right {
                                 match item_r {
                                     HandItem::Weapon(rw) => {
-                                        let mount_opt = self
-                                            .assets
-                                            .skeleton
-                                            .bone_index("EquipNode.R")
-                                            .or_else(|| self.assets.skeleton.bone_index("WeaponHand.R"));
-                                        if let Some(wh_i) = mount_opt {
+                                        let mount_opt = actor_skel
+                                            .socket_world_matrix(&wm, "right_hand")
+                                            .or_else(|| {
+                                                actor_skel
+                                                    .bone_index("EquipNode.R")
+                                                    .or_else(|| actor_skel.bone_index("WeaponHand.R"))
+                                                    .map(|i| wm[i])
+                                            });
+                                        if let Some(wh_m) = mount_opt {
                                             let a_m = mat4_from_trs(
                                                 rw.attach_offset,
                                                 quat_from_euler_xyz_deg(rw.attach_euler_deg),
@@ -5243,18 +5306,21 @@ impl GameSession {
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: rw.ref_id.clone(),
                                                 mesh_path: rw.mesh_path.clone(),
-                                                world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[wh_i], &grip_m)),
+                                                world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wh_m, &grip_m)),
                                             });
                                         }
                                     }
                                     HandItem::SpellForcePulse => {
-                                        if let Some(wh_i) = self.assets.skeleton.bone_index("WeaponHand.R") {
+                                        let orb_mount = actor_skel
+                                            .socket_world_matrix(&wm, "right_hand")
+                                            .or_else(|| actor_skel.bone_index("WeaponHand.R").map(|i| wm[i]));
+                                        if let Some(wh_m) = orb_mount {
                                             let palm_t = mat4_from_trs(
                                                 [0.0, -0.02, 0.08],
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let om = mat4_mul(&equip_actor_m, &mat4_mul(&wm[wh_i], &palm_t));
+                                            let om = mat4_mul(&equip_actor_m, &mat4_mul(&wh_m, &palm_t));
                                             self.actor_spell_orbs.push(SpellOrbDraw {
                                                 pos: [om[12], om[13], om[14]],
                                                 hand: EquipHand::Right,
@@ -5268,13 +5334,16 @@ impl GameSession {
                                 match item_l {
                                     HandItem::Weapon(lw) => {
                                         if lw.is_shield() {
-                                            let attach_i = self
-                                                .assets
-                                                .skeleton
-                                                .bone_index("ShieldNode.L")
-                                                .or_else(|| self.assets.skeleton.bone_index("Forearm.L"))
-                                                .or_else(|| self.assets.skeleton.bone_index("Hand.L"));
-                                            if let Some(bi) = attach_i {
+                                            let attach_m = actor_skel
+                                                .socket_world_matrix(&wm, "left_shield")
+                                                .or_else(|| {
+                                                    actor_skel
+                                                        .bone_index("ShieldNode.L")
+                                                        .or_else(|| actor_skel.bone_index("Forearm.L"))
+                                                        .or_else(|| actor_skel.bone_index("Hand.L"))
+                                                        .map(|i| wm[i])
+                                                });
+                                            if let Some(bm) = attach_m {
                                                 let arm_t = mat4_from_trs(
                                                     lw.attach_offset,
                                                     quat_from_euler_xyz_deg(lw.attach_euler_deg),
@@ -5294,14 +5363,17 @@ impl GameSession {
                                                 self.actor_equipped_draws.push(EquippedDraw {
                                                     ref_id: lw.ref_id.clone(),
                                                     mesh_path: lw.mesh_path.clone(),
-                                                    world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[bi], &grip_m)),
+                                                    world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&bm, &grip_m)),
                                                 });
                                             }
-                                        } else if let Some(hl_i) = self
-                                            .assets
-                                            .skeleton
-                                            .bone_index("EquipNode.L")
-                                            .or_else(|| self.assets.skeleton.bone_index("WeaponHand.L"))
+                                        } else if let Some(hl_m) = actor_skel
+                                            .socket_world_matrix(&wm, "left_hand")
+                                            .or_else(|| {
+                                                actor_skel
+                                                    .bone_index("EquipNode.L")
+                                                    .or_else(|| actor_skel.bone_index("WeaponHand.L"))
+                                                    .map(|i| wm[i])
+                                            })
                                         {
                                             let a_m = mat4_from_trs(
                                                 lw.attach_offset,
@@ -5326,23 +5398,26 @@ impl GameSession {
                                             self.actor_equipped_draws.push(EquippedDraw {
                                                 ref_id: lw.ref_id.clone(),
                                                 mesh_path: lw.mesh_path.clone(),
-                                                world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&wm[hl_i], &grip_m)),
+                                                world_mat: mat4_mul(&equip_actor_m, &mat4_mul(&hl_m, &grip_m)),
                                             });
                                         }
                                     }
                                     HandItem::SpellForcePulse => {
-                                        if let Some(hl_i) = self
-                                            .assets
-                                            .skeleton
-                                            .bone_index("WeaponHand.L")
-                                            .or_else(|| self.assets.skeleton.bone_index("Hand.L"))
+                                        if let Some(hl_m) = actor_skel
+                                            .socket_world_matrix(&wm, "left_hand")
+                                            .or_else(|| {
+                                                actor_skel
+                                                    .bone_index("WeaponHand.L")
+                                                    .or_else(|| actor_skel.bone_index("Hand.L"))
+                                                    .map(|i| wm[i])
+                                            })
                                         {
                                             let palm_t = mat4_from_trs(
                                                 [0.0, -0.02, 0.08],
                                                 [0.0, 0.0, 0.0, 1.0],
                                                 [1.0, 1.0, 1.0],
                                             );
-                                            let om = mat4_mul(&equip_actor_m, &mat4_mul(&wm[hl_i], &palm_t));
+                                            let om = mat4_mul(&equip_actor_m, &mat4_mul(&hl_m, &palm_t));
                                             self.actor_spell_orbs.push(SpellOrbDraw {
                                                 pos: [om[12], om[13], om[14]],
                                                 hand: EquipHand::Left,
@@ -6379,10 +6454,24 @@ mod tests {
             root.join("packages/oasis/plugins/core.oesm/records/animations/core_anim_long_carry.yaml"),
         ).expect("read base long_carry animation");
         let master: serde_yaml::Value = serde_yaml::from_str(&master).expect("parse base animation");
-        let clip = sess.assets.clips.get_mut("long_carry").expect("long_carry clip");
-        clip.tracks = serde_yaml::from_value(master["data"]["tracks"].clone()).expect("base tracks");
-        clip.duration_s = serde_yaml::from_value(master["data"]["duration_s"].clone()).expect("base duration");
-        clip.looping = serde_yaml::from_value(master["data"]["looping"].clone()).expect("base looping");
+        let base_looping: bool = serde_yaml::from_value(master["data"]["looping"].clone()).expect("base looping");
+        if let Some(cp) = master["data"]["clip_path"].as_str() {
+            let bytes = std::fs::read(root.join("packages/oasis/plugins/core.oesm").join(cp))
+                .expect("read base long_carry glb");
+            let mut loaded = AnimationClip::from_glb_bytes(&bytes, &sess.assets.skeleton, base_looping)
+                .expect("parse base long_carry glb")
+                .into_iter()
+                .next()
+                .expect("long_carry glb clip");
+            loaded.name = "long_carry".to_string();
+            loaded.looping = base_looping;
+            sess.assets.clips.insert("long_carry".to_string(), loaded);
+        } else if master["data"]["tracks"].is_mapping() {
+            let clip = sess.assets.clips.get_mut("long_carry").expect("long_carry clip");
+            clip.tracks = serde_yaml::from_value(master["data"]["tracks"].clone()).expect("base tracks");
+            clip.duration_s = serde_yaml::from_value(master["data"]["duration_s"].clone()).expect("base duration");
+            clip.looping = base_looping;
+        }
 
         // 1. Remove the mounted warhammer and drop it so the physics check starts on the floor.
         let floor_pos = [0.0, 0.25, -7.5];
@@ -6565,9 +6654,14 @@ mod tests {
         let chest = sess.assets.skeleton.bone_index("Chest").unwrap();
         let chest_up = quat_rotate_vec3(stop_world_rots[chest], [0.0, 1.0, 0.0]);
         let torso_pitch = chest_up[2].atan2(chest_up[1]).abs();
+        let idle_pose = sess.assets.skeleton.sample_clip_pose(sess.assets.clips.get("idle_breathe"), 0.0);
+        let (_, idle_world_rots, _) = sess.assets.skeleton.pose_to_world_and_palette(&idle_pose);
+        let idle_chest_up = quat_rotate_vec3(idle_world_rots[chest], [0.0, 1.0, 0.0]);
+        let idle_pitch = idle_chest_up[2].atan2(idle_chest_up[1]).abs();
         assert!(
-            torso_pitch < 10.0f32.to_radians(),
-            "damped halt_settle should keep torso pitch natural, got {:.1}Â°",
+            torso_pitch < 18.0f32.to_radians() && (torso_pitch - idle_pitch).abs() < 5.0f32.to_radians(),
+            "damped halt_settle should keep torso pitch natural (idle={:.1}°), got {:.1}°",
+            idle_pitch.to_degrees(),
             torso_pitch.to_degrees()
         );
 
@@ -8429,7 +8523,7 @@ data:
         assert!(sess.behavior.dialogue.active_speech.contains("Meridian Hall"));
         sess.behavior.dialogue.input_buf = "tell me about my companion".to_string();
         sess.behavior
-            .submit_player_message(&sess.world, "http://127.0.0.1:9");
+            .submit_player_message(&mut sess.world, "http://127.0.0.1:9");
         assert!(sess.behavior.dialogue.active_speech.contains("Astral Lynx"));
         sess.behavior.close_dialogue();
 

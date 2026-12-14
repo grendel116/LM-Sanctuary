@@ -84,6 +84,7 @@ pub struct DialogueUiState {
     pub composer_focused: bool,
     pub offline_notice: Option<String>,
     pub user_last_bubble: Option<(String, f32)>,
+    pub active_topic_id: Option<String>,
 }
 
 impl DialogueUiState {
@@ -231,7 +232,87 @@ pub fn eval_condition(
         PackageCondition::ActorTempAboveK { temp_k } => actor.material.temperature_k > *temp_k,
         PackageCondition::ActorWetnessAbove { ratio } => actor.material.wetness_ratio > *ratio,
         PackageCondition::PlayerWeaponDrawn { value } => player_weapon_drawn == *value,
+        PackageCondition::InCombat { value } => oasis_sim::is_entity_in_combat(actor) == *value,
+        PackageCondition::NearbyCombatWithinM { meters, value } => {
+            let nearby = entities.iter().any(|e| {
+                e.ref_id != actor.ref_id
+                    && oasis_sim::is_entity_in_combat(e)
+                    && dist_xz(e.position, actor.position) <= *meters
+            });
+            nearby == *value
+        }
     }
+}
+
+fn compute_clear_battlefield_target(
+    actor_pos: [f32; 3],
+    entities: &[SimEntity],
+    safe_radius_m: f32,
+) -> Option<[f32; 3]> {
+    let threat = entities
+        .iter()
+        .filter(|e| oasis_sim::is_entity_in_combat(e))
+        .map(|e| (dist_xz(actor_pos, e.position), e.position))
+        .filter(|(d, _)| *d <= safe_radius_m)
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let dx = actor_pos[0] - threat.1[0];
+    let dz = actor_pos[2] - threat.1[2];
+    let len = dx.hypot(dz);
+    let (nx, nz) = if len > 0.05 {
+        (dx / len, dz / len)
+    } else {
+        (0.0, 1.0)
+    };
+    let goal_r = safe_radius_m + 1.5;
+    Some([
+        threat.1[0] + nx * goal_r,
+        actor_pos[1],
+        threat.1[2] + nz * goal_r,
+    ])
+}
+
+pub fn match_dialogue_keyword_topic<'a>(
+    input: &str,
+    topics: &'a [oasis_core::records::DialogueTopicRule],
+    active_topic: Option<&str>,
+    world_flags: &std::collections::BTreeSet<String>,
+) -> Option<&'a oasis_core::records::DialogueTopicRule> {
+    let lower = input.to_ascii_lowercase();
+    let mut best: Option<(i32, &'a oasis_core::records::DialogueTopicRule)> = None;
+    for topic in topics {
+        if !topic.require_flags.iter().all(|f| world_flags.contains(f)) {
+            continue;
+        }
+        if topic.exclude_flags.iter().any(|f| world_flags.contains(f)) {
+            continue;
+        }
+        if let Some(parent) = topic.parent_topic.as_deref() {
+            if active_topic != Some(parent) {
+                continue;
+            }
+        }
+        let matched_len = topic
+            .keywords
+            .iter()
+            .filter_map(|kw| {
+                let k = kw.trim().to_ascii_lowercase();
+                if !k.is_empty() && lower.contains(&k) {
+                    Some(k.len() as i32)
+                } else {
+                    None
+                }
+            })
+            .max();
+        let Some(kw_score) = matched_len else {
+            continue;
+        };
+        let parent_bonus = if topic.parent_topic.is_some() { 1000 } else { 0 };
+        let total = parent_bonus + kw_score;
+        if best.is_none_or(|(s, _)| total > s) {
+            best = Some((total, topic));
+        }
+    }
+    best.map(|(_, t)| t)
 }
 
 /// A package plus the first step inside it whose conditions all hold.
@@ -965,6 +1046,7 @@ impl BehaviorSystem {
         self.dialogue.speaking_duration_s = 0.0;
         self.dialogue.offline_notice = None;
         self.dialogue.composer_focused = true;
+        self.dialogue.active_topic_id = None;
         self.trigger_slm_for_actor(world, actor_ref_id, sanctuary_url, None, "talk_open");
     }
 
@@ -977,9 +1059,10 @@ impl BehaviorSystem {
         self.dialogue.speaking_duration_s = 0.0;
         self.dialogue.offline_notice = None;
         self.dialogue.composer_focused = false;
+        self.dialogue.active_topic_id = None;
     }
 
-    pub fn submit_player_message(&mut self, world: &SimWorld, sanctuary_url: &str) {
+    pub fn submit_player_message(&mut self, world: &mut SimWorld, sanctuary_url: &str) {
         let Some(actor_ref_id) = self.dialogue.partner_ref_id.clone() else {
             return;
         };
@@ -991,6 +1074,41 @@ impl BehaviorSystem {
         self.dialogue.composer_focused = true;
         self.dialogue.offline_notice = None;
         self.dialogue.user_last_bubble = Some((msg.clone(), 5.5));
+        if let Some(topic) = world.dialogue_topics.get(&actor_ref_id).and_then(|topics| {
+            match_dialogue_keyword_topic(
+                &msg,
+                topics,
+                self.dialogue.active_topic_id.as_deref(),
+                &world.world_flags,
+            )
+            .cloned()
+        }) {
+            self.dialogue.active_topic_id = Some(topic.id.clone());
+            world.visited_topics.insert((actor_ref_id.clone(), topic.id.clone()));
+            for flag in &topic.set_flags {
+                world.world_flags.insert(flag.clone());
+            }
+            if let Some(scene_id) = &topic.trigger_scene {
+                world.trigger_scene(scene_id);
+            }
+            let dur = ((topic.response.chars().count() as f32) / 14.0).clamp(1.8, 7.0);
+            self.dialogue.awaiting_slm = false;
+            self.dialogue.active_speech = topic.response.clone();
+            self.dialogue.speaking_elapsed_s = 0.0;
+            self.dialogue.speaking_duration_s = dur;
+            let speaker = self.dialogue.partner_display_name.clone();
+            let accent = self.dialogue.partner_accent_rgb;
+            self.bubbles.insert(
+                actor_ref_id,
+                ActiveSpeechBubble {
+                    speaker_name: speaker,
+                    speech: topic.response,
+                    accent_rgb: accent,
+                    ttl_s: dur + 1.5,
+                },
+            );
+            return;
+        }
         self.trigger_slm_for_actor(world, &actor_ref_id, sanctuary_url, Some(msg), "player_chat");
     }
 
@@ -2065,6 +2183,11 @@ fn execute_package_procedure(
                 }
             }
         }
+        PackageProcedure::ClearBattlefield { safe_radius_m } => {
+            if let Some(target) = compute_clear_battlefield_target(actor.position, &world.entities, *safe_radius_m) {
+                let _ = world.apply_intent(&actor.ref_id, ActorIntent::MoveTo { target, run: true });
+            }
+        }
     }
         None
 }
@@ -2299,6 +2422,11 @@ pub fn apply_slm_action(
             PackageProcedure::SetPosture { posture } => {
                 if let Some(ent) = world.entities.iter_mut().find(|e| e.ref_id == actor_ref_id) {
                     ent.posture = posture;
+                }
+            }
+            PackageProcedure::ClearBattlefield { safe_radius_m } => {
+                if let Some(target) = compute_clear_battlefield_target(actor.position, &world.entities, safe_radius_m) {
+                    let _ = world.apply_intent(actor_ref_id, ActorIntent::MoveTo { target, run: true });
                 }
             }
             PackageProcedure::DialogueConverse => {
@@ -2953,6 +3081,17 @@ target_emitter_ref_ids: Vec::new(),
             player_mp_regen_delay_s: 0.0,
             player_block_mitigation: 0.0,
             player_party: Vec::new(),
+            door_warps: BTreeMap::new(),
+            dialogue_topics: BTreeMap::new(),
+            combat_actors: std::collections::BTreeSet::new(),
+            world_flags: std::collections::BTreeSet::new(),
+            completed_scenes: std::collections::BTreeSet::new(),
+            visited_topics: std::collections::BTreeSet::new(),
+            loaded_cells: BTreeMap::new(),
+            quests: BTreeMap::new(),
+            scenes: BTreeMap::new(),
+            active_scene: None,
+            foliage_patches: Vec::new(),
         };
 
         // Phase 1: visitor dances -> alert state with ObserveDancer & curious = true
@@ -3114,5 +3253,58 @@ target_emitter_ref_ids: Vec::new(),
             .as_deref()
             .unwrap_or("")
             .contains("pool slime"));
+    }
+
+    #[test]
+    fn keyword_dialogue_navigation_and_battlefield_clearing() {
+        use oasis_core::records::DialogueTopicRule;
+        let topics = vec![
+            DialogueTopicRule {
+                id: "rumors".to_string(),
+                keywords: vec!["rumor".to_string(), "news".to_string()],
+                require_flags: vec![],
+                exclude_flags: vec![],
+                parent_topic: None,
+                response: "Caravans speak of lights on the ridge.".to_string(),
+                script: None,
+                set_flags: vec!["heard_ridge_rumor".to_string()],
+                trigger_scene: None,
+            },
+            DialogueTopicRule {
+                id: "ridge_detail".to_string(),
+                keywords: vec!["lights".to_string(), "ridge".to_string()],
+                require_flags: vec!["heard_ridge_rumor".to_string()],
+                exclude_flags: vec![],
+                parent_topic: Some("rumors".to_string()),
+                response: "Take the north gate if you mean to investigate.".to_string(),
+                script: None,
+                set_flags: vec![],
+                trigger_scene: Some("core:scene_north_gate".to_string()),
+            },
+        ];
+        let mut flags = std::collections::BTreeSet::new();
+        let m1 = match_dialogue_keyword_topic("Heard any rumors today?", &topics, None, &flags)
+            .expect("should match rumors");
+        assert_eq!(m1.id, "rumors");
+        flags.insert("heard_ridge_rumor".to_string());
+        let m2 = match_dialogue_keyword_topic("Tell me about those lights", &topics, Some("rumors"), &flags)
+            .expect("should navigate into child topic");
+        assert_eq!(m2.id, "ridge_detail");
+
+        let bystander = test_actor("bystander_01", [1.0, 0.0, 0.0], "standing", vec![]);
+        let mut fighter = test_actor("fighter_01", [0.0, 0.0, 0.0], "combat_ready", vec![]);
+        fighter.active_package_id = Some("in_combat".to_string());
+        let entities = vec![bystander.clone(), fighter.clone()];
+        assert!(eval_condition(
+            &PackageCondition::NearbyCombatWithinM { meters: 5.0, value: true },
+            &bystander,
+            &bystander,
+            &entities,
+            false,
+            false,
+        ));
+        let retreat = compute_clear_battlefield_target(bystander.position, &entities, 6.0)
+            .expect("retreat vector away from combat");
+        assert!(retreat[0] >= 7.0, "expected x >= 7.0, got {retreat:?}");
     }
 }

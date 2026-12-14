@@ -2393,10 +2393,19 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 .unwrap_or(def)
         };
 
-        let top_lux = read_vec3("interior_top_lux", [0.022, 0.026, 0.044]);
-        let bot_lux = read_vec3("interior_bottom_lux", [0.010, 0.014, 0.024]);
+        let base_top = read_vec3("interior_top_lux", [0.022, 0.026, 0.044]);
+        let base_bot = read_vec3("interior_bottom_lux", [0.010, 0.014, 0.024]);
         let accent = read_vec3("accent_rgb", [0.66, 0.33, 0.97]);
-        let exposure = read_f32("exposure", 1.0);
+        let base_exp = read_f32("exposure", 1.0);
+        let clock = oasis_core::records::evaluate_clock_lighting(
+            session.time_of_day_h,
+            base_top,
+            base_bot,
+            base_exp,
+        );
+        let top_lux = clock.ambient_top;
+        let bot_lux = clock.ambient_bottom;
+        let exposure = clock.exposure;
         let bloom_intensity = read_f32("bloom_intensity", 0.42);
         let bloom_threshold = read_f32("bloom_threshold", 0.95);
         let fog_density = read_f32("fog_density", 0.014);

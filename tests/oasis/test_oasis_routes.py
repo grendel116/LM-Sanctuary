@@ -40,14 +40,27 @@ class OasisBuilderRoutesTests(unittest.TestCase):
 
         skeleton = load_skeleton_def(_resolve_vfs_file)
         bone_names = [bone["name"] for bone in skeleton["bones"]]
-        for expected_bone in ("WeaponHand.L", "EquipNode.R", "EquipNode.L", "ShieldNode.L"):
+        for expected_bone in ("hand_l", "hand_r", "lowerarm_l"):
             self.assertIn(expected_bone, bone_names)
 
+        sockets = skeleton.get("sockets", {})
+        for expected_socket in ("right_hand", "left_hand", "left_shield", "back_sheath", "hip_sheath_l"):
+            self.assertIn(expected_socket, sockets)
+
+        aliases = skeleton.get("retarget_aliases", {})
+        for legacy, target in (
+            ("WeaponHand.L", "hand_l"),
+            ("EquipNode.R", "hand_r"),
+            ("EquipNode.L", "hand_l"),
+            ("ShieldNode.L", "lowerarm_l"),
+        ):
+            self.assertEqual(aliases.get(legacy), target)
+
         for editor_id, expected_bone in (
-            ("core:anim_attack_lh_jab", "EquipNode.L"),
-            ("core:anim_bow_carry", "WeaponHand.L"),
-            ("core:anim_shield_carry", "ShieldNode.L"),
-            ("core:anim_shield_block", "EquipNode.L"),
+            ("core:anim_attack_lh_jab", "hand_l"),
+            ("core:anim_bow_carry", "hand_l"),
+            ("core:anim_shield_carry", "lowerarm_l"),
+            ("core:anim_shield_block", "lowerarm_l"),
         ):
             form = inspect_form(editor_id)
             tracks = read_animation_form_tracks(form, _resolve_vfs_file)["tracks"]
@@ -302,12 +315,12 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         sebile_rec = next(r for r in cdata["records"] if r["editor_id"] == "sanctuary:actor_sebile")
         self.assertTrue(sebile_rec["data"]["body_meshes"]["hair"].endswith(".glb"))
         self.assertTrue(sebile_rec["data"]["body_meshes"]["ears"].endswith(".glb"))
-        self.assertEqual(sebile_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/sebile/violet_eye_d.png")
+        self.assertEqual(sebile_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/humanoid/eye_violet_d.png")
 
         visitor_rec = next(r for r in cdata["records"] if r["editor_id"] == "core:actor_visitor")
-        self.assertEqual(visitor_rec["data"]["body_meshes"]["hair"], "meshes/actors/visitor/asym_fringe_hair.glb")
-        self.assertEqual(visitor_rec["data"]["body_meshes"]["facial_hair"], "meshes/actors/visitor/chevron_goatee.glb")
-        self.assertEqual(visitor_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/visitor/amber_eye_d.png")
+        self.assertEqual(visitor_rec["data"]["body_meshes"]["hair"], "meshes/actors/humanoid/male_hair.glb")
+        self.assertEqual(visitor_rec["data"]["body_meshes"]["facial_hair"], "meshes/actors/humanoid/male_beard.glb")
+        self.assertEqual(visitor_rec["data"]["body_parts"]["eyes"]["diffuse_map"], "textures/actors/humanoid/eye_brown_d.png")
         sebile_body_vpath = sebile_rec["data"]["body_meshes"]["body"]
         fem_morphs = cdata["body_morphs"][sebile_body_vpath]
         for name in ("Petite", "Regular", "Athletic", "Chubby", "Lusty", "Luscious"):
@@ -626,8 +639,9 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         actor_bones = open_assembly.call_args.args[2]
         self.assertGreaterEqual(len(actor_parts), 2)
         self.assertIn("body", actor_parts)
-        self.assertIn("head", actor_parts)
-        self.assertTrue(any(bone["name"] == "Head" for bone in actor_bones))
+        self.assertIn("eyes", actor_parts)
+        self.assertIn("hair", actor_parts)
+        self.assertTrue(any(bone["name"] == "head" for bone in actor_bones))
         self.assertTrue(all(path.is_file() for path in actor_parts.values()))
 
         from io import BytesIO
@@ -716,13 +730,13 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         cat_anim = self.client.get("/api/oasis/ck/catalog").get_json()
         anim_recs = [r for r in cat_anim["records"] if r["record_type"] == "Animation"]
         self.assertGreaterEqual(len(anim_recs), 40)
-        self.assertEqual(len(cat_anim["skeleton"]["bones"]), 71)
+        self.assertEqual(len(cat_anim["skeleton"]["bones"]), 110)
 
         tr_inline = self.client.get("/api/oasis/ck/animation/tracks?editor_id=core:anim_attack_rh_swipe_left")
         self.assertEqual(tr_inline.status_code, 200)
         tr_inline_json = tr_inline.get_json()
-        self.assertIn("UpperArm.R", tr_inline_json["tracks"])
-        self.assertNotIn("UpperArm.L", tr_inline_json["tracks"])
+        self.assertIn("upperarm_r", tr_inline_json["tracks"])
+        self.assertNotIn("upperarm_l", tr_inline_json["tracks"])
 
         tr_glb = self.client.get("/api/oasis/ck/animation/tracks?editor_id=core:anim_idle_breathe")
         self.assertEqual(tr_glb.status_code, 200)
@@ -741,7 +755,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
             },
         )
         self.assertEqual(imp_anim.status_code, 200, msg=imp_anim.get_data(as_text=True))
-        self.assertIn("UpperArm.R", imp_anim.get_json()["tracks"])
+        self.assertIn("upperarm_r", imp_anim.get_json()["tracks"])
 
         save_anim = self.client.post(
             "/api/oasis/ck/animation/save",
@@ -754,7 +768,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
                 "full_body": False,
                 "preview_weapon": "core:item_short_sword",
                 "tracks": {
-                    "UpperArm.R": [
+                    "upperarm_r": [
                         {"time_s": 0.0, "rot_deg": [-28.0, 8.0, -12.0]},
                         {"time_s": 0.26, "rot_deg": [-90.0, 12.0, -82.0]},
                         {"time_s": 0.52, "rot_deg": [-28.0, 8.0, -12.0]},

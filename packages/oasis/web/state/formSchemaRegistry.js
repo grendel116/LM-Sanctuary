@@ -26,7 +26,7 @@ export const TREE_GROUPS = [
   {
     id: 'World',
     label: 'World',
-    children: ['Cell', 'Map', 'Weather', 'Grade', 'Wind', 'Article', 'Board'],
+    children: ['Cell', 'Map', 'Weather', 'Grade', 'Wind', 'Article', 'Board', 'Quest', 'Scene'],
   },
   {
     id: 'Effects',
@@ -70,6 +70,8 @@ export const CREATE_CATEGORIES = [
   'Map',
   'Article',
   'Board',
+  'Quest',
+  'Scene',
 ];
 
 const f = (key, type, doc, opts = {}) => ({ key, type, doc, ...opts });
@@ -222,6 +224,44 @@ export const FORM_SCHEMAS = {
     },
     fields: [
       f('schema_version', 'number', 'Schema version (1)', { required: true }),
+    ],
+  },
+  Quest: {
+    summary: 'Declarative condition/objective tracker evaluated against live world state and flags.',
+    template: {
+      display_name: 'New Quest',
+      summary: '',
+      stage_order: 10,
+      objectives: [
+        {
+          id: 'obj_1',
+          description: 'Complete objective',
+          condition: { type: 'flag_set', flag: 'quest_step_1' },
+          optional: false,
+        },
+      ],
+    },
+    fields: [
+      f('display_name', 'string', 'Journal title'),
+      f('objectives', 'array', 'Tracked objective conditions', { required: true }),
+    ],
+  },
+  Scene: {
+    summary: 'Multi-actor staged scene choreography (start markers, dialogue, animations, flags).',
+    template: {
+      display_name: 'New Scene',
+      interrupt_on_combat: true,
+      participants: [
+        { actor_ref: 'sebile_01', start_pos: [0.0, 0.0, -2.0], start_yaw_deg: 0.0 },
+      ],
+      steps: [
+        { phase: 0, actor_ref: 'sebile_01', action: { kind: 'speak', text: 'Scene line...', duration_s: 3.0 } },
+      ],
+    },
+    fields: [
+      f('display_name', 'string', 'Scene display title'),
+      f('participants', 'array', 'Actor bindings and start transforms', { required: true }),
+      f('steps', 'array', 'Ordered phase choreography steps', { required: true }),
     ],
   },
 };

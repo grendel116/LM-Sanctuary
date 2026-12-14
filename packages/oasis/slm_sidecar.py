@@ -430,9 +430,30 @@ def clear_actor_turns(actor_id: str | None = None) -> None:
             _ACTOR_TURNS.clear()
 
 
+_TYPOGRAPHY_TRANS = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201b": "'",
+        "\u2032": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u2033": '"',
+        "\u2014": "-",
+        "\u2013": "-",
+        "\u2212": "-",
+        "\u2026": "...",
+        "\u00a0": " ",
+        "\u2009": " ",
+        "\u202f": " ",
+    }
+)
+
+
 def _extract_spoken_only(raw: str) -> str:
-    """Strips `*...*` roleplay narration spans and returns spoken dialogue only."""
-    text = str(raw or "").strip()
+    """Strips `*...*` roleplay narration spans and normalizes smart punctuation to ASCII."""
+    text = str(raw or "").translate(_TYPOGRAPHY_TRANS).strip()
     out: list[str] = []
     in_narration = False
     for ch in text:

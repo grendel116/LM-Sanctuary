@@ -214,7 +214,7 @@ impl ApplicationHandler for OasisApp {
                                     KeyCode::Enter | KeyCode::NumpadEnter => {
                                         if !sess.behavior.dialogue.input_buf.trim().is_empty() {
                                             let url = sess.sanctuary_url.clone();
-                                            sess.behavior.submit_player_message(&sess.world, &url);
+                                            sess.behavior.submit_player_message(&mut sess.world, &url);
                                         }
                                     }
                                     KeyCode::Backspace => {

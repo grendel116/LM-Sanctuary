@@ -16,9 +16,10 @@ use oasis_core::particles::{
 };
 use oasis_core::records::{
     resolve_activator_attachments, BehaviorStep, ColliderDef, ColliderShapeDef,
-    CompiledPluginInfo, FlickerCurve, InlineLight, InlineParticle, LightFlag, LightKind,
-    MindController, PackageProcedure, PartComposition, PlacedRef,
-    ResolvedRecordData, SlmBrainConfig, WaterPoolSpec,
+    CompiledPluginInfo, DialogueTopicRule, DoorWarpSpec, FlickerCurve, FoliagePatchDef,
+    InlineLight, InlineParticle, LightFlag, LightKind, MindController, PackageProcedure,
+    PartComposition, PlacedRef, QuestCondition, QuestObjectiveDef, ResolvedRecordData,
+    SceneAction, SceneActorBinding, ScenePhaseStep, SlmBrainConfig, WaterPoolSpec,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -659,6 +660,21 @@ impl SimLight {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveSceneRuntime {
+    pub scene_id: String,
+    pub phase_index: u32,
+    pub step_elapsed_s: f32,
+    pub arrived_at_start: bool,
+}
+
+#[inline]
+pub fn is_entity_in_combat(ent: &SimEntity) -> bool {
+    ent.active_package_id.as_deref() == Some("in_combat")
+        || ent.posture.starts_with("combat")
+        || ent.posture.starts_with("attack")
+}
+
 pub struct SimWorld {
     pub tick: u64,
     pub playing: bool,
@@ -694,6 +710,17 @@ pub struct SimWorld {
     pub player_max_mp: f32,
     pub player_mp_regen_delay_s: f32,
     pub player_block_mitigation: f32,
+    pub door_warps: BTreeMap<String, DoorWarpSpec>,
+    pub dialogue_topics: BTreeMap<String, Vec<DialogueTopicRule>>,
+    pub combat_actors: std::collections::BTreeSet<String>,
+    pub world_flags: std::collections::BTreeSet<String>,
+    pub completed_scenes: std::collections::BTreeSet<String>,
+    pub visited_topics: std::collections::BTreeSet<(String, String)>,
+    pub loaded_cells: BTreeMap<String, ([f32; 3], [f32; 3])>,
+    pub quests: BTreeMap<String, Vec<QuestObjectiveDef>>,
+    pub scenes: BTreeMap<String, (bool, Vec<SceneActorBinding>, Vec<ScenePhaseStep>)>,
+    pub active_scene: Option<ActiveSceneRuntime>,
+    pub foliage_patches: Vec<FoliagePatchDef>,
 }
 
 fn srgb_u8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
@@ -991,7 +1018,7 @@ impl SimWorld {
             None => return Err(format!("Cell '{cell_id}' not found in .opak archive")),
         };
 
-        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, mut placed_refs, root_linked_cells, root_origin_m) =
+        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, mut placed_refs, root_linked_cells, root_origin_m, mut foliage_patches) =
             match &cell_rec.data {
                 ResolvedRecordData::Cell {
                     display_name,
@@ -1005,6 +1032,7 @@ impl SimWorld {
                     placed_refs,
                     world_origin_m,
                     linked_cells,
+                    foliage_patches,
                     ..
                 } => (
                     display_name
@@ -1020,9 +1048,13 @@ impl SimWorld {
                     placed_refs.clone(),
                     linked_cells.clone(),
                     *world_origin_m,
+                    foliage_patches.clone(),
                 ),
                 _ => return Err(format!("Record '{cell_id}' is not a Cell")),
             };
+
+        let mut loaded_cells = BTreeMap::new();
+        loaded_cells.insert(cell_rec.editor_id.clone(), ([0.0, 0.0, 0.0], bounds_m));
 
         // Seamless multi-cell streaming: linked cells load eagerly into this
         // cell's frame, each translated by its `world_origin_m` relative to the
@@ -1050,6 +1082,8 @@ impl SimWorld {
                 world_origin_m: Some(origin),
                 linked_cells: next_links,
                 placed_refs: linked_refs,
+                bounds_m: linked_bounds,
+                foliage_patches: linked_foliage,
                 ..
             } = &linked_rec.data
             else {
@@ -1057,15 +1091,30 @@ impl SimWorld {
                     "Cell '{cell_id}' links '{linked_id}', which is not a Cell with a world_origin_m frame"
                 ));
             };
+            let rel_origin = [
+                origin[0] - root_origin[0],
+                origin[1] - root_origin[1],
+                origin[2] - root_origin[2],
+            ];
+            loaded_cells.insert(linked_id.clone(), (rel_origin, *linked_bounds));
             for pr in linked_refs {
                 placed_refs.push(PlacedRef {
                     position: [
-                        pr.position[0] + origin[0] - root_origin[0],
-                        pr.position[1] + origin[1] - root_origin[1],
-                        pr.position[2] + origin[2] - root_origin[2],
+                        pr.position[0] + rel_origin[0],
+                        pr.position[1] + rel_origin[1],
+                        pr.position[2] + rel_origin[2],
                     ],
                     ..pr.clone()
                 });
+            }
+            for fp in linked_foliage {
+                let mut offset_fp = fp.clone();
+                for inst in &mut offset_fp.instances {
+                    inst[0] += rel_origin[0];
+                    inst[1] += rel_origin[1];
+                    inst[2] += rel_origin[2];
+                }
+                foliage_patches.push(offset_fp);
             }
             frontier.extend(next_links.iter().cloned());
         }
@@ -1115,6 +1164,8 @@ impl SimWorld {
         let mut lights = Vec::new();
         let mut colliders = Vec::new();
         let mut particle_emitters = Vec::new();
+        let mut door_warps = BTreeMap::new();
+        let mut dialogue_topics = BTreeMap::new();
 
         let script_runtime = script_vm::ScriptRuntime::from_assets(&archive.payload.scripts)?;
         let make_sim_light = |id: String,
@@ -1174,11 +1225,19 @@ impl SimWorld {
             if pr.disabled {
                 continue;
             }
+            if let Some(warp) = &pr.door_warp {
+                door_warps.insert(pr.ref_id.clone(), warp.clone());
+            }
             let base_rec = archive
                 .lookup(&pr.base)
                 .ok_or_else(|| format!("Placed ref '{}' references missing base '{}'", pr.ref_id, pr.base))?;
             if base_rec.deleted {
                 return Err(format!("Placed ref '{}' references deleted base '{}'", pr.ref_id, pr.base));
+            }
+            if let ResolvedRecordData::Actor { mind, .. } = &base_rec.data {
+                if !mind.dialogue_topics.is_empty() {
+                    dialogue_topics.insert(pr.ref_id.clone(), mind.dialogue_topics.clone());
+                }
             }
 
             match &base_rec.data {
@@ -1808,9 +1867,26 @@ impl SimWorld {
         let mut behavior_actions = BTreeMap::new();
         let mut monster_recipes = BTreeMap::new();
         let mut substances = BTreeMap::new();
+        let mut quests = BTreeMap::new();
+        let mut scenes = BTreeMap::new();
         for rec in &archive.payload.records {
             if rec.deleted || rec.disabled {
                 continue;
+            }
+            if let ResolvedRecordData::Quest { objectives, .. } = &rec.data {
+                quests.insert(rec.editor_id.clone(), objectives.clone());
+            }
+            if let ResolvedRecordData::Scene {
+                interrupt_on_combat,
+                participants,
+                steps,
+                ..
+            } = &rec.data
+            {
+                scenes.insert(
+                    rec.editor_id.clone(),
+                    (*interrupt_on_combat, participants.clone(), steps.clone()),
+                );
             }
             if let ResolvedRecordData::Substance { definition, .. } = &rec.data {
                 substances.insert(rec.editor_id.clone(), definition.clone());
@@ -1967,6 +2043,17 @@ impl SimWorld {
             player_max_mp: 100.0,
             player_mp_regen_delay_s: 0.0,
             player_block_mitigation: 0.0,
+            door_warps,
+            dialogue_topics,
+            combat_actors: std::collections::BTreeSet::new(),
+            world_flags: std::collections::BTreeSet::new(),
+            completed_scenes: std::collections::BTreeSet::new(),
+            visited_topics: std::collections::BTreeSet::new(),
+            loaded_cells,
+            quests,
+            scenes,
+            active_scene: None,
+            foliage_patches,
         };
         let mut companions: Vec<MonsterRecipeDef> = world
             .monster_recipes
@@ -2592,6 +2679,179 @@ impl SimWorld {
         })
     }
 
+    pub fn set_actor_in_combat(&mut self, ref_id: &str, in_combat: bool) {
+        if in_combat {
+            self.combat_actors.insert(ref_id.to_string());
+        } else {
+            self.combat_actors.remove(ref_id);
+        }
+        if let Some(ent) = self.entities.iter_mut().find(|e| e.ref_id == ref_id) {
+            if in_combat {
+                ent.active_package_id = Some("in_combat".to_string());
+            } else if ent.active_package_id.as_deref() == Some("in_combat") {
+                ent.active_package_id = None;
+            }
+        }
+    }
+
+    pub fn promote_linked_cell_at_pos(&mut self, pos: [f32; 3]) -> Option<String> {
+        for (cid, (origin, bounds)) in &self.loaded_cells {
+            let hx = bounds[0] * 0.5;
+            let hz = bounds[2] * 0.5;
+            if (pos[0] - origin[0]).abs() <= hx && (pos[2] - origin[2]).abs() <= hz {
+                if self.cell.cell_editor_id != *cid {
+                    self.cell.cell_editor_id = cid.clone();
+                    return Some(cid.clone());
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    pub fn evaluate_quest_progress(
+        &self,
+        quest_id: &str,
+        inventory_counts: &BTreeMap<String, u32>,
+    ) -> Vec<(String, bool)> {
+        let Some(objs) = self.quests.get(quest_id) else {
+            return Vec::new();
+        };
+        objs.iter()
+            .map(|obj| {
+                let done = match &obj.condition {
+                    QuestCondition::FlagSet { flag } => self.world_flags.contains(flag),
+                    QuestCondition::HasItem { item_id, min_count } => {
+                        inventory_counts.get(item_id).copied().unwrap_or(0) >= *min_count
+                    }
+                    QuestCondition::InCell { cell_id } => self.cell.cell_editor_id == *cell_id,
+                    QuestCondition::ActorInCombat { actor_ref, in_combat } => {
+                        let active = self.combat_actors.contains(actor_ref)
+                            || self.entities.iter().any(|e| e.ref_id == *actor_ref && is_entity_in_combat(e));
+                        active == *in_combat
+                    }
+                    QuestCondition::SceneCompleted { scene_id } => self.completed_scenes.contains(scene_id),
+                    QuestCondition::TopicVisited { actor_ref, topic_id } => {
+                        self.visited_topics.contains(&(actor_ref.clone(), topic_id.clone()))
+                    }
+                };
+                (obj.id.clone(), done)
+            })
+            .collect()
+    }
+
+    pub fn trigger_scene(&mut self, scene_id: &str) -> bool {
+        let Some((_, participants, _)) = self.scenes.get(scene_id).cloned() else {
+            return false;
+        };
+        for p in &participants {
+            let _ = self.apply_intent(
+                &p.actor_ref,
+                ActorIntent::MoveTo {
+                    target: p.start_pos,
+                    run: false,
+                },
+            );
+        }
+        self.active_scene = Some(ActiveSceneRuntime {
+            scene_id: scene_id.to_string(),
+            phase_index: 0,
+            step_elapsed_s: 0.0,
+            arrived_at_start: false,
+        });
+        true
+    }
+
+    pub fn step_active_scene(&mut self, dt: f32) {
+        let Some(mut rt) = self.active_scene.clone() else {
+            return;
+        };
+        let Some((interrupt_on_combat, participants, steps)) = self.scenes.get(&rt.scene_id).cloned() else {
+            self.active_scene = None;
+            return;
+        };
+        if interrupt_on_combat && !self.combat_actors.is_empty() {
+            self.active_scene = None;
+            return;
+        }
+        if !rt.arrived_at_start {
+            let mut all_arrived = true;
+            for p in &participants {
+                if let Some(ent) = self.entities.iter().find(|e| e.ref_id == p.actor_ref) {
+                    let dist = (ent.position[0] - p.start_pos[0]).hypot(ent.position[2] - p.start_pos[2]);
+                    if dist > 0.35 {
+                        all_arrived = false;
+                        break;
+                    }
+                }
+            }
+            if !all_arrived {
+                self.active_scene = Some(rt);
+                return;
+            }
+            for p in &participants {
+                if let Some(ent) = self.entities.iter_mut().find(|e| e.ref_id == p.actor_ref) {
+                    ent.rotation_deg[1] = p.start_yaw_deg;
+                }
+            }
+            rt.arrived_at_start = true;
+            rt.step_elapsed_s = 0.0;
+        }
+
+        let phase_steps: Vec<&ScenePhaseStep> = steps.iter().filter(|s| s.phase == rt.phase_index).collect();
+        if phase_steps.is_empty() {
+            self.completed_scenes.insert(rt.scene_id.clone());
+            self.active_scene = None;
+            return;
+        }
+        let mut phase_dur = 0.1f32;
+        if rt.step_elapsed_s == 0.0 {
+            for s in &phase_steps {
+                match &s.action {
+                    SceneAction::MoveTo { target, run } => {
+                        let _ = self.apply_intent(&s.actor_ref, ActorIntent::MoveTo { target: *target, run: *run });
+                    }
+                    SceneAction::PlayAnim { posture, duration_s } => {
+                        if let Some(ent) = self.entities.iter_mut().find(|e| e.ref_id == s.actor_ref) {
+                            ent.posture = posture.clone();
+                        }
+                        phase_dur = phase_dur.max(*duration_s);
+                    }
+                    SceneAction::Speak { text, duration_s } => {
+                        let _ = self.apply_intent(&s.actor_ref, ActorIntent::Speak { text: text.clone() });
+                        phase_dur = phase_dur.max(*duration_s);
+                    }
+                    SceneAction::LookAt { target_id } => {
+                        let _ = self.apply_intent(&s.actor_ref, ActorIntent::LookAt { target_id: target_id.clone() });
+                    }
+                    SceneAction::Wait { duration_s } => {
+                        phase_dur = phase_dur.max(*duration_s);
+                    }
+                    SceneAction::SetFlag { flag } => {
+                        self.world_flags.insert(flag.clone());
+                    }
+                }
+            }
+        } else {
+            for s in &phase_steps {
+                match &s.action {
+                    SceneAction::PlayAnim { duration_s, .. }
+                    | SceneAction::Speak { duration_s, .. }
+                    | SceneAction::Wait { duration_s } => {
+                        phase_dur = phase_dur.max(*duration_s);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        rt.step_elapsed_s += dt.max(0.0);
+        if rt.step_elapsed_s >= phase_dur {
+            rt.phase_index += 1;
+            rt.step_elapsed_s = 0.0;
+        }
+        self.active_scene = Some(rt);
+    }
+
     pub fn snapshot(&self) -> WorldSnapshot {
         WorldSnapshot {
             tick: self.tick,
@@ -3044,7 +3304,7 @@ mod tests {
         assert_eq!(sebile.emissive_map, None, "eyes.emissive_map must not become entity default");
         assert_eq!(
             sebile.actor_parts["eyes"].emissive_map.as_deref(),
-            Some("textures/actors/sebile/violet_eye_e.png")
+            Some("textures/actors/humanoid/eye_violet_e.png")
         );
 
         let wings_mat = synthesize_part_material(&sebile.actor_parts["wings"], &world.elements, 294.15);
@@ -3082,5 +3342,77 @@ mod tests {
         assert!(ice.glint_density > 0.1);
 
         let _ = fs::remove_file(tmp_opak);
+    }
+
+    #[test]
+    fn quest_tracker_and_scene_playback_and_linked_cell_promotion() {
+        let (mut world, root) = test_world();
+        world.loaded_cells.insert(
+            "sanctuary:cell_courtyard".to_string(),
+            ([20.0, 0.0, 0.0], [16.0, 8.0, 16.0]),
+        );
+        let promoted = world.promote_linked_cell_at_pos([21.0, 0.0, 0.0]);
+        assert_eq!(promoted.as_deref(), Some("sanctuary:cell_courtyard"));
+
+        world.quests.insert(
+            "sanctuary:quest_intro".to_string(),
+            vec![
+                QuestObjectiveDef {
+                    id: "enter_court".to_string(),
+                    description: "Step into Courtyard".to_string(),
+                    condition: QuestCondition::InCell { cell_id: "sanctuary:cell_courtyard".to_string() },
+                    optional: false,
+                },
+                QuestObjectiveDef {
+                    id: "flag_greeted".to_string(),
+                    description: "Greet guide".to_string(),
+                    condition: QuestCondition::FlagSet { flag: "greeted_guide".to_string() },
+                    optional: false,
+                },
+                QuestObjectiveDef {
+                    id: "scene_done".to_string(),
+                    description: "Finish intro scene".to_string(),
+                    condition: QuestCondition::SceneCompleted { scene_id: "sanctuary:scene_intro".to_string() },
+                    optional: false,
+                },
+            ],
+        );
+
+        let start_pos = world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().position;
+        world.scenes.insert(
+            "sanctuary:scene_intro".to_string(),
+            (
+                true,
+                vec![SceneActorBinding {
+                    actor_ref: "sebile_01".to_string(),
+                    start_pos,
+                    start_yaw_deg: 45.0,
+                }],
+                vec![
+                    ScenePhaseStep {
+                        phase: 0,
+                        actor_ref: "sebile_01".to_string(),
+                        action: SceneAction::Speak {
+                            text: "Welcome to the hall.".to_string(),
+                            duration_s: 0.2,
+                        },
+                    },
+                    ScenePhaseStep {
+                        phase: 0,
+                        actor_ref: "sebile_01".to_string(),
+                        action: SceneAction::SetFlag { flag: "greeted_guide".to_string() },
+                    },
+                ],
+            ),
+        );
+
+        assert!(world.trigger_scene("sanctuary:scene_intro"));
+        for _ in 0..20 {
+            world.step_active_scene(0.05);
+        }
+        let inv = BTreeMap::new();
+        let progress = world.evaluate_quest_progress("sanctuary:quest_intro", &inv);
+        assert!(progress.iter().all(|(_, ok)| *ok), "all objectives should complete: {progress:?}");
+        let _ = fs::remove_dir_all(root);
     }
 }

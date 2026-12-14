@@ -803,6 +803,7 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
     plugin_entries, active_plugin_folder = list_loadorder_plugins(payload.get("plugins", []))
     active_plugin_id = _plugin_id_of(_primary_plugin_dir(active_plugin_folder) or (PLUGINS_DIR / active_plugin_folder))
     skel_def = load_skeleton_def(_resolve_vfs_file)
+    skeletons_by_path: dict[str, Any] = {"meshes/actors/humanoid/skeleton.glb": skel_def}
     records: list[dict[str, Any]] = []
     for r in payload.get("records", []):
         if r.get("deleted"):
@@ -811,6 +812,13 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         rtype = str(r.get("record_type") or "Item")
         src_info = src_map.get(eid, {})
         rec_data = r.get("data") or {}
+        if rtype == "Actor" and isinstance(rec_data.get("skeleton_path"), str):
+            spath = rec_data["skeleton_path"].strip()
+            if spath and spath not in skeletons_by_path:
+                try:
+                    skeletons_by_path[spath] = load_skeleton_def(_resolve_vfs_file, spath)
+                except FileNotFoundError:
+                    pass
         if rtype == "Animation" and not rec_data.get("tracks"):
             resolved_tracks = read_animation_form_tracks(r, _resolve_vfs_file, skel_def=skel_def)
             rec_data = {**rec_data, "tracks": resolved_tracks["tracks"]}
@@ -834,6 +842,7 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         "scripts": payload.get("scripts", []),
         "body_morphs": _body_morphs_for_records(records),
         "skeleton": skel_def,
+        "skeletons": skeletons_by_path,
         "vfs_assets": payload.get("vfs_assets", []),
         "game": game_status_dict(),
     }
@@ -1476,11 +1485,12 @@ def oasis_vfs_file(virtual_path: str):
     if disk_path is None:
         return jsonify({"ok": False, "error": f"VFS asset '{virtual_path}' not found"}), 404
     suffix = disk_path.suffix.lower()
+    no_store = {"Cache-Control": "no-store, no-cache, must-revalidate"}
     if suffix == ".glb":
-        return Response(disk_path.read_bytes(), status=200, mimetype="model/gltf-binary")
+        return Response(disk_path.read_bytes(), status=200, mimetype="model/gltf-binary", headers=no_store)
     if suffix == ".png":
-        return Response(disk_path.read_bytes(), status=200, mimetype="image/png")
-    return Response(disk_path.read_text(encoding="utf-8"), status=200, mimetype="text/plain; charset=utf-8")
+        return Response(disk_path.read_bytes(), status=200, mimetype="image/png", headers=no_store)
+    return Response(disk_path.read_text(encoding="utf-8"), status=200, mimetype="text/plain; charset=utf-8", headers=no_store)
 
 
 _ALLOWED_CREATE_TYPES = {
@@ -1505,6 +1515,8 @@ _ALLOWED_CREATE_TYPES = {
     "Map",
     "Article",
     "Board",
+    "Quest",
+    "Scene",
 }
 
 
