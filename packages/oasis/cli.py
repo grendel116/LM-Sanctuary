@@ -491,7 +491,7 @@ def _build_parser() -> argparse.ArgumentParser:
     for name in ("headless-smoke", "headless_smoke"):
         sp = sub.add_parser(name)
         sp.add_argument("--cell", default="sanctuary:cell_sanctuary_pool")
-        sp.add_argument("--ticks", type=int, default=60)
+        sp.add_argument("--ticks", "--frames", dest="ticks", type=int, default=60)
 
     for name in ("run-blender-script", "run_blender_script"):
         sp = sub.add_parser(name)

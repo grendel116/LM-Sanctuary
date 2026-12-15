@@ -992,7 +992,7 @@ test('renderLiveToolLogs renders red and green diff lines for file_editor edits'
   }
 });
 
-test('MessageRow summarizes oasis.cli commands, ls flag paths, bounded file_editor views, and oasis_body traces cleanly', () => {
+test('MessageRow summarizes oasis.cli commands, ls flag paths, bounded file_editor views, and oasis_engine argv traces cleanly', () => {
   assert.equal(
     summarizeTerminalCommand('.venv/Scripts/python.exe -m oasis.cli inspect --form core:item_pillar'),
     'oasis inspect core:item_pillar'
@@ -1016,14 +1016,23 @@ test('MessageRow summarizes oasis.cli commands, ls flag paths, bounded file_edit
   assert.equal(boundedRead.target, 'runner.py');
   assert.equal(boundedRead.suffix, ' #L1-80');
 
-  const bodyDesc = formatToolLogDescriptor({
-    name: 'oasis_body',
-    status: 'done',
-    args: { command: 'act', actor_id: 'sebile_01', intent_action: 'wade_in_pool' },
+  const smokeDesc = formatToolLogDescriptor({
+    name: 'sebile:oasis_engine',
+    status: 'running',
+    args: { argv: ['headless-smoke', '--frames', '60'] },
+    response: '',
+  }, { live: true });
+  assert.equal(smokeDesc.action, 'Oasis');
+  assert.equal(smokeDesc.target, 'oasis smoke test');
+
+  const doneSmokeDesc = formatToolLogDescriptor({
+    name: 'sebile:oasis_engine',
+    status: 'completed',
+    args: { argv: ['inspect', '--form', 'core:item_pillar'] },
     response: '{"ok":true}',
   });
-  assert.equal(bodyDesc.action, 'Embodied');
-  assert.equal(bodyDesc.target, 'wade_in_pool (sebile_01)');
+  assert.equal(doneSmokeDesc.action, 'Analyzed');
+  assert.equal(doneSmokeDesc.target, 'inspect core:item_pillar');
 });
 
 test('formatHarnessModelLabel strips filesystem paths and weight extensions while keeping Cloud provider prefixes', () => {

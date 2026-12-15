@@ -537,6 +537,31 @@ def list_v1_models(force_refresh: bool = False, timeout: float = 5.0) -> dict[st
         return {"ok": False, "provider": provider, "base_url": base, "models": [], "error": f"{type(exc).__name__}: {exc}"}
 
 
+def _lookup_cached_model_entry(
+    cached_models: dict[str, dict[str, Any]] | None,
+    model_id: str,
+    provider: str = "",
+) -> dict[str, Any]:
+    if not cached_models or not model_id:
+        return {}
+    clean = model_id.strip()
+    if clean in cached_models:
+        return cached_models[clean]
+    bare = clean.split("/", 1)[-1] if "/" in clean else clean
+    if bare in cached_models:
+        return cached_models[bare]
+    if provider and f"{provider}/{bare}" in cached_models:
+        return cached_models[f"{provider}/{bare}"]
+    low_clean = clean.lower()
+    low_bare = bare.lower()
+    for key, val in cached_models.items():
+        k_low = key.lower()
+        k_bare = k_low.split("/", 1)[-1] if "/" in k_low else k_low
+        if k_low == low_clean or k_bare == low_bare:
+            return val
+    return {}
+
+
 def get_v1_model_info(model: str) -> dict[str, Any]:
     """Return context_tokens, max_output_tokens, output_uncapped, and supports_reasoning_effort via `/v1/models` + `/v1/pricing`."""
     cfg = get_v1_settings()
@@ -596,7 +621,7 @@ def get_v1_model_info(model: str) -> dict[str, Any]:
             _MODEL_INFO_CACHE[base] = fetched
             cached_models = fetched
 
-    entry = (cached_models or {}).get(model_id) or {}
+    entry = _lookup_cached_model_entry(cached_models, model_id, cfg["provider"])
     ctx_tokens = (
         cfg["context_tokens"]
         if cfg["context_tokens_explicit"]
@@ -1492,7 +1517,7 @@ def chat_completion_step(
                 headers=_auth_headers(eff_key),
                 json=payload,
                 stream=True,
-                timeout=(15.0, max(30.0, float(timeout))),
+                timeout=(30.0, max(60.0, float(timeout))),
             )
             _check_quota_or_budget(resp, eff_key)
             if resp.status_code != 200:

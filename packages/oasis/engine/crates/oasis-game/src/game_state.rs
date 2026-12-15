@@ -161,7 +161,7 @@ pub struct SpellDef {
     pub effects: Vec<oasis_core::records::EffectEntry>,
 }
 
-pub const FORCE_PULSE_SPELL_ID: &str = "core:force_pulse";
+pub const FORCE_PULSE_SPELL_ID: &str = "sanctuary:force_pulse";
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -864,9 +864,6 @@ impl LoadedAssets {
                 );
             }
         }
-        if !spells.contains_key(FORCE_PULSE_SPELL_ID) {
-            return Err(format!("Spell form '{FORCE_PULSE_SPELL_ID}' missing from compiled world pack"));
-        }
         if body_physics_count > 1 {
             return Err(format!(
                 "Multiple Physics forms found ({body_physics_count}); exactly one must exist"
@@ -1367,7 +1364,7 @@ impl GameSession {
         let has_sanctuary_kit = assets.consumables.contains_key("core:item_potion_health")
             || world.cell.cell_editor_id.starts_with("sanctuary:");
         let mut tween_ui = crate::tween_ui::TweenUiState::default();
-        if has_sanctuary_kit {
+        if has_sanctuary_kit && assets.spells.contains_key(FORCE_PULSE_SPELL_ID) {
             tween_ui.quick_slots[0] = Some(crate::tween_ui::QuickBinding::SpellForcePulse {
                 hand: EquipHand::Right,
             });
@@ -1458,7 +1455,11 @@ impl GameSession {
             },
             active_stat_bonuses: Vec::new(),
             known_spells: if has_sanctuary_kit {
-                vec![FORCE_PULSE_SPELL_ID.to_string()]
+                if assets.spells.contains_key(FORCE_PULSE_SPELL_ID) {
+                    vec![FORCE_PULSE_SPELL_ID.to_string()]
+                } else {
+                    Vec::new()
+                }
             } else {
                 Vec::new()
             },
@@ -3420,7 +3421,10 @@ impl GameSession {
             }
 
             if let Some(hand) = fire_spell_hand {
-                let spell = self.assets.spells[FORCE_PULSE_SPELL_ID].clone();
+                let Some(spell) = self.assets.spells.get(FORCE_PULSE_SPELL_ID).cloned() else {
+                    self.status_flash = Some(("Spell unavailable".to_string(), 1.1));
+                    return;
+                };
                 if !self.world.try_spend_magic(spell.magicka_cost) {
                     self.status_flash = Some(("Not enough Magic".to_string(), 1.1));
                 } else {
@@ -5824,7 +5828,7 @@ mod tests {
 
         // 3. Spell book teaches player and destroys the book on use
         assert!(sess.use_consumable_on_player("core:item_spellbook_mend").is_ok());
-        assert!(sess.known_spells.iter().any(|s| s == "core:sanctuary_mend"));
+        assert!(sess.known_spells.iter().any(|s| s == "sanctuary:sanctuary_mend"));
         assert!(!sess.consumable_inventory.contains_key("core:item_spellbook_mend"));
         let _ = std::fs::remove_file(tmp_opak);
     }

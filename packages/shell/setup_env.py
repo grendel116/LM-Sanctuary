@@ -164,13 +164,15 @@ def detect_gpu_vendor() -> str:
 
 def ensure_directories_and_env() -> None:
     """Creates required runtime directories and seeds .env from .env.example if missing."""
+    from shell.paths import SANCTUARY_LOGS_DIR
+
     required_dirs = [
         SANCTUARY_DATA_DIR / "models" / "llm",
         SANCTUARY_DATA_DIR / "models" / "checkpoints",
         SANCTUARY_DATA_DIR / "models" / "loras",
         SANCTUARY_DATA_DIR / "models" / "vae",
         SANCTUARY_DATA_DIR / "models" / "ultralytics" / "bbox",
-        SANCTUARY_DATA_DIR / "logs",
+        SANCTUARY_LOGS_DIR,
         SANCTUARY_DATA_DIR / "certs",
     ]
     for d in required_dirs:

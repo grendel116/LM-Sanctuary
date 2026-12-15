@@ -348,6 +348,7 @@ export function openKnowledgeModal({
   async function renderJournalsTab(epoch = tabEpoch) {
     const jData = await fetchProgramJournals(programId, sessionId).catch(() => ({
       journals: [],
+      coding_notes: [],
       recent_chapters: [],
       epic_chronicle: '',
     }));
@@ -356,6 +357,7 @@ export function openKnowledgeModal({
     let rawEpic = (jData.epic_chronicle || '').trim();
     const recentChapters = [...(jData.recent_chapters || [])];
     const journals = jData.journals || [];
+    const codingNotes = jData.coding_notes || [];
 
     const wrap = doc.createElement('div');
     wrap.className = 'classic-cards-stack';
@@ -603,7 +605,66 @@ export function openKnowledgeModal({
     logSection.className = 'classic-section-divider';
     logSection.append(logHeader, logList);
 
-    wrap.append(epicSection, chapSection, logSection);
+    // 4. Coding Notes
+    const notesHeader = doc.createElement('div');
+    notesHeader.className = 'modal-section-header';
+    notesHeader.textContent = 'Coding Notes';
+    const notesList = doc.createElement('div');
+    notesList.className = 'classic-cards-stack';
+
+    if (codingNotes.length === 0) {
+      const empty = doc.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'No coding notes saved for this program yet.';
+      notesList.appendChild(empty);
+    } else {
+      for (const note of codingNotes) {
+        const row = doc.createElement('div');
+        row.className = 'list-entry-row';
+        const h = doc.createElement('div');
+        h.className = 'list-entry-header';
+        const kps = doc.createElement('span');
+        kps.style.color = 'var(--primary-accent)';
+        kps.style.fontWeight = '600';
+        kps.textContent = Array.isArray(note.keyphrases) && note.keyphrases.length
+          ? note.keyphrases.join(', ')
+          : 'coding note';
+        const delB = doc.createElement('button');
+        delB.type = 'button';
+        delB.className = 'action-icon-btn';
+        delB.title = 'Delete Coding Note';
+        delB.innerHTML = TRASH_SVG;
+        delB.addEventListener('click', () => {
+          showConfirm(
+            'Delete Coding Note',
+            'Permanently delete this coding note?',
+            async () => {
+              try {
+                const res = await deleteProgramJournalEntry(note.id, programId);
+                if (res?.error) throw new Error(res.error);
+                await loadTab();
+              } catch (err) {
+                showAlert('Delete Failed', err?.message || 'Could not delete coding note.');
+              }
+            }
+          );
+        });
+        h.append(kps, delB);
+
+        const bodyEl = doc.createElement('div');
+        bodyEl.className = 'list-entry-content';
+        bodyEl.style.whiteSpace = 'pre-wrap';
+        bodyEl.textContent = note.content || '';
+        row.append(h, bodyEl);
+        notesList.appendChild(row);
+      }
+    }
+
+    const notesSection = doc.createElement('div');
+    notesSection.className = 'classic-section-divider';
+    notesSection.append(notesHeader, notesList);
+
+    wrap.append(epicSection, chapSection, logSection, notesSection);
     bodyHost.replaceChildren(wrap);
   }
 

@@ -10,7 +10,7 @@ data:
   - 1.35
   - 0.14
   scripts:
-  - id: core:equip_weapon
+  - id: sanctuary:equip_weapon
     params:
       attach_offset:
       - 0.0

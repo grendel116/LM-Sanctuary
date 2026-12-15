@@ -175,7 +175,7 @@ class OasisBuilderRoutesTests(unittest.TestCase):
         ids = {s["header"]["id"] for s in data["scripts"]}
         self.assertIn("sanctuary:sebile_mind", ids)
         self.assertIn("core:light_candle", ids)
-        self.assertIn("core:force_pulse", ids)
+        self.assertIn("sanctuary:force_pulse", ids)
 
         act, spk = _parse_slm_json_response(
             '{"action": "dance", "speech": "Gladly! Let us dance by the water."}',

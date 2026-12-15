@@ -37,6 +37,20 @@ CORE_TOOL_NAMES: tuple[str, ...] = (
     "search_code",
 )
 
+CODING_GATED_TOOL_NAMES: frozenset[str] = frozenset({
+    "read_file",
+    "write_file",
+    "apply_patch",
+    "run_command",
+    "search_code",
+    "spawn_subagent",
+    "forge_pack",
+    "oasis_engine",
+    "update_plan_step",
+    "add_coding_note",
+    "end_coding",
+})
+
 _TOOL_GROUP_ALIASES: dict[str, tuple[str, ...]] = {
     "file_editor": ("read_file", "write_file", "apply_patch"),
     "grep": ("search_code",),
@@ -93,6 +107,17 @@ class ToolContext:
     extra_read_roots: tuple[Path, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     timeout_s: float = 60.0
+    coding_gated: bool = False
+    coding_active: bool = False
+    coding_ended: bool = False
+    coding_goal: str = ""
+    end_coding_summary: str = ""
+    model_name: str = ""
+    context_window_tokens: int = 0
+    compaction_limit_tokens: int = 0
+    context_used_tokens: int = 0
+    effective_token_budget: int = 0
+    allowed_tools: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         self.workdir = Path(self.workdir).expanduser().resolve()
@@ -948,11 +973,22 @@ def update_plan_step(step: int, status: str, note: str = "") -> str:
         return "Error: step must be an integer."
 
     lock_ctx = runner._lock if hasattr(runner, "_lock") else nullcontext()
+    active_intent = ""
     with lock_ctx:
         meta = runner._get_memory_meta(sess_id)
         res = update_step_status(meta, step_int, str(status or ""), str(note or ""))
-        if not res.startswith("Error:") and hasattr(runner, "_save_session_to_disk"):
-            runner._save_session_to_disk(sess_id)
+        if not res.startswith("Error:"):
+            active_intent = str(((meta.get("coding_state") or {}).get("intent")) or "").strip()
+            if hasattr(runner, "_save_session_to_disk"):
+                runner._save_session_to_disk(sess_id)
+    if not res.startswith("Error:") and sess_id:
+        try:
+            with tools_mod.session_tool_calls_lock:
+                st = tools_mod.session_harness_states.setdefault(sess_id, {})
+                if active_intent:
+                    st["intent"] = active_intent[:120]
+        except Exception:
+            pass
     return res
 
 
@@ -1071,17 +1107,33 @@ def list_registered_tools(*, domain: str | None = None) -> list[ToolSpec]:
     return specs
 
 
+def _filter_gated_tool_names(
+    names: list[str],
+    *,
+    coding_gated: bool = False,
+    coding_active: bool = False,
+) -> list[str]:
+    if not coding_gated:
+        return names
+    if coding_active:
+        return [n for n in names if n != "start_coding"]
+    return [n for n in names if n not in CODING_GATED_TOOL_NAMES]
+
+
 def resolve_allowed_tool_names(
     allowed_tools: Sequence[str] | None = None,
     *,
     read_only: bool = False,
+    coding_gated: bool = False,
+    coding_active: bool = False,
 ) -> list[str]:
     """Expand alias groups (`file_editor`, `grep`, `glob`, `terminal`, etc.) into canonical tool names."""
     ensure_extensions_loaded()
     with _TOOL_LOCK:
         if allowed_tools is None or any(str(n or "").strip() == "*" for n in allowed_tools):
             specs = list(_TOOLS.values())
-            return [s.name for s in specs if not (read_only and s.is_mutating)]
+            base = [s.name for s in specs if not (read_only and s.is_mutating)]
+            return _filter_gated_tool_names(base, coding_gated=coding_gated, coding_active=coding_active)
 
         resolved: list[str] = []
         seen: set[str] = set()
@@ -1100,16 +1152,23 @@ def resolve_allowed_tool_names(
                 if spec.name not in seen:
                     seen.add(spec.name)
                     resolved.append(spec.name)
-        return resolved
+        return _filter_gated_tool_names(resolved, coding_gated=coding_gated, coding_active=coding_active)
 
 
 def get_tool_schemas(
     allowed_tools: Sequence[str] | None = None,
     *,
     read_only: bool = False,
+    coding_gated: bool = False,
+    coding_active: bool = False,
 ) -> list[dict[str, Any]]:
     """Return OpenAI-compatible JSON schemas for `allowed_tools` (or all registered tools if None)."""
-    names = resolve_allowed_tool_names(allowed_tools, read_only=read_only)
+    names = resolve_allowed_tool_names(
+        allowed_tools,
+        read_only=read_only,
+        coding_gated=coding_gated,
+        coding_active=coding_active,
+    )
     with _TOOL_LOCK:
         return [_TOOLS[n].to_openai_schema() for n in names if n in _TOOLS]
 
@@ -1139,6 +1198,15 @@ def execute_tool(
             if not catch_errors:
                 raise PermissionError(msg)
             return msg
+
+    if ctx.coding_gated and not ctx.coding_active and spec.name in CODING_GATED_TOOL_NAMES:
+        msg = (
+            f"Error: Tool '{spec.name}' is locked outside an active coding session. "
+            "Call 'start_coding' first to unlock workspace coding tools."
+        )
+        if not catch_errors:
+            raise PermissionError(msg)
+        return msg
 
     if ctx.read_only and spec.is_mutating:
         msg = f"Error: Tool '{spec.name}' is disabled in read-only mode."
@@ -1238,7 +1306,7 @@ def _exec_search_code(args: dict[str, Any], ctx: ToolContext) -> str:
         max_results=int(args.get("max_results") or 50),
         scratch_dir=ctx.effective_scratch_dir,
         extra_read_roots=ctx.extra_read_roots,
-        timeout_s=min(float(ctx.timeout_s), 15.0),
+        timeout_s=min(float(ctx.timeout_s), 30.0),
     )
 
 
@@ -1263,53 +1331,216 @@ def _exec_spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
             payload = None
     if payload is None:
         base_tools = ["read_file", "search_code"] if child_ro else ["read_file", "write_file", "apply_patch", "run_command", "search_code"]
-        payload = ProgramPayload(id=prog_id, name=prog_id, persona_prompt="Complete the delegated subtask concisely using narrow reads and single-line commands. Return a brief factual result.", allowed_tools=base_tools, max_iterations=max_iters, token_budget=24_000)
+        payload = ProgramPayload(id=prog_id, name=prog_id, persona_prompt="Complete the delegated subtask concisely using narrow reads and single-line commands. Return a brief factual result.", allowed_tools=base_tools, max_iterations=max_iters, token_budget=0)
     else:
         child_tools = [t for t in payload.allowed_tools if t != "spawn_subagent"] or None
-        payload = ProgramPayload(id=payload.id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, max_iterations=min(payload.max_iterations, max_iters), token_budget=min(payload.token_budget, 24_000), metadata=payload.metadata)
+        payload = ProgramPayload(id=payload.id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, max_iterations=min(payload.max_iterations, max_iters), token_budget=payload.token_budget, metadata=payload.metadata)
     res = run_program(payload, task, ctx.workdir, session_id=f"{ctx.session_id}:sub", read_only=child_ro, scratch_dir=ctx.effective_scratch_dir, timeout=ctx.timeout_s)
     return json.dumps({"ok": res.ok, "status": res.status, "n_calls": len(res.tool_calls), "edited": list(res.edited_files), "summary": (res.content or res.error or "")[:1500]}, separators=(",", ":"), ensure_ascii=False)
 
 
+def _resolve_ctx_window_snapshot(ctx: ToolContext) -> tuple[int, int, int, int]:
+    ctx_win = int(ctx.context_window_tokens or 0)
+    if ctx_win <= 0:
+        try:
+            from shell import v1_client
+
+            if ctx.model_name and v1_client.is_v1_enabled(require_coop_extensions=False):
+                ctx_win = int(v1_client.get_v1_model_info(ctx.model_name).get("context_tokens") or 0)
+        except Exception:
+            ctx_win = 0
+    if ctx_win <= 0:
+        raw_local = (os.getenv("LOCAL_CONTEXT") or "16384").strip()
+        ctx_win = int(raw_local) if raw_local.isdigit() else 16384
+
+    comp_limit = int(ctx.compaction_limit_tokens or 0)
+    if comp_limit <= 0:
+        span = min(1.0, max(0.0, (ctx_win - 16_384) / float(262_144 - 16_384)))
+        frac = 0.82 if ctx_win >= 524_288 else (0.72 + (0.09 * span))
+        comp_limit = max(2_048, int(ctx_win * frac))
+    eff_budget = int(ctx.effective_token_budget or 0)
+    if eff_budget <= 0:
+        eff_budget = max(65_536, int(comp_limit * 16 * 0.65))
+    used = max(0, int(ctx.context_used_tokens or 0))
+    return ctx_win, comp_limit, used, eff_budget
+
+
 def _exec_start_coding(args: dict[str, Any], ctx: ToolContext) -> str:
+    from sebile.artifacts import (
+        active_plan_step_summary,
+        format_plan_checklist,
+        has_active_plan,
+        record_intent_step,
+    )
+
     goal = str(args.get("goal") or "").strip()
+    already_active = bool(ctx.coding_active)
+    ctx.coding_active = True
+    ctx.coding_ended = False
+
+    plan_progress = ""
+    active_step_idx = 0
+    active_step_title = ""
     try:
         from sanctuary.tools import tools as _tmod
+
+        runner = _tmod.current_runner.get()
+        sess_id = _tmod.current_session_id.get() or ctx.session_id
+        if runner is not None and hasattr(runner, "_get_memory_meta"):
+            lock_ctx = runner._lock if hasattr(runner, "_lock") else nullcontext()
+            with lock_ctx:
+                meta = runner._get_memory_meta(sess_id)
+                if has_active_plan(meta):
+                    cs = meta.get("coding_state") or {}
+                    plan_progress = format_plan_checklist(cs)
+                    active_step_idx, active_step_title = active_plan_step_summary(meta)
+                    if not goal and active_step_title:
+                        goal = f"Step {active_step_idx}: {active_step_title}"
+                if goal:
+                    record_intent_step(meta, goal)
+                    if hasattr(runner, "_save_session_to_disk"):
+                        runner._save_session_to_disk(sess_id)
+    except Exception:
+        pass
+
+    if goal:
+        ctx.coding_goal = goal
+
+    ctx_win, comp_limit, used_toks, eff_budget = _resolve_ctx_window_snapshot(ctx)
+    rem_toks = max(0, comp_limit - used_toks)
+    pct_used = min(100, int((used_toks / float(comp_limit)) * 100)) if comp_limit > 0 else 0
+
+    try:
+        from sanctuary.tools import tools as _tmod
+
         with _tmod.session_tool_calls_lock:
             st = _tmod.session_harness_states.setdefault(ctx.session_id, {})
             st["phase"] = "coding"
             st["coding_active"] = True
             st["coding_exited"] = False
+            st["coding_ended"] = False
+            st["context_window_tokens"] = ctx_win
+            st["compaction_limit_tokens"] = comp_limit
+            st["effective_token_budget"] = eff_budget
             if goal:
                 st["intent"] = goal[:120]
     except Exception:
         pass
-    return json.dumps({"ok": True, "phase": "coding", "goal": goal}, ensure_ascii=False)
+
+    unlocked = [
+        name
+        for name in resolve_allowed_tool_names(
+            ctx.allowed_tools,
+            read_only=ctx.read_only,
+            coding_gated=True,
+            coding_active=True,
+        )
+        if name in CODING_GATED_TOOL_NAMES or name == "query_coding_notes"
+    ]
+
+    note_query = f"{goal} {active_step_title}".strip()
+    recalled_notes: list[dict[str, Any]] = []
+    try:
+        from sanctuary.tools.journals import match_coding_notes
+
+        hits = match_coding_notes(note_query, program_id=ctx.program_id, limit=3, fallback_recent=True)
+        for h in hits:
+            recalled_notes.append({
+                "id": h.get("id", ""),
+                "keyphrases": list(h.get("keyphrases") or ()),
+                "content": h.get("content", ""),
+            })
+    except Exception:
+        recalled_notes = []
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "phase": "coding",
+        "goal": goal,
+        "intent": goal,
+        "already_active": already_active,
+        "context_window_tokens": ctx_win,
+        "compaction_limit_tokens": comp_limit,
+        "effective_token_budget": eff_budget,
+        "tokens_used": used_toks,
+        "tokens_remaining_before_compaction": rem_toks,
+        "compaction_percent_used": pct_used,
+        "unlocked_tools": unlocked,
+    }
+    if ctx.model_name:
+        payload["model"] = ctx.model_name
+    if plan_progress:
+        payload["active_plan"] = {
+            "progress": plan_progress,
+            "current_step": active_step_idx,
+            "current_step_title": active_step_title,
+        }
+    if recalled_notes:
+        payload["recalled_coding_notes"] = recalled_notes
+    if already_active:
+        payload["notice"] = "Coding session is already active; do not call start_coding again until after end_coding."
+    else:
+        payload["guidance"] = (
+            "Coding tools unlocked. Free-text output during the coding phase is suppressed unless recorded in your "
+            "coding diary via add_coding_note (integrated directly with your /plan ledger and active intent). "
+            "Context warnings fire at 40%, 60%, and 80% of compaction_limit_tokens—store essential findings in "
+            "add_coding_note and call end_coding(summary=...) when finished."
+        )
+    return json.dumps(payload, ensure_ascii=False)
 
 
-def _exec_exit_coding(args: dict[str, Any], ctx: ToolContext) -> str:
+def _exec_end_coding(args: dict[str, Any], ctx: ToolContext) -> str:
+    from sebile.artifacts import _append_ledger
+
     summary = str(args.get("summary") or "").strip()
+    ctx.coding_active = False
+    ctx.coding_ended = True
+    if summary:
+        ctx.end_coding_summary = summary
     try:
         from sanctuary.tools import tools as _tmod
+
+        runner = _tmod.current_runner.get()
+        sess_id = _tmod.current_session_id.get() or ctx.session_id
+        if summary and runner is not None and hasattr(runner, "_get_memory_meta"):
+            lock_ctx = runner._lock if hasattr(runner, "_lock") else nullcontext()
+            with lock_ctx:
+                meta = runner._get_memory_meta(sess_id)
+                cs = meta.setdefault("coding_state", {})
+                _append_ledger(cs, f"Completed ({ctx.coding_goal or 'coding'}): {summary[:140]}")
+                if hasattr(runner, "_save_session_to_disk"):
+                    runner._save_session_to_disk(sess_id)
         with _tmod.session_tool_calls_lock:
             st = _tmod.session_harness_states.setdefault(ctx.session_id, {})
             st["phase"] = "reporting"
             st["coding_active"] = False
             st["coding_exited"] = True
+            st["coding_ended"] = True
     except Exception:
         pass
-    return json.dumps({"ok": True, "phase": "reporting", "exited": True, "summary": summary}, ensure_ascii=False)
+    return json.dumps(
+        {
+            "ok": True,
+            "phase": "reporting",
+            "ended": True,
+            "exited": True,
+            "tools_locked": True,
+            "intent": ctx.coding_goal,
+            "summary": summary,
+        },
+        ensure_ascii=False,
+    )
 
 
 def _build_core_tool_specs() -> list[ToolSpec]:
     return [
         ToolSpec(
             name="start_coding",
-            description="Signal the start of the coding phase before modifying workspace files or running build/test commands.",
+            description="Start a formal coding session to unlock workspace file/search/command/Oasis tools and inspect your model context window & compaction budget.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "goal": {"type": "string", "description": "Optional brief description of the coding task."},
+                    "goal": {"type": "string", "description": "Brief description of the coding objective."},
                 },
                 "additionalProperties": False,
             },
@@ -1318,18 +1549,19 @@ def _build_core_tool_specs() -> list[ToolSpec]:
             is_mutating=False,
         ),
         ToolSpec(
-            name="exit_coding",
-            description="Signal the end of the coding phase once edits and verification are finished so the final response can be reported.",
+            name="end_coding",
+            description="End the active coding session once edits and verification are complete, relocking workspace coding tools so the final response can be reported.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "summary": {"type": "string", "description": "Optional concise technical summary of completed work, changed files, verification, and remaining items."},
+                    "summary": {"type": "string", "description": "Concise technical summary of completed work, changed files, verification, and remaining items."},
                 },
                 "additionalProperties": False,
             },
-            executor=_exec_exit_coding,
+            executor=_exec_end_coding,
             domain="core",
             is_mutating=False,
+            aliases=("exit_coding",),
         ),
         ToolSpec(
             name="read_file",
@@ -1474,6 +1706,65 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         lines = [f"- [{h.get('id', '?')}] ({', '.join(h.get('keyphrases') or ())}): {h.get('content', '')}" for h in hits]
         return "\n".join(lines)
 
+    def _add_coding_note(args: dict[str, Any], ctx: ToolContext) -> str:
+        from sanctuary.tools import tools as _tmod
+        from sanctuary.tools.journals import add_coding_note
+        from sebile.artifacts import _append_ledger, active_plan_step_summary, has_active_plan
+
+        raw_kps = str(args["keyphrases"])
+        raw_content = str(args["content"])
+        extra_kps: list[str] = []
+        active_intent = ctx.coding_goal
+        active_step_label = ""
+        try:
+            runner = _tmod.current_runner.get()
+            sess_id = _tmod.current_session_id.get() or ctx.session_id
+            if not active_intent:
+                with _tmod.session_tool_calls_lock:
+                    active_intent = str((_tmod.session_harness_states.get(sess_id) or {}).get("intent") or "").strip()
+            if runner is not None and hasattr(runner, "_get_memory_meta"):
+                lock_ctx = runner._lock if hasattr(runner, "_lock") else nullcontext()
+                with lock_ctx:
+                    meta = runner._get_memory_meta(sess_id)
+                    cs = meta.setdefault("coding_state", {})
+                    if not active_intent:
+                        active_intent = str(cs.get("intent") or "").strip()
+                    if has_active_plan(meta):
+                        s_idx, s_title = active_plan_step_summary(meta)
+                        if s_idx > 0:
+                            active_step_label = f"plan_step_{s_idx}"
+                            extra_kps.append(active_step_label)
+                            if s_title:
+                                extra_kps.append(s_title[:48])
+                    if active_intent:
+                        extra_kps.append(active_intent[:48])
+                    ledger_prefix = f"Note ({active_step_label or active_intent[:36]}): " if (active_step_label or active_intent) else "Note: "
+                    _append_ledger(cs, f"{ledger_prefix}{raw_content[:140]}")
+                    if hasattr(runner, "_save_session_to_disk"):
+                        runner._save_session_to_disk(sess_id)
+        except Exception:
+            pass
+
+        merged_kps = raw_kps
+        if extra_kps:
+            existing_low = {k.strip().lower() for k in raw_kps.split(",") if k.strip()}
+            additions = [k for k in extra_kps if k.strip().lower() not in existing_low]
+            if additions:
+                merged_kps = f"{raw_kps}, {', '.join(additions)}" if raw_kps.strip() else ", ".join(additions)
+
+        entry = add_coding_note(merged_kps, raw_content, program_id=ctx.program_id)
+        return f"Saved Codex coding note '{entry.get('id')}': {entry.get('content')}"
+
+    def _query_coding_notes(args: dict[str, Any], ctx: ToolContext) -> str:
+        from sanctuary.tools.journals import get_coding_notes, match_coding_notes
+
+        q = str(args.get("query") or "").strip()
+        hits = match_coding_notes(q, program_id=ctx.program_id) if q else get_coding_notes(ctx.program_id)
+        if not hits:
+            return f"No matching coding notes for program '{ctx.program_id}'."
+        lines = [f"- [{h.get('id', '?')}] ({', '.join(h.get('keyphrases') or ())}): {h.get('content', '')}" for h in hits]
+        return "\n".join(lines)
+
     def _query_lorebook(args: dict[str, Any], ctx: ToolContext) -> str:
         import sanctuary.variables.settings as vs
         from sanctuary.tools.lorebook import get_active_lore, list_lorebooks
@@ -1613,6 +1904,36 @@ def register_sanctuary_tools() -> list[ToolSpec]:
                 "additionalProperties": False,
             },
             executor=_query_journals,
+            domain="sanctuary",
+            is_mutating=False,
+        ),
+        ToolSpec(
+            name="add_coding_note",
+            description="Persist essential technical findings, file paths, root causes, or WIP invariants into encrypted Codex coding notes so they survive context compaction.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "keyphrases": {"type": "string", "description": "Comma-separated file paths, symbols, or technical keywords."},
+                    "content": {"type": "string", "description": "Concise technical note (<= 800 chars)."},
+                },
+                "required": ["keyphrases", "content"],
+                "additionalProperties": False,
+            },
+            executor=_add_coding_note,
+            domain="sanctuary",
+            is_mutating=False,
+        ),
+        ToolSpec(
+            name="query_coding_notes",
+            description="Search or list encrypted Codex coding notes for the active Program.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Optional file path, symbol, or topic query; omit to list all coding notes."},
+                },
+                "additionalProperties": False,
+            },
+            executor=_query_coding_notes,
             domain="sanctuary",
             is_mutating=False,
         ),
@@ -1922,14 +2243,33 @@ def register_oasis_tools() -> list[ToolSpec]:
             raise RuntimeError(f"forge-pack {subcmd} failed ({proc.returncode}): {stderr or stdout}")
         return stdout or json.dumps({"ok": True, "subcommand": subcmd})
 
-    def _oasis_engine(args: dict[str, Any], _ctx: ToolContext) -> str:
-        from oasis import cli as oasis_cli
-
+    def _oasis_engine(args: dict[str, Any], ctx: ToolContext) -> str:
         argv = [str(a) for a in (args.get("argv") or [])]
         if not argv:
             raise ValueError("oasis_engine requires non-empty `argv` list (e.g. ['validate'])")
-        res = oasis_cli.execute_cli(argv)
-        return json.dumps(res, ensure_ascii=False, separators=(",", ":"))
+        env = dict(os.environ)
+        env.update(ctx.env)
+        pkgs_path = str(_shell_paths.PACKAGES_DIR)
+        existing_pp = env.get("PYTHONPATH", "")
+        if pkgs_path not in existing_pp.split(os.pathsep):
+            env["PYTHONPATH"] = f"{pkgs_path}{os.pathsep}{existing_pp}" if existing_pp else pkgs_path
+        proc = subprocess.run(
+            [sys.executable, "-m", "oasis.cli", *argv],
+            cwd=str(ctx.workdir),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=float(ctx.timeout_s),
+            env=env,
+            check=False,
+        )
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            detail = stderr or stdout or f"oasis.cli exited {proc.returncode}"
+            raise RuntimeError(detail)
+        return stdout or json.dumps({"ok": True})
 
     return [
         ToolSpec(
@@ -1979,6 +2319,7 @@ register_extension_hook("oasis", register_oasis_tools)
 
 
 __all__ = [
+    "CODING_GATED_TOOL_NAMES",
     "CORE_TOOL_NAMES",
     "SandboxViolationError",
     "ToolContext",

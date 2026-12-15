@@ -20,7 +20,7 @@ data:
       - 0.27
       - 0.06
   scripts:
-  - id: core:equip_weapon
+  - id: sanctuary:equip_weapon
     params:
       id: grip_strap
       prompt: Sanctuary Aegis Shield

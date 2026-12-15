@@ -9,6 +9,95 @@ import { fetchWrapper } from '#shell/queries/fetch/fetchWrapper.js';
 
 const MATRIX_DEVICE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
+const MATRIX_SYNC_FILTER_DEF = {
+  presence: { types: [] },
+  room: {
+    ephemeral: { types: ['m.typing', 'm.receipt'] },
+    timeline: { limit: 25 },
+    state: { lazy_load_members: true },
+  },
+};
+
+const matrixSyncStores = new Map();
+const roomOpQueues = new Map();
+
+function getOrCreateMatrixSyncStore(homeserverUrl, userId) {
+  const cleanHs = cleanBaseUrl(homeserverUrl);
+  const cleanUser = String(userId || '').trim();
+  const key = `${cleanHs}|${cleanUser}`;
+  let store = matrixSyncStores.get(key);
+  if (!store) {
+    store = {
+      key,
+      homeserverUrl: cleanHs,
+      userId: cleanUser,
+      filterId: '',
+      filterUnsupported: false,
+      nextBatch: '',
+      directRoomToPeer: new Map(),
+      invitesById: new Map(),
+      roomsById: new Map(),
+      spacesById: new Map(),
+      spaceHierarchyCache: new Map(),
+      typingByRoom: new Map(),
+      receiptsByRoom: new Map(),
+    };
+    matrixSyncStores.set(key, store);
+  }
+  return store;
+}
+
+export function resetMatrixSyncState(userId = '') {
+  const target = String(userId || '').trim();
+  if (!target) {
+    matrixSyncStores.clear();
+    return;
+  }
+  for (const [key, store] of matrixSyncStores.entries()) {
+    if (store.userId === target || key.endsWith(`|${target}`)) {
+      matrixSyncStores.delete(key);
+    }
+  }
+}
+
+export function getMatrixRoomEphemeral(userId, roomId) {
+  const cleanUser = String(userId || '').trim();
+  const cleanRoom = String(roomId || '').trim();
+  if (!cleanUser || !cleanRoom) {
+    return { typingUserIds: [], receiptsByEventId: {} };
+  }
+  for (const store of matrixSyncStores.values()) {
+    if (store.userId !== cleanUser) continue;
+    const typing = store.typingByRoom.get(cleanRoom);
+    const receiptsMap = store.receiptsByRoom.get(cleanRoom);
+    if (!typing && !receiptsMap) continue;
+    const receiptsByEventId = {};
+    if (receiptsMap) {
+      for (const [evId, usersSet] of receiptsMap.entries()) {
+        if (usersSet.size > 0) receiptsByEventId[evId] = [...usersSet];
+      }
+    }
+    return {
+      typingUserIds: Array.isArray(typing) ? [...typing] : [],
+      receiptsByEventId,
+    };
+  }
+  return { typingUserIds: [], receiptsByEventId: {} };
+}
+
+export function enqueueMatrixRoomOp(roomId, fn) {
+  const key = String(roomId || '');
+  const prev = roomOpQueues.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => fn());
+  const tail = run.finally(() => {
+    if (roomOpQueues.get(key) === tail) {
+      roomOpQueues.delete(key);
+    }
+  });
+  roomOpQueues.set(key, tail);
+  return run;
+}
+
 function cleanBaseUrl(rawUrl) {
   const text = String(rawUrl || '').trim();
   if (!text) return '';
@@ -182,7 +271,36 @@ export async function refreshMatrixSession({
   };
 }
 
-async function matrixAuthedRequest(path, {
+function parseMatrixRetryAfterMs(err) {
+  let bodyObj = err?.body;
+  if (typeof bodyObj === 'string') {
+    try {
+      bodyObj = JSON.parse(bodyObj);
+    } catch {
+      bodyObj = null;
+    }
+  }
+  const bodyMs = Number(bodyObj?.retry_after_ms);
+  if (Number.isFinite(bodyMs) && bodyMs >= 0) {
+    return Math.min(5000, Math.round(bodyMs));
+  }
+  const retryHeader = err?.headers?.get?.('retry-after');
+  if (retryHeader !== null && retryHeader !== undefined && String(retryHeader).trim() !== '') {
+    const secs = Number(retryHeader);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(5000, Math.round(secs * 1000));
+    }
+  }
+  return 500;
+}
+
+function isMatrixRateLimitError(err) {
+  if (err?.status === 429) return true;
+  const code = typeof err?.body === 'object' ? err?.body?.errcode : '';
+  return code === 'M_LIMIT_EXCEEDED' || /\bM_LIMIT_EXCEEDED\b/i.test(String(err?.message || ''));
+}
+
+export async function matrixAuthedRequest(path, {
   homeserverUrl,
   accessToken,
   refreshToken = '',
@@ -199,7 +317,7 @@ async function matrixAuthedRequest(path, {
   const base = cleanBaseUrl(homeserverUrl);
   const url = path.startsWith('http') ? path : `${base}${path}`;
 
-  const attempt = async (token) => {
+  const attemptOnce = async (token) => {
     const reqHeaders = {
       ...headers,
       Authorization: `Bearer ${token}`,
@@ -212,9 +330,18 @@ async function matrixAuthedRequest(path, {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
-        let errBody = '';
-        try { errBody = await res.text(); } catch {}
-        throw new FetchError(`HTTP ${res.status}: ${errBody.slice(0, 200)}`, { status: res.status, url });
+        let errText = '';
+        let parsedBody = null;
+        try {
+          errText = await res.text();
+          parsedBody = JSON.parse(errText);
+        } catch {}
+        throw new FetchError(`HTTP ${res.status}: ${errText.slice(0, 200)}`, {
+          status: res.status,
+          url,
+          body: parsedBody || errText,
+          headers: res.headers,
+        });
       }
       return res;
     }
@@ -225,6 +352,17 @@ async function matrixAuthedRequest(path, {
       body,
       timeoutMs,
     });
+  };
+
+  const attempt = async (token) => {
+    try {
+      return await attemptOnce(token);
+    } catch (err) {
+      if (!isMatrixRateLimitError(err)) throw err;
+      const delayMs = parseMatrixRetryAfterMs(err);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return attemptOnce(token);
+    }
   };
 
   try {
@@ -494,6 +632,67 @@ export async function loginMatrixWithSecret({ homeserverInput, secret }) {
   }
 }
 
+async function lazyLoadMatrixCrypto() {
+  try {
+    return await import('./matrixCrypto.js');
+  } catch {
+    return null;
+  }
+}
+
+function isNodeRelativeVaultUrlError(err) {
+  if (err?.status) return false;
+  return /Failed to parse URL|Invalid URL/i.test(String(err?.cause?.message || err?.message || ''));
+}
+
+async function processCryptoToDeviceEvents(cryptoMod, accountId, state, toDeviceEvents) {
+  if (!cryptoMod || !state || !Array.isArray(toDeviceEvents) || toDeviceEvents.length === 0) {
+    return state;
+  }
+  if (typeof cryptoMod.decryptOlmToDevice !== 'function') return state;
+  let importedNewKeys = false;
+  for (const tdEv of toDeviceEvents) {
+    if (!tdEv) continue;
+    try {
+      const dec = await cryptoMod.decryptOlmToDevice(state, tdEv);
+      if (dec) importedNewKeys = true;
+    } catch {
+      // Ignore undecryptable or non-Olm to_device events
+    }
+  }
+  if (importedNewKeys && accountId && typeof cryptoMod.saveVaultMatrixCryptoState === 'function') {
+    try {
+      await cryptoMod.saveVaultMatrixCryptoState(accountId, state);
+    } catch (err) {
+      if (!isNodeRelativeVaultUrlError(err)) throw err;
+    }
+  }
+  return state;
+}
+
+async function tryDecryptMegolmTimelineEvent(cryptoMod, state, ev, roomId) {
+  if (!cryptoMod || !state || typeof cryptoMod.decryptMegolmEvent !== 'function') return null;
+  try {
+    const dec = await cryptoMod.decryptMegolmEvent(state, ev, roomId);
+    if (!dec || typeof dec !== 'object') return null;
+    const inner = (dec.event && typeof dec.event === 'object')
+      ? dec.event
+      : (dec.plaintext && typeof dec.plaintext === 'object')
+        ? dec.plaintext
+        : dec;
+    if (!inner?.type || !inner?.content || typeof inner.content !== 'object') return null;
+    return {
+      ...ev,
+      type: String(inner.type),
+      content: inner.content,
+      _encrypted: true,
+      _verified: dec.verified !== undefined ? Boolean(dec.verified) : true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function summarizeTimelineSnippet(events = [], ownUserId = '') {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i];
@@ -502,7 +701,12 @@ function summarizeTimelineSnippet(events = [], ownUserId = '') {
       return { snippet: 'Encrypted message', ts: Number(ev.origin_server_ts || 0) };
     }
     if (ev.type === 'm.room.message') {
-      const body = String(ev.content?.body || '').trim();
+      const rel = ev.content?.['m.relates_to'];
+      const srcContent = rel?.rel_type === 'm.replace' && ev.content?.['m.new_content']
+        ? ev.content['m.new_content']
+        : ev.content;
+      const rawBody = String(srcContent?.body || '');
+      const body = (rel?.['m.in_reply_to']?.event_id ? stripMatrixReplyFallback(rawBody, '').body : rawBody).trim();
       if (!body) continue;
       const prefix = ev.sender && ev.sender === ownUserId ? 'You: ' : '';
       return { snippet: `${prefix}${body}`, ts: Number(ev.origin_server_ts || 0) };
@@ -511,10 +715,45 @@ function summarizeTimelineSnippet(events = [], ownUserId = '') {
   return { snippet: '', ts: 0 };
 }
 
-/**
- * Sync joined Matrix 1:1 DMs, collaboration rooms (skipping `m.space` containers), and pending invites.
- */
-export async function listMatrixConversations({
+function updateRoomEphemeralStore(store, roomId, ephemeralEvents = []) {
+  if (!Array.isArray(ephemeralEvents) || ephemeralEvents.length === 0) return;
+  for (const ev of ephemeralEvents) {
+    if (!ev || typeof ev !== 'object') continue;
+    if (ev.type === 'm.typing') {
+      const ids = Array.isArray(ev.content?.user_ids)
+        ? ev.content.user_ids.map((u) => String(u || '').trim()).filter(Boolean)
+        : [];
+      store.typingByRoom.set(roomId, ids);
+    } else if (ev.type === 'm.receipt' && ev.content && typeof ev.content === 'object') {
+      let roomReceipts = store.receiptsByRoom.get(roomId);
+      if (!roomReceipts) {
+        roomReceipts = new Map();
+        store.receiptsByRoom.set(roomId, roomReceipts);
+      }
+      for (const [eventId, receiptTypes] of Object.entries(ev.content)) {
+        if (!eventId || !receiptTypes || typeof receiptTypes !== 'object') continue;
+        for (const rType of ['m.read', 'm.read.private']) {
+          const usersObj = receiptTypes[rType];
+          if (!usersObj || typeof usersObj !== 'object') continue;
+          for (const readerId of Object.keys(usersObj)) {
+            if (!readerId) continue;
+            for (const existingUsers of roomReceipts.values()) {
+              existingUsers.delete(readerId);
+            }
+            let evUsers = roomReceipts.get(eventId);
+            if (!evUsers) {
+              evUsers = new Set();
+              roomReceipts.set(eventId, evUsers);
+            }
+            evUsers.add(readerId);
+          }
+        }
+      }
+    }
+  }
+}
+
+export async function ensureMatrixSyncFilter({
   homeserverUrl,
   userId,
   accessToken,
@@ -523,43 +762,142 @@ export async function listMatrixConversations({
   clientId = '',
   onSessionRefreshed = null,
 }) {
-  const filter = JSON.stringify({
-    presence: { types: [] },
-    room: {
-      ephemeral: { types: [] },
-      timeline: { limit: 15 },
-      state: { lazy_load_members: true },
-    },
-  });
-  const syncData = await matrixAuthedRequest(
-    `/_matrix/client/v3/sync?timeout=0&filter=${encodeURIComponent(filter)}`,
-    {
-      homeserverUrl,
-      accessToken,
-      refreshToken,
-      tokenEndpoint,
-      clientId,
-      onSessionRefreshed,
-      timeoutMs: 20000,
+  const inlineFilter = JSON.stringify(MATRIX_SYNC_FILTER_DEF);
+  const cleanUser = String(userId || '').trim();
+  if (!cleanUser) return inlineFilter;
+  const store = getOrCreateMatrixSyncStore(homeserverUrl, cleanUser);
+  if (store.filterId) return store.filterId;
+  if (store.filterUnsupported) return inlineFilter;
+  try {
+    const res = await matrixAuthedRequest(
+      `/_matrix/client/v3/user/${encodeURIComponent(cleanUser)}/filter`,
+      {
+        homeserverUrl,
+        accessToken,
+        refreshToken,
+        tokenEndpoint,
+        clientId,
+        onSessionRefreshed,
+        method: 'POST',
+        json: MATRIX_SYNC_FILTER_DEF,
+        timeoutMs: 8000,
+      }
+    );
+    const fid = String(res?.filter_id || '').trim();
+    if (fid) {
+      store.filterId = fid;
+      return fid;
     }
-  );
+  } catch {
+    // Minimal mock or homeserver without filter registration; fall back to inline JSON filter
+  }
+  store.filterUnsupported = true;
+  return inlineFilter;
+}
 
-  const directRoomToPeer = new Map();
+/**
+ * Sync joined Matrix 1:1 DMs, collaboration rooms (skipping `m.space` containers), and pending invites.
+ */
+export async function listMatrixConversations({
+  homeserverUrl,
+  userId,
+  accountId = '',
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+  since = undefined,
+  timeout = 0,
+  useIncremental = false,
+}) {
+  const store = getOrCreateMatrixSyncStore(homeserverUrl, userId);
+  const filterParam = await ensureMatrixSyncFilter({
+    homeserverUrl,
+    userId,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+  });
+
+  const sinceToken = since !== undefined && since !== null && String(since) !== ''
+    ? String(since)
+    : (useIncremental && store.nextBatch ? store.nextBatch : '');
+  const isIncremental = Boolean(sinceToken);
+  const syncTimeout = isIncremental ? Math.max(0, Number(timeout) || 0) : 0;
+  const syncQs = `timeout=${syncTimeout}${sinceToken ? `&since=${encodeURIComponent(sinceToken)}` : ''}&filter=${encodeURIComponent(filterParam)}`;
+
+  const syncData = await matrixAuthedRequest(`/_matrix/client/v3/sync?${syncQs}`, {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+    timeoutMs: Math.max(20000, syncTimeout + 15000),
+  });
+
+  if (!isIncremental) {
+    store.directRoomToPeer.clear();
+    store.invitesById.clear();
+    store.roomsById.clear();
+    store.spacesById.clear();
+    store.typingByRoom.clear();
+    store.receiptsByRoom.clear();
+  }
+  if (syncData?.next_batch) {
+    store.nextBatch = String(syncData.next_batch);
+  }
+
+  // Lazy Megolm / Olm to_device processing when accountId is provided
+  const toDeviceEvents = Array.isArray(syncData?.to_device?.events) ? syncData.to_device.events : [];
+  const hasEncryptedTimeline = Object.values(syncData?.rooms?.join || {}).some(
+    (j) => (j?.timeline?.events || []).some((e) => e?.type === 'm.room.encrypted')
+  );
+  let cryptoMod = null;
+  let cryptoState = null;
+  if (accountId && (toDeviceEvents.length > 0 || hasEncryptedTimeline)) {
+    cryptoMod = await lazyLoadMatrixCrypto();
+    if (cryptoMod && typeof cryptoMod.loadVaultMatrixCryptoState === 'function') {
+      try {
+        cryptoState = await cryptoMod.loadVaultMatrixCryptoState(accountId);
+      } catch {
+        cryptoState = null;
+      }
+      if (cryptoState && toDeviceEvents.length > 0) {
+        cryptoState = await processCryptoToDeviceEvents(cryptoMod, accountId, cryptoState, toDeviceEvents);
+      }
+    }
+  }
+
   for (const ev of syncData?.account_data?.events || []) {
     if (ev?.type === 'm.direct' && ev.content && typeof ev.content === 'object') {
+      store.directRoomToPeer.clear();
       for (const [peerMxid, roomIds] of Object.entries(ev.content)) {
         if (!Array.isArray(roomIds)) continue;
         for (const rid of roomIds) {
-          if (typeof rid === 'string' && rid) directRoomToPeer.set(rid, peerMxid);
+          if (typeof rid === 'string' && rid) store.directRoomToPeer.set(rid, peerMxid);
         }
       }
     }
   }
 
-  const convos = [];
+  // Remove rooms in `rooms.leave`
+  for (const roomId of Object.keys(syncData?.rooms?.leave || {})) {
+    store.invitesById.delete(roomId);
+    store.roomsById.delete(roomId);
+    store.spacesById.delete(roomId);
+    store.spaceHierarchyCache.delete(roomId);
+    store.typingByRoom.delete(roomId);
+    store.receiptsByRoom.delete(roomId);
+  }
 
   // 1. Pending invitations (`rooms.invite`)
   for (const [roomId, invObj] of Object.entries(syncData?.rooms?.invite || {})) {
+    store.roomsById.delete(roomId);
+    store.spacesById.delete(roomId);
     const stateEvents = invObj?.invite_state?.events || [];
     const createEv = stateEvents.find((e) => e?.type === 'm.room.create');
     const isSpace = createEv?.content?.type === 'm.space';
@@ -569,7 +907,7 @@ export async function listMatrixConversations({
     const memberEv = stateEvents.find(
       (e) => e?.type === 'm.room.member' && e.state_key === userId && e.sender && e.sender !== userId
     );
-    const inviter = memberEv?.sender || directRoomToPeer.get(roomId) || '';
+    const inviter = memberEv?.sender || store.directRoomToPeer.get(roomId) || '';
     const inviterMemberEv = inviter
       ? stateEvents.find((e) => e?.type === 'm.room.member' && e.state_key === inviter && e.content?.avatar_url)
       : null;
@@ -580,7 +918,7 @@ export async function listMatrixConversations({
       roomAvatarEv?.content?.url || memberEv?.content?.avatar_url || inviterMemberEv?.content?.avatar_url || ''
     ).trim();
 
-    convos.push({
+    store.invitesById.set(roomId, {
       id: roomId,
       network: 'matrix',
       displayName: isSpace ? `${label} (Space)` : label,
@@ -594,67 +932,148 @@ export async function listMatrixConversations({
       status: 'request',
       isInvite: true,
       isSpace,
-      isRoom: !directRoomToPeer.has(roomId),
+      isRoom: !store.directRoomToPeer.has(roomId),
       encrypted: stateEvents.some((e) => e?.type === 'm.room.encryption'),
       updatedAtMs: Number(memberEv?.origin_server_ts || Date.now()),
     });
   }
 
   // 2. Joined rooms, DMs, and Space containers (`rooms.join`)
-  const joinedSpaces = [];
-  const knownRoomIds = new Set(convos.map((c) => c.id));
-  const joinedRoomIds = [];
+  const dirtySpaceIds = new Set();
   for (const [roomId, joinObj] of Object.entries(syncData?.rooms?.join || {})) {
+    store.invitesById.delete(roomId);
+    const timelineEvents = Array.isArray(joinObj?.timeline?.events) ? joinObj.timeline.events : [];
     const stateEvents = [
       ...(joinObj?.state?.events || []),
-      ...(joinObj?.timeline?.events || []).filter((e) => e?.state_key !== undefined),
+      ...timelineEvents.filter((e) => e?.state_key !== undefined),
     ];
+    updateRoomEphemeralStore(store, roomId, joinObj?.ephemeral?.events);
+
     const createEv = stateEvents.find((e) => e?.type === 'm.room.create');
-    if (createEv?.content?.type === 'm.space') {
-      const spaceNameEv = stateEvents.find((e) => e?.type === 'm.room.name' && e.content?.name);
-      joinedSpaces.push({
+    const isSpace = createEv?.content?.type === 'm.space' || store.spacesById.has(roomId);
+    if (isSpace) {
+      const prevSpace = store.spacesById.get(roomId) || {
         id: roomId,
-        name: String(spaceNameEv?.content?.name || '').trim(),
-        viaByChild: new Map(
-          stateEvents
-            .filter((e) => e?.type === 'm.space.child' && e.state_key && Array.isArray(e.content?.via) && e.content.via.length > 0)
-            .map((e) => [String(e.state_key), e.content.via.map(String).filter(Boolean)])
-        ),
-      });
+        name: '',
+        viaByChild: new Map(),
+      };
+      const spaceNameEv = stateEvents.find((e) => e?.type === 'm.room.name' && e.content?.name);
+      if (spaceNameEv?.content?.name) {
+        prevSpace.name = String(spaceNameEv.content.name).trim();
+      }
+      let sawChildStateChange = false;
+      for (const e of stateEvents) {
+        if (e?.type === 'm.space.child' && e.state_key) {
+          sawChildStateChange = true;
+          if (Array.isArray(e.content?.via) && e.content.via.length > 0) {
+            prevSpace.viaByChild.set(String(e.state_key), e.content.via.map(String).filter(Boolean));
+          } else {
+            prevSpace.viaByChild.delete(String(e.state_key));
+          }
+        }
+      }
+      if (!store.spaceHierarchyCache.has(roomId) || sawChildStateChange) {
+        dirtySpaceIds.add(roomId);
+      }
+      store.spacesById.set(roomId, prevSpace);
       continue;
     }
+
+    const rec = store.roomsById.get(roomId) || {
+      id: roomId,
+      encrypted: false,
+      roomName: '',
+      roomAlias: '',
+      roomAvatar: '',
+      membersByUserId: new Map(),
+      joinedCount: 0,
+      heroes: [],
+      snippet: '',
+      updatedAtMs: 0,
+      unreadCount: 0,
+    };
+
+    if (
+      stateEvents.some((e) => e?.type === 'm.room.encryption')
+      || timelineEvents.some((e) => e?.type === 'm.room.encrypted')
+    ) {
+      rec.encrypted = true;
+    }
+    const nameEv = stateEvents.find((e) => e?.type === 'm.room.name' && e.content?.name !== undefined);
+    if (nameEv) rec.roomName = String(nameEv.content?.name || '').trim();
+    const aliasEv = stateEvents.find((e) => e?.type === 'm.room.canonical_alias' && e.content?.alias !== undefined);
+    if (aliasEv) rec.roomAlias = String(aliasEv.content?.alias || '').trim();
+    const roomAvatarEv = stateEvents.find((e) => e?.type === 'm.room.avatar' && e.content?.url !== undefined);
+    if (roomAvatarEv) rec.roomAvatar = String(roomAvatarEv.content?.url || '').trim();
+
+    for (const e of stateEvents) {
+      if (e?.type === 'm.room.member' && e.state_key) {
+        const uid = String(e.state_key);
+        const prevM = rec.membersByUserId.get(uid) || { membership: '', displayName: '', avatarUrl: '' };
+        rec.membersByUserId.set(uid, {
+          membership: String(e.content?.membership || prevM.membership || ''),
+          displayName: e.content?.displayname !== undefined ? String(e.content.displayname || '').trim() : prevM.displayName,
+          avatarUrl: e.content?.avatar_url !== undefined ? String(e.content.avatar_url || '').trim() : prevM.avatarUrl,
+        });
+      }
+    }
+
+    if (joinObj?.summary?.['m.joined_member_count'] !== undefined) {
+      rec.joinedCount = Number(joinObj.summary['m.joined_member_count'] || 0);
+    }
+    if (Array.isArray(joinObj?.summary?.['m.heroes'])) {
+      rec.heroes = joinObj.summary['m.heroes'].map(String).filter(Boolean);
+    }
+
+    if (timelineEvents.length > 0) {
+      let resolvedTimeline = timelineEvents;
+      if (cryptoMod && cryptoState && timelineEvents.some((e) => e?.type === 'm.room.encrypted')) {
+        resolvedTimeline = await Promise.all(
+          timelineEvents.map(async (ev) => {
+            if (ev?.type !== 'm.room.encrypted') return ev;
+            return (await tryDecryptMegolmTimelineEvent(cryptoMod, cryptoState, ev, roomId)) || ev;
+          })
+        );
+      }
+      const { snippet, ts } = summarizeTimelineSnippet(resolvedTimeline, userId);
+      if (snippet) rec.snippet = snippet;
+      if (ts > 0) rec.updatedAtMs = Math.max(rec.updatedAtMs || 0, ts);
+    }
+
+    if (joinObj?.unread_notifications?.notification_count !== undefined) {
+      rec.unreadCount = Number(joinObj.unread_notifications.notification_count || 0);
+    }
+
+    store.roomsById.set(roomId, rec);
+  }
+
+  const convos = [];
+  for (const [roomId, invConvo] of store.invitesById.entries()) {
+    convos.push({
+      ...invConvo,
+      isRoom: !store.directRoomToPeer.has(roomId),
+    });
+  }
+
+  const knownRoomIds = new Set(convos.map((c) => c.id));
+  const joinedRoomIds = [];
+  for (const [roomId, rec] of store.roomsById.entries()) {
     knownRoomIds.add(roomId);
     joinedRoomIds.push(roomId);
 
-    const encrypted = stateEvents.some((e) => e?.type === 'm.room.encryption')
-      || (joinObj?.timeline?.events || []).some((e) => e?.type === 'm.room.encrypted');
-    const nameEv = stateEvents.find((e) => e?.type === 'm.room.name' && e.content?.name);
-    const aliasEv = stateEvents.find((e) => e?.type === 'm.room.canonical_alias' && e.content?.alias);
-    const roomAvatarEv = stateEvents.find((e) => e?.type === 'm.room.avatar' && e.content?.url);
-
-    let peerMxid = directRoomToPeer.get(roomId) || '';
-    const memberEvents = stateEvents.filter(
-      (e) => e?.type === 'm.room.member' && e.content?.membership === 'join'
-    );
-    const otherMembers = memberEvents.filter((e) => e.state_key && e.state_key !== userId);
-    const joinedCount = Number(joinObj?.summary?.['m.joined_member_count'] || 0);
-    if (!peerMxid && !nameEv?.content?.name && (joinedCount === 2 || otherMembers.length === 1)) {
-      peerMxid = otherMembers[0]?.state_key || (joinObj?.summary?.['m.heroes'] || [])[0] || '';
+    let peerMxid = store.directRoomToPeer.get(roomId) || '';
+    const joinedMembers = [...rec.membersByUserId.entries()].filter(([, m]) => m.membership === 'join');
+    const otherMembers = joinedMembers.filter(([uid]) => uid && uid !== userId);
+    if (!peerMxid && !rec.roomName && (rec.joinedCount === 2 || otherMembers.length === 1)) {
+      peerMxid = otherMembers[0]?.[0] || rec.heroes[0] || '';
     }
-    const peerEvent = peerMxid ? memberEvents.find((e) => e.state_key === peerMxid) : null;
-    const peerDisplayName = String(peerEvent?.content?.displayname || '').trim();
-    const peerAvatar = String(peerEvent?.content?.avatar_url || '').trim();
-    const roomAvatar = String(roomAvatarEv?.content?.url || '').trim();
-
-    const roomName = String(nameEv?.content?.name || '').trim();
-    const roomAlias = String(aliasEv?.content?.alias || '').trim();
-    const isDirect = Boolean(peerMxid && !roomName);
-    const displayName = roomName || peerDisplayName || roomAlias || peerMxid || roomId;
-    const handle = isDirect ? peerMxid : (roomAlias || roomId);
-    const avatar = isDirect ? (peerAvatar || roomAvatar) : (roomAvatar || peerAvatar);
-
-    const { snippet, ts } = summarizeTimelineSnippet(joinObj?.timeline?.events || [], userId);
-    const unreadCount = Number(joinObj?.unread_notifications?.notification_count || 0);
+    const peerInfo = peerMxid ? rec.membersByUserId.get(peerMxid) : null;
+    const peerDisplayName = String(peerInfo?.displayName || '').trim();
+    const peerAvatar = String(peerInfo?.avatarUrl || '').trim();
+    const isDirect = Boolean(peerMxid && !rec.roomName);
+    const displayName = rec.roomName || peerDisplayName || rec.roomAlias || peerMxid || roomId;
+    const handle = isDirect ? peerMxid : (rec.roomAlias || roomId);
+    const avatar = isDirect ? (peerAvatar || rec.roomAvatar) : (rec.roomAvatar || peerAvatar);
 
     convos.push({
       id: roomId,
@@ -662,36 +1081,46 @@ export async function listMatrixConversations({
       displayName,
       handle,
       avatar,
-      snippet: snippet || (encrypted ? 'Encrypted room' : (isDirect ? 'Direct Matrix chat' : 'Matrix room')),
-      unread: unreadCount > 0,
-      unreadCount,
+      snippet: rec.snippet || (rec.encrypted ? 'Encrypted room' : (isDirect ? 'Direct Matrix chat' : 'Matrix room')),
+      unread: rec.unreadCount > 0,
+      unreadCount: rec.unreadCount,
       status: 'accepted',
       isInvite: false,
       isRoom: !isDirect,
-      encrypted,
-      updatedAtMs: ts,
+      encrypted: rec.encrypted,
+      updatedAtMs: rec.updatedAtMs,
     });
   }
 
   // 3. Discover available channels inside joined Matrix Spaces (`/_matrix/client/v1/rooms/{spaceId}/hierarchy`)
+  const joinedSpaces = [...store.spacesById.values()];
   if (joinedSpaces.length > 0) {
     const hierarchies = await Promise.all(
-      joinedSpaces.slice(0, 6).map((sp) =>
-        matrixAuthedRequest(
-          `/_matrix/client/v1/rooms/${encodeURIComponent(sp.id)}/hierarchy?limit=50&max_depth=2`,
-          {
-            homeserverUrl,
-            accessToken,
-            refreshToken,
-            tokenEndpoint,
-            clientId,
-            onSessionRefreshed,
-            timeoutMs: 12000,
-          }
-        )
-          .then((res) => ({ space: sp, rooms: Array.isArray(res?.rooms) ? res.rooms : [] }))
-          .catch(() => ({ space: sp, rooms: [] }))
-      )
+      joinedSpaces.slice(0, 6).map(async (sp) => {
+        const shouldFetch = !isIncremental || !store.spaceHierarchyCache.has(sp.id) || dirtySpaceIds.has(sp.id);
+        if (!shouldFetch) {
+          return { space: sp, rooms: store.spaceHierarchyCache.get(sp.id) || [] };
+        }
+        try {
+          const res = await matrixAuthedRequest(
+            `/_matrix/client/v1/rooms/${encodeURIComponent(sp.id)}/hierarchy?limit=50&max_depth=2`,
+            {
+              homeserverUrl,
+              accessToken,
+              refreshToken,
+              tokenEndpoint,
+              clientId,
+              onSessionRefreshed,
+              timeoutMs: 12000,
+            }
+          );
+          const rooms = Array.isArray(res?.rooms) ? res.rooms : [];
+          store.spaceHierarchyCache.set(sp.id, rooms);
+          return { space: sp, rooms };
+        } catch {
+          return { space: sp, rooms: store.spaceHierarchyCache.get(sp.id) || [] };
+        }
+      })
     );
     for (const { space, rooms } of hierarchies) {
       const viaFromParents = new Map(space.viaByChild);
@@ -737,30 +1166,137 @@ export async function listMatrixConversations({
 
   convos.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
   return {
-    nextBatch: String(syncData?.next_batch || ''),
+    nextBatch: store.nextBatch,
     conversations: convos,
     spaceIds: joinedSpaces.map((s) => s.id),
     joinedRoomIds,
   };
 }
 
+export function stripMatrixReplyFallback(body = '', formattedHtml = '') {
+  const rawBody = String(body ?? '');
+  const normalized = rawBody.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  let idx = 0;
+  while (idx < lines.length && lines[idx].startsWith('>')) {
+    idx += 1;
+  }
+  if (idx > 0 && idx < lines.length && lines[idx].trim() === '') {
+    idx += 1;
+  }
+  const cleanBody = idx > 0 ? lines.slice(idx).join('\n') : rawBody;
+  const cleanHtml = String(formattedHtml ?? '').replace(/^\s*<mx-reply>[\s\S]*?<\/mx-reply>\s*/i, '');
+  return { body: cleanBody, formattedHtml: cleanHtml };
+}
+
+function parseReplyFallbackHeader(rawBody) {
+  const lines = String(rawBody || '').replace(/\r\n/g, '\n').split('\n');
+  const quoteLines = [];
+  for (const line of lines) {
+    if (!line.startsWith('>')) break;
+    quoteLines.push(line.replace(/^>\s?/, ''));
+  }
+  if (quoteLines.length === 0) return { sender: '', text: '' };
+  const match = /^(?:\*\s+)?<([^>\s]+)>\s*(.*)$/.exec(quoteLines[0]);
+  if (match) {
+    const rest = [match[2], ...quoteLines.slice(1)].filter((s, i) => i === 0 || s !== '').join(' ').trim();
+    return { sender: match[1], text: rest };
+  }
+  return { sender: '', text: quoteLines.join(' ').trim() };
+}
+
 export async function fetchMatrixMediaBlobUrl({
   homeserverUrl,
   mxcUri,
+  encryptedFile = null,
+  mimeType = '',
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
   clientId = '',
   onSessionRefreshed = null,
 }) {
-  const parsed = parseMatrixMxcUri(mxcUri);
+  const resolvedMxc = mxcUri || encryptedFile?.url || '';
+  const parsed = parseMatrixMxcUri(resolvedMxc);
   if (!parsed) return '';
   const encServer = encodeURIComponent(parsed.serverName);
   const encMedia = encodeURIComponent(parsed.mediaId);
 
+  let mediaRes = null;
   for (const path of [
     `/_matrix/client/v1/media/download/${encServer}/${encMedia}`,
     `/_matrix/media/v3/download/${encServer}/${encMedia}`,
+  ]) {
+    try {
+      mediaRes = await matrixAuthedRequest(path, {
+        homeserverUrl,
+        accessToken,
+        refreshToken,
+        tokenEndpoint,
+        clientId,
+        onSessionRefreshed,
+        rawResponse: true,
+      });
+      break;
+    } catch {
+      // Try legacy media route if v1.11 authenticated media is unsupported on older homeserver
+    }
+  }
+  if (!mediaRes) return '';
+
+  if (encryptedFile && typeof encryptedFile === 'object') {
+    const buf = await mediaRes.arrayBuffer();
+    const cryptoMod = await import('./matrixCrypto.js');
+    const plainBytes = await cryptoMod.decryptMatrixAttachment(buf, encryptedFile);
+    const blob = new Blob([plainBytes], {
+      type: mimeType || encryptedFile?.mimetype || 'application/octet-stream',
+    });
+    return typeof URL?.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
+  }
+
+  const blob = await mediaRes.blob();
+  if (typeof URL?.createObjectURL === 'function') {
+    return URL.createObjectURL(blob);
+  }
+  return '';
+}
+
+export async function fetchMatrixThumbnailBlobUrl({
+  homeserverUrl,
+  mxcUri,
+  width = 480,
+  height = 360,
+  method = 'scale',
+  encryptedFile = null,
+  mimeType = '',
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (encryptedFile && typeof encryptedFile === 'object') {
+    return fetchMatrixMediaBlobUrl({
+      homeserverUrl,
+      mxcUri: mxcUri || encryptedFile.url || '',
+      encryptedFile,
+      mimeType,
+      accessToken,
+      refreshToken,
+      tokenEndpoint,
+      clientId,
+      onSessionRefreshed,
+    });
+  }
+  const parsed = parseMatrixMxcUri(mxcUri);
+  if (!parsed) return '';
+  const encServer = encodeURIComponent(parsed.serverName);
+  const encMedia = encodeURIComponent(parsed.mediaId);
+  const qs = `width=${Math.max(1, Math.round(Number(width) || 480))}&height=${Math.max(1, Math.round(Number(height) || 360))}&method=${encodeURIComponent(method || 'scale')}`;
+
+  for (const path of [
+    `/_matrix/client/v1/media/thumbnail/${encServer}/${encMedia}?${qs}`,
+    `/_matrix/media/v3/thumbnail/${encServer}/${encMedia}?${qs}`,
   ]) {
     try {
       const res = await matrixAuthedRequest(path, {
@@ -778,16 +1314,28 @@ export async function fetchMatrixMediaBlobUrl({
       }
       return '';
     } catch {
-      // Try legacy media route if v1.11 authenticated media is unsupported on older homeserver
+      // Probe next thumbnail endpoint before falling back to full media download
     }
   }
-  return '';
+
+  return fetchMatrixMediaBlobUrl({
+    homeserverUrl,
+    mxcUri,
+    mimeType,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+  });
 }
 
 export async function getMatrixRoomMessages({
   homeserverUrl,
   roomId,
   ownUserId = '',
+  accountId = '',
+  fromToken = '',
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
@@ -804,9 +1352,10 @@ export async function getMatrixRoomMessages({
     clientId,
     onSessionRefreshed,
   };
+  const fromParam = fromToken ? `&from=${encodeURIComponent(fromToken)}` : '';
   const [res, membersRes] = await Promise.all([
     matrixAuthedRequest(
-      `/_matrix/client/v3/rooms/${encRoom}/messages?dir=b&limit=${Number(limit) || 50}`,
+      `/_matrix/client/v3/rooms/${encRoom}/messages?dir=b&limit=${Number(limit) || 50}${fromParam}`,
       authOpts
     ),
     matrixAuthedRequest(
@@ -826,8 +1375,8 @@ export async function getMatrixRoomMessages({
     }
   }
 
-  const chunk = Array.isArray(res?.chunk) ? [...res.chunk].reverse() : [];
-  for (const ev of [...(Array.isArray(res?.state) ? res.state : []), ...chunk]) {
+  const rawChunk = Array.isArray(res?.chunk) ? [...res.chunk].reverse() : [];
+  for (const ev of [...(Array.isArray(res?.state) ? res.state : []), ...rawChunk]) {
     if (ev?.type === 'm.room.member' && ev.state_key) {
       const uid = String(ev.state_key);
       const prev = memberProfiles.get(uid) || { displayName: '', avatarMxc: '' };
@@ -841,17 +1390,61 @@ export async function getMatrixRoomMessages({
   }
 
   const redactedEventIds = new Set();
-  for (const ev of chunk) {
-    if (ev?.type === 'm.room.redaction') {
+  for (const ev of rawChunk) {
+    if (!ev) continue;
+    if (ev.type === 'm.room.redaction') {
       const targetId = String(ev.redacts || ev.content?.redacts || '').trim();
       if (targetId) redactedEventIds.add(targetId);
+    }
+    if (ev.unsigned?.redacted_because && ev.event_id) {
+      redactedEventIds.add(String(ev.event_id));
+    }
+  }
+  const isEventRedacted = (ev) => Boolean(
+    (ev?.event_id && redactedEventIds.has(String(ev.event_id))) || ev?.unsigned?.redacted_because
+  );
+
+  let hasEncryptedEvents = false;
+  let hasUndecryptedEvents = false;
+  const sawEncrypted = rawChunk.some((ev) => ev?.type === 'm.room.encrypted');
+  let cryptoMod = null;
+  let cryptoState = null;
+  if (sawEncrypted && accountId) {
+    cryptoMod = await lazyLoadMatrixCrypto();
+    if (cryptoMod && typeof cryptoMod.loadVaultMatrixCryptoState === 'function') {
+      try {
+        cryptoState = await cryptoMod.loadVaultMatrixCryptoState(accountId);
+      } catch {
+        cryptoState = null;
+      }
+    }
+  }
+
+  const chunk = [];
+  for (const ev of rawChunk) {
+    if (!ev) continue;
+    if (ev.type === 'm.room.encrypted') {
+      hasEncryptedEvents = true;
+      if (isEventRedacted(ev)) {
+        chunk.push(ev);
+        continue;
+      }
+      const decrypted = await tryDecryptMegolmTimelineEvent(cryptoMod, cryptoState, ev, roomId);
+      if (decrypted) {
+        chunk.push(decrypted);
+      } else {
+        hasUndecryptedEvents = true;
+        chunk.push(ev);
+      }
+    } else {
+      chunk.push(ev);
     }
   }
 
   const reactionsByTarget = new Map();
   for (const ev of chunk) {
     if (!ev || ev.type !== 'm.reaction' || !ev.content) continue;
-    if (ev.event_id && redactedEventIds.has(ev.event_id)) continue;
+    if (isEventRedacted(ev)) continue;
     const rel = ev.content['m.relates_to'];
     if (!rel || rel.rel_type !== 'm.annotation') continue;
     const targetId = String(rel.event_id || '').trim();
@@ -878,28 +1471,107 @@ export async function getMatrixRoomMessages({
   }
 
   const messages = [];
-  let hasEncryptedEvents = false;
+  const messagesById = new Map();
+  const replyLookupById = new Map();
   let lastEventId = '';
 
   for (const ev of chunk) {
     if (!ev) continue;
-    if (ev.event_id) lastEventId = ev.event_id;
+    const evId = String(ev.event_id || '');
+    if (evId) lastEventId = evId;
+    const sender = String(ev.sender || '');
+    const profile = memberProfiles.get(sender);
+
+    if (isEventRedacted(ev)) {
+      if (evId && (ev.type === 'm.room.message' || ev.type === 'm.room.encrypted')) {
+        replyLookupById.set(evId, {
+          sender,
+          senderDisplayName: profile?.displayName || '',
+          text: '[Message deleted]',
+          redacted: true,
+        });
+      }
+      continue;
+    }
+
     if (ev.type === 'm.room.encrypted') {
-      hasEncryptedEvents = true;
       continue;
     }
     if (ev.type !== 'm.room.message' || !ev.content) continue;
+
+    const rel = ev.content['m.relates_to'];
+    if (rel?.rel_type === 'm.replace' && rel.event_id) {
+      const targetId = String(rel.event_id);
+      const targetMsg = messagesById.get(targetId);
+      if (targetMsg && sender && sender === targetMsg.sender) {
+        const newContent = (ev.content['m.new_content'] && typeof ev.content['m.new_content'] === 'object')
+          ? ev.content['m.new_content']
+          : ev.content;
+        const rawEditBody = String(newContent.body || '');
+        const rawEditHtml = newContent.format === 'org.matrix.custom.html' || newContent.formatted_body
+          ? String(newContent.formatted_body || '')
+          : '';
+        const cleanedEdit = (targetMsg.replyTo && (!ev.content['m.new_content'] || /<mx-reply>/i.test(rawEditHtml)))
+          ? stripMatrixReplyFallback(rawEditBody, rawEditHtml)
+          : { body: rawEditBody, formattedHtml: rawEditHtml };
+        const nextMsgtype = String(newContent.msgtype || targetMsg.msgtype || 'm.text');
+        targetMsg.msgtype = nextMsgtype;
+        targetMsg.text = nextMsgtype === 'm.emote' ? `* ${sender} ${cleanedEdit.body}` : cleanedEdit.body;
+        targetMsg.html = cleanedEdit.formattedHtml;
+        targetMsg.edited = true;
+        targetMsg.editedAt = Number(ev.origin_server_ts || 0);
+        const lookup = replyLookupById.get(targetId);
+        if (lookup && !lookup.redacted) {
+          lookup.text = targetMsg.text;
+        }
+      }
+      continue;
+    }
+
+    const replyId = String(rel?.['m.in_reply_to']?.event_id || '').trim();
     const msgtype = String(ev.content.msgtype || 'm.text');
-    const body = String(ev.content.body || '');
-    const formattedHtml = ev.content.format === 'org.matrix.custom.html'
+    const rawBody = String(ev.content.body || '');
+    const rawHtml = ev.content.format === 'org.matrix.custom.html'
       ? String(ev.content.formatted_body || '')
       : '';
-    const mxcUrl = typeof ev.content.url === 'string' && ev.content.url.startsWith('mxc://')
+    const { body, formattedHtml } = replyId
+      ? stripMatrixReplyFallback(rawBody, rawHtml)
+      : { body: rawBody, formattedHtml: rawHtml };
+
+    let replyTo = null;
+    if (replyId) {
+      const parentMeta = replyLookupById.get(replyId);
+      if (parentMeta) {
+        replyTo = {
+          eventId: replyId,
+          sender: parentMeta.sender,
+          senderDisplayName: parentMeta.senderDisplayName || memberProfiles.get(parentMeta.sender)?.displayName || '',
+          text: parentMeta.redacted ? '[Message deleted]' : String(parentMeta.text || ''),
+        };
+      } else {
+        const quoted = parseReplyFallbackHeader(rawBody);
+        replyTo = {
+          eventId: replyId,
+          sender: quoted.sender,
+          senderDisplayName: (quoted.sender && memberProfiles.get(quoted.sender)?.displayName) || '',
+          text: quoted.text,
+        };
+      }
+    }
+
+    const encryptedFile = ev.content.file && typeof ev.content.file === 'object' ? ev.content.file : null;
+    const directMxc = typeof ev.content.url === 'string' && ev.content.url.startsWith('mxc://')
       ? ev.content.url
       : '';
-    const sender = String(ev.sender || '');
-    const profile = memberProfiles.get(sender);
-    const msgReactionMap = new Map(reactionsByTarget.get(ev.event_id || '') || []);
+    const encFileMxc = typeof encryptedFile?.url === 'string' && encryptedFile.url.startsWith('mxc://')
+      ? encryptedFile.url
+      : '';
+    const mxcUrl = directMxc || encFileMxc;
+    const mimeType = String(ev.content.info?.mimetype || encryptedFile?.mimetype || '');
+    const fileSize = Number(ev.content.info?.size || 0);
+    const fileName = body || 'attachment';
+
+    const msgReactionMap = new Map(reactionsByTarget.get(evId) || []);
     const bundledAnnotations = ev.unsigned?.['m.relations']?.['m.annotation']?.chunk;
     if (Array.isArray(bundledAnnotations)) {
       for (const ann of bundledAnnotations) {
@@ -916,21 +1588,58 @@ export async function getMatrixRoomMessages({
         });
       }
     }
-    messages.push({
-      id: ev.event_id || '',
+
+    const displayText = msgtype === 'm.emote' ? `* ${ev.sender} ${body}` : body;
+    const msgItem = {
+      id: evId,
       sender,
       senderDisplayName: profile?.displayName || '',
       senderAvatar: profile?.avatarMxc || '',
       msgtype,
-      text: msgtype === 'm.emote' ? `* ${ev.sender} ${body}` : body,
+      text: displayText,
       html: formattedHtml,
       mxcUrl,
+      encryptedFile,
+      mimeType,
+      fileSize,
+      fileName,
+      replyTo,
+      edited: false,
+      editedAt: 0,
+      encrypted: Boolean(ev._encrypted || encryptedFile),
+      verified: Boolean(ev._verified),
       timestamp: Number(ev.origin_server_ts || 0),
       reactions: [...msgReactionMap.values()],
-    });
+    };
+
+    const bundledReplace = ev.unsigned?.['m.relations']?.['m.replace'];
+    if (bundledReplace && bundledReplace.sender === sender && !isEventRedacted(bundledReplace)) {
+      const bContent = bundledReplace.content?.['m.new_content'] || bundledReplace.content;
+      if (bContent && typeof bContent === 'object') {
+        const bBody = String(bContent.body || '');
+        const bHtml = bContent.format === 'org.matrix.custom.html' || bContent.formatted_body
+          ? String(bContent.formatted_body || '')
+          : '';
+        msgItem.text = msgItem.msgtype === 'm.emote' ? `* ${sender} ${bBody}` : bBody;
+        msgItem.html = bHtml;
+        msgItem.edited = true;
+        msgItem.editedAt = Number(bundledReplace.origin_server_ts || 0);
+      }
+    }
+
+    messages.push(msgItem);
+    if (evId) {
+      messagesById.set(evId, msgItem);
+      replyLookupById.set(evId, {
+        sender,
+        senderDisplayName: msgItem.senderDisplayName,
+        text: msgItem.text,
+        redacted: false,
+      });
+    }
   }
 
-  if (lastEventId) {
+  if (lastEventId && !fromToken) {
     void matrixAuthedRequest(`/_matrix/client/v3/rooms/${encRoom}/read_markers`, {
       ...authOpts,
       method: 'POST',
@@ -941,7 +1650,21 @@ export async function getMatrixRoomMessages({
     }).catch(() => {});
   }
 
-  return { messages, hasEncryptedEvents };
+  const memberDisplayNames = {};
+  for (const [uid, prof] of memberProfiles.entries()) {
+    if (prof?.displayName) {
+      memberDisplayNames[uid] = prof.displayName;
+    }
+  }
+
+  return {
+    messages,
+    memberDisplayNames,
+    hasEncryptedEvents,
+    hasUndecryptedEvents,
+    nextToken: String(res?.end || ''),
+    prevToken: String(res?.start || ''),
+  };
 }
 
 export async function sendMatrixReaction({
@@ -1013,6 +1736,213 @@ export async function redactMatrixEvent({
   );
 }
 
+function inferMatrixMediaMsgtype(mimeType = '') {
+  const m = String(mimeType || '').toLowerCase();
+  if (m.startsWith('image/')) return 'm.image';
+  if (m.startsWith('video/')) return 'm.video';
+  if (m.startsWith('audio/')) return 'm.audio';
+  return 'm.file';
+}
+
+function buildMatrixReplyFallbackBody(replyTo, replyText) {
+  const sender = String(replyTo?.sender || '').trim();
+  const quotedLines = String(replyTo?.text || '').replace(/\r\n/g, '\n').split('\n');
+  const firstLine = sender
+    ? `> <${sender}> ${quotedLines[0] || ''}`.trimEnd()
+    : `> ${quotedLines[0] || ''}`.trimEnd();
+  const restLines = quotedLines.slice(1).map((line) => `> ${line}`.trimEnd());
+  return `${[firstLine, ...restLines].join('\n')}\n\n${replyText}`;
+}
+
+async function sendEncryptedMatrixRoomEvent({
+  homeserverUrl,
+  roomId,
+  accountId,
+  ownUserId = '',
+  deviceId = '',
+  eventType = 'm.room.message',
+  content,
+  txnId,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  const cryptoMod = await import('./matrixCrypto.js');
+  const authOpts = {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+  };
+  const encRoom = encodeURIComponent(roomId);
+
+  let state = null;
+  try {
+    state = await cryptoMod.loadVaultMatrixCryptoState(accountId);
+  } catch (err) {
+    if (!isNodeRelativeVaultUrlError(err)) throw err;
+  }
+  if (!state && ownUserId && deviceId && typeof cryptoMod.ensureMatrixDeviceIdentity === 'function') {
+    const ensured = await cryptoMod.ensureMatrixDeviceIdentity({
+      accountId,
+      userId: ownUserId,
+      deviceId,
+    });
+    state = ensured?.state || ensured;
+    const uploadPayload = ensured?.uploadPayload
+      || (typeof cryptoMod.buildKeysUploadPayload === 'function' ? cryptoMod.buildKeysUploadPayload(state) : null);
+    if (uploadPayload) {
+      await matrixAuthedRequest('/_matrix/client/v3/keys/upload', {
+        ...authOpts,
+        method: 'POST',
+        json: uploadPayload,
+      }).catch(() => {});
+    }
+  }
+  if (!state) {
+    throw new Error('Matrix E2EE device session is not initialized.');
+  }
+
+  const ownUid = String(ownUserId || state.userId || '');
+  const ownDid = String(deviceId || state.deviceId || '');
+  const existingOutSession = state.outboundMegolmSessions?.[roomId];
+  const needsKeyShare = !existingOutSession || !existingOutSession.shared;
+
+  const encRes = await cryptoMod.encryptMegolmEvent(state, {
+    roomId,
+    deviceId: ownDid,
+    plaintextType: eventType,
+    plaintextContent: content,
+  });
+
+  if (needsKeyShare && encRes?.roomKeyPayload) {
+    const membersRes = await matrixAuthedRequest(
+      `/_matrix/client/v3/rooms/${encRoom}/joined_members`,
+      { ...authOpts, timeoutMs: 10000 }
+    ).catch(() => ({ joined: {} }));
+    const memberSet = new Set(Object.keys(membersRes?.joined || {}).filter(Boolean));
+    if (ownUid) memberSet.add(ownUid);
+
+    if (memberSet.size > 0) {
+      const keysRes = await matrixAuthedRequest('/_matrix/client/v3/keys/query', {
+        ...authOpts,
+        method: 'POST',
+        json: { device_keys: Object.fromEntries([...memberSet].map((u) => [u, []])) },
+      }).catch(() => ({ device_keys: {} }));
+
+      const targets = [];
+      const claimReq = {};
+      for (const [uid, devs] of Object.entries(keysRes?.device_keys || {})) {
+        if (!devs || typeof devs !== 'object') continue;
+        for (const [did, devObj] of Object.entries(devs)) {
+          if (!did || (uid === ownUid && did === ownDid)) continue;
+          const curveKey = String(devObj?.keys?.[`curve25519:${did}`] || '');
+          const edKey = String(devObj?.keys?.[`ed25519:${did}`] || '');
+          if (!curveKey || !edKey) continue;
+          const peerSessions = state.olmSessions?.[curveKey];
+          const hasOlm = Array.isArray(peerSessions) && peerSessions.length > 0;
+          if (!hasOlm) {
+            if (!claimReq[uid]) claimReq[uid] = {};
+            claimReq[uid][did] = 'signed_curve25519';
+          }
+          targets.push({ userId: uid, deviceId: did, curveKey, edKey, hasOlm });
+        }
+      }
+
+      let claimedOtks = {};
+      if (Object.keys(claimReq).length > 0) {
+        const claimRes = await matrixAuthedRequest('/_matrix/client/v3/keys/claim', {
+          ...authOpts,
+          method: 'POST',
+          json: { one_time_keys: claimReq, timeout: 10000 },
+        }).catch(() => ({ one_time_keys: {} }));
+        claimedOtks = claimRes?.one_time_keys || {};
+      }
+
+      const toDeviceMessages = {};
+      for (const t of targets) {
+        try {
+          let olmMsg = null;
+          if (t.hasOlm && typeof cryptoMod.encryptOlmNormalToDevice === 'function') {
+            olmMsg = await cryptoMod.encryptOlmNormalToDevice(state, {
+              recipientUserId: t.userId,
+              recipientDeviceId: t.deviceId,
+              recipientCurve25519Key: t.curveKey,
+              recipientEd25519Key: t.edKey,
+              type: 'm.room_key',
+              content: encRes.roomKeyPayload.content,
+            });
+          } else if (typeof cryptoMod.encryptOlmPreKeyToDevice === 'function') {
+            const otkMap = claimedOtks?.[t.userId]?.[t.deviceId];
+            const firstOtkEntry = otkMap && typeof otkMap === 'object' ? Object.values(otkMap)[0] : null;
+            if (!firstOtkEntry) continue;
+            olmMsg = await cryptoMod.encryptOlmPreKeyToDevice(state, {
+              recipientUserId: t.userId,
+              recipientDeviceId: t.deviceId,
+              recipientCurve25519Key: t.curveKey,
+              recipientEd25519Key: t.edKey,
+              oneTimeKey: firstOtkEntry,
+              type: 'm.room_key',
+              content: encRes.roomKeyPayload.content,
+            });
+          }
+          const cipherContent = olmMsg?.content || olmMsg;
+          if (cipherContent && typeof cipherContent === 'object') {
+            if (!toDeviceMessages[t.userId]) toDeviceMessages[t.userId] = {};
+            toDeviceMessages[t.userId][t.deviceId] = cipherContent;
+          }
+        } catch {
+          // Skip device with invalid/unverifiable keys without failing entire room send
+        }
+      }
+
+      if (Object.keys(toDeviceMessages).length > 0) {
+        const tdTxn = `k${Date.now()}.${randomChars(8)}`;
+        await matrixAuthedRequest(
+          `/_matrix/client/v3/sendToDevice/m.room.encrypted/${encodeURIComponent(tdTxn)}`,
+          {
+            ...authOpts,
+            method: 'PUT',
+            json: { messages: toDeviceMessages },
+          }
+        );
+      }
+      if (state.outboundMegolmSessions?.[roomId]) {
+        state.outboundMegolmSessions[roomId].shared = true;
+      }
+    }
+  }
+
+  let encryptedPayload = encRes?.content || encRes;
+  if (content?.['m.relates_to'] && encryptedPayload && !encryptedPayload['m.relates_to']) {
+    encryptedPayload = {
+      ...encryptedPayload,
+      'm.relates_to': content['m.relates_to'],
+    };
+  }
+
+  if (typeof cryptoMod.saveVaultMatrixCryptoState === 'function') {
+    try {
+      await cryptoMod.saveVaultMatrixCryptoState(accountId, state);
+    } catch (err) {
+      if (!isNodeRelativeVaultUrlError(err)) throw err;
+    }
+  }
+
+  return matrixAuthedRequest(
+    `/_matrix/client/v3/rooms/${encRoom}/send/m.room.encrypted/${encodeURIComponent(txnId)}`,
+    {
+      ...authOpts,
+      method: 'PUT',
+      json: encryptedPayload,
+    }
+  );
+}
+
 export async function uploadMatrixMedia({
   homeserverUrl,
   accessToken,
@@ -1021,9 +1951,31 @@ export async function uploadMatrixMedia({
   clientId = '',
   onSessionRefreshed = null,
   file,
+  encrypt = false,
 }) {
-  const filename = encodeURIComponent(file?.name || 'attachment');
-  const contentType = file?.type || 'application/octet-stream';
+  const rawName = file?.name || 'attachment';
+  const filename = encodeURIComponent(rawName);
+  const originalType = file?.type || 'application/octet-stream';
+  let uploadBody = file;
+  let uploadContentType = originalType;
+  let encryptedMeta = null;
+  let originalSize = Number(file?.size || file?.byteLength || 0);
+
+  if (encrypt) {
+    const cryptoMod = await import('./matrixCrypto.js');
+    const plainBuf = typeof file?.arrayBuffer === 'function'
+      ? await file.arrayBuffer()
+      : (file instanceof ArrayBuffer || ArrayBuffer.isView(file)
+        ? file
+        : new TextEncoder().encode(String(file ?? '')));
+    if (!originalSize) originalSize = Number(plainBuf?.byteLength || 0);
+    const encRes = await cryptoMod.encryptMatrixAttachment(plainBuf);
+    const cipherBytes = encRes?.encryptedBytes || encRes?.ciphertext || encRes?.bytes || encRes?.data;
+    encryptedMeta = encRes?.fileInfo || encRes?.file || encRes?.encryptedFile || null;
+    uploadBody = encRes?.encryptedBlob || new Blob([cipherBytes], { type: 'application/octet-stream' });
+    uploadContentType = 'application/octet-stream';
+  }
+
   for (const basePath of ['/_matrix/media/v3/upload', '/_matrix/client/v1/media/upload']) {
     try {
       const res = await matrixAuthedRequest(`${basePath}?filename=${filename}`, {
@@ -1034,12 +1986,22 @@ export async function uploadMatrixMedia({
         clientId,
         onSessionRefreshed,
         method: 'POST',
-        headers: { 'Content-Type': contentType },
-        body: file,
+        headers: { 'Content-Type': uploadContentType },
+        body: uploadBody,
         timeoutMs: 45000,
       });
       if (res?.content_uri) {
-        return { contentUri: String(res.content_uri), mimeType: contentType, name: file?.name || 'attachment', size: Number(file?.size || 0) };
+        const contentUri = String(res.content_uri);
+        const out = {
+          contentUri,
+          mimeType: originalType,
+          name: rawName,
+          size: originalSize,
+        };
+        if (encryptedMeta) {
+          out.encryptedFile = { ...encryptedMeta, url: contentUri, mimetype: originalType };
+        }
+        return out;
       }
     } catch {
       // Try alternate Matrix media upload path
@@ -1058,12 +2020,187 @@ export async function sendMatrixRoomMessage({
   onSessionRefreshed = null,
   text = '',
   attachment = null,
+  txnId = '',
+  replyTo = null,
+  msgtype = 'm.text',
+  encrypted = false,
+  accountId = '',
+  ownUserId = '',
+  deviceId = '',
 }) {
-  const encRoom = encodeURIComponent(roomId);
-  const sendEvent = async (content) => {
-    const txnId = `m${Date.now()}.${randomChars(8)}`;
+  return enqueueMatrixRoomOp(roomId, async () => {
+    const encRoom = encodeURIComponent(roomId);
+    const authOpts = {
+      homeserverUrl,
+      accessToken,
+      refreshToken,
+      tokenEndpoint,
+      clientId,
+      onSessionRefreshed,
+    };
+
+    const dispatchRoomEvent = async (content, eventTxnId) => {
+      const resolvedTxn = eventTxnId || `m${Date.now()}.${randomChars(8)}`;
+      if (encrypted && accountId) {
+        return sendEncryptedMatrixRoomEvent({
+          ...authOpts,
+          roomId,
+          accountId,
+          ownUserId,
+          deviceId,
+          eventType: 'm.room.message',
+          content,
+          txnId: resolvedTxn,
+        });
+      }
+      return matrixAuthedRequest(
+        `/_matrix/client/v3/rooms/${encRoom}/send/m.room.message/${encodeURIComponent(resolvedTxn)}`,
+        {
+          ...authOpts,
+          method: 'PUT',
+          json: content,
+        }
+      );
+    };
+
+    let lastRes = { event_id: '' };
+    if (attachment) {
+      let resolvedAttachment = attachment;
+      const existingEncFile = attachment.encryptedFile
+        || (attachment.file && typeof attachment.file === 'object' && attachment.file.key ? attachment.file : null);
+      const rawUploadSource = attachment.rawFile
+        || attachment.blob
+        || (attachment.bytes && typeof attachment.bytes !== 'function' ? attachment.bytes : null)
+        || (typeof attachment.arrayBuffer === 'function' ? attachment : null);
+
+      if (encrypted && accountId && !existingEncFile && rawUploadSource) {
+        resolvedAttachment = await uploadMatrixMedia({
+          ...authOpts,
+          file: rawUploadSource,
+          encrypt: true,
+        });
+      }
+
+      const finalEncFile = resolvedAttachment.encryptedFile
+        || (resolvedAttachment.file && typeof resolvedAttachment.file === 'object' && resolvedAttachment.file.key
+          ? resolvedAttachment.file
+          : null);
+      const mediaMime = resolvedAttachment.mimeType || resolvedAttachment.type || 'application/octet-stream';
+      const attMsgtype = inferMatrixMediaMsgtype(mediaMime);
+      const attTxn = text
+        ? (txnId ? `${txnId}.att` : `m${Date.now()}.${randomChars(8)}`)
+        : (txnId || `m${Date.now()}.${randomChars(8)}`);
+
+      if (finalEncFile) {
+        lastRes = await dispatchRoomEvent(
+          {
+            msgtype: attMsgtype,
+            body: resolvedAttachment.name || 'attachment',
+            file: {
+              ...finalEncFile,
+              url: finalEncFile.url || resolvedAttachment.contentUri || '',
+            },
+            info: {
+              mimetype: mediaMime,
+              size: resolvedAttachment.size || undefined,
+            },
+          },
+          attTxn
+        );
+      } else if (resolvedAttachment.contentUri) {
+        lastRes = await dispatchRoomEvent(
+          {
+            msgtype: attMsgtype,
+            body: resolvedAttachment.name || 'attachment',
+            url: resolvedAttachment.contentUri,
+            info: {
+              mimetype: mediaMime,
+              size: resolvedAttachment.size || undefined,
+            },
+          },
+          attTxn
+        );
+      }
+    }
+
+    if (text) {
+      const resolvedMsgtype = msgtype || 'm.text';
+      const content = replyTo?.eventId
+        ? {
+            msgtype: resolvedMsgtype,
+            body: buildMatrixReplyFallbackBody(replyTo, text),
+            'm.relates_to': {
+              'm.in_reply_to': {
+                event_id: String(replyTo.eventId),
+              },
+            },
+          }
+        : {
+            msgtype: resolvedMsgtype,
+            body: text,
+          };
+      return dispatchRoomEvent(content, txnId);
+    }
+
+    return lastRes;
+  });
+}
+
+export async function editMatrixRoomMessage({
+  homeserverUrl,
+  roomId,
+  targetEventId,
+  newText,
+  msgtype = 'm.text',
+  txnId = '',
+  encrypted = false,
+  accountId = '',
+  ownUserId = '',
+  deviceId = '',
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (!roomId || !targetEventId) {
+    throw new Error('Room ID and target event ID are required to edit.');
+  }
+  const cleanText = String(newText ?? '');
+  const content = {
+    msgtype,
+    body: `* ${cleanText}`,
+    'm.new_content': {
+      msgtype,
+      body: cleanText,
+    },
+    'm.relates_to': {
+      rel_type: 'm.replace',
+      event_id: String(targetEventId),
+    },
+  };
+  return enqueueMatrixRoomOp(roomId, async () => {
+    const resolvedTxn = txnId || `e${Date.now()}.${randomChars(8)}`;
+    if (encrypted && accountId) {
+      return sendEncryptedMatrixRoomEvent({
+        homeserverUrl,
+        roomId,
+        accountId,
+        ownUserId,
+        deviceId,
+        eventType: 'm.room.message',
+        content,
+        txnId: resolvedTxn,
+        accessToken,
+        refreshToken,
+        tokenEndpoint,
+        clientId,
+        onSessionRefreshed,
+      });
+    }
+    const encRoom = encodeURIComponent(roomId);
     return matrixAuthedRequest(
-      `/_matrix/client/v3/rooms/${encRoom}/send/m.room.message/${encodeURIComponent(txnId)}`,
+      `/_matrix/client/v3/rooms/${encRoom}/send/m.room.message/${encodeURIComponent(resolvedTxn)}`,
       {
         homeserverUrl,
         accessToken,
@@ -1075,27 +2212,142 @@ export async function sendMatrixRoomMessage({
         json: content,
       }
     );
-  };
+  });
+}
 
-  if (attachment?.contentUri) {
-    const isImage = String(attachment.mimeType || '').startsWith('image/');
-    await sendEvent({
-      msgtype: isImage ? 'm.image' : 'm.file',
-      body: attachment.name || 'attachment',
-      url: attachment.contentUri,
-      info: {
-        mimetype: attachment.mimeType || 'application/octet-stream',
-        size: attachment.size || undefined,
-      },
-    });
+export async function sendMatrixTyping({
+  homeserverUrl,
+  roomId,
+  userId,
+  typing = true,
+  timeoutMs = 20000,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (!roomId || !userId) {
+    throw new Error('Room ID and user ID are required for typing indicator.');
   }
-  if (text) {
-    return sendEvent({
-      msgtype: 'm.text',
-      body: text,
-    });
+  const encRoom = encodeURIComponent(roomId);
+  const encUser = encodeURIComponent(userId);
+  const body = typing
+    ? { typing: true, timeout: Math.max(1000, Number(timeoutMs) || 20000) }
+    : { typing: false };
+  return matrixAuthedRequest(`/_matrix/client/v3/rooms/${encRoom}/typing/${encUser}`, {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+    method: 'PUT',
+    json: body,
+  });
+}
+
+export async function setMatrixRoomTopic({
+  homeserverUrl,
+  roomId,
+  topic,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (!roomId) throw new Error('Room ID is required to set topic.');
+  const encRoom = encodeURIComponent(roomId);
+  return matrixAuthedRequest(`/_matrix/client/v3/rooms/${encRoom}/state/m.room.topic/`, {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+    method: 'PUT',
+    json: { topic: String(topic ?? '') },
+  });
+}
+
+export async function inviteMatrixUser({
+  homeserverUrl,
+  roomId,
+  userId,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  const normUser = normalizeMatrixId(userId, '@');
+  if (!roomId || !normUser) {
+    throw new Error('Room ID and target user ID are required to invite.');
   }
-  return { event_id: '' };
+  const encRoom = encodeURIComponent(roomId);
+  return matrixAuthedRequest(`/_matrix/client/v3/rooms/${encRoom}/invite`, {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+    method: 'POST',
+    json: { user_id: normUser },
+  });
+}
+
+export async function leaveMatrixRoom({
+  homeserverUrl,
+  roomId,
+  accessToken,
+  refreshToken = '',
+  tokenEndpoint = '',
+  clientId = '',
+  onSessionRefreshed = null,
+}) {
+  if (!roomId) throw new Error('Room ID is required to leave.');
+  const encRoom = encodeURIComponent(roomId);
+  return matrixAuthedRequest(`/_matrix/client/v3/rooms/${encRoom}/leave`, {
+    homeserverUrl,
+    accessToken,
+    refreshToken,
+    tokenEndpoint,
+    clientId,
+    onSessionRefreshed,
+    method: 'POST',
+    json: {},
+  });
+}
+
+export function parseMatrixSlashCommand(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const match = /^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return null;
+  const cmd = match[1].toLowerCase();
+  const arg = String(match[2] || '').trim();
+  switch (cmd) {
+    case 'me':
+      return arg ? { kind: 'emote', text: arg } : null;
+    case 'shrug':
+      return { kind: 'text', text: arg ? `${arg} ¯\\_(ツ)_/¯` : '¯\\_(ツ)_/¯' };
+    case 'topic':
+      return arg ? { kind: 'topic', topic: arg } : null;
+    case 'invite':
+      return arg ? { kind: 'invite', userId: normalizeMatrixId(arg, '@') } : null;
+    case 'join':
+      return arg ? { kind: 'join', target: normalizeMatrixId(arg, '#') } : null;
+    case 'leave':
+    case 'part':
+      return { kind: 'leave' };
+    case 'verify':
+      return { kind: 'verify', userId: arg ? normalizeMatrixId(arg, '@') : '' };
+    default:
+      return null;
+  }
 }
 
 export async function acceptMatrixInvite({

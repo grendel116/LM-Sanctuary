@@ -736,13 +736,13 @@ test('KnowledgeModal expands/edits Lorebooks and stacked showConfirm preserves p
     assert.equal(savedLorePayloads.length, 1);
     assert.equal(savedLorePayloads[0].entries.length, 2);
 
-    // Journals tab separates Full Summary, Recent Summary, and Log Journals with section dividers
+    // Journals tab separates Full Summary, Recent Summary, Log Journals, and Coding Notes with section dividers
     const journalsTabBtn = Array.from(kbDialog.querySelectorAll('.modal-tab-btn')).find((b) => b.textContent === 'Journals');
     assert.ok(journalsTabBtn);
     journalsTabBtn.click();
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(kbDialog.querySelectorAll('.classic-modal-section').length, 1);
-    assert.equal(kbDialog.querySelectorAll('.classic-section-divider').length, 2);
+    assert.equal(kbDialog.querySelectorAll('.classic-section-divider').length, 3);
 
     // Stacked confirmation dialog temporarily suspends parent closedby and keeps parent open
     const confirmModal = showConfirm('Confirm Action', 'Proceed?', () => {});

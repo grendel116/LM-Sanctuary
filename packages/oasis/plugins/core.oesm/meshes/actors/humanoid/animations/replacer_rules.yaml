@@ -124,6 +124,10 @@ rules:
       moving: true
       move_dir: "right"
 
+  - priority: 50
+    clip: "idle_breathe"
+    condition:
+      posture: "idle"
   - priority: 10
     clip: "idle_breathe"
     condition: {}

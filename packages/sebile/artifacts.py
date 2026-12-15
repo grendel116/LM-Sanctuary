@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import os
 from pathlib import Path
 import time
@@ -801,6 +801,40 @@ def extract_plan_steps(plan_md: str) -> list[dict[str, Any]]:
     ]
 
 
+def record_intent_step(meta: dict[str, Any], intent: str) -> str:
+    """Record the active coding intent in `coding_state` and `intent_chain` without duplicating consecutive entries."""
+    clean = " ".join(str(intent or "").split()).strip()[:160]
+    if not clean or not isinstance(meta, dict):
+        return clean
+    cs = meta.setdefault("coding_state", {})
+    cs["intent"] = clean
+    ic = meta.get("intent_chain")
+    if not isinstance(ic, dict):
+        ic = {}
+    history = [str(x).strip() for x in (ic.get("history") or ()) if str(x).strip()]
+    prev = str(ic.get("current") or "").strip()
+    if prev and prev != clean and (not history or history[-1] != prev):
+        history.append(prev)
+        if len(history) > 8:
+            del history[:-8]
+    ic["current"] = clean
+    ic["history"] = history
+    meta["intent_chain"] = ic
+    return clean
+
+
+def active_plan_step_summary(meta: dict[str, Any] | None) -> tuple[int, str]:
+    """Return `(step_index, step_title)` for the current `in_progress` or next unfinished `/plan` step."""
+    if not isinstance(meta, dict) or not has_active_plan(meta):
+        return 0, ""
+    steps = (meta.get("coding_state") or {}).get("steps") or []
+    in_prog = next((s for s in steps if s.get("status") == "in_progress"), None)
+    target = in_prog or next((s for s in steps if s.get("status") not in ("done", "skipped")), None)
+    if not isinstance(target, dict):
+        return 0, ""
+    return int(target.get("index") or 0), str(target.get("title") or "").strip()
+
+
 def stage_plan(meta: dict[str, Any], plan_md: str) -> None:
     """Persist the latest proposed ```sanctuary-plan block so Proceed survives history trimming."""
     cs = meta.setdefault("coding_state", {})
@@ -881,30 +915,79 @@ def update_step_status(meta: dict[str, Any], step: int, status: str, note: str =
         return f"Error: Step {step_num} out of range (1..{len(steps)})."
 
     target["status"] = "pending" if norm == "clear" else norm
+    if norm == "in_progress":
+        record_intent_step(meta, f"Step {step_num}: {target.get('title', '')}")
     if note and note.strip():
         _append_ledger(cs, f"Step {step_num} ({target['status']}): {note.strip()[:140]}")
 
     if all(s.get("status") in ("done", "skipped") for s in steps):
         cs["active"] = False
+        cs.pop("intent", None)
 
     return format_plan_checklist(cs)
 
 
-def format_coding_state_block(meta: dict[str, Any] | None) -> str:
-    if not isinstance(meta, dict):
+def format_coding_state_block(
+    meta: dict[str, Any] | None,
+    *,
+    recalled_notes: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    if not isinstance(meta, dict) and not recalled_notes:
         return ""
-    cs = meta.get("coding_state") or {}
-    last_turn = meta.get("last_coding_turn") or {}
+    cs = (meta.get("coding_state") or {}) if isinstance(meta, dict) else {}
+    last_turn = (meta.get("last_coding_turn") or {}) if isinstance(meta, dict) else {}
+    ic = (meta.get("intent_chain") or {}) if isinstance(meta, dict) else {}
     sections: list[str] = []
 
-    if isinstance(cs, dict) and has_active_plan(meta):
+    if isinstance(cs, dict) and isinstance(meta, dict) and has_active_plan(meta):
         sections.append(
-            "## Active Implementation Plan\n"
+            "## Active Implementation Plan (# ACTIVE IMPLEMENTATION PLAN)\n"
             + format_plan_checklist(cs)
             + '\nCall `update_plan_step(step=N, status="in_progress"|"done", note="...")` as you start and finish each step. '
             "Resume from the first unfinished step.\n\n"
             + str(cs.get("plan_markdown") or "")
         )
+
+    raw_intent = (
+        (cs.get("intent") if isinstance(cs, dict) else None)
+        or (ic.get("current") if isinstance(ic, dict) else None)
+        or (last_turn.get("objective") if isinstance(last_turn, dict) else None)
+        or ""
+    )
+    active_intent = str(raw_intent).strip()
+    prior_intents = [
+        str(x).strip()
+        for x in ((ic.get("history") if isinstance(ic, dict) else None) or ())
+        if str(x).strip() and str(x).strip() != active_intent
+    ]
+    if active_intent:
+        intent_lines = ["## Active Intent", f"- **Current Goal:** {active_intent}"]
+        if prior_intents:
+            intent_lines.append("- **Intent Trail:** " + " -> ".join(prior_intents[-4:]))
+        sections.append("\n".join(intent_lines))
+
+    ledger_items = [
+        str(x).strip()
+        for x in ((cs.get("ledger") if isinstance(cs, dict) else None) or ())
+        if str(x).strip()
+    ]
+    note_lines: list[str] = []
+    seen_note_bodies: set[str] = set()
+    for item in ledger_items[-8:]:
+        note_lines.append(f"- {item}")
+        seen_note_bodies.add(item)
+    for n in recalled_notes or ():
+        if not isinstance(n, Mapping):
+            continue
+        body = " ".join(str(n.get("content") or "").split()).strip()
+        if not body or body in seen_note_bodies:
+            continue
+        seen_note_bodies.add(body)
+        kps = [str(k).strip() for k in (n.get("keyphrases") or ()) if str(k).strip()]
+        prefix = f"[{', '.join(kps[:4])}] " if kps else ""
+        note_lines.append(f"- {prefix}{body}")
+    if note_lines:
+        sections.append("## Coding Notes & Plan Ledger\n" + "\n".join(note_lines))
 
     if isinstance(last_turn, dict) and any(
         last_turn.get(k) for k in ("objective", "latest_direction", "technical_summary", "edited_files", "read_files")

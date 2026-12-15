@@ -67,6 +67,7 @@ class DeletedBrowserBookmark(InvalidBrowserBookmark):
 MAX_SOCIAL_DRAFT_BYTES = 48 * 1024 * 1024
 MAX_SOCIAL_LINKED_POST_BYTES = 64 * 1024
 MAX_BROWSER_BOOKMARK_BYTES = 64 * 1024
+MAX_MATRIX_E2EE_STATE_BYTES = 16 * 1024 * 1024
 
 
 def _database_path() -> Path:
@@ -320,11 +321,24 @@ def enable_keepassxc_vault(db_hash: str) -> dict:
 
     # Read existing accounts before replacing social_vault.key, then mirror them to KeePassXC.
     existing_accounts: list[dict] = []
+    existing_e2ee_states: list[tuple[str, dict]] = []
     if key_path.is_file():
         try:
             existing_accounts = list_social_accounts()
         except Exception:
             existing_accounts = []
+        try:
+            with closing(_connect()) as conn:
+                e2ee_ids = [
+                    str(r["account_id"])
+                    for r in conn.execute("SELECT account_id FROM matrix_e2ee_state").fetchall()
+                ]
+            for eid in e2ee_ids:
+                st_obj = get_matrix_e2ee_state(eid)
+                if isinstance(st_obj, dict):
+                    existing_e2ee_states.append((eid, st_obj))
+        except Exception:
+            existing_e2ee_states = []
 
     had_local_key = False
     if existing_secret:
@@ -378,6 +392,10 @@ def enable_keepassxc_vault(db_hash: str) -> dict:
                 upsert_social_account(str(acc_meta["id"]), acc_meta, acc_secrets)
             else:
                 _mirror_account_to_keepassxc(str(acc_meta["id"]), acc_meta, acc_secrets)
+
+    if had_local_key:
+        for eid, st_obj in existing_e2ee_states:
+            save_matrix_e2ee_state(eid, st_obj)
 
     return {"vault_mode": "keepassxc", "database_hash": clean_hash}
 
@@ -459,6 +477,80 @@ def decrypt_data(data: bytes) -> bytes:
     return _fernet().decrypt(data)
 
 
+def _init_db(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS social_accounts (
+            account_id TEXT PRIMARY KEY,
+            platform TEXT NOT NULL,
+            metadata_json TEXT NOT NULL,
+            encrypted_secrets BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS social_drafts (
+            draft_id TEXT PRIMARY KEY,
+            encrypted_draft BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS social_draft_deletions (
+            draft_id TEXT PRIMARY KEY,
+            deleted_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS social_linked_posts (
+            canonical_id TEXT PRIMARY KEY,
+            encrypted_record BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS social_linked_post_deletions (
+            canonical_id TEXT PRIMARY KEY,
+            deleted_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_bookmarks (
+            bookmark_id TEXT PRIMARY KEY,
+            encrypted_bookmark BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_bookmark_deletions (
+            bookmark_id TEXT PRIMARY KEY,
+            deleted_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS matrix_e2ee_state (
+            account_id TEXT PRIMARY KEY,
+            encrypted_blob BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+
+
 def _connect() -> sqlite3.Connection:
     db_path = _database_path()
     try:
@@ -482,68 +574,7 @@ def _connect() -> sqlite3.Connection:
 
         conn = sqlite3.connect(db_path, timeout=10)
         conn.row_factory = sqlite3.Row
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_accounts (
-                account_id TEXT PRIMARY KEY,
-                platform TEXT NOT NULL,
-                metadata_json TEXT NOT NULL,
-                encrypted_secrets BLOB NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_drafts (
-                draft_id TEXT PRIMARY KEY,
-                encrypted_draft BLOB NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_draft_deletions (
-                draft_id TEXT PRIMARY KEY,
-                deleted_at INTEGER NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_linked_posts (
-                canonical_id TEXT PRIMARY KEY,
-                encrypted_record BLOB NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_linked_post_deletions (
-                canonical_id TEXT PRIMARY KEY,
-                deleted_at INTEGER NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS browser_bookmarks (
-                bookmark_id TEXT PRIMARY KEY,
-                encrypted_bookmark BLOB NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS browser_bookmark_deletions (
-                bookmark_id TEXT PRIMARY KEY,
-                deleted_at INTEGER NOT NULL
-            )
-            """
-        )
+        _init_db(conn)
         if conn.in_transaction:
             conn.commit()
         row = conn.execute("PRAGMA freelist_count").fetchone()
@@ -640,6 +671,7 @@ def delete_social_account(account_id: str) -> None:
     with closing(_connect()) as conn:
         with conn:
             conn.execute("DELETE FROM social_accounts WHERE account_id = ?", (clean_id,))
+            conn.execute("DELETE FROM matrix_e2ee_state WHERE account_id = ?", (clean_id,))
     if is_keepassxc_vault_enabled():
         try:
             from shell.vault.keepassxc_client import get_keepassxc_bridge
@@ -941,3 +973,64 @@ def delete_browser_bookmark(bookmark_id: str) -> None:
                 """,
                 (bookmark_id, int(time.time() * 1000)),
             )
+
+
+def _validate_matrix_account_id(account_id: str) -> str:
+    clean_id = str(account_id or "").strip()
+    if not clean_id or len(clean_id) > 256:
+        raise InvalidSocialAccount("Account ID must be between 1 and 256 characters")
+    return clean_id
+
+
+def get_matrix_e2ee_state(account_id: str) -> dict | None:
+    clean_id = _validate_matrix_account_id(account_id)
+    _fernet()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT encrypted_blob FROM matrix_e2ee_state WHERE account_id = ?",
+            (clean_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    decrypted = decrypt_data(bytes(row["encrypted_blob"]))
+    parsed = json.loads(decrypted.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise InvalidSocialAccount("Stored Matrix E2EE state is not a JSON object")
+    return parsed
+
+
+def save_matrix_e2ee_state(account_id: str, state: dict) -> dict:
+    clean_id = _validate_matrix_account_id(account_id)
+    if not isinstance(state, dict):
+        raise InvalidSocialAccount("Matrix E2EE state must be a JSON object")
+    saved_state = dict(state)
+    serialized = json.dumps(saved_state, ensure_ascii=False).encode("utf-8")
+    if len(serialized) > MAX_MATRIX_E2EE_STATE_BYTES:
+        raise InvalidSocialAccount("Matrix E2EE state exceeds the 16 MiB server limit")
+    encrypted_blob = encrypt_data(serialized)
+    updated_at = int(time.time() * 1000)
+    with closing(_connect()) as conn:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO matrix_e2ee_state (account_id, encrypted_blob, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    encrypted_blob = excluded.encrypted_blob,
+                    updated_at = excluded.updated_at
+                """,
+                (clean_id, encrypted_blob, updated_at),
+            )
+    return saved_state
+
+
+def delete_matrix_e2ee_state(account_id: str) -> bool:
+    clean_id = _validate_matrix_account_id(account_id)
+    _fernet()
+    with closing(_connect()) as conn:
+        with conn:
+            cur = conn.execute(
+                "DELETE FROM matrix_e2ee_state WHERE account_id = ?",
+                (clean_id,),
+            )
+    return bool(cur.rowcount and cur.rowcount > 0)

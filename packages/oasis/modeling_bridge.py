@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from oasis import forge3d
-from shell.paths import OASIS_DATA_DIR
+from shell.paths import OASIS_DATA_DIR, SANCTUARY_LOGS_DIR
 from shell.utils import lifecycle
 
 _LOCK = threading.RLock()
@@ -65,7 +65,7 @@ def _managed_pid(name: str) -> int | None:
 
 
 def _service_log_path(name: str) -> Path:
-    return OASIS_DATA_DIR / "logs" / f"{name}.log"
+    return SANCTUARY_LOGS_DIR / f"{name}.log"
 
 
 def _wait_for_managed(name: str, host: str, port: int, timeout_s: float) -> None:

@@ -26,6 +26,8 @@ BROWSER_DATA_DIR = DATA_DIR / "browser"
 OASIS_DATA_DIR = DATA_DIR / "oasis"
 OASIS_USER_PLUGINS_DIR = OASIS_DATA_DIR / "plugins"
 SANCTUARY_PROGRAMS_DIR = SANCTUARY_DATA_DIR / "programs"
+SANCTUARY_LOGS_DIR = SANCTUARY_DATA_DIR / "logs"
+HARNESS_LOG_PATH = SANCTUARY_LOGS_DIR / "sanctuary_harness.log"
 FEDIVERSE_VARIABLES_DIR = SANCTUARY_DATA_DIR / "fediverse"
 COMFY_DATA_DIR = SANCTUARY_DATA_DIR / "comfy"
 
@@ -86,4 +88,7 @@ def purge_tmp() -> None:
                 shutil.rmtree(entry, onexc=_clear_readonly)
             else:
                 entry.unlink()
+    stale_tmp_logs = TMP_DIR / "logs"
+    if stale_tmp_logs.is_dir() and not stale_tmp_logs.is_symlink():
+        shutil.rmtree(stale_tmp_logs, onexc=_clear_readonly)
     subprocess.run(["git", "worktree", "prune"], cwd=ROOT_DIR, check=True)

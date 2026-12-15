@@ -19,7 +19,7 @@ data:
       - 0.78
       - 0.22
   scripts:
-  - id: core:eagle_eye_bonus
+  - id: sanctuary:eagle_eye_bonus
     params:
       stat_bonus_key: arrow_recovery_chance
       magnitude: 0.25

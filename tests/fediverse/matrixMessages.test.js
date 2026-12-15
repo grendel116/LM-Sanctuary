@@ -7,6 +7,7 @@ import {
   completeMatrixOidcFlow,
   isMatrixHandleOrRoom,
   listMatrixConversations,
+  resetMatrixSyncState,
   resolveMatrixHomeserver,
   searchMatrixUsers,
   startMatrixOidcLogin,
@@ -640,6 +641,516 @@ test('Matrix Messenger: resolves mxc:// avatars, displays member usernames, and 
     screen.destroy?.();
   } finally {
     globalThis.fetch = prevFetch;
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+    dom.cleanup?.();
+  }
+});
+
+test('Matrix Messenger: incremental /sync?since=, m.replace edits, redactions, replies, m.file, and scrollback pagination', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetAuthStoreForTests();
+  resetMatrixSyncState();
+
+  await upsertSocialAccount(
+    {
+      id: 'matrix:inc_test_1',
+      platform: 'matrix',
+      instanceUrl: 'https://matrix.inference.coop',
+      serviceUrl: 'https://matrix.inference.coop',
+      userId: '@grendel:inference.coop',
+      handle: '@grendel:inference.coop',
+      acct: '@grendel:inference.coop',
+      displayName: 'Grendel',
+    },
+    { accessToken: 'mdat_inc', refreshToken: 'mref_inc', deviceId: 'DEVINC1' }
+  );
+
+  const syncUrls = [];
+  const sentBodies = [];
+  const messagesUrls = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u.includes('/_matrix/client/v3/user/') && u.includes('/filter') && method === 'POST') {
+      return jsonResponse({ filter_id: 'flt_inc_1' });
+    }
+    if (u.includes('/_matrix/client/v3/sync')) {
+      syncUrls.push(u);
+      if (u.includes('since=batch_1')) {
+        return jsonResponse({
+          next_batch: 'batch_2',
+          rooms: {
+            join: {
+              '!room1:inference.coop': {
+                ephemeral: {
+                  events: [
+                    { type: 'm.typing', content: { user_ids: ['@alice:inference.coop'] } },
+                    {
+                      type: 'm.receipt',
+                      content: {
+                        '$ev_orig': { 'm.read': { '@alice:inference.coop': { ts: 1700000010000 } } },
+                      },
+                    },
+                  ],
+                },
+                timeline: { events: [] },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        next_batch: 'batch_1',
+        rooms: {
+          join: {
+            '!room1:inference.coop': {
+              state: {
+                events: [
+                  { type: 'm.room.name', content: { name: 'Dev Room' } },
+                  { type: 'm.room.member', state_key: '@alice:inference.coop', content: { membership: 'join', displayname: 'Alice' } },
+                ],
+              },
+              timeline: {
+                events: [
+                  {
+                    event_id: '$ev_orig',
+                    type: 'm.room.message',
+                    sender: '@alice:inference.coop',
+                    origin_server_ts: 1700000001000,
+                    content: { msgtype: 'm.text', body: 'Original draft' },
+                  },
+                ],
+              },
+              unread_notifications: { notification_count: 0 },
+            },
+          },
+        },
+      });
+    }
+    if (u.includes('/rooms/!room1%3Ainference.coop/messages')) {
+      messagesUrls.push(u);
+      if (u.includes('from=tok_older_1')) {
+        return jsonResponse({
+          start: 'tok_older_1',
+          end: '',
+          chunk: [
+            {
+              event_id: '$ev_ancient',
+              type: 'm.room.message',
+              sender: '@alice:inference.coop',
+              origin_server_ts: 1700000000100,
+              content: { msgtype: 'm.text', body: 'Older paginated message' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({
+        start: 'tok_start_1',
+        end: 'tok_older_1',
+        chunk: [
+          {
+            event_id: '$ev_file',
+            type: 'm.room.message',
+            sender: '@alice:inference.coop',
+            origin_server_ts: 1700000005000,
+            content: {
+              msgtype: 'm.file',
+              body: 'spec.pdf',
+              url: 'mxc://inference.coop/file_spec_1',
+              info: { mimetype: 'application/pdf', size: 2048 },
+            },
+          },
+          {
+            event_id: '$ev_reply',
+            type: 'm.room.message',
+            sender: '@grendel:inference.coop',
+            origin_server_ts: 1700000004000,
+            content: {
+              msgtype: 'm.text',
+              body: '> <@alice:inference.coop> Edited text\n\nReplying to Alice!',
+              'm.relates_to': { 'm.in_reply_to': { event_id: '$ev_orig' } },
+            },
+          },
+          {
+            event_id: '$ev_redact_ev',
+            type: 'm.room.redaction',
+            sender: '@alice:inference.coop',
+            redacts: '$ev_deleted',
+            origin_server_ts: 1700000003500,
+            content: {},
+          },
+          {
+            event_id: '$ev_deleted',
+            type: 'm.room.message',
+            sender: '@alice:inference.coop',
+            origin_server_ts: 1700000003000,
+            content: { msgtype: 'm.text', body: 'SHOULD_NOT_APPEAR_REDACTED' },
+          },
+          {
+            event_id: '$ev_spoof_edit',
+            type: 'm.room.message',
+            sender: '@mallory:evil.org',
+            origin_server_ts: 1700000002500,
+            content: {
+              msgtype: 'm.text',
+              body: '* SPOOFED',
+              'm.new_content': { msgtype: 'm.text', body: 'SPOOFED_BY_MALLORY' },
+              'm.relates_to': { rel_type: 'm.replace', event_id: '$ev_orig' },
+            },
+          },
+          {
+            event_id: '$ev_valid_edit',
+            type: 'm.room.message',
+            sender: '@alice:inference.coop',
+            origin_server_ts: 1700000002000,
+            content: {
+              msgtype: 'm.text',
+              body: '* Edited text',
+              'm.new_content': { msgtype: 'm.text', body: 'Edited text' },
+              'm.relates_to': { rel_type: 'm.replace', event_id: '$ev_orig' },
+            },
+          },
+          {
+            event_id: '$ev_orig',
+            type: 'm.room.message',
+            sender: '@alice:inference.coop',
+            origin_server_ts: 1700000001000,
+            content: { msgtype: 'm.text', body: 'Original draft' },
+          },
+        ],
+      });
+    }
+    if (u.includes('/joined_members')) {
+      return jsonResponse({ joined: { '@alice:inference.coop': { display_name: 'Alice' } } });
+    }
+    if (u.includes('/send/m.room.message/') && method === 'PUT') {
+      sentBodies.push(JSON.parse(init.body));
+      return jsonResponse({ event_id: `$sent_${sentBodies.length}` });
+    }
+    if (u.includes('/read_markers') || u.includes('/typing/')) {
+      return jsonResponse({});
+    }
+    return jsonResponse({});
+  };
+
+  try {
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    const screen = mountMessagesScreen(host, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Subsequent poll uses incremental since=batch_1
+    await screen.pollNow();
+    assert.ok(syncUrls.some((u) => u.includes('since=batch_1')), 'expected incremental /sync?since=batch_1 on pollNow');
+
+    const roomRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('Dev Room'));
+    assert.ok(roomRow);
+    roomRow.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    const allText = host.textContent || '';
+    // Valid m.replace edit applied in-place; spoofed edit & redacted event absent
+    assert.ok(allText.includes('Edited text'));
+    assert.ok(!allText.includes('Original draft'));
+    assert.ok(!allText.includes('SPOOFED_BY_MALLORY'));
+    assert.ok(!allText.includes('SHOULD_NOT_APPEAR_REDACTED'));
+    assert.ok(host.querySelector('.dm-edited-tag'));
+    // Reply quote pill rendered with fallback stripped
+    const quoteEl = host.querySelector('.dm-reply-quote');
+    assert.ok(quoteEl);
+    assert.ok(quoteEl.textContent.includes('Edited text'));
+    assert.ok(allText.includes('Replying to Alice!'));
+    // m.file download button rendered
+    const dlBtn = host.querySelector('.dm-file-download-btn');
+    assert.ok(dlBtn && dlBtn.textContent.includes('spec.pdf'));
+    // Typing bar shows Alice from incremental sync
+    const typingBar = host.querySelector('.dm-typing-bar');
+    assert.ok(typingBar && !typingBar.hidden && typingBar.textContent.toLowerCase().includes('alice'));
+
+    // Read receipt renders compact eye icon + "+ 1" with full display name on hover
+    const receiptBadge = host.querySelector('.dm-read-receipt');
+    assert.ok(receiptBadge, 'expected .dm-read-receipt badge');
+    assert.equal(receiptBadge.querySelector('.dm-read-receipt-count')?.textContent, '+ 1');
+    assert.match(receiptBadge.querySelector('.dm-read-receipt-icon')?.innerHTML || '', /<svg/i);
+    assert.equal(receiptBadge.title, 'Seen by Alice');
+
+    // Scrollback pagination loads older messages
+    const olderBtn = host.querySelector('.dm-load-older-btn');
+    assert.ok(olderBtn);
+    olderBtn.click();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(messagesUrls.some((u) => u.includes('from=tok_older_1')));
+    assert.ok((host.textContent || '').includes('Older paginated message'));
+
+    // Hover action buttons match main program chat (.message-actions > .action-icon-btn)
+    const replyBtn = host.querySelector('.message-row.program-row .message-actions .action-icon-btn[data-action="reply"]');
+    assert.ok(replyBtn && /<svg/i.test(replyBtn.innerHTML || ''));
+    replyBtn.click();
+    const input = host.querySelector('#human-dm-input');
+    input.value = 'Got your file!';
+    host.querySelector('.human-dm-reply-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(sentBodies.some((b) => b['m.relates_to']?.['m.in_reply_to']?.event_id));
+
+    screen.destroy?.();
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetMatrixSyncState();
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+    dom.cleanup?.();
+  }
+});
+
+test('Matrix Messenger: optimistic local echo, WeeChat slash commands (/me, /topic, /invite, /leave), and typing', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetAuthStoreForTests();
+  resetMatrixSyncState();
+
+  await upsertSocialAccount(
+    {
+      id: 'matrix:slash_test_1',
+      platform: 'matrix',
+      instanceUrl: 'https://matrix.inference.coop',
+      serviceUrl: 'https://matrix.inference.coop',
+      userId: '@grendel:inference.coop',
+      handle: '@grendel:inference.coop',
+      acct: '@grendel:inference.coop',
+      displayName: 'Grendel',
+    },
+    { accessToken: 'mdat_slash', refreshToken: 'mref_slash', deviceId: 'DEVSL1' }
+  );
+
+  const calls = [];
+  let releaseSend = null;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    calls.push({ u, method, body });
+    if (u.includes('/_matrix/client/v3/sync')) {
+      return jsonResponse({
+        next_batch: 'b_sl_1',
+        rooms: {
+          join: {
+            '!slroom:inference.coop': {
+              state: { events: [{ type: 'm.room.name', content: { name: 'Slash Lab' } }] },
+              timeline: { events: [] },
+              unread_notifications: { notification_count: 0 },
+            },
+          },
+        },
+      });
+    }
+    if (u.includes('/messages')) {
+      return jsonResponse({ chunk: [] });
+    }
+    if (u.includes('/joined_members')) {
+      return jsonResponse({ joined: {} });
+    }
+    if (u.includes('/send/m.room.message/') && method === 'PUT') {
+      if (body?.body === 'Optimistic hello') {
+        await new Promise((resolve) => { releaseSend = resolve; });
+      }
+      return jsonResponse({ event_id: '$ev_ok' });
+    }
+    return jsonResponse({});
+  };
+
+  try {
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    const screen = mountMessagesScreen(host, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    const roomRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('Slash Lab'));
+    roomRow.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    const input = host.querySelector('#human-dm-input');
+    const form = host.querySelector('.human-dm-reply-form');
+
+    // Trigger debounced typing notification + optimistic local echo
+    input.value = 'Optimistic hello';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Pending echo bubble rendered immediately before server responds
+    assert.ok(host.querySelector('.message-row.is-pending-echo'));
+    assert.equal(input.value, '');
+    releaseSend?.();
+    await new Promise((r) => setTimeout(r, 50));
+
+    // /me, /topic, /invite, /leave
+    for (const cmd of ['/me waves hello', '/topic Sprint 42', '/invite @bob:inference.coop', '/leave']) {
+      input.value = cmd;
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(calls.some((c) => c.u.includes('/typing/') && c.body?.typing === true));
+    assert.ok(calls.some((c) => c.u.includes('/send/m.room.message/') && c.body?.msgtype === 'm.emote' && c.body?.body === 'waves hello'));
+    assert.ok(calls.some((c) => c.u.includes('/state/m.room.topic') && c.body?.topic === 'Sprint 42'));
+    assert.ok(calls.some((c) => c.u.includes('/invite') && c.body?.user_id === '@bob:inference.coop'));
+    assert.ok(calls.some((c) => c.u.includes('/leave') && c.method === 'POST'));
+
+    screen.destroy?.();
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetMatrixSyncState();
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+    dom.cleanup?.();
+  }
+});
+
+test('Matrix Messenger: E2EE room decrypts Megolm timeline and sends encrypted m.room.encrypted via lazy matrixCrypto.js', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetAuthStoreForTests();
+  resetMatrixSyncState();
+
+  const cryptoMod = await import('#fediverse/queries/matrixCrypto.js');
+  cryptoMod.clearMatrixCryptoMemoryCache();
+
+  const acctId = 'matrix:e2ee_ui_test_1';
+  await upsertSocialAccount(
+    {
+      id: acctId,
+      platform: 'matrix',
+      instanceUrl: 'https://matrix.inference.coop',
+      serviceUrl: 'https://matrix.inference.coop',
+      userId: '@grendel:inference.coop',
+      handle: '@grendel:inference.coop',
+      acct: '@grendel:inference.coop',
+      displayName: 'Grendel',
+    },
+    { accessToken: 'mdat_e2ee', refreshToken: 'mref_e2ee', deviceId: 'DEVE2EE1' }
+  );
+
+  // Pre-seed sender's Megolm session & an incoming encrypted event
+  let vaultState = await cryptoMod.ensureMatrixDeviceIdentity({
+    accountId: acctId,
+    userId: '@grendel:inference.coop',
+    deviceId: 'DEVE2EE1',
+    persist: false,
+  });
+  const encRes = await cryptoMod.encryptMegolmEvent(vaultState, {
+    roomId: '!secroom:inference.coop',
+    deviceId: 'DEVE2EE1',
+    plaintextType: 'm.room.message',
+    plaintextContent: { msgtype: 'm.text', body: 'Secret Megolm hello!' },
+  });
+  await cryptoMod.importInboundMegolmSession(vaultState, {
+    roomId: '!secroom:inference.coop',
+    senderKey: encRes.content.sender_key,
+    sessionId: encRes.content.session_id,
+    sessionKey: encRes.roomKeyPayload.session_key,
+  });
+
+  const encryptedSends = [];
+  const incomingEvent = {
+    event_id: '$ev_enc_1',
+    type: 'm.room.encrypted',
+    sender: '@alice:inference.coop',
+    origin_server_ts: 1700000010000,
+    content: encRes.content,
+  };
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (u.includes('/api/social/matrix/e2ee')) {
+      if (method === 'PUT') {
+        const parsed = JSON.parse(init.body);
+        vaultState = parsed.state;
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ state: vaultState });
+    }
+    if (u.includes('/_matrix/client/v3/sync')) {
+      return jsonResponse({
+        next_batch: 'b_e2ee_1',
+        rooms: {
+          join: {
+            '!secroom:inference.coop': {
+              state: {
+                events: [
+                  { type: 'm.room.name', content: { name: 'Secret Vault Room' } },
+                  { type: 'm.room.encryption', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+                ],
+              },
+              timeline: { events: [incomingEvent] },
+              unread_notifications: { notification_count: 0 },
+            },
+          },
+        },
+      });
+    }
+    if (u.includes('/messages')) {
+      return jsonResponse({ chunk: [incomingEvent] });
+    }
+    if (u.includes('/joined_members')) {
+      return jsonResponse({ joined: { '@grendel:inference.coop': { display_name: 'Grendel' } } });
+    }
+    if (u.includes('/keys/query')) {
+      return jsonResponse({ device_keys: {} });
+    }
+    if (u.includes('/send/m.room.encrypted/') && method === 'PUT') {
+      const payload = JSON.parse(init.body);
+      encryptedSends.push(payload);
+      return jsonResponse({ event_id: '$ev_enc_out_1' });
+    }
+    return jsonResponse({});
+  };
+
+  try {
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    const screen = mountMessagesScreen(host, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 70));
+
+    const roomRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('Secret Vault Room'));
+    assert.ok(roomRow);
+    roomRow.click();
+    await new Promise((r) => setTimeout(r, 90));
+
+    // Pill shows Matrix · E2EE and decrypted Megolm message renders
+    assert.equal(host.querySelector('.dm-network-pill')?.textContent, 'Matrix · E2EE');
+    assert.ok((host.textContent || '').includes('Secret Megolm hello!'));
+
+    // Sending a message in E2EE room encrypts with Megolm (never plaintext!)
+    const input = host.querySelector('#human-dm-input');
+    input.value = 'Top secret reply';
+    host.querySelector('.human-dm-reply-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 90));
+
+    assert.equal(encryptedSends.length, 1);
+    assert.equal(encryptedSends[0].algorithm, 'm.megolm.v1.aes-sha2');
+    assert.ok(encryptedSends[0].ciphertext && !JSON.stringify(encryptedSends[0]).includes('Top secret reply'));
+
+    // Verify outbound ciphertext decrypts back cleanly
+    const dec = await cryptoMod.decryptMegolmEvent(vaultState, {
+      event_id: '$ev_enc_out_1',
+      type: 'm.room.encrypted',
+      content: encryptedSends[0],
+    }, '!secroom:inference.coop');
+    assert.equal(dec.content.body, 'Top secret reply');
+
+    screen.destroy?.();
+  } finally {
+    globalThis.fetch = prevFetch;
+    cryptoMod.clearMatrixCryptoMemoryCache();
+    resetMatrixSyncState();
     resetConnectionStoreForTests();
     resetAuthStoreForTests();
     resetMemoryStorageForTests();

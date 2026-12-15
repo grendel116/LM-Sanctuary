@@ -411,13 +411,24 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                         "role": "assistant",
                         "content": "",
                         "tool_calls": [{
+                            "id": "call_0",
+                            "type": "function",
+                            "function": {"name": "start_coding", "arguments": json.dumps({"goal": "Fix GREETING in hello.py"})},
+                        }],
+                    }
+                    finish_reason = "tool_calls"
+                elif step == 2:
+                    msg = {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
                             "id": "call_1",
                             "type": "function",
                             "function": {"name": "read_file", "arguments": json.dumps({"path": str(target)})},
                         }],
                     }
                     finish_reason = "tool_calls"
-                elif step == 2:
+                elif step == 3:
                     patch_str = "--- a/hello.py\n+++ b/hello.py\n@@ -1,1 +1,1 @@\n-GREETING = 'old'\n+GREETING = 'new'\n"
                     msg = {
                         "role": "assistant",
@@ -429,7 +440,7 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                         }],
                     }
                     finish_reason = "tool_calls"
-                elif step == 3:
+                elif step == 4:
                     msg = {
                         "role": "assistant",
                         "content": "",
@@ -437,6 +448,17 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                             "id": "call_3",
                             "type": "function",
                             "function": {"name": "run_command", "arguments": json.dumps({"command": "python -c \"import hello; assert hello.GREETING == 'new'\""})},
+                        }],
+                    }
+                    finish_reason = "tool_calls"
+                elif step == 5:
+                    msg = {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_4",
+                            "type": "function",
+                            "function": {"name": "end_coding", "arguments": json.dumps({"summary": "Updated hello.py and verified GREETING == 'new'."})},
                         }],
                     }
                     finish_reason = "tool_calls"
@@ -491,8 +513,8 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
             def get_latest_image_data_url(self):
                 return ""
 
-            def get_openai_messages(self, sys_inst, rag_context, memory_context="", turn_directive="", cloud_gear=False):
-                return [{"role": "system", "content": sys_inst}, {"role": "user", "content": "Fix GREETING in hello.py"}]
+            def get_openai_messages(self, sys_inst, rag_context, memory_context="", turn_directive="", cloud_gear=False, coding_mode=False):
+                return [{"role": "system", "content": sys_inst}, {"role": "user", "content": f"{turn_directive}\n\nFix GREETING in hello.py".strip()}]
 
             def append_assistant_message(self, text, tool_calls, invocation_id, intermediate=False, speaker_id=None):
                 msg = {"id": f"{'itm' if intermediate else 'prgm'}_{len(self.runner_obj.sessions_history[self.session_id])}", "role": "program", "text": text, "tool_calls": tool_calls}
@@ -543,13 +565,36 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                 self.assertEqual(seen_payloads[0]["model"], "glm-5.3")
                 self.assertEqual(seen_payloads[0].get("reasoning_effort"), "medium")
                 tool_names = [tc["name"] for tc in all_tcs if tc.get("type") == "call"]
-                self.assertEqual(tool_names, ["sebile:read_file", "sebile:apply_patch", "sebile:run_command"])
+                self.assertEqual(
+                    tool_names,
+                    [
+                        "sebile:start_coding",
+                        "sebile:read_file",
+                        "sebile:apply_patch",
+                        "sebile:run_command",
+                        "sebile:end_coding",
+                    ],
+                )
+                step1_tools = {t["function"]["name"] for t in (seen_payloads[0].get("tools") or [])}
+                step2_tools = {t["function"]["name"] for t in (seen_payloads[1].get("tools") or [])}
+                step6_tools = {t["function"]["name"] for t in (seen_payloads[5].get("tools") or [])}
+                self.assertIn("start_coding", step1_tools)
+                self.assertNotIn("read_file", step1_tools)
+                self.assertIn("read_file", step2_tools)
+                self.assertIn("end_coding", step2_tools)
+                self.assertNotIn("start_coding", step2_tools)
+                self.assertNotIn("read_file", step6_tools)
+                start_resp = json.loads(
+                    next(tc["response"] for tc in all_tcs if tc.get("type") == "response" and tc.get("name") == "sebile:start_coding")
+                )
+                self.assertEqual(start_resp["context_window_tokens"], 1_000_000)
                 cmd_resp = next(tc["response"] for tc in all_tcs if tc.get("type") == "response" and tc.get("name") == "sebile:run_command")
                 self.assertIn("[exit=0]", cmd_resp)
                 user_msgs = [str(m.get("content") or "") for m in seen_payloads[0]["messages"] if m.get("role") == "user"]
                 self.assertFalse(any("# WORKSPACE AGENTS.MD" in u for u in user_msgs))
                 sys_msgs = "\n".join(str(m.get("content") or "") for m in seen_payloads[0]["messages"] if m.get("role") == "system")
-                self.assertIn("# WORKSPACE AGENTS.MD", sys_msgs)
+                self.assertIn("You are Sebile.", sys_msgs)
+                self.assertIn("# CODING MODE", "\n".join(user_msgs))
         finally:
             v1_client.clear_quota_cooldown()
             srv.shutdown()
@@ -880,7 +925,7 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
             sys_text = "\n".join(str(m.get("content") or "") for m in captured_messages[0] if m.get("role") == "system")
             self.assertIn("# IDENTITY: Sebile", sys_text)
             self.assertIn("# CODING ASSISTANT DIRECTIVE", sys_text)
-            self.assertIn("# SEBILE WORKER EXECUTION CONTRACT", sys_text)
+            self.assertIn("# CODING WORKSPACE", sys_text)
         finally:
             v1_client.clear_quota_cooldown()
             srv.shutdown()

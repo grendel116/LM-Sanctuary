@@ -14,6 +14,7 @@ VALID_KINDS = frozenset({
     "program",
     "program_card",
     "journal",
+    "coding_note",
     "databank_doc",
     "lore_entry",
     "lorebook",

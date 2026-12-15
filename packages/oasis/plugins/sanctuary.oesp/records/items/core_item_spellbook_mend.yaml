@@ -20,9 +20,9 @@ data:
   scripts:
   - id: core:teach_spell
     params:
-      spell_id: core:sanctuary_mend
+      spell_id: sanctuary:sanctuary_mend
   consumable:
     kind: spell_book
-    teaches_spell_id: core:sanctuary_mend
+    teaches_spell_id: sanctuary:sanctuary_mend
     max_hold_stack: 1
     effects: []

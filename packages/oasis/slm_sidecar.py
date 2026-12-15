@@ -20,7 +20,7 @@ import requests
 
 from sanctuary.runners.local_server import SERVER_EXE, _win_no_window_kwargs
 from sanctuary.variables import settings as _vs
-from shell.paths import SANCTUARY_DATA_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR
+from shell.paths import SANCTUARY_DATA_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR, SANCTUARY_LOGS_DIR
 
 SLM_PORT = int(os.getenv("OASIS_SLM_PORT", "8082"))
 SLM_HOST = "127.0.0.1"
@@ -277,7 +277,7 @@ def start_slm_sidecar(
             "0" if cpu_only else "99",
         ]
         SLM_MODELS_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = SANCTUARY_DATA_DIR / "logs" / "oasis_slm_sidecar.log"
+        log_path = SANCTUARY_LOGS_DIR / "oasis_slm_sidecar.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_f = log_path.open("wb")
         try:

@@ -480,12 +480,12 @@ END:VCALENDAR"""
 def get_program_journals():
     try:
         from sebile.runner import get_active_program
-        from sanctuary.tools.journals import get_journal_entries
-        pass
+        from sanctuary.tools.journals import get_coding_notes, get_journal_entries
         
         program_id = request.args.get('program_id') or get_active_program()
         session_id = request.args.get('session_id', 'default')
         entries = get_journal_entries(program_id)
+        coding_notes = get_coding_notes(program_id)
         
         # Load memory metadata for the requested program and session
         safe_session_id = "".join(c for c in session_id if c.isalnum() or c in "-_")
@@ -511,6 +511,7 @@ def get_program_journals():
 
         return jsonify({
             'journals': entries,
+            'coding_notes': coding_notes,
             'recent_chapters': recent_chapters,
             'epic_chronicle': memory_meta.get('epic_chronicle', '')
         })
@@ -525,7 +526,7 @@ def get_program_journals():
 def delete_program_journals():
     try:
         from sebile.runner import get_active_program
-        from sanctuary.tools.journals import delete_journal_entry
+        from sanctuary.tools.journals import delete_coding_note, delete_journal_entry
         
         data = request.get_json(silent=True) or {}
         entry_id = data.get('id')
@@ -534,7 +535,7 @@ def delete_program_journals():
         if not entry_id:
             return jsonify({'error': 'Missing entry id'}), 400
             
-        success = delete_journal_entry(entry_id, program_id)
+        success = delete_journal_entry(entry_id, program_id) or delete_coding_note(entry_id, program_id)
         if success:
             return jsonify({'status': 'success'})
         else:

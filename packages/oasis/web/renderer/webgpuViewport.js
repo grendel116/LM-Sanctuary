@@ -1025,7 +1025,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             .find((a) => a.kind === 'pickup') || null;
         if (!pickupAct) {
           const equipScript = (weapRec.data?.scripts || []).find(
-            (sc) => sc?.id === 'core:equip_weapon',
+            (sc) => sc?.id === 'sanctuary:equip_weapon',
           );
           pickupAct = equipScript?.params ? { ...equipScript.params } : {};
         }

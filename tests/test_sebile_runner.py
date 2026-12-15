@@ -1183,24 +1183,95 @@ def test_model_display_search_bounds_noncoding_prompt_and_think_retry(
 
 
 def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> None:
-    import asyncio
     from unittest import mock
     from sebile import runner as sebile_runner
-    from sebile.tools import ToolContext, execute_tool
+    from sebile.tools import ToolContext, execute_tool, get_tool_schemas
+    from sanctuary.tools import journals as journals_mod
     from sanctuary.tools import tools as tools_mod
+    from shell.codex import vault_store
+    from shell.vault.social_vault import VaultLockedError
 
     workdir: Path = sandbox_env["workdir"]
-    ctx = ToolContext(workdir=workdir, program_id="sebile", session_id="sess_coding_gate")
+    ctx = ToolContext(
+        workdir=workdir,
+        program_id="sebile",
+        session_id="sess_coding_gate",
+        coding_gated=True,
+        model_name="glm-5.3",
+        context_window_tokens=128_000,
+        compaction_limit_tokens=8_000,
+        context_used_tokens=500,
+        allowed_tools=("*",),
+    )
 
-    out_start = json.loads(execute_tool("start_coding", {"goal": "Fix compaction"}, ctx))
+    # 1. Before start_coding: coding tools are locked and omitted from schemas to save context
+    pre_names = {t["function"]["name"] for t in get_tool_schemas(["*"], coding_gated=True, coding_active=False)}
+    assert "start_coding" in pre_names
+    assert "query_coding_notes" in pre_names
+    assert "read_file" not in pre_names
+    assert "write_file" not in pre_names
+    assert "end_coding" not in pre_names
+    locked_err = execute_tool("read_file", {"path": "README.md"}, ctx, allowed_tools=["*"])
+    assert "locked outside an active coding session" in locked_err
+
+    # 2. Encrypted Codex coding note recall when start_coding begins + VaultLockedError enforcement
+    note = journals_mod.add_coding_note("oasis, E_DANGLING_REF", "Check tombstones in sanctuary.oesp/records/deleted/", program_id="sebile")
+    assert note["id"]
+    out_start = json.loads(execute_tool("start_coding", {"goal": "Fix oasis E_DANGLING_REF compaction"}, ctx, allowed_tools=["*"]))
     assert out_start["ok"] is True
     assert out_start["phase"] == "coding"
+    assert out_start["context_window_tokens"] == 128_000
+    assert out_start["compaction_limit_tokens"] == 8_000
+    assert out_start["tokens_remaining_before_compaction"] == 7_500
+    assert "read_file" in out_start["unlocked_tools"]
+    assert "add_coding_note" in out_start["unlocked_tools"]
+    assert "end_coding" in out_start["unlocked_tools"]
+    assert any("sanctuary.oesp/records/deleted/" in n["content"] for n in out_start["recalled_coding_notes"])
     assert tools_mod.session_harness_states["sess_coding_gate"]["coding_active"] is True
 
-    out_exit = json.loads(execute_tool("exit_coding", {"summary": "All done"}, ctx))
-    assert out_exit["ok"] is True
-    assert out_exit["exited"] is True
+    # While coding is active, start_coding is hidden from schemas so the model never loops start_coding
+    mid_names = {t["function"]["name"] for t in get_tool_schemas(["*"], coding_gated=True, coding_active=True)}
+    assert "start_coding" not in mid_names
+    assert "end_coding" in mid_names
+    assert "add_coding_note" in mid_names
+    assert "read_file" in mid_names
+
+    # Query & save coding notes via tools; verify vault lock fails closed
+    saved_msg = execute_tool(
+        "add_coding_note",
+        {"keyphrases": "runner.py, compaction", "content": "40/60/80 thresholds warn before char_gate"},
+        ctx,
+        allowed_tools=["*"],
+        catch_errors=False,
+    )
+    assert "Saved Codex coding note" in saved_msg
+    queried = execute_tool("query_coding_notes", {"query": "thresholds"}, ctx, allowed_tools=["*"], catch_errors=False)
+    assert "40/60/80 thresholds" in queried
+
+    with mock.patch.object(vault_store, "require_unlocked", side_effect=VaultLockedError("locked")):
+        try:
+            journals_mod.get_coding_notes("sebile")
+            raise AssertionError("Expected VaultLockedError when vault is locked")
+        except VaultLockedError:
+            pass
+
+    assert journals_mod.delete_coding_note(note["id"], program_id="sebile") is True
+
+    # 3. end_coding (and exit_coding alias) relocks coding tools
+    out_end = json.loads(execute_tool("end_coding", {"summary": "All done"}, ctx, allowed_tools=["*"]))
+    assert out_end["ok"] is True
+    assert out_end["ended"] is True
+    assert out_end["exited"] is True
+    assert out_end["tools_locked"] is True
+    assert ctx.coding_active is False
     assert tools_mod.session_harness_states["sess_coding_gate"]["coding_exited"] is True
+    relocked_err = execute_tool("write_file", {"path": "x.txt", "content": "no"}, ctx, allowed_tools=["*"])
+    assert "locked outside an active coding session" in relocked_err
+
+    # Backward-compatible exit_coding alias also works
+    execute_tool("start_coding", {"goal": "Second pass"}, ctx, allowed_tools=["*"])
+    out_alias = json.loads(execute_tool("exit_coding", {"summary": "Alias exit"}, ctx, allowed_tools=["*"]))
+    assert out_alias["ended"] is True
 
     msgs = [
         {"role": "system", "content": "sys"},
@@ -1212,3 +1283,212 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
     assert "<think>" not in msgs[2]["content"]
     assert "...[compacted]..." in msgs[2]["content"]
     assert len(msgs[2]["content"]) < 700
+
+
+def test_coding_gate_and_40_60_80_compaction_notices_in_run_program(
+    sandbox_env: dict,
+    mock_v1_server,
+) -> None:
+    workdir: Path = sandbox_env["workdir"]
+    scratch_dir: Path = sandbox_env["scratch_dir"]
+    (workdir / "sample.txt").write_text("line1\nline2\n", encoding="utf-8")
+
+    seen_requests: list[dict[str, Any]] = []
+
+    def _script(req: dict[str, Any], idx: int) -> dict[str, Any]:
+        seen_requests.append(req)
+        if idx == 0:
+            return _sse_tool_turn(
+                [("c_start", "start_coding", {"goal": "Audit sample.txt and track context"})],
+                usage={"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550},
+            )
+        if idx == 1:
+            # 42% of 10,000 token_budget -> triggers 40% notice
+            return _sse_tool_turn(
+                [("c_r1", "read_file", {"path": "sample.txt"})],
+                usage={"prompt_tokens": 4200, "completion_tokens": 50, "total_tokens": 1000},
+            )
+        if idx == 2:
+            # 63% of 10,000 token_budget -> triggers 60% notice
+            return _sse_tool_turn(
+                [("c_r2", "read_file", {"path": "sample.txt"})],
+                usage={"prompt_tokens": 6300, "completion_tokens": 50, "total_tokens": 1000},
+            )
+        if idx == 3:
+            # 84% of 10,000 token_budget -> triggers 80% notice
+            return _sse_tool_turn(
+                [("c_note", "add_coding_note", {"keyphrases": "sample.txt", "content": "sample.txt has 2 lines"})],
+                usage={"prompt_tokens": 8400, "completion_tokens": 50, "total_tokens": 1000},
+            )
+        if idx == 4:
+            return _sse_tool_turn(
+                [("c_end", "end_coding", {"summary": "Saved note and finished."})],
+                usage={"prompt_tokens": 8600, "completion_tokens": 40, "total_tokens": 500},
+            )
+        return _sse_text_turn("Completed audit cleanly.", usage={"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220})
+
+    mock_v1_server.set_handler(_script)
+    payload = ProgramPayload(
+        id="sebile",
+        model_tier="local",
+        allowed_tools=["*"],
+        max_iterations=8,
+        token_budget=10_000,
+    )
+    res = run_program(
+        payload,
+        "Audit sample.txt carefully",
+        workdir,
+        session_id="sess_thresholds",
+        base_url=mock_v1_server.base_url,
+        scratch_dir=scratch_dir,
+        require_coding_gate=True,
+    )
+    assert res.ok is True
+    assert "Completed audit cleanly" in res.summary
+
+    # Verify tool schemas gated -> unlocked -> relocked across iterations
+    t0 = {t["function"]["name"] for t in (seen_requests[0].get("tools") or [])}
+    t1 = {t["function"]["name"] for t in (seen_requests[1].get("tools") or [])}
+    t5 = {t["function"]["name"] for t in (seen_requests[5].get("tools") or [])}
+    assert "start_coding" in t0 and "read_file" not in t0
+    assert "read_file" in t1 and "end_coding" in t1 and "start_coding" not in t1
+    assert "read_file" not in t5 and "start_coding" in t5
+
+    # Verify 40%, 60%, and 80% compaction notices fired once each and prompted add_coding_note
+    outputs = [tc["output"] for tc in res.tool_calls]
+    assert "context_window_tokens" in outputs[0]
+    assert "40% compaction threshold reached" in outputs[1]
+    assert "add_coding_note" in outputs[1]
+    assert "60% compaction threshold reached" in outputs[2]
+    assert "80% compaction threshold reached" in outputs[3]
+
+
+def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
+    sandbox_env: dict,
+    mock_v1_server,
+    monkeypatch,
+) -> None:
+    from sebile.runner import compute_sliding_context_budgets
+    from sanctuary.tools import journals as journals_mod
+    from shell import paths as shell_paths
+    from shell import v1_client
+
+    # 1. Sliding scale monotonically expands compaction & token budgets from 16k local -> 256k Kimi -> 1M Cloud
+    b_16k = compute_sliding_context_budgets(16_384, max_iterations=35)
+    b_128k = compute_sliding_context_budgets(131_072, max_iterations=35)
+    b_256k = compute_sliding_context_budgets(262_144, max_iterations=35)
+    b_1m = compute_sliding_context_budgets(1_000_000, max_iterations=35)
+
+    assert b_16k["compaction_limit_tokens"] < b_128k["compaction_limit_tokens"] < b_256k["compaction_limit_tokens"] < b_1m["compaction_limit_tokens"]
+    assert b_16k["effective_token_budget"] < b_128k["effective_token_budget"] < b_256k["effective_token_budget"] < b_1m["effective_token_budget"]
+    assert b_16k["per_tool_chars"] < b_256k["per_tool_chars"]
+    assert b_256k["compaction_limit_tokens"] >= 200_000
+    assert b_256k["effective_token_budget"] >= 3_000_000
+
+    # GreenPT / provider-prefixed model lookup matches bare /v1/models & /v1/pricing entries
+    matched = v1_client._lookup_cached_model_entry(
+        {"kimi-k2.5": {"context_tokens": 262_144}},
+        "greenpt/kimi-k2.5",
+        provider="greenpt",
+    )
+    assert matched["context_tokens"] == 262_144
+
+    # 2. Mid-coding emitted prose is suppressed unless written to coding diary, and telemetry logs to HARNESS_LOG_PATH
+    workdir: Path = sandbox_env["workdir"]
+    scratch_dir: Path = sandbox_env["scratch_dir"]
+    log_path = sandbox_env["tmp_path"] / "logs" / "sanctuary_harness.log"
+    monkeypatch.setattr(shell_paths, "HARNESS_LOG_PATH", log_path)
+    (workdir / "mod.py").write_text("X = 1\n", encoding="utf-8")
+
+    seen_reqs: list[dict[str, Any]] = []
+
+    def _suppression_script(req: dict[str, Any], idx: int) -> dict[str, Any]:
+        seen_reqs.append(req)
+        if idx == 0:
+            return _sse_tool_turn(
+                [("s0", "start_coding", {"goal": "Inspect mod.py quietly"})],
+                content="UNSAVED_START_CHATTER",
+                usage={"prompt_tokens": 400, "completion_tokens": 30, "total_tokens": 430},
+            )
+        if idx == 1:
+            return _sse_tool_turn(
+                [("s1", "read_file", {"path": "mod.py"})],
+                content="UNSAVED_MID_CODING_CHATTER",
+                usage={"prompt_tokens": 500, "completion_tokens": 30, "total_tokens": 530},
+            )
+        if idx == 2:
+            # Model tries to emit free text mid-coding without calling end_coding -> must be suppressed & nudged
+            return _sse_text_turn(
+                "PREMATURE_MID_CODING_MONOLOGUE",
+                usage={"prompt_tokens": 550, "completion_tokens": 40, "total_tokens": 590},
+            )
+        if idx == 3:
+            # Model persists real finding to coding diary and closes coding
+            return _sse_tool_turn(
+                [
+                    ("s2", "add_coding_note", {"keyphrases": "mod.py", "content": "DIARY_RECORDED_FACT: X = 1"}),
+                    ("s3", "end_coding", {"summary": "Inspected mod.py and recorded diary note."}),
+                ],
+                content="UNSAVED_END_TURN_CHATTER",
+                usage={"prompt_tokens": 600, "completion_tokens": 45, "total_tokens": 645},
+            )
+        return _sse_text_turn(
+            "All checked — X is 1 in mod.py.",
+            usage={"prompt_tokens": 300, "completion_tokens": 25, "total_tokens": 325},
+        )
+
+    mock_v1_server.set_handler(_suppression_script)
+    payload = ProgramPayload(
+        id="sebile",
+        model_tier="local",
+        allowed_tools=["*"],
+        max_iterations=8,
+    )
+    assert payload.token_budget == 0  # default auto-scales from working model context window
+
+    res = run_program(
+        payload,
+        "Check mod.py",
+        workdir,
+        session_id="sess_suppress",
+        base_url=mock_v1_server.base_url,
+        scratch_dir=scratch_dir,
+        require_coding_gate=True,
+    )
+    assert res.ok is True
+    assert res.summary == "All checked — X is 1 in mod.py."
+    for forbidden in ("UNSAVED_START_CHATTER", "UNSAVED_MID_CODING_CHATTER", "PREMATURE_MID_CODING_MONOLOGUE", "UNSAVED_END_TURN_CHATTER"):
+        assert forbidden not in res.summary
+        # Suppressed mid-coding prose must never remain in assistant message history sent to the LLM
+        for m in seen_reqs[-1]["messages"]:
+            assert forbidden not in str(m.get("content") or "")
+
+    notes = journals_mod.get_coding_notes("sebile")
+    assert any("DIARY_RECORDED_FACT: X = 1" in n["content"] for n in notes)
+
+    assert log_path.is_file()
+    logged = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(logged) >= 1
+    row = logged[0]
+    assert row["session_id"] == "sess_suppress"
+    assert row["stop_reason"] == "end_coding"
+    assert row["suppressed_coding_text_turns"] >= 2
+    assert row["effective_token_budget"] >= 65_536
+
+
+def test_oasis_engine_runs_in_bounded_subprocess_and_supports_frames_alias(sandbox_env: dict) -> None:
+    from oasis import cli as oasis_cli
+
+    parsed = oasis_cli._build_parser().parse_args(["headless-smoke", "--frames", "60"])
+    assert parsed.ticks == 60
+
+    ctx = ToolContext(
+        workdir=sandbox_env["workdir"],
+        scratch_dir=sandbox_env["scratch_dir"],
+        timeout_s=15.0,
+        allowed_tools=("oasis_engine",),
+    )
+    out = execute_tool("oasis_engine", {"argv": ["modeling-status"]}, ctx, allowed_tools=["oasis_engine"], catch_errors=False)
+    data = json.loads(out)
+    assert isinstance(data, dict)

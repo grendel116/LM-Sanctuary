@@ -1347,6 +1347,40 @@ export function formatToolLogDescriptor(tool, { live = false } = {}) {
     action = 'Thought';
     target = 'reasoning step';
     isMutation = false;
+  } else if (name === 'start_coding') {
+    category = 'other';
+    icon = getLogIconSvg('gear');
+    action = live && (!tool.status || tool.status === 'running') ? 'Starting coding' : 'Started coding';
+    const g = String(args.goal || '').trim();
+    target = g ? (g.length > 56 ? `${g.slice(0, 53)}…` : g) : 'workspace session';
+    isMutation = false;
+  } else if (name === 'end_coding' || name === 'exit_coding') {
+    category = 'other';
+    icon = getLogIconSvg('gear');
+    action = live && (!tool.status || tool.status === 'running') ? 'Ending coding' : 'Ended coding';
+    const s = String(args.summary || '').trim();
+    target = s ? (s.length > 56 ? `${s.slice(0, 53)}…` : s) : 'workspace session';
+    isMutation = false;
+  } else if (name === 'add_coding_note') {
+    category = 'file';
+    icon = getLogIconSvg('edit');
+    action = live && (!tool.status || tool.status === 'running') ? 'Saving note' : 'Saved coding note';
+    const kp = String(args.keyphrases || '').trim();
+    target = kp ? (kp.length > 48 ? `${kp.slice(0, 45)}…` : kp) : 'codex note';
+    isMutation = true;
+  } else if (name === 'query_coding_notes') {
+    category = 'search';
+    icon = getLogIconSvg('search');
+    action = live && (!tool.status || tool.status === 'running') ? 'Recalling notes' : 'Recalled coding notes';
+    target = String(args.query || 'all notes').trim() || 'all notes';
+    isMutation = false;
+  } else if (name === 'forge_pack') {
+    const sub = String(args.subcommand || 'validate').toLowerCase();
+    isMutation = ['build', 'init-assets'].includes(sub);
+    category = isMutation ? 'command' : 'file';
+    icon = getLogIconSvg(isMutation ? 'command' : 'file');
+    action = live && (!tool.status || tool.status === 'running') ? 'Forge-pack' : (isMutation ? 'Built' : 'Validated');
+    target = args.target ? `forge-pack ${sub} ${args.target}` : `forge-pack ${sub}`;
   } else if (name === 'finish') {
     category = 'other';
     icon = getLogIconSvg('gear');
@@ -1387,20 +1421,26 @@ export function formatToolLogDescriptor(tool, { live = false } = {}) {
     action = live && (!tool.status || tool.status === 'running') ? 'Setting' : 'Set folder';
     target = formatToolTargetPath(args.path || args.folder || args.directory || '') || 'workspace';
     isMutation = true;
-  } else if (name === 'oasis_body' || name === 'oasis_engine') {
-    const oCmd = String(args.command || 'perceive').toLowerCase();
-    const form = String(args.form_or_editor_id || args.editor_id || args.form_id || '').trim();
+  } else if (name === 'oasis_engine' || name === 'oasis_body') {
+    const argv = Array.isArray(args.argv) ? args.argv.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const rawCmd = argv[0] || args.command || 'inspect';
+    const oCmd = String(rawCmd).toLowerCase().replace(/-/g, '_');
+    let form = String(args.form_or_editor_id || args.editor_id || args.form_id || '').trim();
+    if (!form && argv.length > 1) {
+      const fIdx = argv.findIndex((tok) => tok === '--form' || tok === '--editor-id' || tok === '--form-id' || tok === '--cell');
+      if (fIdx >= 0 && argv[fIdx + 1] && !argv[fIdx + 1].startsWith('-')) {
+        form = argv[fIdx + 1];
+      } else if (!argv[1].startsWith('-')) {
+        form = argv[1];
+      }
+    }
     const readonlyCmds = new Set(['perceive', 'inspect', 'inspect_glb', 'list_forms', 'validate', 'simulate', 'headless_smoke', 'modeling_status']);
     isMutation = !readonlyCmds.has(oCmd);
     category = isMutation ? 'edit' : 'file';
     icon = getLogIconSvg(isMutation ? 'edit' : 'file');
-    if (oCmd === 'perceive' || oCmd === 'act') {
-      action = live && (!tool.status || tool.status === 'running') ? 'Embodying' : 'Embodied';
-      target = oCmd === 'act' ? `${args.intent_action || 'idle'} (${args.actor_id || 'sebile_01'})` : `perceive (${args.actor_id || 'sebile_01'})`;
-    } else {
-      action = live && (!tool.status || tool.status === 'running') ? 'Oasis' : (isMutation ? 'Updated' : 'Analyzed');
-      target = form ? `${oCmd.replace(/_/g, ' ')} ${form}` : `oasis ${oCmd.replace(/_/g, ' ')}`;
-    }
+    const cmdLabel = oCmd === 'headless_smoke' ? 'smoke test' : oCmd.replace(/_/g, ' ');
+    action = live && (!tool.status || tool.status === 'running') ? 'Oasis' : (isMutation ? 'Updated' : 'Analyzed');
+    target = form ? `${cmdLabel} ${form}` : `oasis ${cmdLabel}`;
   } else if (name === 'write_file' || name === 'write_to_file') {
     category = 'edit';
     icon = getLogIconSvg('edit');

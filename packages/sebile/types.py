@@ -9,7 +9,7 @@ from typing import Any
 
 MODEL_TIERS: tuple[str, ...] = ("inherit", "local", "fast", "deep", "vision")
 DEFAULT_MAX_ITERATIONS: int = 35
-DEFAULT_TOKEN_BUDGET: int = 65_536
+DEFAULT_TOKEN_BUDGET: int = 0
 VALID_RUN_STATUSES: frozenset[str] = frozenset(
     {"completed", "failed", "max_iterations", "token_budget", "cancelled"}
 )
@@ -91,7 +91,7 @@ class ProgramPayload:
         self.allowed_tools = _normalize_str_list(self.allowed_tools, "allowed_tools")
         self.skills = _normalize_str_list(self.skills, "skills")
         self.max_iterations = _require_int(self.max_iterations, "max_iterations", min_value=1)
-        self.token_budget = _require_int(self.token_budget, "token_budget", min_value=1)
+        self.token_budget = _require_int(self.token_budget, "token_budget", min_value=0)
         if not isinstance(self.requires_worktree, bool):
             raise TypeError(
                 f"requires_worktree must be a bool, got {type(self.requires_worktree).__name__}"

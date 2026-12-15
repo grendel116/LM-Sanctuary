@@ -18,7 +18,7 @@ data:
       - 0.88
       - 0.18
   scripts:
-  - id: core:venom_coat
+  - id: sanctuary:venom_coat
     params:
       damage: 14.0
   consumable:

@@ -20,7 +20,7 @@ import requests
 import yaml
 from flask import Blueprint, Response, jsonify, request
 
-from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR, OASIS_USER_PLUGINS_DIR, ROOT_DIR
+from shell.paths import OASIS_DATA_DIR, OASIS_DIR, OASIS_PLUGINS_DIR, OASIS_USER_PLUGINS_DIR, ROOT_DIR, SANCTUARY_LOGS_DIR
 from oasis.record_io import plugin_record_path
 
 oasis_bp = Blueprint("oasis", __name__, url_prefix="/api/oasis")
@@ -514,7 +514,8 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         exe = resolve_engine_binary("oasis-game")
         sanctuary_url = os.getenv("SANCTUARY_BASE_URL", "http://127.0.0.1:5000")
         OASIS_DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = OASIS_DATA_DIR / "oasis_game.log"
+        SANCTUARY_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = SANCTUARY_LOGS_DIR / "oasis_game.log"
         log_f = log_path.open("wb")
         popen_kwargs: dict[str, Any] = {}
         if os.name == "nt":

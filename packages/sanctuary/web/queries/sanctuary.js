@@ -1166,3 +1166,36 @@ export function openKeePassXCFile({ path, password, previousPassword = '' }, opt
 export function exportKeePassXCVaultUrl(opts = {}) {
   return nodeUrlFor('/api/keepassxc/export', opts);
 }
+
+export function fetchMatrixE2eeState(accountId, opts = {}) {
+  const qs = new URLSearchParams({ account_id: String(accountId || '').trim() }).toString();
+  return requestNode(`/api/social/matrix/e2ee?${qs}`, {
+    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
+    method: 'GET',
+    responseType: 'json',
+    timeoutMs: 10000,
+    ...opts,
+  });
+}
+
+export function saveMatrixE2eeState(accountId, state, opts = {}) {
+  return requestNode('/api/social/matrix/e2ee', {
+    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
+    method: 'PUT',
+    json: { account_id: String(accountId || '').trim(), state },
+    responseType: 'json',
+    timeoutMs: 10000,
+    ...opts,
+  });
+}
+
+export function deleteMatrixE2eeState(accountId, opts = {}) {
+  const qs = new URLSearchParams({ account_id: String(accountId || '').trim() }).toString();
+  return requestNode(`/api/social/matrix/e2ee?${qs}`, {
+    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
+    method: 'DELETE',
+    responseType: 'json',
+    timeoutMs: 10000,
+    ...opts,
+  });
+}

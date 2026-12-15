@@ -11,6 +11,7 @@ from shell.paths import (
     SANCTUARY_DATA_DIR,
     SANCTUARY_DEFAULT_PROGRAMS_DIR,
     SANCTUARY_DIR,
+    SANCTUARY_LOGS_DIR,
     SANCTUARY_PROGRAMS_DIR,
     SANCTUARY_PROJECT_SETTINGS_PATH,
     SANCTUARY_USER_MD_PATH,
@@ -76,7 +77,7 @@ COMFYUI_IMAGE_WORKFLOW = os.getenv("COMFYUI_IMAGE_WORKFLOW", "ImageWorkflow.json
 
 # Shared directory paths
 PROGRAMS_DIR = str(SANCTUARY_PROGRAMS_DIR)
-LOGS_DIR = str(SANCTUARY_DATA_DIR / "logs")
+LOGS_DIR = str(SANCTUARY_LOGS_DIR)
 
 # Centralized Models directory hierarchy (runtime weights in data/sanctuary/models/)
 MODELS_DIR = str(SANCTUARY_DATA_DIR / "models")

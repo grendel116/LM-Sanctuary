@@ -534,7 +534,7 @@ export function mountProgramThread(containerEl, {
     }
     const touchedOasis = calls.some((tc) => {
       if (!tc || tc.type === 'response' || tc.type === 'result') return false;
-      if (tc.name === 'oasis_body' || tc.name === 'oasis_engine') return true;
+      if (tc.name === 'oasis_engine') return true;
       if (tc.name === 'file_editor' || tc.name === 'terminal') {
         const argText = JSON.stringify(tc.args || {});
         return argText.includes('oasis') || argText.includes('.oes') || argText.includes('.opak');

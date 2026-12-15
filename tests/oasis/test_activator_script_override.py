@@ -32,7 +32,7 @@ class TestActivatorScriptOverride(unittest.TestCase):
         import tempfile
 
         target = "core:item_short_sword"
-        script = "core:equip_weapon"
+        script = "sanctuary:equip_weapon"
         with tempfile.TemporaryDirectory() as tmp:
             plugin_dir = Path(tmp) / "test_mod.oesl"
             out = oasis_io.write_activator_script_override(

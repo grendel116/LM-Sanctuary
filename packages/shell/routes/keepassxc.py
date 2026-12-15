@@ -678,3 +678,60 @@ def import_kdbx():
     payload = _status_payload()
     payload.update(res)
     return jsonify(payload)
+
+
+def social_matrix_e2ee():
+    if request.method == "OPTIONS":
+        return Response(status=204)
+    ok, status, msg = social_vault.verify_trusted_vault_request(request)
+    if not ok:
+        return jsonify({"error": msg}), status
+    try:
+        if request.method == "GET":
+            account_id = str(request.args.get("account_id") or "").strip()
+            if not account_id:
+                return jsonify({"error": "account_id is required."}), 400
+            return jsonify({"state": social_vault.get_matrix_e2ee_state(account_id)})
+
+        if request.method == "PUT":
+            if (
+                request.content_length
+                and request.content_length > social_vault.MAX_MATRIX_E2EE_STATE_BYTES + 4096
+            ):
+                return jsonify({"error": "Matrix E2EE state exceeds 16 MiB limit."}), 413
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify({"error": "JSON object body is required."}), 400
+            account_id = str(data.get("account_id") or "").strip()
+            state = data.get("state")
+            if not account_id:
+                return jsonify({"error": "account_id is required."}), 400
+            if not isinstance(state, dict):
+                return jsonify({"error": "state must be a JSON object."}), 400
+            social_vault.save_matrix_e2ee_state(account_id, state)
+            return jsonify({"ok": True})
+
+        account_id = str(request.args.get("account_id") or "").strip()
+        if not account_id:
+            data = request.get_json(silent=True)
+            if isinstance(data, dict):
+                account_id = str(data.get("account_id") or "").strip()
+        if not account_id:
+            return jsonify({"error": "account_id is required."}), 400
+        deleted = social_vault.delete_matrix_e2ee_state(account_id)
+        return jsonify({"ok": True, "deleted": deleted})
+    except (KeePassXCLockedError, social_vault.VaultLockedError) as exc:
+        return jsonify({"error": str(exc), "locked": True, "vault": "keepassxc"}), 503
+    except (social_vault.InvalidSocialAccount, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@keepassxc_bp.record_once
+def _register_social_matrix_e2ee_routes(setup_state) -> None:
+    if "social_matrix_e2ee" not in setup_state.app.view_functions:
+        setup_state.app.add_url_rule(
+            "/api/social/matrix/e2ee",
+            endpoint="social_matrix_e2ee",
+            view_func=social_matrix_e2ee,
+            methods=["GET", "PUT", "DELETE", "OPTIONS"],
+        )

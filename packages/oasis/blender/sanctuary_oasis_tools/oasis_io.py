@@ -468,7 +468,7 @@ def resolve_preview_weapon_spec(repo_root: Path, preview_weapon_id: str, clip_na
             break
     if not pickup_act:
         for sc in weap_data.get("scripts") or []:
-            if sc.get("id") == "core:equip_weapon":
+            if sc.get("id") == "sanctuary:equip_weapon":
                 pickup_act = dict(sc.get("params") or {})
                 equip_script_id = str(sc.get("id") or "").strip()
                 break

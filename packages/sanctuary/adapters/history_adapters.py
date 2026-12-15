@@ -519,7 +519,7 @@ class OsHistoryAdapter:
                     t_name = str(tc.get("name") or "")
                     if t_name == "finish":
                         continue
-                    if t_name.startswith("sebile:") and t_name[7:] in ("read_file","write_file","apply_patch","file_editor","run_command","search_code","oasis_engine","task_tracker","update_plan_step","spawn_subagent","list_files","grep_search"):
+                    if t_name.startswith("sebile:") and t_name[7:] in ("read_file","write_file","apply_patch","file_editor","run_command","search_code","oasis_engine","task_tracker","update_plan_step","spawn_subagent","list_files","grep_search","start_coding","end_coding","exit_coding"):
                         continue
                     slot = paired.setdefault(cid or f"idx_{len(paired)}", {"name": t_name, "args": {}, "response": ""})
                     if tc.get("type") == "call":
@@ -715,26 +715,6 @@ class OsHistoryAdapter:
                 clean_mem = msg["text"].replace("[System Memory of older conversation turns]:", "").strip()
                 post_blocks.append(f"<conversation_memory>\n{clean_mem}\n</conversation_memory>")
 
-        if coding_mode and not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
-            try:
-                from sebile.artifacts import format_coding_state_block
-
-                meta = self.runner_obj._get_memory_meta(self.session_id)
-                coding_block = format_coding_state_block(meta)
-                if coding_block:
-                    post_blocks.append(coding_block)
-            except Exception as ce:
-                print(f"[plan_state] Post-injection error: {ce}", flush=True)
-
-        # 2. Turn-retrieved context blocks
-        try:
-            lore_before, lore_after = get_active_lore(active_prog, filtered_history)
-            all_lore = (lore_before or []) + (lore_after or [])
-            if all_lore:
-                post_blocks.append(f"[WORLD INFO]\n{'\n\n'.join(all_lore)}\n[END WORLD INFO]")
-        except Exception as le:
-            print(f"[lorebook] Injection error: {le}")
-
         last_user_entry = next(
             (
                 m for m in reversed(filtered_history)
@@ -746,6 +726,43 @@ class OsHistoryAdapter:
         )
         last_user_msg = (last_user_entry or {}).get("text", "")
         retrieval_query = _extract_retrieval_query(last_user_entry, last_user_msg)
+
+        if not story_active and hasattr(self.runner_obj, "_get_memory_meta"):
+            try:
+                from sebile.artifacts import format_coding_state_block, has_active_plan
+
+                meta = self.runner_obj._get_memory_meta(self.session_id)
+                whiteboard_open = bool(coding_mode or has_active_plan(meta))
+                matched_notes = []
+                if whiteboard_open and retrieval_query:
+                    try:
+                        from sanctuary.tools.journals import match_coding_notes
+
+                        matched_notes = match_coding_notes(
+                            retrieval_query,
+                            active_prog,
+                            query_vector=self.query_vector,
+                            limit=3,
+                        )
+                        if matched_notes:
+                            self.has_sensitive_context = True
+                    except Exception:
+                        matched_notes = []
+                if whiteboard_open:
+                    coding_block = format_coding_state_block(meta, recalled_notes=matched_notes)
+                    if coding_block:
+                        post_blocks.append(coding_block)
+            except Exception as ce:
+                print(f"[plan_state] Post-injection error: {ce}", flush=True)
+
+        # 2. Turn-retrieved context blocks
+        try:
+            lore_before, lore_after = get_active_lore(active_prog, filtered_history)
+            all_lore = (lore_before or []) + (lore_after or [])
+            if all_lore:
+                post_blocks.append(f"[WORLD INFO]\n{'\n\n'.join(all_lore)}\n[END WORLD INFO]")
+        except Exception as le:
+            print(f"[lorebook] Injection error: {le}")
 
         if retrieval_query:
             try:

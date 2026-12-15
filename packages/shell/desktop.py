@@ -27,14 +27,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PACKAGES_DIR = os.path.dirname(BASE_DIR)
 if PACKAGES_DIR not in sys.path:
     sys.path.insert(0, PACKAGES_DIR)
-from shell.paths import BROWSER_DATA_DIR, ROOT_DIR as _REPO_ROOT_PATH, SANCTUARY_DATA_DIR, SHELL_DIR, ensure_packages_path
+from shell.paths import BROWSER_DATA_DIR, ROOT_DIR as _REPO_ROOT_PATH, SANCTUARY_DATA_DIR, SANCTUARY_LOGS_DIR, SHELL_DIR, ensure_packages_path
 
 ensure_packages_path()
 REPO_ROOT = str(_REPO_ROOT_PATH)
 
 from shell.utils import lifecycle
 
-LOGS_DIR = str(SANCTUARY_DATA_DIR / "logs")
+LOGS_DIR = str(SANCTUARY_LOGS_DIR)
 CERTS_DIR = str(SANCTUARY_DATA_DIR / "certs")
 APP_ICON_ICO = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.ico")
 APP_ICON_PNG = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.png")

@@ -4,4 +4,4 @@ kind: "master"
 version: "0.1.0"
 author: "LM-Sanctuary"
 masters: []
-description: "Shared engine assets, humanoid rigs, animations, weapons, and Visitor."
+description: "Shared engine assets, humanoid rigs, animations, and Visitor."

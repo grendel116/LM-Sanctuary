@@ -672,6 +672,30 @@ _CODING_META_KEYS = (
     "intent_chain",
 )
 
+_HARNESS_LOG_LOCK = threading.Lock()
+from shell.paths import HARNESS_LOG_PATH as _INITIAL_HARNESS_LOG_PATH
+
+
+def _write_harness_log(record: dict) -> None:
+    """Append a structured JSONL telemetry/debug line to `data/sanctuary/logs/sanctuary_harness.log`."""
+    from datetime import datetime
+    from shell import paths as _spaths
+
+    log_path = Path(_spaths.HARNESS_LOG_PATH)
+    if "PYTEST_CURRENT_TEST" in os.environ and log_path == _INITIAL_HARNESS_LOG_PATH:
+        return
+    now_ts = int(time.time())
+    iso_ts = datetime.now().astimezone().isoformat(timespec="seconds")
+    payload = {"ts": now_ts, "iso_ts": iso_ts, **dict(record)}
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    try:
+        with _HARNESS_LOG_LOCK:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass
+
 def _snapshot_coding_meta(mem_meta: dict | None) -> dict:
     if not isinstance(mem_meta, dict):
         return {}
@@ -1952,12 +1976,18 @@ class BaseProgramRunner:
                 allowed_tools=["*"] if shift.tool_band == "coding" else _ASSISTANT_ALLOWED_TOOLS,
                 skills=valid_payload_skills,
                 max_iterations=prog_max_iters,
-                token_budget=65_536,
             )
 
             is_coding_band = (shift.tool_band == "coding")
             if is_coding_band:
-                ws_note = f"# CODING MODE\nworkdir: {workdir_path} | Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character to the conversation."
+                ws_note = (
+                    f"# CODING MODE\nworkdir: {workdir_path} | Workspace coding tools are locked until you call "
+                    "`start_coding(goal=...)` (which unlocks file/search/command/Oasis tools and reports your working model's context window & sliding compaction budget). "
+                    "Free-text output during the coding phase is suppressed unless saved to your coding diary via `add_coding_note`. "
+                    "When notified at 40%, 60%, or 80% compaction budget, store essential findings/paths/invariants via `add_coding_note`. "
+                    "Call `end_coding(summary=...)` once edits and verification finish to relock tools and present your reply. "
+                    "Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character."
+                )
                 eff_directive = f"{eff_directive}\n\n{ws_note}".strip() if eff_directive else ws_note
             compiled_task = _compile_program_task(
                 clean_req,
@@ -1971,14 +2001,20 @@ class BaseProgramRunner:
                 prefetched_results=prefetched_results,
             )
             adapter.speaker_id = speaker_id
-            chat_initial_messages = adapter.get_openai_messages(
-                sys_inst=self._get_system_instructions(session_id, speaker_id=speaker_id),
-                rag_context=rag_context,
-                memory_context=memory_block,
-                turn_directive=eff_directive,
-                cloud_gear=(coding_gear != "local"),
-                coding_mode=is_coding_band,
-            )
+            chat_initial_messages = None
+            if hasattr(adapter, "get_openai_messages"):
+                sys_inst_val = self._get_system_instructions(session_id, speaker_id=speaker_id)
+                try:
+                    chat_initial_messages = adapter.get_openai_messages(
+                        sys_inst_val,
+                        rag_context,
+                        memory_context=memory_block,
+                        turn_directive=eff_directive,
+                        cloud_gear=(coding_gear != "local"),
+                        coding_mode=is_coding_band,
+                    )
+                except TypeError:
+                    chat_initial_messages = None
 
             live_pairs: list[dict[str, Any]] = []
 
@@ -2022,9 +2058,11 @@ class BaseProgramRunner:
                         read_only=read_only_run,
                         on_tool_call=_on_prog_step,
                         temperature=temperature,
+                        timeout=180.0,
                         image_data_url=img_data_url or None,
                         checkpoint_box=ckpt_box,
                         initial_messages=chat_initial_messages,
+                        require_coding_gate=is_coding_band,
                     ),
                 )
                 if (
@@ -2064,9 +2102,11 @@ class BaseProgramRunner:
                             read_only=read_only_run,
                             on_tool_call=_on_prog_step,
                             temperature=temperature,
+                            timeout=180.0,
                             image_data_url=img_data_url or None,
                             checkpoint_box=ckpt_box,
                             initial_messages=chat_initial_messages,
+                            require_coding_gate=is_coding_band,
                         ),
                     )
             finally:
@@ -2083,6 +2123,10 @@ class BaseProgramRunner:
             if run_res.status == "failed":
                 err_txt = str(run_res.error or run_res.summary or "Program run failed.").strip()
                 final_response_text = err_txt if err_txt.startswith("Error:") else f"Error: {err_txt}"
+            elif run_res.status in ("max_iterations", "token_budget"):
+                partial = str(run_res.summary or "").strip()
+                limit_note = f"[Coding session paused ({run_res.status}): {run_res.error or run_res.status}]"
+                final_response_text = f"{partial}\n\n{limit_note}".strip() if partial and partial != run_res.error else limit_note
             else:
                 final_response_text = str(run_res.summary or "").strip()
 
@@ -2106,7 +2150,7 @@ class BaseProgramRunner:
             raw_technical_summary = final_response_text
             exited_coding_called = any(
                 isinstance(tc, dict)
-                and str(tc.get("name") or "").removeprefix("sebile:") == "exit_coding"
+                and str(tc.get("name") or "").removeprefix("sebile:") in ("end_coding", "exit_coding")
                 for tc in oh_tool_calls
             )
             if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
@@ -2171,8 +2215,9 @@ class BaseProgramRunner:
                     bot_msg["technical_summary"] = raw_technical_summary[:2400]
                 edited_files, read_files, _ = _extract_turn_coding_artifacts(oh_tool_calls)
                 preflight_obj = str((mem_meta.get("coding_preflight") or {}).get("objective") or "").strip()
+                cs_intent = str(((mem_meta.get("coding_state") or {}).get("intent")) or "").strip()
                 prior_handoff = mem_meta.get("last_coding_turn") or {}
-                first_goal = preflight_obj or str(prior_handoff.get("objective") or "").strip()
+                first_goal = preflight_obj or cs_intent or str(prior_handoff.get("objective") or "").strip()
                 if not first_goal:
                     first_goal = next(
                         (
@@ -2200,7 +2245,7 @@ class BaseProgramRunner:
                 ic = checkpoint_sink.get("intent_chain")
                 if isinstance(ic, dict) and ic.get("current"):
                     mem_meta["intent_chain"] = dict(ic)
-                else:
+                elif not isinstance(mem_meta.get("intent_chain"), dict) or not (mem_meta.get("intent_chain") or {}).get("current"):
                     mem_meta.pop("intent_chain", None)
                 saved_meta = True
 
@@ -4160,7 +4205,7 @@ from typing import Any
 
 from sebile.output_compaction import compress_terminal_output
 from sebile.skill_retriever import format_skill_records, resolve_program_context, resolve_program_skills
-from sebile.tools import ToolContext, execute_tool, get_tool_schemas
+from sebile.tools import ToolContext, execute_tool, get_tool_schemas, resolve_allowed_tool_names
 from sebile.types import ProgramPayload, RunResult
 from shell import v1_client
 
@@ -4458,15 +4503,96 @@ def _estimate_messages_chars(messages: list[dict[str, Any]], schema_chars: int =
     return total
 
 
-def _resolve_loop_char_gate(target_tier: str, target_model: str | None, base_url: str | None) -> int:
+def _resolve_working_model_and_context(
+    target_tier: str,
+    target_model: str | None,
+    base_url: str | None,
+    *,
+    resolved_model: str = "",
+) -> tuple[str, int]:
+    clean_base = v1_client._normalize_v1_base_url(base_url) if base_url else ""
+    model_id = (resolved_model or target_model or "").strip()
     is_local = target_tier == "local" or bool(base_url and v1_client.is_local_endpoint(base_url))
     if not is_local and not v1_client.is_v1_enabled(require_coop_extensions=False):
         is_local = True
+
+    if clean_base:
+        with v1_client._STATE_LOCK:
+            base_cache = v1_client._MODEL_INFO_CACHE.get(clean_base)
+        entry = v1_client._lookup_cached_model_entry(base_cache, model_id)
+        if not entry and isinstance(base_cache, dict) and len(base_cache) == 1:
+            only_id, only_entry = next(iter(base_cache.items()))
+            if not model_id:
+                model_id = only_id
+            entry = only_entry if isinstance(only_entry, dict) else {}
+        if isinstance(entry, dict) and int(entry.get("context_tokens") or 0) > 0:
+            return (model_id or "local" if is_local else model_id), int(entry["context_tokens"])
+
     if is_local:
+        local_name = model_id or (os.getenv("LOCAL_MODEL_NAME") or "local").strip()
         raw_ctx = (os.getenv("LOCAL_CONTEXT") or "16384").strip()
-        ctx_toks = int(raw_ctx) if raw_ctx.isdigit() else 16384
-        return max(10_000, int(ctx_toks * 1.45))
-    return _HISTORY_COMPACT_CHAR_GATE
+        return local_name, (int(raw_ctx) if raw_ctx.isdigit() else 16384)
+
+    try:
+        if not model_id:
+            model_id = v1_client.resolve_v1_tier_model(tier=target_tier or "deep")
+        info = v1_client.get_v1_model_info(model_id)
+        ctx_toks = int(info.get("context_tokens") or 0)
+        if ctx_toks > 0:
+            return model_id, ctx_toks
+    except Exception:
+        pass
+    return (model_id or "cloud"), 128_000
+
+
+def _resolve_model_context_window(
+    target_tier: str,
+    target_model: str | None,
+    base_url: str | None,
+    *,
+    resolved_model: str = "",
+) -> int:
+    _, ctx_toks = _resolve_working_model_and_context(
+        target_tier,
+        target_model,
+        base_url,
+        resolved_model=resolved_model,
+    )
+    return ctx_toks
+
+
+def compute_sliding_context_budgets(
+    context_window_tokens: int,
+    *,
+    max_iterations: int = 35,
+    explicit_token_budget: int = 0,
+) -> dict[str, int]:
+    """Sliding-scale compaction & cumulative token budgets from 16k local SLMs up to 256k-1M+ `/v1` cloud models."""
+    ctx = max(4_096, int(context_window_tokens or 16_384))
+    span = min(1.0, max(0.0, (ctx - 16_384) / float(262_144 - 16_384)))
+    usable_frac = 0.82 if ctx >= 524_288 else (0.72 + (0.09 * span))
+    compaction_limit_tokens = max(2_048, int(ctx * usable_frac))
+    char_gate = compaction_limit_tokens * 4
+    keep_recent = max(3, min(10, 3 + int(span * 5)))
+    per_tool_chars = max(450, min(3_200, int(450 + span * 1_950)))
+    assistant_chars = max(600, min(3_600, int(600 + span * 2_400)))
+    iter_factor = max(4, min(int(max_iterations or 35), 24))
+    auto_token_budget = max(65_536, int(compaction_limit_tokens * iter_factor * 0.65))
+    effective_token_budget = int(explicit_token_budget) if int(explicit_token_budget or 0) > 0 else auto_token_budget
+    return {
+        "context_window_tokens": ctx,
+        "compaction_limit_tokens": compaction_limit_tokens,
+        "char_gate": char_gate,
+        "keep_recent": keep_recent,
+        "per_tool_chars": per_tool_chars,
+        "assistant_chars": assistant_chars,
+        "effective_token_budget": effective_token_budget,
+    }
+
+
+def _resolve_loop_char_gate(target_tier: str, target_model: str | None, base_url: str | None, *, resolved_model: str = "") -> int:
+    ctx_toks = _resolve_model_context_window(target_tier, target_model, base_url, resolved_model=resolved_model)
+    return compute_sliding_context_budgets(ctx_toks)["char_gate"]
 
 
 def _compact_tool_history(
@@ -4475,6 +4601,8 @@ def _compact_tool_history(
     keep_recent: int = 4,
     char_gate: int = _HISTORY_COMPACT_CHAR_GATE,
     schema_chars: int = 0,
+    per_tool_cap: int = 0,
+    assistant_cap: int = 0,
 ) -> None:
     if _estimate_messages_chars(messages, schema_chars) <= char_gate:
         return
@@ -4484,31 +4612,31 @@ def _compact_tool_history(
         for idx, msg in enumerate(messages)
         if isinstance(msg, dict) and msg.get("role") == "tool"
     ]
-    per_tool_cap = 450 if char_gate <= 42_000 else 800
+    eff_tool_cap = per_tool_cap if per_tool_cap > 0 else (450 if char_gate <= 42_000 else 800)
     for idx in (tool_indices[:-keep_recent] if len(tool_indices) > keep_recent else []):
         content = str(messages[idx].get("content") or "")
-        if len(content) <= per_tool_cap:
+        if len(content) <= eff_tool_cap:
             continue
         cleaned, _, _ = compress_terminal_output(content)
-        if len(cleaned) <= per_tool_cap:
+        if len(cleaned) <= eff_tool_cap:
             messages[idx]["content"] = cleaned
             continue
-        head_n = max(200, int(per_tool_cap * 0.6))
-        tail_n = max(120, per_tool_cap - head_n)
+        head_n = max(200, int(eff_tool_cap * 0.6))
+        tail_n = max(120, eff_tool_cap - head_n)
         trimmed = len(cleaned) - (head_n + tail_n)
         messages[idx]["content"] = (
             f"[compacted prior tool output ({len(cleaned)} chars, {trimmed} trimmed)]\n"
             f"{cleaned[:head_n]}\n...\n{cleaned[-tail_n:]}"
         )
 
-    assistant_cap = 600 if char_gate <= 20_000 else 1200
+    eff_assistant_cap = assistant_cap if assistant_cap > 0 else (600 if char_gate <= 20_000 else 1200)
     for idx, msg in enumerate(messages[:-1]):
         if isinstance(msg, dict) and msg.get("role") == "assistant":
             c = str(msg.get("content") or "")
             if "</think>" in c:
                 c = c.split("</think>", 1)[1].strip()
-            if len(c) > assistant_cap:
-                c = f"{c[:assistant_cap // 2]}\n...[compacted]...\n{c[-(assistant_cap // 2):]}"
+            if len(c) > eff_assistant_cap:
+                c = f"{c[:eff_assistant_cap // 2]}\n...[compacted]...\n{c[-(eff_assistant_cap // 2):]}"
             msg["content"] = c
 
     while _estimate_messages_chars(messages, schema_chars) > char_gate:
@@ -4581,7 +4709,12 @@ def _strip_thinking_blocks(text: str) -> str:
     return cleaned.strip()
 
 
-def _build_worker_system_prompt(payload: ProgramPayload, workdir: Path) -> str:
+def _build_worker_system_prompt(
+    payload: ProgramPayload,
+    workdir: Path,
+    *,
+    require_coding_gate: bool = False,
+) -> str:
     if not _payload_has_coding_tools(payload):
         parts: list[str] = []
         persona = payload.persona_prompt.strip()
@@ -4599,8 +4732,15 @@ def _build_worker_system_prompt(payload: ProgramPayload, workdir: Path) -> str:
         f"workdir: {workdir} | program: {payload.id}",
         "Ground answers in inspected files/command output. Edit only inside workdir/SCRATCH_DIR (prefer apply_patch).",
         "Only summarize changed files if you actually wrote or modified files; otherwise reply normally.",
-        "Call `start_coding` before making file edits or running build/test commands, and call `exit_coding` once work and verification are finished so your final report is rendered.",
     ]
+    raw_allowed = {str(t or "").strip().lower() for t in (payload.allowed_tools or ())}
+    if require_coding_gate or "*" in raw_allowed or "start_coding" in raw_allowed:
+        contract_lines.append(
+            "Call `start_coding` once before file inspection/edits or build/test commands to unlock workspace coding tools "
+            "and check your working model's context window. Emitted prose during the coding phase is suppressed unless saved "
+            "to your coding diary via `add_coding_note` (especially when notified at 40/60/80% compaction). "
+            "Call `end_coding` once work and verification are finished to relock tools and present your final reply."
+        )
     try:
         from sanctuary.core.program_config import load_dynamic_runtime_context
         dyn_ctx = load_dynamic_runtime_context().strip()
@@ -4655,6 +4795,7 @@ _ASSISTANT_ALLOWED_TOOLS: list[str] = [
     "query_databank",
     "query_journals",
     "add_journal_entry",
+    "query_coding_notes",
     "query_lorebook",
     "synthesize_speech",
     "list_tools",
@@ -4932,10 +5073,11 @@ def run_program(
     base_url: str | None = None,
     api_key: str | None = None,
     scratch_dir: Path | str | None = None,
-    timeout: float = 60.0,
+    timeout: float = 120.0,
     image_data_url: str | None = None,
     checkpoint_box: dict[str, Any] | None = None,
     initial_messages: list[dict[str, Any]] | None = None,
+    require_coding_gate: bool = False,
 ) -> RunResult:
     """Execute a `ProgramPayload` in a bounded `/v1/chat/completions` tool loop and return `RunResult`."""
     if not isinstance(payload, ProgramPayload):
@@ -4945,6 +5087,7 @@ def run_program(
     if not isinstance(workdir, (str, os.PathLike)):
         raise TypeError(f"workdir must be str or PathLike, got {type(workdir).__name__}")
 
+    run_started_t0 = time.monotonic()
     resolved_workdir = Path(workdir).expanduser().resolve()
     if not resolved_workdir.is_dir():
         raise FileNotFoundError(f"workdir does not exist or is not a directory: {resolved_workdir}")
@@ -4952,9 +5095,18 @@ def run_program(
     resolved_scratch = Path(scratch_dir).expanduser().resolve() if scratch_dir is not None else None
     clean_session_id = str(session_id or "default").strip() or "default"
 
-    system_prompt = _build_worker_system_prompt(payload, resolved_workdir)
-    tool_schemas = get_tool_schemas(payload.allowed_tools, read_only=read_only) if payload.allowed_tools else []
+    system_prompt = _build_worker_system_prompt(
+        payload,
+        resolved_workdir,
+        require_coding_gate=bool(require_coding_gate),
+    )
     target_model, target_tier = _resolve_program_model_target(payload, base_url=base_url)
+    init_working_model, init_ctx_win = _resolve_working_model_and_context(target_tier, target_model, base_url)
+    sliding = compute_sliding_context_budgets(
+        init_ctx_win,
+        max_iterations=payload.max_iterations,
+        explicit_token_budget=payload.token_budget,
+    )
 
     ctx = ToolContext(
         workdir=resolved_workdir,
@@ -4963,6 +5115,26 @@ def run_program(
         scratch_dir=resolved_scratch,
         read_only=read_only,
         timeout_s=float(timeout),
+        coding_gated=bool(require_coding_gate),
+        model_name=init_working_model,
+        context_window_tokens=sliding["context_window_tokens"],
+        compaction_limit_tokens=sliding["compaction_limit_tokens"],
+        effective_token_budget=sliding["effective_token_budget"],
+        allowed_tools=tuple(payload.allowed_tools) if payload.allowed_tools else None,
+    )
+    tool_schemas = (
+        get_tool_schemas(
+            payload.allowed_tools,
+            read_only=read_only,
+            coding_gated=ctx.coding_gated,
+            coding_active=ctx.coding_active,
+        )
+        if payload.allowed_tools
+        else []
+    )
+    coding_notes_permitted = bool(
+        payload.allowed_tools
+        and "add_coding_note" in resolve_allowed_tool_names(payload.allowed_tools, read_only=read_only)
     )
     baseline = _snapshot_workdir(resolved_workdir)
 
@@ -5000,8 +5172,25 @@ def run_program(
         except Exception:
             step_logit_bias = None
     touched_harness_state = False
-    last_resolved_model = target_model or ""
+    last_resolved_model = target_model or init_working_model
     retried_empty_visible = False
+    unclosed_coding_nudges = 0
+    suppressed_coding_text_turns = 0
+    last_prompt_tokens = 0
+    peak_prompt_tokens = 0
+    notified_compaction_thresholds: set[int] = set()
+    _unlocked_schemas = (
+        get_tool_schemas(
+            payload.allowed_tools,
+            read_only=read_only,
+            coding_gated=ctx.coding_gated,
+            coding_active=True,
+        )
+        if payload.allowed_tools
+        else []
+    )
+    _unlocked_schema_chars = len(json.dumps(_unlocked_schemas, ensure_ascii=False)) if _unlocked_schemas else 0
+    _base_prompt_chars = _estimate_messages_chars(messages[:2], _unlocked_schema_chars)
 
     run_cancel_ev = cancel_event if cancel_event is not None else threading.Event()
     steer_queue: list[str] = []
@@ -5034,10 +5223,11 @@ def run_program(
             messages.append({"role": "user", "content": msg_text})
 
     def _finish(status: str, summary: str = "", error: str | None = None) -> RunResult:
+        eff_summary = summary or ctx.end_coding_summary
         diff_text = _capture_workdir_diff(resolved_workdir, baseline)
-        return RunResult(
+        res = RunResult(
             status=status,
-            summary=summary,
+            summary=eff_summary,
             diff=diff_text,
             tool_calls=tool_call_log,
             iterations=iterations,
@@ -5045,26 +5235,100 @@ def run_program(
             program_id=payload.id,
             error=error,
         )
+        if has_coding_tools or require_coding_gate:
+            tool_counts: dict[str, int] = {}
+            tool_errors = 0
+            for tc in tool_call_log:
+                tname = str(tc.get("name") or "tool")
+                tool_counts[tname] = tool_counts.get(tname, 0) + 1
+                if not tc.get("ok", True):
+                    tool_errors += 1
+            summary_row = {
+                "phase": "coding_run",
+                "session_id": clean_session_id,
+                "program_id": payload.id,
+                "requested_gear": payload.model_tier,
+                "effective_gear": target_tier,
+                "model": ctx.model_name or last_resolved_model,
+                "context_window_tokens": ctx.context_window_tokens,
+                "compaction_limit_tokens": ctx.compaction_limit_tokens,
+                "effective_token_budget": ctx.effective_token_budget,
+                "tokens_used": tokens_used,
+                "peak_prompt_tokens": peak_prompt_tokens,
+                "turns": iterations,
+                "tool_calls": len(tool_call_log),
+                "tool_counts": tool_counts,
+                "tool_errors": tool_errors,
+                "suppressed_coding_text_turns": suppressed_coding_text_turns,
+                "status": "finished" if status == "completed" else status,
+                "stop_reason": (
+                    "end_coding"
+                    if (status == "completed" and ctx.coding_ended)
+                    else ("direct_reply" if status == "completed" else status)
+                ),
+                "duration_s": round(time.monotonic() - run_started_t0, 2),
+                "mutated_files": bool(diff_text),
+                "edited_files": [ln[6:] for ln in diff_text.splitlines() if ln.startswith("+++ b/")],
+                "error": error or "",
+            }
+            _write_harness_log(summary_row)
+            if status != "completed" or tool_errors > 0:
+                _write_harness_log(
+                    {
+                        "kind": "debug_run",
+                        "summary": summary_row,
+                        "user_report": eff_summary[:2000],
+                        "error": error or "",
+                        "events": [
+                            {
+                                "iteration": e.get("iteration"),
+                                "name": e.get("name"),
+                                "ok": e.get("ok"),
+                                "duration_ms": e.get("duration_ms"),
+                                "output_head": str(e.get("output") or "")[:400],
+                            }
+                            for e in tool_call_log[-15:]
+                        ],
+                    }
+                )
+        return res
 
     try:
         while iterations < payload.max_iterations:
+            eff_budget = sliding["effective_token_budget"]
             if _is_cancelled():
-                return _finish("cancelled", last_content or "Run cancelled.", error="Run cancelled")
-            if tokens_used >= payload.token_budget:
-                budget_msg = f"Exceeded token_budget ({tokens_used}/{payload.token_budget})."
-                return _finish("token_budget", last_content or budget_msg, error=budget_msg)
+                return _finish("cancelled", last_content or ctx.end_coding_summary or "Run cancelled.", error="Run cancelled")
+            if tokens_used >= eff_budget:
+                budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
+                return _finish("token_budget", last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
             _drain_steer_queue()
-            _base_gate = _resolve_loop_char_gate(target_tier, target_model, base_url)
+            tool_schemas = (
+                get_tool_schemas(
+                    payload.allowed_tools,
+                    read_only=read_only,
+                    coding_gated=ctx.coding_gated,
+                    coding_active=ctx.coding_active,
+                )
+                if payload.allowed_tools
+                else []
+            )
             _schema_chars = len(json.dumps(tool_schemas, ensure_ascii=False)) if tool_schemas else 0
-            _budget_ratio = (tokens_used / payload.token_budget) if payload.token_budget > 0 else 0.0
-            _eff_gate = min(_base_gate, 12_000) if _budget_ratio >= 0.65 else (min(_base_gate, 20_000) if _budget_ratio >= 0.45 else _base_gate)
-            _keep_recent = 2 if _budget_ratio >= 0.65 else 4
+            _base_gate = sliding["char_gate"]
+            _live_occ_ratio = (
+                (last_prompt_tokens / float(sliding["compaction_limit_tokens"]))
+                if (last_prompt_tokens > 0 and sliding["compaction_limit_tokens"] > 0)
+                else 0.0
+            )
+            _eff_gate = int(_base_gate * 0.75) if _live_occ_ratio >= 0.85 else (int(_base_gate * 0.88) if _live_occ_ratio >= 0.70 else _base_gate)
+            _keep_recent = max(2, sliding["keep_recent"] - 2) if _live_occ_ratio >= 0.85 else sliding["keep_recent"]
             _compact_tool_history(
                 messages,
                 keep_recent=_keep_recent,
                 char_gate=_eff_gate,
                 schema_chars=_schema_chars,
+                per_tool_cap=sliding["per_tool_chars"],
+                assistant_cap=sliding["assistant_chars"],
             )
             iterations += 1
 
@@ -5099,16 +5363,66 @@ def run_program(
                 tokens_used += max(0, int(usage.get("total_tokens") or 0))
             except (TypeError, ValueError):
                 pass
+            try:
+                step_prompt_toks = max(0, int(usage.get("prompt_tokens") or 0))
+                if step_prompt_toks > 0:
+                    last_prompt_tokens = step_prompt_toks
+                    if step_prompt_toks > peak_prompt_tokens:
+                        peak_prompt_tokens = step_prompt_toks
+            except (TypeError, ValueError):
+                pass
 
-            content = str(step.get("content") or "").strip()
-            if content:
-                last_content = content
+            working_model, working_ctx_win = _resolve_working_model_and_context(
+                target_tier,
+                target_model,
+                base_url,
+                resolved_model=last_resolved_model,
+            )
+            sliding = compute_sliding_context_budgets(
+                working_ctx_win,
+                max_iterations=payload.max_iterations,
+                explicit_token_budget=payload.token_budget,
+            )
+            eff_budget = sliding["effective_token_budget"]
+            ctx.model_name = working_model
+            ctx.context_window_tokens = sliding["context_window_tokens"]
+            ctx.effective_token_budget = eff_budget
+
+            _work_gate_chars = max(4_000, sliding["char_gate"] - _base_prompt_chars)
+            _work_chars = _estimate_messages_chars(messages[2:], 0)
+            _gate_toks = max(512, (_work_gate_chars + 3) // 4)
+            _char_toks = (_work_chars + 3) // 4
+            _tok_ceil = (
+                min(sliding["compaction_limit_tokens"], payload.token_budget)
+                if payload.token_budget > 0
+                else sliding["compaction_limit_tokens"]
+            )
+            _pre_char_ratio = (_work_chars / float(_work_gate_chars)) if _work_gate_chars > 0 else 0.0
+            _pre_tok_used = last_prompt_tokens
+            _pre_tok_ratio = (_pre_tok_used / float(_tok_ceil)) if (_tok_ceil > 0 and _pre_tok_used > 0) else 0.0
+            if _pre_char_ratio >= _pre_tok_ratio:
+                ctx.compaction_limit_tokens = sliding["compaction_limit_tokens"]
+                ctx.context_used_tokens = min(sliding["compaction_limit_tokens"], _char_toks)
+            else:
+                ctx.compaction_limit_tokens = _tok_ceil
+                ctx.context_used_tokens = min(_tok_ceil, _pre_tok_used)
+
+            was_coding_active = bool(ctx.coding_active)
+            raw_step_content = str(step.get("content") or "").strip()
+            if was_coding_active:
+                if _strip_thinking_blocks(raw_step_content):
+                    suppressed_coding_text_turns += 1
+                content = ""
+            else:
+                content = raw_step_content
+                if content:
+                    last_content = content
             step_tcs = list(step.get("tool_calls") or [])
             truncated = bool(step.get("truncated_tool_call"))
 
-            if tokens_used > payload.token_budget:
-                budget_msg = f"Exceeded token_budget ({tokens_used}/{payload.token_budget})."
-                return _finish("token_budget", content or last_content or budget_msg, error=budget_msg)
+            if tokens_used > eff_budget:
+                budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
+                return _finish("token_budget", content or last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
             if not step_tcs and truncated:
                 if content:
@@ -5125,16 +5439,33 @@ def run_program(
                 continue
 
             if not step_tcs:
-                visible_content = _strip_thinking_blocks(content)
+                if was_coding_active and ctx.coding_gated and not ctx.coding_ended:
+                    if unclosed_coding_nudges < 2 and iterations < payload.max_iterations:
+                        unclosed_coding_nudges += 1
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "[harness notice: Emitted text during an active coding session was suppressed because "
+                                    "it is not written to your coding diary. Record essential technical notes via "
+                                    "`add_coding_note`, continue using your unlocked coding tools, or call "
+                                    "`end_coding(summary=...)` to close the coding session and reply to the user.]"
+                                ),
+                            }
+                        )
+                        continue
+                    return _finish("completed", ctx.end_coding_summary or last_content, error=None)
+
+                visible_content = _strip_thinking_blocks(raw_step_content)
                 if (
                     not visible_content
-                    and (bool(content) or bool(step.get("had_reasoning")))
+                    and (bool(raw_step_content) or bool(step.get("had_reasoning")))
                     and not retried_empty_visible
                     and iterations < payload.max_iterations
                 ):
                     retried_empty_visible = True
-                    if content:
-                        messages.append({"role": "assistant", "content": content})
+                    if raw_step_content:
+                        messages.append({"role": "assistant", "content": raw_step_content})
                     messages.append(
                         {
                             "role": "user",
@@ -5145,27 +5476,33 @@ def run_program(
                         }
                     )
                     continue
-                if not content and not step.get("model"):
+                if not raw_step_content and not step.get("model"):
                     reason = v1_client.v1_unavailable_reason(require_coop_extensions=False) or "No /v1 response received"
                     return _finish("failed", "", error=reason)
-                check_head = (visible_content or content)[:7].upper()
+                check_head = (visible_content or raw_step_content)[:7].upper()
                 if check_head == "FAILED:":
-                    raw_err = visible_content or content
+                    raw_err = visible_content or raw_step_content
                     err_detail = raw_err[7:].strip() or raw_err
-                    return _finish("failed", content, error=err_detail)
-                return _finish("completed", content, error=None)
+                    return _finish("failed", raw_step_content, error=err_detail)
+                return _finish("completed", raw_step_content or ctx.end_coding_summary, error=None)
 
             normalized_tcs, openai_tcs = _format_openai_assistant_tool_calls(step_tcs, iterations)
             if not normalized_tcs:
                 if content[:7].upper() == "FAILED:":
                     err_detail = content[7:].strip() or content
                     return _finish("failed", content, error=err_detail)
-                return _finish("completed", content, error=None)
+                return _finish("completed", content or ctx.end_coding_summary, error=None)
+
+            # Also suppress prose emitted on the start_coding transition message itself so only post-end_coding prose is kept
+            entering_coding_now = any(tc_name == "start_coding" for _, tc_name, _, _ in normalized_tcs)
+            stored_assistant_content = "" if (was_coding_active or entering_coding_now) else content
+            if entering_coding_now and content:
+                last_content = ""
 
             messages.append(
                 {
                     "role": "assistant",
-                    "content": content,
+                    "content": stored_assistant_content,
                     "tool_calls": openai_tcs,
                 }
             )
@@ -5282,13 +5619,60 @@ def run_program(
                     }
                 )
 
+            _only_started_coding = all(tc_name == "start_coding" for _, tc_name, _, _ in normalized_tcs)
+            if (
+                coding_notes_permitted
+                and (ctx.coding_active or not ctx.coding_gated)
+                and not ctx.coding_ended
+                and not _only_started_coding
+                and messages
+                and messages[-1].get("role") == "tool"
+            ):
+                _post_work_gate_chars = max(4_000, sliding["char_gate"] - _base_prompt_chars)
+                _post_work_chars = _estimate_messages_chars(messages[2:], 0)
+                _post_gate_toks = max(512, (_post_work_gate_chars + 3) // 4)
+                _post_char_toks = (_post_work_chars + 3) // 4
+                _post_char_ratio = (_post_work_chars / float(_post_work_gate_chars)) if _post_work_gate_chars > 0 else 0.0
+                _post_tok_used = last_prompt_tokens
+                _post_tok_ratio = (_post_tok_used / float(_tok_ceil)) if (_tok_ceil > 0 and _post_tok_used > 0) else 0.0
+                if _post_char_ratio >= _post_tok_ratio:
+                    _active_limit = _post_gate_toks
+                    _active_used = min(_post_gate_toks, _post_char_toks)
+                    _active_ratio = _post_char_ratio
+                else:
+                    _active_limit = _tok_ceil
+                    _active_used = min(_tok_ceil, _post_tok_used)
+                    _active_ratio = _post_tok_ratio
+                ctx.compaction_limit_tokens = _active_limit
+                ctx.context_used_tokens = _active_used
+
+                crossed_milestone = 0
+                for milestone in (40, 60, 80):
+                    if _active_ratio >= (milestone / 100.0) and milestone not in notified_compaction_thresholds:
+                        notified_compaction_thresholds.add(milestone)
+                        crossed_milestone = milestone
+                if crossed_milestone > 0:
+                    _toks_left = max(0, _active_limit - _active_used)
+                    _pct_used = min(100, max(crossed_milestone, int(_active_ratio * 100)))
+                    _pct_left = max(0, 100 - _pct_used)
+                    _notice = (
+                        f"\n\n[harness context notice: {crossed_milestone}% compaction threshold reached "
+                        f"(~{_toks_left} tokens / {_pct_left}% remaining before compaction; "
+                        f"compaction limit: {_active_limit} tokens, model context window: {ctx.context_window_tokens} tokens). "
+                        "Store any essential findings, file paths, root causes, or WIP invariants in coding notes using "
+                        "`add_coding_note` now so they survive context compaction.]"
+                    )
+                    messages[-1]["content"] = str(messages[-1].get("content") or "") + _notice
+                    if tool_call_log:
+                        tool_call_log[-1]["output"] = str(tool_call_log[-1].get("output") or "") + _notice
+
             _drain_steer_queue()
-            if tokens_used >= payload.token_budget:
-                budget_msg = f"Exceeded token_budget ({tokens_used}/{payload.token_budget})."
-                return _finish("token_budget", last_content or budget_msg, error=budget_msg)
+            if tokens_used >= eff_budget:
+                budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
+                return _finish("token_budget", last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
         max_msg = f"Reached max_iterations ({payload.max_iterations})."
-        return _finish("max_iterations", last_content or max_msg, error=max_msg)
+        return _finish("max_iterations", last_content or ctx.end_coding_summary or max_msg, error=max_msg)
     finally:
         _unregister_active_run(clean_session_id, active_entry)
         if touched_harness_state:

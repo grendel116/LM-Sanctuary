@@ -338,3 +338,213 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
         return sorted_recent[:3]
 
     return []
+
+
+_CODING_NOTE_CAP = 800
+
+
+def _coding_note_to_codex_entry(prog_id: str, item: dict) -> dict:
+    nid = _safe_journal_id(item.get("id"))
+    kps = [str(k).strip().lower() for k in (item.get("keyphrases") or ()) if str(k).strip()]
+    content = str(item.get("content") or "").strip()[:_CODING_NOTE_CAP]
+    ts = float(item.get("timestamp") if item.get("timestamp") is not None else time.time())
+    vis = [f"program:{prog_id}", "gm_only"]
+    payload = {
+        "program_id": prog_id,
+        "id": nid,
+        "keyphrases": kps,
+        "content": content,
+        "timestamp": ts,
+    }
+    if item.get("vector"):
+        payload["vector"] = list(item["vector"])
+    return {
+        "id": f"codex:coding_note:{nid}",
+        "kind": "coding_note",
+        "domain": "sanctuary",
+        "parent_id": f"codex:program_card:{prog_id}",
+        "sort_order": 0,
+        "title": (content or nid)[:80],
+        "subtitle": ", ".join(kps[:4]),
+        "hero_image": "",
+        "tags": [prog_id, "coding_note"],
+        "keyphrases": kps,
+        "properties": {},
+        "visibility": vis,
+        "source_ref": {"adapter": "sanctuary_coding_note", "native_id": f"{prog_id}:{nid}"},
+        "payload": payload,
+        "blocks": (
+            [{"id": "content", "kind": "code", "text": content, "locked": True, "mentions": [], "visibility": []}]
+            if content
+            else []
+        ),
+        "updated_at": int(ts * 1000),
+    }
+
+
+def _codex_entry_to_coding_note(raw: dict) -> dict:
+    payload = raw.get("payload") or {}
+    raw_id = str(raw.get("id") or "")
+    prefix = "codex:coding_note:"
+    nid = str(payload.get("id") or (raw_id[len(prefix) :] if raw_id.startswith(prefix) else raw_id))
+    blocks = raw.get("blocks") or []
+    blk_text = (
+        str(blocks[0]["text"]).strip()[:_CODING_NOTE_CAP]
+        if (blocks and isinstance(blocks[0], dict) and "text" in blocks[0])
+        else None
+    )
+    content = blk_text if blk_text is not None else str(payload.get("content") or "").strip()[:_CODING_NOTE_CAP]
+    kps = [str(k).strip().lower() for k in (raw.get("keyphrases") or payload.get("keyphrases") or ()) if str(k).strip()]
+    ts_raw = payload.get("timestamp")
+    ts = float(ts_raw) if ts_raw is not None else (float(raw.get("updated_at") or 0) / 1000.0)
+    out = {"id": nid, "keyphrases": kps, "content": content, "timestamp": ts}
+    if payload.get("vector"):
+        out["vector"] = list(payload["vector"])
+    return out
+
+
+def get_coding_notes(program_id: str | None = None) -> list:
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        vault_store.require_unlocked()
+        rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
+        entries = [_codex_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
+        return entries
+
+
+def save_coding_notes(entries: list, program_id: str | None = None) -> None:
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        vault_store.require_unlocked()
+        existing_ids = {
+            r["id"]
+            for r in vault_store.list_entries(domain="sanctuary", kind="coding_note")
+            if _entry_belongs_to_program(r, prog_id)
+        }
+        kept_ids: set[str] = set()
+        for item in entries or ():
+            if not isinstance(item, dict):
+                continue
+            codex_entry = _coding_note_to_codex_entry(prog_id, item)
+            kept_ids.add(codex_entry["id"])
+            vault_store.put_entry(codex_entry)
+        for stale_id in existing_ids - kept_ids:
+            vault_store.delete_entry(stale_id)
+        _invalidate_codex_cache()
+
+
+def add_coding_note(keyphrases_str: str, content: str, program_id: str | None = None) -> dict:
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        vault_store.require_unlocked()
+        keyphrases = [k.strip().lower() for k in str(keyphrases_str or "").split(",") if k.strip()]
+        entry = {
+            "id": str(uuid.uuid4()),
+            "keyphrases": keyphrases,
+            "content": str(content or "").strip()[:_CODING_NOTE_CAP],
+            "timestamp": time.time(),
+        }
+        try:
+            from sanctuary.skills.vectorized_databank.databank import get_embedding_model
+
+            vec = get_embedding_model().encode(entry["content"])
+            entry["vector"] = vec.tolist()
+        except Exception:
+            pass
+        vault_store.put_entry(_coding_note_to_codex_entry(prog_id, entry))
+        _invalidate_codex_cache()
+        return entry
+
+
+def delete_coding_note(entry_id: str, program_id: str | None = None) -> bool:
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        vault_store.require_unlocked()
+        raw_id = str(entry_id or "").strip()
+        codex_id = raw_id if raw_id.startswith("codex:coding_note:") else f"codex:coding_note:{raw_id}"
+        existing = vault_store.get_entry(codex_id)
+        if existing is None or not _entry_belongs_to_program(existing, prog_id):
+            return False
+        deleted = vault_store.delete_entry(codex_id)
+        if deleted:
+            _invalidate_codex_cache()
+        return deleted
+
+
+def match_coding_notes(
+    query: str,
+    program_id: str | None = None,
+    query_vector=None,
+    *,
+    limit: int = 4,
+    fallback_recent: bool = False,
+) -> list:
+    """Match coding notes by keyphrases/content tokens and semantic similarity."""
+    pid = _resolve_program(program_id)
+    entries = get_coding_notes(pid)
+    if not entries:
+        return []
+
+    msg_clean = str(query or "").strip().lower()
+    if not msg_clean:
+        if fallback_recent:
+            return sorted(entries, key=lambda x: x.get("timestamp", 0), reverse=True)[:limit]
+        return []
+
+    matched = []
+    tokens = [tok for tok in re.split(r"[^a-z0-9_./:-]+", msg_clean) if len(tok) >= 3]
+    for entry in entries:
+        kps = entry.get("keyphrases", [])
+        content = entry.get("content", "")
+        if not content:
+            continue
+        score = 0
+        low_content = content.lower()
+        for kp in kps:
+            if len(kp) <= 3:
+                if re.search(r"\b" + re.escape(kp) + r"\b", msg_clean):
+                    score += 2
+            elif kp in msg_clean:
+                score += len(kp) + 2
+        for tok in tokens:
+            if any(tok in kp for kp in kps):
+                score += 2
+            elif tok in low_content:
+                score += 1
+        if score > 0:
+            matched.append((score, entry))
+
+    matched.sort(key=lambda x: (x[0], x[1].get("timestamp", 0)), reverse=True)
+    if matched:
+        return [item[1] for item in matched[:limit]]
+
+    try:
+        import numpy as np
+        from sanctuary.skills.vectorized_databank.databank import get_embedding_model
+
+        if query_vector is None:
+            query_vector = get_embedding_model().encode(query)
+        query_norm = np.linalg.norm(query_vector)
+        if query_norm > 0:
+            semantic_matched = []
+            for entry in entries:
+                stored_vec = entry.get("vector")
+                if not stored_vec or not entry.get("content"):
+                    continue
+                content_vec = np.array(stored_vec)
+                content_norm = np.linalg.norm(content_vec)
+                if content_norm == 0:
+                    continue
+                similarity = float(np.dot(query_vector, content_vec) / (query_norm * content_norm))
+                if similarity >= 0.28:
+                    semantic_matched.append((similarity, entry))
+            semantic_matched.sort(key=lambda x: x[0], reverse=True)
+            if semantic_matched:
+                return [item[1] for item in semantic_matched[:limit]]
+    except Exception:
+        pass
+
+    if fallback_recent:
+        return sorted(entries, key=lambda x: x.get("timestamp", 0), reverse=True)[:limit]
+    return []

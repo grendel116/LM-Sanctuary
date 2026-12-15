@@ -167,6 +167,89 @@ class PlanPersistenceTests(unittest.TestCase):
         self.assertEqual(decision.phase, "coding")
         self.assertFalse(decision.write_disengaged)
 
+    def test_coding_notes_unified_with_plan_whiteboard_and_intent_chain(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _TestRunner(tmp)
+            sid = "s_unified"
+            runner._loaded_sessions.add(sid)
+            runner.sessions_program[sid] = "sebile"
+            runner.sessions_history[sid] = [
+                {"id": "first_mes_1", "role": "program", "text": "Ready."},
+                {"id": "u_1", "role": "user", "text": "Fix oasis headless-smoke"},
+            ]
+            meta = runner._get_memory_meta(sid)
+            activate_plan(meta, "## Step Alpha\nFix oasis headless-smoke.\n## Step Beta\nVerify tests.\n")
+
+            saved_notes = []
+
+            def _fake_add_note(kps, content, program_id=None):
+                item = {
+                    "id": "n_1",
+                    "keyphrases": [k.strip() for k in kps.split(",") if k.strip()],
+                    "content": content,
+                }
+                saved_notes.append(item)
+                return item
+
+            ctx = coding_tools.ToolContext(
+                workdir=Path(tmp),
+                program_id="sebile",
+                session_id=sid,
+                coding_gated=True,
+                allowed_tools=("*",),
+            )
+            r_tok = tools_mod.current_runner.set(runner)
+            s_tok = tools_mod.current_session_id.set(sid)
+            try:
+                with (
+                    mock.patch("sanctuary.tools.journals.add_coding_note", side_effect=_fake_add_note),
+                    mock.patch("sanctuary.tools.journals.match_coding_notes", side_effect=lambda *a, **kw: list(saved_notes)),
+                ):
+                    # start_coding without explicit goal defaults intent to active /plan step 1
+                    start_res = json.loads(coding_tools.execute_tool("start_coding", {}, ctx, allowed_tools=["*"]))
+                    self.assertEqual(start_res["intent"], "Step 1: Step Alpha")
+                    self.assertEqual(start_res["active_plan"]["current_step"], 1)
+                    self.assertEqual(meta["coding_state"]["intent"], "Step 1: Step Alpha")
+                    self.assertEqual(meta["intent_chain"]["current"], "Step 1: Step Alpha")
+
+                    # add_coding_note stamps active plan step + intent and appends to coding_state.ledger
+                    coding_tools.execute_tool(
+                        "add_coding_note",
+                        {"keyphrases": "oasis_engine", "content": "Subprocess bounds headless-smoke timeout"},
+                        ctx,
+                        allowed_tools=["*"],
+                    )
+                    self.assertEqual(len(saved_notes), 1)
+                    self.assertTrue(any("plan_step_1" in k for k in saved_notes[0]["keyphrases"]))
+                    self.assertTrue(any("Subprocess bounds headless-smoke timeout" in x for x in meta["coding_state"]["ledger"]))
+
+                    # Advancing plan step updates active intent trail
+                    coding_tools.update_plan_step(1, "done", "Isolated oasis_engine")
+                    coding_tools.update_plan_step(2, "in_progress")
+                    self.assertEqual(meta["intent_chain"]["current"], "Step 2: Step Beta")
+                    self.assertIn("Step 1: Step Alpha", meta["intent_chain"]["history"])
+
+                    # Whiteboard renders unified Plan + Active Intent + Coding Notes & Ledger without duplicate XML tag
+                    msgs = OsHistoryAdapter(runner, sid, None, None, None).get_openai_messages(
+                        "System",
+                        "",
+                        cloud_gear=True,
+                        coding_mode=True,
+                    )
+                    joined = "\n".join(str(m.get("content") or "") for m in msgs)
+                    self.assertIn("# CODING WHITEBOARD", joined)
+                    self.assertIn("## Active Implementation Plan", joined)
+                    self.assertIn("## Active Intent", joined)
+                    self.assertIn("Step 2: Step Beta", joined)
+                    self.assertIn("## Coding Notes & Plan Ledger", joined)
+                    self.assertIn("Subprocess bounds headless-smoke timeout", joined)
+                    self.assertNotIn("<recalled_coding_notes>", joined)
+            finally:
+                tools_mod.current_session_id.reset(s_tok)
+                tools_mod.current_runner.reset(r_tok)
+
 
 if __name__ == "__main__":
     unittest.main()
