@@ -1124,7 +1124,7 @@ def test_model_display_search_bounds_noncoding_prompt_and_think_retry(
     )
     coding_prompt = sebile_runner._build_worker_system_prompt(coding_only, workdir)
     assert "# WORKSPACE AGENTS.MD" in coding_prompt
-    assert "# SEBILE WORKER EXECUTION CONTRACT" in coding_prompt
+    assert "# CODING WORKSPACE" in coding_prompt
 
     # 4a. `run_program` retries once when response is `<think>`-only
     def _think_only_then_answer(req: dict[str, Any], idx: int) -> dict[str, Any]:
@@ -1180,3 +1180,35 @@ def test_model_display_search_bounds_noncoding_prompt_and_think_retry(
     assert res_reasoning.ok is True
     assert res_reasoning.summary == "Recovered visible answer."
     assert res_reasoning.iterations == 2
+
+
+def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> None:
+    import asyncio
+    from unittest import mock
+    from sebile import runner as sebile_runner
+    from sebile.tools import ToolContext, execute_tool
+    from sanctuary.tools import tools as tools_mod
+
+    workdir: Path = sandbox_env["workdir"]
+    ctx = ToolContext(workdir=workdir, program_id="sebile", session_id="sess_coding_gate")
+
+    out_start = json.loads(execute_tool("start_coding", {"goal": "Fix compaction"}, ctx))
+    assert out_start["ok"] is True
+    assert out_start["phase"] == "coding"
+    assert tools_mod.session_harness_states["sess_coding_gate"]["coding_active"] is True
+
+    out_exit = json.loads(execute_tool("exit_coding", {"summary": "All done"}, ctx))
+    assert out_exit["ok"] is True
+    assert out_exit["exited"] is True
+    assert tools_mod.session_harness_states["sess_coding_gate"]["coding_exited"] is True
+
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "<think>secret</think>" + ("A" * 2000)},
+        {"role": "user", "content": "next"},
+    ]
+    sebile_runner._compact_tool_history(msgs, char_gate=1_000)
+    assert "<think>" not in msgs[2]["content"]
+    assert "...[compacted]..." in msgs[2]["content"]
+    assert len(msgs[2]["content"]) < 700

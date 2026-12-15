@@ -1271,8 +1271,66 @@ def _exec_spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
     return json.dumps({"ok": res.ok, "status": res.status, "n_calls": len(res.tool_calls), "edited": list(res.edited_files), "summary": (res.content or res.error or "")[:1500]}, separators=(",", ":"), ensure_ascii=False)
 
 
+def _exec_start_coding(args: dict[str, Any], ctx: ToolContext) -> str:
+    goal = str(args.get("goal") or "").strip()
+    try:
+        from sanctuary.tools import tools as _tmod
+        with _tmod.session_tool_calls_lock:
+            st = _tmod.session_harness_states.setdefault(ctx.session_id, {})
+            st["phase"] = "coding"
+            st["coding_active"] = True
+            st["coding_exited"] = False
+            if goal:
+                st["intent"] = goal[:120]
+    except Exception:
+        pass
+    return json.dumps({"ok": True, "phase": "coding", "goal": goal}, ensure_ascii=False)
+
+
+def _exec_exit_coding(args: dict[str, Any], ctx: ToolContext) -> str:
+    summary = str(args.get("summary") or "").strip()
+    try:
+        from sanctuary.tools import tools as _tmod
+        with _tmod.session_tool_calls_lock:
+            st = _tmod.session_harness_states.setdefault(ctx.session_id, {})
+            st["phase"] = "reporting"
+            st["coding_active"] = False
+            st["coding_exited"] = True
+    except Exception:
+        pass
+    return json.dumps({"ok": True, "phase": "reporting", "exited": True, "summary": summary}, ensure_ascii=False)
+
+
 def _build_core_tool_specs() -> list[ToolSpec]:
     return [
+        ToolSpec(
+            name="start_coding",
+            description="Signal the start of the coding phase before modifying workspace files or running build/test commands.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "Optional brief description of the coding task."},
+                },
+                "additionalProperties": False,
+            },
+            executor=_exec_start_coding,
+            domain="core",
+            is_mutating=False,
+        ),
+        ToolSpec(
+            name="exit_coding",
+            description="Signal the end of the coding phase once edits and verification are finished so the final response can be reported.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string", "description": "Optional concise technical summary of completed work, changed files, verification, and remaining items."},
+                },
+                "additionalProperties": False,
+            },
+            executor=_exec_exit_coding,
+            domain="core",
+            is_mutating=False,
+        ),
         ToolSpec(
             name="read_file",
             description="Read a UTF-8 file's line range or list a directory inside the active workspace or SCRATCH_DIR.",

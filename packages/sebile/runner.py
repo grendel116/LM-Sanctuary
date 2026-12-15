@@ -2099,15 +2099,20 @@ class BaseProgramRunner:
                     msg_lower = new_message_text.lower()
                     if any(k in msg_lower for k in ("portrait", "draw", "picture", "image", "photo", "selfie")):
                         final_response_text = ""
-                elif final_response_text and not final_response_text.startswith("Error:"):
+                elif shift.phase != "coding" and final_response_text and not final_response_text.startswith("Error:"):
                     group_meta = getattr(self, "sessions_group_meta", {}).get(session_id)
                     final_response_text = clean_group_speaker_response(final_response_text, speaker_id, group_meta)
 
             raw_technical_summary = final_response_text
+            exited_coding_called = any(
+                isinstance(tc, dict)
+                and str(tc.get("name") or "").removeprefix("sebile:") == "exit_coding"
+                for tc in oh_tool_calls
+            )
             if shift.phase == "coding" and isinstance(checkpoint_sink.get("run_report"), dict):
                 pass
             elif (
-                shift.phase == "coding"
+                exited_coding_called
                 and final_response_text
                 and not final_response_text.startswith("Error:")
                 and not is_plan_turn
@@ -4496,11 +4501,15 @@ def _compact_tool_history(
             f"{cleaned[:head_n]}\n...\n{cleaned[-tail_n:]}"
         )
 
-    for idx, msg in enumerate(messages[:-2]):
+    assistant_cap = 600 if char_gate <= 20_000 else 1200
+    for idx, msg in enumerate(messages[:-1]):
         if isinstance(msg, dict) and msg.get("role") == "assistant":
             c = str(msg.get("content") or "")
             if "</think>" in c:
-                msg["content"] = c.split("</think>", 1)[1].strip()
+                c = c.split("</think>", 1)[1].strip()
+            if len(c) > assistant_cap:
+                c = f"{c[:assistant_cap // 2]}\n...[compacted]...\n{c[-(assistant_cap // 2):]}"
+            msg["content"] = c
 
     while _estimate_messages_chars(messages, schema_chars) > char_gate:
         drop_start = next(
@@ -4590,6 +4599,7 @@ def _build_worker_system_prompt(payload: ProgramPayload, workdir: Path) -> str:
         f"workdir: {workdir} | program: {payload.id}",
         "Ground answers in inspected files/command output. Edit only inside workdir/SCRATCH_DIR (prefer apply_patch).",
         "Only summarize changed files if you actually wrote or modified files; otherwise reply normally.",
+        "Call `start_coding` before making file edits or running build/test commands, and call `exit_coding` once work and verification are finished so your final report is rendered.",
     ]
     try:
         from sanctuary.core.program_config import load_dynamic_runtime_context
@@ -5045,10 +5055,16 @@ def run_program(
                 return _finish("token_budget", last_content or budget_msg, error=budget_msg)
 
             _drain_steer_queue()
+            _base_gate = _resolve_loop_char_gate(target_tier, target_model, base_url)
+            _schema_chars = len(json.dumps(tool_schemas, ensure_ascii=False)) if tool_schemas else 0
+            _budget_ratio = (tokens_used / payload.token_budget) if payload.token_budget > 0 else 0.0
+            _eff_gate = min(_base_gate, 12_000) if _budget_ratio >= 0.65 else (min(_base_gate, 20_000) if _budget_ratio >= 0.45 else _base_gate)
+            _keep_recent = 2 if _budget_ratio >= 0.65 else 4
             _compact_tool_history(
                 messages,
-                char_gate=_resolve_loop_char_gate(target_tier, target_model, base_url),
-                schema_chars=len(json.dumps(tool_schemas, ensure_ascii=False)) if tool_schemas else 0,
+                keep_recent=_keep_recent,
+                char_gate=_eff_gate,
+                schema_chars=_schema_chars,
             )
             iterations += 1
 
