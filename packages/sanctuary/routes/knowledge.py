@@ -61,8 +61,8 @@ def databank_upload():
         
     temp_path = None
     try:
-        from shell.paths import SANCTUARY_DATA_DIR
-        temp_dir = str(SANCTUARY_DATA_DIR / "temp_uploads")
+        from shell.paths import SCRATCH_DIR
+        temp_dir = str(SCRATCH_DIR / "temp_uploads")
         os.makedirs(temp_dir, exist_ok=True)
         
         # Sanitize filename

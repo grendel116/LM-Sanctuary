@@ -203,8 +203,8 @@ def resolve_tokens_from_gguf(gguf_path: str, variants: set[str]) -> set[int]:
     # Standalone llama-tokenize binary (line-by-line verification)
     try:
         import subprocess
-        from shell.paths import SANCTUARY_DATA_DIR
-        tok_exe = os.path.join(str(SANCTUARY_DATA_DIR), "llama-bin", "llama-tokenize.exe" if os.name == "nt" else "llama-tokenize")
+        from shell.paths import LLAMA_BIN_DIR
+        tok_exe = os.path.join(str(LLAMA_BIN_DIR), "llama-tokenize.exe" if os.name == "nt" else "llama-tokenize")
         if os.path.isfile(tok_exe):
             sorted_variants = sorted(list(variants))
             payload = "\n" + "\n".join(sorted_variants) + "\n"

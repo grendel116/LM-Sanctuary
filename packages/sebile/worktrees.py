@@ -22,12 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from shell import paths as _shell_paths
-from shell.paths import ROOT_DIR, SANCTUARY_DATA_DIR, WORKTREES_DIR, _clear_readonly
+from shell.paths import ROOT_DIR, SEBILE_STATE_DIR, WORKTREES_DIR, _clear_readonly
 
 _INITIAL_ROOT_DIR = ROOT_DIR
 _INITIAL_WORKTREES_DIR = WORKTREES_DIR
 
-_CHECKPOINT_ROOT = SANCTUARY_DATA_DIR / "state" / "turn_checkpoints"
+_CHECKPOINT_ROOT = SEBILE_STATE_DIR / "turn_checkpoints"
 _CHECKPOINT_LOCK = threading.Lock()
 _SKIP_NONGIT_DIRS = frozenset({
     ".git",

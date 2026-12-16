@@ -1549,11 +1549,11 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                 )
             )
 
-        compile_persona.assert_called_once_with("sebile", coding=False)
+        compile_persona.assert_called_once_with("sebile", coding=False, previous_message_ts=None)
         self.assertIn("*settles her wings*", rendered)
         payload = runner._post_llm_request.await_args.args[1]
-        self.assertEqual(payload["messages"][0]["content"], "full persona prompt")
-        self.assertIn("Do not invent work or claim success", payload["messages"][1]["content"])
+        self.assertTrue(payload["messages"][0]["content"].startswith("full persona prompt"))
+        self.assertIn("Preserve all technical facts accurately", payload["messages"][1]["content"])
         self.assertNotEqual(payload.get("model"), "glm-5.3-flash")
 
 

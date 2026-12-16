@@ -62,9 +62,9 @@ PROVIDER_ROLE_DEFAULTS: dict[str, dict[str, str]] = {
     },
 }
 
-from shell.paths import SANCTUARY_DATA_DIR
+from shell.paths import SEBILE_STATE_DIR
 _SETTINGS_PATH = str(SANCTUARY_PROJECT_SETTINGS_PATH)
-_SKILL_SYNC_CACHE_PATH = str(SANCTUARY_DATA_DIR / "state" / "greenpt_skills_sync.json")
+_SKILL_SYNC_CACHE_PATH = str(SEBILE_STATE_DIR / "greenpt_skills_sync.json")
 
 _STATE_LOCK = threading.Lock()
 _QUOTA_COOLDOWN_SECONDS = 120.0

@@ -8,7 +8,9 @@ from dotenv import load_dotenv
 from shell.paths import (
     DIST_WEB_DIR,
     ROOT_DIR as _REPO_ROOT,
+    LLM_MODELS_DIR as _LLM_MODELS_DIR,
     SANCTUARY_DATA_DIR,
+    SLM_MODELS_DIR as _SLM_MODELS_DIR,
     SANCTUARY_DEFAULT_PROGRAMS_DIR,
     SANCTUARY_DIR,
     SANCTUARY_LOGS_DIR,
@@ -81,6 +83,8 @@ LOGS_DIR = str(SANCTUARY_LOGS_DIR)
 
 # Centralized Models directory hierarchy (runtime weights in data/sanctuary/models/)
 MODELS_DIR = str(SANCTUARY_DATA_DIR / "models")
+LLM_MODELS_DIR = str(_LLM_MODELS_DIR)
+SLM_MODELS_DIR = str(_SLM_MODELS_DIR)
 LLM_MODELS_DIR = os.path.join(MODELS_DIR, "llm")
 CHECKPOINTS_DIR = os.path.join(MODELS_DIR, "checkpoints")
 LORAS_DIR = os.path.join(MODELS_DIR, "loras")

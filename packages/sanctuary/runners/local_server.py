@@ -5,13 +5,13 @@ import subprocess
 import requests
 import threading
 
-from shell.paths import SANCTUARY_DATA_DIR
+from shell.paths import LLAMA_BIN_DIR, LLM_MODELS_DIR
 from shell.utils import lifecycle
 from sanctuary.adapters.vram_orchestrator import serialized_gpu_operation
 from sanctuary.variables.settings import LLM_MODELS_DIR, MODELS_DIR
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LLAMA_BIN_DIR = str(SANCTUARY_DATA_DIR / "llama-bin")
+LLAMA_BIN_DIR = str(LLAMA_BIN_DIR)
 SERVER_EXE = os.path.join(LLAMA_BIN_DIR, "llama-server.exe") if os.name == 'nt' else os.path.join(LLAMA_BIN_DIR, "llama-server")
 _proc = None
 _starting = False
@@ -684,8 +684,9 @@ def list_local_models(force_refresh=False):
     lm_studio_models_dir = os.path.join(user_profile, ".lmstudio", "models")
 
     models = []
-    if os.path.exists(base_models_dir):
-        models.extend(scan_gguf_files(base_models_dir))
+    for d in (str(LLM_MODELS_DIR), base_models_dir):
+        if os.path.exists(d):
+            models.extend(scan_gguf_files(d))
     if os.path.exists(lm_studio_models_dir):
         models.extend(scan_gguf_files(lm_studio_models_dir))
 
@@ -756,7 +757,7 @@ def resolve_model_path(model_key):
     downloaded = list_local_models()
     for d in downloaded:
         if os.path.basename(d).lower() == clean_key or clean_key in d.lower():
-            for p in [os.path.join(MODELS_DIR, d), os.path.join(user_profile, ".lmstudio", "models", d), d]:
+            for p in [os.path.join(str(LLM_MODELS_DIR), os.path.basename(d)), os.path.join(MODELS_DIR, d), os.path.join(user_profile, ".lmstudio", "models", d), d]:
                 if os.path.isfile(p):
                     return os.path.normpath(p)
     return None

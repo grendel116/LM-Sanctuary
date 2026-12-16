@@ -121,25 +121,31 @@ data/
 │   ├── codex.sqlite3                   # Encrypted Universal Codex SQLite store (+ codex_maps/)
 │   ├── accounts.sqlite3                # Encrypted Fediverse/Bluesky/Threads/Matrix credentials, drafts & links
 │   └── social_vault.key                # DPAPI / chmod-600 key wrapper
-├── sanctuary/                          # DURABLE SANCTUARY PROGRAMS, MODELS & USER STATE
+├── sanctuary/                          # DURABLE SANCTUARY PROGRAMS, MEDIA & USER STATE
 │   ├── .gitkeep
 │   ├── programs/                       # User-created/overridden Programs, portraits & Character Cards
 │   ├── variables/                      # Runtime project_settings.json, .banned_tokens_cache.json, user_profiles/
-│   ├── fediverse/                      # Runtime feed_profile.json & keyword_filters.json
-│   ├── models/                         # llm/, slm/, checkpoints/, loras/, vae/, workflows/, speech/ (Kokoro ONNX)
+│   ├── models/                         # checkpoints/, loras/, vae/, workflows/, speech/ (Kokoro ONNX)
 │   ├── comfy/                          # ComfyUI runtime custom_nodes/, input/, output/, user/
-│   ├── llama-bin/                      # Local llama.cpp binaries
-│   ├── logs/, media/, speech_cache/, certs/, assets/
-│   └── state/                          # Turn checkpoints, harness_profile.json, skills sync state
-├── browser/                            # Embedded Gecko runtime profiles & gecko-build Staging
-├── oasis/                              # DURABLE 3D WORLD & TOOLS
+│   └── media/, certs/, assets/
+├── sebile/                             # DURABLE SEBILE HARNESS STATE & LOCAL LLM COMPUTE
 │   ├── .gitkeep
+│   ├── state/                          # Turn checkpoints, harness_profile.json, skills sync state
+│   ├── llama-bin/                      # Local llama.cpp binaries
+│   └── models/llm/                     # Local LLM GGUF weights
+├── fediverse/                          # Runtime feed_profile.json & keyword_filters.json
+├── browser/                            # Embedded Gecko runtime profiles & gecko-build Staging
+├── oasis/                              # DURABLE 3D WORLD, SLM & TOOLS
+│   ├── .gitkeep
+│   ├── models/slm/                     # Local Small Actor Model GGUF weights
 │   ├── world.opak                      # Compiled VFS archive built by forge-pack
 │   ├── staging.oesl                    # Active Oasis Builder scene staging
 │   └── tools/                          # User-installed external tools (blender_mcp, Terrain Studio, etc.)
 └── tmp/                                # DISPOSABLE JUNK ZONE (Safe to wipe anytime via purge_tmp())
     ├── .gitkeep
-    ├── scratch/                        # Throwaway agent scripts, logs, browser dumps, screenshots, comfy_temp/
+    ├── logs/                           # Runtime service, sidecar & harness logs
+    ├── speech_cache/                   # Regenerable Kokoro TTS audio cache
+    ├── scratch/                        # Throwaway agent scripts, browser dumps, screenshots, comfy_temp/
     ├── artifacts/                      # In-flight session plan.md, task.md, walkthrough.md working files
     └── worktrees/                      # Ephemeral git worktrees for parallel worker execution
 ```

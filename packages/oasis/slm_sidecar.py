@@ -20,13 +20,13 @@ import requests
 
 from sanctuary.runners.local_server import SERVER_EXE, _win_no_window_kwargs
 from sanctuary.variables import settings as _vs
-from shell.paths import SANCTUARY_DATA_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR, SANCTUARY_LOGS_DIR
+from shell.paths import LLM_MODELS_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR, SANCTUARY_LOGS_DIR, SLM_MODELS_DIR
 
 SLM_PORT = int(os.getenv("OASIS_SLM_PORT", "8082"))
 SLM_HOST = "127.0.0.1"
 SLM_SERVER_URL = f"http://{SLM_HOST}:{SLM_PORT}"
-SLM_MODELS_DIR = SANCTUARY_DATA_DIR / "models" / "slm"
-LLM_MODELS_DIR = SANCTUARY_DATA_DIR / "models" / "llm"
+# SLM_MODELS_DIR imported from shell.paths
+# LLM_MODELS_DIR imported from shell.paths
 MAX_SHARED_SLM_BYTES = 5_000_000_000  # Exclude large 27B chat models from SLM list
 
 CURATED_SLM_MODELS: tuple[dict[str, Any], ...] = (

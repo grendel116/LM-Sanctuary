@@ -22,13 +22,17 @@ SANCTUARY_DEFAULT_PROGRAMS_DIR = SANCTUARY_DIR / "assets" / "programs"
 DATA_DIR = ROOT_DIR / "data"
 VAULT_DATA_DIR = DATA_DIR / "vault"
 SANCTUARY_DATA_DIR = DATA_DIR / "sanctuary"
+SEBILE_DATA_DIR = DATA_DIR / "sebile"
+SEBILE_STATE_DIR = SEBILE_DATA_DIR / "state"
+LLAMA_BIN_DIR = SEBILE_DATA_DIR / "llama-bin"
+LLM_MODELS_DIR = SEBILE_DATA_DIR / "models" / "llm"
 BROWSER_DATA_DIR = DATA_DIR / "browser"
+FEDIVERSE_DATA_DIR = DATA_DIR / "fediverse"
 OASIS_DATA_DIR = DATA_DIR / "oasis"
 OASIS_USER_PLUGINS_DIR = OASIS_DATA_DIR / "plugins"
+SLM_MODELS_DIR = OASIS_DATA_DIR / "models" / "slm"
 SANCTUARY_PROGRAMS_DIR = SANCTUARY_DATA_DIR / "programs"
-SANCTUARY_LOGS_DIR = SANCTUARY_DATA_DIR / "logs"
-HARNESS_LOG_PATH = SANCTUARY_LOGS_DIR / "sanctuary_harness.log"
-FEDIVERSE_VARIABLES_DIR = SANCTUARY_DATA_DIR / "fediverse"
+FEDIVERSE_VARIABLES_DIR = FEDIVERSE_DATA_DIR
 COMFY_DATA_DIR = SANCTUARY_DATA_DIR / "comfy"
 
 # Built-in Programs and skills: one tracked copy read by Sanctuary and external agent tools.
@@ -36,11 +40,16 @@ AGENTS_DIR = ROOT_DIR / ".agents"
 BUILTIN_PROGRAMS_DIR = AGENTS_DIR / "agents"
 SKILLS_DIR = AGENTS_DIR / "skills"
 
-# Disposable junk zone; purge_tmp() empties the three subdirs below.
+# Disposable junk zone; purge_tmp() empties the subdirs below (keeping .gitkeep).
 TMP_DIR = DATA_DIR / "tmp"
 SCRATCH_DIR = TMP_DIR / "scratch"
 ARTIFACTS_DIR = TMP_DIR / "artifacts"
 WORKTREES_DIR = TMP_DIR / "worktrees"
+LOGS_DIR = TMP_DIR / "logs"
+SANCTUARY_LOGS_DIR = LOGS_DIR
+HARNESS_LOG_PATH = LOGS_DIR / "sanctuary_harness.log"
+SPEECH_CACHE_DIR = TMP_DIR / "speech_cache"
+DESKTOP_BRIDGE_PORT_PATH = TMP_DIR / "desktop_url_bridge.port"
 
 # Mutable runtime config, user profiles, and speech weights live in DATA_DIR (`packages/` stays pure source).
 SANCTUARY_VARIABLES_DIR = SANCTUARY_DATA_DIR / "variables"
@@ -75,11 +84,11 @@ def _clear_readonly(func, path, _exc) -> None:
 
 
 def purge_tmp() -> None:
-    """Empty SCRATCH_DIR, ARTIFACTS_DIR and WORKTREES_DIR (keeping .gitkeep), then prune git worktree metadata.
+    """Empty disposable subdirs under TMP_DIR (keeping .gitkeep), then prune git worktree metadata.
 
     Callers: scripts/clean_workspace.py --purge-tmp. Raises on any delete or git failure.
     """
-    for root in (SCRATCH_DIR, ARTIFACTS_DIR, WORKTREES_DIR):
+    for root in (SCRATCH_DIR, ARTIFACTS_DIR, WORKTREES_DIR, LOGS_DIR, SPEECH_CACHE_DIR):
         root.mkdir(parents=True, exist_ok=True)
         for entry in root.iterdir():
             if entry.name == ".gitkeep":
@@ -88,7 +97,6 @@ def purge_tmp() -> None:
                 shutil.rmtree(entry, onexc=_clear_readonly)
             else:
                 entry.unlink()
-    stale_tmp_logs = TMP_DIR / "logs"
-    if stale_tmp_logs.is_dir() and not stale_tmp_logs.is_symlink():
-        shutil.rmtree(stale_tmp_logs, onexc=_clear_readonly)
+    if DESKTOP_BRIDGE_PORT_PATH.exists():
+        DESKTOP_BRIDGE_PORT_PATH.unlink()
     subprocess.run(["git", "worktree", "prune"], cwd=ROOT_DIR, check=True)

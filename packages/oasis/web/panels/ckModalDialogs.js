@@ -1150,7 +1150,7 @@ function renderSlmSidecar(
   if (models.length === 0) {
     const opt = doc.createElement('option');
     opt.value = '';
-    opt.textContent = 'No GGUF models in data/sanctuary/models/slm/ yet';
+    opt.textContent = 'No GGUF models in data/oasis/models/slm/ yet';
     modelSel.appendChild(opt);
   } else {
     for (const m of models) {
@@ -1194,7 +1194,7 @@ function renderSlmSidecar(
   wrap.appendChild(ctrlRow);
 
   const dlHdr = doc.createElement('h4');
-  dlHdr.textContent = 'Recommended Small Actor Models (data/sanctuary/models/slm/)';
+  dlHdr.textContent = 'Recommended Small Actor Models (data/oasis/models/slm/)';
   wrap.appendChild(dlHdr);
 
   const dlState = st.download || {};

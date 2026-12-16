@@ -27,14 +27,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PACKAGES_DIR = os.path.dirname(BASE_DIR)
 if PACKAGES_DIR not in sys.path:
     sys.path.insert(0, PACKAGES_DIR)
-from shell.paths import BROWSER_DATA_DIR, ROOT_DIR as _REPO_ROOT_PATH, SANCTUARY_DATA_DIR, SANCTUARY_LOGS_DIR, SHELL_DIR, ensure_packages_path
+from shell.paths import BROWSER_DATA_DIR, ROOT_DIR as _REPO_ROOT_PATH, DESKTOP_BRIDGE_PORT_PATH, LOGS_DIR as _LOGS_DIR_PATH, SANCTUARY_DATA_DIR, SHELL_DIR, ensure_packages_path
 
 ensure_packages_path()
 REPO_ROOT = str(_REPO_ROOT_PATH)
 
 from shell.utils import lifecycle
 
-LOGS_DIR = str(SANCTUARY_LOGS_DIR)
+LOGS_DIR = str(_LOGS_DIR_PATH)
 CERTS_DIR = str(SANCTUARY_DATA_DIR / "certs")
 APP_ICON_ICO = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.ico")
 APP_ICON_PNG = str(SHELL_DIR / "web" / "assets" / "img" / "app_icon.png")
@@ -320,7 +320,7 @@ def _start_url_bridge(window) -> int:
 
     srv = socketserver.TCPServer(("127.0.0.1", 0), Handler)
     port = srv.server_address[1]
-    port_file = SANCTUARY_DATA_DIR / "desktop_url_bridge.port"
+    port_file = DESKTOP_BRIDGE_PORT_PATH
     port_file.parent.mkdir(parents=True, exist_ok=True)
     port_file.write_text(str(port), encoding="utf-8")
     threading.Thread(target=srv.serve_forever, daemon=True, name="sanctuary-url-bridge").start()
@@ -328,7 +328,7 @@ def _start_url_bridge(window) -> int:
 
 
 def _forward_url_to_running_instance(target_url: str) -> bool:
-    port_file = SANCTUARY_DATA_DIR / "desktop_url_bridge.port"
+    port_file = DESKTOP_BRIDGE_PORT_PATH
     if not port_file.is_file():
         return False
     try:

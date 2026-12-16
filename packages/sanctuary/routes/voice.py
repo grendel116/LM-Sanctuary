@@ -37,8 +37,8 @@ def serve_sparkle_mp3():
 @voice_bp.route('/speech_cache/<path:filename>')
 @st.requires_auth
 def serve_speech_cache(filename):
-    from shell.paths import SANCTUARY_DATA_DIR
-    cache_dir = str(SANCTUARY_DATA_DIR / "speech_cache")
+    from shell.paths import SPEECH_CACHE_DIR
+    cache_dir = str(SPEECH_CACHE_DIR)
     return send_from_directory(cache_dir, filename)
 
 

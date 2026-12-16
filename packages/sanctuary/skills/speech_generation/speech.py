@@ -84,8 +84,8 @@ class SpeechManager:
         if cls._instance is None:
             cls._instance = super(SpeechManager, cls).__new__(cls)
             cls._instance.provider_name = "local"
-            from shell.paths import SANCTUARY_DATA_DIR
-            cls._instance.cache_dir = str(SANCTUARY_DATA_DIR / "speech_cache")
+            from shell.paths import SPEECH_CACHE_DIR
+            cls._instance.cache_dir = str(SPEECH_CACHE_DIR)
             os.makedirs(cls._instance.cache_dir, exist_ok=True)
             cls._instance.provider = LocalSpeechProvider()
             print(f"SpeechManager active provider: {cls._instance.provider_name}")
