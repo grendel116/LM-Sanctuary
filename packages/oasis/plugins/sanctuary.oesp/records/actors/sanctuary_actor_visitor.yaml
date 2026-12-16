@@ -1,6 +1,6 @@
 record_type: Actor
-local_id: 257
-editor_id: core:actor_visitor
+local_id: 3101
+editor_id: sanctuary:actor_visitor
 data:
   archetype: humanoid_visitor
   sex: male
@@ -17,11 +17,11 @@ data:
     body: meshes/actors/humanoid/male_body.glb
     genital: meshes/actors/humanoid/male_genitals.glb
     head: meshes/actors/humanoid/male_head.glb
-    eyes: meshes/actors/humanoid/male_eyes.glb
-    brows: meshes/actors/humanoid/male_brows.glb
-    mouth: meshes/actors/humanoid/male_mouth.glb
-    hair: meshes/actors/humanoid/male_hair.glb
-    facial_hair: meshes/actors/humanoid/male_beard.glb
+    eyes: meshes/actors/visitor/visitor_eyes.glb
+    brows: meshes/actors/visitor/visitor_brows.glb
+    mouth: meshes/actors/visitor/visitor_mouth.glb
+    hair: meshes/actors/visitor/asym_fringe_hair.glb
+    facial_hair: meshes/actors/visitor/chevron_goatee.glb
   mind:
     controller: player
     default_posture: standing
@@ -45,7 +45,7 @@ data:
       - 1.0
       - 1.0
       finish_roughness: 0.05
-      diffuse_map: textures/actors/humanoid/eye_brown_d.png
+      diffuse_map: textures/actors/visitor/amber_eye_d.png
     hair:
       material_mg:
         Bio: 220000
@@ -68,15 +68,17 @@ data:
       material_mg:
         Bio: 10000
       pigment_rgb:
-      - 0.14
-      - 0.075
-      - 0.04
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.44
+      diffuse_map: textures/actors/visitor/visitor_brows_d.png
     mouth:
       material_mg:
         Bio: 22000
       pigment_rgb:
-      - 0.48
-      - 0.25
-      - 0.22
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.35
+      diffuse_map: textures/actors/visitor/visitor_mouth_d.png

@@ -159,21 +159,6 @@ data:
     plane: 0
     is_roof: false
     state_open: false
-  - ref_id: menorah_north
-    base: sanctuary:item_candle_menorah
-    position:
-    - -1.75
-    - 0.56
-    - -4.75
-    rotation_deg:
-    - 0.0
-    - 0.0
-    - 0.0
-    scale: 1.0
-    disabled: false
-    plane: 0
-    is_roof: false
-    state_open: false
   - ref_id: door_interior_castle
     base: sanctuary:object_stone_door
     position:
@@ -465,13 +450,13 @@ data:
     position:
     - 0.0
     - 0.0
-    - -3.16
+    - -3.65
     rotation_deg:
     - 0.0
     - 0.0
     - 0.0
     scale: 0.95
-    posture: sitting_poolside
+    posture: standing
     body_morphs:
       Luscious: 0.42
       Regular: 1.0
@@ -480,7 +465,7 @@ data:
     is_roof: false
     state_open: false
   - ref_id: visitor_01
-    base: core:actor_visitor
+    base: sanctuary:actor_visitor
     position:
     - 0.0
     - 0.0
