@@ -1845,8 +1845,10 @@ def register_sanctuary_tools() -> list[ToolSpec]:
             if additions:
                 merged_kps = f"{raw_kps}, {', '.join(additions)}" if raw_kps.strip() else ", ".join(additions)
 
+        was_trimmed = len(raw_content.strip()) > 400
         entry = add_coding_note(merged_kps, raw_content, program_id=ctx.program_id)
-        return f"Saved Codex coding note '{entry.get('id')}': {entry.get('content')}"
+        trim_hint = " [trimmed to 400-char whiteboard limit; keep notes <= 400 chars]" if was_trimmed else ""
+        return f"Saved whiteboard note '{entry.get('id')}'{trim_hint}: {entry.get('content')}"
 
     def _query_coding_notes(args: dict[str, Any], ctx: ToolContext) -> str:
         from sanctuary.tools.journals import get_coding_notes, match_coding_notes
@@ -2002,12 +2004,12 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="add_coding_note",
-            description="Persist essential technical findings, file paths, root causes, or WIP invariants into encrypted Codex coding notes so they survive context compaction.",
+            description="Write a compact bullet to your bounded coding whiteboard (strictly <= 400 chars per note; keeps 2 recent notes + 1 rolled-up summary). Use short file:line paths and telegraphic facts.",
             parameters={
                 "type": "object",
                 "properties": {
                     "keyphrases": {"type": "string", "description": "Comma-separated file paths, symbols, or technical keywords."},
-                    "content": {"type": "string", "description": "Concise technical note (<= 800 chars)."},
+                    "content": {"type": "string", "description": "Telegraphic whiteboard note (strictly <= 400 chars; truncated beyond 400)."},
                 },
                 "required": ["keyphrases", "content"],
                 "additionalProperties": False,

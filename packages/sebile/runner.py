@@ -2062,8 +2062,8 @@ class BaseProgramRunner:
                 ws_note = (
                     f"# CODING MODE\nworkdir: {workdir_path} | Workspace coding tools are locked until you call "
                     "`start_coding(goal=...)` (which unlocks file/search/command/Oasis tools and reports your working model's context window & sliding compaction budget). "
-                    "Free-text output during the coding phase is suppressed unless saved to your coding diary via `add_coding_note`. "
-                    "When notified at 40%, 60%, or 80% compaction budget, store essential findings/paths/invariants via `add_coding_note`. "
+                    "Free-text output during the coding phase is suppressed unless saved to your bounded whiteboard via `add_coding_note` (strictly <= 400 chars per note; keeps 2 recent notes + 1 summary). "
+                    "When notified at 40%, 60%, or 80% compaction budget, save telegraphic file:line findings/invariants (<= 400 chars) via `add_coding_note`. "
                     "Call `end_coding(summary=...)` once edits and verification finish to relock tools and present your reply. "
                     "Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character."
                 )
@@ -4878,7 +4878,7 @@ def _build_worker_system_prompt(
         contract_lines.append(
             "Call `start_coding` once before file inspection/edits or build/test commands to unlock workspace coding tools "
             "and check your working model's context window. Emitted prose during the coding phase is suppressed unless saved "
-            "to your coding diary via `add_coding_note` (especially when notified at 40/60/80% compaction). "
+            "to your bounded whiteboard via `add_coding_note` (<= 400 chars per note; keeps 2 recent + 1 summary). "
             "Call `end_coding` once work and verification are finished to relock tools and present your final reply."
         )
     try:
@@ -5546,9 +5546,9 @@ def run_program(
                         "role": "user",
                         "content": (
                             "[harness compaction checkpoint: your working context window is full and prior tool outputs "
-                            "are about to be compacted. Call `add_coding_note(keyphrases=..., content=...)` now to save "
-                            "important file paths, line numbers, findings, or WIP invariants before compaction, or call "
-                            "`end_coding(summary=...)` if you are finished.]"
+                            "are about to be compacted. Call `add_coding_note(keyphrases=..., content=...)` now with a "
+                            "telegraphic note (<= 400 chars; whiteboard holds 2 recent + 1 summary) of key file:line paths "
+                            "or WIP invariants, or call `end_coding(summary=...)` if you are finished.]"
                         ),
                     }
                 )
