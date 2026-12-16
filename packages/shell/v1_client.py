@@ -1170,7 +1170,11 @@ def _extract_xml_tool_calls(raw_content: str) -> tuple[str, list[dict[str, Any]]
     return "".join(out_parts).strip(), recovered, truncated
 
 
-def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
+def _consume_sse_choices(
+    resp: requests.Response,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> list[dict[str, Any]]:
     """Assemble OpenAI-style choices from a streaming `text/event-stream` response."""
     content_parts: list[str] = []
     tc_by_index: dict[int, dict[str, Any]] = {}
@@ -1184,6 +1188,9 @@ def _consume_sse_choices(resp: requests.Response) -> list[dict[str, Any]]:
         pass
 
     for raw_line in resp.iter_lines(decode_unicode=False):
+        if cancel_event is not None and cancel_event.is_set():
+            finish_reason = "cancelled"
+            break
         if raw_line is None:
             continue
         line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
@@ -1351,6 +1358,8 @@ def chat_completion_step(
     base_url: str | None = None,
     api_key: str | None = None,
     logit_bias: dict[str, float] | None = None,
+    cancel_event: threading.Event | None = None,
+    on_response_open: Any = None,
 ) -> dict[str, Any]:
     """Execute a `/v1/chat/completions` step with SSE streaming, returning content, tool_calls, and token usage."""
     clean_tier = (tier or "fast").strip().lower()
@@ -1498,7 +1507,7 @@ def chat_completion_step(
         except Exception:
             pass
 
-    if is_local_endpoint(eff_base):
+    if is_local_endpoint(eff_base) and not explicit_base:
         try:
             from sanctuary.adapters.vram_orchestrator import start_llm
         except ImportError:
@@ -1510,6 +1519,16 @@ def chat_completion_step(
     body_usage: Any = None
     stream_attempts = len(_STREAM_RETRY_DELAYS) + 1
     for attempt in range(stream_attempts):
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "content": "",
+                "tool_calls": [],
+                "model": chosen_model,
+                "had_reasoning": False,
+                "truncated_tool_call": False,
+                "finish_reason": "cancelled",
+                "usage": empty_usage,
+            }
         resp = None
         try:
             resp = _http_post(
@@ -1519,6 +1538,25 @@ def chat_completion_step(
                 stream=True,
                 timeout=(30.0, max(60.0, float(timeout))),
             )
+            if callable(on_response_open):
+                try:
+                    on_response_open(resp)
+                except Exception:
+                    pass
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                return {
+                    "content": "",
+                    "tool_calls": [],
+                    "model": chosen_model,
+                    "had_reasoning": False,
+                    "truncated_tool_call": False,
+                    "finish_reason": "cancelled",
+                    "usage": empty_usage,
+                }
             _check_quota_or_budget(resp, eff_key)
             if resp.status_code != 200:
                 raise RuntimeError(
@@ -1534,19 +1572,37 @@ def chat_completion_step(
 
             ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type") or "").lower()
             if ctype.startswith("text/event-stream"):
-                choices = _consume_sse_choices(resp)
+                choices = _consume_sse_choices(resp, cancel_event=cancel_event)
             else:
                 body = resp.json() if resp.content else {}
                 choices = body.get("choices") or []
                 body_usage = body.get("usage")
             break
-        except (
-            requests.exceptions.ChunkedEncodingError,
-            requests.exceptions.ConnectionError,
-            requests.exceptions.Timeout,
-        ) as exc:
+        except Exception as exc:
             if resp is not None:
-                resp.close()
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "content": "",
+                    "tool_calls": [],
+                    "model": chosen_model,
+                    "had_reasoning": False,
+                    "truncated_tool_call": False,
+                    "finish_reason": "cancelled",
+                    "usage": empty_usage,
+                }
+            if not isinstance(
+                exc,
+                (
+                    requests.exceptions.ChunkedEncodingError,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                ),
+            ):
+                raise
             if attempt >= stream_attempts - 1:
                 mark_endpoint_unreachable(eff_base)
                 raise RuntimeError(
@@ -1554,6 +1610,12 @@ def chat_completion_step(
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
             time.sleep(_STREAM_RETRY_DELAYS[attempt])
+        finally:
+            if callable(on_response_open):
+                try:
+                    on_response_open(None)
+                except Exception:
+                    pass
 
     if not choices:
         return {

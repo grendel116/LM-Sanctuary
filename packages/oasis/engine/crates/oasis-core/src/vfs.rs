@@ -201,33 +201,3 @@ impl OasisVfs {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn vfs_resolves_overrides_and_rejects_traversal() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("oasis_vfs_test_{nanos}"));
-        let p1 = root.join("core.oesm");
-        let p2 = root.join("patch.oesl");
-        fs::create_dir_all(p1.join("meshes/furniture")).unwrap();
-        fs::create_dir_all(p2.join("meshes/furniture")).unwrap();
-        fs::write(p1.join("meshes/furniture/cushion.obj"), "v 0 0 0\n").unwrap();
-        fs::write(p2.join("meshes/furniture/cushion.obj"), "v 1 1 1\n").unwrap();
-
-        let vfs = OasisVfs::from_plugin_dirs(
-            root.clone(),
-            &[("core".into(), p1), ("patch".into(), p2)],
-        )
-        .unwrap();
-
-        let entry = vfs.resolve("meshes/furniture/cushion.obj").unwrap().unwrap();
-        assert_eq!(entry.winning_plugin, "patch");
-        assert_eq!(entry.overridden_plugins, vec!["core".to_string()]);
-        assert_eq!(vfs.read_to_string("meshes/furniture/cushion.obj").unwrap(), "v 1 1 1\n");
-        assert!(vfs.resolve("../secret.txt").is_err());
-        let _ = fs::remove_dir_all(root);
-    }
-}

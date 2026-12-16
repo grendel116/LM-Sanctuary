@@ -531,7 +531,7 @@ impl SimWorld {
         let player_pos = self
             .entities
             .iter()
-            .find(|e| e.ref_id == "visitor_01")
+            .find(|e| e.ref_id == self.player_ref_id)
             .map(|e| e.position)
             .unwrap_or([0.0, 0.0, 2.5]);
         let ref_id = format!("companion_{}_{:02}", unit_id, slot_idx + 1);
@@ -1005,92 +1005,13 @@ impl SimWorld {
             }
             self.player_hp = (self.player_hp - eff_dmg).max(10.0);
             self.player_hit_flash_s = 0.45;
+            let player_id = self.player_ref_id.clone();
             self.push_event(
                 "visitor_hit",
-                "visitor_01",
+                &player_id,
                 format!("Pool Slime struck Visitor (-{:.0} HP)", eff_dmg),
             );
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oasis_core::opak::OpakArchive;
-    use std::path::Path;
-
-    fn load_test_world() -> SimWorld {
-        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
-        let loadorder = plugins_dir.join("loadorder.yaml");
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp_opak = std::env::temp_dir().join(format!("oasis_sim_monsters_{nanos}.opak"));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let opak = OpakArchive::open_mmap(&tmp_opak).unwrap();
-        let _ = std::fs::remove_file(&tmp_opak);
-        SimWorld::from_archive(&opak, "sanctuary:cell_sanctuary_pool", 42).unwrap()
-    }
-
-    #[test]
-    fn wild_pool_slime_spawn_and_daze_conserves_all_pools() {
-        let mut world = load_test_world();
-        assert_eq!(world.monster_recipes.len(), 1);
-        assert!(world.monster_recipes.contains_key("core:monster_pool_slime"));
-
-        let wild_id = world.condense_wild_pool_slime().unwrap();
-        let hit = world
-            .apply_damage_to_monster(&wild_id, 120.0, [1.0, 0.0, 0.0])
-            .unwrap();
-        assert!(hit.became_dazed);
-        assert!(!hit.defeated);
-        assert_eq!(hit.remaining_hp, 0.0);
-
-        // Striking a dazed slime pops and defeats it with a particle poof.
-        let pop_hit = world
-            .apply_damage_to_monster(&wild_id, 10.0, [1.0, 0.0, 0.0])
-            .unwrap();
-        assert!(pop_hit.defeated);
-        assert!(!world.monsters.contains_key(&wild_id));
-        assert!(!world.entities.iter().any(|e| e.ref_id == wild_id));
-        assert!(world.particles.len() > 0, "defeated slime must spawn particle poof");
-    }
-
-    #[test]
-    fn slime_jump_attack_arcs_above_ground_and_strikes_visitor() {
-        let mut world = load_test_world();
-        let wild_id = world.condense_wild_pool_slime().unwrap();
-        let hp_before = world.player_hp;
-        let visitor_pos = world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position;
-        if let Some(slime) = world.entities.iter_mut().find(|e| e.ref_id == wild_id) {
-            slime.position = [visitor_pos[0], 0.0, visitor_pos[2] + 1.5];
-        }
-        world.monsters.get_mut(&wild_id).unwrap().attack_cooldown_s = 0.0;
-
-        let mut max_jump_y = 0.0f32;
-        for _ in 0..32 {
-            world.step_monsters_tick(Some(visitor_pos));
-            if let Some(slime) = world.entities.iter().find(|e| e.ref_id == wild_id) {
-                max_jump_y = max_jump_y.max(slime.position[1]);
-            }
-        }
-        assert!(max_jump_y > 0.35, "slime jump attack must arc upward, max_jump_y={max_jump_y}");
-        assert!(world.player_hp < hp_before, "slime jump attack should deal damage on strike");
-    }
-}

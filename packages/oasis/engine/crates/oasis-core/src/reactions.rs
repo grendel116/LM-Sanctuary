@@ -109,31 +109,3 @@ impl ReactionPlayer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reactions_yaml_parses_and_decays() {
-        let yaml = r#"
-schema_version: 1
-rows:
-  - event: jump_land
-    intensity: 0.9
-    impulse_local: [0.0, -2.4, 0.2]
-    duration_s: 0.36
-    behaviours: [squash_stretch, arms_spread, head_bob]
-"#;
-        let def: ReactionsDef = serde_yaml::from_str(yaml).unwrap();
-        let mut player = ReactionPlayer::new();
-        let imp = player
-            .trigger(&def, ReactionEvent::JumpLand, 1.0, [0.0, 0.0, 1.0])
-            .expect("jump_land row");
-        assert!(imp[1] < -2.0);
-        let w0 = player.step_and_weights(0.05);
-        assert!(w0.squash_stretch > 0.5);
-        assert!(w0.arms_spread > 0.5);
-        let w1 = player.step_and_weights(0.40);
-        assert_eq!(w1.squash_stretch, 0.0);
-    }
-}

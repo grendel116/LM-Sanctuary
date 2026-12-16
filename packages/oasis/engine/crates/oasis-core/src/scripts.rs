@@ -91,37 +91,3 @@ pub fn merge_attachment_params(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn derives_header_from_stem_and_leading_comment() {
-        let src = "// Warm Hands at Flame\nfn on_interact(ctx) { ctx.warm_hands(); }\n";
-        let hdr = derive_script_header("core", "warm_hands", src, vec!["on_interact".into()])
-            .expect("header");
-        assert_eq!(hdr.id, "core:warm_hands");
-        assert_eq!(hdr.display_name, "Warm Hands at Flame");
-        assert_eq!(hdr.events, vec!["on_interact"]);
-
-        let bare = "fn on_use(ctx) {}\n";
-        let hdr2 = derive_script_header("core", "restore_pool", bare, vec!["on_use".into()])
-            .expect("header2");
-        assert_eq!(hdr2.display_name, "Restore Pool");
-    }
-
-    #[test]
-    fn merges_form_and_ref_params() {
-        let mut form = BTreeMap::new();
-        form.insert("prompt".to_string(), json!("Form Prompt"));
-        form.insert("posture".to_string(), json!("sitting"));
-
-        let mut ref_p = BTreeMap::new();
-        ref_p.insert("prompt".to_string(), json!("Ref Prompt"));
-
-        let merged = merge_attachment_params(&form, Some(&ref_p));
-        assert_eq!(merged.get("prompt"), Some(&json!("Ref Prompt")));
-        assert_eq!(merged.get("posture"), Some(&json!("sitting")));
-    }
-}

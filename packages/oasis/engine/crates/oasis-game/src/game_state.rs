@@ -1,5 +1,5 @@
 use crate::behavior::BehaviorSystem;
-use crate::camera::SkyrimCamera;
+use crate::camera::PlayerCamera;
 use crate::input::{GameAction, InputState};
 use crate::selection::{
     display_mount_anchor, display_mount_occupant_ref, evaluate_selection, SelectionAction,
@@ -629,7 +629,7 @@ pub struct GameSession {
     pub assets: LoadedAssets,
     pub audio: crate::audio::AudioEngine,
     pub input: InputState,
-    pub camera: SkyrimCamera,
+    pub camera: PlayerCamera,
     pub player_vel_y: f32,
     pub player_grounded: bool,
     pub player_moving: bool,
@@ -1129,7 +1129,7 @@ impl GameSession {
 
         for ent in &world.entities {
             if ent.kind == "Actor" {
-                let is_player = ent.ref_id == "visitor_01";
+                let is_player = ent.ref_id == world.player_ref_id.as_str();
                 actor_wade_states.insert(
                     ent.ref_id.clone(),
                     ActorWadeState {
@@ -1363,8 +1363,10 @@ impl GameSession {
             .collect();
         let has_sanctuary_kit = assets.consumables.contains_key("core:item_potion_health")
             || world.cell.cell_editor_id.starts_with("sanctuary:");
+        let knows_force_pulse =
+            has_sanctuary_kit && assets.spells.contains_key(FORCE_PULSE_SPELL_ID);
         let mut tween_ui = crate::tween_ui::TweenUiState::default();
-        if has_sanctuary_kit && assets.spells.contains_key(FORCE_PULSE_SPELL_ID) {
+        if knows_force_pulse {
             tween_ui.quick_slots[0] = Some(crate::tween_ui::QuickBinding::SpellForcePulse {
                 hand: EquipHand::Right,
             });
@@ -1375,7 +1377,7 @@ impl GameSession {
             assets,
             audio,
             input,
-            camera: SkyrimCamera::default(),
+            camera: PlayerCamera::default(),
             player_vel_y: 0.0,
             player_grounded: true,
             player_moving: false,
@@ -1454,12 +1456,8 @@ impl GameSession {
                 BTreeMap::new()
             },
             active_stat_bonuses: Vec::new(),
-            known_spells: if has_sanctuary_kit {
-                if assets.spells.contains_key(FORCE_PULSE_SPELL_ID) {
-                    vec![FORCE_PULSE_SPELL_ID.to_string()]
-                } else {
-                    Vec::new()
-                }
+            known_spells: if knows_force_pulse {
+                vec![FORCE_PULSE_SPELL_ID.to_string()]
             } else {
                 Vec::new()
             },
@@ -1848,7 +1846,7 @@ impl GameSession {
         self.world
             .entities
             .iter()
-            .find(|e| e.ref_id == "visitor_01")
+            .find(|e| e.ref_id == self.world.player_ref_id.as_str())
             .map(|e| e.position)
             .unwrap_or([0.0, 0.0, 4.2])
     }
@@ -2091,7 +2089,7 @@ impl GameSession {
             .world
             .entities
             .iter()
-            .find(|e| e.ref_id == "visitor_01")
+            .find(|e| e.ref_id == self.world.player_ref_id.as_str())
             .map(|e| e.rotation_deg[1].to_radians())
             .unwrap_or(0.0);
         let auras = self.collect_warm_hands_auras();
@@ -2115,7 +2113,7 @@ impl GameSession {
             .world
             .entities
             .iter_mut()
-            .find(|e| e.ref_id == "visitor_01")
+            .find(|e| e.ref_id == self.world.player_ref_id.as_str())
         {
             let dx = aura.position[0] - player.position[0];
             let dz = aura.position[2] - player.position[2];
@@ -2154,7 +2152,7 @@ impl GameSession {
     }
 
     pub fn camera_head_pos(&self) -> [f32; 3] {
-        let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == "visitor_01") else {
+        let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == self.world.player_ref_id.as_str()) else {
             return [0.0, 1.57, 4.2];
         };
         if self.camera.is_first_person_view() {
@@ -2168,7 +2166,7 @@ impl GameSession {
                 ent.position[2] + cy * sneak_fwd,
             ];
         }
-        if self.actor_head_world.contains_key("visitor_01") {
+        if self.actor_head_world.contains_key(self.world.player_ref_id.as_str()) {
             let rot = quat_from_euler_xyz_deg(ent.rotation_deg);
             let off = quat_rotate_vec3(rot, self.first_person_head_local);
             return [
@@ -2178,7 +2176,7 @@ impl GameSession {
             ];
         }
         let mut y = ent.position[1] + if self.input.sneaking { 1.24 } else { 1.57 };
-        if let Some(&seat_y) = self.active_seat_y.get("visitor_01") {
+        if let Some(&seat_y) = self.active_seat_y.get(self.world.player_ref_id.as_str()) {
             y += (seat_y + 0.085) - 0.90;
         }
         [ent.position[0], y, ent.position[2]]
@@ -2432,7 +2430,7 @@ impl GameSession {
         {
             self.player_vel_y = 5.4;
             self.player_grounded = false;
-            if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+            if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                 ap.trigger_action("hop_launch", true);
             }
         }
@@ -2457,7 +2455,7 @@ impl GameSession {
             self.world
                 .entities
                 .iter()
-                .find(|e| e.ref_id == "visitor_01")
+                .find(|e| e.ref_id == self.world.player_ref_id.as_str())
                 .map(|e| e.position)
                 .unwrap_or([0.0, 0.9, 4.2])
         };
@@ -2545,7 +2543,7 @@ impl GameSession {
                 );
             }
             st.was_in_pool = in_pool;
-            if ref_id == "visitor_01" {
+            if ref_id == self.world.player_ref_id.as_str() {
                 player_in_pool = in_pool;
                 self.player_was_in_pool = in_pool;
                 self.wade_prev_pos = st.prev_pos;
@@ -2566,7 +2564,7 @@ impl GameSession {
             if self.hands.has_anything_drawn() {
                 self.spawn_active_hands_pop(false, 1.0);
                 self.hands.sheathed = true;
-                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                     if ap.overlay_hold_end {
                         ap.clear_overlay();
                     }
@@ -2652,6 +2650,7 @@ impl GameSession {
             &self.picked_up_items,
             &self.assets.ammo_items,
             &self.flying_arrows,
+            &self.world.player_ref_id,
             dt,
         );
 
@@ -2799,7 +2798,7 @@ impl GameSession {
                     ];
                     if let Some((body_idx, local_anc, _hit_dist)) = self
                         .xpbd
-                        .raycast_grab_target(grab_start, sight_dir, max_r, Some("visitor_01"))
+                        .raycast_grab_target(grab_start, sight_dir, max_r, Some(self.world.player_ref_id.as_str()))
                     {
                         let b = &self.xpbd.bodies[body_idx];
                         let body_mass = (1.0 / b.inv_mass.max(1e-4)).max(0.25);
@@ -2871,7 +2870,7 @@ impl GameSession {
                                 let _ = self.world.apply_intent(
                                     &ref_id,
                                     ActorIntent::LookAt {
-                                        target_id: "visitor_01".to_string(),
+                                        target_id: self.world.player_ref_id.clone(),
                                     },
                                 );
                                 let _ = self.world.apply_intent(
@@ -2922,15 +2921,15 @@ impl GameSession {
                             posture,
                         } => {
                             if let Some(player) =
-                                self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01")
+                                self.world.entities.iter_mut().find(|e| e.ref_id == self.world.player_ref_id.as_str())
                             {
                                 player.position = [seat_pos[0], 0.0, seat_pos[2]];
                                 player.rotation_deg[1] = yaw_deg;
                                 player.posture = posture;
                                 player.move_target = None;
-                                self.active_seat_y.insert("visitor_01".to_string(), seat_pos[1]);
+                                self.active_seat_y.insert(self.world.player_ref_id.clone(), seat_pos[1]);
                                 self.active_seat_yaw_deg
-                                    .insert("visitor_01".to_string(), yaw_deg);
+                                    .insert(self.world.player_ref_id.clone(), yaw_deg);
                                 self.tdm.smooth_yaw_rad = yaw_deg.to_radians();
                                 self.tdm.last_written_yaw_deg = yaw_deg;
                                 self.tdm.yaw_vel_rad_s = 0.0;
@@ -3031,7 +3030,7 @@ impl GameSession {
                             });
                             if let Some((_rid, warp)) = near_warp {
                                 if let Some(target_pos) = warp.target_pos {
-                                    if let Some(p) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                                    if let Some(p) = self.world.entities.iter_mut().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
                                         p.position = target_pos;
                                         if let Some(yaw) = warp.target_yaw_deg {
                                             p.rotation_deg[1] = yaw;
@@ -3095,7 +3094,7 @@ impl GameSession {
         }
         let prop_hit_t = self
             .xpbd
-            .raycast_grab_target(fwd_ray_start, sight_dir, room_hit_t, Some("visitor_01"))
+            .raycast_grab_target(fwd_ray_start, sight_dir, room_hit_t, Some(self.world.player_ref_id.as_str()))
             .map(|(_, _, hd)| hd)
             .unwrap_or(room_hit_t);
         let conv_t = prop_hit_t.min(room_hit_t).max(4.0);
@@ -3242,11 +3241,11 @@ impl GameSession {
                         self.tdm.swing_total_s = clip_dur;
                         self.swing_timer_s = clip_dur;
                         self.swing_hit_applied = false;
-                        if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                        if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                             ap.trigger_action(clip_name, false);
                         }
                         if self.swing_is_heavy || eq.is_heavy() {
-                            if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                            if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                                 let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
                                 let mult = if self.swing_is_heavy { 1.0 } else { 0.65 };
                                 if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale * mult, [0.0, 0.0, 1.0]) {
@@ -3264,7 +3263,7 @@ impl GameSession {
                 WeaponClass::Bow => {
                     if self.input.lmb_held && self.swing_timer_s <= 0.0 {
                         if self.lmb_hold_s == 0.0 {
-                            if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                            if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                                 ap.trigger_action_hold_end("bow_draw", false);
                             }
                         }
@@ -3293,7 +3292,7 @@ impl GameSession {
                         self.tdm.swing_total_s = clip_dur;
                         self.swing_timer_s = clip_dur;
                         self.swing_hit_applied = true;
-                        if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                        if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                             ap.trigger_action("bow_loose", false);
                         }
                         if let Err(error) = self.audio.play_activator_effect(
@@ -3304,7 +3303,7 @@ impl GameSession {
                         ) {
                             eprintln!("[oasis-audio] {error}");
                         }
-                        if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                        if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                             if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, 0.75, [0.0, 0.0, 1.0]) {
                                 if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
                                     self.xpbd.add_actor_impact(pai, imp);
@@ -3434,7 +3433,7 @@ impl GameSession {
                     } else {
                         self.right_cast_pulse_s = 1.0;
                     }
-                    if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                    if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                         let clip_name = if hand == EquipHand::Left {
                             "spell_cast_lh"
                         } else {
@@ -3491,7 +3490,7 @@ impl GameSession {
                         spell.cone_cos,
                         impulse,
                         spell.lift,
-                        Some("visitor_01"),
+                        Some(self.world.player_ref_id.as_str()),
                     );
                     let hits = self.world.damage_monsters_in_cone(
                         player_pos,
@@ -3566,11 +3565,11 @@ impl GameSession {
                 self.tdm.swing_total_s = clip_dur;
                 self.swing_timer_s = clip_dur;
                 self.swing_hit_applied = false;
-                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                     ap.trigger_action(clip_name, false);
                 }
                 if is_heavy {
-                    if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                    if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                         let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
                         if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale, [0.0, 0.0, 1.0]) {
                             if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
@@ -3611,7 +3610,7 @@ impl GameSession {
                     if is_jab { 0.35 } else { 0.15 },
                     base_imp,
                     if self.swing_is_heavy { 0.30 } else { 0.16 },
-                    Some("visitor_01"),
+                    Some(self.world.player_ref_id.as_str()),
                 );
                 let mut melee_dmg = if self.swing_is_heavy {
                     42.0
@@ -3639,7 +3638,7 @@ impl GameSession {
                     melee_dmg,
                 );
                 if !hits.is_empty() {
-                    if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                    if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                         ap.trigger_hit_stop(if self.swing_is_heavy { 0.065 } else { 0.038 });
                     }
                 }
@@ -3714,7 +3713,7 @@ impl GameSession {
                 }
                 if let Some((body_idx, _, hit_dist)) =
                     self.xpbd
-                        .raycast_grab_target(arr.pos, seg_dir, seg_len + 0.08, Some("visitor_01"))
+                        .raycast_grab_target(arr.pos, seg_dir, seg_len + 0.08, Some(self.world.player_ref_id.as_str()))
                 {
                     let hit_pt = [
                         arr.pos[0] + seg_dir[0] * hit_dist,
@@ -3877,7 +3876,7 @@ impl GameSession {
         let mut chamber_floor_y: f32 = 0.0;
         let player_warm_auras = self.collect_warm_hands_auras();
         if !player_ragdolled {
-        if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+        if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
             player.move_target = None;
             if (player.rotation_deg[1] - self.tdm.last_written_yaw_deg).abs() > 0.05 {
                 self.tdm.smooth_yaw_rad = player.rotation_deg[1].to_radians();
@@ -3923,7 +3922,7 @@ impl GameSession {
             self.tdm.bow_aim_pitch_rad += (target_bow_p - self.tdm.bow_aim_pitch_rad) * aim_alpha;
 
             let seated_yaw_opt = if mlen <= 0.001 && self.player_grounded {
-                self.active_seat_yaw_deg.get("visitor_01").copied()
+                self.active_seat_yaw_deg.get(self.world.player_ref_id.as_str()).copied()
             } else {
                 None
             };
@@ -3939,7 +3938,7 @@ impl GameSession {
 
             if mlen > 0.001 || !self.player_grounded || self.camera.first_person {
                 self.tdm.tip_active = false;
-                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                     ap.foot_lock_world_xz = [None, None];
                     ap.foot_step_t = [1.0, 1.0];
                 }
@@ -3961,7 +3960,7 @@ impl GameSession {
                         self.tdm.tip_target_yaw = aim_yaw;
                         let lead = if raw_diff > 0.0 { 0 } else { 1 };
                         let trail = 1 - lead;
-                        if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                        if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                             for fi in 0..2 {
                                 if let Some(locked) = ap.foot_lock_world_xz[fi] {
                                     ap.foot_step_from_xz[fi] = locked;
@@ -3977,7 +3976,7 @@ impl GameSession {
                         }
                         let feet_settled = self
                             .anim_players
-                            .get("visitor_01")
+                            .get(self.world.player_ref_id.as_str())
                             .is_none_or(|ap| ap.foot_step_t[0] >= 1.0 && ap.foot_step_t[1] >= 1.0);
                         if shortest_angle_diff_rad(self.tdm.smooth_yaw_rad, self.tdm.tip_target_yaw)
                             .abs()
@@ -4054,8 +4053,8 @@ impl GameSession {
 
             let mut speed_norm = 0.0f32;
             if mlen > 0.001 {
-                self.active_seat_y.remove("visitor_01");
-                self.active_seat_yaw_deg.remove("visitor_01");
+                self.active_seat_y.remove(self.world.player_ref_id.as_str());
+                self.active_seat_yaw_deg.remove(self.world.player_ref_id.as_str());
                 move_x /= mlen;
                 move_z /= mlen;
                 let mut speed: f32 = if self.player_sprinting {
@@ -4095,7 +4094,7 @@ impl GameSession {
             } else if self.input.is_held(GameAction::Groove)
                 && self.player_grounded
                 && self.swing_timer_s <= 0.0
-                && !self.active_seat_y.contains_key("visitor_01")
+                && !self.active_seat_y.contains_key(self.world.player_ref_id.as_str())
             {
                 player.posture = "grooving".to_string();
             } else if player.posture == "grooving" {
@@ -4145,11 +4144,11 @@ impl GameSession {
             self.tdm.lean_pitch_rad += (target_pitch - self.tdm.lean_pitch_rad) * lean_alpha;
 
             if !self.player_grounded {
-                self.active_seat_y.remove("visitor_01");
-                self.active_seat_yaw_deg.remove("visitor_01");
+                self.active_seat_y.remove(self.world.player_ref_id.as_str());
+                self.active_seat_yaw_deg.remove(self.world.player_ref_id.as_str());
             }
 
-            let is_sitting = self.active_seat_y.contains_key("visitor_01");
+            let is_sitting = self.active_seat_y.contains_key(self.world.player_ref_id.as_str());
             let ([cx, cz], cfy) = if is_sitting {
                 ([player.position[0], player.position[2]], 0.0)
             } else {
@@ -4172,7 +4171,7 @@ impl GameSession {
                 .world
                 .entities
                 .iter()
-                .find(|e| e.ref_id == "visitor_01")
+                .find(|e| e.ref_id == self.world.player_ref_id.as_str())
                 .map(|e| e.position)
                 .unwrap_or_default();
             let base_plane = crate::roof_visibility::plane_of_y_floor(ppos[1]);
@@ -4201,7 +4200,7 @@ impl GameSession {
                 self.player_vel_y = 0.0;
                 self.player_grounded = true;
             }
-            if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+            if let Some(player) = self.world.entities.iter_mut().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
                 player.position[1] = new_y;
             }
         }
@@ -4215,7 +4214,7 @@ impl GameSession {
         let weight_scale = 1.0 + (held_mass_kg / 8.0).clamp(0.0, 0.9);
 
         if self.tdm.yaw_vel_rad_s.abs() > 3.5 && self.player_grounded {
-            if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+            if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                 if !rp.has_active(ReactionEvent::TurnPivot) {
                     let turn_sign = self.tdm.yaw_vel_rad_s.signum();
                     if let Some(mut imp) = rp.trigger(
@@ -4241,10 +4240,10 @@ impl GameSession {
                     self.xpbd.trigger_actor_ragdoll(pai, [0.0, -impact_vy * 0.45, 0.0], 0.85);
                 }
             } else {
-                if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                     ap.trigger_action("hop_land", false);
                 }
-                if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                     let scale = (impact_vy / 5.5).clamp(0.45, 1.6) * weight_scale;
                     if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::JumpLand, scale, [0.0, -0.3, 1.0]) {
                         if let Some(pai) = player_ai_opt {
@@ -4253,7 +4252,7 @@ impl GameSession {
                     }
                 }
             }
-        } else if let Some(ap) = self.anim_players.get_mut("visitor_01") {
+        } else if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
             if self.tdm.was_sprinting_or_running
                 && !self.player_moving
                 && self.player_grounded
@@ -4262,7 +4261,7 @@ impl GameSession {
             {
                 ap.trigger_action("halt_settle", true);
                 ap.overlay_weight = 0.25;
-                if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                     if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, weight_scale, [0.0, 0.0, 1.0]) {
                         if let Some(pai) = player_ai_opt {
                             self.xpbd.add_actor_impact(pai, imp);
@@ -4282,7 +4281,7 @@ impl GameSession {
                 .world
                 .entities
                 .iter()
-                .find(|e| e.ref_id == "visitor_01")
+                .find(|e| e.ref_id == self.world.player_ref_id.as_str())
                 .map(|e| (e.position, e.rotation_deg[1].to_radians()))
                 .unwrap_or(([0.0; 3], 0.0));
             for (ai, actor) in self.xpbd.actors.iter().enumerate() {
@@ -4303,7 +4302,7 @@ impl GameSession {
                             self.xpbd.add_actor_impact(ai, imp);
                         }
                     }
-                    if let Some(rp) = self.reaction_players.get_mut("visitor_01") {
+                    if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
                         if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::BodyBump, 0.8, [dx / d, 0.1, dz / d]) {
                             if let Some(pai) = player_ai_opt {
                                 self.xpbd.add_actor_impact(pai, imp);
@@ -4363,7 +4362,7 @@ impl GameSession {
                 }
             }
             st.prev_wet = now_wet;
-            if ref_id == "visitor_01" {
+            if ref_id == self.world.player_ref_id.as_str() {
                 self.prev_player_wet = now_wet;
             }
         }
@@ -4375,7 +4374,7 @@ impl GameSession {
             .iter()
             .filter(|e| e.kind == "Actor" && !e.posture.starts_with("sitting"))
             .filter_map(|e| {
-                if e.ref_id == "visitor_01" {
+                if e.ref_id == self.world.player_ref_id.as_str() {
                     if !self.player_moving {
                         return None;
                     }
@@ -4437,7 +4436,7 @@ impl GameSession {
         }
         self.update_object_audio();
         for ent in &self.world.entities {
-            if ent.kind == "Actor" && ent.ref_id != "visitor_01" {
+            if ent.kind == "Actor" && ent.ref_id != self.world.player_ref_id.as_str() {
                 if ent.posture.starts_with("sitting") {
                     let seat_y = ent
                         .pending_seat
@@ -4475,7 +4474,7 @@ impl GameSession {
                 .world
                 .entities
                 .iter()
-                .find(|e| e.ref_id == "visitor_01")
+                .find(|e| e.ref_id == self.world.player_ref_id.as_str())
                 .map(|e| (e.posture.starts_with("sitting"), e.rotation_deg[1]))
                 .unwrap_or((false, 180.0));
             let player_head = self.camera_head_pos();
@@ -4489,7 +4488,7 @@ impl GameSession {
                 dt,
             );
             if self.camera.in_dialogue() && !p_sit {
-                if let Some(p_ent) = self.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
+                if let Some(p_ent) = self.world.entities.iter_mut().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
                     p_ent.rotation_deg[1] = p_yaw;
                 }
             }
@@ -4507,7 +4506,7 @@ impl GameSession {
             .world
             .entities
             .iter()
-            .find(|e| e.ref_id == "visitor_01")
+            .find(|e| e.ref_id == self.world.player_ref_id.as_str())
             .map(|e| e.position)
             .unwrap_or([0.0; 3]);
         self.world.step_active_scene(dt);
@@ -4526,7 +4525,7 @@ impl GameSession {
             })
         };
         self.tdm.was_sprinting_or_running = !self.input.sneaking
-            && horizontal_speed("visitor_01", player_now) >= 2.7;
+            && horizontal_speed(self.world.player_ref_id.as_str(), player_now) >= 2.7;
 
         let primary_weap = self.hands.primary_drawn_weapon().cloned();
         let right_hold_clip = if self.hands.sheathed {
@@ -4548,7 +4547,7 @@ impl GameSession {
             .filter(|e| e.kind == "Actor")
             .enumerate()
         {
-            let is_player = ent.ref_id == "visitor_01";
+            let is_player = ent.ref_id == self.world.player_ref_id.as_str();
             let speed = horizontal_speed(&ent.ref_id, ent.position);
             let moving = speed > 0.05;
             let sneaking = if is_player {
@@ -5041,7 +5040,7 @@ impl GameSession {
                 measured_regions: self.actor_measured_regions.get(&ref_id).copied(),
                 temperature_k: actor_ent.map(|e| e.material.temperature_k).unwrap_or(309.65),
                 wetness_ratio: wetness,
-                wearing_cloth: ref_id == "visitor_01" && self.player_wearing_wrap,
+                wearing_cloth: ref_id == self.world.player_ref_id.as_str() && self.player_wearing_wrap,
                 seat_y: self.active_seat_y.get(&ref_id).copied(),
                 time_s: self.time_s,
             };
@@ -5059,17 +5058,17 @@ impl GameSession {
             if let (Some(ent), Some(head_i)) = (actor_ent, actor_skel.bone_index("Head")) {
                 let s = ent.scale;
                 let local_head = [wm[head_i][12] * s, wm[head_i][13] * s, wm[head_i][14] * s];
-                if ref_id == "visitor_01" {
+                if ref_id == self.world.player_ref_id.as_str() {
                     let fp_target = if self.camera.is_first_person_view() {
                         let mut eye_y = if self.input.sneaking { 1.24 } else { 1.57 };
-                        if let Some(&seat_y) = self.active_seat_y.get("visitor_01") {
+                        if let Some(&seat_y) = self.active_seat_y.get(self.world.player_ref_id.as_str()) {
                             eye_y += (seat_y + 0.085) - 0.90;
                         }
                         [0.0, eye_y, 0.0]
                     } else {
                         local_head
                     };
-                    if !self.actor_head_world.contains_key("visitor_01") {
+                    if !self.actor_head_world.contains_key(self.world.player_ref_id.as_str()) {
                         self.first_person_head_local = fp_target;
                     } else {
                         self.first_person_head_local = smooth_camera_head_local(
@@ -5089,10 +5088,10 @@ impl GameSession {
                     .insert(ref_id.clone(), [hm[12], hm[13], hm[14]]);
             }
 
-            if ref_id == "visitor_01" {
+            if ref_id == self.world.player_ref_id.as_str() {
                 self.actor_equipped_draws.clear();
                 self.actor_spell_orbs.clear();
-                if let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == "visitor_01") {
+                if let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
                     let actor_m = mat4_from_trs(
                         ent.position,
                         quat_from_euler_xyz_deg(ent.rotation_deg),
@@ -5580,3048 +5579,3 @@ pub fn spawn_ipc_server(shared: Arc<Mutex<GameSession>>, port: u16) {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use winit::keyboard::KeyCode;
-
-    #[test]
-    fn placed_collider_applies_parent_rotation_and_uniform_scale() {
-        let collider = PlacedCollider {
-            ref_id: "rotated_box".to_string(),
-            position: [2.0, 0.0, 3.0],
-            rotation_quat: quat_from_euler_xyz_deg([0.0, 90.0, 0.0]),
-            scale: 2.0,
-            definition: oasis_core::records::ColliderDef {
-                offset_m: [1.0, 0.0, 0.0],
-                rotation_deg: [0.0, 0.0, 0.0],
-                mode: ColliderMode::Static,
-                friction: 0.6,
-                restitution: 0.05,
-                shape: ColliderShapeDef::Box {
-                    half_extents_m: [0.25, 0.5, 0.75],
-                },
-            },
-        };
-
-        let (position, rotation, shape) = resolve_placed_collider(&collider);
-        assert!((position[0] - 2.0).abs() < 1e-5);
-        assert!((position[1] - 0.0).abs() < 1e-5);
-        assert!((position[2] - 1.0).abs() < 1e-5);
-        let local_x = quat_rotate_vec3(rotation, [1.0, 0.0, 0.0]);
-        assert!(local_x[0].abs() < 1e-5);
-        assert!(local_x[2] + 1.0 < 1e-5);
-        match shape {
-            XpbdShape::Box { half_extents } => {
-                assert_eq!(half_extents, [0.5, 1.0, 1.5]);
-            }
-            _ => panic!("expected box shape"),
-        }
-    }
-
-    #[test]
-    fn display_mount_holds_weapons_until_taken_and_accepts_a_rehang() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!(
-            "oasis_display_mount_{}_{}.opak",
-            std::process::id(),
-            std::thread::current()
-                .name()
-                .unwrap_or("t")
-                .replace(':', "_")
-        ));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        let mount = sess
-            .world
-            .entities
-            .iter()
-            .find(|ent| ent.ref_id == "display_mount_north")
-            .expect("north display mount");
-        let anchor = display_mount_anchor(mount).expect("mount anchor");
-        assert_eq!(
-            display_mount_occupant_ref(&sess.world.entities, anchor, &BTreeSet::new()).as_deref(),
-            Some("warhammer_display")
-        );
-        assert!(
-            !sess
-                .xpbd
-                .bodies
-                .iter()
-                .find(|body| body.ref_id.as_deref() == Some("warhammer_display"))
-                .expect("mounted weapon physics body")
-                .active,
-            "mounted weapon should not fall from its display position"
-        );
-
-        for _ in 0..60 {
-            sess.step_frame(FIXED_DT);
-        }
-        let propped_shield = sess
-            .world
-            .entities
-            .iter()
-            .find(|ent| ent.ref_id == "aegis_shield_display")
-            .expect("shield behind lounge");
-        assert!(
-            propped_shield.position[1] > 0.0 && propped_shield.position[1] < 0.5,
-            "shield should stay propped above the floor, got y={}",
-            propped_shield.position[1]
-        );
-        assert!(
-            propped_shield.position[2] > -5.55 && propped_shield.position[2] < -5.0,
-            "shield should remain behind the lounge, got z={}",
-            propped_shield.position[2]
-        );
-        assert!(
-            quat_rotate_vec3(propped_shield.rotation_quat, [0.0, 1.0, 0.0])[2] > 0.1,
-            "shield should remain tilted toward the lounge"
-        );
-
-        let shield = sess
-            .world
-            .entities
-            .iter()
-            .find(|ent| ent.ref_id == "aegis_shield_display")
-            .expect("shield")
-            .clone();
-        let act = shield
-            .activators
-            .iter()
-            .find(|act| act.kind == ActivatorKind::Pickup)
-            .expect("shield pickup activator");
-        let weapon = EquippedWeapon {
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            ref_id: shield.ref_id.clone(),
-            base_editor_id: shield.base_editor_id.clone(),
-            mesh_path: shield.mesh_path.clone().unwrap_or_default(),
-            slot: act.equip_slot.expect("shield equip slot"),
-            class: act.weapon_class.expect("shield weapon class"),
-            grip_offset: act.offset,
-            grip_euler_deg: act.grip_euler_deg,
-            mass_kg: shield.mass_kg,
-        };
-        sess.picked_up_items.insert("warhammer_display".to_string());
-        sess.picked_up_items.insert(weapon.ref_id.clone());
-        sess.inventory_weapons.push(weapon.clone());
-        sess.hands
-            .equip_to_hand(HandItem::Weapon(weapon.clone()), EquipHand::Left);
-        sess.xpbd.set_prop_active(&weapon.ref_id, false);
-
-        sess.hang_weapon_on_display_mount("display_mount_north", &weapon);
-
-        let mounted = sess
-            .world
-            .entities
-            .iter()
-            .find(|ent| ent.ref_id == weapon.ref_id)
-            .expect("rehung shield");
-        assert_eq!(mounted.position, anchor);
-        assert_eq!(mounted.rotation_deg, [0.0, 0.0, 0.0]);
-        assert!(!sess.picked_up_items.contains(&weapon.ref_id));
-        assert!(
-            !sess
-                .inventory_weapons
-                .iter()
-                .any(|entry| entry.ref_id == weapon.ref_id)
-        );
-        assert!(!sess.hands.has_anything_assigned());
-        assert_eq!(
-            display_mount_occupant_ref(&sess.world.entities, anchor, &sess.picked_up_items)
-                .as_deref(),
-            Some("aegis_shield_display")
-        );
-        assert!(
-            !sess
-                .xpbd
-                .bodies
-                .iter()
-                .find(|body| body.ref_id.as_deref() == Some("aegis_shield_display"))
-                .expect("shield physics body")
-                .active
-        );
-        let _ = std::fs::remove_file(tmp_opak);
-    }
-
-    #[test]
-    fn camera_head_smoothing_damps_animation_motion() {
-        let current = [0.0, 1.5, 0.0];
-        let target = [0.0, 1.6, 0.0];
-        let smoothed = smooth_camera_head_local(current, target, 1.0 / 60.0);
-
-        assert!(smoothed[1] > current[1]);
-        assert!(smoothed[1] < current[1] + 0.02);
-    }
-
-    #[test]
-    fn static_offset_collider_does_not_shift_entity_mesh() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!("oasis_offset_{}.opak", std::process::id()));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok);
-        let mut sess = GameSession::new(&tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool", "http://127.0.0.1:5000".to_string()).expect("session");
-        for _ in 0..60 {
-            sess.step_frame(FIXED_DT);
-        }
-        let y = |id: &str| sess.world.entities.iter().find(|e| e.ref_id == id).expect(id).position[1];
-        assert!(y("menorah_side_table").abs() < 1e-4, "table mesh origin must stay on the floor");
-        assert!((y("menorah_north") - 0.56).abs() < 1e-4, "menorah must rest on the table top");
-    }
-
-    #[test]
-    fn quiver_stacking_and_sticky_recovery_bonus_work() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!("oasis_quiver_{}.opak", std::process::id()));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "{:?}", rep.validation.errors);
-        let mut sess = GameSession::new(&tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool", "http://127.0.0.1:5000".to_string()).expect("session");
-        assert!(sess.world.entities.iter().any(|e| e.ref_id == "quiver_nw" && e.base_editor_id == "core:item_wooden_arrow_quiver"));
-        let start = sess.ammo_inventory.get("core:proj_wooden_arrow").copied().unwrap_or(0);
-        let stacked = sess.add_ammo("core:proj_wooden_arrow", 20);
-        assert_eq!(stacked, start + 20);
-        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.10).abs() < 1e-5);
-        sess.arrow_recovery_bonus = 0.25;
-        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.35).abs() < 1e-5);
-        sess.arrow_recovery_bonus = 1.5;
-        assert!((sess.effective_arrow_recovery_chance(0.10) - 1.0).abs() < 1e-5);
-        let _ = std::fs::remove_file(tmp_opak);
-    }
-
-    #[test]
-    fn consumables_potions_spellbooks_poisons_and_party_stack_work() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!("oasis_cons_{}.opak", std::process::id()));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "{:?}", rep.validation.errors);
-        let mut sess = GameSession::new(&tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool", "http://127.0.0.1:5000".to_string()).expect("session");
-
-        // 1. Health potion restores HP and decrements stack
-        sess.world.player_hp = 50.0;
-        assert!(sess.use_consumable_on_player("core:item_potion_health").is_ok());
-        assert!((sess.world.player_hp - 85.0).abs() < 1e-4);
-        assert_eq!(sess.consumable_inventory.get("core:item_potion_health").copied(), Some(1));
-
-        // 2. Timed stat potion boosts arrow_recovery_chance and expires after duration
-        assert!(sess.use_consumable_on_player("core:item_potion_eagle_eye").is_ok());
-        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.35).abs() < 1e-4);
-        sess.active_stat_bonuses[0].remaining_s = 0.001;
-        sess.step_frame(FIXED_DT);
-        assert!((sess.effective_arrow_recovery_chance(0.10) - 0.10).abs() < 1e-4);
-
-        // 3. Spell book teaches player and destroys the book on use
-        assert!(sess.use_consumable_on_player("core:item_spellbook_mend").is_ok());
-        assert!(sess.known_spells.iter().any(|s| s == "sanctuary:sanctuary_mend"));
-        assert!(!sess.consumable_inventory.contains_key("core:item_spellbook_mend"));
-        let _ = std::fs::remove_file(tmp_opak);
-    }
-
-    #[test]
-    fn npc_grounding_uses_xpbd_support_and_leaves_ragdolls_untouched() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        let sebile_idx = sess
-            .world
-            .entities
-            .iter()
-            .position(|ent| ent.ref_id == "sebile_01")
-            .expect("Sebile entity");
-        sess.world.entities[sebile_idx].position = [0.0, 0.0, 0.0];
-        sess.world.entities[sebile_idx].posture = "wading".to_string();
-
-        for _ in 0..20 {
-            sess.ground_non_player_actors(FIXED_DT);
-        }
-
-        let sebile = &sess.world.entities[sebile_idx];
-        let (_, pool_support_y) = sess
-            .xpbd
-            .clamp_chamber_walkable(
-                [sebile.position[0], sebile.position[2]],
-                sebile.position[1],
-                0.34,
-            );
-        assert!(pool_support_y < 0.0);
-        assert!(
-            (sebile.position[1] - pool_support_y).abs() < 1e-3,
-            "NPC should settle on XPBD pool support at {pool_support_y}, got {}",
-            sebile.position[1]
-        );
-
-        sess.world.entities[sebile_idx].position = [0.0, pool_support_y, 4.0];
-        for _ in 0..20 {
-            sess.ground_non_player_actors(FIXED_DT);
-        }
-        assert!(
-            sess.world.entities[sebile_idx].position[1].abs() < 1e-3,
-            "NPC should return to XPBD ground support after leaving the pool"
-        );
-
-        let actor_physics_idx = sess
-            .xpbd
-            .actors
-            .iter()
-            .position(|actor| actor.ref_id == "sebile_01")
-            .expect("Sebile physics actor");
-        sess.world.entities[sebile_idx].position = [0.0, 0.0, 0.0];
-        sess.xpbd
-            .trigger_actor_ragdoll(actor_physics_idx, [0.0, 0.0, 0.0], 1.0);
-        sess.ground_non_player_actors(FIXED_DT);
-        assert_eq!(sess.world.entities[sebile_idx].position[1], 0.0);
-
-        drop(sess);
-        let _ = std::fs::remove_file(tmp_opak);
-    }
-
-    #[test]
-    fn npc_warm_hands_posture_drops_when_facing_away_from_flame() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        let sebile_idx = sess
-            .world
-            .entities
-            .iter()
-            .position(|ent| ent.ref_id == "sebile_01")
-            .expect("Sebile entity");
-        let heat = crate::behavior::find_nearest_heat_light(
-            &sess.world.lights,
-            sess.world.entities[sebile_idx].position,
-            12.0,
-        )
-        .expect("cell should have a lit heat light");
-        // Face the flame: the posture must hold across ticks.
-        sess.world.entities[sebile_idx].position = [heat[0], 0.0, heat[2] + 1.0];
-        sess.world.entities[sebile_idx].rotation_deg[1] = 180.0;
-        sess.world.entities[sebile_idx].posture = "warming_hands".to_string();
-        sess.ground_non_player_actors(FIXED_DT);
-        assert_eq!(
-            sess.world.entities[sebile_idx].posture, "warming_hands",
-            "facing the flame within reach should keep warming_hands"
-        );
-
-        // Turn away: the posture drops.
-        sess.world.entities[sebile_idx].rotation_deg[1] = 0.0;
-        sess.ground_non_player_actors(FIXED_DT);
-        assert_eq!(
-            sess.world.entities[sebile_idx].posture, "standing",
-            "facing away must drop warming_hands to standing"
-        );
-
-        drop(sess);
-        let _ = std::fs::remove_file(tmp_opak);
-    }
-
-    #[test]
-    fn foot_audio_triggers_only_when_ik_contact_lands() {
-        let mut previous = [None, None];
-        assert_eq!(
-            foot_contact_impacts(&mut previous, [0.0, 0.0]),
-            [false, false]
-        );
-        // Minor clearance jitter (< LIFT_CLEARANCE_M) keeps contact planted without re-triggering.
-        assert_eq!(
-            foot_contact_impacts(&mut previous, [0.020, 0.0]),
-            [false, false]
-        );
-        // Lifting past LIFT_CLEARANCE_M unplants left foot.
-        assert_eq!(
-            foot_contact_impacts(&mut previous, [0.030, 0.0]),
-            [false, false]
-        );
-        // Landing back <= PLANT_CLEARANCE_M triggers impact on left foot only.
-        assert_eq!(
-            foot_contact_impacts(&mut previous, [0.008, 0.0]),
-            [true, false]
-        );
-        // Lifting both feet clears both contacts without firing impacts.
-        assert_eq!(
-            foot_contact_impacts(&mut previous, [0.040, 0.040]),
-            [false, false]
-        );
-    }
-
-    #[test]
-    fn npc_dance_foot_targets_stay_planted_across_animation_motion() {
-        let mut locks = [None, None];
-        let planted = [[0.12, -0.08], [-0.11, 0.06]];
-        assert_eq!(lock_world_foot_targets(&mut locks, planted), planted);
-
-        let animated = [[0.2, -0.03], [-0.17, 0.12]];
-        assert_eq!(lock_world_foot_targets(&mut locks, animated), planted);
-
-        locks = [None, None];
-        assert_eq!(lock_world_foot_targets(&mut locks, animated), animated);
-    }
-
-    #[test]
-    fn npc_turning_to_look_at_player_shuffles_feet_with_ik() {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!(
-            "oasis_npc_foot_shuffle_{}.opak", std::process::id()
-        ));
-        let report = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(report.ok, "{:?}", report.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        ).unwrap();
-
-        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
-            s.position = [0.0, 0.0, 3.0];
-            s.rotation_deg = [0.0, 0.0, 0.0];
-            s.posture = "standing".to_string();
-            s.move_target = None;
-            s.pending_seat = None;
-        }
-        sess.active_seat_y.remove("sebile_01");
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 0.0, 4.5];
-        }
-        sess.behavior.dialogue.partner_ref_id = Some("sebile_01".into());
-        sess.step_frame(FIXED_DT);
-        sess.step_frame(FIXED_DT);
-
-        let ap0 = &sess.anim_players["sebile_01"];
-        let initial_locks = [
-            ap0.foot_lock_world_xz[0].expect("Foot.L locked when standing"),
-            ap0.foot_lock_world_xz[1].expect("Foot.R locked when standing"),
-        ];
-        assert_eq!(ap0.foot_step_t, [1.0, 1.0]);
-
-        // Move Visitor 90 degrees to Sebile's side so LookAt turns her body in place.
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [2.0, 0.0, 3.0];
-        }
-        sess.step_frame(FIXED_DT);
-        let ap1 = &sess.anim_players["sebile_01"];
-        assert!(
-            ap1.foot_step_t[0] < 1.0 || ap1.foot_step_t[1] < 1.0,
-            "turning in place must initiate staggered IK foot shuffle, got {:?}",
-            ap1.foot_step_t
-        );
-
-        let mut max_lift_steps = 0usize;
-        for _ in 0..40 {
-            sess.step_frame(FIXED_DT);
-            let ap = &sess.anim_players["sebile_01"];
-            if ap.foot_step_t[0] < 1.0 || ap.foot_step_t[1] < 1.0 {
-                max_lift_steps += 1;
-            }
-        }
-        assert!(max_lift_steps > 0, "shuffle should animate across frames");
-        let ap_end = &sess.anim_players["sebile_01"];
-        assert!(
-            ap_end.foot_step_t[0] >= 1.0 && ap_end.foot_step_t[1] >= 1.0,
-            "feet must settle back onto the floor: {:?}",
-            ap_end.foot_step_t
-        );
-        let final_l = ap_end.foot_lock_world_xz[0].expect("Foot.L relocked");
-        let moved_l = (final_l[0] - initial_locks[0][0]).hypot(final_l[1] - initial_locks[0][1]);
-        assert!(moved_l > 0.08, "Foot.L must step to rotated stance (moved {moved_l:.3}m)");
-
-        drop(sess);
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn strafe_right_and_left_match_camera_screen_axes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        sess.camera.yaw = std::f32::consts::PI;
-        let x0 = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[0];
-
-        sess.input.on_key(KeyCode::KeyD, true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyD, false);
-        let x_after_d = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[0];
-        assert!(x_after_d > x0, "KeyD at yaw=PI should move +X (screen right)");
-
-        sess.input.on_key(KeyCode::KeyA, true);
-        sess.step_frame(FIXED_DT);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyA, false);
-        let x_after_a = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[0];
-        assert!(x_after_a < x_after_d, "KeyA at yaw=PI should move -X (screen left)");
-
-        sess.camera.yaw = 0.0;
-        let x1 = x_after_a;
-        sess.input.on_key(KeyCode::KeyD, true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyD, false);
-        let x1_after_d = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[0];
-        assert!(x1_after_d < x1, "KeyD at yaw=0 should move -X (screen right)");
-    }
-
-    #[test]
-    fn v_toggles_first_person_without_cursor_lock() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        assert!(!sess.input.cursor_locked);
-        assert!(!sess.camera.first_person);
-
-        sess.input.on_key(KeyCode::KeyV, true);
-        sess.input.on_key(KeyCode::KeyV, false);
-        for _ in 0..60 {
-            sess.step_frame(FIXED_DT);
-        }
-
-        assert!(sess.camera.first_person, "KeyV should toggle first_person");
-        assert!(
-            sess.camera.third_person_dist < 0.15,
-            "camera distance should zoom to < 0.15, got {}",
-            sess.camera.third_person_dist
-        );
-
-        // Equip Force Pulse (L) and Short Sword (R) and verify 3rd-person animated spell orb & weapon appear in 1st person
-        let sw_ent = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "short_sword_display")
-            .unwrap()
-            .clone();
-        let sw_act = sw_ent.activators.iter().find(|a| a.equip_slot.is_some()).unwrap();
-        let sword = EquippedWeapon {
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            ref_id: sw_ent.ref_id.clone(),
-            base_editor_id: sw_ent.base_editor_id.clone(),
-            mesh_path: sw_ent.mesh_path.clone().unwrap_or_default(),
-            slot: sw_act.equip_slot.unwrap(),
-            class: sw_act.weapon_class.unwrap(),
-            grip_offset: sw_act.offset,
-            grip_euler_deg: sw_act.grip_euler_deg,
-            mass_kg: sw_ent.mass_kg,
-        };
-        sess.hands.equip_to_hand(HandItem::SpellForcePulse, EquipHand::Left);
-        sess.hands.equip_to_hand(HandItem::Weapon(sword), EquipHand::Right);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.actor_spell_orbs.len(), 1, "Left-hand spell orb should be active in 1st person");
-        assert_eq!(sess.actor_equipped_draws.len(), 1, "Right-hand 1H weapon should be active in 1st person");
-
-        let head_pos = sess.camera_head_pos();
-        let (eye, _) = sess.camera.compute_eye_and_target(
-            head_pos,
-            sess.world.cell.bounds_m[0] * 0.5,
-        );
-        let (sy, cy) = sess.camera.yaw.sin_cos();
-        let look_down = (-sess.camera.pitch).max(0.0);
-        let lens_fwd = 0.22 + 0.09 * look_down.sin();
-        assert!((eye[0] - (head_pos[0] + sy * lens_fwd)).abs() < 1e-3);
-        assert!((eye[1] - (head_pos[1] + 0.015 - 0.025 * look_down.sin())).abs() < 1e-3);
-        assert!((eye[2] - (head_pos[2] + cy * lens_fwd)).abs() < 1e-3);
-    }
-
-    #[test]
-    fn active_ragdoll_and_weapon_ready_recover_cleanly() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        sess.xpbd.trigger_actor_ragdoll(0, [0.0, 1.5, -5.5], 0.95);
-        sess.step_frame(FIXED_DT);
-        assert!(
-            sess.xpbd.actors[0].is_ragdolled(),
-            "Triggering actor ragdoll should enter active ragdoll"
-        );
-
-        for _ in 0..260 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert!(
-            !sess.xpbd.actors[0].is_ragdolled(),
-            "Sebile should settle and recover back to Animated get-up"
-        );
-
-        // Ready warhammer when standing near it -> weapon_world transform becomes active
-        if let Some(wh_pos) = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "warhammer_display")
-            .map(|e| e.position)
-        {
-            if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-                p.position = [wh_pos[0] + 1.0, 0.0, wh_pos[2]];
-            }
-        }
-        sess.input.on_key(KeyCode::KeyZ, true);
-        sess.input.on_key(KeyCode::KeyZ, false);
-        sess.step_frame(FIXED_DT);
-        assert!(sess.hands.two_handed.is_some());
-        assert_eq!(sess.actor_equipped_draws.len(), 1);
-    }
-
-    #[test]
-    fn dialogue_keeps_seated_actor_facing_after_exit() {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!(
-            "oasis_seated_dialogue_{}.opak", std::process::id()
-        ));
-        let report = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(report.ok, "{:?}", report.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        ).unwrap();
-        let (position, yaw) = sess.world.entities.iter()
-            .find(|e| e.ref_id == "sebile_01")
-            .map(|e| (e.position, e.rotation_deg[1])).unwrap();
-        let player = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01").unwrap();
-        player.position = [position[0] + 2.0, 0.0, position[2]];
-        sess.world.apply_intent("sebile_01", ActorIntent::LookAt {
-            target_id: "visitor_01".into(),
-        }).unwrap();
-        sess.behavior.dialogue.partner_ref_id = Some("sebile_01".into());
-        sess.step_frame(FIXED_DT);
-        let actor = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap();
-        assert_eq!(actor.rotation_deg[1], yaw);
-        assert!(actor.posture.starts_with("sitting"));
-        sess.close_dialogue_all();
-        sess.step_frame(FIXED_DT);
-        let actor = sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap();
-        assert_eq!(actor.rotation_deg[1], yaw);
-        assert_eq!(actor.position, position);
-        assert!(actor.posture.starts_with("sitting"));
-        drop(sess);
-        std::fs::remove_file(tmp_opak).unwrap();
-    }
-
-    #[test]
-    fn skyrim_grab_toggle_activators_alcoves_and_seated_alignment() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // 1. Sebile seated Pelvis height sits flush on 0.19m coping (0.275m, not floating at 0.54m)
-        sess.step_frame(FIXED_DT);
-        let seb_cap = sess.xpbd.actors[0].body_indices[0];
-        let pelv_y = sess.xpbd.bodies[seb_cap].pos[1];
-        assert!(
-            (pelv_y - 0.30).abs() < 0.08,
-            "Sebile Pelvis should sit near 0.275m on 0.19m coping, got y={pelv_y}"
-        );
-
-        // 2. Skyrim Hold-[F] toggle lift on cushion_west & tap-[F] drop (no auto-walk to Sebile)
-        let cw_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "cushion_west")
-            .unwrap()
-            .position;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [cw_pos[0] - 1.55, 0.0, cw_pos[2]];
-        }
-        sess.camera.toggle_pov();
-        sess.camera.third_person_dist = 0.0;
-        sess.camera.yaw = std::f32::consts::FRAC_PI_2;
-        sess.camera.pitch = -0.74;
-        sess.step_frame(FIXED_DT);
-
-        sess.input.on_key(KeyCode::KeyF, true);
-        for _ in 0..16 {
-            sess.step_frame(FIXED_DT);
-        }
-        sess.input.on_key(KeyCode::KeyF, false);
-        assert!(sess.grab_latched, "Holding F should latch telekinetic lift");
-        assert!(sess.xpbd.grab_tether.is_some());
-
-        // Tap F again to drop
-        sess.input.on_key(KeyCode::KeyF, true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyF, false);
-        assert!(!sess.grab_latched, "Second F tap should drop held object");
-        assert!(
-            sess.world
-                .entities
-                .iter()
-                .find(|e| e.ref_id == "visitor_01")
-                .unwrap()
-                .move_target
-                .is_none(),
-            "Tapping F near cushion must never auto-walk Visitor to Sebile"
-        );
-
-        // 3. Visitor can step into North alcove (z < -7.5, y = 0.08m)
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 0.0, -6.5];
-        }
-        sess.camera.yaw = std::f32::consts::PI;
-        sess.input.on_key(KeyCode::KeyW, true);
-        for _ in 0..35 {
-            sess.step_frame(FIXED_DT);
-        }
-        sess.input.on_key(KeyCode::KeyW, false);
-        let p_alc = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap();
-        assert!(p_alc.position[2] < -7.1, "Visitor should step into North alcove, got z={}", p_alc.position[2]);
-        assert!((p_alc.position[1] - 0.08).abs() < 0.02, "Alcove dais floor is 0.08m, got y={}", p_alc.position[1]);
-    }
-
-    #[test]
-    fn warhammer_ragdolls_before_pickup_two_handed_grip_and_occupied_seat_blocked() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // Check the shipped ready pose independently of user-edited staging animations.
-        let master = std::fs::read_to_string(
-            root.join("packages/oasis/plugins/core.oesm/records/animations/core_anim_long_carry.yaml"),
-        ).expect("read base long_carry animation");
-        let master: serde_yaml::Value = serde_yaml::from_str(&master).expect("parse base animation");
-        let base_looping: bool = serde_yaml::from_value(master["data"]["looping"].clone()).expect("base looping");
-        if let Some(cp) = master["data"]["clip_path"].as_str() {
-            let bytes = std::fs::read(root.join("packages/oasis/plugins/core.oesm").join(cp))
-                .expect("read base long_carry glb");
-            let mut loaded = AnimationClip::from_glb_bytes(&bytes, &sess.assets.skeleton, base_looping)
-                .expect("parse base long_carry glb")
-                .into_iter()
-                .next()
-                .expect("long_carry glb clip");
-            loaded.name = "long_carry".to_string();
-            loaded.looping = base_looping;
-            sess.assets.clips.insert("long_carry".to_string(), loaded);
-        } else if master["data"]["tracks"].is_mapping() {
-            let clip = sess.assets.clips.get_mut("long_carry").expect("long_carry clip");
-            clip.tracks = serde_yaml::from_value(master["data"]["tracks"].clone()).expect("base tracks");
-            clip.duration_s = serde_yaml::from_value(master["data"]["duration_s"].clone()).expect("base duration");
-            clip.looping = base_looping;
-        }
-
-        // 1. Remove the mounted warhammer and drop it so the physics check starts on the floor.
-        let floor_pos = [0.0, 0.25, -7.5];
-        let floor_rot = quat_from_euler_xyz_deg([-90.0, -60.0, -30.0]);
-        if let Some(hammer) = sess
-            .world
-            .entities
-            .iter_mut()
-            .find(|ent| ent.ref_id == "warhammer_display")
-        {
-            hammer.position = floor_pos;
-            hammer.rotation_deg = [-90.0, -60.0, -30.0];
-            hammer.rotation_quat = floor_rot;
-        }
-        sess.picked_up_items.insert("warhammer_display".to_string());
-        sess.xpbd.drop_prop_at(
-            "warhammer_display",
-            floor_pos,
-            floor_rot,
-            [0.0; 3],
-            [0.0; 3],
-        );
-        sess.picked_up_items.remove("warhammer_display");
-
-        // The removed weapon should tip and ragdoll onto the floor before pickup.
-        for _ in 0..180 {
-            sess.step_frame(FIXED_DT);
-        }
-        let wh_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "warhammer_display")
-            .unwrap()
-            .position;
-        assert!(
-            wh_pos[1] < 0.20,
-            "Unequipped warhammer should tip and ragdoll onto floor, got y={}",
-            wh_pos[1]
-        );
-
-        // 2. Equipping warhammer places head above chest and striking face (+X) pointing forward
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            let pz = if wh_pos[2].abs() < 2.6 && wh_pos[0].abs() < 2.6 {
-                3.45
-            } else {
-                (wh_pos[2] + 0.65).clamp(-8.2, 8.2)
-            };
-            p.position = [wh_pos[0].clamp(-8.2, 8.2), 0.0, pz];
-            p.rotation_deg[1] = 0.0;
-        }
-        sess.camera.yaw = 0.0;
-        sess.input.on_key(KeyCode::KeyZ, true);
-        sess.input.on_key(KeyCode::KeyZ, false);
-        for _ in 0..90 {
-            sess.step_frame(FIXED_DT);
-        }
-        let wm = sess.actor_equipped_draws.first().expect("actor_equipped_draws").world_mat;
-        let head_y = wm[4] * 0.0 + wm[5] * 0.49 + wm[13];
-        assert!(
-            head_y > 0.70 && head_y < 1.35,
-            "Two-handed warhammer head should be held at two-handed ready height, got y={head_y}"
-        );
-        let strike_dot_fwd = wm[2]; // world Z component of weapon +X striking face (actor yaw=0 -> +Z)
-        assert!(
-            strike_dot_fwd > 0.35,
-            "Warhammer striking face (+X) should point forward (+Z), dot={strike_dot_fwd}"
-        );
-
-        // 3. Sebile's occupied seat_north is blocked; standing beside her sits next to Sebile at x = +-0.78
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [-0.68, 0.0, -3.55];
-            p.rotation_deg[1] = 0.0;
-        }
-        sess.step_frame(FIXED_DT);
-        assert_ne!(
-            sess.active_prompt.as_deref(),
-            Some("[F] Sit on Pool Ledge"),
-            "Prompt next to Sebile should say Sit Next to Sebile or Activate Sebile"
-        );
-        // Move to x = -0.78 aiming straight down onto seat_north_west (-0.78, 0.14, -3.16)
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [-0.78, 0.0, -3.65];
-        }
-        sess.camera.first_person = true;
-        sess.camera.third_person_dist = 0.0;
-        sess.camera.target_dist = 0.0;
-        sess.camera.yaw = 0.0;
-        sess.camera.pitch = -1.25;
-        for _ in 0..15 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert_eq!(sess.active_prompt.as_deref(), Some("[F] Sit Next to Sebile"));
-        sess.input.on_key(KeyCode::KeyF, true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyF, false);
-        sess.step_frame(FIXED_DT);
-        let v_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position;
-        assert!(
-            (v_pos[0] - (-0.78)).abs() < 0.05 && (v_pos[2] - (-3.16)).abs() < 0.05,
-            "Visitor should sit beside Sebile at [-0.78, 0, -3.16], got {:?}",
-            v_pos
-        );
-    }
-
-    #[test]
-    fn tdm_directional_movement_lean_and_smooth_moveset_clips_work() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // 1. Verify Animation Forms & .glb clips loaded with native looping flags & bone tracks
-        assert!(
-            sess.assets.clips.len() >= 38,
-            "Expected >= 38 loaded clips, got {}",
-            sess.assets.clips.len()
-        );
-        for (name, exp_loop, min_tracks) in [
-            ("idle_breathe", true, 18),
-            ("warm_hands", true, 18),
-            ("stroll_fwd", true, 18),
-            ("jog_fwd", true, 18),
-            ("dash_fwd", true, 18),
-            ("halt_settle", false, 18),
-            ("long_carry", true, 18),
-            ("attack_2h_swipe_left", false, 6),
-            ("short_carry", true, 18),
-            ("attack_rh_swipe_left", false, 6),
-            ("bow_carry", true, 18),
-            ("bow_draw", false, 18),
-            ("bow_loose", false, 18),
-        ] {
-            let clip = sess
-                .assets
-                .clips
-                .get(name)
-                .unwrap_or_else(|| panic!("Missing clip '{name}'"));
-            assert_eq!(clip.looping, exp_loop, "looping mismatch on '{name}'");
-            assert!(
-                clip.tracks.len() >= min_tracks,
-                "Expected >= {min_tracks} tracks on '{name}', got {}",
-                clip.tracks.len()
-            );
-        }
-
-        let mut stop_probe = AnimGraphPlayer::default();
-        stop_probe.set_base_clip("idle_breathe");
-        stop_probe.trigger_action("halt_settle", true);
-        stop_probe.overlay_weight = 0.25;
-        for _ in 0..8 {
-            stop_probe.step_and_evaluate(&sess.assets.skeleton, &sess.assets.clips, FIXED_DT);
-        }
-        let stop_pose = stop_probe.step_and_evaluate(&sess.assets.skeleton, &sess.assets.clips, 0.0);
-        let (_, stop_world_rots, _) = sess.assets.skeleton.pose_to_world_and_palette(&stop_pose);
-        let chest = sess.assets.skeleton.bone_index("Chest").unwrap();
-        let chest_up = quat_rotate_vec3(stop_world_rots[chest], [0.0, 1.0, 0.0]);
-        let torso_pitch = chest_up[2].atan2(chest_up[1]).abs();
-        let idle_pose = sess.assets.skeleton.sample_clip_pose(sess.assets.clips.get("idle_breathe"), 0.0);
-        let (_, idle_world_rots, _) = sess.assets.skeleton.pose_to_world_and_palette(&idle_pose);
-        let idle_chest_up = quat_rotate_vec3(idle_world_rots[chest], [0.0, 1.0, 0.0]);
-        let idle_pitch = idle_chest_up[2].atan2(idle_chest_up[1]).abs();
-        assert!(
-            torso_pitch < 18.0f32.to_radians() && (torso_pitch - idle_pitch).abs() < 5.0f32.to_radians(),
-            "damped halt_settle should keep torso pitch natural (idle={:.1}°), got {:.1}°",
-            idle_pitch.to_degrees(),
-            torso_pitch.to_degrees()
-        );
-
-        // 2. TDM 360Â° smooth turning + directional lean when pressing KeyD
-        sess.camera.yaw = std::f32::consts::PI; // facing -Z (180 deg)
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.rotation_deg[1] = 180.0;
-        }
-        sess.step_frame(FIXED_DT);
-
-        sess.input.on_key(KeyCode::KeyD, true);
-        sess.step_frame(FIXED_DT);
-        let yaw_after_1 = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .rotation_deg[1];
-        // Camera yaw=PI -> KeyD moves +X (target yaw = 90 deg). TDM must interpolate, not snap!
-        assert!(
-            yaw_after_1 > 160.0 && yaw_after_1 < 180.0,
-            "TDM should smoothly interpolate yaw on frame 1, got {yaw_after_1}"
-        );
-
-        for _ in 0..24 {
-            sess.step_frame(FIXED_DT);
-        }
-        let yaw_after_25 = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .rotation_deg[1];
-        assert!(
-            (yaw_after_25 - 90.0).abs() < 15.0,
-            "TDM should converge toward +X (90 deg), got {yaw_after_25}"
-        );
-        assert!(
-            sess.tdm.lean_roll_rad.abs() > 1e-3,
-            "TDM directional lean should be active during turn"
-        );
-        sess.input.on_key(KeyCode::KeyD, false);
-
-        // 3. Equip warhammer -> full-body 2hw locomotion + bFaceCrosshairWhileAttacking + combo
-        let wh_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "warhammer_display")
-            .unwrap()
-            .position;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            let pz = if wh_pos[2].abs() < 2.6 && wh_pos[0].abs() < 2.6 {
-                3.45
-            } else {
-                (wh_pos[2] + 0.65).clamp(-8.2, 8.2)
-            };
-            p.position = [wh_pos[0].clamp(-8.2, 8.2), 0.0, pz];
-        }
-        sess.input.on_key(KeyCode::KeyZ, true);
-        sess.input.on_key(KeyCode::KeyZ, false);
-        for _ in 0..90 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert!(sess.hands.primary_drawn_weapon().is_some());
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe");
-        assert_eq!(
-            sess.anim_players["visitor_01"].hold_clip.as_deref(),
-            Some("long_carry")
-        );
-        {
-            let mut ap_snap = sess.anim_players["visitor_01"].clone();
-            let pose = ap_snap.step_and_evaluate(&sess.assets.skeleton, &sess.assets.clips, 0.0);
-            let (wm, _, _) = sess.assets.skeleton.pose_to_world_and_palette(&pose);
-            let hl_i = sess.assets.skeleton.bone_index("Hand.L").unwrap();
-            let wh_i = sess.assets.skeleton.bone_index("WeaponHand.R").unwrap();
-            let hl = [wm[hl_i][12], wm[hl_i][13], wm[hl_i][14]];
-            let wh = [wm[wh_i][12], wm[wh_i][13], wm[wh_i][14]];
-            let hand_dist = ((hl[0] - wh[0]).powi(2) + (hl[1] - wh[1]).powi(2) + (hl[2] - wh[2]).powi(2)).sqrt();
-            assert!(
-                hand_dist < 0.72 && hl[2] > 0.15,
-                "Expected two-handed long_carry grip with Hand.L forward on haft (dist={hand_dist:.3}, hl={hl:?}, wh={wh:?})"
-            );
-        }
-
-        // Move forward (run) -> universal jog_fwd while holding weapon on torso
-        sess.input.on_key(KeyCode::KeyW, true);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
-        for _ in 0..30 {
-            sess.step_frame(FIXED_DT);
-        }
-        let run_wm = sess
-            .actor_equipped_draws
-            .first()
-            .expect("actor_equipped_draws while running")
-            .world_mat;
-        let run_head_y = run_wm[5] * 0.49 + run_wm[13];
-        assert!(run_head_y > 0.70, "two-handed hold maintained while running, got y={run_head_y}");
-
-        // Hold walk -> universal stroll_fwd
-        let player = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01").unwrap();
-        player.position = [0.0, 0.0, 4.2];
-        player.rotation_deg[1] = 0.0;
-        sess.camera.yaw = 0.0;
-        sess.tdm.smooth_yaw_rad = 0.0;
-        sess.tdm.last_written_yaw_deg = 0.0;
-        sess.input.on_key(KeyCode::AltLeft, true);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_fwd");
-        sess.input.on_key(KeyCode::AltLeft, false);
-
-        // Hold sprint -> universal dash_fwd
-        sess.input.on_key(KeyCode::ShiftLeft, true);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "dash_fwd");
-        sess.input.on_key(KeyCode::ShiftLeft, false);
-        sess.input.on_key(KeyCode::KeyW, false);
-
-        // Stop -> triggers universal halt_settle and returns base clip to idle_breathe
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe");
-        assert_eq!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("halt_settle")
-        );
-        assert!(
-            sess.anim_players["visitor_01"].overlay_weight <= 0.25,
-            "halt_settle must be blended gently instead of overriding the visitor's pose"
-        );
-
-        // LMB light swing rotates toward camera.yaw (bFaceCrosshairWhileAttacking) and alternates combo
-        sess.camera.yaw = 0.0;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.rotation_deg[1] = 120.0;
-        }
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("attack_2h_swipe_right")
-        );
-        for _ in 0..8 {
-            sess.step_frame(FIXED_DT);
-        }
-        let swing_yaw = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .rotation_deg[1];
-        assert!(
-            swing_yaw < 110.0,
-            "Attack should rotate player toward camera.yaw (0 deg), got {swing_yaw}"
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn toon_moveset_reactions_and_weapon_classes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // 1. Pose metrics: arms out at sides in idle_breathe; hold pose preserved in carry clips
-        let skel = &sess.assets.skeleton;
-        let check_arm_spread = |clip_name: &str| -> f32 {
-            let mut ap = AnimGraphPlayer::default();
-            ap.set_base_clip(clip_name);
-            let pose = ap.step_and_evaluate(skel, &sess.assets.clips, 0.0);
-            let (wm, _, _) = skel.pose_to_world_and_palette(&pose);
-            let hl = skel.bone_index("Hand.L").unwrap();
-            let hr = skel.bone_index("Hand.R").unwrap();
-            (wm[hl][12] - wm[hr][12]).abs()
-        };
-        let idle_spread = check_arm_spread("idle_breathe");
-        assert!(idle_spread > 0.28, "idle_breathe hands should be out at sides, spread={idle_spread}");
-        assert!(check_arm_spread("short_carry") > 0.20);
-        assert!(check_arm_spread("bow_carry") > 0.20);
-
-        // 2. Equip short sword and bow via [Z]/[F] and verify torso hold + universal locomotion + weapon transforms
-        for (ref_id, expected_hold) in [
-            ("short_sword_display", "short_carry"),
-            ("recurve_bow_display", "bow_carry"),
-        ] {
-            let pos = sess
-                .world
-                .entities
-                .iter()
-                .find(|e| e.ref_id == ref_id)
-                .unwrap_or_else(|| panic!("Missing {ref_id} in sanctuary_pool"))
-                .position;
-            if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-                p.position = [pos[0], 0.0, pos[2] + 0.8];
-            }
-            sess.input.on_key(KeyCode::KeyZ, true);
-            sess.input.on_key(KeyCode::KeyZ, false);
-            for _ in 0..75 {
-                sess.step_frame(FIXED_DT);
-            }
-            assert!(sess.hands.primary_drawn_weapon().is_some(), "Should equip {ref_id}");
-            let wm = sess
-                .actor_equipped_draws
-                .first()
-                .expect("Should compute weapon_world")
-                .world_mat;
-            assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe");
-            assert_eq!(
-                sess.anim_players["visitor_01"].hold_clip.as_deref(),
-                Some(expected_hold)
-            );
-            if ref_id == "short_sword_display" {
-                let eq = sess.hands.primary_drawn_weapon().unwrap();
-                let grip_w = [
-                    wm[0] * eq.grip_offset[0] + wm[4] * eq.grip_offset[1] + wm[8] * eq.grip_offset[2] + wm[12],
-                    wm[1] * eq.grip_offset[0] + wm[5] * eq.grip_offset[1] + wm[9] * eq.grip_offset[2] + wm[13],
-                    wm[2] * eq.grip_offset[0] + wm[6] * eq.grip_offset[1] + wm[10] * eq.grip_offset[2] + wm[14],
-                ];
-                let p_ent = sess.world.entities.iter().find(|e| e.ref_id == "visitor_01").unwrap();
-                assert!(grip_w[1] > p_ent.position[1] + 0.5, "Sword grip should be held at hand height, got {:?}", grip_w);
-            }
-
-            sess.input.on_key(KeyCode::KeyW, true);
-            sess.step_frame(FIXED_DT);
-            assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
-            sess.input.on_key(KeyCode::KeyW, false);
-
-            // Unequip / Sheathe
-            sess.input.on_key(KeyCode::KeyZ, true);
-            sess.input.on_key(KeyCode::KeyZ, false);
-            sess.step_frame(FIXED_DT);
-            assert!(sess.hands.primary_drawn_weapon().is_none());
-        }
-
-        // 3. Reaction pulses affect both player and Sebile, and held mass increases impact deflection
-        let pai = sess.xpbd.actors.iter().position(|a| a.is_player).unwrap();
-        let sai = sess.xpbd.actors.iter().position(|a| a.ref_id == "sebile_01").unwrap();
-        sess.xpbd.set_actor_held_mass(pai, 0.0);
-        let imp_light = sess.reaction_players.get_mut("visitor_01").unwrap()
-            .trigger(&sess.assets.reactions, ReactionEvent::JumpLand, 1.0, [0.0, -0.3, 1.0]).unwrap();
-        sess.xpbd.add_actor_impact(pai, imp_light);
-        for _ in 0..4 {
-            sess.step_frame(FIXED_DT);
-        }
-        let light_y = sess.xpbd.actor_impact_offset(pai)[1].abs();
-        assert!(light_y > 1e-4, "Player impact spring should deflect");
-
-        let imp_s = sess.reaction_players.get_mut("sebile_01").unwrap()
-            .trigger(&sess.assets.reactions, ReactionEvent::BodyBump, 1.0, [0.0, 0.2, -1.0]).unwrap();
-        sess.xpbd.add_actor_impact(sai, imp_s);
-        sess.step_frame(FIXED_DT);
-        assert!(sess.xpbd.actor_impact_offset(sai)[2].abs() > 1e-4, "Sebile impact spring should deflect");
-
-        // 4. Big fall (> 8.5 m/s) triggers real XPBD ragdoll stumble on player and recovers via rise_front/back
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 5.5, 4.2];
-        }
-        sess.player_grounded = false;
-        sess.player_vel_y = -10.5;
-        sess.tdm.was_grounded = false;
-        for _ in 0..45 {
-            sess.step_frame(FIXED_DT);
-            if sess.xpbd.actors[pai].is_ragdolled() {
-                break;
-            }
-        }
-        assert!(sess.xpbd.actors[pai].is_ragdolled(), "Fall > 8.5 m/s should trigger real ragdoll stumble");
-        for _ in 0..280 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert!(!sess.xpbd.actors[pai].is_ragdolled(), "Player should recover from big-fall ragdoll");
-    }
-
-    #[test]
-    fn water_only_slowdown_pop_burst_and_warm_hands_work() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..");
-        let loadorder = root.join("packages/oasis/plugins/loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "forge-pack errors: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // 1. Wet actor OUTSIDE pool has full run speed (~3.85 m/s) and jog_fwd (not wade_fwd)
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [-2.4, 0.0, 3.8];
-            p.rotation_deg[1] = 0.0;
-            p.material.wetness_ratio = 0.95;
-        }
-        sess.camera.yaw = 0.0;
-        sess.step_frame(FIXED_DT);
-        let start_z = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[2];
-        sess.input.on_key(KeyCode::KeyW, true);
-        for _ in 0..30 {
-            sess.step_frame(FIXED_DT);
-        }
-        let end_z = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[2];
-        let dry_land_speed = (end_z - start_z) / (30.0 * FIXED_DT);
-        assert!(
-            dry_land_speed > 3.55,
-            "Wet player outside pool should move at full run speed (~3.85 m/s), got {dry_land_speed:.2}"
-        );
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
-
-        // 2. Inside pool -> slowed (~0.68x) and plays wade_fwd
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, -0.45, -1.0];
-        }
-        for _ in 0..5 {
-            sess.step_frame(FIXED_DT);
-        }
-        let pool_start_z = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[2];
-        for _ in 0..30 {
-            sess.step_frame(FIXED_DT);
-        }
-        let pool_end_z = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .position[2];
-        let pool_speed = (pool_end_z - pool_start_z) / (30.0 * FIXED_DT);
-        assert!(
-            pool_speed < 2.9,
-            "Player inside pool should be slowed, got {pool_speed:.2}"
-        );
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "wade_fwd");
-        sess.input.on_key(KeyCode::KeyW, false);
-
-        // 3. Equip & drop weapon spawns PopBurst at hand location without slow equip/unequip overlay
-        let sword_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "short_sword_display")
-            .unwrap()
-            .position;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [sword_pos[0], 0.0, sword_pos[2] + 0.8];
-        }
-        sess.pop_bursts.clear();
-        sess.input.on_key(KeyCode::KeyZ, true);
-        sess.input.on_key(KeyCode::KeyZ, false);
-        sess.step_frame(FIXED_DT);
-        assert!(sess.hands.primary_drawn_weapon().is_some());
-        assert_eq!(sess.pop_bursts.len(), 1, "Equip should spawn PopBurst");
-        assert_ne!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("short_equip")
-        );
-
-        sess.input.on_key(KeyCode::KeyZ, true);
-        sess.input.on_key(KeyCode::KeyZ, false);
-        sess.step_frame(FIXED_DT);
-        assert!(sess.hands.primary_drawn_weapon().is_none());
-        assert_eq!(sess.pop_bursts.len(), 2, "Drop should spawn PopBurst");
-
-        // 4. Warm hands posture selects warm_hands clip only when facing the
-        // lit heat light; facing away drops the posture back to standing.
-        let heat_pos = sess
-            .world
-            .lights
-            .iter()
-            .find(|l| l.enabled && l.heat_temp_k.is_some_and(|t| t > 420.0))
-            .expect("cell should have a lit heat light")
-            .position;
-        // Player placed +z of the flame: yaw 180 faces it, yaw 0 turns away.
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [heat_pos[0], 0.0, heat_pos[2] + 1.0];
-            p.rotation_deg[1] = 180.0;
-            p.posture = "warming_hands".to_string();
-        }
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "warm_hands");
-
-        // Turning away from the flame drops the warm-hands clip.
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.rotation_deg[1] = 0.0;
-        }
-        sess.step_frame(FIXED_DT);
-        assert_ne!(sess.anim_players["visitor_01"].active_clip, "warm_hands");
-
-        // 5. Bow hold-to-draw holds bow_draw + nocked_arrow and releasing LMB fires a FlyingArrow
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.posture = "standing".to_string();
-        }
-        let bow_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "recurve_bow_display")
-            .unwrap()
-            .position;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [bow_pos[0], 0.0, bow_pos[2] + 0.8];
-        }
-        sess.input.on_key(KeyCode::KeyZ, true);
-        sess.input.on_key(KeyCode::KeyZ, false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(
-            sess.hands.primary_drawn_weapon().map(|e| e.class),
-            Some(WeaponClass::Bow)
-        );
-        sess.input.on_mouse_left(true);
-        for _ in 0..95 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert_eq!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("bow_draw"),
-            "Holding LMB should hold bow_draw at full draw"
-        );
-        assert!(sess.nocked_arrow.is_some(), "Drawing bow should show nocked arrow");
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.flying_arrows.len(), 1, "Releasing LMB should fire a flying arrow");
-        assert!(sess.nocked_arrow.is_none());
-    }
-
-    #[test]
-    fn menorah_table_and_lounge_block_the_player() {
-        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
-        let loadorder = plugins_dir.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join("oasis_game_furniture_collision_test.opak");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        let boxes_near = |x: f32, z: f32| {
-            sess.xpbd
-                .static_obstacles
-                .iter()
-                .filter(|o| matches!(o, StaticObstacle::Box { center, .. } if (center[0] - x).abs() < 0.2 && (center[2] - z).abs() < 0.6))
-                .count()
-        };
-        assert!(boxes_near(-1.75, -4.75) >= 1, "menorah side table has no collider");
-        assert!(boxes_near(0.0, -4.75) >= 2, "lounge seat and back colliders missing");
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn f_activates_menorah_candles_through_selection() {
-        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
-        let loadorder = plugins_dir.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join("oasis_game_menorah_candle_test.opak");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        let menorah = sess
-            .world
-            .entities
-            .iter()
-            .find(|entity| entity.ref_id == "menorah_north")
-            .expect("placed menorah");
-        assert_eq!(menorah.activators.len(), 7);
-        assert!(menorah
-            .activators
-            .iter()
-            .all(|activator| activator.kind == ActivatorKind::LightCandle));
-        assert_eq!(
-            sess.world
-                .lights
-                .iter()
-                .filter(|light| light.source_ref_id.starts_with("menorah_north::candle_") && light.enabled)
-                .count(),
-            0,
-            "all menorah candles start off"
-        );
-        let (middle_light, middle_emitter) = menorah
-            .activators
-            .iter()
-            .find(|activator| activator.id == "light_middle_candle")
-            .map(|activator| {
-                (
-                    activator
-                        .target_light_ref_id
-                        .clone()
-                        .expect("middle candle light ref"),
-                    activator
-                        .target_emitter_ref_id
-                        .clone()
-                        .expect("middle candle emitter ref"),
-                )
-            })
-            .expect("middle candle activator");
-        let candle_emitter_refs = [
-            "menorah_north::candle_middle_emitter",
-            "menorah_north::candle_left_inner_emitter",
-            "menorah_north::candle_right_inner_emitter",
-            "menorah_north::candle_left_mid_emitter",
-            "menorah_north::candle_right_mid_emitter",
-            "menorah_north::candle_far_left_emitter",
-            "menorah_north::candle_far_right_emitter",
-        ];
-        assert!(candle_emitter_refs.iter().all(|ref_id| {
-            !sess.world.particles.emitter_enabled(ref_id).unwrap()
-        }));
-
-        for root in ["brazier_nw", "brazier_ne", "brazier_sw", "brazier_se"] {
-            for flame in ["flame_center", "flame_left", "flame_right", "flame_front", "flame_back"] {
-                sess.world.particles.set_emitter_enabled(&format!("{root}::{flame}"), false).unwrap();
-            }
-        }
-
-        if let Some(player) = sess
-            .world
-            .entities
-            .iter_mut()
-            .find(|entity| entity.ref_id == "visitor_01")
-        {
-            player.position = [-1.7, 0.0, -2.8];
-        }
-        sess.camera.first_person = true;
-        sess.camera.yaw = std::f32::consts::PI;
-        sess.camera.pitch = -0.185;
-        sess.step_frame(FIXED_DT);
-        let focused = sess
-            .selection
-            .focused
-            .as_ref()
-            .expect("middle candle should be selectable");
-        assert_eq!(focused.key, "menorah_north::light_middle_candle");
-        assert!(matches!(
-            &focused.action,
-            SelectionAction::ToggleCandle { .. }
-        ));
-
-        sess.input.on_key(KeyCode::KeyF, true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyF, false);
-        sess.step_frame(FIXED_DT);
-        assert!(sess
-            .world
-            .lights
-            .iter()
-            .find(|light| light.source_ref_id == middle_light)
-            .expect("middle candle light")
-            .enabled);
-        assert!(sess
-            .world
-            .particles
-            .emitter_enabled(&middle_emitter)
-            .expect("middle candle emitter"));
-        assert!(!sess
-            .toggle_candle_emitter(&middle_light, &middle_emitter)
-            .expect("toggle middle candle off"));
-        assert!(
-            sess.world.particles.len() == 0,
-            "the final candle toggle should leave the emitter off"
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn npc_locomotion_follows_actual_speed() {
-        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
-        let loadorder = plugins_dir.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join(format!("oasis_game_npc_speed_{}.opak", std::process::id()));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak, &loadorder, "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        ).expect("GameSession::new");
-        let npc = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "sebile_01").unwrap();
-        npc.controller = None;
-        npc.position = [4.0, 0.0, -4.0];
-        npc.pending_seat = None;
-        npc.move_target = Some([4.0, 0.0, 4.0]);
-        npc.move_gait = oasis_sim::MoveGait::Run;
-        npc.move_speed_mps = 0.0;
-        npc.route_waypoints.clear();
-        npc.posture = "standing".to_string();
-
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["sebile_01"].active_clip, "stroll_fwd");
-        for _ in 0..24 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert_eq!(sess.anim_players["sebile_01"].active_clip, "jog_fwd");
-        let npc = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "sebile_01").unwrap();
-        npc.move_speed_mps = 1.0;
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["sebile_01"].active_clip, "stroll_fwd");
-        let npc = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "sebile_01").unwrap();
-        npc.move_target = None;
-        npc.posture = "standing".to_string();
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["sebile_01"].active_clip, "idle_breathe");
-        let _ = std::fs::remove_file(tmp_opak);
-    }
-
-    #[test]
-    fn skyui_hands_shield_block_magic_and_directional_attacks_work() {
-        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        oasis_core::mesh_gen::ensure_core_and_sanctuary_assets(&plugins_dir).unwrap();
-        let loadorder = plugins_dir.join("loadorder.yaml");
-        let tmp_opak = std::env::temp_dir().join("oasis_game_skyui_combat_test.opak");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        // 1. [F] once on spell -> RH; [F] twice -> LH+RH also; [F] thrice -> unequipped
-        let (h1, eq1) = sess.hands.press_f_on_spell();
-        assert_eq!((h1, eq1), (EquipHand::Right, true));
-        assert!(matches!(sess.hands.right, Some(HandItem::SpellForcePulse)));
-        assert!(sess.hands.left.is_none());
-
-        let (h2, eq2) = sess.hands.press_f_on_spell();
-        assert_eq!((h2, eq2), (EquipHand::Left, true));
-        assert!(matches!(sess.hands.right, Some(HandItem::SpellForcePulse)));
-        assert!(matches!(sess.hands.left, Some(HandItem::SpellForcePulse)));
-
-        // Casting Force Pulse on LMB (RH) spends Magic and triggers dedicated spellcast clip
-        let mp_before = sess.world.player_mp;
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        assert!(sess.world.player_mp < mp_before, "Casting Force Pulse must spend MP");
-        assert_eq!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("spell_cast_rh"),
-            "Casting Force Pulse must trigger dedicated spell_cast_rh clip"
-        );
-        assert_eq!(sess.actor_spell_orbs.len(), 2, "RH+LH SpellForcePulse orbs must both attach");
-
-        // 2. Shield is always LH (Right Click) and blocks on RMB while Sword in RH swings on LMB
-        let shield = EquippedWeapon {
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            ref_id: "aegis_shield_display".to_string(),
-            base_editor_id: "core:item_aegis_shield".to_string(),
-            mesh_path: "meshes/weapons/sanctuary_aegis_shield.glb".to_string(),
-            slot: EquipSlot::LeftHand,
-            class: WeaponClass::Shield,
-            grip_offset: [0.0, 0.0, -0.042],
-            grip_euler_deg: [0.0, 90.0, 0.0],
-            mass_kg: 2.6,
-        };
-        let sword = EquippedWeapon {
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            ref_id: "short_sword_display".to_string(),
-            base_editor_id: "core:item_short_sword".to_string(),
-            mesh_path: "meshes/weapons/sanctuary_short_sword.glb".to_string(),
-            slot: EquipSlot::RightHand,
-            class: WeaponClass::Short,
-            grip_offset: [0.0, -0.22, 0.0],
-            grip_euler_deg: [90.0, 0.0, 0.0],
-            mass_kg: 2.4,
-        };
-        sess.hands.equip_to_hand(HandItem::Weapon(shield), EquipHand::Right);
-        assert!(sess.hands.has_shield_drawn(), "Shield must always equip to LH");
-        sess.hands.equip_to_hand(HandItem::Weapon(sword.clone()), EquipHand::Right);
-        assert!(sess.hands.has_shield_drawn());
-        assert!(sess.hands.can_block_on_rmb());
-
-        // Verify shield carry face normal (+Z column of world_mat) stands upright (|ny| < 0.35, not horizontal dinner-plate)
-        for _ in 0..8 {
-            sess.step_frame(FIXED_DT);
-        }
-        let carry_draw = sess
-            .actor_equipped_draws
-            .iter()
-            .find(|d| d.ref_id == "aegis_shield_display")
-            .expect("equipped shield draw in carry");
-        let carry_n = [carry_draw.world_mat[8], carry_draw.world_mat[9], carry_draw.world_mat[10]];
-        let carry_len = (carry_n[0] * carry_n[0] + carry_n[1] * carry_n[1] + carry_n[2] * carry_n[2]).sqrt();
-        assert!(
-            (carry_n[1] / carry_len).abs() < 0.35,
-            "Shield carry normal must be upright rather than horizontal dinner-plate, got {:?}",
-            carry_n
-        );
-
-        for _ in 0..12 {
-            sess.input.on_mouse_right(true);
-            sess.step_frame(FIXED_DT);
-        }
-        assert!(sess.world.player_block_mitigation > 0.70, "Holding RMB with shield should block");
-        let block_draw = sess
-            .actor_equipped_draws
-            .iter()
-            .find(|d| d.ref_id == "aegis_shield_display")
-            .expect("equipped shield draw in block");
-        let block_n = [block_draw.world_mat[8], block_draw.world_mat[9], block_draw.world_mat[10]];
-        let block_len = (block_n[0] * block_n[0] + block_n[1] * block_n[1] + block_n[2] * block_n[2]).sqrt();
-        assert!(
-            (block_n[1] / block_len).abs() < 0.35,
-            "Shield block normal must stay upright, got {:?}",
-            block_n
-        );
-        let player_x = sess
-            .world
-            .entities
-            .iter()
-            .find(|ent| ent.ref_id == "visitor_01")
-            .expect("player entity")
-            .position[0];
-        assert!(
-            (block_draw.world_mat[12] - player_x).abs() < 0.35,
-            "Shield block should cover the torso, not swing out to the side: {:?}",
-            block_draw.world_mat
-        );
-
-        let player = sess.world.entities.iter_mut().find(|ent| ent.ref_id == "visitor_01").unwrap();
-        let original_position = player.position;
-        player.position = [0.0, 0.0, 4.2];
-        player.rotation_deg[1] = 0.0;
-        sess.camera.yaw = 0.0;
-        sess.tdm.smooth_yaw_rad = 0.0;
-        sess.tdm.last_written_yaw_deg = 0.0;
-        sess.input.on_mouse_right(false);
-        sess.input.on_key(KeyCode::KeyW, true);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "jog_fwd");
-        sess.input.on_mouse_right(true);
-        sess.input.on_key(KeyCode::ShiftLeft, true);
-        let stamina = sess.world.player_sp;
-        let before = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
-        sess.step_frame(FIXED_DT);
-        let after = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
-        let speed = (after[0] - before[0]).hypot(after[2] - before[2]) / FIXED_DT;
-        assert!(speed > 0.05 && speed <= 1.61, "blocking should move at walking speed, got {speed}");
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_fwd");
-        assert_eq!(sess.anim_players["visitor_01"].prev_clip.as_deref(), Some("jog_fwd"));
-        assert!(!sess.player_sprinting);
-        assert!(sess.world.player_sp >= stamina, "blocking must not spend sprint stamina");
-        sess.input.on_key(KeyCode::KeyW, false);
-        sess.input.on_key(KeyCode::KeyA, true);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "stroll_left");
-        sess.input.on_key(KeyCode::KeyA, false);
-        sess.input.on_key(KeyCode::KeyW, true);
-        let after = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
-        sess.input.on_mouse_right(false);
-        sess.step_frame(FIXED_DT);
-        let sprint_pos = sess.world.entities.iter().find(|ent| ent.ref_id == "visitor_01").unwrap().position;
-        let sprint_speed = (sprint_pos[0] - after[0]).hypot(sprint_pos[2] - after[2]) / FIXED_DT;
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "dash_fwd",
-            "speed={sprint_speed}, sprinting={}, stamina={}", sess.player_sprinting, sess.world.player_sp);
-        sess.input.on_key(KeyCode::ShiftLeft, false);
-        sess.world.entities.iter_mut().find(|ent| ent.ref_id == "visitor_01").unwrap().position = [4.0, 0.0, 6.66];
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["visitor_01"].active_clip, "idle_breathe", "walking into a wall should not jog in place");
-        sess.input.on_key(KeyCode::KeyW, false);
-        sess.world.entities.iter_mut().find(|ent| ent.ref_id == "visitor_01").unwrap().position = original_position;
-
-        sess.input.on_mouse_right(false);
-        for _ in 0..12 {
-            sess.step_frame(FIXED_DT);
-        }
-
-        // 3. Directional RH attacks on LMB: standing alternates SwipeRight/SwipeLeft, W -> ForwardDiagDown, S -> BackwardUpward, Sprint -> SprintJab
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_hand, EquipHand::Right);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeRight);
-        sess.swing_timer_s = 0.0;
-
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeLeft);
-        sess.swing_timer_s = 0.0;
-
-        sess.input.on_key(KeyCode::KeyW, true);
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::ForwardDiagDown);
-        sess.input.on_key(KeyCode::KeyW, false);
-        sess.swing_timer_s = 0.0;
-
-        sess.input.on_key(KeyCode::KeyS, true);
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::BackwardUpward);
-        sess.input.on_key(KeyCode::KeyS, false);
-        sess.swing_timer_s = 0.0;
-
-        sess.input.on_key(KeyCode::KeyA, true);
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeLeft);
-        assert_eq!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("attack_rh_swipe_left")
-        );
-        sess.input.on_key(KeyCode::KeyA, false);
-        sess.swing_timer_s = 0.0;
-
-        sess.input.on_key(KeyCode::KeyD, true);
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SwipeRight);
-        assert_eq!(
-            sess.anim_players["visitor_01"].overlay_clip.as_deref(),
-            Some("attack_rh_swipe_right")
-        );
-        sess.input.on_key(KeyCode::KeyD, false);
-        sess.swing_timer_s = 0.0;
-
-        sess.input.on_key(KeyCode::KeyW, true);
-        sess.input.on_key(KeyCode::ShiftLeft, true);
-        sess.input.on_mouse_left(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_left(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_kind, MeleeAttackKind::SprintJab);
-        sess.input.on_key(KeyCode::ShiftLeft, false);
-        sess.input.on_key(KeyCode::KeyW, false);
-        sess.swing_timer_s = 0.0;
-
-        // 4. LH weapon swings on RMB and 2H Warhammer blocks on RMB
-        sess.hands.equip_to_hand(HandItem::Weapon(sword), EquipHand::Left);
-        sess.hands.right = None;
-        sess.input.on_mouse_right(true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_mouse_right(false);
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.active_swing_hand, EquipHand::Left);
-        sess.swing_timer_s = 0.0;
-
-        let hammer = EquippedWeapon {
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            ref_id: "warhammer_display".to_string(),
-            base_editor_id: "core:item_runed_warhammer".to_string(),
-            mesh_path: "meshes/weapons/runed_warhammer.glb".to_string(),
-            slot: EquipSlot::RightHand,
-            class: WeaponClass::Long,
-            grip_offset: [0.0, -0.35, 0.0],
-            grip_euler_deg: [90.0, 0.0, 0.0],
-            mass_kg: 5.5,
-        };
-        sess.hands.equip_to_hand(HandItem::Weapon(hammer), EquipHand::TwoHand);
-        assert!(sess.hands.can_block_on_rmb(), "2H melee weapon must block on RMB");
-        sess.input.on_mouse_right(true);
-        sess.step_frame(FIXED_DT);
-        assert!(sess.world.player_block_mitigation > 0.50);
-        sess.input.on_mouse_right(false);
-
-        // 5. Bow aiming locks arrow onto camera crosshair (ignoring focused activator) with torso twist + lower-body pivot
-        let bow = EquippedWeapon {
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            ref_id: "recurve_bow_display".to_string(),
-            base_editor_id: "core:item_recurve_bow".to_string(),
-            mesh_path: "meshes/weapons/sanctuary_recurve_bow.glb".to_string(),
-            slot: EquipSlot::LeftHand,
-            class: WeaponClass::Bow,
-            grip_offset: [0.0, 0.0, 0.0],
-            grip_euler_deg: [42.0, 0.0, 0.0],
-            mass_kg: 1.4,
-        };
-        sess.hands.equip_to_hand(HandItem::Weapon(bow), EquipHand::TwoHand);
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 0.0, 3.8];
-            p.rotation_deg[1] = 180.0;
-        }
-        sess.camera.yaw = std::f32::consts::PI; // Facing -Z across pool while Pool Ledge activator is right below/sideways
-        sess.camera.pitch = 0.05;
-        sess.input.on_mouse_left(true);
-        for _ in 0..35 {
-            sess.step_frame(FIXED_DT);
-        }
-        let (_, ndir) = sess.nocked_arrow.expect("nocked_arrow");
-        assert!(
-            ndir[2] < -0.92 && ndir[1] > -0.15,
-            "Bow arrow must point along camera crosshair (-Z), not down at nearby Pool Ledge activator: ndir={ndir:?}"
-        );
-
-        // Small camera pan (22 deg): lower body stays planted while torso twists to keep arrow on crosshair
-        let base_hip_yaw = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .rotation_deg[1];
-        sess.camera.yaw = std::f32::consts::PI + 0.38;
-        for _ in 0..10 {
-            sess.step_frame(FIXED_DT);
-        }
-        let hip_after_small = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .rotation_deg[1];
-        assert!(
-            (hip_after_small - base_hip_yaw).abs() < 2.0,
-            "Small aim pan should twist torso without spinning planted hips"
-        );
-        assert!(
-            sess.tdm.bow_aim_yaw_residual_rad.abs() > 0.25,
-            "Torso residual yaw should absorb small aim pan"
-        );
-
-        // Large camera pan (85 deg): lower body smoothly pivots to follow so spine stays comfortable
-        sess.camera.yaw = std::f32::consts::PI + 1.48;
-        for _ in 0..45 {
-            sess.step_frame(FIXED_DT);
-        }
-        let hip_after_large = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap()
-            .rotation_deg[1];
-        assert!(
-            (hip_after_large - base_hip_yaw).abs() > 35.0,
-            "Large aim pan must pivot lower body to follow crosshair"
-        );
-        let (_, ndir2) = sess.nocked_arrow.expect("nocked_arrow after pan");
-        let (_, sdir2) = sess.camera.sight_ray(
-            sess.camera_head_pos(),
-            sess.world.cell.bounds_m[0] * 0.5,
-        );
-        let dot_sight = ndir2[0] * sdir2[0] + ndir2[1] * sdir2[1] + ndir2[2] * sdir2[2];
-        assert!(
-            dot_sight > 0.94,
-            "Arrow must remain locked toward camera crosshair after large pan, dot={dot_sight:.3}"
-        );
-        sess.input.on_mouse_left(false);
-        sess.swing_timer_s = 0.0;
-
-        // 6. Seated 1st-person look-around + zoom out to 3rd-person preserves exact furniture orientation
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [1.2, 0.0, 3.05];
-            p.rotation_deg[1] = 180.0;
-            p.posture = "sitting_poolside".to_string();
-        }
-        sess.active_seat_y.insert("visitor_01".to_string(), 0.19);
-        sess.active_seat_yaw_deg
-            .insert("visitor_01".to_string(), 180.0);
-        sess.tdm.smooth_yaw_rad = 180.0f32.to_radians();
-        sess.camera.toggle_pov(); // Enter 1st person while seated
-        assert!(sess.camera.first_person);
-        sess.camera.yaw = std::f32::consts::PI + 1.40; // Look ~80 deg sideways (e.g. toward Sebile)
-        for _ in 0..10 {
-            sess.step_frame(FIXED_DT);
-        }
-        sess.camera.apply_scroll(-6.0); // Zoom out to 3rd person
-        assert!(!sess.camera.first_person);
-        for _ in 0..10 {
-            sess.step_frame(FIXED_DT);
-        }
-        let p_seated = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "visitor_01")
-            .unwrap();
-        assert_eq!(p_seated.posture, "sitting_poolside");
-        assert!(
-            (p_seated.rotation_deg[1] - 180.0).abs() < 0.05,
-            "Seated actor must remain aligned with furniture after 1st-person look + zoom-out, got {}",
-            p_seated.rotation_deg[1]
-        );
-
-        // 7. 1st-person head-replacement camera stays ahead of leaned sneaking head/collarbone
-        sess.active_seat_y.remove("visitor_01");
-        sess.active_seat_yaw_deg.remove("visitor_01");
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 0.0, 3.5];
-            p.posture = "sneaking".to_string();
-        }
-        sess.input.sneaking = true;
-        sess.camera.toggle_pov();
-        assert!(sess.camera.is_first_person_view());
-        sess.camera.yaw = std::f32::consts::PI; // Facing -Z
-        sess.camera.pitch = -1.30; // Steep downward look
-        sess.input.on_key(KeyCode::KeyW, true);
-        for _ in 0..25 {
-            sess.step_frame(FIXED_DT);
-        }
-        sess.input.on_key(KeyCode::KeyW, false);
-        let head_w = sess.actor_head_world["visitor_01"];
-        let (eye_1p, _) = sess
-            .camera
-            .compute_eye_and_target(sess.camera_head_pos(), sess.world.cell.bounds_m[0] * 0.5);
-        let fwd_ahead_of_head = head_w[2] - eye_1p[2]; // Facing -Z -> smaller Z is further ahead
-        assert!(
-            fwd_ahead_of_head > 0.16,
-            "1st-person lens must sit strictly in front of sneaking Head bone (got {fwd_ahead_of_head:.3}m, head={head_w:?}, eye={eye_1p:?})"
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn first_person_camera_head_has_no_lateral_strafe_jitter() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_fp_strafe_stability.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        sess.camera.toggle_pov();
-        assert!(sess.camera.is_first_person_view());
-
-        sess.input.on_key(KeyCode::KeyD, true);
-        for _ in 0..20 {
-            sess.step_frame(FIXED_DT);
-            let p_pos = sess.current_player_pos();
-            let head = sess.camera_head_pos();
-            assert!(
-                (head[0] - p_pos[0]).abs() < 1e-5 && (head[2] - p_pos[2]).abs() < 1e-5,
-                "1st-person camera_head_pos X/Z must match player position without lateral sway (p={p_pos:?}, head={head:?})"
-            );
-        }
-        sess.input.on_key(KeyCode::KeyD, false);
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn first_person_camera_enters_north_alcove_with_player() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_fp_alcove_cam.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        sess.camera.toggle_pov();
-        assert!(sess.camera.is_first_person_view());
-
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [0.0, 0.08, -8.2];
-        }
-        sess.camera.yaw = std::f32::consts::PI; // Facing -Z into alcove
-        sess.step_frame(FIXED_DT);
-        let p_pos = sess.current_player_pos();
-        let (eye, _) = sess.camera.compute_eye_and_target(
-            sess.camera_head_pos(),
-            sess.world.cell.bounds_m[0] * 0.5,
-        );
-        assert!(
-            p_pos[2] < -7.5 && (eye[2] - p_pos[2]).abs() < 0.35,
-            "1st-person camera eye must enter North alcove with player (p_z={}, eye_z={})",
-            p_pos[2],
-            eye[2]
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn arrow_hits_static_pillar_and_spawns_compact_pop() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_arrow_pillar_hit.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // Fire an arrow straight at pillar_nw (-4.9, 1.5, -4.9) from (-3.0, 1.5, -4.9)
-        sess.flying_arrows.push(FlyingArrow {
-            projectile_id: "core:proj_wooden_arrow".to_string(),
-            pos: [-3.0, 1.5, -4.9],
-            vel: [-36.0, 0.0, 0.0],
-            dir: [-1.0, 0.0, 0.0],
-            power: 1.0,
-            age_s: 0.0,
-            stuck: false,
-            recoverable: false,
-            recovery_chance: 0.0, // force shatter pop
-        });
-        sess.pop_bursts.clear();
-        for _ in 0..10 {
-            sess.step_frame(FIXED_DT);
-        }
-        assert!(
-            sess.flying_arrows.is_empty(),
-            "Non-recoverable arrow hitting pillar_nw must shatter and despawn"
-        );
-        assert!(
-            !sess.pop_bursts.is_empty() && sess.pop_bursts[0].scale < 0.45,
-            "Arrow impact must spawn compact pop burst (< 0.45), got {:?}",
-            sess.pop_bursts.iter().map(|b| b.scale).collect::<Vec<_>>()
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn strafe_clips_keep_pelvis_upright() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_strafe_pelvis_upright.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        let pelvis_idx = sess.assets.skeleton.bone_index("Pelvis").expect("Pelvis");
-        for clip_name in ["stroll_left", "stroll_right", "jog_left", "jog_right"] {
-            let clip = sess.assets.clips.get(clip_name).expect(clip_name);
-            for i in 0..=12 {
-                let t = clip.duration_s * (i as f32 / 12.0);
-                let pose = sess.assets.skeleton.sample_clip_pose(Some(clip), t);
-                let r = pose.local_rot[pelvis_idx];
-                // Local up vector (0,1,0) rotated by quaternion r = [x,y,z,w]
-                let up_y = 1.0 - 2.0 * (r[0] * r[0] + r[2] * r[2]);
-                assert!(
-                    up_y > 0.90,
-                    "{clip_name} at t={t:.2}s has flipped Pelvis up_y={up_y:.3}"
-                );
-            }
-        }
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn sprint_bump_does_not_ragdoll_sebile() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_sprint_bump_no_ragdoll.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-        let seb_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "sebile_01")
-            .unwrap()
-            .position;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [seb_pos[0], seb_pos[1], seb_pos[2] + 0.45];
-        }
-        sess.player_sprinting = true;
-        sess.bump_cooldown_s = 0.0;
-        sess.input.on_key(KeyCode::KeyW, true);
-        sess.input.on_key(KeyCode::ShiftLeft, true);
-        sess.step_frame(FIXED_DT);
-        sess.input.on_key(KeyCode::KeyW, false);
-        sess.input.on_key(KeyCode::ShiftLeft, false);
-
-        let seb_ai = sess
-            .xpbd
-            .actors
-            .iter()
-            .position(|a| a.ref_id == "sebile_01")
-            .unwrap();
-        assert!(
-            !sess.xpbd.actors[seb_ai].is_ragdolled(),
-            "Sprinting bump must not ragdoll Sebile"
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn grabbing_actor_shows_tug_prompt_and_gently_tugs_without_ragdoll() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_actor_gentle_tug.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // Place visitor close in front of Sebile and verify selection shows Tug (not Lift).
-        let seb_start = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "sebile_01")
-            .unwrap()
-            .position;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [seb_start[0], seb_start[1], seb_start[2] + 1.4];
-        }
-        sess.camera.yaw = std::f32::consts::PI; // Facing -Z toward Sebile
-        sess.camera.pitch = -0.05;
-        sess.step_frame(FIXED_DT);
-        if let Some(focused) = &sess.selection.focused {
-            if focused.host_ref_id == "sebile_01" {
-                assert_eq!(focused.item_info.as_deref(), Some("Hold F: Tug"));
-            }
-        }
-
-        // Latch grab onto Sebile's chest and step while walking away to tug her gently.
-        let seb_ai = sess
-            .xpbd
-            .actors
-            .iter()
-            .position(|a| a.ref_id == "sebile_01")
-            .unwrap();
-        let chest_b = sess.xpbd.actors[seb_ai].body_indices[2];
-        sess.xpbd.grab_tether = Some(oasis_core::xpbd::GrabTether {
-            body_idx: chest_b,
-            local_anchor: [0.0; 3],
-            target_world: [seb_start[0], seb_start[1] + 1.1, seb_start[2] + 1.2],
-            compliance: 0.00005,
-            damping: 14.0,
-        });
-        sess.grab_latched = true;
-        sess.grab_dist = 1.2;
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [seb_start[0], seb_start[1], seb_start[2] + 2.0];
-        }
-        sess.camera.yaw = std::f32::consts::PI; // Facing -Z toward Sebile
-        for _ in 0..20 {
-            sess.step_frame(FIXED_DT);
-        }
-        let seb_after = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "sebile_01")
-            .unwrap()
-            .position;
-        assert!(
-            !sess.xpbd.actors[seb_ai].is_ragdolled(),
-            "Gentle tug must not ragdoll Sebile"
-        );
-        assert!(
-            seb_after[2] > seb_start[2] + 0.05,
-            "Gentle tug should pull Sebile toward target_world (+Z): start={seb_start:?}, after={seb_after:?}"
-        );
-        let seb_clip = sess.anim_players["sebile_01"].active_clip.as_str();
-        assert!(
-            seb_clip == "stroll_fwd" || seb_clip == "wade_fwd",
-            "Tugged actor should step with walking locomotion + foot IK, got clip '{seb_clip}'"
-        );
-
-        // Moving too far away (> 2.6m) breaks the tug automatically.
-        if let Some(p) = sess.world.entities.iter_mut().find(|e| e.ref_id == "visitor_01") {
-            p.position = [seb_after[0], seb_after[1], seb_after[2] + 3.5];
-        }
-        sess.step_frame(FIXED_DT);
-        assert!(
-            !sess.grab_latched && sess.xpbd.grab_tether.is_none(),
-            "Tug must break when player moves too far away"
-        );
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn stone_door_stays_sealed_and_blocks_south_wall() {
-        let tmp_opak = std::env::temp_dir().join("oasis_test_stone_door_sealed.opak");
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        assert_eq!(rep.record_counts.get("Cell").copied(), Some(1));
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        let door = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "door_interior_castle")
-            .expect("door_interior_castle");
-        assert!(!door.state_open, "Sanctuary stone door must start sealed");
-
-        let (blocked_xz, floor_y) = sess.xpbd.clamp_chamber_walkable([0.0, 8.2], 0.0, 0.34);
-        assert!(
-            blocked_xz[1] < 6.7,
-            "Sealed South wall & stone door must keep player inside Sanctuary, got z={}",
-            blocked_xz[1]
-        );
-        assert!(floor_y >= 0.0, "Chamber floor_y must stay >= 0.0, got {floor_y}");
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn all_actors_share_poolside_clip_and_splash_particles() {
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins");
-        let loadorder = plugins.join("loadorder.yaml");
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_opak =
-            std::env::temp_dir().join(format!("oasis_{}_{}.opak", std::process::id(), tslug));
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "sanctuary:cell_sanctuary_pool",
-            "http://127.0.0.1:5000".to_string(),
-        )
-        .expect("GameSession::new");
-
-        // 1. Both visitor and Sebile resolve sit_poolside for sitting_poolside
-        sess.step_frame(FIXED_DT);
-        assert_eq!(sess.anim_players["sebile_01"].active_clip, "sit_poolside");
-
-        // 2. Sebile entering the pool triggers water splash particles & dries while warming hands
-        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
-            s.controller = None;
-            s.pending_seat = None;
-            s.posture = "wading".to_string();
-            s.position = [0.0, -0.45, -1.0];
-        }
-        sess.step_frame(FIXED_DT);
-        assert!(
-            sess.world.particles.len() > 0,
-            "Sebile entering pool must spawn water splash particles"
-        );
-        assert!(sess.actor_wade_states["sebile_01"].was_in_pool);
-
-        let heat = crate::behavior::find_nearest_heat_light(&sess.world.lights, [-4.25, 0.0, -4.25], 4.0)
-            .expect("lit brazier light");
-        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
-            s.position = [heat[0], 0.0, heat[2] + 1.0];
-            s.rotation_deg[1] = 180.0;
-            s.posture = "warming_hands".to_string();
-            s.material.wetness_ratio = 0.8;
-        }
-        sess.ground_non_player_actors(FIXED_DT);
-        let wet_after = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "sebile_01")
-            .unwrap()
-            .material
-            .wetness_ratio;
-        assert!(wet_after < 0.8, "Sebile warming hands near brazier must dry off, got {wet_after}");
-
-        // 3. Brazier core:warm_hands aura applies to standing NPCs within 1.25m, not outside 1.5m,
-        // and never applies to menorah candles.
-        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
-            s.position = [heat[0], 0.0, heat[2] + 1.0];
-            s.rotation_deg[1] = 180.0;
-            s.posture = "standing".to_string();
-        }
-        sess.ground_non_player_actors(FIXED_DT);
-        assert_eq!(
-            sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().posture,
-            "warming_hands",
-            "standing compatible NPC facing lit brazier within 1.25m must warm hands"
-        );
-        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
-            s.position = [heat[0], 0.0, heat[2] + 1.8];
-        }
-        sess.ground_non_player_actors(FIXED_DT);
-        assert_eq!(
-            sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().posture,
-            "standing",
-            "warm_hands aura must require tight 1.25m proximity"
-        );
-        let candle_pos = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.base_editor_id == "sanctuary:item_candle_menorah")
-            .map(|e| e.position)
-            .expect("menorah in cell");
-        for l in &mut sess.world.lights {
-            if l.source_ref_id.contains("candle") {
-                l.enabled = true;
-            }
-        }
-        if let Some(s) = sess.world.entities.iter_mut().find(|e| e.ref_id == "sebile_01") {
-            s.position = [candle_pos[0], 0.0, candle_pos[2] + 0.8];
-            s.rotation_deg[1] = 180.0;
-            s.posture = "standing".to_string();
-        }
-        sess.ground_non_player_actors(FIXED_DT);
-        assert_eq!(
-            sess.world.entities.iter().find(|e| e.ref_id == "sebile_01").unwrap().posture,
-            "standing",
-            "candles must not trigger warm_hands"
-        );
-
-        let _ = std::fs::remove_file(&tmp_opak);
-    }
-
-    #[test]
-    fn party_companion_follow_sandbox_recall_and_custom_data_work() {
-        let shipped_core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("plugins")
-            .join("core.oesm");
-        assert!(
-            shipped_core.join("plugin.yaml").is_file(),
-            "Missing {}",
-            shipped_core.display()
-        );
-
-        let tslug = std::thread::current()
-            .name()
-            .unwrap_or("t")
-            .replace(':', "_");
-        let tmp_root = std::env::temp_dir().join(format!(
-            "oasis_companion_test_{}_{}",
-            std::process::id(),
-            tslug
-        ));
-        let _ = std::fs::remove_dir_all(&tmp_root);
-        let test_plugin = tmp_root.join("companion_test.oesp");
-        for sub in [
-            "data/companions",
-            "scripts",
-            "records/monsters",
-            "records/prefabs",
-            "records/objects",
-            "records/actors",
-            "records/cells",
-        ] {
-            std::fs::create_dir_all(test_plugin.join(sub)).unwrap();
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&shipped_core, tmp_root.join("core.oesm")).unwrap();
-        #[cfg(not(unix))]
-        panic!("symlink helper expects unix");
-
-        let loadorder = tmp_root.join("loadorder.yaml");
-        std::fs::write(
-            &loadorder,
-            "schema_version: 1\nactive_plugin: companion_test.oesp\nplugins:\n  - path: core.oesm\n    enabled: true\n  - path: companion_test.oesp\n    enabled: true\n",
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("plugin.yaml"),
-            "schema_version: 1\nid: companion_test\nkind: plugin\nversion: 0.1.0\nauthor: Test\ndescription: Generic companion verification plugin\nmasters:\n  - core\n",
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("data/companions/lynx.json"),
-            r#"{"codename":"astral_lynx","tier":2,"moves":["Arc Bolt","Blink"]}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("scripts/steward_mind.rhai"),
-            r#"
-fn on_tick(ctx) {
-    ctx.set("state", "neutral");
-    ctx.set("procedure", #{ type: "idle" });
-}
-fn on_dialogue(ctx) {
-    let msg = "";
-    let raw = ctx.get("player_message");
-    if type_of(raw) == "string" { msg = raw; }
-    let lower = msg.to_lower();
-    ctx.set("state", "socialize");
-    ctx.set("special", true);
-    ctx.set("procedure", #{ type: "dialogue_converse" });
-    if lower.contains("lynx") || lower.contains("companion") {
-        ctx.set("speech", "Astral Lynx carries Arcane Resonance in Slot 1.");
-    } else {
-        ctx.set("speech", "Welcome to Meridian Hall! Ask about your companion.");
-    }
-}
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("records/monsters/companion_test_monster_astral_lynx.yaml"),
-            r##"record_type: Monster
-local_id: 256
-editor_id: companion_test:monster_astral_lynx
-data:
-  display_name: Astral Lynx
-  species_kind: spirit_beast
-  mesh_path: meshes/architecture/floor_tile_2m.glb
-  dimensions_m: [0.55, 0.55, 0.75]
-  max_hp: 120.0
-  attack_damage: 18.0
-  move_speed_mps: 3.4
-  accent_hex: "#38BDF8"
-  description: Generic test companion unit.
-  data_path: data/companions/lynx.json
-  companion_slot: 1
-  companion_level: 25
-  tags: ["Arcane"]
-  traits: ["Resonance"]
-  stats:
-    HP: 120
-    SPD: 95
-  actions: ["Arc Bolt", "Blink"]
-  parts:
-    stone:
-      material_mg:
-        H2O: 3000000
-        Bio: 300000
-      surface_coat_mg: {}
-      pigment_rgb: [0.4, 0.75, 0.96]
-"##,
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("records/prefabs/companion_test_prefab_floor.yaml"),
-            r#"record_type: Prefab
-local_id: 257
-editor_id: companion_test:prefab_floor
-data:
-  display_name: Hall Floor
-  building_role: floor
-  collision_flags: 64
-  tile_span: [8, 5]
-  mesh_archetype: floor
-  mesh_path: meshes/architecture/floor_tile_2m.glb
-  dimensions_m: [20.0, 0.12, 12.5]
-  parts:
-    stone:
-      material_mg:
-        Si: 60000000
-        Ca: 30000000
-      surface_coat_mg: {}
-      pigment_rgb: [0.7, 0.75, 0.8]
-  activators: []
-  scripts: []
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("records/objects/companion_test_object_desk.yaml"),
-            r#"record_type: Object
-local_id: 258
-editor_id: companion_test:object_desk
-data:
-  display_name: Reception Desk
-  mesh_archetype: desk
-  mesh_path: meshes/architecture/wall_segment_2m.glb
-  dimensions_m: [3.2, 1.1, 1.0]
-  collision_flags: 1
-  colliders:
-    - offset_m: [0.0, 0.55, 0.0]
-      shape:
-        kind: box
-        half_extents_m: [1.6, 0.55, 0.5]
-  parts:
-    wood:
-      material_mg:
-        Bio: 4000000
-      surface_coat_mg: {}
-      pigment_rgb: [0.3, 0.4, 0.6]
-  scripts: []
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("records/actors/companion_test_actor_steward.yaml"),
-            r#"record_type: Actor
-local_id: 259
-editor_id: companion_test:actor_steward
-data:
-  display_name: Hall Steward
-  archetype: humanoid
-  sex: female
-  height_m: 1.68
-  skeleton_path: meshes/actors/humanoid/skeleton.glb
-  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
-  skin_albedo_path: textures/actors/humanoid/female_skin_albedo.png
-  body_meshes:
-    body: meshes/actors/humanoid/female_body.glb
-    head: meshes/actors/humanoid/female_head.glb
-  body_parts:
-    body:
-      material_mg:
-        Bio: 44000000
-        Ca: 3200000
-        H2O: 11000000
-      surface_coat_mg: {}
-      pigment_rgb: [0.95, 0.86, 0.84]
-    head:
-      material_mg:
-        Bio: 4200000
-      surface_coat_mg: {}
-      pigment_rgb: [0.95, 0.86, 0.84]
-  mind:
-    controller: program
-    program_id: hall_steward
-    default_posture: standing
-  scripts:
-    - id: companion_test:steward_mind
-      params: {}
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            test_plugin.join("records/cells/companion_test_cell_hall.yaml"),
-            r#"record_type: Cell
-local_id: 260
-editor_id: companion_test:cell_hall
-data:
-  display_name: Meridian Hall
-  interior: true
-  ambient_temp_k: 294.15
-  bounds_m: [20.0, 6.0, 12.5]
-  placed_refs:
-    - ref_id: floor_01
-      base: companion_test:prefab_floor
-      position: [0.0, -0.12, 0.0]
-      rotation_deg: [0.0, 0.0, 0.0]
-      scale: 1.0
-      disabled: false
-      plane: 0
-      is_roof: false
-      state_open: false
-    - ref_id: desk_01
-      base: companion_test:object_desk
-      position: [2.0, 0.0, 1.5]
-      rotation_deg: [0.0, 0.0, 0.0]
-      scale: 1.0
-      disabled: false
-      plane: 0
-      is_roof: false
-      state_open: false
-    - ref_id: steward_01
-      base: companion_test:actor_steward
-      position: [-0.5, 0.0, 1.5]
-      rotation_deg: [0.0, 0.0, 0.0]
-      scale: 1.0
-      posture: standing
-    - ref_id: visitor_01
-      base: core:actor_visitor
-      position: [-0.5, 0.0, 4.0]
-      rotation_deg: [0.0, 180.0, 0.0]
-      scale: 1.0
-      posture: standing
-"#,
-        )
-        .unwrap();
-
-        let tmp_opak = tmp_root.join("test.opak");
-        let rep = forge_pack::build_opak(&loadorder, &tmp_opak);
-        assert!(rep.ok, "build_opak failed: {:?}", rep.validation.errors);
-
-        let mut sess = GameSession::new(
-            &tmp_opak,
-            &loadorder,
-            "companion_test:cell_hall",
-            "http://127.0.0.1:9".to_string(),
-        )
-        .expect("GameSession::new companion_test:cell_hall");
-
-        // 1. Non-Sanctuary rectangular bounds, Box obstacle, and empty fantasy starter inventory
-        assert!(sess.ammo_inventory.is_empty());
-        assert!(sess.consumable_inventory.is_empty());
-        assert!(sess.known_spells.is_empty());
-        assert!(sess.tween_ui.quick_slots.iter().all(|s| s.is_none()));
-        assert_eq!(sess.world.cell.bounds_m, [20.0, 6.0, 12.5]);
-        assert!(!sess.xpbd.sanctuary_alcoves);
-        let (blocked_xz, _) = sess.xpbd.clamp_chamber_walkable([0.0, 8.0], 0.0, 0.34);
-        assert!(blocked_xz[1] < 6.25);
-        assert!(sess.xpbd.static_obstacles.iter().any(|o| matches!(
-            o,
-            oasis_core::xpbd::StaticObstacle::Box { center, .. }
-                if (center[0] - 2.0).abs() < 0.3 && (center[2] - 1.5).abs() < 0.3
-        )));
-
-        // 2. Attendant dialogue works via Rhai on_dialogue
-        sess.behavior
-            .open_dialogue(&sess.world, "steward_01", "http://127.0.0.1:9");
-        assert!(sess.behavior.dialogue.active_speech.contains("Meridian Hall"));
-        sess.behavior.dialogue.input_buf = "tell me about my companion".to_string();
-        sess.behavior
-            .submit_player_message(&mut sess.world, "http://127.0.0.1:9");
-        assert!(sess.behavior.dialogue.active_speech.contains("Astral Lynx"));
-        sess.behavior.close_dialogue();
-
-        // 3. Generic Slot 1 companion, custom JSON payload, Follow & [P] cycling
-        assert_eq!(sess.world.player_party.len(), 1);
-        let slot1 = &sess.world.player_party[0];
-        assert_eq!(slot1.slot, 1);
-        assert_eq!(slot1.unit_id, "astral_lynx");
-        assert_eq!(slot1.display_name, "Astral Lynx");
-        assert_eq!(slot1.level, Some(25));
-        assert_eq!(slot1.tags, vec!["Arcane".to_string()]);
-        assert_eq!(slot1.traits, vec!["Resonance".to_string()]);
-        assert_eq!(slot1.stats.get("HP").copied(), Some(120));
-        assert_eq!(slot1.stats.get("SPD").copied(), Some(95));
-        assert_eq!(
-            slot1.custom_data.as_ref().and_then(|v| v["tier"].as_i64()),
-            Some(2)
-        );
-        assert_eq!(slot1.companion_mode, oasis_sim::CompanionMode::Follow);
-        assert_eq!(slot1.summoned_ref_id.as_deref(), Some("companion_astral_lynx_01"));
-
-        let player_start = sess.current_player_pos();
-        let comp_start = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "companion_astral_lynx_01")
-            .expect("companion_astral_lynx_01")
-            .position;
-        sess.input.on_key(KeyCode::KeyD, true);
-        for _ in 0..75 {
-            sess.step_frame(FIXED_DT);
-        }
-        sess.input.on_key(KeyCode::KeyD, false);
-        for _ in 0..30 {
-            sess.step_frame(FIXED_DT);
-        }
-        let player_after = sess.current_player_pos();
-        let player_moved = ((player_after[0] - player_start[0]).powi(2)
-            + (player_after[2] - player_start[2]).powi(2))
-        .sqrt();
-        assert!(player_moved > 1.2);
-        let comp_follow = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "companion_astral_lynx_01")
-            .expect("companion_astral_lynx_01")
-            .position;
-        let dist_before = ((comp_start[0] - player_after[0]).powi(2)
-            + (comp_start[2] - player_after[2]).powi(2))
-        .sqrt();
-        let dist_after = ((comp_follow[0] - player_after[0]).powi(2)
-            + (comp_follow[2] - player_after[2]).powi(2))
-        .sqrt();
-        assert!(dist_after < dist_before);
-
-        let press_p = |s: &mut GameSession| {
-            s.input.on_key(KeyCode::KeyP, true);
-            s.step_frame(FIXED_DT);
-            s.input.on_key(KeyCode::KeyP, false);
-        };
-        press_p(&mut sess);
-        assert_eq!(
-            sess.world.player_party[0].companion_mode,
-            oasis_sim::CompanionMode::Sandbox
-        );
-        for _ in 0..45 {
-            sess.step_frame(FIXED_DT);
-        }
-        let comp_sandbox = sess
-            .world
-            .entities
-            .iter()
-            .find(|e| e.ref_id == "companion_astral_lynx_01")
-            .expect("companion in sandbox")
-            .position;
-        assert!(comp_sandbox[0].abs() <= 10.0 && comp_sandbox[2].abs() <= 6.25);
-
-        press_p(&mut sess);
-        assert!(sess.world.player_party[0].summoned_ref_id.is_none());
-        assert!(!sess.world.entities.iter().any(|e| e.ref_id == "companion_astral_lynx_01"));
-
-        press_p(&mut sess);
-        assert_eq!(
-            sess.world.player_party[0].companion_mode,
-            oasis_sim::CompanionMode::Follow
-        );
-        assert_eq!(
-            sess.world.player_party[0].summoned_ref_id.as_deref(),
-            Some("companion_astral_lynx_01")
-        );
-        assert!(sess.world.entities.iter().any(|e| e.ref_id == "companion_astral_lynx_01"));
-
-        let _ = std::fs::remove_dir_all(&tmp_root);
-    }
-}

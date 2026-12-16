@@ -1629,7 +1629,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             .world
             .entities
             .iter()
-            .find(|e| e.ref_id == "visitor_01")
+            .find(|e| e.ref_id == session.world.player_ref_id)
             .map(|e| e.position)
             .unwrap_or([0.0, 1.57, -3.70]);
         let player_plane = crate::roof_visibility::plane_of_y_floor(player_pos[1]);
@@ -1830,7 +1830,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 continue;
             }
             if ent.kind == "Actor" {
-                let is_player = ent.ref_id == "visitor_01";
+                let is_player = ent.ref_id == session.world.player_ref_id;
                 let palette = session
                     .actor_palettes
                     .get(&ent.ref_id)
@@ -1874,7 +1874,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     ent.program_id.as_deref() == Some("sebile") || ent.ref_id == "sebile_01";
                 let model =
                     mat4_model(ent.position, ent.rotation_deg[1], [ent.scale, ent.scale, ent.scale]);
-                let wing_amp = (ent.target_exotic_boost / 2.6).clamp(0.0, 1.0);
+
+                let wing_amp = (ent.target_exotic_boost / 2.6).clamp(0.0, 1.0);
                 let wing_glow_wave = 0.5 + 0.5 * (session.time_s * std::f32::consts::TAU * 1.6).sin();
                 let wing_pulse = wing_amp * (0.35 + 0.65 * wing_glow_wave);
                 let wing_model = model;
@@ -2669,125 +2670,5 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         self.window.pre_present_notify();
         output.present();
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires a WebGPU adapter"]
-    fn point_shadow_shader_matches_rendered_cube_faces() {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .expect("WebGPU adapter required for shadow shader test");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("shadow test"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::Performance,
-        }, None)).unwrap();
-        let plugins_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent().unwrap().parent().unwrap().parent().unwrap().join("plugins");
-        let shader_dir = plugins_dir.join("core.oesm").join("shaders");
-        let scene = std::fs::read_to_string(shader_dir.join("elemental_pbr.wgsl")).unwrap();
-        let sanctuary_scene = std::fs::read_to_string(
-            plugins_dir.join("sanctuary.oesp").join("shaders").join("elemental_pbr.wgsl"),
-        )
-        .unwrap();
-        let shadow = std::fs::read_to_string(shader_dir.join("shadow_depth.wgsl")).unwrap();
-        assert!(scene.contains("fn fs_cutout"), "core elemental_pbr.wgsl missing fs_cutout");
-        assert!(sanctuary_scene.contains("fn fs_cutout"), "sanctuary elemental_pbr.wgsl missing fs_cutout");
-        for source in [&scene, &sanctuary_scene, &shadow] {
-            let _shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("shadow validation"),
-                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-            });
-        }
-        let start = scene.find("fn point_shadow_projection(").unwrap();
-        let end = scene.find("fn sample_shadow_atlas(").unwrap();
-        let source = format!(r#"
-{}
-@group(0) @binding(0) var<storage, read> inputs: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read_write> outputs: array<vec4<f32>>;
-@compute @workgroup_size(1)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
-    outputs[id.x] = point_shadow_projection(inputs[id.x].xyz);
-}}
-"#, &scene[start..end]);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("point shadow projection test"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("point shadow projection test"),
-            layout: None,
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let directions: [[f32; 4]; 12] = [
-            [2.0, 0.3, 0.7, 0.0], [-2.0, 0.3, 0.7, 0.0],
-            [0.3, 2.0, 0.7, 0.0], [0.3, -2.0, 0.7, 0.0],
-            [0.3, 0.7, 2.0, 0.0], [0.3, 0.7, -2.0, 0.0],
-            [2.0, 1.99, -0.5, 0.0], [1.99, 2.0, -0.5, 0.0],
-            [-2.0, 0.5, -1.99, 0.0], [-1.99, 0.5, -2.0, 0.0],
-            [0.5, -2.0, 1.99, 0.0], [0.5, -1.99, 2.0, 0.0],
-        ];
-        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("shadow test inputs"),
-            contents: to_bytes(&directions),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let size = std::mem::size_of_val(&directions) as u64;
-        let output = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow test output"), size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow test readback"), size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow test"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
-            ],
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(directions.len() as u32, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
-        queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        readback.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
-        device.poll(wgpu::Maintain::Wait);
-        rx.recv().unwrap().unwrap();
-        let mapped = readback.slice(..).get_mapped_range();
-        let position = [1.3, 1.06, -2.0];
-        let far = 9.5;
-        let matrices = point_shadow_matrices(position, far);
-        for (i, (direction, bytes)) in directions.iter().zip(mapped.chunks_exact(16)).enumerate() {
-            let result: [f32; 4] = std::array::from_fn(|j| f32::from_ne_bytes(bytes[j * 4..j * 4 + 4].try_into().unwrap()));
-            let face = result[3] as usize;
-            assert!(face < 6, "invalid face for direction {i}");
-            let point = [position[0] + direction[0], position[1] + direction[1], position[2] + direction[2], 1.0];
-            let matrix = matrices[face];
-            let clip: [f32; 4] = std::array::from_fn(|row| (0..4).map(|col| matrix[col * 4 + row] * point[col]).sum());
-            assert!((clip[0] / clip[3] - result[0] / result[2]).abs() < 1e-5, "x mismatch {i}");
-            assert!((clip[1] / clip[3] - result[1] / result[2]).abs() < 1e-5, "y mismatch {i}");
-            let depth = far / (far - 0.1) * (1.0 - 0.1 / result[2]);
-            assert!((clip[2] / clip[3] - depth).abs() < 1e-5, "depth mismatch {i}");
-        }
     }
 }

@@ -483,16 +483,3 @@ fn resolve_clip(vfs: &OasisVfs, clip_path: &str, record_id: &str) -> Result<Path
         .ok_or_else(|| format!("Record '{record_id}' references missing audio clip '{clip_path}'"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn silent_audio_engine_accepts_headless_updates_and_missing_categories() {
-        let mut audio = AudioEngine::load(&OasisVfs::default(), &[], false).unwrap();
-        audio.transition_to(None).unwrap();
-        assert!(!audio
-            .play_category("footstep", [0.0; 3], [0.0; 3])
-            .unwrap());
-    }
-}

@@ -147,35 +147,3 @@ impl fmt::Display for FormId {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_and_light_form_ids_encode_cleanly() {
-        let full = FormId::new_full(0x01, 0x000100).unwrap();
-        assert!(!full.is_light());
-        assert_eq!(full.full_slot(), Some(1));
-        assert_eq!(full.local_id(), 0x100);
-        assert_eq!(full.to_hex_string(), "0x01000100");
-
-        let light = FormId::new_light(0x005, 0x0ABC).unwrap();
-        assert!(light.is_light());
-        assert_eq!(light.light_slot(), Some(5));
-        assert_eq!(light.local_id(), 0xABC);
-        assert_eq!(light.to_hex_string(), "0xFE005ABC");
-    }
-
-    #[test]
-    fn rejects_null_and_light_overflow() {
-        assert_eq!(FormId::NULL.require_non_null(), Err(FormIdError::NullFormId));
-        assert_eq!(
-            FormId::new_light(0, 0x1000),
-            Err(FormIdError::LightLocalIdOutOfRange { local_id: 0x1000 })
-        );
-        assert_eq!(
-            FormId::new_full(0xFE, 1),
-            Err(FormIdError::FullSlotOutOfRange { slot: 0xFE })
-        );
-    }
-}

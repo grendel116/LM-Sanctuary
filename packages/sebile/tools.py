@@ -118,6 +118,9 @@ class ToolContext:
     context_used_tokens: int = 0
     effective_token_budget: int = 0
     allowed_tools: tuple[str, ...] | None = None
+    cancel_event: threading.Event | None = None
+    register_process: Callable[[subprocess.Popen[Any]], None] | None = None
+    unregister_process: Callable[[subprocess.Popen[Any]], None] | None = None
 
     def __post_init__(self) -> None:
         self.workdir = Path(self.workdir).expanduser().resolve()
@@ -679,6 +682,103 @@ def apply_patch(
     return "Applied patch cleanly:\n" + "\n".join(f"- {s}" for s in summaries)
 
 
+def _run_cancellable_process(
+    argv: Sequence[str],
+    *,
+    cwd: str | os.PathLike[str],
+    timeout: float,
+    env: Mapping[str, str] | None = None,
+    cancel_event: threading.Event | None = None,
+    register_process: Callable[[subprocess.Popen[Any]], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen[Any]], None] | None = None,
+    merge_stderr: bool = True,
+) -> tuple[int, str, str, bool, bool]:
+    """Spawn a process group and wait with instant cancellation (`cancel_event`) and timeout tree kill."""
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(stream: Any, bucket: list[bytes]) -> None:
+        if stream is None:
+            return
+        try:
+            while True:
+                buf = stream.read(16384)
+                if not buf:
+                    break
+                bucket.append(buf)
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    proc = subprocess.Popen(
+        list(argv),
+        cwd=str(cwd),
+        env=dict(env) if env is not None else None,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+        **lifecycle.group_popen_kwargs(),
+    )
+    if callable(register_process):
+        try:
+            register_process(proc)
+        except Exception:
+            pass
+    out_reader = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    out_reader.start()
+    err_reader: threading.Thread | None = None
+    if not merge_stderr:
+        err_reader = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+        err_reader.start()
+
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    timed_out = False
+    cancelled = False
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                lifecycle.kill_process_tree(proc, grace=0.15)
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                timed_out = True
+                lifecycle.kill_process_tree(proc, grace=0.3)
+                break
+            wait_step = min(0.03, rem)
+            if cancel_event is not None:
+                if cancel_event.wait(wait_step):
+                    cancelled = True
+                    lifecycle.kill_process_tree(proc, grace=0.15)
+                    break
+            else:
+                time.sleep(wait_step)
+        try:
+            proc.wait(timeout=1.5)
+        except Exception:
+            pass
+    finally:
+        if callable(unregister_process):
+            try:
+                unregister_process(proc)
+            except Exception:
+                pass
+        if proc.poll() is None:
+            lifecycle.kill_process_tree(proc, grace=0.15)
+        out_reader.join(timeout=1.5)
+        if err_reader is not None:
+            err_reader.join(timeout=1.5)
+
+    stdout_text = b"".join(out_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(err_chunks).decode("utf-8", errors="replace")
+    rc = -1 if (timed_out or cancelled) else int(proc.returncode or 0)
+    return rc, stdout_text, stderr_text, timed_out, cancelled
+
+
 def run_command(
     command: str,
     *,
@@ -687,6 +787,9 @@ def run_command(
     timeout: float = 60.0,
     scratch_dir: str | os.PathLike[str] | None = None,
     env: Mapping[str, str] | None = None,
+    cancel_event: threading.Event | None = None,
+    register_process: Callable[[subprocess.Popen[Any]], None] | None = None,
+    unregister_process: Callable[[subprocess.Popen[Any]], None] | None = None,
 ) -> str:
     """Execute one shell command non-interactively with timeout, process-tree cleanup, and output compaction."""
     clean_cmd = str(command or "").strip()
@@ -741,58 +844,17 @@ def run_command(
         pp_items = [str(_shell_paths.PACKAGES_DIR), *(p for p in cur_pp.split(os.pathsep) if p)]
         proc_env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(pp_items))
 
-    chunks: list[bytes] = []
-
-    def _drain_pipe(stream) -> None:
-        if stream is None:
-            return
-        try:
-            while True:
-                buf = stream.read(16384)
-                if not buf:
-                    break
-                chunks.append(buf)
-        except Exception:
-            pass
-        finally:
-            try:
-                stream.close()
-            except Exception:
-                pass
-
-    proc = subprocess.Popen(
+    exit_code, raw_text, _, timed_out, cancelled = _run_cancellable_process(
         [*shell_argv, clean_cmd],
-        cwd=str(target_cwd),
+        cwd=target_cwd,
+        timeout=eff_timeout,
         env=proc_env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        **lifecycle.group_popen_kwargs(),
+        cancel_event=cancel_event,
+        register_process=register_process,
+        unregister_process=unregister_process,
+        merge_stderr=True,
     )
-    reader = threading.Thread(target=_drain_pipe, args=(proc.stdout,), daemon=True)
-    reader.start()
-    deadline = time.monotonic() + eff_timeout
-    timed_out = False
-    try:
-        while proc.poll() is None:
-            if time.monotonic() >= deadline:
-                timed_out = True
-                lifecycle.kill_process_tree(proc)
-                break
-            time.sleep(0.05)
-        try:
-            proc.wait(timeout=3.0)
-        except Exception:
-            pass
-    finally:
-        if proc.poll() is None:
-            lifecycle.kill_process_tree(proc)
-        reader.join(timeout=3.0)
-    raw_bytes = b"".join(chunks)
-
-    raw_text = raw_bytes.decode("utf-8", errors="replace")
     compacted, _, _ = compress_terminal_output(raw_text)
-    exit_code = -1 if timed_out else int(proc.returncode or 0)
 
     if len(compacted) > _MAX_CMD_OUTPUT_CHARS:
         log_file = scratch_root / f"cmd_{uuid.uuid4().hex[:8]}.log"
@@ -804,7 +866,12 @@ def run_command(
             + compacted[-half:].lstrip()
         )
 
-    prefix = f"[timeout after {int(eff_timeout)}s | exit={exit_code}]" if timed_out else f"[exit={exit_code}]"
+    if cancelled:
+        prefix = f"[cancelled | exit={exit_code}]"
+    elif timed_out:
+        prefix = f"[timeout after {int(eff_timeout)}s | exit={exit_code}]"
+    else:
+        prefix = f"[exit={exit_code}]"
     body = compacted.strip() or "(no output)"
     return f"{prefix}\n{body}"
 
@@ -1293,6 +1360,9 @@ def _exec_run_command(args: dict[str, Any], ctx: ToolContext) -> str:
         timeout=float(args.get("timeout") or ctx.timeout_s),
         scratch_dir=ctx.effective_scratch_dir,
         env=ctx.env,
+        cancel_event=ctx.cancel_event,
+        register_process=ctx.register_process,
+        unregister_process=ctx.unregister_process,
     )
 
 
@@ -1335,7 +1405,16 @@ def _exec_spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
     else:
         child_tools = [t for t in payload.allowed_tools if t != "spawn_subagent"] or None
         payload = ProgramPayload(id=payload.id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, max_iterations=min(payload.max_iterations, max_iters), token_budget=payload.token_budget, metadata=payload.metadata)
-    res = run_program(payload, task, ctx.workdir, session_id=f"{ctx.session_id}:sub", read_only=child_ro, scratch_dir=ctx.effective_scratch_dir, timeout=ctx.timeout_s)
+    res = run_program(
+        payload,
+        task,
+        ctx.workdir,
+        session_id=f"{ctx.session_id}:sub",
+        read_only=child_ro,
+        scratch_dir=ctx.effective_scratch_dir,
+        timeout=ctx.timeout_s,
+        cancel_event=ctx.cancel_event,
+    )
     return json.dumps({"ok": res.ok, "status": res.status, "n_calls": len(res.tool_calls), "edited": list(res.edited_files), "summary": (res.content or res.error or "")[:1500]}, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -2227,20 +2306,40 @@ def register_oasis_tools() -> list[ToolSpec]:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 cli_args = [str(exe), "build", str(lo_path), "--out", str(out_path), "--json"]
 
-        proc = subprocess.run(
+        if ctx.cancel_event is None and ctx.register_process is None:
+            proc = subprocess.run(
+                cli_args,
+                cwd=str(ctx.workdir),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=float(ctx.timeout_s),
+                check=False,
+            )
+            stdout = (proc.stdout or "").strip()
+            stderr = (proc.stderr or "").strip()
+            if proc.returncode != 0:
+                raise RuntimeError(f"forge-pack {subcmd} failed ({proc.returncode}): {stderr or stdout}")
+            return stdout or json.dumps({"ok": True, "subcommand": subcmd})
+
+        rc, out_raw, err_raw, timed_out, cancelled = _run_cancellable_process(
             cli_args,
-            cwd=str(ctx.workdir),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
+            cwd=ctx.workdir,
             timeout=float(ctx.timeout_s),
-            check=False,
+            cancel_event=ctx.cancel_event,
+            register_process=ctx.register_process,
+            unregister_process=ctx.unregister_process,
+            merge_stderr=False,
         )
-        stdout = (proc.stdout or "").strip()
-        stderr = (proc.stderr or "").strip()
-        if proc.returncode != 0:
-            raise RuntimeError(f"forge-pack {subcmd} failed ({proc.returncode}): {stderr or stdout}")
+        stdout = out_raw.strip()
+        stderr = err_raw.strip()
+        if cancelled:
+            raise RuntimeError(f"forge-pack {subcmd} cancelled")
+        if timed_out:
+            raise RuntimeError(f"forge-pack {subcmd} timed out after {int(ctx.timeout_s)}s")
+        if rc != 0:
+            raise RuntimeError(f"forge-pack {subcmd} failed ({rc}): {stderr or stdout}")
         return stdout or json.dumps({"ok": True, "subcommand": subcmd})
 
     def _oasis_engine(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -2253,21 +2352,24 @@ def register_oasis_tools() -> list[ToolSpec]:
         existing_pp = env.get("PYTHONPATH", "")
         if pkgs_path not in existing_pp.split(os.pathsep):
             env["PYTHONPATH"] = f"{pkgs_path}{os.pathsep}{existing_pp}" if existing_pp else pkgs_path
-        proc = subprocess.run(
+        rc, out_raw, err_raw, timed_out, cancelled = _run_cancellable_process(
             [sys.executable, "-m", "oasis.cli", *argv],
-            cwd=str(ctx.workdir),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
+            cwd=ctx.workdir,
             timeout=float(ctx.timeout_s),
             env=env,
-            check=False,
+            cancel_event=ctx.cancel_event,
+            register_process=ctx.register_process,
+            unregister_process=ctx.unregister_process,
+            merge_stderr=False,
         )
-        stdout = (proc.stdout or "").strip()
-        stderr = (proc.stderr or "").strip()
-        if proc.returncode != 0:
-            detail = stderr or stdout or f"oasis.cli exited {proc.returncode}"
+        stdout = out_raw.strip()
+        stderr = err_raw.strip()
+        if cancelled:
+            raise RuntimeError("oasis.cli cancelled")
+        if timed_out:
+            raise RuntimeError(f"oasis.cli timed out after {int(ctx.timeout_s)}s")
+        if rc != 0:
+            detail = stderr or stdout or f"oasis.cli exited {rc}"
             raise RuntimeError(detail)
         return stdout or json.dumps({"ok": True})
 

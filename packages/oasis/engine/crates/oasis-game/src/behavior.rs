@@ -830,7 +830,7 @@ fn find_nearest_interactable(
 ) -> Option<(String, [f32; 3])> {
     let mut best: Option<(f32, String, [f32; 3])> = None;
     for ent in entities {
-        if ent.ref_id == actor_ref_id || ent.ref_id == "visitor_01" {
+        if ent.ref_id == actor_ref_id || ent.controller == Some(MindController::Player) {
             continue;
         }
         for act in &ent.activators {
@@ -1154,7 +1154,7 @@ impl BehaviorSystem {
         };
         let is_dialogue_turn = self.dialogue.partner_ref_id.as_deref() == Some(actor_ref_id)
             && matches!(trigger, "talk_open" | "player_chat");
-        let player = world.entities.iter().find(|e| e.ref_id == "visitor_01");
+        let player = world.entities.iter().find(|e| e.ref_id == world.player_ref_id.as_str());
         // Winning package + step brain (step-level over package-level), kept
         // in sync with the runtime-tracked active step so SLM goals follow the
         // behavior that is actually executing.
@@ -1272,14 +1272,14 @@ impl BehaviorSystem {
             ),
         };
 
-        let player = world.entities.iter().find(|e| e.ref_id == "visitor_01");
+        let player = world.entities.iter().find(|e| e.ref_id == world.player_ref_id.as_str());
         // Rich perception: nearby interactables (display names!) so the SLM can
         // name real objects ("the dark pool", "the ember brazier") and propose
         // concrete things to do instead of echoing the visitor's question back.
         let nearby: Vec<serde_json::Value> = world
             .entities
             .iter()
-            .filter(|e| e.ref_id != actor_ref_id && e.ref_id != "visitor_01")
+            .filter(|e| e.ref_id != actor_ref_id && e.ref_id != world.player_ref_id.as_str())
             .map(|e| (dist_xz(actor.position, e.position), e))
             .filter(|(d, _)| *d <= 12.0)
             .collect::<Vec<_>>()
@@ -1366,7 +1366,7 @@ impl BehaviorSystem {
         let _ = world.apply_intent(
             actor_ref_id,
             ActorIntent::ApproachActor {
-                target_id: "visitor_01".to_string(),
+                target_id: world.player_ref_id.clone(),
                 run: true,
             },
         );
@@ -1495,14 +1495,14 @@ impl BehaviorSystem {
         }
 
         // 3. Evaluate BehaviorPackage stacks for all NPCs with MindController::Program / LocalSlm
-        let Some(player) = world.entities.iter().find(|e| e.ref_id == "visitor_01").cloned() else {
+        let Some(player) = world.entities.iter().find(|e| e.ref_id == world.player_ref_id.as_str()).cloned() else {
             return;
         };
         let npc_ids: Vec<String> = world
             .entities
             .iter()
             .filter(|e| {
-                e.ref_id != "visitor_01"
+                e.ref_id != world.player_ref_id.as_str()
                     && matches!(
                         e.controller,
                         Some(MindController::Program | MindController::LocalSlm)
@@ -1541,7 +1541,7 @@ impl BehaviorSystem {
                         let _ = world.apply_intent(
                             &actor_id,
                             ActorIntent::ApproachActor {
-                                target_id: "visitor_01".to_string(),
+                                target_id: world.player_ref_id.clone(),
                                 run: true,
                             },
                         );
@@ -1550,7 +1550,7 @@ impl BehaviorSystem {
                     let _ = world.apply_intent(
                         &actor_id,
                         ActorIntent::LookAt {
-                            target_id: "visitor_01".to_string(),
+                            target_id: world.player_ref_id.clone(),
                         },
                     );
                 }
@@ -1822,7 +1822,7 @@ fn execute_package_procedure(
             let _ = world.apply_intent(
                 &actor.ref_id,
                 ActorIntent::LookAt {
-                    target_id: "visitor_01".to_string(),
+                    target_id: world.player_ref_id.clone(),
                 },
             );
         }
@@ -2012,7 +2012,7 @@ fn execute_package_procedure(
             let _ = world.apply_intent(
                 &actor.ref_id,
                 ActorIntent::ApproachActor {
-                    target_id: "visitor_01".to_string(),
+                    target_id: world.player_ref_id.clone(),
                     run: *run,
                 },
             );
@@ -2209,7 +2209,7 @@ pub fn apply_slm_action(
     let player_pos = world
         .entities
         .iter()
-        .find(|e| e.ref_id == "visitor_01")
+        .find(|e| e.ref_id == world.player_ref_id.as_str())
         .map(|p| p.position)
         .unwrap_or(actor.position);
 
@@ -2230,7 +2230,7 @@ pub fn apply_slm_action(
                 let _ = world.apply_intent(
                     actor_ref_id,
                     ActorIntent::ApproachActor {
-                        target_id: "visitor_01".to_string(),
+                        target_id: world.player_ref_id.clone(),
                         run,
                     },
                 );
@@ -2433,7 +2433,7 @@ pub fn apply_slm_action(
                 let _ = world.apply_intent(
                     actor_ref_id,
                     ActorIntent::LookAt {
-                        target_id: "visitor_01".to_string(),
+                        target_id: world.player_ref_id.clone(),
                     },
                 );
             }
@@ -2536,7 +2536,7 @@ pub fn apply_slm_action(
             let _ = world.apply_intent(
                 actor_ref_id,
                 ActorIntent::ApproachActor {
-                    target_id: "visitor_01".to_string(),
+                    target_id: world.player_ref_id.clone(),
                     run: false,
                 },
             );
@@ -2555,7 +2555,7 @@ pub fn apply_slm_action(
             let _ = world.apply_intent(
                 actor_ref_id,
                 ActorIntent::LookAt {
-                    target_id: "visitor_01".to_string(),
+                    target_id: world.player_ref_id.clone(),
                 },
             );
         }
@@ -2564,747 +2564,3 @@ pub fn apply_slm_action(
     (None, None)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oasis_core::form_id::FormId;
-    use oasis_core::records::ObjectActivator;
-
-    #[test]
-    fn find_nearest_heat_light_skips_unlit_and_glow() {
-        let mk = |id: &str, pos: [f32; 3], heat: Option<f32>| oasis_sim::SimLight {
-            id: id.to_string(),
-            source_ref_id: id.to_string(),
-            position: pos,
-            direction: [0.0, -1.0, 0.0],
-            color_linear: [1.0, 1.0, 1.0],
-            lumen_fade: 1.0,
-            radius_m: 6.0,
-            size_bias: 0.0,
-            source_radius_m: 0.1,
-            inner_cos: -2.0,
-            outer_cos: -2.0,
-            inverse_square: true,
-            casts_shadows: false,
-            enabled: true,
-            flicker: None,
-            heat_temp_k: heat,
-        };
-        // Unlit braziers emit no SimLight at all; glow-only lights carry no heat.
-        let lights = vec![
-            mk("pool_glow_01", [2.0, 0.2, 2.0], None),
-            mk("sconce_west", [-1.0, 1.3, 0.0], Some(680.0)),
-            mk("sconce_east", [3.0, 1.3, 0.0], Some(680.0)),
-        ];
-        assert_eq!(
-            find_nearest_heat_light(&lights, [0.0, 0.0, 0.0], 14.0),
-            Some([-1.0, 1.3, 0.0])
-        );
-        assert_eq!(find_nearest_heat_light(&lights, [0.0, 0.0, 0.0], 0.5), None);
-        let mut extinguished = lights.clone();
-        extinguished[1].enabled = false;
-        assert_eq!(
-            find_nearest_heat_light(&extinguished, [0.0, 0.0, 0.0], 14.0),
-            Some([3.0, 1.3, 0.0])
-        );
-    }
-
-    use oasis_core::skeleton::quat_identity;
-    use oasis_sim::MaterialGpuState;
-
-    fn test_mat() -> MaterialGpuState {
-        MaterialGpuState {
-            base_albedo_rgb: [0.5, 0.5, 0.5],
-            metallic: 0.0,
-            roughness: 0.5,
-            subsurface: 0.0,
-            temperature_k: 309.65,
-            exotic_flux: 1.0,
-            oxidation_ratio: 0.0,
-            wetness_ratio: 0.0,
-            oil_coat_ratio: 0.0,
-            char_ratio: 0.0,
-            thin_film_iridescence: 0.0,
-            glint_density: 0.0,
-            fur_shell_length: 0.0,
-            fur_droop: 0.0,
-            organic_ratio: 0.8,
-            mineral_ratio: 0.0,
-            fiber_ratio: 0.0,
-            fluid_ratio: 0.2,
-        }
-    }
-
-    fn test_actor(ref_id: &str, pos: [f32; 3], posture: &str, packages: Vec<String>) -> SimEntity {
-        SimEntity {
-            entity_id: 1,
-            ref_id: ref_id.to_string(),
-            base_editor_id: format!("sanctuary:{ref_id}"),
-            form_id: FormId(1),
-            display_name: ref_id.to_string(),
-            kind: "Actor".to_string(),
-            mesh_archetype: "test".to_string(),
-            mesh_path: None,
-            skeleton_path: None,
-            body_meshes: BTreeMap::new(),
-            anim_rules_path: None,
-            sex: None,
-            body_morphs: Default::default(),
-            skin_albedo_path: None,
-            skin_normal_path: None,
-            skin_sss_path: None,
-            diffuse_map: None,
-            normal_map: None,
-            pbr_map: None,
-            emissive_map: None,
-            position: pos,
-            rotation_deg: [0.0, 0.0, 0.0],
-            rotation_quat: quat_identity(),
-            mass_kg: 58.0,
-            volume_m3: 0.06,
-            dimensions_m: [0.5, 1.68, 0.4],
-            activators: vec![],
-            scripts: vec![],
-            collision_flags: 0,
-            plane: 0,
-            state_open: false,
-            scale: 1.0,
-            posture: posture.to_string(),
-            controller: Some(MindController::Program),
-            program_id: Some("sebile".to_string()),
-            packages,
-            active_package_id: None,
-            pending_seat: None,
-            accent_hex: Some("#A855F7".to_string()),
-            wing_span_m: Some(1.45),
-            move_target: None,
-            move_gait: oasis_sim::MoveGait::Walk,
-            move_speed_mps: 0.0,
-            route_waypoints: Vec::new(),
-            stuck_ticks: 0,
-            last_progress_pos: pos,
-            look_target_id: None,
-            last_speech: None,
-            target_exotic_boost: 0.0,
-            composition_mg: BTreeMap::new(),
-            actor_parts: BTreeMap::new(),
-            walk_surface: None,
-            material: test_mat(),
-        }
-    }
-
-    #[test]
-    fn friendly_sandbox_finds_nearby_interactables() {
-        let actor = test_actor("friendly_01", [0.0, 0.0, 0.0], "standing", vec![]);
-        let mut portal = test_actor("portal_01", [4.0, 0.0, 0.0], "standing", vec![]);
-        portal.kind = "Architecture".to_string();
-        portal.activators = vec![ObjectActivator {
-            id: "portal_gate".to_string(),
-            kind: ActivatorKind::Interact,
-            offset: [0.0, 0.0, 0.0],
-            facing_yaw_deg: 0.0,
-            attach_offset: [0.0, 0.0, 0.0],
-            attach_euler_deg: [0.0, 0.0, 0.0],
-            posture: None,
-            equip_slot: None,
-            weapon_class: None,
-            grip_euler_deg: [0.0, 0.0, 0.0],
-            sound_effects: BTreeMap::new(),
-            target_light_ref_id: None,
-            target_emitter_ref_id: None,
-target_emitter_ref_ids: Vec::new(),
-            prompt: "Inspect sealed portal".to_string(),
-        }];
-
-        let found = find_nearest_interactable(
-            &[actor, portal],
-            "friendly_01",
-            [0.0, 0.0, 0.0],
-            18.0,
-        );
-
-        assert_eq!(found, Some(("portal_01".to_string(), [4.0, 0.0, 0.0])));
-    }
-
-    #[test]
-    fn join_dance_targets_the_nearest_other_dancer() {
-        let actor = test_actor("friendly_01", [0.0, 0.0, 0.0], "standing", vec![]);
-        let near = test_actor("near_01", [2.0, 0.0, 0.0], "grooving", vec![]);
-        let far = test_actor("far_01", [4.0, 0.0, 0.0], "grooving", vec![]);
-
-        assert_eq!(
-            find_nearest_dancer(&[actor, near, far], "friendly_01", [0.0, 0.0, 0.0], 5.0),
-            Some(("near_01".to_string(), 2.0))
-        );
-    }
-
-    #[test]
-    fn behavior_step_stack_selects_dialogue_companion_warm_dance_and_sandbox() {
-        let brain = || None;
-        let mk_pkg = |editor: &str, steps: Vec<BehaviorStep>| {
-            (
-                editor.to_string(),
-                BehaviorPackageDef {
-                    editor_id: editor.to_string(),
-                    display_name: editor.to_string(),
-                    slm_brain: brain(),
-                    steps,
-                },
-            )
-        };
-        let step = |conds: Vec<PackageCondition>, proc: PackageProcedure| BehaviorStep {
-            conditions: conds,
-            procedure: proc,
-            curious: false,
-            special: false,
-            slm_brain: None,
-        };
-        let pkg_list = vec!["sanctuary:pkg_sebile_package".to_string()];
-        let pkgs: BTreeMap<String, BehaviorPackageDef> = vec![mk_pkg(
-            "sanctuary:pkg_sebile_package",
-            vec![
-                step(
-                    vec![PackageCondition::InDialogue { value: true }],
-                    PackageProcedure::DialogueConverse,
-                ),
-                step(
-                    vec![PackageCondition::PlayerPosturePrefix {
-                        prefix: "grooving".to_string(),
-                    }],
-                    PackageProcedure::JoinDance { radius_m: 5.0 },
-                ),
-                step(
-                    vec![
-                        PackageCondition::PlayerPosturePrefix {
-                            prefix: "sitting".to_string(),
-                        },
-                        PackageCondition::PlayerDistanceMaxM { meters: 6.5 },
-                    ],
-                    PackageProcedure::CompanionSitNearPlayer { max_dist_m: 6.5 },
-                ),
-                step(
-                    vec![PackageCondition::ActorTempBelowK { temp_k: 306.8 }],
-                    PackageProcedure::WarmAtBrazier { max_dist_m: 8.0 },
-                ),
-                step(vec![], PackageProcedure::Sandbox {
-                    radius_m: 6.0,
-                    dwell_s: 22.0,
-                    preferred_refs: vec!["pool_rim_01".to_string()],
-                    interact_radius_m: 6.0,
-                    run: false,
-                }),
-            ],
-        )]
-        .into_iter()
-        .collect();
-
-        let mut sebile = test_actor("sebile_01", [0.0, 0.0, -3.16], "sitting_poolside", pkg_list);
-        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -4.5], "standing", vec![]);
-        let ents = vec![sebile.clone(), visitor.clone()];
-
-        // 1. Default warm + standing visitor -> Sandbox (last, empty conditions)
-        let p1 = select_active_step(&sebile, &visitor, &ents, &pkgs, false, false).unwrap();
-        assert_eq!(p1.pkg.editor_id, "sanctuary:pkg_sebile_package");
-        assert!(matches!(p1.step.procedure, PackageProcedure::Sandbox { .. }));
-
-        // 2. Chilled Sebile -> Warm Up beats Sandbox
-        sebile.material.temperature_k = 305.0;
-        let ents2 = vec![sebile.clone(), visitor.clone()];
-        let p2 = select_active_step(&sebile, &visitor, &ents2, &pkgs, false, false).unwrap();
-        assert!(matches!(p2.step.procedure, PackageProcedure::WarmAtBrazier { .. }));
-
-        // 3. Visitor sits nearby -> Companion Sit beats Warm Up
-        visitor.posture = "sitting_lounge".to_string();
-        let ents3 = vec![sebile.clone(), visitor.clone()];
-        let p3 = select_active_step(&sebile, &visitor, &ents3, &pkgs, false, false).unwrap();
-        assert!(matches!(
-            p3.step.procedure,
-            PackageProcedure::CompanionSitNearPlayer { .. }
-        ));
-
-        // 4. Player grooves -> dance contagion beats Companion Sit
-        visitor.posture = "grooving".to_string();
-        let ents4 = vec![sebile.clone(), visitor.clone()];
-        let p4 = select_active_step(&sebile, &visitor, &ents4, &pkgs, false, false).unwrap();
-        assert!(matches!(
-            p4.step.procedure,
-            PackageProcedure::JoinDance { .. }
-        ));
-
-        // 5. Dialogue active -> Dialogue Converse beats everything
-        let p5 = select_active_step(&sebile, &visitor, &ents4, &pkgs, true, false).unwrap();
-        assert!(matches!(p5.step.procedure, PackageProcedure::DialogueConverse));
-    }
-
-    #[test]
-    fn friendly_sandbox_dances_when_anyone_nearby_grooves_and_yields_when_they_stop() {
-        let step = |conds: Vec<PackageCondition>, proc: PackageProcedure| BehaviorStep {
-            conditions: conds,
-            procedure: proc,
-            curious: false,
-            special: false,
-            slm_brain: None,
-        };
-        let pkgs: BTreeMap<String, BehaviorPackageDef> = vec![
-            (
-                "core:pkg_friendly_sandbox".to_string(),
-                BehaviorPackageDef {
-                    editor_id: "core:pkg_friendly_sandbox".to_string(),
-                    display_name: "Friendly Sandbox".to_string(),
-                    slm_brain: None,
-                    steps: vec![
-                        step(
-                            vec![PackageCondition::NearbyActorPosturePrefix {
-                                prefix: "grooving".to_string(),
-                                meters: 5.0,
-                                value: true,
-                            }],
-                            PackageProcedure::JoinDance { radius_m: 5.0 },
-                        ),
-                        step(vec![], PackageProcedure::Sandbox {
-                            radius_m: 5.0,
-                            dwell_s: 18.0,
-                            preferred_refs: vec![],
-                            interact_radius_m: 6.0,
-                            run: false,
-                        }),
-                    ],
-                },
-            ),
-        ]
-        .into_iter()
-        .collect();
-
-        let sebile = test_actor("sebile_01", [0.0, 0.0, -3.16], "standing", vec!["core:pkg_friendly_sandbox".to_string()]);
-        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -4.0], "standing", vec![]);
-        let mut other = test_actor("other_01", [2.0, 0.0, -3.0], "standing", vec![]);
-
-        // Player grooves nearby -> contagion step wins
-        visitor.posture = "grooving".to_string();
-        let ents = vec![sebile.clone(), visitor.clone(), other.clone()];
-        let sel = select_active_step(&sebile, &visitor, &ents, &pkgs, false, false).unwrap();
-        assert!(matches!(
-            sel.step.procedure,
-            PackageProcedure::JoinDance { .. }
-        ));
-
-        // A NON-player NPC grooving also triggers it (any-entity condition)
-        visitor.posture = "standing".to_string();
-        other.posture = "grooving".to_string();
-        let ents2 = vec![sebile.clone(), visitor.clone(), other.clone()];
-        let sel2 = select_active_step(&sebile, &visitor, &ents2, &pkgs, false, false).unwrap();
-        assert!(matches!(
-            sel2.step.procedure,
-            PackageProcedure::JoinDance { .. }
-        ));
-
-        // Nobody grooving -> falls through to sandbox step
-        other.posture = "standing".to_string();
-        let ents3 = vec![sebile.clone(), visitor.clone(), other.clone()];
-        let sel3 = select_active_step(&sebile, &visitor, &ents3, &pkgs, false, false).unwrap();
-        assert!(matches!(sel3.step.procedure, PackageProcedure::Sandbox { .. }));
-    }
-
-    #[test]
-    fn dialogue_hides_menu_while_speaking_skips_on_click_and_closes_cleanly() {
-        let mut beh = BehaviorSystem::default();
-        beh.dialogue.partner_ref_id = Some("sebile_01".to_string());
-        beh.dialogue.partner_display_name = "Sebile".to_string();
-        beh.dialogue.active_speech = "Hello, Visitor. Let us sit by the pool.".to_string();
-        beh.dialogue.speaking_duration_s = 2.0;
-        beh.dialogue.speaking_elapsed_s = 0.10;
-        beh.dialogue.composer_focused = true;
-
-        // Phase 1: composer hidden while speaking, and < 0.25s ignores accidental skip
-        assert!(beh.dialogue.is_npc_speaking(true));
-        assert!(!beh.dialogue.try_skip_speaking());
-
-        // Past 0.25s threshold -> skip succeeds and reveals pure-typing composer
-        beh.dialogue.speaking_elapsed_s = 0.35;
-        assert!(beh.dialogue.try_skip_speaking());
-        assert!(!beh.dialogue.is_npc_speaking(true));
-
-        let layout = compute_dialogue_menu_layout(1600, 900);
-        assert!(layout.composer.w >= 300.0);
-        assert!(layout.send_btn.x > layout.composer.x);
-    }
-
-    #[test]
-    fn behavior_eval_interval_scales_with_player_distance() {
-        assert_eq!(behavior_eval_interval_s(2.0, 3.8, 8.5, false), 0.0);
-        assert_eq!(behavior_eval_interval_s(6.0, 3.8, 8.5, false), 0.20);
-        assert_eq!(behavior_eval_interval_s(15.0, 3.8, 8.5, false), 0.85);
-        assert_eq!(behavior_eval_interval_s(25.0, 3.8, 8.5, true), 0.0);
-    }
-
-    #[test]
-    fn reactive_speech_grounding_infers_warm_for_cold_wings() {
-        assert_eq!(
-            infer_reactive_action_from_speech(
-                "My wings are cold. I should find the brazier.",
-                None,
-                "stay",
-            ),
-            "core:act_warm"
-        );
-        assert_eq!(
-            infer_reactive_action_from_speech(
-                "What a quiet chamber.",
-                Some("My wings are cold. I should find the brazier."),
-                "core:act_stay",
-            ),
-            "core:act_warm"
-        );
-        assert_eq!(
-            infer_reactive_action_from_speech(
-                "Look at those ripples.",
-                None,
-                "core:act_dance",
-            ),
-            "core:act_dance"
-        );
-    }
-
-    #[test]
-    fn friendly_sandbox_and_sebile_mind_compose_alert_react_and_cold_brazier() {
-        use oasis_core::elements::{ElementDef, ElementTable, ElementsFile};
-        use oasis_core::particles::ParticleSimulation;
-        use oasis_core::scripts::{derive_script_header, hash_script_source, ScriptAsset};
-        use oasis_sim::script_vm::ScriptRuntime;
-        use oasis_sim::{CellEnvironmentSnapshot, ResolvedScriptAttachment};
-        use rand_chacha::rand_core::SeedableRng;
-        use rand_chacha::ChaCha8Rng;
-        use std::collections::VecDeque;
-
-        let fs_src = include_str!("../../../../plugins/core.oesm/scripts/friendly_sandbox.rhai");
-        let sm_src = include_str!("../../../../plugins/sanctuary.oesp/scripts/sebile_mind.rhai");
-        let mk = |plugin: &str, stem: &str, src: &str| {
-            let mut asset = ScriptAsset {
-                header: derive_script_header(
-                    plugin,
-                    stem,
-                    src,
-                    vec!["on_tick".into(), "on_dialogue".into()],
-                )
-                .unwrap(),
-                source: src.to_string(),
-                plugin_id: plugin.to_string(),
-                rel_path: format!("scripts/{stem}.rhai"),
-                blake3: hash_script_source(src),
-            };
-            asset.header.events = vec!["on_tick".into(), "on_dialogue".into()];
-            asset
-        };
-        let rt = ScriptRuntime::from_assets(&[
-            mk("core", "friendly_sandbox", fs_src),
-            mk("sanctuary", "sebile_mind", sm_src),
-        ])
-        .expect("scripts compile");
-        let elements = ElementTable::from_file_spec(ElementsFile {
-            schema_version: 1,
-            elements: vec![ElementDef {
-                index: 0,
-                symbol: "Bio".to_string(),
-                name: "Biomass".to_string(),
-                category: "Organic".to_string(),
-                density_kg_m3: 950.0,
-                melt_c: None,
-                boil_or_ignite_c: Some(250.0),
-                thermal_conductivity: 0.2,
-                base_albedo_rgb: [0.36, 0.25, 0.16],
-                metallic: 0.0,
-                roughness: 0.8,
-                subsurface: 0.4,
-                luminescence: 0.0,
-                thin_film_iridescence: 0.0,
-                oxidizes: false,
-                pyrolyzes_to: None,
-            }],
-        })
-        .expect("elements");
-
-        let mut sebile = test_actor("sebile_01", [0.0, 0.0, -3.0], "standing", vec![]);
-        sebile.scripts = vec![
-            ResolvedScriptAttachment {
-                id: "core:friendly_sandbox".to_string(),
-                params: BTreeMap::new(),
-            },
-            ResolvedScriptAttachment {
-                id: "sanctuary:sebile_mind".to_string(),
-                params: BTreeMap::new(),
-            },
-        ];
-        let mut visitor = test_actor("visitor_01", [0.0, 0.0, -5.0], "grooving", vec![]);
-
-        let mut world = oasis_sim::SimWorld {
-            tick: 0,
-            playing: true,
-            seed: 1,
-            rng: ChaCha8Rng::seed_from_u64(1),
-            elements,
-            plugins: Vec::new(),
-            record_summaries: Vec::new(),
-            cell: CellEnvironmentSnapshot {
-                cell_editor_id: "sanctuary:cell_sanctuary_pool".to_string(),
-                display_name: "Sanctuary".to_string(),
-                interior: true,
-                ambient_temp_k: 294.0,
-                bounds_m: [14.0, 6.0, 14.0],
-                water_pool: None,
-                soundscape: None,
-                location_grade: None,
-                weather_profile: None,
-            },
-            entities: vec![sebile.clone(), visitor.clone()],
-            lights: Vec::new(),
-            colliders: Vec::new(),
-            particles: ParticleSimulation::new(Vec::new()).unwrap(),
-            substances: BTreeMap::new(),
-            behavior_packages: BTreeMap::new(),
-            behavior_actions: BTreeMap::new(),
-            script_runtime: rt,
-            shader_features: Vec::new(),
-            events: Vec::new(),
-            player_trail: VecDeque::new(),
-            monster_recipes: BTreeMap::new(),
-            monsters: BTreeMap::new(),
-            wild_spawn_timer_s: 300.0,
-            next_monster_uid: 0,
-            player_hp: 100.0,
-            player_max_hp: 100.0,
-            player_hit_flash_s: 0.0,
-            player_sp: 100.0,
-            player_max_sp: 100.0,
-            player_sp_regen_delay_s: 0.0,
-            player_mp: 100.0,
-            player_max_mp: 100.0,
-            player_mp_regen_delay_s: 0.0,
-            player_block_mitigation: 0.0,
-            player_party: Vec::new(),
-            door_warps: BTreeMap::new(),
-            dialogue_topics: BTreeMap::new(),
-            combat_actors: std::collections::BTreeSet::new(),
-            world_flags: std::collections::BTreeSet::new(),
-            completed_scenes: std::collections::BTreeSet::new(),
-            visited_topics: std::collections::BTreeSet::new(),
-            loaded_cells: BTreeMap::new(),
-            quests: BTreeMap::new(),
-            scenes: BTreeMap::new(),
-            active_scene: None,
-            foliage_patches: Vec::new(),
-        };
-
-        // Phase 1: visitor dances -> alert state with ObserveDancer & curious = true
-        let mut pkg_rt = ActorPackageRuntime::default();
-        pkg_rt.alert_elapsed_s = 0.5;
-        let s1 = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            Some(&pkg_rt),
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("mind eval alert");
-        assert_eq!(s1.state.as_deref(), Some("alert"));
-        assert!(s1.step.curious);
-        assert!(matches!(s1.step.procedure, PackageProcedure::ObserveDancer { .. }));
-
-        // Phase 2: past alert_duration_s -> react state with JoinDance & special = true
-        pkg_rt.alert_elapsed_s = 2.0;
-        let s2 = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            Some(&pkg_rt),
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("mind eval react");
-        assert_eq!(s2.state.as_deref(), Some("react"));
-        assert!(s2.step.special);
-        assert!(matches!(s2.step.procedure, PackageProcedure::JoinDance { .. }));
-
-        // Phase 3: standing wet in cold water -> thought mentions cold wings & WarmAtBrazier wins
-        visitor.posture = "standing".to_string();
-        sebile.posture = "wading".to_string();
-        sebile.material.wetness_ratio = 0.65;
-        sebile.material.temperature_k = 307.2;
-        world.entities = vec![sebile.clone(), visitor.clone()];
-        let s3 = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            None,
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("mind eval cold wings");
-        assert_eq!(s3.state.as_deref(), Some("react"));
-        assert!(matches!(
-            s3.step.procedure,
-            PackageProcedure::WarmAtBrazier { .. }
-        ));
-        assert!(s3
-            .thought
-            .as_deref()
-            .unwrap_or("")
-            .contains("wings are cold"));
-
-        // Phase 4: graceful dance wind-down when visitor stops dancing
-        visitor.posture = "standing".to_string();
-        sebile.posture = "standing".to_string();
-        sebile.material.wetness_ratio = 0.0;
-        sebile.material.temperature_k = 309.65;
-        world.entities = vec![sebile.clone(), visitor.clone()];
-
-        pkg_rt.alert_elapsed_s = 0.0;
-        pkg_rt.dance_winddown_s = 1.6;
-        let wd_dance = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            Some(&pkg_rt),
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("wind-down finish dance");
-        assert_eq!(wd_dance.state.as_deref(), Some("react"));
-        assert!(matches!(wd_dance.step.procedure, PackageProcedure::Dance { .. }));
-
-        pkg_rt.dance_winddown_s = 0.4;
-        let wd_settle = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            Some(&pkg_rt),
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("wind-down settle");
-        assert_eq!(wd_settle.state.as_deref(), Some("idle"));
-        assert!(matches!(wd_settle.step.procedure, PackageProcedure::Idle));
-
-        pkg_rt.dance_winddown_s = 0.0;
-        let wd_done = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            Some(&pkg_rt),
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("post wind-down");
-        assert_ne!(wd_done.state.as_deref(), Some("react"));
-
-        // Phase 5: Pool Slime nearby triggers combat state & defensive PulseField
-        let mut slime = test_actor("slime_01", [0.0, 0.0, -1.5], "standing", vec![]);
-        slime.kind = "Monster".to_string();
-        world.monsters.insert(
-            "slime_01".to_string(),
-            oasis_sim::MonsterRuntime {
-                recipe_id: "core:monster_pool_slime".to_string(),
-                hp: 60.0,
-                max_hp: 60.0,
-                attack_damage: 8.0,
-                dazed_remaining_s: 0.0,
-                attack_cooldown_s: 0.0,
-                hop_phase: 0.0,
-                jump_attack_timer_s: 0.0,
-                jump_attack_dir: [0.0, 0.0],
-                jump_attack_hit_dealt: false,
-                is_companion: false,
-                companion_mode: oasis_sim::CompanionMode::Follow,
-                sandbox_dwell_s: 0.0,
-                sandbox_step: 0,
-            },
-        );
-        world.entities.push(slime);
-        let combat_eval = eval_actor_mind_script(
-            &world,
-            &sebile,
-            &visitor,
-            Some(&pkg_rt),
-            false,
-            false,
-            None,
-            "on_tick",
-        )
-        .expect("enemy combat eval");
-        assert_eq!(combat_eval.state.as_deref(), Some("combat"));
-        assert!(matches!(
-            combat_eval.step.procedure,
-            PackageProcedure::PulseField { .. }
-        ));
-        assert!(combat_eval
-            .thought
-            .as_deref()
-            .unwrap_or("")
-            .contains("pool slime"));
-    }
-
-    #[test]
-    fn keyword_dialogue_navigation_and_battlefield_clearing() {
-        use oasis_core::records::DialogueTopicRule;
-        let topics = vec![
-            DialogueTopicRule {
-                id: "rumors".to_string(),
-                keywords: vec!["rumor".to_string(), "news".to_string()],
-                require_flags: vec![],
-                exclude_flags: vec![],
-                parent_topic: None,
-                response: "Caravans speak of lights on the ridge.".to_string(),
-                script: None,
-                set_flags: vec!["heard_ridge_rumor".to_string()],
-                trigger_scene: None,
-            },
-            DialogueTopicRule {
-                id: "ridge_detail".to_string(),
-                keywords: vec!["lights".to_string(), "ridge".to_string()],
-                require_flags: vec!["heard_ridge_rumor".to_string()],
-                exclude_flags: vec![],
-                parent_topic: Some("rumors".to_string()),
-                response: "Take the north gate if you mean to investigate.".to_string(),
-                script: None,
-                set_flags: vec![],
-                trigger_scene: Some("core:scene_north_gate".to_string()),
-            },
-        ];
-        let mut flags = std::collections::BTreeSet::new();
-        let m1 = match_dialogue_keyword_topic("Heard any rumors today?", &topics, None, &flags)
-            .expect("should match rumors");
-        assert_eq!(m1.id, "rumors");
-        flags.insert("heard_ridge_rumor".to_string());
-        let m2 = match_dialogue_keyword_topic("Tell me about those lights", &topics, Some("rumors"), &flags)
-            .expect("should navigate into child topic");
-        assert_eq!(m2.id, "ridge_detail");
-
-        let bystander = test_actor("bystander_01", [1.0, 0.0, 0.0], "standing", vec![]);
-        let mut fighter = test_actor("fighter_01", [0.0, 0.0, 0.0], "combat_ready", vec![]);
-        fighter.active_package_id = Some("in_combat".to_string());
-        let entities = vec![bystander.clone(), fighter.clone()];
-        assert!(eval_condition(
-            &PackageCondition::NearbyCombatWithinM { meters: 5.0, value: true },
-            &bystander,
-            &bystander,
-            &entities,
-            false,
-            false,
-        ));
-        let retreat = compute_clear_battlefield_target(bystander.position, &entities, 6.0)
-            .expect("retreat vector away from combat");
-        assert!(retreat[0] >= 7.0, "expected x >= 7.0, got {retreat:?}");
-    }
-}

@@ -107,6 +107,7 @@ export function mountProgramThread(containerEl, {
   let impersonating = false;
   let abortController = null;
   let activeTurnPromise = null;
+  let activeTurnCleanup = null;
   let activeCancelPromise = null;
   let reattachedMonitor = null;
   let turnCounter = 0;
@@ -501,11 +502,12 @@ export function mountProgramThread(containerEl, {
       state.loading || state.fromCache || state.activeProgramId !== currentProgramId ||
       state.activeSessionId !== currentSessionId
     );
-    textarea.disabled = generating || impersonating || locked || unavailable;
-    sendBtn.disabled = locked || impersonating || unavailable;
-    attachBtn.disabled = locked || impersonating || unavailable;
-    portraitBtn.disabled = locked || impersonating || unavailable;
-    impersonateBtn.disabled = locked || impersonating || unavailable;
+    const busyOrCancelling = generating || Boolean(activeCancelPromise);
+    textarea.disabled = busyOrCancelling || impersonating || locked || unavailable;
+    sendBtn.disabled = busyOrCancelling || locked || impersonating || unavailable;
+    attachBtn.disabled = busyOrCancelling || locked || impersonating || unavailable;
+    portraitBtn.disabled = busyOrCancelling || locked || impersonating || unavailable;
+    impersonateBtn.disabled = busyOrCancelling || locked || impersonating || unavailable;
     impersonateBtn.classList.toggle('is-generating', impersonating);
     impersonateBtn.setAttribute('aria-busy', impersonating ? 'true' : 'false');
   }
@@ -630,25 +632,30 @@ export function mountProgramThread(containerEl, {
     const turnToWait = activeTurnPromise;
     const wasReattached = Boolean(reattachedMonitor);
     stopBtn.disabled = true;
+    // Instantly halt frontend stream, live tool polling, typing spinner, and Stop button
     abortController?.abort();
+    activeTurnCleanup?.();
+    stopReattachedMonitor();
+    sessionStore.set({ generating: false });
+
     const runCancel = async () => {
       try {
         const cancelRes = await cancelChat(currentSessionId, { timeoutMs: 8000 }).catch(() => null);
         handleRollbackClientActions(cancelRes);
       } finally {
         stopReattachedMonitor();
-        setBusy(false);
         sessionStore.set({ generating: false });
       }
     };
     const cancelPromise = runCancel();
     activeCancelPromise = cancelPromise;
+    setBusy(false);
     try {
       await cancelPromise;
       if (turnToWait) {
         await Promise.race([
           turnToWait.catch(() => null),
-          new Promise((r) => setTimeout(r, 400)),
+          new Promise((r) => setTimeout(r, 150)),
         ]);
       }
       if ((wasReattached || !turnToWait) && !destroyed) {
@@ -659,6 +666,8 @@ export function mountProgramThread(containerEl, {
         activeCancelPromise = null;
       }
       stopBtn.disabled = false;
+      const locked = connectionStore.get().mode === 'online' && Boolean(sessionStore.get().vaultLocked);
+      applyComposerLocks(locked);
     }
   }
 
@@ -681,16 +690,26 @@ export function mountProgramThread(containerEl, {
         typeof onBrowserCommand === 'function' ? onBrowserCommand(cmd) : executeBrowserAgentCommand(cmd),
     });
     abortController = new AbortController();
+    let cleanedVisuals = false;
+    const cleanupTurnVisuals = () => {
+      if (cleanedVisuals) return;
+      cleanedVisuals = true;
+      stopMonitor();
+      typingRow.remove();
+      if (activeTurnCleanup === cleanupTurnVisuals) {
+        activeTurnCleanup = null;
+      }
+    };
+    activeTurnCleanup = cleanupTurnVisuals;
 
     const execute = (async () => {
       try {
         return await runFn(abortController.signal, typingRow, turnDispatched);
       } finally {
+        cleanupTurnVisuals();
         if (activeCancelPromise) {
           await activeCancelPromise.catch(() => null);
         }
-        stopMonitor();
-        typingRow.remove();
         setBusy(false);
         sessionStore.set({ generating: false });
         abortController = null;

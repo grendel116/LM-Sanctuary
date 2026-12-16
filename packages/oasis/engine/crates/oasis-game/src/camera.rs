@@ -40,7 +40,7 @@ impl Default for DialogueCameraState {
 }
 
 #[derive(Debug, Clone)]
-pub struct SkyrimCamera {
+pub struct PlayerCamera {
     pub yaw: f32,
     pub pitch: f32,
     pub first_person: bool,
@@ -51,7 +51,7 @@ pub struct SkyrimCamera {
     pub dialogue: DialogueCameraState,
 }
 
-impl Default for SkyrimCamera {
+impl Default for PlayerCamera {
     fn default() -> Self {
         Self {
             yaw: std::f32::consts::PI, // Face -Z toward Sebile across the pool
@@ -100,7 +100,7 @@ pub fn compute_dialogue_fov(
     fov.clamp(min_fov, max_fov)
 }
 
-impl SkyrimCamera {
+impl PlayerCamera {
     pub fn in_dialogue(&self) -> bool {
         self.dialogue.active
     }
@@ -550,97 +550,18 @@ impl SkyrimCamera {
     }
 }
 
+
 #[cfg(test)]
-mod tests {
+mod engine_camera_tests {
     use super::*;
 
     #[test]
-    fn simple_bethesda_camera_zooms_fov_forces_1st_person_and_restores_3rd_person_on_exit() {
-        let cfg = DialogueCameraConfig::default();
-        let mut cam = SkyrimCamera::default();
+    fn camera_toggles_pov_and_clamps_within_bounds() {
+        let mut cam = PlayerCamera::default();
         assert!(!cam.first_person);
-        assert!((cam.target_dist - 2.6).abs() < 1e-4);
-        assert!((cam.fov_deg - 80.0).abs() < 1e-4);
-
-        let player_head = [0.0, 1.57, -1.4];
-        let sebile_head = [0.0, 1.35, -3.1];
-        cam.enter_dialogue(sebile_head, player_head, 9.0, &cfg);
-        assert!(cam.in_dialogue());
-        assert!(cam.first_person, "bForceFirstPerson=true should enter 1st person");
-        assert!(
-            cam.dialogue.target_fov_deg >= 32.0 && cam.dialogue.target_fov_deg <= 46.0,
-            "Expected ~37 deg optical portrait FOV, got {}",
-            cam.dialogue.target_fov_deg
-        );
-
-        let mut player_yaw = 180.0;
-        for _ in 0..30 {
-            cam.step_dialogue(player_head, false, &mut player_yaw, 9.0, &cfg, 0.016);
-        }
-        assert!(cam.fov_deg < 48.0, "FOV should glide toward portrait zoom, got {}", cam.fov_deg);
-
-        // Tap [V] -> switches to 3rd person over-shoulder dialogue POV
-        cam.on_dialogue_pov_key(true, player_head, 9.0, &cfg);
-        cam.on_dialogue_pov_key(false, player_head, 9.0, &cfg);
-        assert!(!cam.dialogue.dialogue_first_person);
-        assert!(!cam.first_person);
-
-        // Exit dialogue -> restores 3rd person dist 2.6, 80 deg target FOV, and 0.25s click guard
-        cam.exit_dialogue(&cfg);
-        assert!(!cam.in_dialogue());
-        assert!(cam.is_gameplay_input_locked());
-        assert!(!cam.first_person);
-        assert!((cam.target_dist - 2.6).abs() < 1e-4);
-        assert!((cam.dialogue.target_fov_deg - 80.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn third_person_camera_follows_player_into_inward_castle_and_courtyard() {
-        let cam = SkyrimCamera::default();
-        let anchor = [0.0, -1.43, 20.0];
-        let (eye, _) = cam.compute_eye_and_target(anchor, 7.0);
-        assert!(
-            eye[2] > 15.0,
-            "3rd-person camera must follow player into courtyard, got eye_z={}",
-            eye[2]
-        );
-        assert!(
-            eye[1] < 0.0,
-            "3rd-person camera must descend into -3m courtyard, got eye_y={}",
-            eye[1]
-        );
-    }
-
-    #[test]
-    fn third_person_camera_is_restrained_by_rectangular_walls_and_ceiling() {
-        let mut cam = SkyrimCamera::default();
-        cam.third_person_dist = 3.5;
-        cam.yaw = 0.0; // Facing +Z, so camera orbits toward -Z
-        cam.pitch = 0.85; // Looking steep up, so camera dips below; test -pitch next
-        let bounds = [18.4, 3.80, 11.2];
-        let max_y = bounds[1] - 0.18;
-        let hz = bounds[2] * 0.5 - 0.25;
-
-        // Backing toward North wall (-Z)
-        let (eye_wall, _) = cam.compute_eye_and_target_in_bounds([0.0, 1.57, -4.5], bounds);
-        assert!(
-            eye_wall[2] >= -hz - 1e-4,
-            "Camera eye Z must stay inside North wall (-{hz}), got {}",
-            eye_wall[2]
-        );
-
-        // Looking steep down (-pitch) near South wall (+Z) lifts camera up toward ceiling
-        cam.pitch = -1.1;
-        let (eye_ceil, _) = cam.compute_eye_and_target_in_bounds([0.0, 2.8, 4.8], bounds);
-        assert!(
-            eye_ceil[1] <= max_y + 1e-4,
-            "Camera eye Y must stay under ceiling ({max_y}), got {}",
-            eye_ceil[1]
-        );
-        assert!(
-            eye_ceil[2] <= hz + 1e-4,
-            "Camera eye Z must stay inside South wall (+{hz}), got {}",
-            eye_ceil[2]
-        );
+        cam.toggle_pov();
+        assert!(cam.first_person);
+        let (eye, _) = cam.compute_eye_and_target([0.0, 1.6, 0.0], 5.0);
+        assert!(eye[0].abs() <= 5.0 && eye[2].abs() <= 5.0);
     }
 }

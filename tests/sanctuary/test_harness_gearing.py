@@ -880,7 +880,8 @@ class HarnessGearingTests(unittest.TestCase):
                 patch("oasis.routes.oasis.compile_world", return_value={"ok": True}),
                 patch("sanctuary.adapters.vram_orchestrator.start_llm", return_value=True),
             ):
-                # 1. Mid-turn Stop + rollback_cancelled_session discards temp state without reverting workspace files or staged index
+                # 1. Mid-turn Stop + rollback_cancelled_session surgically reverts the cancelled turn's code/Oasis edits
+                # while preserving all pre-turn dirty user files, untracked notes, and staged index!
                 ckpt_box = {"ckpt": worktrees.capture_workspace_checkpoint(str(repo), session_id="rb_stop_sess")}
                 payload = ProgramPayload(
                     id="sebile",
@@ -909,12 +910,13 @@ class HarnessGearingTests(unittest.TestCase):
                     with sebile_runner._ACTIVE_RUNS_LOCK:
                         sebile_runner._ACTIVE_RUNS.pop("rb_stop_sess", None)
 
-                self.assertIsNone(rb_summary)
+                self.assertIsNotNone(rb_summary)
                 self.assertIsNone(ckpt_box["ckpt"])
-                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 999\n")
-                self.assertTrue((repo / "created_by_turn.py").is_file())
-                self.assertFalse(victim_py.exists())
-                self.assertTrue((staging_dir / "records" / "objects" / "new.yaml").is_file())
+                self.assertEqual(app_py.read_text(encoding="utf-8"), "BASE = 1\n")
+                self.assertFalse((repo / "created_by_turn.py").exists())
+                self.assertTrue(victim_py.is_file())
+                self.assertFalse((staging_dir / "records" / "objects" / "new.yaml").exists())
+                self.assertTrue(pre_oasis.is_file())
                 self.assertEqual(dirty_user_py.read_text(encoding="utf-8"), "USER_WIP = 42\n")
                 self.assertEqual(user_notes.read_text(encoding="utf-8"), "keep my notes\n")
                 staged_diff = subprocess.run(

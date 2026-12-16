@@ -1492,3 +1492,88 @@ def test_oasis_engine_runs_in_bounded_subprocess_and_supports_frames_alias(sandb
     out = execute_tool("oasis_engine", {"argv": ["modeling-status"]}, ctx, allowed_tools=["oasis_engine"], catch_errors=False)
     data = json.loads(out)
     assert isinstance(data, dict)
+
+
+def test_instant_cancel_kills_running_terminal_process_and_rolls_back_turn_changes(
+    sandbox_env: dict,
+    mock_v1_server,
+) -> None:
+    from sebile import runner as sebile_runner
+    from sebile import worktrees
+
+    workdir: Path = sandbox_env["workdir"]
+    scratch_dir: Path = sandbox_env["scratch_dir"]
+    target_file = workdir / "code.py"
+    pre_dirty = workdir / "user_wip.py"
+    target_file.write_text("ORIGINAL = True\n", encoding="utf-8")
+    pre_dirty.write_text("KEEP_ME = 123\n", encoding="utf-8")
+
+    marker = scratch_dir / "cmd_started.flag"
+    sid = "sess_instant_stop"
+
+    def _slow_cmd_handler(req: dict[str, Any], idx: int) -> dict[str, Any]:
+        if idx == 0:
+            py_cmd = (
+                f'"{sys.executable}" -c "import pathlib, time; '
+                f'pathlib.Path(r\'{marker}\').write_text(\'running\'); '
+                'time.sleep(30)"'
+            )
+            return _sse_tool_turn(
+                [
+                    ("w1", "write_file", {"path": "code.py", "content": "MUTATED_BY_TURN = True\n"}),
+                    ("w2", "write_file", {"path": "new_turn_file.py", "content": "TEMP = 1\n"}),
+                    ("c1", "run_command", {"command": py_cmd, "timeout": 30}),
+                ]
+            )
+        return _sse_text_turn("Should not reach step 2")
+
+    mock_v1_server.set_handler(_slow_cmd_handler)
+    ckpt_box = {"ckpt": worktrees.capture_workspace_checkpoint(str(workdir), session_id=sid)}
+    payload = ProgramPayload(
+        id="sebile",
+        model_tier="local",
+        allowed_tools=["write_file", "run_command"],
+        max_iterations=4,
+    )
+
+    res_box: dict[str, Any] = {}
+
+    def _worker() -> None:
+        res_box["res"] = run_program(
+            payload,
+            "Edit files and run long command",
+            workdir,
+            session_id=sid,
+            base_url=mock_v1_server.base_url,
+            scratch_dir=scratch_dir,
+            checkpoint_box=ckpt_box,
+        )
+
+    worker_thread = threading.Thread(target=_worker, daemon=True)
+    worker_thread.start()
+
+    # Wait until the 30s terminal process has actually started
+    wait_deadline = time.monotonic() + 5.0
+    while not marker.is_file() and time.monotonic() < wait_deadline:
+        time.sleep(0.02)
+    assert marker.is_file(), "Expected long-running terminal command to start"
+    assert target_file.read_text(encoding="utf-8") == "MUTATED_BY_TURN = True\n"
+    assert (workdir / "new_turn_file.py").is_file()
+
+    # Press Stop: must kill the 30s terminal process and roll back turn edits well under 1.5s
+    t_cancel = time.monotonic()
+    assert sebile_runner.cancel_program_session(sid) is True
+    rb_info = sebile_runner.rollback_cancelled_session(sid)
+    worker_thread.join(timeout=2.0)
+    elapsed = time.monotonic() - t_cancel
+    sebile_runner.cancelled_sessions.discard(sid)
+
+    assert not worker_thread.is_alive(), "Worker thread must exit immediately when terminal process is killed"
+    assert elapsed < 1.5, f"Expected instant stop (<1.5s), took {elapsed:.2f}s"
+    assert res_box["res"].status == "cancelled"
+    assert rb_info is not None
+    assert "code.py" in rb_info["restored"]
+    assert "new_turn_file.py" in rb_info["removed"]
+    assert target_file.read_text(encoding="utf-8") == "ORIGINAL = True\n"
+    assert not (workdir / "new_turn_file.py").exists()
+    assert pre_dirty.read_text(encoding="utf-8") == "KEEP_ME = 123\n"

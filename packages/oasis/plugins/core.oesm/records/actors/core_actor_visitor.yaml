@@ -20,8 +20,8 @@ data:
     eyes: meshes/actors/humanoid/male_eyes.glb
     brows: meshes/actors/humanoid/male_brows.glb
     mouth: meshes/actors/humanoid/male_mouth.glb
-    hair: meshes/actors/visitor/asym_fringe_hair.glb
-    facial_hair: meshes/actors/visitor/chevron_goatee.glb
+    hair: meshes/actors/humanoid/male_hair.glb
+    facial_hair: meshes/actors/humanoid/male_beard.glb
   mind:
     controller: player
     default_posture: standing
@@ -45,7 +45,7 @@ data:
       - 1.0
       - 1.0
       finish_roughness: 0.05
-      diffuse_map: textures/actors/visitor/amber_eye_d.png
+      diffuse_map: textures/actors/humanoid/eye_brown_d.png
     hair:
       material_mg:
         Bio: 220000
@@ -68,17 +68,15 @@ data:
       material_mg:
         Bio: 10000
       pigment_rgb:
-      - 1.0
-      - 1.0
-      - 1.0
+      - 0.14
+      - 0.075
+      - 0.04
       finish_roughness: 0.44
-      diffuse_map: textures/actors/visitor/visitor_brows_d.png
     mouth:
       material_mg:
         Bio: 22000
       pigment_rgb:
-      - 1.0
-      - 1.0
-      - 1.0
+      - 0.48
+      - 0.25
+      - 0.22
       finish_roughness: 0.35
-      diffuse_map: textures/actors/visitor/visitor_mouth_d.png

@@ -1216,7 +1216,7 @@ def cancel_chat():
         return jsonify({'error': f'Failed to stop session work: {exc}'}), 500
     if st.runner is not None and hasattr(st.runner, 'wait_session_idle'):
         try:
-            st.run_async(st.runner.wait_session_idle(session_id, timeout=5.0))
+            st.run_async(st.runner.wait_session_idle(session_id, timeout=0.6))
         except Exception as exc:
             print(f"[CANCEL] Wait for session idle failed for {session_id}: {exc}", flush=True)
     rolled_back = None
@@ -1226,6 +1226,20 @@ def cancel_chat():
         rolled_back = sebile_runner.rollback_cancelled_session(session_id)
     except Exception as exc:
         print(f"[CANCEL] Rollback check failed for {session_id}: {exc}", flush=True)
+    try:
+        import sanctuary.tools.tools as tools_mod
+
+        with tools_mod.session_tool_calls_lock:
+            tools_mod.session_turn_active[session_id] = False
+            tools_mod.session_tool_calls.pop(session_id, None)
+            tools_mod.session_harness_states[session_id] = {
+                'state': 'idle',
+                'detail': '',
+                'phase': '',
+                'updated_at': time.time(),
+            }
+    except Exception:
+        pass
     if st.runner is not None and hasattr(st.runner, 'clear_generating'):
         st.runner.clear_generating(session_id)
     elif hasattr(st.runner, 'generating_sessions'):

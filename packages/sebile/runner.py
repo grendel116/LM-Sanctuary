@@ -1814,9 +1814,13 @@ class BaseProgramRunner:
         def _rollback_cancelled_turn_state() -> None:
             from sebile import worktrees
 
-            if isinstance(checkpoint_sink.get("checkpoint"), dict):
-                worktrees.discard_workspace_checkpoint(checkpoint_sink["checkpoint"])
+            ckpt_obj = checkpoint_sink.get("checkpoint")
+            if isinstance(ckpt_obj, dict):
+                rb_res = worktrees.restore_workspace_checkpoint(ckpt_obj, mid_turn=True)
                 checkpoint_sink["checkpoint"] = None
+                if rb_res is not None:
+                    with _ACTIVE_RUNS_LOCK:
+                        _LAST_ROLLBACK_RESULTS[session_id or "__default__"] = dict(rb_res)
             _restore_coding_meta(mem_meta, pre_turn_coding_meta)
             lock = getattr(self, "_lock", None)
             if lock is not None:
@@ -1936,7 +1940,13 @@ class BaseProgramRunner:
                 ws_root_str = ""
             workdir_path = Path(ws_root_str) if (ws_root_str and os.path.isdir(ws_root_str)) else _runner_default_workdir()
 
-            ckpt_box = {"ckpt": None}
+            turn_ckpt = (
+                worktrees.capture_workspace_checkpoint(str(workdir_path), session_id=session_id)
+                if (shift.tool_band == "coding" and not read_only_run)
+                else None
+            )
+            ckpt_box = {"ckpt": turn_ckpt}
+            checkpoint_sink["checkpoint"] = turn_ckpt
 
             persona_prompt = ""
             try:
@@ -2119,6 +2129,12 @@ class BaseProgramRunner:
             if run_res.status == "cancelled" or session_id in cancelled_sessions:
                 _rollback_cancelled_turn_state()
                 raise asyncio.CancelledError("Session cancelled by user request.")
+
+            active_turn_ckpt = ckpt_box.get("ckpt")
+            checkpoint_sink["checkpoint"] = None
+            if isinstance(active_turn_ckpt, dict):
+                worktrees.discard_workspace_checkpoint(active_turn_ckpt)
+                ckpt_box["ckpt"] = None
 
             if run_res.status == "failed":
                 err_txt = str(run_res.error or run_res.summary or "Program run failed.").strip()
@@ -4921,18 +4937,37 @@ def steer_active_run(session_id: str, message: str) -> bool:
 
 
 def cancel_program_session(session_id: str | None) -> bool:
-    """Signal all active `run_program` executions for `session_id` to stop cleanly."""
+    """Signal all active `run_program` executions (and any `:sub` subagents) for `session_id` to stop and kill live child processes immediately."""
+    from shell.utils import lifecycle
+
     key = session_id or "__default__"
+    sub_prefix = f"{key}:"
     if session_id:
         cancelled_sessions.add(session_id)
     with _ACTIVE_RUNS_LOCK:
-        entries = list(_ACTIVE_RUNS.get(key) or ())
+        entries: list[dict[str, Any]] = []
+        for k, lst in list(_ACTIVE_RUNS.items()):
+            if k == key or (session_id and k.startswith(sub_prefix)):
+                if session_id and k != "__default__":
+                    cancelled_sessions.add(k)
+                entries.extend(lst)
     if not entries:
         return False
     for entry in entries:
         ev = entry.get("cancel_event")
         if ev is not None:
             ev.set()
+        for proc in list(entry.get("active_procs") or ()):
+            try:
+                lifecycle.kill_process_tree(proc, grace=0.1)
+            except Exception:
+                pass
+        resp = entry.get("active_response")
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
     return True
 
 
@@ -4944,19 +4979,30 @@ def cancel_all_program_sessions() -> int:
 
 
 def rollback_cancelled_session(session_id: str | None) -> dict[str, Any] | None:
-    """Discard any temporary checkpoint backup for `session_id` without reverting workspace files."""
+    """Surgically roll back all workspace & Oasis mutations made during the cancelled turn for `session_id`."""
     from sebile import worktrees
 
     key = session_id or "__default__"
     with _ACTIVE_RUNS_LOCK:
         entries = list(_ACTIVE_RUNS.get(key) or ())
-        _LAST_ROLLBACK_RESULTS.pop(key, None)
+        prior_res = _LAST_ROLLBACK_RESULTS.pop(key, None)
+
+    summary: dict[str, Any] | None = dict(prior_res) if isinstance(prior_res, dict) else None
     for entry in entries:
         box = entry.get("checkpoint_box")
-        if isinstance(box, dict) and box.get("ckpt") is not None:
-            worktrees.discard_workspace_checkpoint(box["ckpt"])
+        if isinstance(box, dict) and isinstance(box.get("ckpt"), dict):
+            ckpt = box["ckpt"]
             box["ckpt"] = None
-    return None
+            rb = worktrees.restore_workspace_checkpoint(ckpt, mid_turn=True)
+            if rb is not None:
+                if summary is None:
+                    summary = dict(rb)
+                else:
+                    summary["restored"] = sorted({*summary.get("restored", ()), *rb.get("restored", ())})
+                    summary["removed"] = sorted({*summary.get("removed", ()), *rb.get("removed", ())})
+                    summary["oasis_restored"] = bool(summary.get("oasis_restored") or rb.get("oasis_restored"))
+                    summary["count"] = len(summary["restored"]) + len(summary["removed"])
+    return summary
 
 
 def _is_cloud_baton_downshift_error(text: str) -> bool:
@@ -5194,11 +5240,39 @@ def run_program(
 
     run_cancel_ev = cancel_event if cancel_event is not None else threading.Event()
     steer_queue: list[str] = []
+    active_procs: set[subprocess.Popen[Any]] = set()
     active_entry: dict[str, Any] = {
         "cancel_event": run_cancel_ev,
         "steer_queue": steer_queue,
         "checkpoint_box": checkpoint_box,
+        "active_procs": active_procs,
+        "active_response": None,
     }
+
+    def _track_proc(proc: subprocess.Popen[Any]) -> None:
+        with _ACTIVE_RUNS_LOCK:
+            active_procs.add(proc)
+        if run_cancel_ev.is_set() or (clean_session_id and clean_session_id in cancelled_sessions):
+            from shell.utils import lifecycle
+
+            lifecycle.kill_process_tree(proc, grace=0.1)
+
+    def _untrack_proc(proc: subprocess.Popen[Any]) -> None:
+        with _ACTIVE_RUNS_LOCK:
+            active_procs.discard(proc)
+
+    def _set_active_resp(resp: Any) -> None:
+        with _ACTIVE_RUNS_LOCK:
+            active_entry["active_response"] = resp
+        if resp is not None and (run_cancel_ev.is_set() or (clean_session_id and clean_session_id in cancelled_sessions)):
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    ctx.cancel_event = run_cancel_ev
+    ctx.register_process = _track_proc
+    ctx.unregister_process = _untrack_proc
     _register_active_run(clean_session_id, active_entry)
     if has_coding_tools:
         _set_session_harness_state(
@@ -5341,6 +5415,8 @@ def run_program(
                 "timeout": float(timeout),
                 "base_url": base_url,
                 "api_key": api_key,
+                "cancel_event": run_cancel_ev,
+                "on_response_open": _set_active_resp,
             }
             if step_logit_bias:
                 step_kwargs["logit_bias"] = step_logit_bias
@@ -5348,9 +5424,11 @@ def run_program(
             try:
                 step = v1_client.chat_completion_step(messages, **step_kwargs)
             except Exception as exc:
+                if _is_cancelled():
+                    return _finish("cancelled", last_content or "Run cancelled.", error="Run cancelled")
                 return _finish("failed", last_content, error=f"{type(exc).__name__}: {exc}")
 
-            if _is_cancelled():
+            if _is_cancelled() or step.get("finish_reason") == "cancelled":
                 cancelled_text = str(step.get("content") or "").strip() or last_content or "Run cancelled."
                 return _finish("cancelled", cancelled_text, error="Run cancelled")
 

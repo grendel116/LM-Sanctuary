@@ -51,3 +51,5 @@ Apply these workflows whenever inspecting or editing Oasis Forms (`[Shared Oasis
 - **Rust tests & release build:** `cd packages/oasis/engine && cargo test --workspace` / `cargo build --release --workspace` (on Windows, move aside running `oasis-game.exe` first).
 - **Compile & smoke test:** `python -m oasis.cli compile && python -m oasis.cli headless-smoke --ticks 60`
 - **Backend & frontend tests:** `python -m pytest tests/oasis/ -q` and `node --test --test-reporter=tap tests/oasis/*.test.js` (run `node scripts/buildWeb.js` after editing `packages/*/web/`).
+
+- **Oasis Engine Testing Scope:** Oasis is a general-purpose 3D game engine and builder. Tests MUST ONLY exercise engine mechanics (asset compilation, VFS/GLB loading, skeletal rigs, XPBD physics, camera/input, Rhai VM) and Oasis Builder capabilities using self-contained synthetic fixtures. Never write tests against specific plugins (`core.oesm`, `sanctuary.oesp`), characters, items, cells, or game builds.

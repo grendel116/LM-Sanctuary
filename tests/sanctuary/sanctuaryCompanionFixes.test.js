@@ -577,14 +577,16 @@ test('programThread closes user edit immediately, stops active turn before savin
     assert.equal(host.querySelector('.edit-textarea'), null);
     assert.ok(host.querySelector('.typing-row'));
 
-    // Now click #stop-btn while /edit is in flight: /history must NOT fire until /api/cancel_chat completes
+    // Now click #stop-btn while /edit is in flight: UI stops instantly, while /history waits until /api/cancel_chat completes
     events.length = 0;
     cancelDeferred = createDeferred();
     host.querySelector('#stop-btn').click();
     await new Promise((r) => setTimeout(r, 25));
 
     assert.deepEqual(events, ['cancel:start']);
-    assert.equal(host.querySelector('#stop-btn').hidden, false);
+    assert.equal(host.querySelector('#stop-btn').hidden, true);
+    assert.equal(host.querySelector('.typing-row'), null);
+    assert.equal(host.querySelector('#user-input').disabled, true);
 
     cancelDeferred.resolve();
     await new Promise((r) => setTimeout(r, 35));
@@ -593,6 +595,7 @@ test('programThread closes user edit immediately, stops active turn before savin
     assert.equal(events[1], 'cancel:done');
     assert.equal(events[2], 'history');
     assert.equal(host.querySelector('#stop-btn').hidden, true);
+    assert.equal(host.querySelector('#user-input').disabled, false);
     assert.equal(host.querySelector('.edit-textarea'), null);
     assert.equal(host.querySelector('[data-msg-id="usr_1"] .message-text').textContent, 'Original prompt');
   } finally {

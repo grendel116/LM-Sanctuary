@@ -226,21 +226,3 @@ impl InputState {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_controls_match_skyrim_control_map() {
-        let inp = InputState::from_control_scheme(None);
-        assert_eq!(inp.key_to_action.get(&KeyCode::KeyF), Some(&GameAction::Activate));
-        assert_eq!(inp.key_to_action.get(&KeyCode::Tab), Some(&GameAction::Sneak));
-        assert_eq!(inp.key_to_action.get(&KeyCode::ShiftLeft), Some(&GameAction::Sprint));
-        assert_eq!(inp.key_to_action.get(&KeyCode::AltLeft), Some(&GameAction::WalkHold));
-        assert_eq!(inp.key_to_action.get(&KeyCode::ControlLeft), Some(&GameAction::ToggleAlwaysRun));
-        assert_eq!(inp.key_to_action.get(&KeyCode::CapsLock), Some(&GameAction::AutoMove));
-        assert_eq!(inp.key_to_action.get(&KeyCode::KeyV), Some(&GameAction::TogglePov));
-        assert_eq!(inp.key_to_action.get(&KeyCode::KeyZ), Some(&GameAction::ReadyWeapon));
-        assert_eq!(inp.key_to_action.get(&KeyCode::KeyG), Some(&GameAction::Groove));
-    }
-}

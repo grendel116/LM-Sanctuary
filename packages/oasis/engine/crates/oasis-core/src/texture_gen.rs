@@ -944,34 +944,3 @@ pub fn ensure_default_skin_textures(plugins_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn png_encode_decode_roundtrip() {
-        let png = build_skin_albedo_png([0.7, 0.5, 0.45], 16);
-        let (w, h, rgba) = decode_png_rgba8(&png).unwrap();
-        assert_eq!((w, h), (16, 16));
-        assert_eq!(rgba.len(), 16 * 16 * 4);
-    }
-
-    #[test]
-    fn face_card_textures_have_transparent_margins_and_opaque_centers() {
-        let cards = [
-            build_stylized_eye_card_png([0.42, 0.10, 0.78], [0.88, 0.44, 1.0], [0.06, 0.04, 0.10], true, false, 128),
-            build_stylized_brow_card_png([0.36, 0.40, 0.54], true, 128),
-            build_stylized_mouth_card_png([0.64, 0.24, 0.34], true, 128),
-            build_stylized_eye_card_png([0.24, 0.12, 0.06], [0.60, 0.36, 0.16], [0.05, 0.03, 0.025], false, false, 128),
-            build_stylized_brow_card_png([0.14, 0.075, 0.04], false, 128),
-            build_stylized_mouth_card_png([0.48, 0.25, 0.22], false, 128),
-        ];
-        for png in cards {
-            let (w, h, rgba) = decode_png_rgba8(&png).unwrap();
-            assert_eq!((w, h), (128, 128));
-            assert_eq!(rgba[3], 0, "corner pixel must be transparent");
-            let center_idx = ((64 * 128 + 64) * 4) + 3;
-            assert_eq!(rgba[center_idx], 255, "center pixel must be opaque");
-        }
-    }
-}

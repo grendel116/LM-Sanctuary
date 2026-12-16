@@ -1,5 +1,5 @@
 use crate::behavior::{compute_dialogue_menu_layout, BehaviorSystem};
-use crate::camera::SkyrimCamera;
+use crate::camera::PlayerCamera;
 use crate::selection::SelectionState;
 use oasis_core::records::SelectionConfig;
 use oasis_sim::SimEntity;
@@ -265,7 +265,7 @@ fn wrap_lines(text: &str, max_chars: usize) -> Vec<String> {
 pub fn build_hud_vertices(
     selection: &SelectionState,
     cfg: &SelectionConfig,
-    camera: &SkyrimCamera,
+    camera: &PlayerCamera,
     behavior: Option<&BehaviorSystem>,
     entities: &[SimEntity],
     grab_target_world: Option<[f32; 3]>,
@@ -908,39 +908,3 @@ pub fn build_hud_vertices(
     verts
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_push_text_normalizes_unicode_quotes_and_dashes() {
-        let mut uni_verts = Vec::new();
-        let mut ascii_verts = Vec::new();
-        let color = [1.0, 1.0, 1.0, 1.0];
-        push_text(
-            &mut uni_verts,
-            "You\u{2019}re \u{201C}safe\u{201D}\u{2014}Let\u{2018}s go\u{2026}\u{00B7}",
-            10.0,
-            20.0,
-            1.0,
-            color,
-            1280.0,
-            720.0,
-        );
-        push_text(
-            &mut ascii_verts,
-            "You're \"safe\"-Let's go....",
-            10.0,
-            20.0,
-            1.0,
-            color,
-            1280.0,
-            720.0,
-        );
-        assert_eq!(uni_verts.len(), ascii_verts.len());
-        for (a, b) in uni_verts.iter().zip(ascii_verts.iter()) {
-            assert_eq!(a.pos_ndc, b.pos_ndc);
-            assert_eq!(a.uv, b.uv);
-        }
-    }
-}

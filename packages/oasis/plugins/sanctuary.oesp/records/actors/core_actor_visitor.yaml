@@ -1,0 +1,24 @@
+record_type: Actor
+override: core:actor_visitor
+data:
+  body_meshes:
+    hair: meshes/actors/visitor/asym_fringe_hair.glb
+    facial_hair: meshes/actors/visitor/chevron_goatee.glb
+    eyes: meshes/actors/visitor/visitor_eyes.glb
+    brows: meshes/actors/visitor/visitor_brows.glb
+    mouth: meshes/actors/visitor/visitor_mouth.glb
+  body_parts:
+    eyes:
+      diffuse_map: textures/actors/visitor/amber_eye_d.png
+    brows:
+      pigment_rgb:
+      - 1.0
+      - 1.0
+      - 1.0
+      diffuse_map: textures/actors/visitor/visitor_brows_d.png
+    mouth:
+      pigment_rgb:
+      - 1.0
+      - 1.0
+      - 1.0
+      diffuse_map: textures/actors/visitor/visitor_mouth_d.png

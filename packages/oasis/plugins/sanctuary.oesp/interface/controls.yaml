@@ -1,0 +1,16 @@
+schema_version: 1
+bindings:
+  ready_weapon: "KeyZ"
+  tween_menu: "KeyC"
+  favorites: "KeyQ"
+  wait: "KeyT"
+  journal: "KeyJ"
+  inventory: "KeyB"
+  magic: "KeyP"
+  social: "KeyO"
+  stats: "KeyI"
+  map: "KeyM"
+  quick_1: "Digit1"
+  quick_2: "Digit2"
+  quick_3: "Digit3"
+  quick_4: "Digit4"
