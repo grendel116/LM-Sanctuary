@@ -2668,6 +2668,10 @@ dialog.classic-modal-dialog .empty-state {
 }
 
 .dm-edited-tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: 4px;
+  opacity: 0.75;
   font-size: 0.72rem;
   color: var(--shell-muted);
   font-style: italic;

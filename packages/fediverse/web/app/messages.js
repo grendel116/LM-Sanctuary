@@ -69,7 +69,7 @@ import {
   selectProgram,
   startGroupSession,
 } from '#sanctuary/queries/sanctuary.js';
-import { authStore, getAuthenticatedAccount, updateAccountTokens } from '#fediverse/state/authStore.js';
+import { authStore, getAuthenticatedAccount, syncSocialAccountsWithServer, updateAccountTokens } from '#fediverse/state/authStore.js';
 import { checkSanctuaryHealth, connectionStore } from '#sanctuary/state/connection.js';
 import { sessionStore } from '#sanctuary/state/sessionModel.js';
 import {
@@ -643,7 +643,9 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     if (edited) {
       const editedEl = doc.createElement('span');
       editedEl.className = 'dm-edited-tag';
-      editedEl.textContent = ' (edited)';
+      editedEl.textContent = '✎';
+      editedEl.title = 'Edited';
+      editedEl.setAttribute('aria-label', 'Edited');
       headerBar.appendChild(editedEl);
     }
     bubble.appendChild(headerBar);
@@ -2127,12 +2129,22 @@ export function mountMessagesScreen(containerEl, {
   async function refreshLists({ silent = false, skipBskyConvos = false } = {}) {
     if (!silent) dmLoading = true;
     try {
-      const [progsFromStore, fediAuth, bskyAuth, matrixAuth] = await Promise.all([
+      let [progsFromStore, fediAuth, bskyAuth, matrixAuth] = await Promise.all([
         getCachedProgramsDirectory().catch(() => []),
         getAuthenticatedAccount('fediverse'),
         getAuthenticatedAccount('bluesky'),
         getAuthenticatedAccount('matrix'),
       ]);
+      if (!matrixAuth && !destroyed) {
+        const synced = await syncSocialAccountsWithServer().catch(() => false);
+        if (synced && !destroyed) {
+          [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
+            getAuthenticatedAccount('fediverse'),
+            getAuthenticatedAccount('bluesky'),
+            getAuthenticatedAccount('matrix'),
+          ]);
+        }
+      }
       if (destroyed) return;
       cachedPrograms = progsFromStore;
 
