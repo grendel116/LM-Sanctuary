@@ -1748,7 +1748,7 @@ export function renderLiveToolLogs(typingBubble, toolCalls = []) {
   const harnessLabel = String(card.dataset?.harnessLabel || '').trim();
   label.textContent = harnessLabel
     ? `${harnessLabel} · ${countLabel}`
-    : `${activePhase || 'Working'}... · ${countLabel}`;
+    : `Working... · ${countLabel}`;
   if (card.dataset) card.dataset.logsCount = countLabel;
 
   const descriptors = paired.map((tool) => formatToolLogDescriptor(tool, { live: true }));
@@ -1812,20 +1812,13 @@ export function formatHarnessModelLabel(rawModel) {
 export function renderHarnessState(typingBubble, state = {}) {
   if (!typingBubble || typeof globalThis.document?.createElement !== 'function') return;
   const isError = state?.state === 'error';
-  const intentText = String(state?.intent || '').trim();
   const modelLabel = formatHarnessModelLabel(state?.model);
-  const detail = String(isError ? state?.detail || '' : modelLabel || state?.detail || '').trim();
-  if (!detail && !intentText) {
-    typingBubble.querySelector('.harness-state-entry')?.remove();
-    return;
-  }
+  const detail = String(isError ? state?.detail || '' : modelLabel).trim();
   const doc = globalThis.document;
   const { card, label, body } = ensureActivityLogsCard(doc, typingBubble);
   const phase = String(state?.phase || 'coding');
   const isPreflight = phase === 'preflight';
-  const labelText = intentText
-    ? `${isPreflight ? 'Planning' : 'Working'} — ${intentText}`
-    : (isPreflight ? 'Planning...' : 'Working...');
+  const labelText = 'Working...';
   const liveCount = String(card.dataset?.logsCount || '').trim();
   const fullLabel = liveCount ? `${labelText} · ${liveCount}` : labelText;
   if (card.dataset) card.dataset.harnessLabel = labelText;

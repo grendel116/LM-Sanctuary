@@ -257,7 +257,7 @@ test('renderHarnessState appears inside the live activity log card', () => {
     const card = bubble.querySelector('details.antigravity-logs-card');
     assert.ok(card);
     assert.equal(card.open, true);
-    assert.equal(card.querySelector('.ag-timer-text')?.textContent, 'Planning...');
+    assert.equal(card.querySelector('.ag-timer-text')?.textContent, 'Working...');
     assert.equal(
       card.querySelector('.harness-state-entry .ag-log-target')?.textContent,
       'local-model'
@@ -288,9 +288,7 @@ test('renderHarnessState appears inside the live activity log card', () => {
     );
     assert.equal(entry.querySelector('.ag-log-target')?.textContent, 'litellm.InternalServerError: Connection error.');
     renderHarnessState(bubble, { state: 'running', phase: 'coding', detail: 'Checklist complete.', model: '' });
-    const runningEntry = card.querySelector('.harness-state-entry');
-    assert.ok(runningEntry);
-    assert.equal(runningEntry.querySelector('.ag-log-target')?.textContent, 'Checklist complete.');
+    assert.equal(card.querySelector('.harness-state-entry'), null);
   } finally {
     dom.restore();
   }
@@ -754,7 +752,7 @@ test('renderLiveToolLogs renders file-type badges and single-line terminal summa
       },
     ]);
 
-    assert.equal(bubble.querySelector('.ag-timer-text')?.textContent, 'Implementing... · 3 tool calls');
+    assert.equal(bubble.querySelector('.ag-timer-text')?.textContent, 'Working... · 3 tool calls');
 
     const badges = Array.from(bubble.querySelectorAll('.ag-filetype-badge')).map((el) => el.textContent);
     assert.deepEqual(badges, ['JS', 'PY']);

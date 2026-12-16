@@ -1894,16 +1894,18 @@ class BaseProgramRunner:
             saver = getattr(self, "_save_session_to_disk", None)
             if callable(saver):
                 saver(session_id)
+            _init_local_label = str(model or _resolve_fallback_local_model() or "").strip()
+            _init_model_label = (
+                _init_local_label
+                if coding_gear == "local"
+                else str(cloud_cfg.get("model") or coding_gear or _init_local_label).strip()
+            )
             _set_session_harness_state(
                 session_id,
                 "starting",
                 phase="coding",
-                model="",
-                detail=(
-                    f"Cloud unavailable ({cloud_reason}). Running locally."
-                    if cloud_reason and transmission.routing_policy != "local_only"
-                    else "Checklist complete."
-                ),
+                model=_init_model_label,
+                detail="",
             )
         eff_directive = (
             f"{turn_directive}\n\n{shift.directive}".strip()
@@ -2099,7 +2101,7 @@ class BaseProgramRunner:
                         "starting",
                         phase="coding",
                         detail="",
-                        model="",
+                        model=str(model or _resolve_fallback_local_model() or "").strip(),
                     )
                     live_pairs.clear()
                     local_initial_messages = chat_initial_messages
@@ -5338,8 +5340,8 @@ def run_program(
             clean_session_id,
             "running",
             phase="plan" if read_only else "coding",
-            model=target_model or target_tier,
-            detail="Running task.",
+            model=init_working_model or target_model or target_tier,
+            detail="",
         )
         touched_harness_state = True
 
