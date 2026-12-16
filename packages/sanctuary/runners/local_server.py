@@ -8,7 +8,7 @@ import threading
 from shell.paths import LLAMA_BIN_DIR, LLM_MODELS_DIR
 from shell.utils import lifecycle
 from sanctuary.adapters.vram_orchestrator import serialized_gpu_operation
-from sanctuary.variables.settings import LLM_MODELS_DIR, MODELS_DIR
+from sanctuary.variables.settings import MODELS_DIR
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LLAMA_BIN_DIR = str(LLAMA_BIN_DIR)

@@ -390,7 +390,7 @@ export function openSettingsModal({
 
     const llmDesc = doc.createElement('p');
     llmDesc.className = 'option-desc';
-    llmDesc.textContent = 'Runs GGUF chat models from sanctuary/models/llm/.';
+    llmDesc.textContent = 'Runs GGUF chat models from data/sebile/models/llm/.';
 
     const llmGrp = doc.createElement('div');
     llmGrp.className = 'input-group';
