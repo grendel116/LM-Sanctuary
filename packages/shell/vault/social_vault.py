@@ -687,6 +687,136 @@ def delete_social_account(account_id: str) -> None:
             pass
 
 
+_matrix_refresh_lock = threading.Lock()
+_matrix_last_refresh_at: dict[str, float] = {}
+_matrix_bg_started = False
+
+
+def refresh_matrix_accounts(account_id: str | None = None, *, force: bool = False) -> dict:
+    """Refresh Matrix OIDC / client tokens server-side and persist rotated secrets in the vault."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    with _matrix_refresh_lock:
+        try:
+            accounts = list_social_accounts()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "refreshed": 0, "needs_reconnect": False}
+
+        now = time.time()
+        refreshed_accounts: list[dict] = []
+        needs_reconnect = False
+        last_error = ""
+
+        for item in accounts:
+            meta = dict(item.get("meta") or {})
+            secrets = dict(item.get("secrets") or {})
+            if meta.get("platform") != "matrix":
+                continue
+            aid = str(meta.get("id") or "")
+            if account_id and aid != str(account_id):
+                continue
+
+            refresh_tok = str(secrets.get("refreshToken") or "").strip()
+            if not refresh_tok:
+                if not secrets.get("accessToken"):
+                    needs_reconnect = True
+                continue
+
+            if not force and (now - _matrix_last_refresh_at.get(aid, 0.0)) < 600:
+                refreshed_accounts.append({"id": aid, "accessToken": secrets.get("accessToken", ""), "cached": True})
+                continue
+
+            token_endpoint = str(secrets.get("tokenEndpoint") or "").strip()
+            client_id = str(secrets.get("clientId") or "").strip()
+            hs_url = str(meta.get("instanceUrl") or meta.get("serviceUrl") or "").strip().rstrip("/")
+
+            try:
+                if token_endpoint and client_id:
+                    form = urllib.parse.urlencode({
+                        "grant_type": "refresh_token",
+                        "refresh_token": refresh_tok,
+                        "client_id": client_id,
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        token_endpoint,
+                        data=form,
+                        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+                        method="POST",
+                    )
+                elif hs_url:
+                    payload = json.dumps({"refresh_token": refresh_tok}).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"{hs_url}/_matrix/client/v3/refresh",
+                        data=payload,
+                        headers={"Content-Type": "application/json", "Accept": "application/json"},
+                        method="POST",
+                    )
+                else:
+                    continue
+
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    tok_data = json.loads(resp.read().decode("utf-8"))
+
+                new_access = str(tok_data.get("access_token") or "").strip()
+                new_refresh = str(tok_data.get("refresh_token") or refresh_tok).strip()
+                if not new_access:
+                    raise ValueError("Token endpoint returned no access_token")
+
+                secrets["accessToken"] = new_access
+                secrets["refreshToken"] = new_refresh
+                meta.pop("needsReconnect", None)
+                meta["updatedAt"] = int(time.time() * 1000)
+                save_social_account(aid, meta, secrets)
+                _matrix_last_refresh_at[aid] = time.time()
+                refreshed_accounts.append({"id": aid, "accessToken": new_access, "cached": False})
+            except urllib.error.HTTPError as http_err:
+                err_body = ""
+                try:
+                    err_body = http_err.read().decode("utf-8", errors="replace")
+                except Exception:
+                    pass
+                last_error = f"HTTP {http_err.code}: {err_body[:160]}"
+                if http_err.code in (400, 401, 403) and "invalid_grant" in err_body.lower():
+                    needs_reconnect = True
+                    meta["needsReconnect"] = True
+                    meta["updatedAt"] = int(time.time() * 1000)
+                    try:
+                        save_social_account(aid, meta, secrets)
+                    except Exception:
+                        pass
+            except Exception as exc:
+                last_error = str(exc)[:160]
+
+        return {
+            "ok": not needs_reconnect and (bool(refreshed_accounts) or not last_error),
+            "refreshed": len(refreshed_accounts),
+            "accounts": refreshed_accounts,
+            "needs_reconnect": needs_reconnect,
+            "error": last_error,
+        }
+
+
+def start_matrix_background_refresher() -> None:
+    """Start a daemon thread that keeps Matrix OIDC tokens refreshed while the vault is unlocked."""
+    global _matrix_bg_started
+    if _matrix_bg_started:
+        return
+    _matrix_bg_started = True
+
+    def _loop() -> None:
+        time.sleep(15)
+        while True:
+            try:
+                refresh_matrix_accounts(force=False)
+            except Exception:
+                pass
+            time.sleep(1200)
+
+    threading.Thread(target=_loop, name="matrix-token-refresher", daemon=True).start()
+
+
 def list_social_drafts() -> dict:
     cipher = _fernet()
     with closing(_connect()) as conn:

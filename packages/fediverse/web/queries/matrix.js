@@ -233,12 +233,38 @@ export async function discoverMatrixAuthMetadata(homeserverUrl) {
   return null;
 }
 
+async function tryBackendMatrixRefresh(accountId = '') {
+  try {
+    const { refreshMatrixSocialSession } = await import('#sanctuary/queries/sanctuary.js');
+    const data = await refreshMatrixSocialSession({ account_id: accountId || undefined, force: true });
+    if (data?.needs_reconnect) {
+      const err = new Error('invalid_grant: Matrix session expired and requires reconnection.');
+      err.needsReconnect = true;
+      throw err;
+    }
+    const first = Array.isArray(data?.accounts) ? data.accounts[0] : null;
+    if (first?.accessToken) {
+      return { accessToken: first.accessToken, refreshToken: '' };
+    }
+  } catch (err) {
+    if (err?.needsReconnect || /invalid_grant/i.test(String(err?.message || ''))) {
+      const reErr = new Error('invalid_grant: Matrix session expired and requires reconnection.');
+      reErr.needsReconnect = true;
+      throw reErr;
+    }
+  }
+  return null;
+}
+
 export async function refreshMatrixSession({
   homeserverUrl,
   tokenEndpoint = '',
   clientId = '',
   refreshToken = '',
+  accountId = '',
 }) {
+  const backendRefreshed = await tryBackendMatrixRefresh(accountId);
+  if (backendRefreshed?.accessToken) return backendRefreshed;
   if (!refreshToken) throw new Error('Matrix session expired and no refresh token is available.');
   if (tokenEndpoint && clientId) {
     const body = new URLSearchParams({

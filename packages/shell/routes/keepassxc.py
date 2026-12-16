@@ -726,12 +726,36 @@ def social_matrix_e2ee():
         return jsonify({"error": str(exc)}), 400
 
 
+def social_matrix_refresh():
+    if request.method == "OPTIONS":
+        return Response(status=204)
+    ok, status, msg = social_vault.verify_trusted_vault_request(request)
+    if not ok:
+        return jsonify({"error": msg}), status
+    data = request.get_json(silent=True) or {}
+    account_id = str(data.get("account_id") or data.get("accountId") or "").strip() or None
+    force = bool(data.get("force", True))
+    try:
+        res = social_vault.refresh_matrix_accounts(account_id=account_id, force=force)
+        return jsonify(res), (401 if res.get("needs_reconnect") else 200)
+    except (KeePassXCLockedError, social_vault.VaultLockedError) as exc:
+        return jsonify({"error": str(exc), "locked": True, "vault": "keepassxc"}), 503
+
+
 @keepassxc_bp.record_once
 def _register_social_matrix_e2ee_routes(setup_state) -> None:
+    social_vault.start_matrix_background_refresher()
     if "social_matrix_e2ee" not in setup_state.app.view_functions:
         setup_state.app.add_url_rule(
             "/api/social/matrix/e2ee",
             endpoint="social_matrix_e2ee",
             view_func=social_matrix_e2ee,
             methods=["GET", "PUT", "DELETE", "OPTIONS"],
+        )
+    if "social_matrix_refresh" not in setup_state.app.view_functions:
+        setup_state.app.add_url_rule(
+            "/api/social/matrix/refresh",
+            endpoint="social_matrix_refresh",
+            view_func=social_matrix_refresh,
+            methods=["POST", "OPTIONS"],
         )

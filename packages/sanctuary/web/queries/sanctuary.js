@@ -1199,3 +1199,14 @@ export function deleteMatrixE2eeState(accountId, opts = {}) {
     ...opts,
   });
 }
+
+export function refreshMatrixSocialSession(payload = {}, opts = {}) {
+  return requestNode('/api/social/matrix/refresh', {
+    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
+    method: 'POST',
+    json: payload,
+    responseType: 'json',
+    timeoutMs: 12000,
+    ...opts,
+  });
+}

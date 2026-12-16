@@ -2278,8 +2278,15 @@ export function mountMessagesScreen(containerEl, {
                 matrixPeerUsers = [];
               }
             })
-            .catch((err) => {
-              matrixLoadError = String(err?.message || err || 'unknown error').slice(0, 160);
+            .catch(async (err) => {
+              const rawMsg = String(err?.message || err || 'unknown error');
+              if (err?.needsReconnect || /invalid_grant|no refresh token is available/i.test(rawMsg)) {
+                await syncSocialAccountsWithServer().catch(() => false);
+                matrixNeedsReconnect = true;
+                matrixLoadError = '';
+              } else {
+                matrixLoadError = rawMsg.slice(0, 160);
+              }
               console.warn('[messages] Matrix sync failed', err);
             })
         );
