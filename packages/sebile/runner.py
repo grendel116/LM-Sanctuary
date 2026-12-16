@@ -1367,12 +1367,17 @@ class BaseProgramRunner:
         history: Sequence[dict],
         memory_context: str,
         active_model: str,
+        adapter: object = None,
+        sys_inst: str = "",
+        rag_context: str = "",
+        speaker_id: str | None = None,
     ) -> str:
         from sanctuary.core import program_config
 
         facts = str(technical_summary or "").strip()
         if not facts:
             return ""
+        prog_id = str(speaker_id or getattr(self, "program_id", None) or "").strip() or None
         visible = [
             message
             for message in history
@@ -1380,37 +1385,89 @@ class BaseProgramRunner:
             and message.get("role") in ("user", "program")
             and not str(message.get("id") or "").startswith(("sys_", "itm_", "tool_", "port_"))
             and str(message.get("text") or "").strip()
-        ][-4:]
-        prev_ts = next((m.get("timestamp") for m in reversed(visible[:-1]) if m.get("timestamp")), None)
-        persona = program_config.compile_runtime_instructions(
-            getattr(self, "program_id", None),
-            coding=False,
-            previous_message_ts=prev_ts,
+        ][-6:]
+        last_assistant_text = next(
+            (str(m.get("text") or "").strip() for m in reversed(visible) if m.get("role") == "program"),
+            "",
         )
-        recent = "\n\n".join(
-            f"{'USER' if item.get('role') == 'user' else 'SEBILE'}: "
-            + str(item.get("text") or "").strip()[:900]
-            for item in visible
+
+        notes_block = ""
+        try:
+            from sanctuary.tools.journals import get_coding_notes
+
+            notes = get_coding_notes(prog_id) if prog_id else []
+            if notes:
+                note_lines = [
+                    f"- ({', '.join(n.get('keyphrases') or ())}): {str(n.get('content') or '').strip()}"
+                    for n in notes[-8:]
+                    if str(n.get("content") or "").strip()
+                ]
+                if note_lines:
+                    notes_block = "\n".join(note_lines)[:2000]
+        except Exception:
+            notes_block = ""
+
+        directive_parts: list[str] = []
+        if notes_block:
+            directive_parts.append(f"CODING NOTES:\n{notes_block}")
+        directive_parts.append(f"CODING RESULT:\n{facts[:3600]}")
+        directive_parts.append(
+            "Present this completed coding result in your normal conversational voice. "
+            "Preserve all technical facts accurately without repeating your previous message."
         )
-        prompt = (
-            "Present this completed coding-run result to the user as yourself. "
-            "Use the full active persona, relationship context, and normal response formatting. "
-            "Preserve the technical facts exactly: completed work, changed files, verification, "
-            "errors, and remaining work. Do not invent work or claim success. "
-            "Do not emit tool calls, JSON, or a coding checklist.\n\n"
-            f"RELATIONSHIP/MEMORY:\n{memory_context[:2400]}\n\n"
-            f"RECENT CONVERSATION:\n{recent}\n\n"
-            f"CODING RESULT:\n{facts[:3600]}"
-        )
-        payload = {
-            "messages": [
-                {"role": "system", "content": persona},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.4,
-            "max_tokens": 900,
-            "cache_prompt": True,
-        }
+        coding_directive = "\n\n".join(directive_parts)
+
+        chat_messages: list[dict[str, Any]] | None = None
+        if adapter is not None and hasattr(adapter, "get_openai_messages"):
+            try:
+                eff_sys = str(sys_inst or "").strip() or str(
+                    self._get_system_instructions(session_id, speaker_id=speaker_id) or ""
+                ).strip()
+                adapter.speaker_id = speaker_id
+                if hasattr(adapter, "_cached_post_injection"):
+                    adapter._cached_post_injection = None
+                chat_messages = adapter.get_openai_messages(
+                    eff_sys,
+                    rag_context,
+                    memory_context=memory_context,
+                    turn_directive=coding_directive,
+                    cloud_gear=False,
+                    coding_mode=False,
+                )
+            except Exception:
+                chat_messages = None
+
+        if not chat_messages:
+            prev_ts = next((m.get("timestamp") for m in reversed(visible[:-1]) if m.get("timestamp")), None)
+            persona = program_config.compile_runtime_instructions(
+                prog_id,
+                coding=False,
+                previous_message_ts=prev_ts,
+            )
+            mem_txt = str(memory_context or "").strip()[:2400]
+            sys_content = f"{persona}\n\n{mem_txt}".strip() if mem_txt else persona
+            chat_messages = [{"role": "system", "content": sys_content}]
+            prior_turns = visible[:-1] if (visible and visible[-1].get("role") == "user") else visible
+            latest_user_text = (
+                str(visible[-1].get("text") or "").strip()
+                if (visible and visible[-1].get("role") == "user")
+                else ""
+            )
+            for item in prior_turns:
+                role = "user" if item.get("role") == "user" else "assistant"
+                txt = str(item.get("text") or "").strip()[:1200]
+                if not txt:
+                    continue
+                if chat_messages[-1]["role"] == role:
+                    chat_messages[-1]["content"] += f"\n\n{txt}"
+                else:
+                    chat_messages.append({"role": role, "content": txt})
+            final_user = f"{latest_user_text}\n\n{coding_directive}".strip() if latest_user_text else coding_directive
+            if chat_messages[-1]["role"] == "user":
+                chat_messages[-1]["content"] += f"\n\n{final_user}"
+            else:
+                chat_messages.append({"role": "user", "content": final_user})
+
         local_model = _resolve_fallback_local_model()
         if (
             not local_model
@@ -1419,14 +1476,20 @@ class BaseProgramRunner:
             and Path(active_model).suffix.lower() in (".gguf", ".bin")
         ):
             local_model = active_model
+        payload = {
+            "messages": chat_messages,
+            "temperature": 0.4,
+            "max_tokens": 900,
+            "cache_prompt": True,
+        }
         if local_model:
             payload["model"] = local_model
         _set_session_harness_state(
             session_id,
             "settling",
             phase="coding",
-            detail="Presenting result.",
-            model="",
+            detail="",
+            model=local_model or active_model or "",
         )
         try:
             response = await self._post_llm_request(
@@ -1443,7 +1506,10 @@ class BaseProgramRunner:
             rendered = str(
                 response.json()["choices"][0]["message"].get("content") or ""
             ).strip()
-            return self._sanitize_thinking_tags(rendered) or facts
+            cleaned = self._sanitize_thinking_tags(rendered) or facts
+            if last_assistant_text and cleaned.strip() == last_assistant_text.strip():
+                return facts
+            return cleaned
         except Exception as exc:
             print(
                 f"[Sebile] Final persona render unavailable ({type(exc).__name__}); "
@@ -2204,6 +2270,10 @@ class BaseProgramRunner:
                     history=history_now,
                     memory_context=memory_block,
                     active_model=model or "",
+                    adapter=adapter,
+                    sys_inst=sys_inst_val or "",
+                    rag_context=rag_context,
+                    speaker_id=speaker_id,
                 )
                 if session_id in cancelled_sessions:
                     _rollback_cancelled_turn_state()
