@@ -23,7 +23,7 @@ import {
   streamPortraitGeneration,
 } from '#sanctuary/components/PortraitGrid.js';
 import { openQuestModal } from '#sanctuary/components/QuestModal.js';
-import { showAlert } from '#shell/components/SanctuaryDialog.js';
+import { showAlert, showTextareaPrompt } from '#shell/components/SanctuaryDialog.js';
 import { promptUnlockVault } from '#shell/components/SettingsModal.js';
 import { startTurnToolMonitor } from '#sanctuary/components/ToolApprovalCard.js';
 import { openVoiceCallOverlay } from '#sanctuary/components/VoiceCallOverlay.js';
@@ -36,6 +36,7 @@ import {
   fetchModels,
   fetchRuntimeConfig,
   generateUserImpersonation,
+  regenerateImage,
   resolveSanctuaryMediaUrl,
   sendChat,
   synthesizeSpeech,
@@ -1007,6 +1008,36 @@ export function mountProgramThread(containerEl, {
       onReroll: async (msg) => {
         if (connectionStore.get().mode !== 'online') {
           showAlert('Offline', 'Cannot reroll responses while Sanctuary is offline.');
+          return;
+        }
+        const imageItems = Array.isArray(msg?.media)
+          ? msg.media.filter((item) => item && (item.type === 'image' || !item.type) && item.url)
+          : [];
+        if (msg?.role !== 'user' && imageItems.length > 0) {
+          const firstImg = imageItems[0];
+          const existingPrompt = String(
+            firstImg.prompt || firstImg.altText || msg.image_prompt || msg.prompt || ''
+          ).trim();
+          showTextareaPrompt(
+            'Edit Image Prompt',
+            'Edit the prompt below before regenerating:',
+            existingPrompt,
+            async (editedPrompt) => {
+              const finalPrompt = String(editedPrompt ?? '').trim();
+              try {
+                await regenerateImage({
+                  session_id: currentSessionId || 'default',
+                  msg_id: msg.id,
+                  old_image_url: firstImg.url,
+                  prompt: finalPrompt || undefined,
+                  speaker_id: msg.sender_id || currentProgramId || undefined,
+                });
+                await refreshSession();
+              } catch (err) {
+                showAlert('Regenerate Failed', String(err?.message || err || 'Could not regenerate image.'));
+              }
+            }
+          );
           return;
         }
         if (generating || reattachedMonitor) {
