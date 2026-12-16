@@ -4493,6 +4493,63 @@ def _format_unified_file_diff(
     return "\n".join([*header, *lines])
 
 
+def _summarize_real_edits(diff_text: str, call_log: list[dict] | None = None) -> str:
+    """Summarize actual file creations, modifications, and deletions from workspace diff & tool log."""
+    entries: list[str] = []
+    seen_paths: set[str] = set()
+    cur_file = ""
+    is_new = False
+    is_del = False
+    adds = 0
+    dels = 0
+
+    def _flush() -> None:
+        nonlocal cur_file, is_new, is_del, adds, dels
+        if not cur_file:
+            return
+        seen_paths.add(cur_file)
+        verb = "Created" if is_new else ("Deleted" if is_del else "Modified")
+        entries.append(f"{verb} {cur_file} (+{adds} -{dels})")
+        cur_file = ""
+        is_new = False
+        is_del = False
+        adds = 0
+        dels = 0
+
+    for raw_line in (diff_text or "").splitlines():
+        if raw_line.startswith("diff --git "):
+            _flush()
+            parts = raw_line.split(" b/", 1)
+            cur_file = parts[1].strip() if len(parts) == 2 else raw_line[11:].strip()
+        elif raw_line.startswith("new file mode"):
+            is_new = True
+        elif raw_line.startswith("deleted file mode"):
+            is_del = True
+        elif raw_line.startswith("+") and not raw_line.startswith("+++ "):
+            adds += 1
+        elif raw_line.startswith("-") and not raw_line.startswith("--- "):
+            dels += 1
+    _flush()
+
+    for rec in call_log or ():
+        if not isinstance(rec, dict) or not rec.get("ok"):
+            continue
+        tname = str(rec.get("name") or "")
+        if tname not in ("write_file", "apply_patch", "edit_file", "file_editor", "delete_file", "move_file"):
+            continue
+        args = rec.get("args") or {}
+        fpath = str(args.get("path") or args.get("file_path") or args.get("target_path") or "").strip()
+        if fpath and fpath not in seen_paths:
+            seen_paths.add(fpath)
+            entries.append(f"Updated {fpath}")
+
+    if not entries:
+        return "None (read-only session; no files were created or modified)."
+    shown = entries[:10]
+    extra = f" (+{len(entries) - 10} more)" if len(entries) > 10 else ""
+    return "; ".join(shown) + extra
+
+
 def _capture_workdir_diff(workdir: Path, baseline: _WorkdirBaseline) -> str:
     chunks: list[str] = []
 
@@ -5931,6 +5988,25 @@ def run_program(
                     calls_since_last_note = 0
                     checkpoint_pending_note = False
                     if tc_name == "end_coding":
+                        real_edits_summary = _summarize_real_edits(
+                            _capture_workdir_diff(resolved_workdir, baseline),
+                            tool_call_log,
+                        )
+                        try:
+                            parsed_end = json.loads(compacted)
+                            if isinstance(parsed_end, dict):
+                                parsed_end["real_edits"] = real_edits_summary
+                                compacted = json.dumps(parsed_end, ensure_ascii=False)
+                        except Exception:
+                            pass
+                        try:
+                            from sanctuary.tools.journals import compact_coding_whiteboard
+                            compact_coding_whiteboard(
+                                payload.id,
+                                extra_summary=f"Workspace edits: {real_edits_summary}",
+                            )
+                        except Exception:
+                            pass
                         for m in messages:
                             if m.get("role") == "tool" and m.get("name") == "add_coding_note":
                                 m["content"] = "[whiteboard note recorded]"
@@ -5940,8 +6016,9 @@ def run_program(
                                     if fn_obj.get("name") == "add_coding_note":
                                         fn_obj["arguments"] = "{}"
                         compacted += (
-                            "\n[Coding session finalized. Return to normal conversation and respond concisely "
-                            "to the user without listing or repeating raw coding notes.]"
+                            f"\n[Coding session finalized. Real workspace edits: {real_edits_summary} "
+                            "Accurately reflect these actual file changes (or lack of changes) in your concise, "
+                            "conversational reply to the user without repeating raw coding notes.]"
                         )
                 elif tc_name != "start_coding":
                     calls_since_last_note += 1
