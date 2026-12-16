@@ -34,6 +34,7 @@ import {
   clampSanctuarySplitPct,
   executeBrowserAgentCommand,
   hydrateBrowserStore,
+  isBrowserPopupWindow,
   isStandalonePrivateWindow,
   openBrowserTab,
   setSanctuarySplitPct,
@@ -226,13 +227,19 @@ async function handlePendingOAuthCallback() {
  */
 export function createAppShell(
   rootEl,
-  { initialTab = 'home', skipBackgroundInit = false, privateWindow = isStandalonePrivateWindow() } = {}
+  {
+    initialTab = 'home',
+    skipBackgroundInit = false,
+    privateWindow = isStandalonePrivateWindow(),
+    browserPopup = isBrowserPopupWindow(),
+  } = {}
 ) {
   const doc = globalThis.document;
   rootEl.replaceChildren();
 
   const isPrivateWindow = Boolean(privateWindow);
-  let activeTab = isPrivateWindow ? 'browser' : (TAB_TITLES[initialTab] ? initialTab : 'home');
+  const isBrowserOnlyWindow = isPrivateWindow || Boolean(browserPopup);
+  let activeTab = isBrowserOnlyWindow ? 'browser' : (TAB_TITLES[initialTab] ? initialTab : 'home');
   let feedScreenHandle = null;
   let browserScreenHandle = null;
   let oasisScreenHandle = null;
@@ -528,8 +535,8 @@ export function createAppShell(
   modalHost.className = 'compose-modal-host';
 
   shell.append(nav, centerWrap, splitResizerEl, rightDockEl, sanctuaryToggleBtn, mobileComposeBtn, modalHost);
-  if (isPrivateWindow) {
-    if (!browserStore.get().isPrivateWindow) {
+  if (isBrowserOnlyWindow) {
+    if (isPrivateWindow && !browserStore.get().isPrivateWindow) {
       browserStore.set((prev) => ({
         isPrivateWindow: true,
         tabs: prev.tabs.map((t) => ({ ...t, isPrivate: true })),
@@ -1085,7 +1092,7 @@ export function createAppShell(
       openGlobalSettingsModal();
       return;
     }
-    if (isPrivateWindow && tabId !== 'browser') {
+    if (isBrowserOnlyWindow && tabId !== 'browser') {
       return;
     }
     const targetTab = (tabId === 'user' || tabId === 'profile')
@@ -1186,7 +1193,7 @@ export function createAppShell(
   const initPromise = skipBackgroundInit
     ? Promise.resolve()
     : (async () => {
-        if (isPrivateWindow) {
+        if (isBrowserOnlyWindow) {
           await hydrateBrowserStore();
           await initSanctuaryConnection();
           resolveStartupReady?.();
@@ -1473,7 +1480,31 @@ export function createAppShell(
   doc.addEventListener('sanctuary:open-post', handleOpenPostEvent);
   doc.addEventListener('sanctuary:open-codex', handleOpenCodexEvent);
   const hostOpenInBrowser = (url, opts) => openExternalInBrowser(url, { activate: true, ...opts });
+  const hostOpenExternalPopup = (url) => {
+    const clean = String(url || '').trim();
+    if (!clean) return;
+    if (/^sanctuary:\/\//i.test(clean)) {
+      void openSanctuaryUri(clean);
+      return;
+    }
+    try {
+      const popupUrl = new URL('/', globalThis.location?.origin || 'http://127.0.0.1:5000');
+      popupUrl.searchParams.set('browserPopup', '1');
+      popupUrl.searchParams.set('popupUrl', clean);
+      const win = globalThis.open?.(
+        popupUrl.href,
+        `sanctuary_ext_${Date.now()}`,
+        'popup=yes,width=1120,height=780,resizable=yes,scrollbars=yes'
+      );
+      if (win) {
+        win.focus?.();
+        return;
+      }
+    } catch {}
+    hostOpenInBrowser(clean);
+  };
   globalThis.__sanctuaryOpenInBrowser = hostOpenInBrowser;
+  globalThis.__sanctuaryOpenExternalPopup = hostOpenExternalPopup;
   try {
     const _params = new URLSearchParams(globalThis.location?.search || '');
     const _initialExternalUrl = (_params.get('open_url') || '').trim();
@@ -1497,7 +1528,7 @@ export function createAppShell(
         browserScreenHandle?.syncViewport?.();
         return;
       }
-      if (isPrivateWindow) return;
+      if (isBrowserOnlyWindow) return;
       if (evt.action === 'toggle-bookmark') {
         ensureBrowserScreenMounted();
         void browserScreenHandle?.toggleBookmarkForTab?.(evt.tabId, {
@@ -1563,6 +1594,9 @@ export function createAppShell(
     destroy() {
       if (globalThis.__sanctuaryOpenInBrowser === hostOpenInBrowser) {
         delete globalThis.__sanctuaryOpenInBrowser;
+      }
+      if (globalThis.__sanctuaryOpenExternalPopup === hostOpenExternalPopup) {
+        delete globalThis.__sanctuaryOpenExternalPopup;
       }
       unsubBrowserHostNav();
       doc.removeEventListener('click', handleExternalLinkClick, true);

@@ -87,6 +87,14 @@ export function isStandalonePrivateWindow() {
   }
 }
 
+export function isBrowserPopupWindow() {
+  try {
+    return new URLSearchParams(globalThis.location?.search || '').get('browserPopup') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function getInitialPrivateWindowUrl(stripTrackers = true) {
   try {
     const raw = String(new URLSearchParams(globalThis.location?.search || '').get('privateUrl') || '').trim();
@@ -97,9 +105,22 @@ export function getInitialPrivateWindowUrl(stripTrackers = true) {
   }
 }
 
+export function getInitialPopupWindowUrl(stripTrackers = true) {
+  try {
+    const raw = String(new URLSearchParams(globalThis.location?.search || '').get('popupUrl') || '').trim();
+    if (!/^https?:\/\//i.test(raw)) return NEWTAB_URL;
+    return stripTrackers ? stripTrackingParams(raw) : raw;
+  } catch {
+    return NEWTAB_URL;
+  }
+}
+
 function createInitialBrowserState() {
   const privateWindow = isStandalonePrivateWindow();
-  const initialUrl = privateWindow ? getInitialPrivateWindowUrl(true) : NEWTAB_URL;
+  const popupWindow = !privateWindow && isBrowserPopupWindow();
+  const initialUrl = privateWindow
+    ? getInitialPrivateWindowUrl(true)
+    : (popupWindow ? getInitialPopupWindowUrl(true) : NEWTAB_URL);
   const firstTab = createTabRecord(initialUrl, { isPrivate: privateWindow });
   return {
     isPrivateWindow: privateWindow,

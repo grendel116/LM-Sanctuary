@@ -297,7 +297,10 @@ def _start_url_bridge(window) -> int:
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = self.rfile.read(length).decode("utf-8", "ignore").strip()
             if body:
-                js_code = f"window.__sanctuaryOpenInBrowser && window.__sanctuaryOpenInBrowser({json.dumps(body)})"
+                js_code = (
+                    f"(window.__sanctuaryOpenExternalPopup || window.__sanctuaryOpenInBrowser)"
+                    f" && (window.__sanctuaryOpenExternalPopup || window.__sanctuaryOpenInBrowser)({json.dumps(body)})"
+                )
                 def _run_js():
                     try:
                         window.evaluate_js(js_code)
@@ -366,8 +369,13 @@ def run_window():
     port = find_available_port(5000)
     from urllib.parse import quote
     server_url = f"{protocol}://127.0.0.1:{port}"
+    is_browser_popup_launch = False
     if initial_url:
-        server_url = f"{server_url}/?open_url={quote(initial_url, safe='')}"
+        if initial_url.lower().startswith(("http://", "https://")):
+            is_browser_popup_launch = True
+            server_url = f"{server_url}/?browserPopup=1&popupUrl={quote(initial_url, safe='')}"
+        else:
+            server_url = f"{server_url}/?open_url={quote(initial_url, safe='')}"
     server_proc = start_server_process(port, use_ssl)
 
     if "--webview" not in sys.argv:
@@ -384,11 +392,11 @@ def run_window():
         pass
 
     window = webview.create_window(
-        title="LM-Sanctuary",
+        title="Sanctuary Browser" if is_browser_popup_launch else "LM-Sanctuary",
         html=read_splash_html(server_url),
-        width=1320,
-        height=880,
-        min_size=(960, 640),
+        width=1120 if is_browser_popup_launch else 1320,
+        height=780 if is_browser_popup_launch else 880,
+        min_size=(760, 520) if is_browser_popup_launch else (960, 640),
         background_color=SPLASH_COLOR,
         text_select=True,
     )
