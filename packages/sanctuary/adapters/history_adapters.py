@@ -500,12 +500,18 @@ class OsHistoryAdapter:
                     if not content_text.strip():
                         continue
                 else:
-                    for tc in calls:
+                    non_sebile = [
+                        tc for tc in calls
+                        if not str(tc.get("name") or "").startswith("sebile:")
+                    ]
+                    for tc in non_sebile:
                         args_list = [
                             f"{k}={json.dumps(v, ensure_ascii=False)}" if isinstance(v, str) else f"{k}={v}"
                             for k, v in _preview_tool_args(tc.get("args") or {}).items()
                         ]
                         content_text += f"\n[{tc.get('name')}({', '.join(args_list)})]"
+                    if not content_text.strip():
+                        continue
             elif role == "assistant" and not msg_id.startswith("itm_") and msg.get("tool_calls"):
                 # Completed Sebile turns attach tool_calls directly to prgm_*/img_* messages.
                 # Preserve unemitted tool call+response summaries as <tool_context> without call-tag syntax.
@@ -519,7 +525,7 @@ class OsHistoryAdapter:
                     t_name = str(tc.get("name") or "")
                     if t_name == "finish":
                         continue
-                    if t_name.startswith("sebile:") and t_name[7:] in ("read_file","write_file","apply_patch","file_editor","run_command","search_code","oasis_engine","task_tracker","update_plan_step","spawn_subagent","list_files","grep_search","start_coding","end_coding","exit_coding"):
+                    if t_name.startswith("sebile:") and t_name[7:] in ("read_file","write_file","apply_patch","file_editor","run_command","search_code","oasis_engine","task_tracker","update_plan_step","spawn_subagent","list_files","grep_search","start_coding","end_coding","exit_coding","add_coding_note","query_coding_notes"):
                         continue
                     slot = paired.setdefault(cid or f"idx_{len(paired)}", {"name": t_name, "args": {}, "response": ""})
                     if tc.get("type") == "call":

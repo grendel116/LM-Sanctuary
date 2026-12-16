@@ -5774,12 +5774,29 @@ def run_program(
                 if not raw_step_content and not step.get("model"):
                     reason = v1_client.v1_unavailable_reason(require_coop_extensions=False) or "No /v1 response received"
                     return _finish("failed", "", error=reason)
-                check_head = (visible_content or raw_step_content)[:7].upper()
+                # Strip any leaked bracketed tool-call traces (e.g. [sebile:start_coding(...)]) from final user text
+                cleaned_final = re.sub(r"\[sebile:[a-zA-Z0-9_]+\([^\]]*\)\]", "", visible_content or raw_step_content).strip()
+                if not cleaned_final and ctx.coding_ended:
+                    if not retried_empty_visible and (payload.max_iterations <= 0 or iterations < payload.max_iterations):
+                        retried_empty_visible = True
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Your previous output contained raw tool-call syntax instead of a reply. "
+                                    "Write a concise, natural conversational response summarizing what you found or did."
+                                ),
+                            }
+                        )
+                        continue
+                    cleaned_final = str(ctx.end_coding_summary or "").strip()
+
+                check_head = (cleaned_final or raw_step_content)[:7].upper()
                 if check_head == "FAILED:":
-                    raw_err = visible_content or raw_step_content
+                    raw_err = cleaned_final or raw_step_content
                     err_detail = raw_err[7:].strip() or raw_err
-                    return _finish("failed", raw_step_content, error=err_detail)
-                return _finish("completed", raw_step_content or ctx.end_coding_summary, error=None)
+                    return _finish("failed", cleaned_final or raw_step_content, error=err_detail)
+                return _finish("completed", cleaned_final or ctx.end_coding_summary, error=None)
 
             normalized_tcs, openai_tcs = _format_openai_assistant_tool_calls(step_tcs, iterations)
             if not normalized_tcs:

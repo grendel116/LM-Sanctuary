@@ -391,9 +391,16 @@ def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str 
         recent_notes.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
 
         overflow = recent_notes[:-_WHITEBOARD_RECENT_MAX] if len(recent_notes) > _WHITEBOARD_RECENT_MAX else []
+        kept_recent = recent_notes[-_WHITEBOARD_RECENT_MAX:]
+        kept_blob = " ".join(str(e.get("content") or "").lower() for e in kept_recent)
         fold_texts = [e.get("content", "") for e in overflow if e.get("content")]
         if extra_summary and extra_summary.strip():
-            fold_texts.append(extra_summary.strip())
+            clean_extra = extra_summary.strip()
+            # Skip folding end_coding summary if its core findings are already in the kept recent notes
+            sig_words = [w for w in re.findall(r"[a-z0-9_]{4,}", clean_extra.lower()) if w not in {"task", "audit", "complete", "found", "confirmed", "leak", "leaks"}]
+            overlap = sum(1 for w in sig_words if w in kept_blob)
+            if not sig_words or (overlap / len(sig_words)) < 0.65:
+                fold_texts.append(clean_extra)
 
         if not fold_texts and not overflow:
             return summary_entry
