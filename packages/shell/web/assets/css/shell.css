@@ -3527,6 +3527,27 @@ dialog.classic-modal-dialog .modal-section-header {
   color: var(--shell-muted);
 }
 
+.list-entry-row {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.list-entry-header {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.list-entry-content {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
 .list-entry-row.quest-card {
   padding: 16px 18px;
   border-radius: 14px;
