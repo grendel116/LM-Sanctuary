@@ -5913,6 +5913,19 @@ def run_program(
                 if tc_name in ("add_coding_note", "end_coding"):
                     calls_since_last_note = 0
                     checkpoint_pending_note = False
+                    if tc_name == "end_coding":
+                        for m in messages:
+                            if m.get("role") == "tool" and m.get("name") == "add_coding_note":
+                                m["content"] = "[whiteboard note recorded]"
+                            elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                                for tc_obj in m["tool_calls"]:
+                                    fn_obj = tc_obj.get("function") or {}
+                                    if fn_obj.get("name") == "add_coding_note":
+                                        fn_obj["arguments"] = "{}"
+                        compacted += (
+                            "\n[Coding session finalized. Return to normal conversation and respond concisely "
+                            "to the user without listing or repeating raw coding notes.]"
+                        )
                 elif tc_name != "start_coding":
                     calls_since_last_note += 1
 

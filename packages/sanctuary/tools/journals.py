@@ -340,7 +340,92 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
     return []
 
 
-_CODING_NOTE_CAP = 800
+_CODING_NOTE_CAP = 400
+_WHITEBOARD_SUMMARY_CAP = 600
+_WHITEBOARD_RECENT_MAX = 2
+
+
+def _whiteboard_summary_id(prog_id: str) -> str:
+    return f"wb_summary_{_safe_journal_id(prog_id)}"
+
+
+def _is_whiteboard_summary(entry: dict, prog_id: str | None = None) -> bool:
+    eid = str(entry.get("id") or "")
+    if eid.startswith("wb_summary_"):
+        return True
+    kps = [str(k).strip().lower() for k in (entry.get("keyphrases") or ())]
+    return "whiteboard_summary" in kps
+
+
+def _merge_whiteboard_summary(existing_summary: str, additions: list[str], cap: int = _WHITEBOARD_SUMMARY_CAP) -> str:
+    lines: list[str] = []
+    seen: set[str] = set()
+    for raw in (existing_summary or "").splitlines():
+        clean = " ".join(raw.lstrip("-•* ").split()).strip()
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            lines.append(f"- {clean}")
+    for item in additions:
+        clean = " ".join(str(item or "").lstrip("-•* ").split()).strip()
+        if not clean:
+            continue
+        if len(clean) > 180:
+            clean = clean[:177].rstrip() + "..."
+        if clean.lower() not in seen:
+            seen.add(clean.lower())
+            lines.append(f"- {clean}")
+    while lines and len("\n".join(lines)) > cap:
+        lines.pop(0)
+    return "\n".join(lines)[:cap].rstrip()
+
+
+def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str = "") -> dict | None:
+    """Enforce bounded whiteboard: at most 1 rolled-up summary + 2 most recent notes."""
+    prog_id = _resolve_program(program_id)
+    with _lock:
+        vault_store.require_unlocked()
+        rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
+        entries = [_codex_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        summary_entry = next((e for e in entries if _is_whiteboard_summary(e, prog_id)), None)
+        recent_notes = [e for e in entries if not _is_whiteboard_summary(e, prog_id)]
+        recent_notes.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
+
+        overflow = recent_notes[:-_WHITEBOARD_RECENT_MAX] if len(recent_notes) > _WHITEBOARD_RECENT_MAX else []
+        fold_texts = [e.get("content", "") for e in overflow if e.get("content")]
+        if extra_summary and extra_summary.strip():
+            fold_texts.append(extra_summary.strip())
+
+        if not fold_texts and not overflow:
+            return summary_entry
+
+        merged_text = _merge_whiteboard_summary(
+            (summary_entry or {}).get("content", ""),
+            fold_texts,
+            cap=_WHITEBOARD_SUMMARY_CAP,
+        )
+        merged_kps: list[str] = ["whiteboard_summary"]
+        for src in ([summary_entry] if summary_entry else []) + overflow:
+            for k in (src.get("keyphrases") or ()):
+                kl = str(k).strip().lower()
+                if kl and kl not in merged_kps and len(merged_kps) < 8:
+                    merged_kps.append(kl)
+
+        for old_item in overflow:
+            old_codex_id = f"codex:coding_note:{_safe_journal_id(old_item.get('id'))}"
+            vault_store.delete_entry(old_codex_id)
+
+        if merged_text:
+            wb_entry = {
+                "id": _whiteboard_summary_id(prog_id),
+                "keyphrases": merged_kps,
+                "content": merged_text,
+                "timestamp": time.time(),
+            }
+            vault_store.put_entry(_coding_note_to_codex_entry(prog_id, wb_entry))
+            _invalidate_codex_cache()
+            return wb_entry
+        _invalidate_codex_cache()
+        return summary_entry
 
 
 def _coding_note_to_codex_entry(prog_id: str, item: dict) -> dict:
@@ -454,7 +539,8 @@ def add_coding_note(keyphrases_str: str, content: str, program_id: str | None = 
             pass
         vault_store.put_entry(_coding_note_to_codex_entry(prog_id, entry))
         _invalidate_codex_cache()
-        return entry
+    compact_coding_whiteboard(prog_id)
+    return entry
 
 
 def delete_coding_note(entry_id: str, program_id: str | None = None) -> bool:
@@ -477,14 +563,22 @@ def match_coding_notes(
     program_id: str | None = None,
     query_vector=None,
     *,
-    limit: int = 4,
+    limit: int = 3,
     fallback_recent: bool = False,
 ) -> list:
-    """Match coding notes by keyphrases/content tokens and semantic similarity."""
+    """Return the bounded whiteboard: 1 rolled-up summary + up to 2 recent notes."""
     pid = _resolve_program(program_id)
     entries = get_coding_notes(pid)
     if not entries:
         return []
+    summary_entries = [e for e in entries if _is_whiteboard_summary(e, pid)]
+    recent_entries = sorted(
+        [e for e in entries if not _is_whiteboard_summary(e, pid)],
+        key=lambda x: x.get("timestamp", 0),
+        reverse=True,
+    )[:_WHITEBOARD_RECENT_MAX]
+    whiteboard = summary_entries[:1] + list(reversed(recent_entries))
+    return whiteboard[:max(1, min(limit, 3))]
 
     msg_clean = str(query or "").strip().lower()
     if not msg_clean:

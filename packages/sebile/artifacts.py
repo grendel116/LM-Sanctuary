@@ -736,8 +736,8 @@ def _append_ledger(cs: dict[str, Any], entry: str) -> None:
     if ledger and ledger[-1] == clean:
         return
     ledger.append(clean)
-    if len(ledger) > 12:
-        del ledger[:-12]
+    if len(ledger) > 4:
+        del ledger[:-4]
 
 
 def extract_plan_steps(plan_md: str) -> list[dict[str, Any]]:
@@ -935,6 +935,8 @@ def format_coding_state_block(
     if not isinstance(meta, dict) and not recalled_notes:
         return ""
     cs = (meta.get("coding_state") or {}) if isinstance(meta, dict) else {}
+    if isinstance(cs, dict) and cs.get("coding_ended") and not (isinstance(meta, dict) and has_active_plan(meta)):
+        return ""
     last_turn = (meta.get("last_coding_turn") or {}) if isinstance(meta, dict) else {}
     ic = (meta.get("intent_chain") or {}) if isinstance(meta, dict) else {}
     sections: list[str] = []
@@ -973,21 +975,22 @@ def format_coding_state_block(
     ]
     note_lines: list[str] = []
     seen_note_bodies: set[str] = set()
-    for item in ledger_items[-8:]:
-        note_lines.append(f"- {item}")
-        seen_note_bodies.add(item)
-    for n in recalled_notes or ():
+    for n in (recalled_notes or ())[:3]:
         if not isinstance(n, Mapping):
             continue
         body = " ".join(str(n.get("content") or "").split()).strip()
         if not body or body in seen_note_bodies:
             continue
         seen_note_bodies.add(body)
-        kps = [str(k).strip() for k in (n.get("keyphrases") or ()) if str(k).strip()]
-        prefix = f"[{', '.join(kps[:4])}] " if kps else ""
-        note_lines.append(f"- {prefix}{body}")
+        kps = [str(k).strip().lower() for k in (n.get("keyphrases") or ()) if str(k).strip()]
+        is_wb = str(n.get("id") or "").startswith("wb_summary_") or "whiteboard_summary" in kps
+        label = "[Whiteboard Summary] " if is_wb else "[Recent Note] "
+        note_lines.append(f"- {label}{body[:420]}")
+    if not note_lines:
+        for item in ledger_items[-2:]:
+            note_lines.append(f"- {item[:180]}")
     if note_lines:
-        sections.append("## Coding Notes & Plan Ledger\n" + "\n".join(note_lines))
+        sections.append("## Coding Whiteboard (Bounded Context)\n" + "\n".join(note_lines))
 
     if isinstance(last_turn, dict) and any(
         last_turn.get(k) for k in ("objective", "latest_direction", "technical_summary", "edited_files", "read_files")

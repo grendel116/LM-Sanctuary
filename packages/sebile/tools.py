@@ -1592,7 +1592,15 @@ def _exec_end_coding(args: dict[str, Any], ctx: ToolContext) -> str:
             with lock_ctx:
                 meta = runner._get_memory_meta(sess_id)
                 cs = meta.setdefault("coding_state", {})
+                cs["coding_ended"] = True
+                if isinstance(cs.get("ledger"), list) and len(cs["ledger"]) > 2:
+                    del cs["ledger"][:-2]
                 _append_ledger(cs, f"Completed ({ctx.coding_goal or 'coding'}): {summary[:140]}")
+                try:
+                    from sanctuary.tools.journals import compact_coding_whiteboard
+                    compact_coding_whiteboard(ctx.program_id, extra_summary=summary)
+                except Exception:
+                    pass
                 if hasattr(runner, "_save_session_to_disk"):
                     runner._save_session_to_disk(sess_id)
         with _tmod.session_tool_calls_lock:
