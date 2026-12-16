@@ -570,6 +570,7 @@ def _init_git_repo(workdir: Path, initial_files: dict[str, str]) -> None:
 def test_run_program_completes_multiturn_tool_loop_with_git_diff(
     sandbox_env: dict,
     mock_v1_server,
+    monkeypatch,
 ) -> None:
     workdir: Path = sandbox_env["workdir"]
     scratch_dir: Path = sandbox_env["scratch_dir"]
@@ -734,43 +735,61 @@ def test_run_program_non_git_workdir_diff_and_compaction(
     assert "+mode=prod" in res.diff
 
 
-def test_run_program_enforces_max_iterations_and_token_budget(
+def test_run_program_unbounded_progress_and_runaway_detector(
     sandbox_env: dict,
     mock_v1_server,
 ) -> None:
     workdir: Path = sandbox_env["workdir"]
     scratch_dir: Path = sandbox_env["scratch_dir"]
-    (workdir / "data.txt").write_text("hello\n", encoding="utf-8")
+    (workdir / "data.txt").write_text("\n".join(f"line {i}" for i in range(60)) + "\n", encoding="utf-8")
 
-    # 1. max_iterations exhaustion
+    # 1. Legitimate multi-step progress (>35 turns) runs unbounded when each step reads new ranges
+    def _multi_file_script(_req: dict[str, Any], idx: int) -> dict[str, Any]:
+        if idx < 40:
+            return _sse_tool_turn(
+                [(f"step_{idx}", "read_file", {"path": "data.txt", "start_line": idx + 1, "end_line": idx + 1})],
+                usage={"total_tokens": 10},
+            )
+        return _sse_text_turn("Finished 40-step review.", usage={"total_tokens": 10})
+
+    mock_v1_server.set_handler(_multi_file_script)
+    unbounded_payload = ProgramPayload(
+        id="unbounded-worker",
+        model_tier="local",
+        allowed_tools=["read_file"],
+        max_iterations=0,
+        token_budget=100_000,
+    )
+    ok_res = run_program(
+        unbounded_payload,
+        "Inspect data.txt across 40 steps",
+        workdir,
+        base_url=mock_v1_server.base_url,
+        scratch_dir=scratch_dir,
+    )
+    assert ok_res.ok is True
+    assert ok_res.iterations == 41
+
+    # 2. Runaway identical loop is caught and stopped cleanly without needing an iteration cap
     mock_v1_server.set_handler(
         lambda _req, i: _sse_tool_turn(
             [(f"loop_{i}", "read_file", {"path": "data.txt"})],
-            content=f"step {i + 1}",
             usage={"total_tokens": 25},
         )
     )
-    iter_payload = ProgramPayload(
-        id="loop-cap",
-        model_tier="local",
-        allowed_tools=["read_file"],
-        max_iterations=2,
-        token_budget=10_000,
-    )
-    iter_res = run_program(
-        iter_payload,
+    loop_res = run_program(
+        unbounded_payload,
         "Inspect data.txt repeatedly",
         workdir,
         base_url=mock_v1_server.base_url,
         scratch_dir=scratch_dir,
     )
-    assert iter_res.ok is False
-    assert iter_res.status == "max_iterations"
-    assert iter_res.iterations == 2
-    assert len(iter_res.tool_calls) == 2
-    assert "max_iterations" in (iter_res.error or "")
+    assert loop_res.ok is False
+    assert loop_res.status == "failed"
+    assert loop_res.iterations == 5
+    assert "Runaway loop detected" in (loop_res.error or "")
 
-    # 2. token_budget exhaustion
+    # 3. token_budget exhaustion
     def _budget_script(_req: dict[str, Any], idx: int) -> dict[str, Any]:
         if idx == 0:
             return _sse_tool_turn(
@@ -787,7 +806,7 @@ def test_run_program_enforces_max_iterations_and_token_budget(
         id="budget-cap",
         model_tier="local",
         allowed_tools=["read_file"],
-        max_iterations=10,
+        max_iterations=0,
         token_budget=200,
     )
     budget_res = run_program(
@@ -1577,3 +1596,72 @@ def test_instant_cancel_kills_running_terminal_process_and_rolls_back_turn_chang
     assert target_file.read_text(encoding="utf-8") == "ORIGINAL = True\n"
     assert not (workdir / "new_turn_file.py").exists()
     assert pre_dirty.read_text(encoding="utf-8") == "KEEP_ME = 123\n"
+
+
+def test_local_pre_compaction_checkpoint_gates_to_coding_note(
+    sandbox_env: dict,
+    mock_v1_server,
+    monkeypatch,
+) -> None:
+    workdir: Path = sandbox_env["workdir"]
+    scratch_dir: Path = sandbox_env["scratch_dir"]
+    import hashlib
+    for i in range(6):
+        (workdir / f"mod_{i}.py").write_text("\n".join(f"H_{i}_{j} = \x27" + hashlib.sha256(f"{i}:{j}".encode()).hexdigest() + "\x27" for j in range(140)) + "\n", encoding="utf-8")
+
+    seen_turn_tools: list[list[str]] = []
+    saw_checkpoint_prompt = False
+    reads_done = 0
+
+    def _script(req: dict[str, Any], idx: int) -> dict[str, Any]:
+        nonlocal saw_checkpoint_prompt, reads_done
+        tool_names = [t["function"]["name"] for t in (req.get("tools") or [])]
+        seen_turn_tools.append(tool_names)
+        if any("harness compaction checkpoint" in str(m.get("content") or "") for m in req.get("messages") or []):
+            saw_checkpoint_prompt = True
+        if idx == 0:
+            return _sse_tool_turn(
+                [("s_0", "start_coding", {"goal": "Read all 6 modules and record coding notes"})],
+                usage={"total_tokens": 40},
+            )
+        if set(tool_names) == {"add_coding_note", "end_coding"}:
+            return _sse_tool_turn(
+                [(f"note_{idx}", "add_coding_note", {"keyphrases": "mod_0..mod_5", "content": "Checked modules before compaction."})],
+                usage={"total_tokens": 50},
+            )
+        if reads_done < 6:
+            r_idx = reads_done
+            reads_done += 1
+            return _sse_tool_turn(
+                [(f"r_{r_idx}", "read_file", {"path": f"mod_{r_idx}.py", "start_line": 1, "end_line": 400})],
+                usage={"total_tokens": 100},
+            )
+        if "end_coding" in tool_names:
+            return _sse_tool_turn(
+                [("e_0", "end_coding", {"summary": "Saved coding notes across all 6 modules."})],
+                usage={"total_tokens": 40},
+            )
+        return _sse_text_turn("Completed all reads with coding notes saved.", usage={"total_tokens": 40})
+
+    mock_v1_server.set_handler(_script)
+    monkeypatch.setattr("sebile.runner._resolve_working_model_and_context", lambda *a, **kw: ("mock-local-model", 16384))
+    payload = ProgramPayload(
+        id="sebile",
+        model_tier="local",
+        allowed_tools=["*"],
+        max_iterations=0,
+    )
+    res = run_program(
+        payload,
+        "Read all 6 modules and summarize",
+        workdir,
+        session_id="sess_note_checkpoint",
+        base_url=mock_v1_server.base_url,
+        scratch_dir=scratch_dir,
+        require_coding_gate=True,
+    )
+    assert res.ok is True
+    assert saw_checkpoint_prompt is True
+    assert any(set(t) == {"add_coding_note", "end_coding"} for t in seen_turn_tools)
+    assert any(tc["name"] == "add_coding_note" for tc in res.tool_calls)
+    assert "read_file" in seen_turn_tools[-2]

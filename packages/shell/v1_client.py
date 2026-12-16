@@ -435,7 +435,7 @@ def _check_quota_or_budget(resp: requests.Response, api_key: str) -> None:
     if code == 402:
         mark_quota_exhausted(api_key)
         raise V1QuotaError(f"HTTP 402: {resp.text[:240]}")
-    if code in (400, 429):
+    if code in (400, 422, 429):
         body_low = (resp.text or "").lower()
         if any(tok in body_low for tok in _LITELLM_BUDGET_TOKENS):
             mark_quota_exhausted(api_key)

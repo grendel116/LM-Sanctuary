@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 MODEL_TIERS: tuple[str, ...] = ("inherit", "local", "fast", "deep", "vision")
-DEFAULT_MAX_ITERATIONS: int = 35
+DEFAULT_MAX_ITERATIONS: int = 0
 DEFAULT_TOKEN_BUDGET: int = 0
 VALID_RUN_STATUSES: frozenset[str] = frozenset(
     {"completed", "failed", "max_iterations", "token_budget", "cancelled"}
@@ -90,7 +90,7 @@ class ProgramPayload:
         self.model_tier = _require_str(self.model_tier, "model_tier", allow_empty=False).strip()
         self.allowed_tools = _normalize_str_list(self.allowed_tools, "allowed_tools")
         self.skills = _normalize_str_list(self.skills, "skills")
-        self.max_iterations = _require_int(self.max_iterations, "max_iterations", min_value=1)
+        self.max_iterations = _require_int(self.max_iterations, "max_iterations", min_value=0)
         self.token_budget = _require_int(self.token_budget, "token_budget", min_value=0)
         if not isinstance(self.requires_worktree, bool):
             raise TypeError(

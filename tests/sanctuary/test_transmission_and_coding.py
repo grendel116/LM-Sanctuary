@@ -803,6 +803,124 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
             self.assertEqual(seen_tiers[1], "local")
             self.assertEqual(final_text, "*taps the console* Done.")
 
+    def test_cloud_to_local_shift_on_422_budget_exceeded_mid_run(self):
+        import requests
+
+        resp = requests.Response()
+        resp.status_code = 422
+        resp._content = (
+            b'{"error":{"message":"Budget has been exceeded! Team=6c5aaba6 '
+            b'Current cost: 100.05, Max budget: 100.0.","type":"budget_exceeded","code":"422"}}'
+        )
+        v1_client.clear_quota_cooldown()
+        try:
+            with self.assertRaises(v1_client.V1QuotaError):
+                v1_client._check_quota_or_budget(resp, "sk-test-422")
+            self.assertTrue(v1_client.is_quota_exhausted("sk-test-422"))
+        finally:
+            v1_client.clear_quota_cooldown()
+
+        runner, adapter = self._make_stub_runner("s_422_shift", "Fix bug in app.py")
+        seen_tiers: list[str] = []
+
+        def _fake_run(payload, task, workdir, **kwargs):
+            seen_tiers.append(payload.model_tier)
+            if payload.model_tier != "local":
+                return RunResult(
+                    status="failed",
+                    error=(
+                        'RuntimeError: POST https://inference.coop HTTP 422 '
+                        '(model=greenpt/kimi-k3.1-pro): {"error":{"message":"Budget has been exceeded! '
+                        'You can add credit packs at https://opencollective.com",'
+                        '"type":"budget_exceeded","code":"422"}}'
+                    ),
+                    tool_calls=[{"id": "tc_1", "name": "read_file", "args": {"path": "app.py"}, "output": "ok"}],
+                    program_id=payload.id,
+                )
+            return RunResult(status="completed", summary="*nods* Switched to local and fixed it.", program_id=payload.id)
+
+        v1_client.clear_quota_cooldown()
+        try:
+            with (
+                mock.patch("shell.v1_client.list_v1_models", return_value={"ok": True, "models": ["glm-5.3"]}),
+                mock.patch("shell.v1_client.get_v1_settings", return_value={
+                    "api_key": "sk-test-422",
+                    "key_unavailable_reason": "",
+                    "base_url": "https://inference.coop",
+                    "provider": "greenpt",
+                    "routing_policy": "auto",
+                    "fast_model": "gpt-oss-120b",
+                    "private_model": "gpt-oss-120b",
+                    "vision_model": "",
+                }),
+                mock.patch("sanctuary.core.program_config.is_story_mode", return_value=False),
+                mock.patch("sanctuary.core.transmission.score_utterance_pedals", return_value={"coding_intent": 0.9, "casual": 0.1}),
+                mock.patch.object(sebile_runner, "run_program", side_effect=_fake_run),
+            ):
+                final_text, all_tcs, _ = asyncio.run(
+                    runner._execute_local_llm_loop("s_422_shift", adapter, "local-llm", "", "", "Fix bug in app.py", "inv_1")
+                )
+                self.assertEqual(seen_tiers[0], "deep")
+                self.assertEqual(seen_tiers[1], "local")
+                self.assertEqual(final_text, "*nods* Switched to local and fixed it.")
+                self.assertTrue(any(tc.get("name") == "sebile:read_file" for tc in all_tcs))
+                self.assertIn("402", v1_client.v1_unavailable_reason())
+        finally:
+            v1_client.clear_quota_cooldown()
+
+    def test_local_context_compaction_and_exceed_context_recovery(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ctx_recover_"))
+        try:
+            calls: list[int] = []
+
+            def _fake_step(messages, **kwargs):
+                total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+                calls.append(total_chars)
+                if len(calls) == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": [{"id": "tc_big", "name": "read_file", "args": {"path": "big.rs"}}],
+                        "usage": {"prompt_tokens": 2000, "total_tokens": 2100},
+                    }
+                if len(calls) == 2:
+                    raise RuntimeError(
+                        'POST http://127.0.0 HTTP 400: '
+                        '{"error":{"code":400,"message":"request (19154 tokens) exceeds the available context size (16384 tokens)",'
+                        '"type":"exceed_context_size_error","n_prompt_tokens":19154,"n_ctx":16384}}'
+                    )
+                return {
+                    "content": "Recovered after compacting local context.",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 6000, "total_tokens": 6100},
+                }
+
+            payload = ProgramPayload(
+                id="sebile",
+                persona_prompt="You are Sebile.",
+                model_tier="local",
+                allowed_tools=["read_file"],
+                max_iterations=4,
+            )
+            with (
+                mock.patch("shell.v1_client.chat_completion_step", side_effect=_fake_step),
+                mock.patch.object(sebile_runner, "_resolve_working_model_and_context", return_value=("local-qwen", 16384)),
+                mock.patch.object(sebile_runner, "execute_tool", return_value={"ok": True, "output": "fn main() {}\n" * 1800}),
+            ):
+                res = sebile_runner.run_program(
+                    payload,
+                    "Inspect big.rs",
+                    tmp,
+                    session_id="ctx_recover_sess",
+                    base_url="http://127.0.0",
+                    scratch_dir=tmp / "scratch",
+                )
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.summary, "Recovered after compacting local context.")
+            self.assertEqual(len(calls), 3)
+            self.assertLess(calls[2], calls[1])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_casual_turns_are_governed_by_harness_offline(self):
         from sanctuary.core.transmission import ShiftDecision
 
