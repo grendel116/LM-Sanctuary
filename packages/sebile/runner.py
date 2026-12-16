@@ -4740,9 +4740,7 @@ def compute_sliding_context_budgets(
     keep_recent = max(3, min(10, 3 + int(span * 5)))
     per_tool_chars = max(450, min(3_200, int(450 + span * 1_950)))
     assistant_chars = max(600, min(3_600, int(600 + span * 2_400)))
-    iter_factor = max(4, min(int(max_iterations or 35), 24))
-    auto_token_budget = max(65_536, int(compaction_limit_tokens * iter_factor * 0.65))
-    effective_token_budget = int(explicit_token_budget) if int(explicit_token_budget or 0) > 0 else auto_token_budget
+    effective_token_budget = int(explicit_token_budget) if int(explicit_token_budget or 0) > 0 else 0
     return {
         "context_window_tokens": ctx,
         "compaction_limit_tokens": compaction_limit_tokens,
@@ -5560,7 +5558,7 @@ def run_program(
             eff_budget = sliding["effective_token_budget"]
             if _is_cancelled():
                 return _finish("cancelled", last_content or ctx.end_coding_summary or "Run cancelled.", error="Run cancelled")
-            if tokens_used >= eff_budget:
+            if eff_budget > 0 and tokens_used >= eff_budget:
                 budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
                 return _finish("token_budget", last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
@@ -5771,7 +5769,7 @@ def run_program(
             step_tcs = list(step.get("tool_calls") or [])
             truncated = bool(step.get("truncated_tool_call"))
 
-            if tokens_used > eff_budget:
+            if eff_budget > 0 and tokens_used > eff_budget:
                 budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
                 return _finish("token_budget", content or last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
@@ -6146,7 +6144,7 @@ def run_program(
                         tool_call_log[-1]["output"] = str(tool_call_log[-1].get("output") or "") + _notice
 
             _drain_steer_queue()
-            if tokens_used >= eff_budget:
+            if eff_budget > 0 and tokens_used >= eff_budget:
                 budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
                 return _finish("token_budget", last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
