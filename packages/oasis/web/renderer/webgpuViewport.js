@@ -2156,6 +2156,11 @@ export function mountWebGpuViewport(
           usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
         });
         device.queue.writeBuffer(ibuf, 0, evaluated.indices);
+        const prev = gpuMeshes.get(key);
+        if (prev) {
+          try { prev.vbuf.destroy?.(); } catch {}
+          try { prev.ibuf.destroy?.(); } catch {}
+        }
         gpuMeshes.set(key, {
           vbuf,
           ibuf,
@@ -2467,6 +2472,7 @@ export function mountWebGpuViewport(
           capsuleBuf,
           postUniformBuf,
           wireBuf,
+          postBg,
         ]) {
           try {
             res?.destroy?.();
@@ -2514,6 +2520,7 @@ export function mountWebGpuViewport(
             format: 'rgba16float',
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
           });
+          postBg?.destroy?.();
           postBg = device.createBindGroup({
             layout: postPipeline.getBindGroupLayout(0),
             entries: [
