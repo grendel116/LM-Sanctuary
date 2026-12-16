@@ -1035,12 +1035,6 @@ impl LoadedAssets {
                 }
             }
         }
-        self.clips
-            .entry("spell_cast_rh".to_string())
-            .or_insert_with(|| oasis_core::skeleton::SkeletonPose::build_spell_cast_clip(true));
-        self.clips
-            .entry("spell_cast_lh".to_string())
-            .or_insert_with(|| oasis_core::skeleton::SkeletonPose::build_spell_cast_clip(false));
         Ok(())
     }
 }
@@ -4623,23 +4617,10 @@ impl GameSession {
                 let right_swinging =
                     self.swing_timer_s > 0.0 && self.active_swing_hand == EquipHand::Right;
                 let has_shield_lh = self.hands.has_shield_drawn();
-                let left_ready =
-                    matches!(self.hands.left, Some(HandItem::SpellForcePulse)) && !left_swinging;
-                let right_ready =
-                    matches!(self.hands.right, Some(HandItem::SpellForcePulse)) && !right_swinging;
                 if self.hands.left.is_some() && !left_swinging && has_shield_lh {
                     if let Some(clip) = self.assets.clips.get("shield_carry") {
                         pose.blend_clip_tracks(actor_skel, clip, self.time_s, 0.95);
                     }
-                }
-                if left_ready || right_ready {
-                    pose.apply_hand_ready_pose(
-                        actor_skel,
-                        left_ready,
-                        right_ready,
-                        self.left_cast_pulse_s,
-                        self.right_cast_pulse_s,
-                    );
                 }
             }
 
@@ -4653,44 +4634,16 @@ impl GameSession {
                             self.block_weight,
                         );
                     }
-                } else {
-                    pose.apply_block_pose(
-                        actor_skel,
-                        self.block_weight,
-                        self.hands.two_handed.is_some(),
-                    );
+                } else if let Some(clip) = self.assets.clips.get("block") {
+                    pose.blend_clip_tracks(actor_skel, clip, self.time_s, self.block_weight);
                 }
             }
 
-            if is_player
-                && self.camera.is_first_person_view()
-                && !self.camera.in_dialogue()
-                && !self.hands.sheathed
-                && self.tdm.bow_aim_weight < 0.15
-            {
-                let left_drawn = self.hands.two_handed.is_some() || self.hands.left.is_some();
-                let right_drawn = self.hands.two_handed.is_some() || self.hands.right.is_some();
-                pose.apply_first_person_arm_aim(
-                    actor_skel,
-                    self.camera.pitch,
-                    left_drawn,
-                    right_drawn,
-                );
-            }
 
             if is_player && self.tdm.bow_aim_weight > 0.005 {
-                let draw_pull_01 = if self.lmb_hold_s > 0.0 {
-                    (self.lmb_hold_s / 0.65).clamp(0.0, 1.0)
-                } else {
-                    0.15
-                };
-                pose.apply_archer_draw_pose(
-                    actor_skel,
-                    self.tdm.bow_aim_weight,
-                    draw_pull_01,
-                    self.tdm.bow_aim_yaw_residual_rad,
-                    self.tdm.bow_aim_pitch_rad,
-                );
+                if let Some(clip) = self.assets.clips.get("archer_draw") {
+                    pose.blend_clip_tracks(actor_skel, clip, self.time_s, self.tdm.bow_aim_weight);
+                }
             }
             if is_player && self.player_grounded && matches!(ent.posture.as_str(), "standing" | "sneaking") {
                 apply_directional_lean(
@@ -4699,26 +4652,6 @@ impl GameSession {
                     self.tdm.lean_roll_rad,
                     self.tdm.lean_pitch_rad,
                 );
-                if self.swing_timer_s > 0.0
-                    && (self.swing_is_heavy || primary_weap.as_ref().is_some_and(|e| e.is_heavy()))
-                {
-                    let held_mass_now = self.swing_weapon_mass_kg.max(1.4);
-                    let prog = 1.0 - (self.swing_timer_s / self.tdm.swing_total_s.max(0.2));
-                    let intensity = ((held_mass_now - 1.0) / 4.5).clamp(0.45, 1.0)
-                        * if self.swing_is_heavy { 1.0 } else { 0.75 };
-                    let (csy, ccy) = self.camera.yaw.sin_cos();
-                    let wx = csy * fwd - ccy * strafe;
-                    let wz = ccy * fwd + csy * strafe;
-                    let (asy, acy) = ent.rotation_deg[1].to_radians().sin_cos();
-                    let loc_x = wx * acy - wz * asy;
-                    let loc_z = wx * asy + wz * acy;
-                    pose.apply_heavy_swing_brace(
-                        actor_skel,
-                        prog,
-                        intensity,
-                        [loc_x, loc_z],
-                    );
-                }
             }
 
             // Apply XPBD impact spring + procedural reaction behaviours (player & Sebile)
