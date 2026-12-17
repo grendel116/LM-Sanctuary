@@ -724,7 +724,7 @@ def refresh_matrix_accounts(account_id: str | None = None, *, force: bool = Fals
                     needs_reconnect = True
                 continue
 
-            if not force and (now - _matrix_last_refresh_at.get(aid, 0.0)) < 600:
+            if not force and (now - _matrix_last_refresh_at.get(aid, 0.0)) < 240:
                 refreshed_accounts.append({"id": aid, "accessToken": secrets.get("accessToken", ""), "cached": True})
                 continue
 
@@ -812,7 +812,7 @@ def start_matrix_background_refresher() -> None:
                 refresh_matrix_accounts(force=False)
             except Exception:
                 pass
-            time.sleep(1200)
+            time.sleep(240)
 
     threading.Thread(target=_loop, name="matrix-token-refresher", daemon=True).start()
 

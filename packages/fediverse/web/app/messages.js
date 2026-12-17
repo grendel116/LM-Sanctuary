@@ -3053,7 +3053,7 @@ export function mountMessagesScreen(containerEl, {
       rowsHost.appendChild(
         createOfflineNotice({
           variant: 'offline',
-          message: 'Matrix session token is missing from the vault — click Reconnect Matrix to sign in again.',
+          message: 'Matrix session expired — click Reconnect Matrix to sign in again.',
           actionLabel: 'Reconnect Matrix',
           onAction: () => onOpenAccounts?.(),
         })

@@ -447,7 +447,7 @@ test('Matrix Space hierarchy channels, room-member user fallback, and KeePassXC 
     dom.document.body.appendChild(host2);
     const screen2 = mountMessagesScreen(host2, { initialTab: 'direct' });
     await new Promise((r) => setTimeout(r, 40));
-    assert.match(host2.textContent, /Matrix session token is missing from the vault/);
+    assert.match(host2.textContent, /Matrix session expired/);
     screen2.destroy?.();
   } finally {
     globalThis.fetch = prevFetch;
