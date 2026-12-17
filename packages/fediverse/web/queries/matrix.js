@@ -473,6 +473,9 @@ export async function startMatrixOidcLogin({ homeserverInput, redirectUri }) {
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
     application_type: isHttpsRedirect ? 'web' : 'native',
+    ...(Array.isArray(authMeta.scopes_supported) && authMeta.scopes_supported.includes('offline_access')
+      ? { scope: 'openid offline_access urn:matrix:client:api:*' }
+      : {}),
   };
 
   const reg = await fetchWrapper(authMeta.registration_endpoint, {
@@ -488,7 +491,9 @@ export async function startMatrixOidcLogin({ homeserverInput, redirectUri }) {
   const { verifier, challenge } = await generatePkcePair();
   const state = randomChars(24, 'abcdefghijklmnopqrstuvwxyz0123456789');
   const deviceId = randomChars(12, MATRIX_DEVICE_CHARS);
-  const scope = `openid urn:matrix:client:api:* urn:matrix:client:device:${deviceId}`;
+  const supportedScopes = Array.isArray(authMeta.scopes_supported) && authMeta.scopes_supported.length > 0 ? authMeta.scopes_supported : null;
+  const wantOffline = !supportedScopes || supportedScopes.includes('offline_access');
+  const scope = `openid${wantOffline ? ' offline_access' : ''} urn:matrix:client:api:* urn:matrix:client:device:${deviceId}`;
 
   const authUrl = new URL(authMeta.authorization_endpoint);
   authUrl.searchParams.set('response_type', 'code');
