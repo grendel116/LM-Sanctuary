@@ -500,11 +500,14 @@ class SanctuaryAdapter:
         if eid.startswith("codex:program_card:"):
             prog_id = eid[len("codex:program_card:") :]
             card_path = os.path.join(_programs_dir(), prog_id, f"{prog_id}.json")
-            if not os.path.isfile(card_path):
-                return
-            with open(card_path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            target = raw["data"] if isinstance(raw.get("data"), dict) else raw
+            has_disk_card = os.path.isfile(card_path)
+            if has_disk_card:
+                with open(card_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                target = raw["data"] if isinstance(raw.get("data"), dict) else raw
+            else:
+                raw = {}
+                target = {}
             for field in ("name", "description", "personality", "scenario", "first_mes", "system_prompt", "post_history_instructions"):
                 if field in payload:
                     target[field] = payload[field]
@@ -528,8 +531,13 @@ class SanctuaryAdapter:
             if entry.get("title"):
                 target["name"] = str(entry["title"])
             blocks = entry.get("blocks") or []
+            if entry.get("subtitle") is not None and "personality" not in payload:
+                target["personality"] = str(entry["subtitle"])
             block_field_map = {
+                "name": "name",
                 "desc": "description",
+                "description": "description",
+                "personality": "personality",
                 "scenario": "scenario",
                 "first_mes": "first_mes",
                 "system_prompt": "system_prompt",
@@ -545,27 +553,33 @@ class SanctuaryAdapter:
                 isinstance(b, dict) and b.get("id") == "desc" for b in blocks
             ):
                 target["description"] = str(blocks[0]["text"])
-            tmp_path = f"{card_path}.tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(raw, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, card_path)
+            if has_disk_card:
+                tmp_path = f"{card_path}.tmp"
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f, indent=2, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, card_path)
+                new_updated_at = int(os.path.getmtime(card_path) * 1000)
+            else:
+                new_updated_at = int(entry.get("updated_at") or int(time.time() * 1000))
             new_payload = dict(payload)
             for field in ("name", "description", "personality", "scenario", "first_mes", "system_prompt", "post_history_instructions"):
                 if field in target:
                     new_payload[field] = target[field]
             if "story_mode" in target:
                 new_payload["story_mode"] = bool(target["story_mode"])
-            new_updated_at = int(os.path.getmtime(card_path) * 1000)
             new_title = str(target.get("name") or entry.get("title") or prog_id)
+            new_subtitle = str(target.get("personality") if "personality" in target else (entry.get("subtitle") or ""))[:160]
             if (
                 new_payload != payload
                 or entry.get("title") != new_title
+                or entry.get("subtitle") != new_subtitle
                 or int(entry.get("updated_at") or 0) != new_updated_at
             ):
                 synced = dict(entry)
                 synced["title"] = new_title
+                synced["subtitle"] = new_subtitle
                 synced["payload"] = new_payload
                 synced["updated_at"] = new_updated_at
                 try:

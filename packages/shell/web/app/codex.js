@@ -117,9 +117,18 @@ export function renderDomainDetails(container, entry, { readOnly = false, onChan
   const wrap = doc.createElement('div');
   wrap.className = 'classic-cards-stack codex-details-panel';
 
-  const payload = entry.payload && typeof entry.payload === 'object' ? { ...entry.payload } : {};
+  let currentEntry = entry;
+  let payload = entry.payload && typeof entry.payload === 'object' ? { ...entry.payload } : {};
   const commit = (patch) => {
-    const next = { ...entry, payload: { ...payload, ...patch } };
+    payload = { ...payload, ...patch };
+    const next = { ...currentEntry, payload };
+    if ('personality' in patch) {
+      next.subtitle = String(patch.personality || '').slice(0, 160);
+    }
+    if ('name' in patch && String(patch.name || '').trim()) {
+      next.title = String(patch.name).trim();
+    }
+    currentEntry = next;
     onChange?.(next);
   };
 

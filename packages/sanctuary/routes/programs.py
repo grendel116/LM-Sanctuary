@@ -1738,11 +1738,11 @@ First message hint: {first_mes or 'not specified'}
 Output a single JSON object with EXACTLY these keys:
 {{
   "description": "2-3 short paragraphs: backstory, motivations, relationships, quirks, and how they treat {{{{user}}}}. No physical appearance.",
-  "personality": "5-8 comma-separated traits, then one sentence on speech style (vocabulary, rhythm, verbal habits).",
+  "personality": "1 to 3 concise single-word trait tags only, comma-separated (e.g. \"curious, dry-witted\" or \"stoic\"). No sentences or descriptions.",
   "scenario": "2-3 sentences setting the current situation and why {{{{char}}}} and {{{{user}}}} are together.",
   "first_mes": "In-character opening, 2-4 sentences, first person, with one *italic action* and a hook {{{{user}}}} can respond to.",
   "mes_example": "Two short example exchanges in a single JSON string: <START>\\n{{{{user}}}}: ...\\n{{{{char}}}}: *action* dialogue\\n<START>\\n{{{{user}}}}: ...\\n{{{{char}}}}: *action* dialogue (each {{{{char}}}} line 1-3 sentences, no unescaped double quotes).",
-  "system_prompt": "2-3 sentence response-style directive (tone, length, what {{{{char}}}} never does).",
+  "system_prompt": "2-4 sentence response-style directive covering speech style (vocabulary, rhythm, verbal habits), tone, length, and what {{{{char}}}} never does.",
   "image_positive": "Comma-separated tags for intrinsic physical traits only: hair color/style, eye color, face/skin, body build, and simple base garments (e.g. silver hair, purple eyes, fair skin, simple tunic). Do not include weapons, armor, accessories, quality buzzwords, backgrounds, poses, or narrative items.",
   "image_negative": "Comma-separated tags for undesired physical traits and rendering artifacts (e.g. extra limbs, bad anatomy, deformed, mutated hands). Do not include story, armor, or narrative elements.",
   "main_color": "#9370db",
@@ -1861,6 +1861,22 @@ Directives:
 
         main_color = normalize_hex_color(parsed.get("main_color"))
 
+        raw_pers = str(parsed.get("personality") or personality or "Friendly").strip()
+        raw_sys = str(parsed.get("system_prompt") or "").strip()
+        pers_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", raw_pers) if s.strip()]
+        if len(pers_sentences) > 1:
+            extra_directive = " ".join(pers_sentences[1:]).strip()
+            if extra_directive and extra_directive not in raw_sys:
+                raw_sys = f"{raw_sys} {extra_directive}".strip()
+            raw_pers = pers_sentences[0].rstrip(".!?").strip()
+        pers_tags = [t.strip().strip(".") for t in raw_pers.split(",") if t.strip().strip(".")]
+        if len(pers_tags) > 3:
+            overflow_tags = ", ".join(pers_tags[3:])
+            if overflow_tags and overflow_tags not in raw_sys:
+                raw_sys = f"{raw_sys} Traits: {overflow_tags}.".strip()
+            pers_tags = pers_tags[:3]
+        clean_personality = ", ".join(pers_tags) or "Friendly"
+
         # 3. Construct the output card schema
         card = {
             "spec": "chara_card_v3",
@@ -1870,9 +1886,7 @@ Directives:
                 "description": parsed.get("description")
                 or description
                 or f"{name} is a new program.",
-                "personality": parsed.get("personality")
-                or personality
-                or "Friendly",
+                "personality": clean_personality,
                 "scenario": parsed.get("scenario")
                 or scenario
                 or "A comfortable room.",
@@ -1880,7 +1894,7 @@ Directives:
                 or first_mes
                 or f"Hello, I'm {name}.",
                 "mes_example": parsed.get("mes_example") or "",
-                "system_prompt": parsed.get("system_prompt")
+                "system_prompt": raw_sys
                 or "Speak naturally using contractions. Be warm and concise.",
                 "post_history_instructions": "",
                 "creator_notes": "",

@@ -439,8 +439,26 @@ def _apply_codex_card_overlay(card: dict[str, Any], program_id: str) -> dict[str
             card["story_mode"] = bool(payload["story_mode"])
         if "extensions" in data and isinstance(data["extensions"], Mapping):
             card["extensions"] = dict(data["extensions"])
-        if "name" in overlay and not card.get("name"):
+        if str(entry.get("title") or "").strip():
+            card["name"] = str(entry["title"]).strip()
+        elif "name" in overlay and not card.get("name"):
             card["name"] = overlay["name"]
+        if "subtitle" in entry and entry["subtitle"] is not None and "personality" not in data:
+            card["personality"] = str(entry["subtitle"])
+        block_map = {
+            "desc": "description",
+            "description": "description",
+            "personality": "personality",
+            "scenario": "scenario",
+            "first_mes": "first_mes",
+            "system_prompt": "system_prompt",
+            "post_history_instructions": "post_history_instructions",
+        }
+        for blk in entry.get("blocks") or ():
+            if isinstance(blk, Mapping) and "text" in blk:
+                bfield = block_map.get(str(blk.get("id") or ""))
+                if bfield:
+                    card[bfield] = str(blk["text"])
         if "description" in overlay and "description" not in card:
             card["description"] = overlay["description"]
         if "persona_prompt" in overlay and "system_prompt" not in card:
