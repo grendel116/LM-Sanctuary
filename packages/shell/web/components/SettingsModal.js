@@ -426,7 +426,10 @@ export function openSettingsModal({
       if (!llmSelect.value) return;
       const res = await loadNativeLlm({ model_name: llmSelect.value });
       if (res?.success) {
-        showAlert('Model Active', `Loaded '${res.active_model}' for in-process chat.`);
+        const nextModel = res.active_model || llmSelect.value;
+        emitSanctuaryEvent('sanctuary:model-changed', { model: nextModel });
+        void checkSanctuaryHealth();
+        showAlert('Model Active', `Loaded '${nextModel}' for in-process chat.`);
       }
     });
     llmGrp.append(llmLbl, llmSelect);

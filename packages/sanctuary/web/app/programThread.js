@@ -1683,6 +1683,14 @@ export function mountProgramThread(containerEl, {
       void refreshSession();
     }
   });
+  const offModelChanged = onSanctuaryEvent('sanctuary:model-changed', (e) => {
+    if (destroyed) return;
+    const nextModel = String(e?.detail?.model || '').trim();
+    if (nextModel) {
+      selectedModel = nextModel;
+    }
+    void refreshModelsAndConfig();
+  });
   const offVaultChanged = onSanctuaryEvent('sanctuary:vault-changed', (e) => {
     if (destroyed) return;
     if (e?.detail?.unlocked === false) {
@@ -1767,6 +1775,7 @@ export function mountProgramThread(containerEl, {
       unsubConn();
       unsubOutbox();
       offOnline();
+      offModelChanged();
       offVaultChanged();
       offHealth();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {

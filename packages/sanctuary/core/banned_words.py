@@ -44,6 +44,7 @@ _cached_words_mtime: float = 0.0
 _cached_words: list[str] = []
 _cached_regex: Optional[re.Pattern] = None
 _cached_token_ids: set[int] = set()
+_cached_token_model: Optional[str] = None
 
 def load_banned_words() -> list[str]:
     """Loads and caches banned words from variables/banned_words.json."""
@@ -275,17 +276,17 @@ def resolve_tokens_from_server(server_url: str, variants: set[str]) -> set[int]:
 
 def resolve_token_ids(server_url: str = None, gguf_path: str = None) -> set[int]:
     """Resolves single-token IDs for banned words."""
-    global _cached_token_ids
-    if _cached_token_ids:
-        return _cached_token_ids
-
+    global _cached_token_ids, _cached_token_model
     if not gguf_path:
         gguf_path = _find_default_gguf_path()
 
     model_key = os.path.basename(gguf_path) if gguf_path else None
+    if _cached_token_ids and _cached_token_model == model_key:
+        return _cached_token_ids
     cached_disk = _load_token_cache(model_key)
     if cached_disk:
         _cached_token_ids = cached_disk
+        _cached_token_model = model_key
         return _cached_token_ids
 
     variants = get_banned_word_variants()
@@ -301,6 +302,7 @@ def resolve_token_ids(server_url: str = None, gguf_path: str = None) -> set[int]
 
     if resolved:
         _cached_token_ids = resolved
+        _cached_token_model = model_key
         _save_token_cache(resolved, model_key)
 
     return _cached_token_ids
@@ -407,7 +409,9 @@ async def _rewrite_single_sentence(
         instructions.append(f"- Replace these words with direct synonyms: {words_str}.")
 
     if has_antithesis:
-        instructions.append("- Keep only the affirmed claim, in the sentence's own words. Drop the negated claim. Add no new words or facts.")
+        avoid_words = load_banned_words()
+        avoid_hint = f" Do not use any of these words: {', '.join(avoid_words)}." if avoid_words else ""
+        instructions.append(f"- Keep only the affirmed claim, in the sentence's own words. Drop the negated claim. Add no new words or facts.{avoid_hint}")
 
     if is_narration:
         fmt_rule = "- Write plain present-tense prose without asterisks or quotation marks."
@@ -446,6 +450,9 @@ async def _rewrite_single_sentence(
         if rewritten and rewritten.strip():
             cleaned = rewritten.strip().strip('"')
             if cleaned:
+                if banned_regex and banned_regex.search(cleaned):
+                    print(f'[REWRITE REJECTED] "{stripped}" -> "{cleaned}" (still contains banned word)', flush=True)
+                    return sentence
                 reason = _rewrite_rejection_reason(stripped, cleaned, len(found_banned), has_antithesis)
                 if reason:
                     print(f'[REWRITE REJECTED] "{stripped}" -> "{cleaned}" ({reason})', flush=True)

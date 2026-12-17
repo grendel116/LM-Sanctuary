@@ -15,6 +15,7 @@ LLAMA_BIN_DIR = str(LLAMA_BIN_DIR)
 SERVER_EXE = os.path.join(LLAMA_BIN_DIR, "llama-server.exe") if os.name == 'nt' else os.path.join(LLAMA_BIN_DIR, "llama-server")
 _proc = None
 _starting = False
+_starting_model = None
 _start_lock = threading.Lock()
 _on_status_change = None  # Callback set by app.py to broadcast SSE events
 _cached_gpu_type = None
@@ -766,15 +767,20 @@ _current_model = None
 
 @serialized_gpu_operation
 def start_local_server(model_key=None):
-    global _proc, _current_model, _starting
+    global _proc, _current_model, _starting, _starting_model
     
-    explicit_selection = bool(model_key and model_key != "local-llm")
-    if not model_key or model_key == "local-llm":
-        model_key = os.getenv("LOCAL_MODEL_NAME", "")
+    explicit_selection = bool(model_key and model_key not in ("local-llm", "local-model"))
+    if not model_key or model_key in ("local-llm", "local-model"):
+        model_key = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
+    else:
+        _persist_model_to_env(model_key)
 
     with _start_lock:
         if _starting:
-            return True, "Already starting"
+            req_base = os.path.basename(model_key).lower() if model_key else ""
+            boot_base = os.path.basename(_starting_model).lower() if _starting_model else ""
+            if not req_base or req_base == boot_base:
+                return True, "Already starting"
             
     is_online = check_local_server_status()
     model_path = resolve_model_path(model_key)
@@ -786,8 +792,6 @@ def start_local_server(model_key=None):
             _persist_model_to_env(model_key)
         if not model_path:
             return False, f"Model not found: {model_key}"
-    elif explicit_selection:
-        _persist_model_to_env(model_key)
         
     gpu_type = detect_gpu_type()
     gpu_type_file = os.path.join(LLAMA_BIN_DIR, "installed_gpu_type.txt")
@@ -917,12 +921,13 @@ def start_local_server(model_key=None):
                 
         with _start_lock:
             _starting = True
+            _starting_model = model_key
             
         if _on_status_change:
             _on_status_change()
             
         def _wait_for_server():
-            global _current_model, _starting
+            global _current_model, _starting, _starting_model
             try:
                 for _ in range(300):
                     time.sleep(1.0)
@@ -934,7 +939,9 @@ def start_local_server(model_key=None):
                         break
             finally:
                 with _start_lock:
-                    _starting = False
+                    if _starting_model == model_key:
+                        _starting = False
+                        _starting_model = None
                 if _on_status_change:
                     _on_status_change()
                     
@@ -943,15 +950,17 @@ def start_local_server(model_key=None):
     except Exception as e:
         with _start_lock:
             _starting = False
+            _starting_model = None
         return False, str(e)
 
 @serialized_gpu_operation
 def stop_local_server():
-    global _proc, _current_model, _starting, _http_session
+    global _proc, _current_model, _starting, _starting_model, _http_session
     _current_model = None
     
     with _start_lock:
         _starting = False
+        _starting_model = None
         
     if _http_session:
         try:
@@ -1003,11 +1012,12 @@ def check_local_server_status():
 
 def is_model_loaded(model_key=None) -> bool:
     """Checks if the local server is running AND serving the requested model."""
+    global _current_model
     status = check_local_server_status()
     if status is not True:
         return False
-    if not model_key or model_key == "local-llm":
-        model_key = os.getenv("LOCAL_MODEL_NAME", "")
+    if not model_key or model_key in ("local-llm", "local-model"):
+        model_key = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
 
     target_path = resolve_model_path(model_key) if model_key else None
     if not target_path:
@@ -1020,7 +1030,6 @@ def is_model_loaded(model_key=None) -> bool:
 
     target_base = os.path.basename(target_path).lower()
 
-    global _current_model
     if _current_model:
         curr_path = resolve_model_path(_current_model)
         curr_base = os.path.basename(curr_path or _current_model).lower()
@@ -1043,8 +1052,8 @@ def is_model_loaded(model_key=None) -> bool:
 
 def ensure_server_online(model_key=None, timeout=120.0) -> bool:
     """Ensures local LLM server is up, responsive, and serving the requested model."""
-    if not model_key or model_key == "local-llm":
-        model_key = os.getenv("LOCAL_MODEL_NAME", "")
+    if not model_key or model_key in ("local-llm", "local-model"):
+        model_key = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
 
     if is_model_loaded(model_key):
         return True
