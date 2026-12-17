@@ -233,18 +233,21 @@ export async function discoverMatrixAuthMetadata(homeserverUrl) {
   return null;
 }
 
-async function tryBackendMatrixRefresh(accountId = '') {
+const _inflightMatrixRefreshes = new Map();
+
+async function tryBackendMatrixRefresh(accountId = '', { force = true } = {}) {
   try {
     const { refreshMatrixSocialSession } = await import('#sanctuary/queries/sanctuary.js');
-    const data = await refreshMatrixSocialSession({ account_id: accountId || undefined, force: true });
+    const data = await refreshMatrixSocialSession({ account_id: accountId || undefined, force });
     if (data?.needs_reconnect) {
       const err = new Error('invalid_grant: Matrix session expired and requires reconnection.');
       err.needsReconnect = true;
       throw err;
     }
-    const first = Array.isArray(data?.accounts) ? data.accounts[0] : null;
-    if (first?.accessToken) {
-      return { accessToken: first.accessToken, refreshToken: '' };
+    const list = Array.isArray(data?.accounts) ? data.accounts : [];
+    const matched = (accountId ? list.find((a) => String(a?.id || '') === String(accountId)) : null) || list[0] || null;
+    if (matched?.accessToken) {
+      return { accessToken: matched.accessToken, backendManaged: true };
     }
   } catch (err) {
     if (err?.needsReconnect || /invalid_grant/i.test(String(err?.message || ''))) {
@@ -262,9 +265,15 @@ export async function refreshMatrixSession({
   clientId = '',
   refreshToken = '',
   accountId = '',
+  staleAccessToken = '',
 }) {
-  const backendRefreshed = await tryBackendMatrixRefresh(accountId);
-  if (backendRefreshed?.accessToken) return backendRefreshed;
+  const dedupeKey = String(accountId || `${cleanBaseUrl(homeserverUrl)}|${clientId}|${refreshToken.slice(0, 12)}`);
+  if (_inflightMatrixRefreshes.has(dedupeKey)) return _inflightMatrixRefreshes.get(dedupeKey);
+  const run = (async () => {
+    const cachedBackend = await tryBackendMatrixRefresh(accountId, { force: false });
+    if (cachedBackend?.accessToken && (!staleAccessToken || cachedBackend.accessToken !== staleAccessToken)) return cachedBackend;
+    const backendRefreshed = await tryBackendMatrixRefresh(accountId, { force: true });
+    if (backendRefreshed?.accessToken) return backendRefreshed;
   if (!refreshToken) throw new Error('Matrix session expired and no refresh token is available.');
   if (tokenEndpoint && clientId) {
     const body = new URLSearchParams({
@@ -295,6 +304,9 @@ export async function refreshMatrixSession({
     accessToken: tok.access_token,
     refreshToken: tok.refresh_token || refreshToken,
   };
+  })().finally(() => { _inflightMatrixRefreshes.delete(dedupeKey); });
+  _inflightMatrixRefreshes.set(dedupeKey, run);
+  return run;
 }
 
 function parseMatrixRetryAfterMs(err) {
@@ -394,13 +406,14 @@ export async function matrixAuthedRequest(path, {
   try {
     return await attempt(accessToken);
   } catch (err) {
-    const isExpired = err?.status === 401 || /M_UNKNOWN_TOKEN/i.test(String(err?.message || ''));
-    if (!isExpired || !refreshToken) throw err;
+    const isExpired = err?.status === 401 || /M_UNKNOWN_TOKEN|Token is not active/i.test(String(err?.message || ''));
+    if (!isExpired) throw err;
     const refreshed = await refreshMatrixSession({
       homeserverUrl: base,
       tokenEndpoint,
       clientId,
       refreshToken,
+      staleAccessToken: accessToken,
     });
     await onSessionRefreshed?.(refreshed);
     return attempt(refreshed.accessToken);

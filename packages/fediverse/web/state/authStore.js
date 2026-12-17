@@ -437,7 +437,10 @@ export async function getAuthenticatedAccount(platform, accountId = null) {
 }
 
 export async function updateAccountTokens(accountId, tokenPatch) {
-  const { didDoc: _didDoc, ...cleanPatch } = tokenPatch || {};
+  const { didDoc: _didDoc, ...rawPatch } = tokenPatch || {};
+  const cleanPatch = { ...rawPatch };
+  if ('refreshToken' in cleanPatch && !String(cleanPatch.refreshToken || '').trim()) delete cleanPatch.refreshToken;
+  if ('refreshJwt' in cleanPatch && !String(cleanPatch.refreshJwt || '').trim()) delete cleanPatch.refreshJwt;
   const current = (await loadAccountSecrets(accountId)) || {};
   const merged = { ...current, ...cleanPatch };
   const serverOnlySecrets = keepassVaultMode || !canPersistVaultSecretsLocally();
