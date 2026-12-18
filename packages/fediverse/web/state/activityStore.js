@@ -5,7 +5,6 @@ import {
   fetchUnifiedNotifications,
   markUnifiedNotificationsSeen,
 } from '#fediverse/queries/socialClient.js';
-import { getService } from '#shell/kernel/moduleRegistry.js';
 import { kvGet, kvSet } from '#shell/storage/nativeStore.js';
 import { authStore } from '#fediverse/state/authStore.js';
 import { feedStore, hydrateCachedFilters, hydrateCachedModeration } from '#fediverse/state/feedStore.js';
@@ -26,14 +25,12 @@ const KIND_NORMALIZE = {
   follow_request: 'follow',
   poll: 'poll',
   status: 'status',
-  email: 'email',
   matrix_dm: 'message',
 };
 
 const PROTO_PRIORITY = {
   mastodon: 0,
-  email: 1,
-  matrix: 2,
+  matrix: 1,
 };
 
 function createInitialActivityState() {
@@ -394,7 +391,6 @@ export function computeActivityTotals(items = []) {
   let unlinkedReposts = 0;
   let unlinkedComments = 0;
   let follows = 0;
-  let mail = 0;
   const byPlatform = {
     mastodon: { likes: 0, reposts: 0, comments: 0 },
   };
@@ -404,10 +400,6 @@ export function computeActivityTotals(items = []) {
     if (!it || typeof it !== 'object') continue;
     const nm = it._meta?.notification || {};
     const kind = normalizeNotificationKind(nm.type || it.type);
-    if (kind === 'email') {
-      mail += 1;
-      continue;
-    }
     if (kind === 'follow') {
       follows += 1;
       continue;
@@ -489,7 +481,7 @@ export function computeActivityTotals(items = []) {
     comments += Math.max(b.reportedReplies, bdC, b.notifComments);
   }
 
-  return { likes, reposts, comments, follows, mail, byPlatform };
+  return { likes, reposts, comments, follows, byPlatform };
 }
 
 export function isActivityGroupUnread(group, state = activityStore.get()) {
@@ -517,7 +509,7 @@ export async function hydrateActivityStore() {
       if (!it) return false;
       const proto = String(it.protocol || '').toLowerCase();
       const id = String(it.id || '');
-      return proto !== 'threads' && proto !== 'bluesky' && !id.startsWith('threads:') && !id.startsWith('bluesky:');
+      return proto !== 'threads' && proto !== 'bluesky' && proto !== 'email' && !id.startsWith('threads:') && !id.startsWith('bluesky:') && !id.startsWith('email:');
     });
   const cur = activityStore.get();
   const nextItems = cur.items.length > 0 ? cur.items : cachedItems;
@@ -575,8 +567,7 @@ export async function refreshActivityNotifications({
     await hydrateActivityStore();
   }
   const hasAccounts = (authStore.get().accounts || []).length > 0;
-  const mailSvc = getService('messages.mail', null);
-  if (!hasAccounts && !mailSvc?.fetchMessagesAlerts) {
+  if (!hasAccounts) {
     activityStore.set({ items: [], warnings: [], loading: false, error: null, hasUnread: false });
     return { items: [], warnings: [] };
   }
@@ -586,57 +577,15 @@ export async function refreshActivityNotifications({
   }
   try {
     await Promise.allSettled([hydrateCachedModeration(), hydrateCachedFilters()]);
-    const [fediRes, mailAlertsRes] = await Promise.all([
-      hasAccounts
-        ? fetchUnifiedNotifications({ limit, forceRefresh })
-        : Promise.resolve({ items: [], warnings: [] }),
-      typeof mailSvc?.fetchMessagesAlerts === 'function'
-        ? mailSvc.fetchMessagesAlerts({ sync: Boolean(forceRefresh && !background), limit: 15 }).catch(() => ({ alerts: [] }))
-        : Promise.resolve({ alerts: [] }),
-    ]);
+    const fediRes = await fetchUnifiedNotifications({ limit, forceRefresh });
     const rawItems = Array.isArray(fediRes?.items) ? fediRes.items : [];
     const warnings = Array.isArray(fediRes?.warnings) ? fediRes.warnings : [];
-    const mailItems = (Array.isArray(mailAlertsRes?.alerts) ? mailAlertsRes.alerts : []).map((al) => {
-      const fromName = al.from?.name || al.from?.email || 'Sender';
-      const fromEmail = al.from?.email || '';
-      const subj = al.subject || '(No subject)';
-      const snippet = al.snippet ? `${subj} — ${al.snippet}` : subj;
-      return {
-        id: String(al.id || `email:alert:${al.threadId}`),
-        protocol: 'email',
-        content_text: snippet,
-        date_published: al.date || new Date(Number(al.timestampMs || Date.now())).toISOString(),
-        author: {
-          id: fromEmail || fromName,
-          name: fromName,
-          handle: fromEmail,
-          avatar_url: '',
-        },
-        _meta: {
-          notification: {
-            type: 'email',
-            notifId: String(al.id || `email:alert:${al.threadId}`),
-            threadId: String(al.threadId || ''),
-            folder: String(al.folder || 'INBOX'),
-            subject: subj,
-            actor: {
-              id: fromEmail || fromName,
-              name: fromName,
-              handle: fromEmail,
-            },
-          },
-        },
-      };
-    });
 
     const feedState = feedStore.get();
-    const filteredFedi = applyKeywordFilters(
+    const filtered = applyKeywordFilters(
       rawItems,
       feedState.filters || [],
       feedState.moderatedActors || []
-    );
-    const filtered = [...filteredFedi, ...mailItems].sort(
-      (a, b) => parseItemTimeMs(b) - parseItemTimeMs(a)
     );
     const state = activityStore.get();
     if (markSeen) {

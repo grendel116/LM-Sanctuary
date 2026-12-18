@@ -10,7 +10,6 @@ function createInitialVaultState() {
     status: null,
     authStatus: null,
     vaultId: '',
-    primaryEmail: '',
     displayName: '',
   };
 }
@@ -99,13 +98,11 @@ export function setVaultStatusSnapshot(status) {
     status,
     vaultLocked: locked,
   };
-  if (typeof status.signedIn === 'boolean' || 'vaultIdHint' in status || 'emailHint' in status || 'identity' in status) {
+  if (typeof status.signedIn === 'boolean' || 'vaultIdHint' in status || 'identity' in status) {
     patch.authStatus = status;
     const vaultId = String(status.identity?.vaultId || status.vaultIdHint || '').trim();
-    const identityEmail = String(status.identity?.email || status.emailHint || '').trim();
     const identityName = String(status.identity?.displayName || status.displayNameHint || '').trim();
     if (vaultId) patch.vaultId = vaultId;
-    if (identityEmail) patch.primaryEmail = identityEmail;
     if (identityName) patch.displayName = identityName;
   }
   vaultStore.set(patch);

@@ -45,42 +45,39 @@ def _auth_hint_path() -> Path:
 
 
 def read_auth_hint() -> dict[str, str]:
-    """Read ONLY the non-secret sign-in display hint (displayName, vaultId, optional email)."""
+    """Read ONLY the non-secret sign-in display hint (displayName, vaultId)."""
     path = _auth_hint_path()
     if not path.is_file():
-        return {"displayName": "", "vaultId": "", "email": ""}
+        return {"displayName": "", "vaultId": ""}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            return {"displayName": "", "vaultId": "", "email": ""}
+            return {"displayName": "", "vaultId": ""}
         return {
             "displayName": str(raw.get("displayName") or "").strip()[:120],
             "vaultId": str(raw.get("vaultId") or "").strip()[:64],
-            "email": str(raw.get("email") or "").strip().lower(),
         }
     except Exception:
-        return {"displayName": "", "vaultId": "", "email": ""}
+        return {"displayName": "", "vaultId": ""}
 
 
-def write_auth_hint(*, display_name: str = "", vault_id: str = "", email: str = "") -> dict[str, str]:
+def write_auth_hint(*, display_name: str = "", vault_id: str = "") -> dict[str, str]:
     """Persist ONLY non-secret UI display metadata (never passwords, tokens, or private keys)."""
     existing = read_auth_hint()
     clean_display = str(display_name if display_name != "" else existing.get("displayName", "")).strip()[:120]
     clean_vault_id = str(vault_id if vault_id != "" else existing.get("vaultId", "")).strip()[:64]
-    clean_email = str(email if email != "" else existing.get("email", "")).strip().lower()
     path = _auth_hint_path()
 
-    if not clean_display and not clean_vault_id and not clean_email:
+    if not clean_display and not clean_vault_id:
         try:
             path.unlink(missing_ok=True)
         except OSError:
             pass
-        return {"displayName": "", "vaultId": "", "email": ""}
+        return {"displayName": "", "vaultId": ""}
 
     payload = {
         "displayName": clean_display,
         "vaultId": clean_vault_id,
-        "email": clean_email,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
@@ -116,18 +113,13 @@ def _generate_vault_keypair() -> dict[str, str]:
 def _public_identity_view(stored: dict[str, Any]) -> dict[str, Any]:
     """Return ONLY safe public identity fields (never expose privateKey over HTTP)."""
     vault_id = str(stored.get("vaultId") or "").strip()
-    email = str(stored.get("email") or "").strip().lower()
-    display_name = str(stored.get("displayName") or "").strip() or (
-        email.split("@", 1)[0] if "@" in email else "Sanctuary"
-    )
+    display_name = str(stored.get("displayName") or "").strip() or "Sanctuary"
     return {
-        "anchored": bool(vault_id or email),
+        "anchored": bool(vault_id),
         "vaultId": vault_id,
         "publicKey": str(stored.get("publicKey") or ""),
         "displayName": display_name,
-        "email": email,
-        "emailAccountId": str(stored.get("emailAccountId") or ""),
-        "provider": str(stored.get("provider") or "vault"),
+        "provider": "vault",
         "createdAt": int(stored.get("createdAt") or 0),
         "updatedAt": int(stored.get("updatedAt") or 0),
     }
@@ -177,7 +169,6 @@ def ensure_vault_identity(*, display_name: str = "") -> dict[str, Any]:
     write_auth_hint(
         display_name=pub["displayName"],
         vault_id=pub["vaultId"],
-        email=pub["email"],
     )
     return pub
 
@@ -205,12 +196,10 @@ def _auth_status_payload() -> dict[str, Any]:
         if (
             identity.get("displayName") != hint.get("displayName")
             or identity.get("vaultId") != hint.get("vaultId")
-            or identity.get("email") != hint.get("email")
         ):
             hint = write_auth_hint(
                 display_name=identity.get("displayName", ""),
                 vault_id=identity.get("vaultId", ""),
-                email=identity.get("email", ""),
             )
 
     return {
@@ -219,7 +208,6 @@ def _auth_status_payload() -> dict[str, Any]:
         "signedIn": bool(initialized and unlocked),
         "vaultIdHint": hint.get("vaultId", ""),
         "displayNameHint": hint.get("displayName", ""),
-        "emailHint": hint.get("email", ""),
         "vaultMode": vault.get("vault_mode", "local"),
         "staleEncryptedFiles": vault.get("stale_encrypted_files") or [],
         "identity": identity if unlocked else None,

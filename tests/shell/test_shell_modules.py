@@ -22,7 +22,6 @@ def test_repo_wide_python_module_boundaries() -> None:
         "shell": set(),
         "browser": set(),
         "fediverse": set(),
-        "messages": set(),
         "oasis": set(),
         "sanctuary": {"sebile"},
         "sebile": {"sanctuary"},
@@ -75,11 +74,11 @@ def test_discover_all_backend_modules_orders_dependencies() -> None:
     kernel = ShellKernel()
     manifests = kernel.discover(PACKAGES_DIR)
     ids = [m.id for m in manifests]
-    assert set(ids) == {"browser", "fediverse", "messages", "oasis", "sanctuary", "sebile"}
+    assert set(ids) == {"browser", "fediverse", "oasis", "sanctuary", "sebile"}
     assert ids.index("sebile") < ids.index("sanctuary")
     payload = kernel.list_modules_payload()
-    assert len(payload["modules"]) == 6
-    assert "identity.anchor" in payload["capabilities"]
+    assert len(payload["modules"]) == 5
+    assert "llm.start_llm" in payload["capabilities"]
     assert "oasis.default_catalog" in payload["capabilities"]
     assert "sebile.artifacts.promote" in payload["capabilities"]
     assert "vault.sync_api_keys" in payload["capabilities"]

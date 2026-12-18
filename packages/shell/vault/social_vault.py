@@ -558,15 +558,6 @@ def _init_db(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS email_cache (
-            cache_key TEXT PRIMARY KEY,
-            encrypted_payload BLOB NOT NULL,
-            updated_at INTEGER NOT NULL
-        )
-        """
-    )
 
 
 def _connect() -> sqlite3.Connection:
@@ -654,7 +645,7 @@ def save_social_account(account_id: str, meta: dict, secrets: dict) -> dict:
         raise InvalidSocialAccount("Account ID must be between 1 and 256 characters")
     if not isinstance(meta, dict) or str(meta.get("id") or "") != account_id:
         raise InvalidSocialAccount("Account metadata ID must match the requested account ID")
-    if meta.get("platform") not in {"fediverse", "mastodon", "matrix", "email"}:
+    if meta.get("platform") not in {"fediverse", "mastodon", "matrix"}:
         raise InvalidSocialAccount("Unsupported social account platform")
     if not isinstance(secrets, dict):
         raise InvalidSocialAccount("Account secrets must be an object")
@@ -1287,55 +1278,3 @@ def delete_identity_anchor() -> bool:
         with conn:
             cur = conn.execute("DELETE FROM identity_anchor WHERE anchor_id = ?", ("primary",))
     return bool(cur.rowcount and cur.rowcount > 0)
-
-
-def get_email_cache(cache_key: str) -> dict | None:
-    key = str(cache_key or "").strip()
-    if not key or len(key) > 512:
-        return None
-    _fernet()
-    with closing(_connect()) as conn:
-        row = conn.execute(
-            "SELECT encrypted_payload FROM email_cache WHERE cache_key = ?",
-            (key,),
-        ).fetchone()
-    if row is None:
-        return None
-    parsed = json.loads(decrypt_data(bytes(row["encrypted_payload"])).decode("utf-8"))
-    return parsed if isinstance(parsed, dict) else None
-
-
-def save_email_cache(cache_key: str, payload: dict) -> dict:
-    key = str(cache_key or "").strip()
-    if not key or len(key) > 512:
-        raise InvalidSocialAccount("Invalid email cache key")
-    if not isinstance(payload, dict):
-        raise InvalidSocialAccount("Email cache payload must be a JSON object")
-    saved = dict(payload)
-    updated_at = int(time.time() * 1000)
-    encrypted = encrypt_data(json.dumps(saved, ensure_ascii=False).encode("utf-8"))
-    with closing(_connect()) as conn:
-        with conn:
-            conn.execute(
-                """
-                INSERT INTO email_cache (cache_key, encrypted_payload, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(cache_key) DO UPDATE SET
-                    encrypted_payload = excluded.encrypted_payload,
-                    updated_at = excluded.updated_at
-                """,
-                (key, encrypted, updated_at),
-            )
-    return saved
-
-
-def clear_email_cache(prefix: str = "") -> int:
-    _fernet()
-    clean_prefix = str(prefix or "").strip()
-    with closing(_connect()) as conn:
-        with conn:
-            if clean_prefix:
-                cur = conn.execute("DELETE FROM email_cache WHERE cache_key LIKE ?", (f"{clean_prefix}%",))
-            else:
-                cur = conn.execute("DELETE FROM email_cache")
-    return int(cur.rowcount or 0)

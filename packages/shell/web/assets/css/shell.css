@@ -1083,6 +1083,10 @@ dialog.classic-modal-dialog {
   align-items: center;
 }
 
+.post-card-actions > .post-copy-wrap {
+  margin-inline-start: auto;
+}
+
 .post-copy-icon {
   display: flex;
   align-items: center;
@@ -9521,38 +9525,6 @@ dialog.classic-modal-dialog.oasis-ck-modal .modal-card.oasis-modal-card {
 .post-card.is-below-fold.has-open-menu,
 .post-card.is-below-fold:has(.post-more-btn[aria-expanded="true"]) {
   content-visibility: visible;
-}
-
-/* Cross-platform resonance strip */
-.post-network-resonance {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: auto;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--shell-hairline);
-  background: rgba(255, 255, 255, 0.02);
-}
-
-.post-resonance-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 0.72rem;
-  color: var(--shell-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.post-resonance-icon {
-  display: inline-flex;
-  align-items: center;
-  opacity: 0.85;
-}
-
-.post-resonance-icon svg {
-  inline-size: 11px;
-  block-size: 11px;
 }
 
 /* Profile primary handle & connected bridges strip */

@@ -76,10 +76,6 @@ function _oasisMount() {
   ensureInstalledModulesRegistered();
   return getService('oasis.mountScreen', null);
 }
-function _messagesUi() {
-  ensureInstalledModulesRegistered();
-  return getService('messages.ui', null);
-}
 
 const NEWTAB_URL = 'sanctuary://newtab';
 const MIN_SANCTUARY_SPLIT_PCT = 24;
@@ -92,10 +88,10 @@ const renderPostThreadView = (...a) => _fediUi().renderPostThreadView?.(...a) ??
 const openEditPostDialog = (...a) => _fediUi().openEditPostDialog?.(...a);
 const mountActivityScreen = (...a) => _fediUi().mountActivityScreen?.(...a) ?? NOOP_HANDLE;
 const mountFeedScreen = (...a) => _fediUi().mountFeedScreen?.(...a) ?? NOOP_HANDLE;
-const mountMessagesScreen = (...a) => (_messagesUi()?.mountMessagesScreen || _fediUi().mountMessagesScreen)?.(...a) ?? NOOP_HANDLE;
-const mountDirectMessageThread = (...a) => (_messagesUi()?.mountDirectMessageThread || _fediUi().mountDirectMessageThread)?.(...a) ?? NOOP_HANDLE;
-const getDirectConvoKey = (...a) => (_messagesUi()?.getDirectConvoKey || _fediUi().getDirectConvoKey)?.(...a) ?? '';
-const resolveDirectConversationTarget = (...a) => (_messagesUi()?.resolveDirectConversationTarget || _fediUi().resolveDirectConversationTarget)?.(...a) ?? null;
+const mountMessagesScreen = (...a) => _fediUi().mountMessagesScreen?.(...a) ?? NOOP_HANDLE;
+const mountDirectMessageThread = (...a) => _fediUi().mountDirectMessageThread?.(...a) ?? NOOP_HANDLE;
+const getDirectConvoKey = (...a) => _fediUi().getDirectConvoKey?.(...a) ?? '';
+const resolveDirectConversationTarget = (...a) => _fediUi().resolveDirectConversationTarget?.(...a) ?? null;
 const mountProfileScreen = (...a) => _fediUi().mountProfileScreen?.(...a) ?? NOOP_HANDLE;
 const mountSearchScreen = (...a) => _fediUi().mountSearchScreen?.(...a) ?? NOOP_HANDLE;
 
@@ -1271,7 +1267,7 @@ export function createAppShell(
 
   const syncRailUserTooltip = () => {
     const vs = vaultStore.get();
-    const who = String(vs.displayName || vs.primaryEmail || '').trim();
+    const who = String(vs.displayName || '').trim();
     const label = who ? `${who} · Account` : 'Account';
     railUserBtn.setAttribute('aria-label', label);
     railUserBtn.title = label;
@@ -1767,33 +1763,11 @@ export function createAppShell(
   const offOpenMessagesThread = onSanctuaryEvent('sanctuary:open-messages-thread', (ev) => {
     const payload = ev?.detail || {};
     const proto = String(payload?.protocol || '').toLowerCase();
-    if (proto === 'email') {
-      const threadId = String(payload?.threadId || '');
-      const folder = String(payload?.folder || 'INBOX');
-      if (activeTab === 'messages' && typeof activeScreenHandle?.openEmailThread === 'function') {
-        void activeScreenHandle.openEmailThread({ threadId, folder });
-        return;
-      }
-      msgNavPayload = {
-        initialTab: 'direct',
-        initialProtocol: 'email',
-        initialThreadId: threadId,
-        initialFolder: folder,
-      };
-      navigateToTab('messages');
-      return;
-    }
     if (proto === 'matrix' || proto === 'fediverse' || proto === 'mastodon') {
       if (payload?.recipient || payload?.handle || payload?.roomId) {
         void openMessageAuthor(payload.recipient || payload);
         return;
       }
-      msgNavPayload = {
-        initialTab: 'direct',
-        initialProtocol: proto === 'matrix' ? 'matrix' : 'fediverse',
-      };
-      navigateToTab('messages');
-      return;
     }
     navigateToTab('messages');
   });

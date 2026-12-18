@@ -290,6 +290,19 @@ export class MockNode extends MockDomEventTarget {
     this.childNodes = [];
   }
 
+  [Symbol.for('nodejs.util.inspect.custom')]() {
+    if (this.nodeType === 1) {
+      const tag = String(this.tagName || 'element').toLowerCase();
+      const id = this.id ? `#${this.id}` : '';
+      const cls = this.className ? `.${String(this.className).trim().split(/\s+/).slice(0, 3).join('.')}` : '';
+      return `<MockElement ${tag}${id}${cls}>`;
+    }
+    if (this.nodeType === 3) {
+      return `<MockTextNode ${JSON.stringify(String(this._text || '').slice(0, 40))}>`;
+    }
+    return `<${this.constructor?.name || 'MockNode'}>`;
+  }
+
   get firstChild() {
     return this.childNodes[0] || null;
   }
@@ -705,6 +718,10 @@ export class MockDocument extends MockDomEventTarget {
     this.body = new MockElement('body', this);
     this.documentElement.appendChild(this.body);
     this.activeElement = this.body;
+  }
+
+  [Symbol.for('nodejs.util.inspect.custom')]() {
+    return `<MockDocument title=${JSON.stringify(this.title)}>`;
   }
 
   createElement(tagName) {

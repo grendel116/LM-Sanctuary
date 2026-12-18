@@ -2184,7 +2184,8 @@ test('Liked posts never read as 0 likes across async Mastodon counter lag, dedup
         linkedIds: { mastodonStatusId: 'm_cross_1' },
       },
     });
-    assert.equal(linkedCard.querySelector('.post-resonance-chip--mastodon')?.dataset.networkTotal, '38');
+    assert.equal(linkedCard.querySelector('.post-network-resonance'), null);
+    assert.equal(linkedCard.querySelector('.post-action-repost .post-action-count')?.textContent, '36');
   } finally {
     resetAuthStoreForTests();
     resetConnectionStoreForTests();

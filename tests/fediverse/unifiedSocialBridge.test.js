@@ -4130,23 +4130,9 @@ test('PostCard renders Mastodon logo instead of protocol text with accessible la
     assert.deepEqual(resolvePostBadgeProtocols(singleMasto), ['mastodon']);
 
     const card = createPostCard(singleMasto, {});
-    assert.equal(card.querySelector('.post-protocol-badge--icons'), null, 'Top-right protocol badge should be removed in favor of bottom-right tracker');
-    const tracker = card.querySelector('.post-network-resonance');
-    assert.ok(tracker, 'PostCard must render bottom-right network tracker');
-    assert.equal(tracker.getAttribute('role'), 'group');
-    assert.equal(tracker.dataset.protocols, 'mastodon');
-
-    const chip = tracker.querySelector('.post-resonance-chip--mastodon');
-    assert.ok(chip, 'Missing mastodon resonance chip');
-    const iconEl = chip.querySelector('.post-resonance-icon');
-    assert.ok(iconEl);
-    assert.equal(iconEl.getAttribute('aria-hidden'), 'true');
-    assert.ok(
-      iconEl.innerHTML.includes('<svg') &&
-      iconEl.innerHTML.includes('aria-hidden="true"') &&
-      iconEl.innerHTML.includes('</svg>'),
-      'Missing inline SVG markup for mastodon'
-    );
+    assert.equal(card.querySelector('.post-protocol-badge--icons'), null);
+    assert.equal(card.querySelector('.post-network-resonance'), null, 'PostCard omits redundant Mastodon total counter pill');
+    assert.equal(card.querySelector('.post-resonance-chip--mastodon'), null);
   } finally {
     resetAuthStoreForTests();
     dom.restore();

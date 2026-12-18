@@ -51,13 +51,11 @@ const VERB_LABELS = {
   follow: 'followed you',
   poll: 'ended a poll',
   status: 'posted',
-  email: 'sent you an email',
   message: 'sent you a message',
 };
 
 const PROTO_DISPLAY = {
-  mastodon: 'Mastodon',
-  email: 'Email',
+  mastodon: 'ActivityPub',
   matrix: 'Matrix',
 };
 
@@ -276,9 +274,6 @@ export function mountActivityScreen(containerEl, {
       { id: 'like', label: `♥ ${totals.likes}`, aria: `${totals.likes} total likes`, title: formatPlatformTotalTitle(totals, 'likes') || 'Likes' },
       { id: 'repost', label: `↻ ${totals.reposts}`, aria: `${totals.reposts} total reposts`, title: formatPlatformTotalTitle(totals, 'reposts') || 'Reposts' },
     ];
-    if (totals.mail > 0) {
-      filters.push({ id: 'mail', label: `Mail (${totals.mail})`, title: 'New email alerts' });
-    }
     if (totals.follows > 0) {
       filters.push({ id: 'follow', label: `Follows (${totals.follows})`, title: 'Follows' });
     }
@@ -314,7 +309,6 @@ export function mountActivityScreen(containerEl, {
       if (activeFilter === 'like') return g.kind === 'like';
       if (activeFilter === 'repost') return g.kind === 'repost';
       if (activeFilter === 'comment') return g.kind === 'reply' || g.kind === 'mention' || g.kind === 'quote';
-      if (activeFilter === 'mail') return g.kind === 'email';
       if (activeFilter === 'follow') return g.kind === 'follow';
       return true;
     });
@@ -476,14 +470,6 @@ export function mountActivityScreen(containerEl, {
 
     const openThread = () => {
       const nm = primaryItem?._meta?.notification || {};
-      if (group.kind === 'email' || primaryItem?.protocol === 'email') {
-        void dispatchIntent('messages.openThread', {
-          protocol: 'email',
-          threadId: nm.threadId || '',
-          folder: nm.folder || 'INBOX',
-        });
-        return;
-      }
       if (primaryItem?.protocol === 'matrix') {
         void dispatchIntent('messages.openThread', {
           protocol: 'matrix',

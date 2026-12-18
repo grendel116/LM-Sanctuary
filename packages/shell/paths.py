@@ -15,7 +15,6 @@ SEBILE_DIR = PACKAGES_DIR / "sebile"
 SANCTUARY_DIR = PACKAGES_DIR / "sanctuary"
 BROWSER_DIR = PACKAGES_DIR / "browser"
 FEDIVERSE_DIR = PACKAGES_DIR / "fediverse"
-MESSAGES_DIR = PACKAGES_DIR / "messages"
 OASIS_DIR = PACKAGES_DIR / "oasis"
 OASIS_PLUGINS_DIR = OASIS_DIR / "plugins"
 SANCTUARY_DEFAULT_PROGRAMS_DIR = SANCTUARY_DIR / "assets" / "programs"
@@ -30,7 +29,6 @@ LLAMA_BIN_DIR = SEBILE_DATA_DIR / "llama-bin"
 LLM_MODELS_DIR = SEBILE_DATA_DIR / "models" / "llm"
 BROWSER_DATA_DIR = DATA_DIR / "browser"
 FEDIVERSE_DATA_DIR = DATA_DIR / "fediverse"
-MESSAGES_DATA_DIR = DATA_DIR / "messages"
 OASIS_DATA_DIR = DATA_DIR / "oasis"
 OASIS_USER_PLUGINS_DIR = OASIS_DATA_DIR / "plugins"
 SLM_MODELS_DIR = OASIS_DATA_DIR / "models" / "slm"
@@ -72,7 +70,7 @@ DIST_BROWSER_DIR = DIST_DIR / "browser"
 def ensure_packages_path() -> None:
     """Ensure only PACKAGES_DIR is on sys.path so package namespaces remain canonical."""
     packages_str = str(PACKAGES_DIR)
-    for forbidden in (str(SHELL_DIR), str(SEBILE_DIR), str(SANCTUARY_DIR), str(BROWSER_DIR), str(FEDIVERSE_DIR), str(MESSAGES_DIR), str(OASIS_DIR)):
+    for forbidden in (str(SHELL_DIR), str(SEBILE_DIR), str(SANCTUARY_DIR), str(BROWSER_DIR), str(FEDIVERSE_DIR), str(OASIS_DIR)):
         while forbidden in sys.path:
             sys.path.remove(forbidden)
     if packages_str not in sys.path:

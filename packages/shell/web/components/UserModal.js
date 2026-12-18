@@ -30,10 +30,6 @@ function _fediQueries() {
   ensureInstalledModulesRegistered();
   return getService('fediverse.queries', {});
 }
-function _messagesUi() {
-  ensureInstalledModulesRegistered();
-  return getService('messages.ui', null);
-}
 
 const authStore = {
   get: () => _fediAuth()?.authStore?.get?.() || FALLBACK_AUTH_STORE.get(),
@@ -70,14 +66,12 @@ export function extractActivityPubInstance(rawInput) {
 const ACCOUNTS_SVG = createUserIconSvg({ size: 18, stroke: 'var(--primary-accent)', strokeWidth: 2.2 });
 
 const DEFAULT_PROTOCOL_DESCRIPTIONS = {
-  email: 'IMAP / SMTP or self-hosted Stalwart mailbox',
   fediverse: 'Open social web (Mastodon, Pixelfed, GoToSocial, Pleroma, Akkoma…)',
   matrix: 'Encrypted rooms & direct messages',
 };
 
 function resolveProtocolAccounts(accounts, providerId) {
   const list = Array.isArray(accounts) ? accounts : [];
-  if (providerId === 'email') return list.filter((a) => a.platform === 'email');
   if (providerId === 'fediverse') return list.filter((a) => a.platform === 'fediverse' || a.platform === 'mastodon');
   return list.filter((a) => a.platform === providerId);
 }
@@ -101,7 +95,6 @@ export function mountAccountsPanel(
   let authStatus = vaultStore.get().authStatus || null;
   let authBusy = false;
   let expandedProtocolId = null;
-  let emailDrawerHandle = null;
   const missingSecretIds = new Set();
 
   async function refreshAccountCredentialPresence() {
@@ -376,33 +369,21 @@ export function mountAccountsPanel(
 
   function renderBody() {
     if (closed) return;
-    emailDrawerHandle?.destroy?.();
-    emailDrawerHandle = null;
 
     const s = authStore.get();
     const accounts = s.accounts || [];
     const retryQueue = s.retryQueue || [];
 
-    const emailAcc = accounts.find((a) => a.platform === 'email') || null;
     const vaultId = String(
       authStatus?.identity?.vaultId
       || vaultStore.get().vaultId
       || authStatus?.vaultIdHint
       || ''
     ).trim();
-    const primaryEmail = String(
-      authStatus?.identity?.email
-      || emailAcc?.email
-      || emailAcc?.acct
-      || vaultStore.get().primaryEmail
-      || authStatus?.emailHint
-      || ''
-    ).trim();
     const displayName = String(
       authStatus?.identity?.displayName
       || vaultStore.get().displayName
       || authStatus?.displayNameHint
-      || emailAcc?.displayName
       || 'Sanctuary'
     ).trim();
     const isUnlocked = authStatus ? Boolean(authStatus.unlocked) : !s.vaultLocked;
@@ -453,10 +434,7 @@ export function mountAccountsPanel(
 
     const heroSub = doc.createElement('span');
     heroSub.className = 'account-hero-email';
-    const subParts = [];
-    if (vaultId) subParts.push(vaultId);
-    if (primaryEmail) subParts.push(primaryEmail);
-    heroSub.textContent = subParts.length > 0 ? subParts.join(' · ') : 'Local encrypted vault identity';
+    heroSub.textContent = vaultId || 'Local encrypted vault identity';
     heroInfo.append(heroTitleRow, heroSub);
     heroMain.append(avatarEl, heroInfo);
 
@@ -525,11 +503,10 @@ export function mountAccountsPanel(
 
     // 2. Connected Protocols (Dynamic via moduleRegistry.getAccountProviders())
     ensureInstalledModulesRegistered();
-    const providers = getAccountProviders();
+    const providers = getAccountProviders().filter((p) => p?.id && p.id !== 'email');
     const normalizedProviders = providers.length > 0
       ? providers
       : [
-          { id: 'email', label: 'Email', order: 5 },
           { id: 'fediverse', label: 'ActivityPub', order: 10 },
           { id: 'matrix', label: 'Matrix', order: 20 },
         ];
@@ -549,9 +526,7 @@ export function mountAccountsPanel(
 
     for (const provider of normalizedProviders) {
       const pid = provider.id;
-      const label = pid === 'email'
-        ? 'Email'
-        : (pid === 'fediverse' ? 'ActivityPub' : (provider.label || pid));
+      const label = pid === 'fediverse' ? 'ActivityPub' : (provider.label || pid);
       const matched = resolveProtocolAccounts(accounts, pid);
       const isExpanded = expandedProtocolId === pid;
 
@@ -573,10 +548,7 @@ export function mountAccountsPanel(
 
       const badge = doc.createElement('span');
       const hasMissing = matched.some((a) => !s.vaultLocked && missingSecretIds.has(a.id));
-      if (pid === 'email') {
-        badge.className = `post-protocol-badge${primaryEmail ? '' : ' is-muted'}`;
-        badge.textContent = primaryEmail ? 'Connected' : 'Not connected';
-      } else if (matched.length > 0) {
+      if (matched.length > 0) {
         badge.className = 'post-protocol-badge';
         badge.textContent = hasMissing ? 'Reconnect needed' : 'Connected';
       } else {
@@ -587,12 +559,10 @@ export function mountAccountsPanel(
 
       const subtitle = doc.createElement('span');
       subtitle.className = 'classic-card-subtext';
-      if (pid === 'email') {
-        subtitle.textContent = primaryEmail || DEFAULT_PROTOCOL_DESCRIPTIONS.email;
-      } else if (matched.length > 0) {
+      if (matched.length > 0) {
         subtitle.textContent = matched
           .map((a) => {
-            const raw = String(a.acct || a.handle || a.email || '').trim();
+            const raw = String(a.acct || a.handle || '').trim();
             return pid === 'fediverse' ? `@${raw.replace(/^@/, '')}` : raw;
           })
           .join(', ');
@@ -607,12 +577,8 @@ export function mountAccountsPanel(
 
       const toggleBtn = doc.createElement('button');
       toggleBtn.type = 'button';
-      toggleBtn.className = matched.length > 0 || (pid === 'email' && primaryEmail) ? 'edit-btn' : 'btn-sleek-pill';
-      toggleBtn.textContent = isExpanded
-        ? 'Close'
-        : (pid === 'email'
-          ? (primaryEmail ? 'Edit' : 'Connect')
-          : (matched.length > 0 ? '+ Add' : 'Connect'));
+      toggleBtn.className = matched.length > 0 ? 'edit-btn' : 'btn-sleek-pill';
+      toggleBtn.textContent = isExpanded ? 'Close' : (matched.length > 0 ? '+ Add' : 'Connect');
       toggleBtn.addEventListener('click', () => {
         expandedProtocolId = isExpanded ? null : pid;
         setStatus('');
@@ -623,8 +589,7 @@ export function mountAccountsPanel(
       row.append(infoCol, btnCol);
       itemWrap.appendChild(row);
 
-      // Connected accounts chips/disconnect controls for non-email protocols
-      if (pid !== 'email' && matched.length > 0) {
+      if (matched.length > 0) {
         const linkedWrap = doc.createElement('div');
         linkedWrap.className = 'protocol-linked-accounts';
         for (const acc of matched) {
@@ -650,32 +615,10 @@ export function mountAccountsPanel(
         itemWrap.appendChild(linkedWrap);
       }
 
-      // Expandable inline protocol drawer (only when user clicks Connect / Edit)
       if (isExpanded) {
         const drawer = doc.createElement('div');
         drawer.className = 'protocol-drawer';
-        if (pid === 'email') {
-          const mountEmail = _messagesUi()?.mountIdentityAndEmailSection;
-          if (typeof mountEmail === 'function') {
-            emailDrawerHandle = mountEmail(drawer, {
-              compact: true,
-              onAccountsUpdated: async () => {
-                await syncSocialAccountsWithServer();
-                await refreshModalAuthStatus();
-                await onAccountsUpdated?.();
-              },
-              onEmailConnected: () => {
-                expandedProtocolId = null;
-                renderBody();
-              },
-            });
-          } else {
-            const p = doc.createElement('p');
-            p.className = 'classic-card-subtext';
-            p.textContent = 'Messages module is not installed.';
-            drawer.appendChild(p);
-          }
-        } else if (pid === 'fediverse') {
+        if (pid === 'fediverse') {
           drawer.appendChild(buildActivityPubDrawer(s));
         } else if (pid === 'matrix') {
           drawer.appendChild(buildMatrixDrawer());
@@ -782,9 +725,6 @@ export function mountAccountsPanel(
     void refreshModalAuthStatus();
     void refreshAccountCredentialPresence();
   });
-  const offIdentity = onSanctuaryEvent('sanctuary:identity-updated', () => {
-    void refreshModalAuthStatus();
-  });
 
   renderBody();
   void refreshModalAuthStatus();
@@ -794,11 +734,8 @@ export function mountAccountsPanel(
   return {
     destroy() {
       closed = true;
-      emailDrawerHandle?.destroy?.();
-      emailDrawerHandle = null;
       unsubAuth();
       offVault();
-      offIdentity();
     },
     refresh() {
       renderBody();

@@ -291,17 +291,18 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.equal(app.composeCtrl.dialog.querySelector('.compose-sheet-title').textContent, 'New post');
     app.composeCtrl.close();
 
-    // Messages separates Direct vs Programs cleanly
+    // Messages separates Direct vs Programs cleanly (Program Chats live in Programs)
     connectionStore.set({ mode: 'offline', programs: mockMobileHealthOnline.programs });
     app.navigateToTab('messages');
     assert.equal(host.querySelector('.convo-row--program'), null, 'Direct tab must not mix AI Programs');
+    assert.equal(host.querySelector('.convo-row--session'), null, 'Direct tab must not mix Program Chats');
     const programsTabBtn = host.querySelector('[data-messages-tab="programs"]');
     assert.ok(programsTabBtn);
     programsTabBtn.click();
     const progRow = host.querySelector('.convo-row--program');
     assert.ok(progRow);
     assert.ok(progRow.textContent.includes('Sanctuary Offline • Tap to view cached chat'));
-    assert.equal(host.querySelector('.convo-row--session'), null, 'Programs tab must remain strictly for Program management');
+    assert.ok(host.querySelector('.conversations-header'), 'Programs tab holds Program Chats');
 
     // Mobile bottom Profile tab and desktop rail User route to center Profile screen
     mobileTabs[4].click();

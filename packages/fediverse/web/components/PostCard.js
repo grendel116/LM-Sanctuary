@@ -395,79 +395,6 @@ function formatMediaClock(rawSec) {
   return `${mins}:${String(rem).padStart(2, '0')}`;
 }
 
-function syncCrossPlatformResonanceStrip(actionsEl, unified, doc = globalThis.document) {
-  if (!actionsEl || !doc) return;
-  const bd = unified?._meta?.metricsBreakdown && typeof unified._meta.metricsBreakdown === 'object'
-    ? unified._meta.metricsBreakdown
-    : null;
-  const protocols = resolvePostBadgeProtocols(unified);
-  if (bd) {
-    for (const p of ['mastodon']) {
-      if (bd[p] && typeof bd[p] === 'object' && !protocols.includes(p)) {
-        protocols.push(p);
-      }
-    }
-  }
-
-  const existing = actionsEl.querySelector('.post-network-resonance');
-  if (protocols.length === 0) {
-    existing?.remove?.();
-    return;
-  }
-
-  const entries = protocols.map((proto) => {
-    const vals = bd?.[proto] && typeof bd[proto] === 'object'
-      ? bd[proto]
-      : (proto === unified.protocol ? (unified.metrics || {}) : {});
-    const likes = Number(vals.likes || 0);
-    const replies = Number(vals.replies || 0);
-    const reposts = Number(vals.reposts || 0);
-    return {
-      proto,
-      label: PROTOCOL_LABELS[proto] || proto,
-      likes,
-      replies,
-      reposts,
-      total: likes + replies + reposts,
-    };
-  });
-
-  const strip = existing || doc.createElement('span');
-  strip.className = 'post-network-resonance';
-  strip.dataset.protocols = protocols.join(',');
-  strip.setAttribute('role', 'group');
-  const tip = entries
-    .map((e) => `${e.label}: ${e.likes} likes, ${e.replies} replies, ${e.reposts} boosts`)
-    .join(' · ');
-  strip.setAttribute('aria-label', tip);
-  strip.title = tip;
-  strip.replaceChildren();
-
-  for (const entry of entries) {
-    const chip = doc.createElement('span');
-    chip.className = `post-resonance-chip post-resonance-chip--${entry.proto}`;
-    chip.dataset.networkTotal = String(entry.total);
-    const iconSpan = doc.createElement('span');
-    iconSpan.className = 'post-resonance-icon';
-    iconSpan.setAttribute('aria-hidden', 'true');
-    iconSpan.innerHTML = PROTOCOL_LOGO_SVGS[entry.proto] || '';
-    const countSpan = doc.createElement('span');
-    countSpan.className = 'post-resonance-count';
-    countSpan.textContent = String(entry.total);
-    chip.append(iconSpan, countSpan);
-    strip.appendChild(chip);
-  }
-
-  if (!existing) {
-    const copyWrap = actionsEl.querySelector('.post-copy-wrap');
-    if (copyWrap) {
-      actionsEl.insertBefore(strip, copyWrap);
-    } else {
-      actionsEl.appendChild(strip);
-    }
-  }
-}
-
 /**
  * Update Favourite, Reply, and Boost controls on an existing `<article class="post-card">`
  * in place without detaching DOM nodes or discarding button focus.
@@ -505,7 +432,7 @@ export function syncPostCardReactions(cardEl, rawPost) {
       disabledReason: sanctuaryLocked ? 'Unlock vault to share to Program' : '',
     });
   }
-  syncCrossPlatformResonanceStrip(cardEl.querySelector('.post-card-actions'), unified, cardEl.ownerDocument || globalThis.document);
+  cardEl.querySelector('.post-network-resonance')?.remove?.();
   const interestedItem = cardEl.querySelector('.post-context-menuitem[data-menu-action="interested"]');
   if (interestedItem) {
     interestedItem.textContent = unified._meta?.feedFeedback === 'interested' ? 'Interested ✓' : 'Interested';
@@ -1511,8 +1438,6 @@ export function createPostCard(rawPost, {
     showSanctuaryAction,
     onAskSanctuary,
   });
-  syncCrossPlatformResonanceStrip(actions, unified, doc);
-
   const shareUrl = unified.url || mMeta.uri || '';
   if (shareUrl) {
     const copyWrap = doc.createElement('span');

@@ -64,6 +64,7 @@ import {
 import { renderPostThreadView } from '#fediverse/app/postThread.js';
 import { mountProfileScreen, openEditPostDialog } from '#fediverse/app/profile.js';
 import { mountSearchScreen } from '#fediverse/app/search.js';
+import { emitSanctuaryEvent } from '#shell/state/connectionStore.js';
 
 const HOME_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>`;
 const SEARCH_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
@@ -136,6 +137,17 @@ export const moduleManifest = {
       mount: wrapScreen(mountSearchScreen),
     },
     {
+      id: 'fediverse.messages',
+      navId: 'messages',
+      title: 'Messages',
+      iconSvg: MESSAGES_SVG,
+      defaultPlacement: 'primary',
+      order: 40,
+      singleton: true,
+      keepAlive: false,
+      mount: wrapScreen(mountMessagesScreen),
+    },
+    {
       id: 'fediverse.activity',
       navId: 'activity',
       title: 'Activity',
@@ -170,6 +182,10 @@ export const moduleManifest = {
     'fediverse.openAuthorSheet': (payload = {}) => openAuthorSheetModal(payload),
     'fediverse.openFeedTuning': (payload = {}) => openFeedTuningModal(payload),
     'fediverse.refreshCommons': () => fetchCommonsInstances({ refresh: true }),
+    'messages.openThread': (payload = {}) => {
+      emitSanctuaryEvent('sanctuary:open-messages-thread', payload);
+      return { opened: true, ...payload };
+    },
   },
   archiveRenderers: [
     {

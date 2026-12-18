@@ -96,11 +96,9 @@ async function loadAccountSecrets(accountId) {
 function computeConnectionFlags(accounts = []) {
   const isMastodonConnected = accounts.some((a) => a.platform === 'fediverse' || a.platform === 'mastodon');
   const isMatrixConnected = accounts.some((a) => a.platform === 'matrix');
-  const isEmailConnected = accounts.some((a) => a.platform === 'email');
   return {
     isMastodonConnected,
     isMatrixConnected,
-    isEmailConnected,
     tightestCharLimit: 500,
   };
 }
@@ -110,10 +108,8 @@ function createInitialAuthState() {
     accounts: [],
     activeFediverseId: null,
     activeMatrixId: null,
-    activeEmailId: null,
     isMastodonConnected: false,
     isMatrixConnected: false,
-    isEmailConnected: false,
     tightestCharLimit: 500,
     retryQueue: [],
     publicMediaBaseUrl: '',
@@ -130,14 +126,13 @@ function normalizePlatformKey(platform) {
 
 function isLegacyRemovedPlatform(platform) {
   const clean = String(platform || '').trim().toLowerCase();
-  return clean === 'threads' || clean === 'bluesky';
+  return clean === 'threads' || clean === 'bluesky' || clean === 'email';
 }
 
 function activeFieldForPlatform(platform) {
   const norm = normalizePlatformKey(platform);
   if (norm === 'fediverse') return 'activeFediverseId';
   if (norm === 'matrix') return 'activeMatrixId';
-  if (norm === 'email') return 'activeEmailId';
   throw new TypeError(`Unsupported social platform: ${platform}`);
 }
 
@@ -147,7 +142,6 @@ async function persistAuthMetadata() {
   await kvSet(ACTIVE_ACCOUNTS_KV_KEY, {
     activeFediverseId: s.activeFediverseId,
     activeMatrixId: s.activeMatrixId,
-    activeEmailId: s.activeEmailId,
   });
 }
 
@@ -330,12 +324,11 @@ export async function hydrateAuthStore() {
     accounts: normalizedAccounts,
     activeFediverseId: pickValidActive('fediverse', activeMap?.activeFediverseId),
     activeMatrixId: pickValidActive('matrix', activeMap?.activeMatrixId),
-    activeEmailId: pickValidActive('email', activeMap?.activeEmailId),
     ...computeConnectionFlags(normalizedAccounts),
     publicMediaBaseUrl: typeof publicMediaBaseUrl === 'string' ? publicMediaBaseUrl : '',
     hydrated: true,
   });
-  if (legacyRemoved.length > 0 || (activeMap && ('activeThreadsId' in activeMap || 'activeBlueskyId' in activeMap))) {
+  if (legacyRemoved.length > 0 || (activeMap && ('activeThreadsId' in activeMap || 'activeBlueskyId' in activeMap || 'activeEmailId' in activeMap))) {
     for (const acc of legacyRemoved) {
       if (acc?.id) {
         serverSyncedSecrets.delete(String(acc.id));

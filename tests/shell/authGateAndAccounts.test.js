@@ -163,7 +163,7 @@ test('mountAccountsPanel renders Vault Identity hero + equal optional Connected 
     assert.ok(text.includes('sanctuary:a1b2-c3d4-e5f6-7890'), 'Hero displays Vault ID');
     assert.ok(text.includes('Sign Out'), 'Hero provides Sign Out action');
     assert.ok(text.includes('Connected Protocols'));
-    assert.ok(text.includes('Email'));
+    assert.equal(host.querySelector('[data-protocol="email"]'), null, 'Email protocol completely stripped');
     assert.ok(text.includes('ActivityPub'));
     assert.ok(text.includes('Matrix'));
     assert.equal(text.includes('Mastodon (Primary Home)'), false, 'Mastodon Primary Home label removed');

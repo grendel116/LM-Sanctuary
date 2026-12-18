@@ -26,7 +26,7 @@ def isolated_auth_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(keepassxc_client, "_DEFAULT_BRIDGE", bridge)
 
-    app = create_shell_app(enabled_modules=("messages",), run_startup=False)
+    app = create_shell_app(enabled_modules=(), run_startup=False)
     app.testing = True
     yield app, vault_dir, bridge
     bridge.close()
@@ -91,7 +91,7 @@ def test_vault_signup_signin_signout_and_keypair_sealing(isolated_auth_app):
     assert out["displayNameHint"] == "Davy Rhodes"
     assert out["vaultIdHint"] == identity["vaultId"]
     assert out["identity"] is None
-    assert client.get("/api/messages/identity").status_code == 503
+    assert client.get("/api/keepassxc/entries").status_code == 503
 
     # 4. Wrong password rejected (401) and keeps vault locked
     assert client.post("/api/auth/signin", json={"password": "wrong-password-999"}).status_code == 401
