@@ -19,10 +19,10 @@ import {
   hydrateMetricsLedger,
   recordItemMetrics,
 } from '#fediverse/state/metricsLedger.js';
-import { fetchSanctuaryFeedProfile, saveSanctuaryFeedProfile } from '#sanctuary/queries/sanctuary.js';
+import { fetchSanctuaryFeedProfile, saveSanctuaryFeedProfile } from '#fediverse/queries/socialVault.js';
 import { getLocalModeratedAccounts, storeDelete, storeGet, storePut } from '#shell/storage/nativeStore.js';
 import { authStore } from '#fediverse/state/authStore.js';
-import { connectionStore, onSanctuaryEvent } from '#sanctuary/state/connection.js';
+import { connectionStore, onSanctuaryEvent } from '#shell/state/connectionStore.js';
 import { createStore } from '#shell/state/store.js';
 
 const FEED_TUNING_KV_KEY = 'feed_tuning_profile';

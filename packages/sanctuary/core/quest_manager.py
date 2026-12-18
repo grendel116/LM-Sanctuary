@@ -1,7 +1,7 @@
-"""Quest log storage for the active program backed by Universal Codex (`vault_store`).
+"""Quest log storage for the active program backed by Universal Archive (`vault_store`).
 
 All reads and writes go through this module and persist encrypted `kind="quest"`
-CodexEntry records in `shell.codex.vault_store`. A process-wide RLock serializes
+ArchiveEntry records in `shell.archive.vault_store`. A process-wide RLock serializes
 read-modify-write cycles so parallel tool calls never interleave, and every due
 time is stored as a timezone-aware local ISO 8601 string.
 """
@@ -18,16 +18,16 @@ from cryptography.fernet import InvalidToken
 
 from sanctuary.utils.session_data import read_legacy_file
 from sanctuary.variables.settings import PROGRAMS_DIR
-from shell.codex import vault_store
+from shell.archive import vault_store
 from shell.vault.social_vault import VaultLockedError
 
 _lock = threading.RLock()
 
 
-def _invalidate_codex_cache() -> None:
-    routes_mod = sys.modules.get("shell.codex.routes")
+def _invalidate_archive_cache() -> None:
+    routes_mod = sys.modules.get("shell.archive.routes")
     if routes_mod is not None:
-        fn = getattr(routes_mod, "invalidate_codex_cache", None)
+        fn = getattr(routes_mod, "invalidate_archive_cache", None)
         if callable(fn):
             fn()
 
@@ -50,7 +50,7 @@ def _safe_quest_id(raw_id: object) -> str:
     return cleaned or f"quest_{uuid.uuid4().hex[:8]}"
 
 
-def _quest_to_codex_entry(prog_id: str, quest: dict, sort_order: int = 0) -> dict:
+def _quest_to_archive_entry(prog_id: str, quest: dict, sort_order: int = 0) -> dict:
     qid = _safe_quest_id(quest.get("id"))
     objectives = [str(o) for o in (quest.get("objectives") or [])]
     obj_text = "\n".join(f"- {o}" for o in objectives)
@@ -59,10 +59,10 @@ def _quest_to_codex_entry(prog_id: str, quest: dict, sort_order: int = 0) -> dic
     payload["id"] = qid
     payload["program_id"] = prog_id
     return {
-        "id": f"codex:quest:{prog_id}:{qid}",
+        "id": f"archive:quest:{prog_id}:{qid}",
         "kind": "quest",
         "domain": "sanctuary",
-        "parent_id": f"codex:program_card:{prog_id}",
+        "parent_id": f"archive:program_card:{prog_id}",
         "sort_order": sort_order,
         "title": str(quest.get("title") or qid),
         "subtitle": str(quest.get("location") or ""),
@@ -81,11 +81,11 @@ def _quest_to_codex_entry(prog_id: str, quest: dict, sort_order: int = 0) -> dic
     }
 
 
-def _codex_entry_to_quest(entry: dict) -> dict:
+def _archive_entry_to_quest(entry: dict) -> dict:
     payload = dict(entry.get("payload") or {})
     prog_id = str(payload.pop("program_id", "") or "").strip()
     eid = str(entry.get("id") or "")
-    prefix = f"codex:quest:{prog_id}:" if prog_id else ""
+    prefix = f"archive:quest:{prog_id}:" if prog_id else ""
     fallback_id = eid[len(prefix) :] if (prefix and eid.startswith(prefix)) else eid.rsplit(":", 1)[-1]
     if not payload.get("id"):
         payload["id"] = fallback_id
@@ -116,9 +116,9 @@ def _migrate_legacy_quests_if_needed(prog_id: str) -> None:
     if isinstance(legacy, list):
         for idx, q in enumerate(legacy):
             if isinstance(q, dict):
-                vault_store.put_entry(_quest_to_codex_entry(prog_id, q, sort_order=idx))
+                vault_store.put_entry(_quest_to_archive_entry(prog_id, q, sort_order=idx))
     os.remove(legacy_path)
-    _invalidate_codex_cache()
+    _invalidate_archive_cache()
 
 
 def save_quests(quests: list[dict], program: str | None = None) -> None:
@@ -132,7 +132,7 @@ def save_quests(quests: list[dict], program: str | None = None) -> None:
             except OSError:
                 pass
 
-        prefix = f"codex:quest:{prog_id}:"
+        prefix = f"archive:quest:{prog_id}:"
         existing_ids = {
             h["id"]
             for h in vault_store.list_entry_headers(domain="sanctuary", kind="quest")
@@ -142,12 +142,12 @@ def save_quests(quests: list[dict], program: str | None = None) -> None:
         for idx, q in enumerate(quests or ()):
             if not isinstance(q, dict):
                 continue
-            entry = _quest_to_codex_entry(prog_id, q, sort_order=idx)
+            entry = _quest_to_archive_entry(prog_id, q, sort_order=idx)
             kept_ids.add(entry["id"])
             vault_store.put_entry(entry)
         for stale_id in existing_ids - kept_ids:
             vault_store.delete_entry(stale_id)
-        _invalidate_codex_cache()
+        _invalidate_archive_cache()
 
 
 def _read(path: str) -> list[dict]:
@@ -175,14 +175,14 @@ def load_quests(program: str | None = None) -> list[dict]:
     with _lock:
         _migrate_legacy_quests_if_needed(prog_id)
         vault_store.require_unlocked()
-        prefix = f"codex:quest:{prog_id}:"
+        prefix = f"archive:quest:{prog_id}:"
         entries = [
             e
             for e in vault_store.list_entries(domain="sanctuary", kind="quest")
             if e["id"].startswith(prefix) and not (e.get("payload") or {}).get("bundle")
         ]
         entries.sort(key=lambda item: (item.get("sort_order", 0), item["id"]))
-        return [_codex_entry_to_quest(e) for e in entries]
+        return [_archive_entry_to_quest(e) for e in entries]
 
 
 def add_quest(

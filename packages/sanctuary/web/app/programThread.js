@@ -24,7 +24,7 @@ import {
 } from '#sanctuary/components/PortraitGrid.js';
 import { openQuestModal } from '#sanctuary/components/QuestModal.js';
 import { showAlert, showTextareaPrompt } from '#shell/components/SanctuaryDialog.js';
-import { promptUnlockVault } from '#shell/components/SettingsModal.js';
+import { promptUnlockVault } from '#shell/components/VaultUnlockModal.js';
 import { startTurnToolMonitor } from '#sanctuary/components/ToolApprovalCard.js';
 import { openVoiceCallOverlay } from '#sanctuary/components/VoiceCallOverlay.js';
 import {
@@ -51,8 +51,16 @@ import {
 } from '#sanctuary/state/connection.js';
 import { enqueueTurn, flushOutbox, outboxStore, removeQueuedTurn } from '#sanctuary/state/outboxModel.js';
 import { loadProgramSession, sessionStore } from '#sanctuary/state/sessionModel.js';
-import { syncFeedTuningFromSanctuary } from '#fediverse/state/feedStore.js';
-import { executeBrowserAgentCommand } from '#browser/state/browserStore.js';
+import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
+
+function syncFeedTuningFromSanctuary() {
+  return dispatchIntent('fediverse.syncFeedTuning');
+}
+
+async function executeBrowserAgentCommand(cmd, opts = {}) {
+  const res = await dispatchIntent('browser.executeAgentCommand', { cmd, opts });
+  return res.handled ? res.result : { ok: false, error: 'Browser module is not installed.' };
+}
 import { createProgramMessageId, createUserMessageId } from '#sanctuary/state/types.js';
 
 const VOICE_CALL_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>`;
@@ -1355,7 +1363,13 @@ export function mountProgramThread(containerEl, {
       if (destroyed) return;
       if (modelsData) {
         currentTemperature = modelsData?.status?.temperature ?? 0.95;
-        selectedModel = selectedModel || modelsData?.default || modelsData?.models?.[0]?.value || '';
+        const serverActive = String(connectionStore.get().activeModel || '').trim();
+        const serverDefault = String(modelsData?.default || modelsData?.models?.[0]?.value || '').trim();
+        if (serverActive && (!selectedModel || selectedModel === 'local-llm' || /\.(gguf|bin)$/i.test(selectedModel))) {
+          selectedModel = serverActive;
+        } else {
+          selectedModel = selectedModel || serverDefault || '';
+        }
       }
       if (configData?.active_user) {
         activeUserName = configData.active_user;
@@ -1671,7 +1685,15 @@ export function mountProgramThread(containerEl, {
   });
 
   const unsubSession = sessionStore.subscribe(renderSnapshot);
-  const unsubConn = connectionStore.subscribe(() => {
+  const unsubConn = connectionStore.subscribe((st) => {
+    const serverActive = String(st?.activeModel || '').trim();
+    if (
+      serverActive
+      && serverActive !== selectedModel
+      && (!selectedModel || selectedModel === 'local-llm' || /\.(gguf|bin)$/i.test(selectedModel))
+    ) {
+      selectedModel = serverActive;
+    }
     reconcileActiveProgramWithConnection();
     renderSnapshot();
   });

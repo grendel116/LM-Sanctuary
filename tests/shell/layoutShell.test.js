@@ -113,7 +113,7 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     const utilityOrder = Array.from(host.querySelector('.rail-utility-group').children).map(
       (el) => el.dataset.tab || el.dataset.modal
     );
-    assert.deepEqual(utilityOrder, ['user', 'codex', 'oasis', 'settings']);
+    assert.deepEqual(utilityOrder, ['user', 'archive', 'oasis', 'settings']);
     assert.equal(host.querySelector('[data-tab="sanctuary"]'), null);
     assert.equal(desktopTabs[1].getAttribute('aria-current'), 'page');
     assert.equal(doc.title, 'Home');
@@ -124,11 +124,11 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
       assert.ok(navBtn.getAttribute('aria-label'));
     }
 
-    // Mobile top utility bar holds Search, Codex, and Settings (keeping Home centered in bottom bar)
+    // Mobile top utility bar holds Search, Archive, and Settings (keeping Home centered in bottom bar)
     const mobileActions = host.querySelector('.mobile-utility-actions');
     const mobileSearchBtn = mobileActions?.querySelector('.mobile-search-btn');
     assert.ok(mobileSearchBtn);
-    assert.ok(mobileActions?.querySelector('.mobile-codex-btn[data-tab="codex"]'));
+    assert.ok(mobileActions?.querySelector('.mobile-archive-btn[data-tab="archive"]'));
     assert.ok(mobileActions?.querySelector('[aria-label="Settings"]'));
     assert.equal(mobileActions?.querySelector('[aria-label="User & Accounts"]'), null);
 
@@ -162,23 +162,29 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.ok(rightDock.querySelector('.header-actions .gallery-btn'));
     assert.equal(rightDock.querySelector('#thread-model-select'), null);
 
-    const collapseBtn = host.querySelector('.sanctuary-dock-toggle');
     const shellFrame = host.querySelector('.app-shell-frame');
     const splitResizer = host.querySelector('.workspace-split-resizer');
-    assert.ok(collapseBtn);
+    assert.equal(host.querySelector('.sanctuary-dock-toggle'), null);
     assert.ok(splitResizer);
-    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true');
     splitResizer.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'ArrowLeft' }));
     assert.equal(browserStore.get().sanctuarySplitPct, 44);
     assert.equal(shellFrame.style.getPropertyValue('--sanctuary-dock-w'), '44%');
-    collapseBtn.click();
+
+    // Dragging the split resizer all the way to the right edge collapses Sanctuary; dragging back left re-expands it
+    shellFrame.getBoundingClientRect = () => ({ left: 0, right: 1000, width: 1000, top: 0, bottom: 800, height: 800 });
+    splitResizer.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { button: 0, pointerId: 1 }));
+    splitResizer.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { clientX: 980, pointerId: 1 }));
+    splitResizer.dispatchEvent(Object.assign(new Event('pointerup', { bubbles: true }), { pointerId: 1 }));
     assert.equal(shellFrame.classList.contains('is-sanctuary-collapsed'), true);
-    assert.equal(splitResizer.hidden, true);
-    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'false');
-    collapseBtn.click();
-    assert.equal(shellFrame.classList.contains('is-sanctuary-collapsed'), false);
     assert.equal(splitResizer.hidden, false);
-    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(splitResizer.getAttribute('aria-valuenow'), '0');
+
+    splitResizer.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { button: 0, pointerId: 2 }));
+    splitResizer.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { clientX: 640, pointerId: 2 }));
+    splitResizer.dispatchEvent(Object.assign(new Event('pointerup', { bubbles: true }), { pointerId: 2 }));
+    assert.equal(shellFrame.classList.contains('is-sanctuary-collapsed'), false);
+    assert.equal(browserStore.get().sanctuarySplitPct, 36);
+    assert.equal(shellFrame.style.getPropertyValue('--sanctuary-dock-w'), '36%');
 
     // Opening a post thread backgrounds the feed without unmounting it, and Back restores scroll without refetching
     await new Promise((r) => setTimeout(r, 35));
@@ -245,21 +251,21 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.equal(mobileTabs[0].getAttribute('aria-current'), 'page');
     assert.ok(host.querySelector('.stage-browser-host .browser-screen'));
 
-    // Codex utility button between Profile and Oasis activates full-bleed Codex stage
-    const codexRailBtn = host.querySelector('.rail-utility-btn[data-tab="codex"]');
-    assert.ok(codexRailBtn);
+    // Archive utility button between Profile and Oasis activates full-bleed Archive stage
+    const archiveRailBtn = host.querySelector('.rail-utility-btn[data-tab="archive"]');
+    assert.ok(archiveRailBtn);
     const oasisRailBtn = host.querySelector('.rail-utility-btn[data-tab="oasis"]');
     assert.ok(oasisRailBtn);
-    assert.equal(codexRailBtn.nextElementSibling, oasisRailBtn);
-    codexRailBtn.click();
-    assert.equal(doc.title, 'Codex');
-    assert.equal(codexRailBtn.getAttribute('aria-current'), 'page');
-    assert.equal(shellFrame.classList.contains('is-codex-stage-active'), true);
+    assert.equal(archiveRailBtn.nextElementSibling, oasisRailBtn);
+    archiveRailBtn.click();
+    assert.equal(doc.title, 'Archive');
+    assert.equal(archiveRailBtn.getAttribute('aria-current'), 'page');
+    assert.equal(shellFrame.classList.contains('is-archive-stage-active'), true);
     assert.equal(mobileBar.hidden, true);
 
     app.navigateToTab('home');
     assert.equal(shellFrame.classList.contains('is-browser-stage-active'), false);
-    assert.equal(shellFrame.classList.contains('is-codex-stage-active'), false);
+    assert.equal(shellFrame.classList.contains('is-archive-stage-active'), false);
     assert.equal(mobileBar.hidden, false);
 
     // Explicit refresh button next to Following triggers a manual refresh

@@ -6,7 +6,15 @@ import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import { applyKeywordFilters } from '#fediverse/core/schema/unifiedItem.js';
 import { normalizeBskyActorSummary, searchBskyActors } from '#fediverse/queries/bluesky.js';
 import { searchFediverse } from '#fediverse/queries/fediverse.js';
-import { fetchProgramJournals } from '#sanctuary/queries/sanctuary.js';
+import { getService } from '#shell/kernel/moduleRegistry.js';
+import { requestNode } from '#shell/queries/nodeTransport.js';
+
+function fetchProgramJournals(programId = '', opts = {}) {
+  const fn = getService('sanctuary.queries', null)?.fetchProgramJournals;
+  if (typeof fn === 'function') return fn(programId, opts);
+  const qs = programId ? `?${new URLSearchParams({ program_id: programId }).toString()}` : '';
+  return requestNode(`/api/journals${qs}`, { background: true, timeoutMs: 5000, ...opts });
+}
 import {
   likeUnified,
   repostUnified,
@@ -18,7 +26,7 @@ import {
 import { authStore, getAuthenticatedAccount, updateAccountTokens } from '#fediverse/state/authStore.js';
 import { prefillReply } from '#fediverse/state/composeStore.js';
 import { applyPostInterestFeedback, feedStore, removePostAcrossStreams } from '#fediverse/state/feedStore.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import { getCachedJournalsAndQuests } from '#shell/storage/nativeStore.js';
 
 /**

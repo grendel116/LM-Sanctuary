@@ -1,4 +1,4 @@
-import { requestNodeRaw } from '#sanctuary/queries/sanctuary.js';
+import { requestNodeRaw } from '#shell/queries/nodeTransport.js';
 
 const CLOSE_MODAL_HANDLER_BOUND = new WeakSet();
 

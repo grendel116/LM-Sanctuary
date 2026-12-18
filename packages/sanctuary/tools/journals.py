@@ -1,4 +1,4 @@
-"""Encrypted Universal Codex persistence and matching for Program journals."""
+"""Encrypted Universal Archive persistence and matching for Program journals."""
 
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ from cryptography.fernet import InvalidToken
 
 from sanctuary.utils.session_data import read_legacy_file
 from sanctuary.variables.settings import PROGRAMS_DIR
-from shell.codex import vault_store
+from shell.archive import vault_store
 from shell.vault import social_vault
 from shell.vault.social_vault import VaultLockedError
 
 _lock = threading.RLock()
 
 
-def _invalidate_codex_cache() -> None:
-    routes_mod = sys.modules.get("shell.codex.routes")
+def _invalidate_archive_cache() -> None:
+    routes_mod = sys.modules.get("shell.archive.routes")
     if routes_mod is not None:
-        fn = getattr(routes_mod, "invalidate_codex_cache", None)
+        fn = getattr(routes_mod, "invalidate_archive_cache", None)
         if callable(fn):
             fn()
 
@@ -52,7 +52,7 @@ def _entry_belongs_to_program(raw: dict, prog_id: str) -> bool:
         return False
     if payload.get("program_id") == prog_id:
         return True
-    if raw.get("parent_id") == f"codex:program_card:{prog_id}":
+    if raw.get("parent_id") == f"archive:program_card:{prog_id}":
         return True
     native = str((raw.get("source_ref") or {}).get("native_id") or "")
     if native.startswith(f"{prog_id}:"):
@@ -60,7 +60,7 @@ def _entry_belongs_to_program(raw: dict, prog_id: str) -> bool:
     return f"program:{prog_id}" in (raw.get("visibility") or ())
 
 
-def _journal_to_codex_entry(prog_id: str, item: dict) -> dict:
+def _journal_to_archive_entry(prog_id: str, item: dict) -> dict:
     jid = _safe_journal_id(item.get("id"))
     kps = [str(k).strip().lower() for k in (item.get("keyphrases") or ()) if str(k).strip()]
     content = str(item.get("content") or "").strip()[:300]
@@ -76,10 +76,10 @@ def _journal_to_codex_entry(prog_id: str, item: dict) -> dict:
     if item.get("vector"):
         payload["vector"] = list(item["vector"])
     return {
-        "id": f"codex:journal:{jid}",
+        "id": f"archive:journal:{jid}",
         "kind": "journal",
         "domain": "sanctuary",
-        "parent_id": f"codex:program_card:{prog_id}",
+        "parent_id": f"archive:program_card:{prog_id}",
         "sort_order": 0,
         "title": (content or jid)[:80],
         "subtitle": ", ".join(kps[:4]),
@@ -99,10 +99,10 @@ def _journal_to_codex_entry(prog_id: str, item: dict) -> dict:
     }
 
 
-def _codex_entry_to_journal(raw: dict) -> dict:
+def _archive_entry_to_journal(raw: dict) -> dict:
     payload = raw.get("payload") or {}
     raw_id = str(raw.get("id") or "")
-    jid = str(payload.get("id") or (raw_id[len("codex:journal:") :] if raw_id.startswith("codex:journal:") else raw_id))
+    jid = str(payload.get("id") or (raw_id[len("archive:journal:") :] if raw_id.startswith("archive:journal:") else raw_id))
     blocks = raw.get("blocks") or []
     blk_text = (
         str(blocks[0]["text"]).strip()[:300]
@@ -133,9 +133,9 @@ def _migrate_legacy_journals_if_needed(prog_id: str) -> None:
     if isinstance(legacy, list):
         for item in legacy:
             if isinstance(item, dict):
-                vault_store.put_entry(_journal_to_codex_entry(prog_id, item))
+                vault_store.put_entry(_journal_to_archive_entry(prog_id, item))
     os.remove(legacy_path)
-    _invalidate_codex_cache()
+    _invalidate_archive_cache()
 
 
 def get_journal_entries(program_id: str = None) -> list:
@@ -144,7 +144,7 @@ def get_journal_entries(program_id: str = None) -> list:
         _migrate_legacy_journals_if_needed(prog_id)
         vault_store.require_unlocked()
         rows = vault_store.list_entries(domain="sanctuary", kind="journal")
-        entries = [_codex_entry_to_journal(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries = [_archive_entry_to_journal(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
         entries.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
         return entries
 
@@ -169,12 +169,12 @@ def save_journal_entries(entries: list, program_id: str = None):
         for item in entries or ():
             if not isinstance(item, dict):
                 continue
-            codex_entry = _journal_to_codex_entry(prog_id, item)
-            kept_ids.add(codex_entry["id"])
-            vault_store.put_entry(codex_entry)
+            archive_entry = _journal_to_archive_entry(prog_id, item)
+            kept_ids.add(archive_entry["id"])
+            vault_store.put_entry(archive_entry)
         for stale_id in existing_ids - kept_ids:
             vault_store.delete_entry(stale_id)
-        _invalidate_codex_cache()
+        _invalidate_archive_cache()
 
 
 def add_journal_entry(keyphrases_str: str, content: str, program_id: str = None) -> dict:
@@ -196,8 +196,8 @@ def add_journal_entry(keyphrases_str: str, content: str, program_id: str = None)
         except Exception:
             pass
 
-        vault_store.put_entry(_journal_to_codex_entry(prog_id, entry))
-        _invalidate_codex_cache()
+        vault_store.put_entry(_journal_to_archive_entry(prog_id, entry))
+        _invalidate_archive_cache()
         return entry
 
 
@@ -205,23 +205,23 @@ def delete_journal_entry(entry_id: str, program_id: str = None) -> bool:
     prog_id = _resolve_program(program_id)
     with _lock:
         _migrate_legacy_journals_if_needed(prog_id)
-        codex_id = entry_id if str(entry_id).startswith("codex:journal:") else f"codex:journal:{entry_id}"
-        existing = vault_store.get_entry(codex_id)
+        archive_id = entry_id if str(entry_id).startswith("archive:journal:") else f"archive:journal:{entry_id}"
+        existing = vault_store.get_entry(archive_id)
         if existing is None or not _entry_belongs_to_program(existing, prog_id):
             return False
-        deleted = vault_store.delete_entry(codex_id)
+        deleted = vault_store.delete_entry(archive_id)
         if deleted:
-            _invalidate_codex_cache()
+            _invalidate_archive_cache()
         return deleted
 
 
-def _codex_article_entries(program_id: str) -> list:
+def _archive_article_entries(program_id: str) -> list:
     try:
-        from shell.codex.schema import filter_for_principal
+        from shell.archive.schema import filter_for_principal
 
         if (
-            getattr(vault_store.list_entries, "__module__", "") == "shell.codex.vault_store"
-            and not (social_vault.DATA_DIR / "codex.sqlite3").is_file()
+            getattr(vault_store.list_entries, "__module__", "") == "shell.archive.vault_store"
+            and not vault_store.db_exists()
         ):
             return []
 
@@ -247,7 +247,7 @@ def _codex_article_entries(program_id: str) -> list:
                 "keyphrases": kps,
                 "content": content[:300],
                 "timestamp": float(filtered.get("updated_at") or 0) / 1000.0,
-                "source": "codex",
+                "source": "archive",
             })
         return out
     except Exception:
@@ -261,8 +261,8 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
 
     pid = _resolve_program(program_id)
     entries = get_journal_entries(pid)
-    codex_entries = _codex_article_entries(pid)
-    all_candidates = list(entries) + codex_entries
+    archive_entries = _archive_article_entries(pid)
+    all_candidates = list(entries) + archive_entries
     if not all_candidates:
         return []
 
@@ -385,7 +385,7 @@ def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str 
     with _lock:
         vault_store.require_unlocked()
         rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
-        entries = [_codex_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries = [_archive_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
         summary_entry = next((e for e in entries if _is_whiteboard_summary(e, prog_id)), None)
         recent_notes = [e for e in entries if not _is_whiteboard_summary(e, prog_id)]
         recent_notes.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
@@ -418,8 +418,8 @@ def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str 
                     merged_kps.append(kl)
 
         for old_item in overflow:
-            old_codex_id = f"codex:coding_note:{_safe_journal_id(old_item.get('id'))}"
-            vault_store.delete_entry(old_codex_id)
+            old_archive_id = f"archive:coding_note:{_safe_journal_id(old_item.get('id'))}"
+            vault_store.delete_entry(old_archive_id)
 
         if merged_text:
             wb_entry = {
@@ -428,14 +428,14 @@ def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str 
                 "content": merged_text,
                 "timestamp": time.time(),
             }
-            vault_store.put_entry(_coding_note_to_codex_entry(prog_id, wb_entry))
-            _invalidate_codex_cache()
+            vault_store.put_entry(_coding_note_to_archive_entry(prog_id, wb_entry))
+            _invalidate_archive_cache()
             return wb_entry
-        _invalidate_codex_cache()
+        _invalidate_archive_cache()
         return summary_entry
 
 
-def _coding_note_to_codex_entry(prog_id: str, item: dict) -> dict:
+def _coding_note_to_archive_entry(prog_id: str, item: dict) -> dict:
     nid = _safe_journal_id(item.get("id"))
     kps = [str(k).strip().lower() for k in (item.get("keyphrases") or ()) if str(k).strip()]
     content = str(item.get("content") or "").strip()[:_CODING_NOTE_CAP]
@@ -451,10 +451,10 @@ def _coding_note_to_codex_entry(prog_id: str, item: dict) -> dict:
     if item.get("vector"):
         payload["vector"] = list(item["vector"])
     return {
-        "id": f"codex:coding_note:{nid}",
+        "id": f"archive:coding_note:{nid}",
         "kind": "coding_note",
         "domain": "sanctuary",
-        "parent_id": f"codex:program_card:{prog_id}",
+        "parent_id": f"archive:program_card:{prog_id}",
         "sort_order": 0,
         "title": (content or nid)[:80],
         "subtitle": ", ".join(kps[:4]),
@@ -474,10 +474,10 @@ def _coding_note_to_codex_entry(prog_id: str, item: dict) -> dict:
     }
 
 
-def _codex_entry_to_coding_note(raw: dict) -> dict:
+def _archive_entry_to_coding_note(raw: dict) -> dict:
     payload = raw.get("payload") or {}
     raw_id = str(raw.get("id") or "")
-    prefix = "codex:coding_note:"
+    prefix = "archive:coding_note:"
     nid = str(payload.get("id") or (raw_id[len(prefix) :] if raw_id.startswith(prefix) else raw_id))
     blocks = raw.get("blocks") or []
     blk_text = (
@@ -500,7 +500,7 @@ def get_coding_notes(program_id: str | None = None) -> list:
     with _lock:
         vault_store.require_unlocked()
         rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
-        entries = [_codex_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries = [_archive_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
         entries.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
         return entries
 
@@ -518,12 +518,12 @@ def save_coding_notes(entries: list, program_id: str | None = None) -> None:
         for item in entries or ():
             if not isinstance(item, dict):
                 continue
-            codex_entry = _coding_note_to_codex_entry(prog_id, item)
-            kept_ids.add(codex_entry["id"])
-            vault_store.put_entry(codex_entry)
+            archive_entry = _coding_note_to_archive_entry(prog_id, item)
+            kept_ids.add(archive_entry["id"])
+            vault_store.put_entry(archive_entry)
         for stale_id in existing_ids - kept_ids:
             vault_store.delete_entry(stale_id)
-        _invalidate_codex_cache()
+        _invalidate_archive_cache()
 
 
 def add_coding_note(keyphrases_str: str, content: str, program_id: str | None = None) -> dict:
@@ -544,8 +544,8 @@ def add_coding_note(keyphrases_str: str, content: str, program_id: str | None = 
             entry["vector"] = vec.tolist()
         except Exception:
             pass
-        vault_store.put_entry(_coding_note_to_codex_entry(prog_id, entry))
-        _invalidate_codex_cache()
+        vault_store.put_entry(_coding_note_to_archive_entry(prog_id, entry))
+        _invalidate_archive_cache()
     compact_coding_whiteboard(prog_id)
     return entry
 
@@ -555,13 +555,13 @@ def delete_coding_note(entry_id: str, program_id: str | None = None) -> bool:
     with _lock:
         vault_store.require_unlocked()
         raw_id = str(entry_id or "").strip()
-        codex_id = raw_id if raw_id.startswith("codex:coding_note:") else f"codex:coding_note:{raw_id}"
-        existing = vault_store.get_entry(codex_id)
+        archive_id = raw_id if raw_id.startswith("archive:coding_note:") else f"archive:coding_note:{raw_id}"
+        existing = vault_store.get_entry(archive_id)
         if existing is None or not _entry_belongs_to_program(existing, prog_id):
             return False
-        deleted = vault_store.delete_entry(codex_id)
+        deleted = vault_store.delete_entry(archive_id)
         if deleted:
-            _invalidate_codex_cache()
+            _invalidate_archive_cache()
         return deleted
 
 

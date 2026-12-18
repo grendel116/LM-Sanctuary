@@ -105,20 +105,24 @@ for _dir in (
     os.makedirs(_dir, exist_ok=True)
 
 
-def _codex_has_migrated_lorebook(program_id: str, filename: str) -> bool:
-    """Return True when a starter lorebook already exists (or was deleted) in codex.sqlite3."""
-    db_path = VAULT_DATA_DIR / "codex.sqlite3"
-    if not db_path.is_file():
-        return False
-    entry_id = f"codex:lorebook:{program_id}:{filename}"
-    try:
-        with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
-            if conn.execute("SELECT 1 FROM codex_entries WHERE id = ?", (entry_id,)).fetchone() is not None:
-                return True
-            if conn.execute("SELECT 1 FROM codex_deletions WHERE id = ?", (entry_id,)).fetchone() is not None:
-                return True
-    except sqlite3.OperationalError:
-        return False
+def _archive_has_migrated_lorebook(program_id: str, filename: str) -> bool:
+    """Return True when a starter lorebook already exists (or was deleted) in archive.sqlite3 (or legacy codex.sqlite3)."""
+    for db_name, entries_tbl, deletions_tbl, prefix in (
+        ("archive.sqlite3", "archive_entries", "archive_deletions", "archive"),
+        ("codex.sqlite3", "codex_entries", "codex_deletions", "codex"),
+    ):
+        db_path = VAULT_DATA_DIR / db_name
+        if not db_path.is_file():
+            continue
+        entry_id = f"{prefix}:lorebook:{program_id}:{filename}"
+        try:
+            with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+                if conn.execute(f"SELECT 1 FROM {entries_tbl} WHERE id = ?", (entry_id,)).fetchone() is not None:
+                    return True
+                if conn.execute(f"SELECT 1 FROM {deletions_tbl} WHERE id = ?", (entry_id,)).fetchone() is not None:
+                    return True
+        except sqlite3.OperationalError:
+            continue
     return False
 
 
@@ -138,7 +142,7 @@ def _seed_runtime_defaults() -> None:
             rel_path = src_file.relative_to(src_sebile)
             dest_file = dst_sebile / rel_path
             if rel_path.parts and rel_path.parts[0] == "lorebooks" and src_file.suffix == ".json":
-                if _codex_has_migrated_lorebook("sebile", src_file.name):
+                if _archive_has_migrated_lorebook("sebile", src_file.name):
                     if dest_file.is_file():
                         dest_file.unlink(missing_ok=True)
                         try:

@@ -729,7 +729,7 @@ def list_gguf_models():
 
 def get_loaded_model_name():
     """Returns the filename of the active or configured GGUF model."""
-    target = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
+    target = _starting_model or _current_model or os.getenv("LOCAL_MODEL_NAME", "")
     if target:
         if target.strip().lower().endswith(".gguf"):
             return os.path.basename(target.strip())
@@ -765,15 +765,32 @@ def resolve_model_path(model_key):
 
 _current_model = None
 
+def _invalidate_local_model_caches() -> None:
+    try:
+        from sanctuary.models import models as models_mod
+
+        models_mod._local_models_cache = None
+        models_mod._last_fetch_time = 0.0
+    except Exception:
+        pass
+    try:
+        from shell import v1_client
+
+        v1_client.invalidate_local_model_cache()
+    except Exception:
+        pass
+
+
 @serialized_gpu_operation
 def start_local_server(model_key=None):
     global _proc, _current_model, _starting, _starting_model
     
     explicit_selection = bool(model_key and model_key not in ("local-llm", "local-model"))
     if not model_key or model_key in ("local-llm", "local-model"):
-        model_key = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
+        model_key = _starting_model or _current_model or os.getenv("LOCAL_MODEL_NAME", "")
     else:
         _persist_model_to_env(model_key)
+        _invalidate_local_model_caches()
 
     with _start_lock:
         if _starting:
@@ -922,6 +939,8 @@ def start_local_server(model_key=None):
         with _start_lock:
             _starting = True
             _starting_model = model_key
+        _current_model = model_key
+        _invalidate_local_model_caches()
             
         if _on_status_change:
             _on_status_change()
@@ -936,6 +955,7 @@ def start_local_server(model_key=None):
                     status = check_local_server_status()
                     if status is True:
                         _current_model = model_key
+                        _invalidate_local_model_caches()
                         break
             finally:
                 with _start_lock:
@@ -957,6 +977,7 @@ def start_local_server(model_key=None):
 def stop_local_server():
     global _proc, _current_model, _starting, _starting_model, _http_session
     _current_model = None
+    _invalidate_local_model_caches()
     
     with _start_lock:
         _starting = False
@@ -1017,7 +1038,7 @@ def is_model_loaded(model_key=None) -> bool:
     if status is not True:
         return False
     if not model_key or model_key in ("local-llm", "local-model"):
-        model_key = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
+        model_key = _starting_model or _current_model or os.getenv("LOCAL_MODEL_NAME", "")
 
     target_path = resolve_model_path(model_key) if model_key else None
     if not target_path:
@@ -1053,7 +1074,7 @@ def is_model_loaded(model_key=None) -> bool:
 def ensure_server_online(model_key=None, timeout=120.0) -> bool:
     """Ensures local LLM server is up, responsive, and serving the requested model."""
     if not model_key or model_key in ("local-llm", "local-model"):
-        model_key = _current_model or os.getenv("LOCAL_MODEL_NAME", "")
+        model_key = _starting_model or _current_model or os.getenv("LOCAL_MODEL_NAME", "")
 
     if is_model_loaded(model_key):
         return True

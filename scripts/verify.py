@@ -59,7 +59,7 @@ def _plan_checks(root: Path, files: list[str]) -> tuple[list[tuple[str, list[str
     oasis_crates: set[str] = set()
     needs_oasis_check = False
     sanctuary_py_tests: set[str] = set()
-    needs_codex_py = False
+    needs_archive_py = False
     needs_oasis_py = False
 
     for raw in files:
@@ -82,8 +82,8 @@ def _plan_checks(root: Path, files: list[str]) -> tuple[list[tuple[str, list[str
             parts = p.split("/")
             if len(parts) >= 5 and parts[3] == "crates":
                 oasis_crates.add(parts[4])
-        if p.startswith("packages/shell/codex/") or p == "tests/shell/test_codex_adapters.py" or p == "tests/shell/test_codex_core_and_vault.py":
-            needs_codex_py = True
+        if p.startswith("packages/shell/archive/") or p == "tests/shell/test_archive_adapters.py" or p == "tests/shell/test_archive_core_and_vault.py":
+            needs_archive_py = True
         if p == "packages/sanctuary/core/transmission.py" or p.startswith("packages/sebile/"):
             sanctuary_py_tests.update([
                 "tests/sanctuary/test_harness_gearing.py",
@@ -107,8 +107,8 @@ def _plan_checks(root: Path, files: list[str]) -> tuple[list[tuple[str, list[str
         add("buildWeb", ["node", "scripts/buildWeb.js"])
     if js_test_globs:
         add("node_tests", ["node", "--test", "--test-reporter=tap", *sorted(js_test_globs)])
-    if needs_codex_py:
-        add("codex_py", [py, "-m", "unittest", "tests/shell/test_codex_adapters.py", "tests/shell/test_codex_core_and_vault.py"])
+    if needs_archive_py:
+        add("archive_py", [py, "-m", "unittest", "tests/shell/test_archive_adapters.py", "tests/shell/test_archive_core_and_vault.py"])
     if sanctuary_py_tests:
         existing = [t for t in sorted(sanctuary_py_tests) if (root / t).is_file()]
         if existing:

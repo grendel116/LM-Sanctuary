@@ -5,9 +5,67 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PACKAGES_DIR = path.resolve(__dirname, 'packages');
 const SHELL_WEB_DIR = path.resolve(__dirname, 'packages/shell/web');
+const INSTALLED_MANIFEST_PATH = path.resolve(SHELL_WEB_DIR, 'kernel/installedModulesManifest.js');
 const DIST_WEB_DIR = path.resolve(__dirname, 'dist/web');
 const API_TARGET = process.env.SANCTUARY_API_ORIGIN || 'http://127.0.0.1:5000';
+
+function parseEnabledModulesEnv() {
+  const raw = String(process.env.SANCTUARY_MODULES || '').trim();
+  if (!raw || raw === '*') return null;
+  const list = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.length > 0 ? new Set(list) : null;
+}
+
+function discoverInstalledFrontendModules() {
+  if (!fs.existsSync(PACKAGES_DIR)) return [];
+  const allow = parseEnabledModulesEnv();
+  return fs
+    .readdirSync(PACKAGES_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'shell' && !d.name.startsWith('.') && !d.name.startsWith('_'))
+    .filter((d) => !allow || allow.has(d.name.toLowerCase()))
+    .map((d) => ({
+      id: d.name,
+      entryPath: path.join(PACKAGES_DIR, d.name, 'web', 'module.js'),
+    }))
+    .filter((m) => fs.existsSync(m.entryPath))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function buildDynamicPackageAliases() {
+  const aliases = { '#shell': SHELL_WEB_DIR };
+  if (fs.existsSync(PACKAGES_DIR)) {
+    for (const d of fs.readdirSync(PACKAGES_DIR, { withFileTypes: true })) {
+      if (!d.isDirectory() || d.name === 'shell' || d.name.startsWith('.') || d.name.startsWith('_')) continue;
+      const webDir = path.join(PACKAGES_DIR, d.name, 'web');
+      if (fs.existsSync(webDir)) {
+        aliases[`#${d.name}`] = webDir;
+      }
+    }
+  }
+  return aliases;
+}
+
+/**
+ * Replaces `#shell/kernel/installedModulesManifest.js` at Vite dev/build time with
+ * static ES imports of whichever `packages/<id>/web/module.js` manifests exist on disk
+ * (filtered by optional `SANCTUARY_MODULES`), keeping `node:fs` out of browser bundles.
+ */
+function sanctuaryModulesDiscoveryPlugin() {
+  return {
+    name: 'sanctuary-modules-discovery',
+    enforce: 'pre',
+    load(id) {
+      const cleanId = id.split('?')[0];
+      if (path.resolve(cleanId) !== INSTALLED_MANIFEST_PATH) return null;
+      const discovered = discoverInstalledFrontendModules();
+      const imports = discovered.map((m, idx) => `import mod_${idx} from ${JSON.stringify(`#${m.id}/module.js`)};`);
+      const list = discovered.map((_m, idx) => `mod_${idx}`).join(', ');
+      return `${imports.join('\n')}\nexport const INSTALLED_WEB_MODULES = [${list}];\n`;
+    },
+  };
+}
 
 function copyDirRecursive(srcDir, dstDir) {
   if (!fs.existsSync(srcDir)) return;
@@ -134,15 +192,9 @@ const proxy = Object.fromEntries(
 export default defineConfig({
   root: SHELL_WEB_DIR,
   base: './',
-  plugins: [sanctuaryShellAssetsPlugin()],
+  plugins: [sanctuaryModulesDiscoveryPlugin(), sanctuaryShellAssetsPlugin()],
   resolve: {
-    alias: {
-      '#shell': path.resolve(__dirname, 'packages/shell/web'),
-      '#sanctuary': path.resolve(__dirname, 'packages/sanctuary/web'),
-      '#browser': path.resolve(__dirname, 'packages/browser/web'),
-      '#fediverse': path.resolve(__dirname, 'packages/fediverse/web'),
-      '#oasis': path.resolve(__dirname, 'packages/oasis/web'),
-    },
+    alias: buildDynamicPackageAliases(),
   },
   build: {
     outDir: path.resolve(__dirname, 'dist/web'),

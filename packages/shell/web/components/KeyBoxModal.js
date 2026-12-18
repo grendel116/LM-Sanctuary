@@ -1,4 +1,3 @@
-import { refreshKeePassStatus } from '#browser/adapters/browserBridge.js';
 import { formatApiErrorMessage } from '#shell/queries/fetch/fetchWrapper.js';
 import {
   deleteKeePassXCEntry,
@@ -6,9 +5,10 @@ import {
   fetchKeePassXCEntry,
   lockKeePassXC,
   saveKeePassXCEntry,
-} from '#sanctuary/queries/sanctuary.js';
-import { lockSocialVaultSession } from '#fediverse/state/authStore.js';
-import { emitSanctuaryEvent } from '#sanctuary/state/connection.js';
+} from '#shell/queries/nodeTransport.js';
+import { lockShellVaultSession } from '#shell/state/vaultStore.js';
+import { emitSanctuaryEvent } from '#shell/state/connectionStore.js';
+import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
 import { createClassicModalDialog, showConfirm } from '#shell/components/SanctuaryDialog.js';
 
 const KEY_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></svg>`;
@@ -258,9 +258,9 @@ export function openKeyBoxModal({
     lockBtn.innerHTML = LOCK_SVG;
     lockBtn.addEventListener('click', async () => {
       await lockKeePassXC().catch(() => {});
-      await lockSocialVaultSession();
+      await lockShellVaultSession({ unlocked: false });
       emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: false });
-      await refreshKeePassStatus().catch(() => {});
+      await dispatchIntent('vault.refreshStatus').catch(() => {});
       await onChanged?.();
       modal.close();
     });
@@ -408,7 +408,7 @@ export function openKeyBoxModal({
             async () => {
               try {
                 await deleteKeePassXCEntry(item.uuid);
-                await refreshKeePassStatus().catch(() => {});
+                await dispatchIntent('vault.refreshStatus').catch(() => {});
                 await onChanged?.();
                 setStatus('Deleted entry from .kdbx vault.');
                 await loadEntries();
@@ -696,7 +696,7 @@ export function openKeyBoxModal({
           notes: notesIn.value,
         });
         editingEntry = null;
-        await refreshKeePassStatus().catch(() => {});
+        await dispatchIntent('vault.refreshStatus').catch(() => {});
         await onChanged?.();
         setStatus('Saved entry to .kdbx vault.');
         await loadEntries();

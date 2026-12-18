@@ -26,7 +26,7 @@ from sebile.runner import (
     set_active_session,
 )
 from sanctuary.utils.session_data import (
-    delete_program_codex_data,
+    delete_program_archive_data,
     delete_session_data,
     has_session_data,
     list_program_sessions,
@@ -680,8 +680,8 @@ def update_program_palette():
         mood_meta = get_program_mood_metadata(program_id)
 
         try:
-            from shell.codex.adapters import sync_program_card_to_codex
-            sync_program_card_to_codex(program_id)
+            from shell.archive.adapters import sync_program_card_to_archive
+            sync_program_card_to_archive(program_id)
         except Exception:
             pass
 
@@ -713,7 +713,7 @@ def delete_program():
         program_path = os.path.join(vs.PROGRAMS_DIR, program_id)
         to_remove = set()
 
-        # 1. Collect own sessions from Codex vault_store / legacy folder
+        # 1. Collect own sessions from Archive vault_store / legacy folder
         for sid in list_program_sessions(program_id, vs.PROGRAMS_DIR):
             to_remove.add(sid)
 
@@ -745,7 +745,7 @@ def delete_program():
                     except Exception as ex:
                         print(f"Error inspecting/cleaning group session {sid}: {ex}")
 
-        delete_program_codex_data(program_id)
+        delete_program_archive_data(program_id)
 
         # 3. Stop image work for affected sessions before removing their state.
         with st.runner._lock:
@@ -987,9 +987,9 @@ def rename_program():
                     st.runner.program_id = new_id
             st.broadcast_status()
             try:
-                from shell.codex.adapters import rename_program_codex_data
+                from shell.archive.adapters import rename_program_archive_data
 
-                rename_program_codex_data(program_id, new_id, new_name)
+                rename_program_archive_data(program_id, new_id, new_name)
             except Exception:
                 pass
             
@@ -1016,9 +1016,9 @@ def rename_program():
                     
             st._update_program_references(program_id, program_id, new_name)
             try:
-                from shell.codex.adapters import sync_program_card_to_codex
+                from shell.archive.adapters import sync_program_card_to_archive
 
-                sync_program_card_to_codex(program_id)
+                sync_program_card_to_archive(program_id)
             except Exception:
                 pass
             active_program = get_active_program() or os.getenv("ACTIVE_PROGRAM", "sebile")
@@ -1145,9 +1145,9 @@ def save_program_profile():
         mood_meta = get_program_mood_metadata(program_id)
         st.broadcast_status()
         try:
-            from shell.codex.adapters import sync_program_card_to_codex
+            from shell.archive.adapters import sync_program_card_to_archive
 
-            sync_program_card_to_codex(program_id)
+            sync_program_card_to_archive(program_id)
         except Exception:
             pass
 
@@ -1969,10 +1969,10 @@ def finalize_imported_program(program_path, program_id, card_json):
         json.dump(card_json, f, indent=2, ensure_ascii=False)
 
     try:
-        from shell.codex.adapters import sync_program_card_to_codex
-        sync_program_card_to_codex(program_id)
+        from shell.archive.adapters import sync_program_card_to_archive
+        sync_program_card_to_archive(program_id)
     except Exception as sync_err:
-        print(f"[finalize_imported_program] Codex sync warning for {program_id}: {sync_err}")
+        print(f"[finalize_imported_program] Archive sync warning for {program_id}: {sync_err}")
 
 
 @programs_bp.route('/api/programs/<program_id>/export/card', methods=['GET'])

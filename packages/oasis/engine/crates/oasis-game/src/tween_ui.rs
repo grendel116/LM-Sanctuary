@@ -47,8 +47,8 @@ pub enum UiClickAction {
     CyclePartyCompanion(usize),
     ActivateQuickSlot(usize),
     UseConsumable(String),
-    OpenCodex(String),
-    CloseCodex,
+    OpenArchive(String),
+    CloseArchive,
 }
 
 pub struct TweenUiState {
@@ -59,7 +59,7 @@ pub struct TweenUiState {
     pub click_regions: Vec<UiClickRegion>,
     pub hovered_hub_screen: Option<MenuScreen>,
     pub key_selected_hub_screen: Option<MenuScreen>,
-    pub active_codex_id: Option<String>,
+    pub active_archive_id: Option<String>,
 }
 
 impl Default for TweenUiState {
@@ -72,7 +72,7 @@ impl Default for TweenUiState {
             click_regions: Vec::new(),
             hovered_hub_screen: None,
             key_selected_hub_screen: None,
-            active_codex_id: None,
+            active_archive_id: None,
         }
     }
 }
@@ -85,7 +85,7 @@ impl TweenUiState {
     pub fn open_or_toggle(&mut self, target: MenuScreen) {
         self.hovered_hub_screen = None;
         self.key_selected_hub_screen = None;
-        self.active_codex_id = None;
+        self.active_archive_id = None;
         if self.screen == target {
             self.screen = MenuScreen::Closed;
         } else {
@@ -97,7 +97,7 @@ impl TweenUiState {
     pub fn close(&mut self) {
         self.hovered_hub_screen = None;
         self.key_selected_hub_screen = None;
-        self.active_codex_id = None;
+        self.active_archive_id = None;
         self.screen = MenuScreen::Closed;
     }
 
@@ -228,8 +228,8 @@ pub fn handle_menu_key(sess: &mut GameSession, kc: KeyCode) -> bool {
     }
     match kc {
         KeyCode::Escape | KeyCode::Tab => {
-            if sess.tween_ui.active_codex_id.is_some() {
-                sess.tween_ui.active_codex_id = None;
+            if sess.tween_ui.active_archive_id.is_some() {
+                sess.tween_ui.active_archive_id = None;
                 play_ui_sfx(sess, "ui_close");
                 return true;
             }
@@ -384,7 +384,7 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
                 collect_gear_entries(sess).get(idx).map(|e| &e.kind),
                 Some(GearKind::Consumable(_, _))
                     | Some(GearKind::Ammo(_, _))
-                    | Some(GearKind::CodexBook { .. })
+                    | Some(GearKind::ArchiveBook { .. })
             );
             if is_select_only {
                 play_ui_sfx(sess, "ui_select");
@@ -445,12 +445,12 @@ pub fn handle_menu_click(sess: &mut GameSession, cursor_pos: [f32; 2]) -> bool {
                 Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
             }
         }
-        UiClickAction::OpenCodex(codex_id) => {
-            sess.tween_ui.active_codex_id = Some(codex_id);
+        UiClickAction::OpenArchive(archive_id) => {
+            sess.tween_ui.active_archive_id = Some(archive_id);
             play_ui_sfx(sess, "ui_select");
         }
-        UiClickAction::CloseCodex => {
-            sess.tween_ui.active_codex_id = None;
+        UiClickAction::CloseArchive => {
+            sess.tween_ui.active_archive_id = None;
             play_ui_sfx(sess, "ui_close");
         }
     }
@@ -582,7 +582,7 @@ enum GearKind {
     SilkWrap,
     Ammo(String, u32),
     Consumable(String, u32),
-    CodexBook { item_id: String, codex_id: String },
+    ArchiveBook { item_id: String, archive_id: String },
 }
 
 fn hand_tag_for_spell(sess: &GameSession) -> Option<&'static str> {
@@ -705,15 +705,15 @@ fn collect_gear_entries(sess: &GameSession) -> Vec<GearEntry> {
         if sess.consumable_inventory.contains_key(&ent.base_editor_id) {
             continue;
         }
-        if let Some(codex_id) = sess.assets.item_codex_ids.get(&ent.base_editor_id) {
+        if let Some(archive_id) = sess.assets.item_archive_ids.get(&ent.base_editor_id) {
             list.push(GearEntry {
                 label: ent.display_name.clone(),
-                subtitle: "Book · [F] Read Codex".to_string(),
+                subtitle: "Book · [F] Read Archive".to_string(),
                 slot_tag: Some("READ"),
                 equipped: false,
-                kind: GearKind::CodexBook {
+                kind: GearKind::ArchiveBook {
                     item_id: ent.base_editor_id.clone(),
-                    codex_id: codex_id.clone(),
+                    archive_id: archive_id.clone(),
                 },
             });
         }
@@ -754,7 +754,7 @@ fn selected_gear_quick_binding(sess: &GameSession) -> Option<QuickBinding> {
         }
         GearKind::SilkWrap => None,
         GearKind::Ammo(_, _) => None,
-        GearKind::CodexBook { .. } => None,
+        GearKind::ArchiveBook { .. } => None,
         GearKind::Consumable(item_id, _) => {
             let label = sess
                 .assets
@@ -826,8 +826,8 @@ fn equip_or_toggle_gear_at(sess: &mut GameSession, idx: usize, requested_hand: E
                 Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
             }
         }
-        GearKind::CodexBook { codex_id, .. } => {
-            sess.tween_ui.active_codex_id = Some(codex_id);
+        GearKind::ArchiveBook { archive_id, .. } => {
+            sess.tween_ui.active_archive_id = Some(archive_id);
             play_ui_sfx(sess, "ui_select");
         }
     }
@@ -883,8 +883,8 @@ fn select_gear_with_f_key(sess: &mut GameSession, idx: usize) {
                 Ok(msg) | Err(msg) => sess.status_flash = Some((msg, 1.6)),
             }
         }
-        GearKind::CodexBook { codex_id, .. } => {
-            sess.tween_ui.active_codex_id = Some(codex_id);
+        GearKind::ArchiveBook { archive_id, .. } => {
+            sess.tween_ui.active_archive_id = Some(archive_id);
             play_ui_sfx(sess, "ui_select");
         }
     }
@@ -973,8 +973,8 @@ fn drop_gear_at(sess: &mut GameSession, idx: usize) {
         GearKind::Consumable(_, _) => {
             sess.status_flash = Some(("Use [F] to consume or coat weapon".to_string(), 1.4));
         }
-        GearKind::CodexBook { .. } => {
-            sess.status_flash = Some(("Codex books stay in your journal".to_string(), 1.4));
+        GearKind::ArchiveBook { .. } => {
+            sess.status_flash = Some(("Archive books stay in your journal".to_string(), 1.4));
         }
     }
 }
@@ -1331,8 +1331,8 @@ pub fn append_sandbox_hud(
         MenuScreen::QuickFavorites => {} // handled above, no backdrop
     }
 
-    if let Some(codex_id) = sess.tween_ui.active_codex_id.clone() {
-        render_codex_reader_overlay(verts, sess, &codex_id, sw, sh);
+    if let Some(archive_id) = sess.tween_ui.active_archive_id.clone() {
+        render_archive_reader_overlay(verts, sess, &archive_id, sw, sh);
     }
 
     // Top-left feedback toast when menu is open
@@ -1797,7 +1797,7 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
             GearKind::SilkWrap => "Click or press [F] to wear or store apparel.",
             GearKind::Ammo(_, _) => "Ammo stack used automatically when firing a bow.",
             GearKind::Consumable(_, _) => "Press [F] or click Use to drink, learn, or coat weapon.",
-            GearKind::CodexBook { .. } => "Press [F] or click Read Codex to open its entry.",
+            GearKind::ArchiveBook { .. } => "Press [F] or click Read Archive to open its entry.",
         };
         push_text(
             verts,
@@ -2039,7 +2039,7 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                     sw,
                     sh,
                 );
-                if let Some(codex_id) = sess.assets.item_codex_ids.get(item_id) {
+                if let Some(archive_id) = sess.assets.item_archive_ids.get(item_id) {
                     draw_btn(
                         verts,
                         &mut regions,
@@ -2047,16 +2047,16 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                         btn_y,
                         140.0,
                         34.0,
-                        "Read Codex",
+                        "Read Archive",
                         [0.26, 0.34, 0.62, 0.95],
                         [1.0, 1.0, 1.0, 0.98],
-                        UiClickAction::OpenCodex(codex_id.clone()),
+                        UiClickAction::OpenArchive(archive_id.clone()),
                         sw,
                         sh,
                     );
                 }
             }
-            GearKind::CodexBook { codex_id, .. } => {
+            GearKind::ArchiveBook { archive_id, .. } => {
                 draw_btn(
                     verts,
                     &mut regions,
@@ -2064,10 +2064,10 @@ fn render_bag_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f32
                     btn_y,
                     156.0,
                     34.0,
-                    "[F] Read Codex",
+                    "[F] Read Archive",
                     [0.26, 0.34, 0.62, 0.95],
                     [1.0, 1.0, 1.0, 0.98],
-                    UiClickAction::OpenCodex(codex_id.clone()),
+                    UiClickAction::OpenArchive(archive_id.clone()),
                     sw,
                     sh,
                 );
@@ -2590,7 +2590,7 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
                     y: py_pin - 10.0,
                     w: 20.0,
                     h: 20.0,
-                    action: UiClickAction::OpenCodex(tid.clone()),
+                    action: UiClickAction::OpenArchive(tid.clone()),
                 });
             }
             public_pins.push(pin.clone());
@@ -2676,7 +2676,7 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
                     &pin.label,
                     [0.14, 0.22, 0.38, 0.94],
                     [0.98, 0.94, 0.78, 0.98],
-                    UiClickAction::OpenCodex(tid),
+                    UiClickAction::OpenArchive(tid),
                     sw,
                     sh,
                 );
@@ -2697,13 +2697,13 @@ fn render_world_screen(verts: &mut Vec<HudVertex>, sess: &mut GameSession, sw: f
     }
 
     sess.tween_ui.click_regions.extend(regions);
-    render_violet_footer(verts, "[Click Pin] Open Codex   [B/I/O/M] Switch Menu   [Esc] Back", sw, sh);
+    render_violet_footer(verts, "[Click Pin] Open Archive   [B/I/O/M] Switch Menu   [Esc] Back", sw, sh);
 }
 
-fn render_codex_reader_overlay(
+fn render_archive_reader_overlay(
     verts: &mut Vec<HudVertex>,
     sess: &mut GameSession,
-    codex_id: &str,
+    archive_id: &str,
     sw: f32,
     sh: f32,
 ) {
@@ -2725,12 +2725,12 @@ fn render_codex_reader_overlay(
         "[Esc] Close",
         [0.42, 0.18, 0.26, 0.95],
         [1.0, 0.92, 0.94, 0.98],
-        UiClickAction::CloseCodex,
+        UiClickAction::CloseArchive,
         sw,
         sh,
     );
 
-    if let Some(article) = sess.assets.codex_articles.get(codex_id) {
+    if let Some(article) = sess.assets.archive_articles.get(archive_id) {
         push_text(
             verts,
             &article.display_name,
@@ -2774,7 +2774,7 @@ fn render_codex_reader_overlay(
     } else {
         push_text(
             verts,
-            &format!("Codex Entry: {codex_id}"),
+            &format!("Archive Entry: {archive_id}"),
             cx + 24.0,
             cy + 22.0,
             1.16,

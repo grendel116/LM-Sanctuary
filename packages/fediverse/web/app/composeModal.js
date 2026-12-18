@@ -3,8 +3,8 @@ import { createEmbedCard } from '#fediverse/components/EmbedCard.js';
 import { createComposerMediaEditor } from '#fediverse/components/MediaAttachment.js';
 import { createReplyContextBlock } from '#fediverse/components/PostCard.js';
 import { createClassicModalDialog, showAlert } from '#shell/components/SanctuaryDialog.js';
-import { mountCodexBlockEditor } from '#shell/components/CodexBlockEditor.js';
-import { isVaultLockedError, saveEntry } from '#shell/queries/codexClient.js';
+import { mountArchiveBlockEditor } from '#shell/components/ArchiveBlockEditor.js';
+import { isVaultLockedError, saveEntry } from '#shell/queries/archiveClient.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import { BLUESKY_MAX_GRAPHEMES, MASTODON_MAX_CHARS } from '#shell/constants/endpoints.js';
 import { shrinkImageBlobForCrosspost } from '#fediverse/app/crosspostImageResize.js';
@@ -12,7 +12,7 @@ import { buildSynthesizedReplyContext, toUnifiedItem } from '#fediverse/core/sch
 import { createBskyPost, searchBskyActors, uploadBskyBlob, uploadBskyVideo } from '#fediverse/queries/bluesky.js';
 import { searchFediverse } from '#fediverse/queries/fediverse.js';
 import { extractFirstHttpsUrl, fetchLinkPreview } from '#shell/queries/linkPreview.js';
-import { resolveSanctuaryMediaUrl } from '#sanctuary/queries/sanctuary.js';
+import { resolveSanctuaryMediaUrl } from '#shell/queries/nodeTransport.js';
 import { publishUnified, replyUnified, syncRecentUserPostsToSanctuary } from '#fediverse/queries/socialClient.js';
 import { publishThreadsPost } from '#fediverse/queries/threads.js';
 import { authStore, getAuthenticatedAccount, updateAccountTokens } from '#fediverse/state/authStore.js';
@@ -484,15 +484,15 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
   header.append(cancelBtn, titleEl, countsEl);
 
   const modeTabsBar = doc.createElement('div');
-  modeTabsBar.className = 'codex-underline-tabs compose-mode-tabs';
+  modeTabsBar.className = 'archive-underline-tabs compose-mode-tabs';
   const postModeTab = doc.createElement('button');
   postModeTab.type = 'button';
-  postModeTab.className = 'codex-underline-tab compose-mode-tab is-active';
+  postModeTab.className = 'archive-underline-tab compose-mode-tab is-active';
   postModeTab.dataset.composeMode = 'post';
   postModeTab.textContent = 'Post';
   const articleModeTab = doc.createElement('button');
   articleModeTab.type = 'button';
-  articleModeTab.className = 'codex-underline-tab compose-mode-tab';
+  articleModeTab.className = 'archive-underline-tab compose-mode-tab';
   articleModeTab.dataset.composeMode = 'article';
   articleModeTab.textContent = 'Article';
   modeTabsBar.append(postModeTab, articleModeTab);
@@ -907,7 +907,7 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
 
   const articleTitleInput = doc.createElement('input');
   articleTitleInput.type = 'text';
-  articleTitleInput.className = 'codex-inline-title compose-article-title';
+  articleTitleInput.className = 'archive-inline-title compose-article-title';
   articleTitleInput.placeholder = 'Article title...';
   articleTitleInput.setAttribute('aria-label', 'Article title');
   articleTitleInput.addEventListener('input', () => {
@@ -929,7 +929,7 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
 
   function ensureArticleEditor() {
     if (articleEditorHandle) return;
-    articleEditorHandle = mountCodexBlockEditor(articleEditorHost, {
+    articleEditorHandle = mountArchiveBlockEditor(articleEditorHost, {
       blocks: articleBlocks,
       onChange: (next) => {
         articleBlocks = next;
@@ -1233,12 +1233,12 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
     publishBtn.disabled = true;
     statusLine.textContent = '';
     const slug = `article_${Date.now().toString(36)}`;
-    const id = `codex:article:${slug}`;
+    const id = `archive:article:${slug}`;
     try {
       const saved = await saveEntry(id, {
         id,
         kind: 'article',
-        domain: 'codex',
+        domain: 'archive',
         parent_id: null,
         title: cleanTitle,
         tags: [],

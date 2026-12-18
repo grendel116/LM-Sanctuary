@@ -50,5 +50,8 @@ test('packages/*/web owns all social protocols and routes /api/social/* exclusiv
     }
   }
 
-  assert.deepEqual(apiSocialHits, ['packages/sanctuary/web/queries/sanctuary.js']);
+  assert.deepEqual(
+    [...apiSocialHits].sort(),
+    ['packages/fediverse/web/queries/socialVault.js', 'packages/shell/web/queries/nodeTransport.js']
+  );
 });

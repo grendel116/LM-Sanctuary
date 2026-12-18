@@ -237,7 +237,7 @@ const _inflightMatrixRefreshes = new Map();
 
 async function tryBackendMatrixRefresh(accountId = '', { force = true } = {}) {
   try {
-    const { refreshMatrixSocialSession } = await import('#sanctuary/queries/sanctuary.js');
+    const { refreshMatrixSocialSession } = await import('#fediverse/queries/socialVault.js');
     const data = await refreshMatrixSocialSession({ account_id: accountId || undefined, force });
     if (data?.needs_reconnect) {
       const err = new Error('invalid_grant: Matrix session expired and requires reconnection.');
@@ -247,7 +247,12 @@ async function tryBackendMatrixRefresh(accountId = '', { force = true } = {}) {
     const list = Array.isArray(data?.accounts) ? data.accounts : [];
     const matched = (accountId ? list.find((a) => String(a?.id || '') === String(accountId)) : null) || list[0] || null;
     if (matched?.accessToken) {
-      return { accessToken: matched.accessToken, backendManaged: true };
+      return {
+        accessToken: matched.accessToken,
+        ...(matched.refreshToken ? { refreshToken: matched.refreshToken } : {}),
+        ...(matched.updatedAt ? { updatedAt: Number(matched.updatedAt) } : {}),
+        backendManaged: true,
+      };
     }
   } catch (err) {
     if (err?.needsReconnect || /invalid_grant/i.test(String(err?.message || ''))) {
@@ -267,43 +272,46 @@ export async function refreshMatrixSession({
   accountId = '',
   staleAccessToken = '',
 }) {
-  const dedupeKey = String(accountId || `${cleanBaseUrl(homeserverUrl)}|${clientId}|${refreshToken.slice(0, 12)}`);
+  const cleanHs = cleanBaseUrl(homeserverUrl);
+  const dedupeKey = String(accountId || `${cleanHs}|${clientId || tokenEndpoint || 'matrix'}`);
   if (_inflightMatrixRefreshes.has(dedupeKey)) return _inflightMatrixRefreshes.get(dedupeKey);
   const run = (async () => {
     const cachedBackend = await tryBackendMatrixRefresh(accountId, { force: false });
     if (cachedBackend?.accessToken && (!staleAccessToken || cachedBackend.accessToken !== staleAccessToken)) return cachedBackend;
     const backendRefreshed = await tryBackendMatrixRefresh(accountId, { force: true });
-    if (backendRefreshed?.accessToken) return backendRefreshed;
-  if (!refreshToken) throw new Error('Matrix session expired and no refresh token is available.');
-  if (tokenEndpoint && clientId) {
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-      client_id: clientId,
-    });
-    const tok = await fetchWrapper(tokenEndpoint, {
+    if (backendRefreshed?.accessToken && (!staleAccessToken || backendRefreshed.accessToken !== staleAccessToken)) {
+      return backendRefreshed;
+    }
+    const activeRefreshToken = String(backendRefreshed?.refreshToken || cachedBackend?.refreshToken || refreshToken || '').trim();
+    if (!activeRefreshToken) throw new Error('Matrix session expired and no refresh token is available.');
+    if (tokenEndpoint && clientId) {
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: activeRefreshToken,
+        client_id: clientId,
+      });
+      const tok = await fetchWrapper(tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        timeoutMs: 10000,
+      });
+      if (!tok?.access_token) throw new Error('Matrix OIDC token refresh returned no access_token.');
+      return {
+        accessToken: tok.access_token,
+        refreshToken: tok.refresh_token || activeRefreshToken,
+      };
+    }
+    const tok = await fetchWrapper(`${cleanHs}/_matrix/client/v3/refresh`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
+      json: { refresh_token: activeRefreshToken },
       timeoutMs: 10000,
     });
-    if (!tok?.access_token) throw new Error('Matrix OIDC token refresh returned no access_token.');
+    if (!tok?.access_token) throw new Error('Matrix token refresh returned no access_token.');
     return {
       accessToken: tok.access_token,
-      refreshToken: tok.refresh_token || refreshToken,
+      refreshToken: tok.refresh_token || activeRefreshToken,
     };
-  }
-  const base = cleanBaseUrl(homeserverUrl);
-  const tok = await fetchWrapper(`${base}/_matrix/client/v3/refresh`, {
-    method: 'POST',
-    json: { refresh_token: refreshToken },
-    timeoutMs: 10000,
-  });
-  if (!tok?.access_token) throw new Error('Matrix token refresh returned no access_token.');
-  return {
-    accessToken: tok.access_token,
-    refreshToken: tok.refresh_token || refreshToken,
-  };
   })().finally(() => { _inflightMatrixRefreshes.delete(dedupeKey); });
   _inflightMatrixRefreshes.set(dedupeKey, run);
   return run;
@@ -338,12 +346,15 @@ function isMatrixRateLimitError(err) {
   return code === 'M_LIMIT_EXCEEDED' || /\bM_LIMIT_EXCEEDED\b/i.test(String(err?.message || ''));
 }
 
+const _latestMatrixTokensByOrigin = new Map();
+
 export async function matrixAuthedRequest(path, {
   homeserverUrl,
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
   clientId = '',
+  accountId = '',
   onSessionRefreshed = null,
   method = 'GET',
   json = undefined,
@@ -354,6 +365,14 @@ export async function matrixAuthedRequest(path, {
 } = {}) {
   const base = cleanBaseUrl(homeserverUrl);
   const url = path.startsWith('http') ? path : `${base}${path}`;
+  const originKey = String(accountId || `${base}|${clientId || tokenEndpoint || ''}`);
+  const cachedPair = _latestMatrixTokensByOrigin.get(originKey);
+  const liveAccessToken =
+    cachedPair && cachedPair.replacedToken === accessToken && cachedPair.accessToken
+      ? cachedPair.accessToken
+      : accessToken;
+  const liveRefreshToken =
+    cachedPair && cachedPair.refreshToken ? cachedPair.refreshToken : refreshToken;
 
   const attemptOnce = async (token) => {
     const reqHeaders = {
@@ -404,16 +423,28 @@ export async function matrixAuthedRequest(path, {
   };
 
   try {
-    return await attempt(accessToken);
+    return await attempt(liveAccessToken);
   } catch (err) {
-    const isExpired = err?.status === 401 || /M_UNKNOWN_TOKEN|Token is not active/i.test(String(err?.message || ''));
+    let errCode = typeof err?.body === 'object' ? String(err.body?.errcode || '') : '';
+    if (!errCode && typeof err?.body === 'string') {
+      errCode = err.body;
+    }
+    const isExpired =
+      err?.status === 401 ||
+      /M_UNKNOWN_TOKEN|Token is not active/i.test(`${String(err?.message || '')} ${errCode}`);
     if (!isExpired) throw err;
     const refreshed = await refreshMatrixSession({
       homeserverUrl: base,
       tokenEndpoint,
       clientId,
-      refreshToken,
-      staleAccessToken: accessToken,
+      refreshToken: liveRefreshToken,
+      accountId,
+      staleAccessToken: liveAccessToken,
+    });
+    _latestMatrixTokensByOrigin.set(originKey, {
+      replacedToken: accessToken,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken || liveRefreshToken,
     });
     await onSessionRefreshed?.(refreshed);
     return attempt(refreshed.accessToken);
@@ -611,16 +642,33 @@ export async function loginMatrixWithSecret({ homeserverInput, secret }) {
 
   // 2. Standard Matrix password login (`m.login.password`)
   try {
-    const loginRes = await fetchWrapper(`${homeserverUrl}/_matrix/client/v3/login`, {
-      method: 'POST',
-      json: {
-        type: 'm.login.password',
-        identifier: { type: 'm.id.user', user: mxidHint || String(homeserverInput).trim() },
-        password: cleanSecret,
-        initial_device_display_name: 'LM-Sanctuary',
-      },
-      timeoutMs: 12000,
-    });
+    const loginPayload = {
+      type: 'm.login.password',
+      identifier: { type: 'm.id.user', user: mxidHint || String(homeserverInput).trim() },
+      password: cleanSecret,
+      initial_device_display_name: 'LM-Sanctuary',
+      refresh_token: true,
+    };
+    let loginRes;
+    try {
+      loginRes = await fetchWrapper(`${homeserverUrl}/_matrix/client/v3/login`, {
+        method: 'POST',
+        json: loginPayload,
+        timeoutMs: 12000,
+      });
+    } catch (firstLoginErr) {
+      // Fallback for older homeservers that reject unknown `refresh_token` field with 400
+      if (firstLoginErr?.status === 400 && !/M_FORBIDDEN/i.test(String(firstLoginErr?.message || ''))) {
+        const { refresh_token: _omit, ...legacyPayload } = loginPayload;
+        loginRes = await fetchWrapper(`${homeserverUrl}/_matrix/client/v3/login`, {
+          method: 'POST',
+          json: legacyPayload,
+          timeoutMs: 12000,
+        });
+      } else {
+        throw firstLoginErr;
+      }
+    }
     const accessToken = String(loginRes?.access_token || '').trim();
     if (!accessToken) throw new Error('Matrix login returned no access_token.');
     const profile = await fetchMatrixProfile({ homeserverUrl, accessToken });
@@ -800,6 +848,7 @@ function updateRoomEphemeralStore(store, roomId, ephemeralEvents = []) {
 export async function ensureMatrixSyncFilter({
   homeserverUrl,
   userId,
+  accountId = '',
   accessToken,
   refreshToken = '',
   tokenEndpoint = '',
@@ -817,6 +866,7 @@ export async function ensureMatrixSyncFilter({
       `/_matrix/client/v3/user/${encodeURIComponent(cleanUser)}/filter`,
       {
         homeserverUrl,
+        accountId,
         accessToken,
         refreshToken,
         tokenEndpoint,
@@ -832,7 +882,10 @@ export async function ensureMatrixSyncFilter({
       store.filterId = fid;
       return fid;
     }
-  } catch {
+  } catch (err) {
+    if (err?.needsReconnect || /invalid_grant|no refresh token is available/i.test(String(err?.message || ''))) {
+      throw err;
+    }
     // Minimal mock or homeserver without filter registration; fall back to inline JSON filter
   }
   store.filterUnsupported = true;
@@ -859,6 +912,7 @@ export async function listMatrixConversations({
   const filterParam = await ensureMatrixSyncFilter({
     homeserverUrl,
     userId,
+    accountId,
     accessToken,
     refreshToken,
     tokenEndpoint,
@@ -875,6 +929,7 @@ export async function listMatrixConversations({
 
   const syncData = await matrixAuthedRequest(`/_matrix/client/v3/sync?${syncQs}`, {
     homeserverUrl,
+    accountId,
     accessToken,
     refreshToken,
     tokenEndpoint,

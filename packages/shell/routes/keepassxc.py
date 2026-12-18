@@ -108,12 +108,11 @@ def _sync_unlocked_vault_master_key(
 
 def _stale_encrypted_files() -> list[str]:
     try:
-        import sanctuary.variables.settings as vs
-        from sanctuary.utils.session_data import find_undecryptable_files
+        from shell.modules import shell_kernel
 
         if not get_keepassxc_bridge().is_unlocked():
             return []
-        return find_undecryptable_files(vs.PROGRAMS_DIR)
+        return list(shell_kernel.call_capability("vault.stale_encrypted_files", default=[]) or [])
     except Exception:
         return []
 
@@ -127,34 +126,28 @@ def _status_payload() -> dict:
 
 def _clear_runner_session_cache() -> None:
     try:
-        import sanctuary.state as st
+        from shell.modules import shell_kernel
 
-        if getattr(st, "runner", None) is not None and hasattr(st.runner, "clear_cached_sessions"):
-            st.runner.clear_cached_sessions()
+        shell_kernel.call_capability("vault.clear_session_cache")
     except Exception:
         pass
 
 
 def _flush_runner_sessions() -> None:
     try:
-        import sanctuary.state as st
+        from shell.modules import shell_kernel
 
-        if (
-            get_keepassxc_bridge().is_unlocked()
-            and getattr(st, "runner", None) is not None
-            and hasattr(st.runner, "flush_loaded_sessions")
-        ):
-            st.runner.flush_loaded_sessions()
+        if get_keepassxc_bridge().is_unlocked():
+            shell_kernel.call_capability("vault.flush_sessions")
     except Exception:
         pass
 
 
 def _migrate_encrypted_program_files() -> None:
     try:
-        import sanctuary.variables.settings as vs
-        from sanctuary.utils.session_data import migrate_session_files
+        from shell.modules import shell_kernel
 
-        migrate_session_files(vs.PROGRAMS_DIR)
+        shell_kernel.call_capability("vault.migrate_encrypted_files")
     except Exception:
         pass
 
@@ -166,57 +159,28 @@ def _recover_donor_encrypted_files(
     extra_paths: list[Path] | None = None,
 ) -> int:
     try:
-        import sanctuary.variables.settings as vs
-        from sanctuary.utils.session_data import find_undecryptable_files, reencrypt_with_donor_keys
+        from shell.modules import shell_kernel
 
-        if not find_undecryptable_files(vs.PROGRAMS_DIR):
-            return 0
-
-        active_resolved = bridge.vault_path().expanduser().resolve()
-        candidates: list[Path] = []
-        for cand in [bridge.data_dir / "sanctuary.kdbx", *(extra_paths or [])]:
-            if not cand:
-                continue
-            try:
-                resolved = Path(cand).expanduser().resolve()
-            except OSError:
-                continue
-            if resolved != active_resolved and resolved.is_file() and resolved not in candidates:
-                candidates.append(resolved)
-
-        pw_candidates = [pw for pw in (previous_password, password) if pw]
-        donor_keys: list[bytes] = []
-        seen_keys: set[bytes] = set()
-        for donor in candidates:
-            for pw in pw_candidates:
-                try:
-                    secret = bridge.extract_master_key_from_file(donor, pw)
-                except Exception:
-                    continue
-                if secret:
-                    kb = secret.encode("ascii")
-                    if kb not in seen_keys:
-                        seen_keys.add(kb)
-                        donor_keys.append(kb)
-                    break
-
-        if donor_keys:
-            return reencrypt_with_donor_keys(vs.PROGRAMS_DIR, donor_keys)
-        return 0
+        return int(
+            shell_kernel.call_capability(
+                "vault.recover_donor_files",
+                bridge,
+                password,
+                previous_password,
+                extra_paths,
+                default=0,
+            )
+            or 0
+        )
     except Exception:
         return 0
 
 
 def _sync_system_api_keys(*, migrate: bool = False, clear: bool = False) -> None:
     try:
-        from sanctuary.routes import system as system_routes
+        from shell.modules import shell_kernel
 
-        if clear:
-            system_routes.clear_vault_api_keys_from_env()
-            return
-        if migrate:
-            system_routes.migrate_plaintext_api_keys_to_vault()
-        system_routes.sync_vault_api_keys_to_env()
+        shell_kernel.call_capability("vault.sync_api_keys", migrate=migrate, clear=clear)
     except Exception:
         pass
 
@@ -577,10 +541,10 @@ def save_entry():
     _sync_system_api_keys()
     if saved.get("key_name") == "greenpt_api_key":
         try:
-            from sanctuary.routes import system as system_routes
+            from shell.modules import shell_kernel
 
             secret = str(saved.get("password") or "")
-            system_routes.mark_greenpt_key_in_vault(bool(secret), secret)
+            shell_kernel.call_capability("vault.mark_greenpt_key", bool(secret), secret)
         except Exception:
             pass
     return jsonify({"saved": True, "entry": saved, "entries": bridge.list_entries_summary()})
@@ -612,15 +576,18 @@ def save_api_key():
     bridge = get_keepassxc_bridge()
     bridge.set_secret(key_name, secret, title=title or key_name)
     if key_name == "greenpt_api_key":
-        try:
-            from sanctuary.routes import system as system_routes
+        from shell.modules import shell_kernel
 
-            system_routes.mark_greenpt_key_in_vault(bool(secret), secret)
-        except Exception:
-            if secret:
-                os.environ["GREENPT_API_KEY"] = secret
-            else:
-                os.environ.pop("GREENPT_API_KEY", None)
+        mark_fn = shell_kernel.get_capability("vault.mark_greenpt_key")
+        if callable(mark_fn):
+            try:
+                mark_fn(bool(secret), secret)
+            except Exception:
+                pass
+        elif secret:
+            os.environ["GREENPT_API_KEY"] = secret
+        else:
+            os.environ.pop("GREENPT_API_KEY", None)
     return jsonify({"saved": True, "entries": bridge.list_entries_summary()})
 
 

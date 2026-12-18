@@ -9,8 +9,8 @@ import {
   selectProgram,
   updateProgramPalette,
 } from '#sanctuary/queries/sanctuary.js';
-import { createCodexEntryModal } from '#shell/components/CodexModal.js';
-import { invalidateCodexClientCache } from '#shell/queries/codexClient.js';
+import { createArchiveEntryModal } from '#shell/components/ArchiveModal.js';
+import { invalidateArchiveClientCache } from '#shell/queries/archiveClient.js';
 import {
   createClassicModalDialog,
   showAlert,
@@ -31,30 +31,35 @@ const PALETTE_PRESETS = [
 ];
 
 /**
- * Unified Program Card modal backed by /api/codex/entries/codex:program_card:<id>.
+ * Unified Program Card modal backed by /api/archive/entries/archive:program_card:<id>.
  */
 export function openProgramCardModal({
   programId,
   onSaved,
+  onDeleted,
 } = {}) {
   let currentProgramId = programId;
-  return createCodexEntryModal({
-    entryId: `codex:program_card:${programId}`,
+  return createArchiveEntryModal({
+    entryId: `archive:program_card:${programId}`,
     kind: 'program_card',
     initialTab: 'page',
     titleInputId: 'comp-name',
     onRenameTitle: async (newName) => {
       const ren = await renameProgram(currentProgramId, newName);
       if (ren?.new_id) currentProgramId = ren.new_id;
-      invalidateCodexClientCache();
-      return `codex:program_card:${currentProgramId}`;
+      invalidateArchiveClientCache();
+      return `archive:program_card:${currentProgramId}`;
     },
     onSaved: (savedEntry) => {
-      invalidateCodexClientCache();
+      invalidateArchiveClientCache();
       void onSaved?.({
         program_id: currentProgramId,
         character_name: savedEntry?.title || currentProgramId,
       });
+    },
+    onDeleted: (deletedId) => {
+      invalidateArchiveClientCache();
+      void onDeleted?.(deletedId || currentProgramId);
     },
   });
 }
@@ -318,14 +323,14 @@ export function openImportProgramModal({ onCreated } = {}) {
     impBtn.textContent = 'Importing...';
     try {
       const res = await importTavernCard(selectedFile);
-      invalidateCodexClientCache();
+      invalidateArchiveClientCache();
       if (res?.program_id) {
         bumpProgramAvatarVersion(res.program_id);
         await selectProgram(res.program_id);
       }
       if (typeof globalThis.CustomEvent === 'function') {
         globalThis.dispatchEvent?.(
-          new globalThis.CustomEvent('sanctuary:codex-updated', {
+          new globalThis.CustomEvent('sanctuary:archive-updated', {
             detail: { programId: res?.program_id || '' },
           })
         );
@@ -387,11 +392,11 @@ export function openImportProgramModal({ onCreated } = {}) {
     genBtn.textContent = 'Generating Persona...';
     try {
       const res = await createProgramFromDescription({ name, description });
-      invalidateCodexClientCache();
+      invalidateArchiveClientCache();
       if (res?.program_id) await selectProgram(res.program_id);
       if (typeof globalThis.CustomEvent === 'function') {
         globalThis.dispatchEvent?.(
-          new globalThis.CustomEvent('sanctuary:codex-updated', {
+          new globalThis.CustomEvent('sanctuary:archive-updated', {
             detail: { programId: res?.program_id || '' },
           })
         );

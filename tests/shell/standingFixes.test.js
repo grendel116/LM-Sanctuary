@@ -2572,7 +2572,7 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
         headers: { 'content-type': 'application/json' },
       });
     }
-    if (u.includes('/api/codex/entries/codex%3Aprogram_card%3A')) {
+    if (u.includes('/api/archive/entries/archive%3Aprogram_card%3A')) {
       if (init?.method === 'PUT') {
         return new Response(JSON.stringify({ ok: true, entry: JSON.parse(init.body) }), {
           status: 200,
@@ -2582,7 +2582,7 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
       return new Response(
         JSON.stringify({
           entry: {
-            id: 'codex:program_card:sebile',
+            id: 'archive:program_card:sebile',
             kind: 'program_card',
             title: 'Sebile',
             blocks: [{ id: 'desc', kind: 'paragraph', text: 'Direct assistant' }],
@@ -2646,7 +2646,10 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
     nameInput.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 35));
     assert.ok(apiCalls.some((c) => c.url.includes('/api/programs/rename') && c.body.includes('"Sebile Free"')));
-    assert.ok(apiCalls.some((c) => c.url.includes('/api/codex/entries/codex%3Aprogram_card%3Asebile_free') && c.body.includes('"Sebile Free"')));
+    assert.ok(apiCalls.some((c) => c.url.includes('/api/archive/entries/archive%3Aprogram_card%3Asebile_free') && c.body.includes('"Sebile Free"')));
+    const modalDelBtn = cardModal.dialog.querySelector('[data-ck-action="delete-program"]');
+    assert.ok(modalDelBtn);
+    assert.equal(modalDelBtn.disabled, false);
     cardModal.close();
 
     const palModal = openPaletteModal({
@@ -2657,14 +2660,14 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
     assert.ok(palModal && palModal.dialog.open);
     palModal.close();
 
-    // 2. Programs tab Delete button stays enabled even when Sebile is the only Program
+    // 2. Programs tab omits Delete button (moved to Archive / Program Card)
     const host = dom.document.createElement('div');
     dom.document.body.appendChild(host);
     const msgCtrl = mountMessagesScreen(host, { initialTab: 'programs', activeUser: 'builder' });
     await new Promise((r) => setTimeout(r, 25));
-    const delBtn = host.querySelector('.row-icon-btn[aria-label="Delete Sebile"]');
-    assert.ok(delBtn);
-    assert.equal(delBtn.disabled, false);
+    assert.equal(host.querySelector('.row-icon-btn[aria-label="Delete Sebile"]'), null);
+    assert.ok(host.querySelector('.row-icon-btn[aria-label="Edit Sebile"]'));
+    assert.ok(host.querySelector('.row-icon-btn[aria-label="Palette for Sebile"]'));
     msgCtrl.destroy();
   } finally {
     resetConnectionStoreForTests();

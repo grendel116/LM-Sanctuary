@@ -1781,13 +1781,13 @@ def _with_sanctuary_context(ctx: ToolContext, fn: Callable[[], str]) -> str:
 
 
 def register_sanctuary_tools() -> list[ToolSpec]:
-    """Extension hook registering Sanctuary Codex stores (`journals`/`lorebook`/`quests`) & Python skills."""
+    """Extension hook registering Sanctuary Archive stores (`journals`/`lorebook`/`quests`) & Python skills."""
 
     def _add_journal(args: dict[str, Any], ctx: ToolContext) -> str:
         from sanctuary.tools.journals import add_journal_entry
 
         entry = add_journal_entry(str(args["keyphrases"]), str(args["content"]), program_id=ctx.program_id)
-        return f"Saved Codex journal '{entry.get('id')}': {entry.get('content')}"
+        return f"Saved Archive journal '{entry.get('id')}': {entry.get('content')}"
 
     def _query_journals(args: dict[str, Any], ctx: ToolContext) -> str:
         from sanctuary.tools.journals import get_journal_entries, match_journals
@@ -1886,7 +1886,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         if not isinstance(book_data, dict):
             raise TypeError("book must be a JSON object")
         eid = import_lorebook(ctx.program_id, book_data, str(args["filename"]), vs.PROGRAMS_DIR)
-        return f"Imported lorebook into Universal Codex: {eid}"
+        return f"Imported lorebook into Universal Archive: {eid}"
 
     def _add_quest(args: dict[str, Any], ctx: ToolContext) -> str:
         from sanctuary.tools import tools as tools_mod
@@ -1974,7 +1974,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
     return [
         ToolSpec(
             name="add_journal_entry",
-            description="Record a biographical fact or milestone into the active Program's Codex journal store.",
+            description="Record a biographical fact or milestone into the active Program's Archive journal store.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -1990,7 +1990,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="query_journals",
-            description="Search or list encrypted Codex journal entries for the active Program.",
+            description="Search or list encrypted Archive journal entries for the active Program.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2020,7 +2020,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="query_coding_notes",
-            description="Search or list encrypted Codex coding notes for the active Program.",
+            description="Search or list encrypted Archive coding notes for the active Program.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2034,7 +2034,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="query_lorebook",
-            description="Query triggered World Info lore or list Codex lorebooks for the active Program.",
+            description="Query triggered World Info lore or list Archive lorebooks for the active Program.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2048,7 +2048,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="import_lorebook",
-            description="Import or update a SillyTavern JSON lorebook inside the Universal Codex vault store.",
+            description="Import or update a SillyTavern JSON lorebook inside the Universal Archive vault store.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2064,7 +2064,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="add_quest",
-            description="Create a quest, reminder, or recurring automation in the Universal Codex quest store.",
+            description="Create a quest, reminder, or recurring automation in the Universal Archive quest store.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2085,7 +2085,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="query_databank",
-            description="Query ingested vectorized databank documents stored in Universal Codex.",
+            description="Query ingested vectorized databank documents stored in Universal Archive.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2101,7 +2101,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="ingest_databank_text",
-            description="Chunk, embed, and save text into the active Program's Codex databank.",
+            description="Chunk, embed, and save text into the active Program's Archive databank.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2277,7 +2277,13 @@ def register_oasis_tools() -> list[ToolSpec]:
     """Extension hook registering Oasis `forge-pack` and `oasis_engine` CLI operations."""
 
     def _forge_pack(args: dict[str, Any], ctx: ToolContext) -> str:
-        from oasis.routes.oasis import resolve_engine_binary
+        from shell.modules import shell_kernel
+
+        if not shell_kernel.list_manifests():
+            shell_kernel.discover()
+        resolve_engine_binary = shell_kernel.get_capability("oasis.resolve_engine_binary")
+        if not callable(resolve_engine_binary):
+            raise RuntimeError("Oasis module is not installed; forge_pack tool is unavailable.")
 
         subcmd = str(args.get("subcommand") or "validate").strip().lower()
         if subcmd not in _VALID_FORGE_PACK_CMDS:

@@ -10,7 +10,11 @@ import {
   resolveSanctuaryMediaUrl,
 } from '#sanctuary/queries/sanctuary.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
-import { prefillFromUserBubble } from '#fediverse/state/composeStore.js';
+import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
+
+function prefillFromUserBubble(payload) {
+  return dispatchIntent('social.composePost', { fromUserBubble: payload });
+}
 import { bumpProgramAvatarVersion } from '#sanctuary/state/connection.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
 import {

@@ -1,46 +1,18 @@
-import { refreshKeePassStatus } from '#browser/adapters/browserBridge.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
-import { SEARCH_ENGINES, normalizeSearchEngineId } from '#browser/core/urlPrivacy.js';
 import { formatApiErrorMessage } from '#shell/queries/fetch/fetchWrapper.js';
 import {
   browseKeePassXCFile,
-  browseWorkspaceFolder,
   deleteKeePassXCEntry,
   exportKeePassXCVaultUrl,
   fetchKeePassXCEntries,
   fetchKeePassXCLogins,
   fetchKeePassXCStatus,
-  fetchNativeModels,
-  fetchProjectSettings,
-  fetchV1Models,
-  loadNativeLlm,
   lockKeePassXC,
   openKeePassXCFile,
-  openModelsFolder,
-  recoverStaleEncryptedFiles,
-  saveGenerationParams,
   saveKeePassXCLogin,
-  saveProjectSettings,
-  selectNativeCheckpoint,
-  selectNativeWorkflow,
   setupKeePassXCVault,
   unlockKeePassXC,
-} from '#sanctuary/queries/sanctuary.js';
-import {
-  addKeywordFilter,
-  fetchKeywordFilters,
-  fetchModerationAccounts,
-  isUnifiedPublicDiscoveryEnabled,
-  peekCachedModerationAccounts,
-  removeKeywordFilter,
-  removeModeratedAccount,
-  setUnifiedPublicDiscovery,
-  toggleBlockAuthor,
-  toggleMuteAuthor,
-} from '#fediverse/queries/socialClient.js';
-import { authStore, lockSocialVaultSession, setKeePassVaultMode, syncSocialAccountsWithServer } from '#fediverse/state/authStore.js';
-import { feedStore } from '#fediverse/state/feedStore.js';
-import { browserStore, setSearchConfig } from '#browser/state/browserStore.js';
+} from '#shell/queries/nodeTransport.js';
 import {
   checkSanctuaryHealth,
   connectionStore,
@@ -48,14 +20,112 @@ import {
   getSanctuaryAuthHeaders,
   setSanctuaryBasicAuth,
   setSanctuaryNodeUrl,
-} from '#sanctuary/state/connection.js';
-import { flushOutbox, outboxStore } from '#sanctuary/state/outboxModel.js';
-import { openFeedTuningModal } from '#fediverse/components/FeedTuningModal.js';
+} from '#shell/state/connectionStore.js';
+import {
+  lockShellVaultSession,
+  setShellKeePassVaultMode,
+} from '#shell/state/vaultStore.js';
+import { ensureInstalledModulesRegistered } from '#shell/kernel/bootstrapModules.js';
+import {
+  dispatchIntent,
+  getService,
+  registerIntent,
+} from '#shell/kernel/moduleRegistry.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
 import { openKeyBoxModal } from '#shell/components/KeyBoxModal.js';
+import {
+  isPreviousVaultPasswordNeeded,
+  promptPreviousVaultPassword,
+  promptRecoverStaleFiles,
+  promptUnlockVault,
+} from '#shell/components/VaultUnlockModal.js';
 import { createClassicModalDialog, showAlert, showConfirm, showPrompt } from '#shell/components/SanctuaryDialog.js';
 
-export { openKeyBoxModal };
+export { openKeyBoxModal, promptUnlockVault };
+
+const FALLBACK_STORE = { get: () => ({}), subscribe: () => () => {} };
+
+function _sanctuaryQueries() {
+  ensureInstalledModulesRegistered();
+  return getService('sanctuary.queries', {});
+}
+function _sanctuaryOutbox() {
+  ensureInstalledModulesRegistered();
+  return getService('sanctuary.outbox', null);
+}
+function _browserStoreSvc() {
+  ensureInstalledModulesRegistered();
+  return getService('browser.store', null);
+}
+function _browserPrivacySvc() {
+  ensureInstalledModulesRegistered();
+  return getService('browser.urlPrivacy', null);
+}
+function _fediClient() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.socialClient', {});
+}
+function _fediAuth() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.auth', null);
+}
+function _fediFeed() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.feed', null);
+}
+function _fediUi() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.ui', null);
+}
+
+const refreshKeePassStatus = (st) => dispatchIntent('vault.refreshStatus', { status: st });
+const setKeePassVaultMode = (enabled) => setShellKeePassVaultMode(enabled);
+const lockSocialVaultSession = () => lockShellVaultSession();
+const syncSocialAccountsWithServer = () => dispatchIntent('fediverse.syncAccounts');
+
+const browseWorkspaceFolder = (...a) => _sanctuaryQueries().browseWorkspaceFolder?.(...a);
+const fetchNativeModels = (...a) => _sanctuaryQueries().fetchNativeModels?.(...a);
+const fetchProjectSettings = (...a) => _sanctuaryQueries().fetchProjectSettings?.(...a);
+const fetchV1Models = (...a) => _sanctuaryQueries().fetchV1Models?.(...a);
+const loadNativeLlm = (...a) => _sanctuaryQueries().loadNativeLlm?.(...a);
+const openModelsFolder = (...a) => _sanctuaryQueries().openModelsFolder?.(...a);
+const saveGenerationParams = (...a) => _sanctuaryQueries().saveGenerationParams?.(...a);
+const saveProjectSettings = (...a) => _sanctuaryQueries().saveProjectSettings?.(...a);
+const selectNativeCheckpoint = (...a) => _sanctuaryQueries().selectNativeCheckpoint?.(...a);
+const selectNativeWorkflow = (...a) => _sanctuaryQueries().selectNativeWorkflow?.(...a);
+
+const addKeywordFilter = (...a) => _fediClient().addKeywordFilter?.(...a);
+const fetchKeywordFilters = (...a) => _fediClient().fetchKeywordFilters?.(...a);
+const fetchModerationAccounts = (...a) => _fediClient().fetchModerationAccounts?.(...a);
+const isUnifiedPublicDiscoveryEnabled = (...a) => _fediClient().isUnifiedPublicDiscoveryEnabled?.(...a) ?? false;
+const peekCachedModerationAccounts = (...a) => _fediClient().peekCachedModerationAccounts?.(...a) ?? null;
+const removeKeywordFilter = (...a) => _fediClient().removeKeywordFilter?.(...a);
+const removeModeratedAccount = (...a) => _fediClient().removeModeratedAccount?.(...a);
+const setUnifiedPublicDiscovery = (...a) => _fediClient().setUnifiedPublicDiscovery?.(...a);
+const toggleBlockAuthor = (...a) => _fediClient().toggleBlockAuthor?.(...a);
+const toggleMuteAuthor = (...a) => _fediClient().toggleMuteAuthor?.(...a);
+
+const openFeedTuningModal = (...a) => _fediUi()?.openFeedTuningModal?.(...a);
+const flushOutbox = (...a) => _sanctuaryOutbox()?.flushOutbox?.(...a) ?? Promise.resolve({ sent: 0, remaining: 0 });
+const setSearchConfig = (...a) => _browserStoreSvc()?.setSearchConfig?.(...a);
+const normalizeSearchEngineId = (id) => _browserPrivacySvc()?.normalizeSearchEngineId?.(id) ?? (id || 'ecosia');
+const getSearchEngines = () => _browserPrivacySvc()?.SEARCH_ENGINES || [];
+const authStore = {
+  get: () => _fediAuth()?.authStore?.get?.() || { accounts: [] },
+  subscribe: (fn) => (_fediAuth()?.authStore || FALLBACK_STORE).subscribe(fn),
+};
+const feedStore = {
+  get: () => _fediFeed()?.feedStore?.get?.() || { filters: [] },
+  subscribe: (fn) => (_fediFeed()?.feedStore || FALLBACK_STORE).subscribe(fn),
+};
+const browserStore = {
+  get: () => _browserStoreSvc()?.browserStore?.get?.() || { searchConfig: {} },
+  subscribe: (fn) => (_browserStoreSvc()?.browserStore || FALLBACK_STORE).subscribe(fn),
+};
+const outboxStore = {
+  get: () => _sanctuaryOutbox()?.outboxStore?.get?.() || { items: [], flushing: false },
+  subscribe: (fn) => (_sanctuaryOutbox()?.outboxStore || FALLBACK_STORE).subscribe(fn),
+};
 
 const SETTINGS_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`;
 const FOLDER_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`;
@@ -94,94 +164,6 @@ function bufferToBase64(buf) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return globalThis.btoa(binary);
-}
-
-function isPreviousVaultPasswordNeeded(err) {
-  return Boolean(err?.data?.needs_previous_password || err?.body?.needs_previous_password)
-    || String(err?.message || '').includes('previous Sanctuary vault');
-}
-
-function promptPreviousVaultPassword(onPreviousPassword) {
-  return showPrompt(
-    'Migrate Previous Vault Key',
-    'Your previous Sanctuary vault used a different master password. Enter it once to migrate your encrypted chat history and accounts:',
-    '',
-    async (prevPw) => {
-      if (!prevPw) return;
-      await onPreviousPassword(prevPw);
-    },
-    null,
-    { inputType: 'password', placeholder: 'Previous vault password', confirmLabel: 'Migrate & Unlock' }
-  );
-}
-
-function promptRecoverStaleFiles(files, onDone = null) {
-  const list = (files || []).slice(0, 6).join(', ');
-  return showPrompt(
-    'Recover Encrypted Files',
-    `${files.length} file(s) were encrypted under your previous vault key and cannot be read (${list}). Enter the master password of your previous Sanctuary vault (social/data/sanctuary.kdbx) to re-encrypt them with your current vault:`,
-    '',
-    async (prevPw) => {
-      if (!prevPw) return;
-      try {
-        const res = await recoverStaleEncryptedFiles(prevPw);
-        const left = Array.isArray(res?.stale_encrypted_files) ? res.stale_encrypted_files.length : 0;
-        if (res?.recovered > 0 && left === 0) {
-          showAlert('Files Recovered', `Recovered ${res.recovered} file(s).`);
-        } else {
-          showAlert(
-            'Recovery Incomplete',
-            `Recovered ${res?.recovered || 0} file(s); ${left} still use an unknown key. That password may not belong to the vault that encrypted them.`
-          );
-        }
-        await onDone?.(res);
-      } catch (err) {
-        showAlert('Recovery Failed', formatApiErrorMessage(err?.message, 'Could not recover files.'));
-      }
-    },
-    null,
-    { inputType: 'password', placeholder: 'Previous vault password', confirmLabel: 'Recover' }
-  );
-}
-
-/**
- * Lightweight 1-field master-password prompt for unlocking the .kdbx vault on demand.
- */
-export function promptUnlockVault({
-  title = 'Unlock Vault',
-  message = 'Enter your master password to unlock Sanctuary Vault (.kdbx):',
-  onUnlocked = null,
-} = {}) {
-  const attemptUnlock = async (pw, previousPassword = '') => {
-    try {
-      const st = await unlockKeePassXC(pw, previousPassword ? { previousPassword } : {});
-      await setKeePassVaultMode(st?.vault_mode === 'keepassxc');
-      await syncSocialAccountsWithServer().catch(() => {});
-      await refreshKeePassStatus(st).catch(() => {});
-      emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: true });
-      await onUnlocked?.(st);
-      if (!previousPassword && st?.stale_encrypted_files?.length) {
-        promptRecoverStaleFiles(st.stale_encrypted_files);
-      }
-    } catch (err) {
-      if (!previousPassword && isPreviousVaultPasswordNeeded(err)) {
-        promptPreviousVaultPassword((prevPw) => attemptUnlock(pw, prevPw));
-        return;
-      }
-      showAlert('Unlock Failed', formatApiErrorMessage(err?.message, 'Invalid master password.'));
-    }
-  };
-  return showPrompt(
-    title,
-    message,
-    '',
-    async (pw) => {
-      if (!pw) return;
-      await attemptUnlock(pw);
-    },
-    null,
-    { inputType: 'password', placeholder: 'Master password', confirmLabel: 'Unlock' }
-  );
 }
 
 function normalizeSecurityPreset(raw) {
@@ -427,6 +409,10 @@ export function openSettingsModal({
       const res = await loadNativeLlm({ model_name: llmSelect.value });
       if (res?.success) {
         const nextModel = res.active_model || llmSelect.value;
+        if (nativeInfo && typeof nativeInfo === 'object') {
+          nativeInfo.active_llm = nextModel;
+        }
+        connectionStore.set({ activeModel: nextModel });
         emitSanctuaryEvent('sanctuary:model-changed', { model: nextModel });
         void checkSanctuaryHealth();
         showAlert('Model Active', `Loaded '${nextModel}' for in-process chat.`);
@@ -1440,7 +1426,7 @@ export function openSettingsModal({
     noneOpt.textContent = 'None (Ask when needed)';
     if (!activeProvider) noneOpt.selected = true;
     providerSelect.appendChild(noneOpt);
-    for (const eng of SEARCH_ENGINES) {
+    for (const eng of getSearchEngines()) {
       const opt = doc.createElement('option');
       opt.value = eng.id;
       opt.textContent = eng.alias ? `${eng.label} (${eng.alias})` : eng.label;
@@ -2184,3 +2170,5 @@ export function openSettingsModal({
   modal.open();
   return modal;
 }
+
+registerIntent('shell.openSettings', (payload = {}) => openSettingsModal(payload), 'shell');

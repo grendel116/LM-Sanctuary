@@ -33,11 +33,12 @@ import {
   syncRecentUserPostsToSanctuary,
   updateMastodonProfileCredentials,
 } from '#fediverse/queries/socialClient.js';
+import { activityStore } from '#fediverse/state/activityStore.js';
 import { authStore, getAuthenticatedAccount, upsertSocialAccount } from '#fediverse/state/authStore.js';
 import { computeRemainingCounts, prefillReply } from '#fediverse/state/composeStore.js';
 import { applyPostInterestFeedback, mutatePostAcrossStreams, removePostAcrossStreams } from '#fediverse/state/feedStore.js';
 import { applyKnownMetrics, dropLinkedSiblings, hydrateMetricsLedger, recordItemMetrics } from '#fediverse/state/metricsLedger.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import { findLocalLinkedPostGroup, kvGet, kvSet } from '#shell/storage/nativeStore.js';
 import { formatComposerAuthorHandle, summarizeAccountIdentity, syncAutoHeight } from '#fediverse/app/composeModal.js';
 
@@ -2028,6 +2029,19 @@ export function mountProfileScreen(containerEl, {
     profileIntersectionObserver.observe(sentinelEl);
   }
 
+  const unsubActivity = activityStore.subscribe(() => {
+    if (destroyed || ownItems.length === 0) return;
+    const upgraded = [];
+    for (const item of ownItems) {
+      const next = applyKnownMetrics(item);
+      if (next !== item) upgraded.push(next);
+    }
+    if (upgraded.length > 0) {
+      applyEnrichedMetricsInPlace(upgraded);
+      ownItemsByTab.set(activeSubTab, ownItems);
+    }
+  });
+
   renderHero();
   renderSubTabs();
   renderRetryBanner();
@@ -2051,6 +2065,7 @@ export function mountProfileScreen(containerEl, {
       profileCardCache.clear();
       unsubAuth();
       unsubConn();
+      unsubActivity();
     },
   };
 }

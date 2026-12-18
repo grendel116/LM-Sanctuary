@@ -13,7 +13,7 @@ import {
   deleteMatrixE2eeState,
   fetchMatrixE2eeState,
   saveMatrixE2eeState,
-} from '#sanctuary/queries/sanctuary.js';
+} from '#fediverse/queries/socialVault.js';
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder('utf-8', { fatal: true });

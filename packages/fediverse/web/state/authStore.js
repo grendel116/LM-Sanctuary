@@ -4,7 +4,7 @@ import {
   fetchSanctuarySocialAccounts,
   saveSanctuarySocialAccount,
   syncMastodonUserProfileToSanctuary,
-} from '#sanctuary/queries/sanctuary.js';
+} from '#fediverse/queries/socialVault.js';
 import {
   canPersistVaultSecretsLocally,
   clearAllCachedProgramHistory,
@@ -15,7 +15,15 @@ import {
   loadVaultSecret,
   saveVaultSecret,
 } from '#shell/storage/nativeStore.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
+import {
+  isKeePassVaultMode as isShellKeePassVaultMode,
+  onKeePassVaultModeChange,
+  onVaultLock,
+  onVaultUnlock,
+  setShellKeePassVaultMode,
+  vaultStore,
+} from '#shell/state/vaultStore.js';
 import { createStore } from '#shell/state/store.js';
 
 const ACCOUNTS_META_KV_KEY = 'social_accounts_meta';
@@ -27,7 +35,7 @@ let keepassVaultMode = false;
 const warnedServerVaultContexts = new Set();
 const serverSyncedSecrets = new Map();
 
-export async function setKeePassVaultMode(enabled) {
+async function _applyKeePassVaultModeLocal(enabled) {
   const next = Boolean(enabled);
   const changed = keepassVaultMode !== next;
   if (next && changed) {
@@ -47,15 +55,37 @@ export async function setKeePassVaultMode(enabled) {
   }
 }
 
+export async function setKeePassVaultMode(enabled) {
+  const next = Boolean(enabled);
+  await _applyKeePassVaultModeLocal(next);
+  if (isShellKeePassVaultMode() !== next) {
+    await setShellKeePassVaultMode(next);
+  }
+}
+
 export async function lockSocialVaultSession() {
   serverSyncedSecrets.clear();
   authStore.set({ vaultLocked: true });
+  vaultStore.set({ vaultLocked: true });
   await clearAllCachedProgramHistory();
 }
 
 export function isKeePassVaultMode() {
-  return keepassVaultMode;
+  return keepassVaultMode || isShellKeePassVaultMode();
 }
+
+onKeePassVaultModeChange(async (next) => {
+  await _applyKeePassVaultModeLocal(next);
+});
+
+onVaultLock(async () => {
+  serverSyncedSecrets.clear();
+  authStore.set({ vaultLocked: true });
+});
+
+onVaultUnlock(() => {
+  authStore.set({ vaultLocked: false });
+});
 
 async function loadAccountSecrets(accountId) {
   const id = String(accountId);
@@ -437,7 +467,12 @@ export async function getAuthenticatedAccount(platform, accountId = null) {
 }
 
 export async function updateAccountTokens(accountId, tokenPatch) {
-  const { didDoc: _didDoc, ...rawPatch } = tokenPatch || {};
+  const {
+    didDoc: _didDoc,
+    backendManaged,
+    updatedAt: backendUpdatedAt,
+    ...rawPatch
+  } = tokenPatch || {};
   const cleanPatch = { ...rawPatch };
   if ('refreshToken' in cleanPatch && !String(cleanPatch.refreshToken || '').trim()) delete cleanPatch.refreshToken;
   if ('refreshJwt' in cleanPatch && !String(cleanPatch.refreshJwt || '').trim()) delete cleanPatch.refreshJwt;
@@ -453,17 +488,33 @@ export async function updateAccountTokens(accountId, tokenPatch) {
   const currentMeta = authStore.get().accounts.find((account) => account.id === accountId);
   if (currentMeta) {
     const refreshedPds = currentMeta.platform === 'bluesky' ? bskyPdsFromDidDoc(tokenPatch?.didDoc) : '';
-    const meta = { ...currentMeta, ...(refreshedPds ? { serviceUrl: refreshedPds } : {}), updatedAt: Date.now() };
+    const nextUpdatedAt = Number(backendUpdatedAt) || Date.now();
+    const meta = {
+      ...currentMeta,
+      ...(refreshedPds ? { serviceUrl: refreshedPds } : {}),
+      updatedAt: nextUpdatedAt,
+    };
+    delete meta.needsReconnect;
     await setAccountMetadata(meta);
-    const saved = await requestServerVault('PUT', accountId, { meta, secrets: merged }, {
-      allowOffline: serverOnlySecrets,
-    });
-    if (serverOnlySecrets && !saved?.meta) {
-      throw new Error('The refreshed social credentials could not be saved to the Sanctuary server.');
-    }
-    if (saved?.meta && Number(saved.meta.updatedAt) !== meta.updatedAt) {
-      meta.updatedAt = Number(saved.meta.updatedAt) || meta.updatedAt;
-      await setAccountMetadata(meta);
+    if (!backendManaged) {
+      const saved = await requestServerVault('PUT', accountId, { meta, secrets: merged }, {
+        allowOffline: serverOnlySecrets,
+      });
+      if (serverOnlySecrets && !saved?.meta) {
+        throw new Error('The refreshed social credentials could not be saved to the Sanctuary server.');
+      }
+      if (saved?.secrets && typeof saved.secrets === 'object') {
+        const reconciled = { ...merged, ...saved.secrets };
+        if (serverOnlySecrets) {
+          serverSyncedSecrets.set(String(accountId), reconciled);
+        } else {
+          await saveVaultSecret(accountId, reconciled);
+        }
+      }
+      if (saved?.meta && Number(saved.meta.updatedAt) !== meta.updatedAt) {
+        meta.updatedAt = Number(saved.meta.updatedAt) || meta.updatedAt;
+        await setAccountMetadata(meta);
+      }
     }
   }
   return merged;

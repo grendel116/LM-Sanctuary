@@ -12,8 +12,21 @@ import httpx
 from flask import Blueprint, jsonify, make_response, request
 
 from shell.utils.link_preview import fetch_link_preview
-from sanctuary.utils.llm_translate import translate_with_local_llm
-from sanctuary.utils.semantic_scorer import score_items_for_concepts
+from shell.modules import shell_kernel
+
+
+def translate_with_local_llm(*args, **kwargs):
+    if not shell_kernel.list_manifests():
+        shell_kernel.discover()
+    fn = shell_kernel.get_capability("llm.translate")
+    return fn(*args, **kwargs) if callable(fn) else None
+
+
+def score_items_for_concepts(*args, **kwargs):
+    if not shell_kernel.list_manifests():
+        shell_kernel.discover()
+    fn = shell_kernel.get_capability("llm.semantic_score")
+    return fn(*args, **kwargs) if callable(fn) else {"scores": {}, "available": False}
 
 social_bridge_bp = Blueprint("social_bridge", __name__, url_prefix="/api/social")
 _THREADS_ALLOWED_METHODS = frozenset({"GET", "POST", "DELETE"})
@@ -226,7 +239,7 @@ def social_threads_insights_batch():
             continue
         seen.add(pid)
         clean_ids.append(pid)
-        if len(clean_ids) >= 30:
+        if len(clean_ids) >= 50:
             break
 
     if not clean_ids:
@@ -239,11 +252,21 @@ def social_threads_insights_batch():
             f"https://graph.threads.net/v1.0/{quote(pid, safe='')}/insights"
             f"?metric=likes,replies,reposts,quotes&access_token={encoded_token}"
         )
-        try:
-            relayed = _relay_threads_request(url, method="GET", http_client=_SHARED_THREADS_CLIENT)
-        except Exception:
+        relayed = None
+        for attempt in range(2):
+            try:
+                relayed = _relay_threads_request(url, method="GET", http_client=_SHARED_THREADS_CLIENT)
+            except Exception:
+                relayed = None
+            status = int(relayed.get("status") or 0) if isinstance(relayed, dict) else 0
+            if status == 200:
+                break
+            if attempt == 0 and status == 429:
+                import time
+                time.sleep(0.35)
+                continue
             return pid, None
-        if relayed.get("status") != 200:
+        if not isinstance(relayed, dict) or relayed.get("status") != 200:
             return pid, None
         body = relayed.get("body")
         rows = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), list) else None

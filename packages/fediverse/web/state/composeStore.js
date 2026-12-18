@@ -7,8 +7,8 @@ import {
   deleteSanctuarySocialDraft,
   fetchSanctuarySocialDrafts,
   saveSanctuarySocialDraft,
-} from '#sanctuary/queries/sanctuary.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+} from '#fediverse/queries/socialVault.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import { kvGet, kvSet, storeDelete, storeGetAll, storePut } from '#shell/storage/nativeStore.js';
 import { createStore } from '#shell/state/store.js';
 

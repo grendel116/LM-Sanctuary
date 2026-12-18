@@ -329,7 +329,7 @@ def render_walkthrough_markdown(
     plan_entry_id: str = "",
     task_entry_id: str = "",
 ) -> str:
-    """Render `walkthrough.md` summarizing merged/verified subtasks and Codex backlinks."""
+    """Render `walkthrough.md` summarizing merged/verified subtasks and Archive backlinks."""
     heading = goal.strip().splitlines()[0][:100] if goal.strip() else "Sebile Execution"
     lines = [f"# Walkthrough: {heading}", ""]
     refs = [f"[[{ref}]]" for ref in (plan_entry_id, task_entry_id) if ref]

@@ -18,9 +18,15 @@ from typing import Any
 
 import requests
 
-from sanctuary.runners.local_server import SERVER_EXE, _win_no_window_kwargs
-from sanctuary.variables import settings as _vs
-from shell.paths import LLM_MODELS_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR, SANCTUARY_LOGS_DIR, SLM_MODELS_DIR
+from shell.paths import LLAMA_BIN_DIR, LLM_MODELS_DIR, SANCTUARY_DEFAULT_PROGRAMS_DIR, SANCTUARY_DIR, SANCTUARY_LOGS_DIR, SANCTUARY_PROGRAMS_DIR, SLM_MODELS_DIR
+
+SERVER_EXE = LLAMA_BIN_DIR / ("llama-server.exe" if os.name == "nt" else "llama-server")
+
+
+def _win_no_window_kwargs() -> dict[str, Any]:
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
 
 SLM_PORT = int(os.getenv("OASIS_SLM_PORT", "8082"))
 SLM_HOST = "127.0.0.1"
@@ -86,7 +92,7 @@ def _validate_slug(raw_id: str) -> str:
 def load_public_card_and_theme(card_id: str, user_name: str = "Visitor") -> tuple[dict[str, Any], dict[str, str]]:
     """Loads public chara_card_v3 JSON and theme.json without touching KDBX vault or sessions."""
     slug = _validate_slug(card_id)
-    user_dir = Path(_vs.PROGRAMS_DIR) / slug
+    user_dir = Path(SANCTUARY_PROGRAMS_DIR) / slug
     builtin_card_dir = SANCTUARY_DEFAULT_PROGRAMS_DIR / slug
     card_path = user_dir / f"{slug}.json"
     if not card_path.is_file():
@@ -474,21 +480,21 @@ def _strip_think_prefix(text: str) -> str:
     return s
 
 
-def _codex_world_lore_snippet(cell_id: str, principal: str, max_chars: int = 300) -> str:
+def _archive_world_lore_snippet(cell_id: str, principal: str, max_chars: int = 300) -> str:
     if not cell_id:
         return ""
     try:
-        from shell.codex.graph import codex_graph
-        from shell.codex.routes import _collect_all_entries
+        from shell.archive.graph import archive_graph
+        from shell.archive.routes import _collect_all_entries
 
-        if not codex_graph.entries:
+        if not archive_graph.entries:
             _collect_all_entries()
 
-        candidates = (f"cell:{cell_id}", f"codex:oasis_form:{cell_id}", f"oasis_form:{cell_id}")
+        candidates = (f"cell:{cell_id}", f"archive:oasis_form:{cell_id}", f"oasis_form:{cell_id}")
         seen: set[str] = set()
         parts: list[str] = []
         for target in candidates:
-            res = codex_graph.neighbors(target, hops=1, principal=principal)
+            res = archive_graph.neighbors(target, hops=1, principal=principal)
             for node in res.get("nodes") or ():
                 nid = str(node.get("id") or "")
                 if not nid or nid in seen or nid == target:
@@ -749,7 +755,7 @@ def decide_package_action(payload: dict[str, Any]) -> dict[str, Any]:
         history = list(hist_buf)
 
     cell_id = str(perception.get("cell_id") or payload.get("cell_id") or "").strip()
-    world_lore = _codex_world_lore_snippet(cell_id, f"program:{card_id or actor_id}")
+    world_lore = _archive_world_lore_snippet(cell_id, f"program:{card_id or actor_id}")
 
     messages = build_slm_messages(
         card=card,

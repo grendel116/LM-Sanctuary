@@ -1,5 +1,5 @@
 import { isAllowedSocialUrl } from '#shell/constants/endpoints.js';
-import { requestSocialBridge } from '#sanctuary/queries/sanctuary.js';
+import { requestSocialBridge } from '#shell/queries/nodeTransport.js';
 
 const HTTPS_URL_RE = /https:\/\/[^\s<>"'`]+/g;
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;

@@ -1,4 +1,4 @@
-"""Integration tests for Sebile ACP v2 server, stdio/WS transports, WorktreeSandbox & Codex artifacts."""
+"""Integration tests for Sebile ACP v2 server, stdio/WS transports, WorktreeSandbox & Archive artifacts."""
 
 from __future__ import annotations
 
@@ -36,9 +36,9 @@ from sebile import (  # noqa: E402
     worktrees,
 )
 from shell import paths as shell_paths  # noqa: E402
-from shell.codex import codex_graph, vault_store  # noqa: E402
-from shell.codex.adapters import register_all_adapters  # noqa: E402
-from shell.codex.routes import invalidate_codex_cache, unregister_adapter_provider  # noqa: E402
+from shell.archive import archive_graph, vault_store  # noqa: E402
+from shell.archive.adapters import register_all_adapters  # noqa: E402
+from shell.archive.routes import invalidate_archive_cache, unregister_adapter_provider  # noqa: E402
 from shell.vault import social_vault  # noqa: E402
 
 
@@ -80,8 +80,8 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     os.environ.pop("AUTH_USER", None)
     os.environ.pop("AUTH_PASS", None)
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
-    invalidate_codex_cache()
+    archive_graph.clear()
+    invalidate_archive_cache()
     worktrees._ACTIVE_WORKTREES.clear()
     worktrees._MERGED_WORKTREE_CHECKPOINTS.clear()
 
@@ -93,7 +93,7 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     monkeypatch.setattr(journals, "PROGRAMS_DIR", str(progs_dir))
     monkeypatch.setattr(quest_manager, "PROGRAMS_DIR", str(progs_dir))
 
-    with mock.patch("shell.codex.adapters._default_oasis_catalog", return_value={}):
+    with mock.patch("shell.archive.adapters._default_oasis_catalog", return_value={}):
         register_all_adapters()
         yield {
             "tmp": tmp_path,
@@ -103,9 +103,9 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
             "programs_dir": progs_dir,
             "scratch_dir": scratch_dir,
         }
-    codex_graph.clear()
+    archive_graph.clear()
     unregister_adapter_provider("sebile")
-    invalidate_codex_cache()
+    invalidate_archive_cache()
 
 
 def _start_mock_v1_server() -> tuple[ThreadingHTTPServer, str, list[dict[str, Any]]]:
@@ -316,7 +316,7 @@ def test_acp_module_subprocess_stdio_handshake(tmp_path: Path) -> None:
             proc.wait(timeout=5.0)
 
 
-def test_acp_stdio_content_length_framing_and_worktree_artifact_codex_roundtrip(tmp_path: Path) -> None:
+def test_acp_stdio_content_length_framing_and_worktree_artifact_archive_roundtrip(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     art_dir = shell_paths.ARTIFACTS_DIR
     wt_dir = shell_paths.WORKTREES_DIR
@@ -374,27 +374,27 @@ def test_acp_stdio_content_length_framing_and_worktree_artifact_codex_roundtrip(
     assert len(plan_updates) >= 2
     assert any(entry["status"] == "completed" for entry in plan_updates[-1]["entries"])
 
-    # Artifact Markdown + Universal Codex projection + checkbox/comment round-trip + promotion.
+    # Artifact Markdown + Universal Archive projection + checkbox/comment round-trip + promotion.
     plan_file = art_dir / "acp_wt_1" / "plan.md"
     task_file = art_dir / "acp_wt_1" / "task.md"
     wt_file = art_dir / "acp_wt_1" / "walkthrough.md"
     assert plan_file.is_file() and task_file.is_file() and wt_file.is_file()
     assert f"[[{artifacts.artifact_entry_id('acp_wt_1', 'plan')}]]" in wt_file.read_text(encoding="utf-8")
 
-    codex_task = artifacts.get_codex_artifact(artifacts.artifact_entry_id("acp_wt_1", "task"), artifacts_dir=art_dir)
-    assert codex_task is not None
-    assert codex_task["kind"] == "artifact"
+    archive_task = artifacts.get_archive_artifact(artifacts.artifact_entry_id("acp_wt_1", "task"), artifacts_dir=art_dir)
+    assert archive_task is not None
+    assert archive_task["kind"] == "artifact"
 
-    edited_entry = dict(codex_task)
-    edited_entry["blocks"] = list(codex_task["blocks"]) + [
+    edited_entry = dict(archive_task)
+    edited_entry["blocks"] = list(archive_task["blocks"]) + [
         {"id": "usr_note_1", "kind": "callout", "text": "Keep this flag"},
     ]
-    artifacts.write_codex_artifact_edit(edited_entry, artifacts_dir=art_dir)
+    artifacts.write_archive_artifact_edit(edited_entry, artifacts_dir=art_dir)
     parsed_fb = artifacts.parse_artifact_feedback(read_artifact("acp_wt_1", "task", artifacts_dir=art_dir))
     assert "Keep this flag" in parsed_fb["user_comments"]
 
     promoted = promote_artifact("acp_wt_1", "walkthrough", remove_working=True, artifacts_dir=art_dir)
-    assert promoted["id"] == "codex:promoted:acp_wt_1:walkthrough"
+    assert promoted["id"] == "archive:promoted:acp_wt_1:walkthrough"
     assert not wt_file.exists()
 
 

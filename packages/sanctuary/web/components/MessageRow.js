@@ -4,7 +4,7 @@ import {
   resolveProgramAvatarUrl,
   resolveSanctuaryMediaUrl,
 } from '#sanctuary/queries/sanctuary.js';
-import { createFediverseShareButton } from '#fediverse/components/FediverseShareButton.js';
+import { getService } from '#shell/kernel/moduleRegistry.js';
 import {
   createPortraitGrid,
   isComfyPortraitUrl,
@@ -1366,7 +1366,7 @@ export function formatToolLogDescriptor(tool, { live = false } = {}) {
     icon = getLogIconSvg('edit');
     action = live && (!tool.status || tool.status === 'running') ? 'Saving note' : 'Saved coding note';
     const kp = String(args.keyphrases || '').trim();
-    target = kp ? (kp.length > 48 ? `${kp.slice(0, 45)}…` : kp) : 'codex note';
+    target = kp ? (kp.length > 48 ? `${kp.slice(0, 45)}…` : kp) : 'archive note';
     isMutation = true;
   } else if (name === 'query_coding_notes') {
     category = 'search';
@@ -2142,14 +2142,17 @@ export function buildMessageRow(msg, ctx = {}) {
         actions.appendChild(
           makeActionBtn('Delete message', DELETE_SVG, '', () => ctx.onDelete?.(msg, row))
         );
-        actions.appendChild(
-          createFediverseShareButton({
-            messageId: msgId,
-            getRawText: () => (bubble.dataset.rawText ?? visibleText) || sharedPost?.url || '',
-            getMedia: () => normalizedMedia,
-            onOpenCompose: ctx.onOpenCompose,
-          })
-        );
+        const createShareBtn = getService('fediverse.ui', null)?.createFediverseShareButton;
+        if (typeof createShareBtn === 'function') {
+          actions.appendChild(
+            createShareBtn({
+              messageId: msgId,
+              getRawText: () => (bubble.dataset.rawText ?? visibleText) || sharedPost?.url || '',
+              getMedia: () => normalizedMedia,
+              onOpenCompose: ctx.onOpenCompose,
+            })
+          );
+        }
       } else if (role === 'program') {
         if (isMsgTransient || isMediaItem) {
           actions.appendChild(

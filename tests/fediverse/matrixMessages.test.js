@@ -1157,3 +1157,141 @@ test('Matrix Messenger: E2EE room decrypts Megolm timeline and sends encrypted m
     dom.cleanup?.();
   }
 });
+
+test('Matrix token rotation: backendManaged refresh never clobbers rotated refreshToken via stale PUT and shares live token across filter + sync', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetConnectionStoreForTests();
+  resetMatrixSyncState();
+
+  const { loginMatrixWithSecret, listMatrixConversations } = await import('#fediverse/queries/matrix.js');
+  const { getAuthenticatedAccount, updateAccountTokens, upsertSocialAccount } = await import('#fediverse/state/authStore.js');
+
+  connectionStore.set({
+    mode: 'online',
+    nodeUrl: 'http://127.0.0.1:5000',
+  });
+
+  let loginBody = null;
+  const accountPuts = [];
+  let backendRefreshCalls = 0;
+  const seenMatrixAuthHeaders = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/_matrix/client/versions')) {
+      return jsonResponse({ versions: ['v1.11'] });
+    }
+    if (u.endsWith('/_matrix/client/v3/login')) {
+      loginBody = JSON.parse(init.body || '{}');
+      return jsonResponse({
+        access_token: 'mdat_pw_1',
+        refresh_token: 'mref_pw_1',
+        device_id: 'DEV1',
+      });
+    }
+    if (u.endsWith('/_matrix/client/v3/account/whoami')) {
+      return jsonResponse({ user_id: '@davy:matrix.org', device_id: 'DEV1' });
+    }
+    if (u.includes('/_matrix/client/v3/profile/')) {
+      return jsonResponse({ displayname: 'Davy' });
+    }
+    if (u.includes('/api/social/accounts/') && init.method === 'PUT') {
+      const body = JSON.parse(init.body || '{}');
+      accountPuts.push(body);
+      return jsonResponse(body);
+    }
+    if (u.endsWith('/api/social/matrix/refresh')) {
+      backendRefreshCalls += 1;
+      return jsonResponse({
+        ok: true,
+        refreshed: 1,
+        needs_reconnect: false,
+        accounts: [
+          {
+            id: 'acct_mx_1',
+            accessToken: 'mdat_fresh_2',
+            refreshToken: 'mref_rotated_2',
+            updatedAt: Date.now() + 1000,
+            cached: false,
+          },
+        ],
+      });
+    }
+    if (u.includes('/_matrix/client/v3/user/') && u.endsWith('/filter')) {
+      const auth = init.headers?.Authorization || init.headers?.get?.('Authorization') || '';
+      seenMatrixAuthHeaders.push({ step: 'filter', auth });
+      if (auth === 'Bearer mdat_expired_1') {
+        return jsonResponse({ errcode: 'M_UNKNOWN_TOKEN', error: 'Token expired' }, 401);
+      }
+      return jsonResponse({ filter_id: 'flt_99' });
+    }
+    if (u.includes('/_matrix/client/v3/sync')) {
+      const auth = init.headers?.Authorization || init.headers?.get?.('Authorization') || '';
+      seenMatrixAuthHeaders.push({ step: 'sync', auth });
+      if (auth !== 'Bearer mdat_fresh_2') {
+        return jsonResponse({ errcode: 'M_UNKNOWN_TOKEN', error: 'Used stale token on sync' }, 401);
+      }
+      return jsonResponse({ next_batch: 's_2', rooms: { join: {}, invite: {} } });
+    }
+    return jsonResponse({});
+  };
+
+  try {
+    // 1. Password login requests renewable refresh_token: true
+    const pwRes = await loginMatrixWithSecret({ homeserverInput: '@davy:matrix.org', secret: 'hunter2password' });
+    assert.equal(loginBody?.refresh_token, true);
+    assert.equal(pwRes.secrets.refreshToken, 'mref_pw_1');
+
+    // 2. Backend-managed token rotation updates local secrets with new refreshToken WITHOUT issuing a stale PUT back to server
+    await upsertSocialAccount(
+      {
+        id: 'acct_mx_1',
+        platform: 'matrix',
+        instanceUrl: 'https://matrix.inference.coop',
+        serviceUrl: 'https://matrix.inference.coop',
+        handle: '@davy:inference.coop',
+        acct: '@davy:inference.coop',
+        userId: '@davy:inference.coop',
+      },
+      {
+        accessToken: 'mdat_expired_1',
+        refreshToken: 'mref_old_1',
+        tokenEndpoint: 'https://auth.inference.coop/oauth2/token',
+        clientId: 'cid_coop',
+      }
+    );
+    accountPuts.length = 0;
+
+    await listMatrixConversations({
+      homeserverUrl: 'https://matrix.inference.coop',
+      userId: '@davy:inference.coop',
+      accountId: 'acct_mx_1',
+      accessToken: 'mdat_expired_1',
+      refreshToken: 'mref_old_1',
+      tokenEndpoint: 'https://auth.inference.coop/oauth2/token',
+      clientId: 'cid_coop',
+      onSessionRefreshed: (tok) => updateAccountTokens('acct_mx_1', tok),
+    });
+
+    // No redundant PUT /api/social/accounts/acct_mx_1 overwrote the server's rotated refresh token!
+    assert.equal(accountPuts.length, 0);
+    // /sync immediately used mdat_fresh_2 without failing 401 a second time!
+    const syncCalls = seenMatrixAuthHeaders.filter((c) => c.step === 'sync');
+    assert.equal(syncCalls.length, 1);
+    assert.equal(syncCalls[0].auth, 'Bearer mdat_fresh_2');
+
+    const stored = await getAuthenticatedAccount('matrix', 'acct_mx_1');
+    assert.equal(stored?.secrets?.accessToken, 'mdat_fresh_2');
+    assert.equal(stored?.secrets?.refreshToken, 'mref_rotated_2');
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetMatrixSyncState();
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+    dom.cleanup?.();
+  }
+});

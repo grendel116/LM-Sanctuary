@@ -296,9 +296,9 @@ def resolve_local_v1_base_url() -> str:
     raw = os.getenv("LOCAL_SERVER_URL", "").strip()
     if not raw:
         try:
-            from sanctuary.variables.settings import LOCAL_SERVER_URL as _settings_local_url
+            from shell.modules import shell_kernel
 
-            raw = str(_settings_local_url or "").strip()
+            raw = str(shell_kernel.call_capability("llm.default_local_server_url", default="") or "").strip()
         except Exception:
             raw = ""
     return _normalize_v1_base_url(raw or "http://127.0.0.1:8080/v1")
@@ -362,6 +362,13 @@ def clear_quota_cooldown() -> None:
         _network_offline_until = 0.0
         _network_offline_host = ""
         _MODEL_INFO_CACHE.clear()
+
+
+def invalidate_local_model_cache() -> None:
+    with _STATE_LOCK:
+        stale = [k for k in _MODEL_INFO_CACHE if is_local_endpoint(k)]
+        for k in stale:
+            _MODEL_INFO_CACHE.pop(k, None)
 
 
 def mark_endpoint_unreachable(base_url: str | None = None, cooldown: float = _OFFLINE_COOLDOWN_SECONDS) -> None:
@@ -1415,8 +1422,21 @@ def chat_completion_step(
             }
 
         eff_provider = detect_v1_provider(eff_base)
-        discovered = _discover_base_models(eff_base, eff_key)
         chosen_model = (model or "").strip()
+        if (is_local or clean_tier == "local") and not explicit_base:
+            from shell.modules import shell_kernel
+
+            if not chosen_model or chosen_model in ("local-llm", "local-model"):
+                try:
+                    chosen_model = str(shell_kernel.call_capability("llm.loaded_model_name", default="") or "").strip()
+                except Exception:
+                    chosen_model = ""
+                if not chosen_model:
+                    chosen_model = os.getenv("LOCAL_MODEL_NAME", "").strip()
+            start_llm = shell_kernel.get_capability("llm.start_llm")
+            if start_llm is not None and not start_llm(chosen_model or None):
+                raise RuntimeError(f"Local LLM server is offline or failed to start (model: {chosen_model or 'default'}).")
+        discovered = _discover_base_models(eff_base, eff_key)
         if not chosen_model:
             if is_local or clean_tier == "local":
                 chosen_model = next(iter(discovered.keys()), "local-model")
@@ -1424,7 +1444,7 @@ def chat_completion_step(
                 chosen_model = resolve_v1_tier_model(
                     tier=tier, has_vision=has_vision, sensitive=sensitive
                 ) or next(iter(discovered.keys()), DEEP_CLOUD_MODEL)
-        entry = discovered.get(chosen_model) or {}
+        entry = _lookup_cached_model_entry(discovered, chosen_model, eff_provider) or {}
         if is_local or clean_tier == "local":
             model_info = {
                 "context_tokens": int(entry.get("context_tokens") or 32768),
@@ -1506,14 +1526,6 @@ def chat_completion_step(
             raise
         except Exception:
             pass
-
-    if is_local_endpoint(eff_base) and not explicit_base:
-        try:
-            from sanctuary.adapters.vram_orchestrator import start_llm
-        except ImportError:
-            start_llm = None
-        if start_llm is not None and not start_llm(chosen_model):
-            raise RuntimeError(f"Local LLM server is offline or failed to start (model: {chosen_model or 'default'}).")
 
     endpoint_url = f"{eff_base}/chat/completions"
     body_usage: Any = None

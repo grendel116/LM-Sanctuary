@@ -1,18 +1,18 @@
 # LM-Sanctuary Architecture
 
-`LM-Sanctuary` combines a 3-column Fediverse/Matrix client, an embedded Gecko browser host, Universal Codex, a local-first AI assistant node, the **Sebile** multi-worker agent/ACP v2 harness, and the **Oasis 3D Engine & Oasis Builder**. Source lives in six packages under `packages/` (`shell`, `sebile`, `sanctuary`, `browser`, `fediverse`, `oasis`) plus shared Markdown Programs/Skills in `.agents/`. Runtime state, vaults, models, and tmp worktrees live under `data/`, compiled Vite & Gecko outputs live in `dist/`, and consolidated suites live in `tests/`. Desktop launches (`packages/shell/desktop.py` / `packages/shell/app.py`), standalone PWA hosting, and Capacitor Android packaging (`capacitor.config.ts`) all serve the same Vite-compiled `dist/web/` bundle.
+`LM-Sanctuary` combines a 3-column Fediverse/Matrix client, an embedded Gecko browser host, Universal Archive, a local-first AI assistant node, the **Sebile** multi-worker agent/ACP v2 harness, and the **Oasis 3D Engine & Oasis Builder**. Source lives in six packages under `packages/` (`shell`, `sebile`, `sanctuary`, `browser`, `fediverse`, `oasis`) plus shared Markdown Programs/Skills in `.agents/`. Runtime state, vaults, models, and tmp worktrees live under `data/`, compiled Vite & Gecko outputs live in `dist/`, and consolidated suites live in `tests/`. Desktop launches (`packages/shell/desktop.py` / `packages/shell/app.py`), standalone PWA hosting, and Capacitor Android packaging (`capacitor.config.ts`) all serve the same Vite-compiled `dist/web/` bundle.
 
 ## 1. Repository Layout (`packages/`, `.agents/`, `data/`, `dist/`, `tests/`)
 
-- **`packages/shell/` — Shared Host, 3-Column App Shell, Universal Codex & Shared `/v1` Client:**
-  - `packages/shell/paths.py`, `v1_client.py`, `app.py`, `desktop.py`, `setup_env.py`, `templates/splash.html`
-  - `packages/shell/codex/` (`schema.py`, `vault_store.py`, `graph.py`, `adapters.py`, `crdt_sync.py`, `tiler.py`, `routes.py`)
+- **`packages/shell/` — Kernel, Module Socket Host, 3-Column App Shell, Universal Archive & Shared `/v1` Client:**
+  - `packages/shell/{paths.py, modules.py, v1_client.py, app.py, desktop.py, setup_env.py}`, `templates/splash.html`
+  - `packages/shell/archive/` (`schema.py`, `vault_store.py`, `graph.py`, `adapters.py`, `crdt_sync.py`, `tiler.py`, `routes.py`)
   - `packages/shell/vault/` (`keepassxc_client.py`, `social_vault.py`) & `packages/shell/routes/keepassxc.py`
-  - `packages/shell/web/` — `index.html`, `manifest.json`, `sw.js`, `app/_layout.js`, `components/ui/`, `components/{SanctuaryDialog,SettingsModal,KeyBoxModal,UserModal,OfflineNotice,PullToRefresh}.js`, `constants/`, `queries/fetch/`, `state/store.js`, `storage/{kvStorage,nativeStore}.js`
+  - `packages/shell/web/` — `kernel/{moduleRegistry,paneHost,installedModulesManifest,bootstrapModules}.js`, `state/{store,connectionStore,vaultStore}.js`, `queries/{nodeTransport,archiveClient,linkPreview,fetch/}`, `core/sanitizeHtml.js`, `components/{SanctuaryDialog,VaultUnlockModal,SettingsModal,KeyBoxModal,UserModal,MediaLightbox,SearchSuggestions,OfflineNotice,PullToRefresh,ui/}.js`, `app/{_layout,archive}.js`
 - **`packages/sebile/` — Clean-Room Agent Harness & ACP v2 Control Plane:**
   - `packages/sebile/{__init__.py, types.py, output_compaction.py, skill_retriever.py, tools.py, runner.py, worktrees.py, artifacts.py, scheduler.py, acp_server.py}`
   - Launches headless/editor ACP v2 sessions via `python -m packages.sebile.acp_server` (`stdio` NDJSON / `Content-Length` and loopback WebSocket).
-- **`packages/sanctuary/` — Sanctuary Programs, Personas, Media & Codex Projections:**
+- **`packages/sanctuary/` — Sanctuary Programs, Personas, Media & Archive Projections:**
   - `packages/sanctuary/{state.py, adapters/, core/, models/, routes/, runners/local_server.py, skills/, tools/, utils/, variables/}` (`assets/programs/sebile/` for immutable defaults)
   - `packages/sanctuary/web/` — `app/programThread.js`, `assets/css/sanctuary.css`, `components/`, `queries/sanctuary.js`, `state/{connection,outboxModel,sessionModel,types}.js`
 - **`packages/browser/` — Embedded Gecko Desktop Host & Browser Workspace:**
@@ -27,7 +27,7 @@
   - `packages/oasis/{routes/oasis.py, anim_io.py, cli.py, forge3d.py, modeling_bridge.py, record_io.py, slm_sidecar.py}` & `packages/oasis/web/` (`app/oasis.js`, `panels/`, `renderer/`, `state/oasisStore.js`)
 - **`.agents/`, `data/`, `dist/`, `android/`, `scripts/`, `tests/`:**
   - `.agents/{agents,skills}/` — Single source for built-in `.md` worker Programs and `SKILL.md` skills
-  - `data/{vault,sanctuary,browser,oasis,tmp}/` — gitignored runtime vaults (`sanctuary.kdbx`, `codex.sqlite3`, `accounts.sqlite3`), model weights, ComfyUI `comfy/{custom_nodes,input,output}`, `llama-bin`, compiled `world.opak`, logs, certs, Gecko/WebView2 profiles, and disposable `tmp/{scratch,artifacts,worktrees}`
+  - `data/{vault,sanctuary,browser,oasis,tmp}/` — gitignored runtime vaults (`sanctuary.kdbx`, `archive.sqlite3`, `accounts.sqlite3`), model weights, ComfyUI `comfy/{custom_nodes,input,output}`, `llama-bin`, compiled `world.opak`, logs, certs, Gecko/WebView2 profiles, and disposable `tmp/{scratch,artifacts,worktrees}`
   - Coding metrics and debug run traces are written to `data/sanctuary/logs/sanctuary_harness.log`. Debug entries (`kind: debug_run`) carry error traces, including prompts, tool arguments, the working model's final response, and the same factual result shown to the user, alongside the plain run summaries in the same file. Keep these private logs off shared or synced storage. Windows trace directories are restricted to the current account and require a local fixed drive.
   - `dist/{web,browser}/` — gitignored Vite web bundle (`npm.cmd run build`) and packaged Gecko desktop binaries
   - `capacitor.config.ts` (`webDir: 'dist/web'`), `android/`, `scripts/{buildWeb.js, buildAndroid.js, clean_workspace.py, verify.py}`, `tests/` (unit/integration suites)
@@ -43,12 +43,12 @@
    - Top-level posts from `composeModal.js` or `feed.js`'s inline bar publish organically across all signed-in accounts without per-post toggles, while replies target the post's origin network.
 3. **Encrypted Social Vault & Zero AI Social Dispatch**:
    - Clients keep social credentials in their local vault when secure storage is available: Android uses `AndroidKeyStore`; secure browser origins and desktop WebView2 use encrypted storage when unlocked (`packages/shell/web/storage/nativeStore.js` never caches plaintext chat/secret data when `.kdbx` mode is enabled). On Tailscale HTTP browser origins, synced credentials stay in memory and are reloaded from the server after each app load.
-   - Clients sync account metadata and tokens through `/api/social/accounts`; the server encrypts account metadata, tokens, Codex entries (`data/vault/codex.sqlite3`), and social credentials (`data/vault/accounts.sqlite3`) via `packages/shell/vault/keepassxc_client.py` and `social_vault.py`, failing closed (`VaultLockedError` -> HTTP `503`) until unlocked.
+   - Clients sync account metadata and tokens through `/api/social/accounts`; the server encrypts account metadata, tokens, Archive entries (`data/vault/archive.sqlite3`), and social credentials (`data/vault/accounts.sqlite3`) via `packages/shell/vault/keepassxc_client.py` and `social_vault.py`, failing closed (`VaultLockedError` -> HTTP `503`) until unlocked.
    - Saved post drafts merge with `/api/social/drafts` across devices, including server-side deletion tombstones, encrypted in the vault DB.
    - Cross-post ID mappings merge through `/api/social/linked-posts` and are encrypted in the same database. If local mappings are missing, the client scans connected own-post histories and restores only unique exact-text matches within ten minutes; ambiguous posts remain unlinked.
    - Ordinary LAN clients must connect over HTTPS; cleartext HTTP is limited to loopback or Tailscale peers (whose traffic is carried in Tailscale's encrypted tunnel). Configure `USE_HTTPS`, `SSL_CERT`, and `SSL_KEY` for ordinary LAN access.
    - The server-side vault only synchronizes credentials; AI Programs still receive no social credentials and have no social publishing or timeline-reading tools.
-   - When `connectionStore.get().mode === 'online'`, `packages/sanctuary/web/queries/sanctuary.js` (`requestSocialBridge` / `requestThreadsProxy`) may call the four stateless endpoints in `packages/fediverse/routes/social_bridge.py` (`POST /api/social/link-preview`, `POST /api/social/translate`, `POST /api/social/feed/semantic-score`, and `POST /api/social/threads-proxy` strictly pinned to `https://graph.threads.net` for browser CORS bypass; Capacitor Android uses `CapacitorHttp` directly), always falling back silently on failure or offline mode.
+   - When `connectionStore.get().mode === 'online'`, `packages/shell/web/queries/nodeTransport.js` (`requestSocialBridge`) and `packages/fediverse/web/queries/socialVault.js` (`requestThreadsProxy`) may call the stateless endpoints in `packages/fediverse/routes/social_bridge.py` (`POST /api/social/link-preview`, `POST /api/social/translate`, `POST /api/social/feed/semantic-score`, and `POST /api/social/threads-proxy` strictly pinned to `https://graph.threads.net` for browser CORS bypass; Capacitor Android uses `CapacitorHttp` directly), always falling back silently on failure or offline mode.
 4. **Known Storage & Hosting Limitations**:
    - Browser/WebView2 IndexedDB is origin-scoped: if desktop port `5000` is occupied at startup and `desktop.py` picks a different port, previously stored accounts will appear absent until port `5000` is used again.
    - A publicly hosted `https://` webapp requires any remote Sanctuary node origin to be reachable over `https://` and explicitly listed in `SANCTUARY_ALLOWED_ORIGINS`.
@@ -68,7 +68,7 @@ On Program threads (`web/app/programThread.js` + `web/components/sanctuary/Messa
    - When a configured Sanctuary node is offline over LAN or Tailscale, social views remain functional while Program threads serve cached IndexedDB transcripts (`sessionModel.js`) and enqueue outgoing turns into `outbox_queue` (`outboxModel.js`) with stable client `usr_*` `msg_id` values.
    - On `sanctuary:online`, an exclusive FIFO flush submits queued turns with matching `msg_id`s, deduplicated idempotently by `_upsert_history_message` in `sanctuary/adapters/history_adapters.py`.
 3. **Preserved Local Infrastructure**:
-   - Mutual exclusion between LLM inference (`llama-server`) and ComfyUI diffusion workflows (`packages/sanctuary/adapters/vram_orchestrator.py`), synchronous `RLock` + async per-session locks (`packages/sebile/runner.py`), Codex-backed journal/lorebook/quest and sandboxed coding tools (`packages/sanctuary/tools/tools.py`, `packages/sebile/tools.py`), HITL tool approval cards, Kokoro/Whisper voice calls, SillyTavern PNG/`chara_card_v3` cards, and World Info lorebooks stay cleanly separated between Sanctuary data/personas and Sebile execution.
+   - Mutual exclusion between LLM inference (`llama-server`) and ComfyUI diffusion workflows (`packages/sanctuary/adapters/vram_orchestrator.py`), synchronous `RLock` + async per-session locks (`packages/sebile/runner.py`), Archive-backed journal/lorebook/quest and sandboxed coding tools (`packages/sanctuary/tools/tools.py`, `packages/sebile/tools.py`), HITL tool approval cards, Kokoro/Whisper voice calls, SillyTavern PNG/`chara_card_v3` cards, and World Info lorebooks stay cleanly separated between Sanctuary data/personas and Sebile execution.
 
 ## 5. PWA Service Worker & Android Packaging
 
@@ -81,3 +81,13 @@ On Program threads (`web/app/programThread.js` + `web/components/sanctuary/Messa
   - Python tests: `.\.venv\Scripts\python.exe -m pytest` (and `.\.venv\Scripts\python.exe tests\sanctuary\test_sanctuary_node.py`)
   - Workspace hygiene: `.\.venv\Scripts\python.exe scripts\clean_workspace.py --check`
   - Android bundle check: `node scripts/buildAndroid.js --verify-only`
+
+## 6. Composable Module Interface & Zero-Peer-Import Boundary
+
+- **Hub-and-Socket Architecture**: `packages/shell/` is the kernel host. Every feature package (`browser`, `fediverse`, `oasis`, `sanctuary`, `sebile`) exports a backend manifest (`packages/<id>/module.py` -> `BackendModuleManifest`) and/or frontend manifest (`packages/<id>/web/module.js` -> `SanctuaryWebModule`).
+- **Presence Discovery**:
+  - Backend: `packages/shell/modules.py` (`ShellKernel.discover`) discovers `packages/<id>/module.py`, topologically orders `requires`, mounts Blueprints & Archive adapters, and exposes `GET /api/shell/modules`. `SANCTUARY_MODULES=oasis,browser` boots any subset cleanly.
+  - Frontend: `vite.config.js` (`sanctuaryModulesDiscoveryPlugin`) replaces `#shell/kernel/installedModulesManifest.js` at build/dev time with static ES imports of present `packages/<id>/web/module.js` manifests (filtered by `SANCTUARY_MODULES`), while Node tests scan the filesystem dynamically.
+- **Pane Socket (`createPaneHost`)**: Feature panes register `{ id, title, iconSvg, defaultPlacement, singleton, keepAlive, mount(container, hostApi, initParams) -> { destroy, suspend?, resume?, resize?, navigate?, serializeState? } }`, ready for dockable/split-pane workspace layout.
+- **Intents & Slots**: Cross-module actions (`web.openUrl`, `media.openLightbox`, `social.composePost`, `vault.refreshStatus`, `browser.executeAgentCommand`, `sanctuary.ingestDatabankText`, `messageDirectoryTab` slot for Sanctuary Programs inside Fediverse Messages) route through `moduleRegistry.js` and degrade cleanly when a peer module is not installed.
+- **Enforced Boundary Gates**: `tests/shell/moduleKernel.test.js` and `tests/shell/test_shell_modules.py` fail loud on any peer-to-peer JS import across `packages/*/web/` or unauthorized Python peer import across `packages/*/` (only `#shell/*` / `shell.*` plus the declared `sanctuary <-> sebile` runtime boundary are permitted).

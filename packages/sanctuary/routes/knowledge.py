@@ -330,7 +330,7 @@ def get_lorebook_entries(filename):
 @knowledge_bp.route('/api/lorebooks/<filename>/save', methods=['POST'])
 @st.requires_auth
 def save_lorebook_entries(filename):
-    """Overwrite a lorebook entry in Universal Codex with updated entries from the editor."""
+    """Overwrite a lorebook entry in Universal Archive with updated entries from the editor."""
     try:
         from sebile.runner import get_active_program
         from sanctuary.tools.lorebook import get_lorebook, import_lorebook

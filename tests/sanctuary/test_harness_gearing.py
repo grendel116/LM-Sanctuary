@@ -681,7 +681,7 @@ class HarnessGearingTests(unittest.TestCase):
             }
             (lore_dir / "fixture.json").write_text(json.dumps(book), encoding="utf-8")
 
-            with patch("sanctuary.tools.lorebook._codex_lore_entries", return_value=[]):
+            with patch("sanctuary.tools.lorebook._archive_lore_entries", return_value=[]):
                 b_lore, a_lore = get_active_lore("fixture_prog", hist, programs_dir=tmpdir)
                 self.assertEqual(b_lore + a_lore, [])
 

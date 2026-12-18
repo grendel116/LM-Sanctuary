@@ -1,5 +1,5 @@
 import { extractFirstHttpsUrl, parseVideoEmbedInfo } from '#shell/queries/linkPreview.js';
-import { resolveVideoEmbedUrl } from '#sanctuary/queries/sanctuary.js';
+import { resolveVideoEmbedUrl } from '#fediverse/queries/socialVault.js';
 
 const PLAY_ICON_SVG = `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>`;
 

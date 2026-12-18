@@ -819,3 +819,123 @@ test('programThread refreshes Oasis CK catalog when deleting or stopping a codin
     dom.restore();
   }
 });
+
+test('switching local model in connection settings persists across chat generation without reverting', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetOutboxForTests();
+  resetSessionStoreForTests();
+  resetConnectionStoreForTests();
+
+  const { openSettingsModal } = await import('#shell/components/SettingsModal.js');
+  let activeServerModel = 'ModelA.gguf';
+  const sentChatModels = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/api/models/native/list')) {
+      return jsonResponse({
+        gguf_models: [
+          { name: 'ModelA.gguf', filename: 'ModelA.gguf', size_gb: 4.1 },
+          { name: 'ModelB.gguf', filename: 'ModelB.gguf', size_gb: 5.2 },
+        ],
+        checkpoints: [],
+        loras: [],
+        workflows: [],
+        active_llm: activeServerModel,
+        llm_loaded: true,
+      });
+    }
+    if (u.includes('/api/models/native/load_llm') && init.method === 'POST') {
+      const body = JSON.parse(init.body || '{}');
+      activeServerModel = body.model_name;
+      return jsonResponse({ success: true, message: 'Starting', active_model: activeServerModel });
+    }
+    if (u.includes('/api/mobile/health')) {
+      return jsonResponse({
+        gpu_mode: 'llm',
+        active_model: activeServerModel,
+        active_program: 'sebile',
+        active_session: 'default',
+        generating_sessions: [],
+        programs: [{ id: 'sebile', name: 'Sebile', theme: { primary_accent: '#9370db' } }],
+      });
+    }
+    if (u.endsWith('/models')) {
+      // Simulate server still booting ModelB (empty / stale models list, default pointing to activeServerModel)
+      return jsonResponse({
+        models: [],
+        default: activeServerModel,
+        status: { temperature: 0.9, local_online: 'starting' },
+      });
+    }
+    if (u.includes('/history')) {
+      return jsonResponse({ active_program: 'sebile', character_name: 'Sebile', history: [], state: { name: 'baseline' } });
+    }
+    if (u.endsWith('/chat') && init.method === 'POST') {
+      const body = JSON.parse(init.body || '{}');
+      sentChatModels.push(body.model);
+      return jsonResponse({
+        message: { id: 'prgm_2', role: 'program', sender_id: 'sebile', text: 'Reply from ModelB', timestamp: 200 },
+        tool_calls: [],
+      });
+    }
+    if (u.includes('/api/tool_status')) {
+      return jsonResponse({ pending: null });
+    }
+    return jsonResponse({});
+  };
+
+  let ctrl = null;
+  let modal = null;
+  try {
+    connectionStore.set({
+      mode: 'online',
+      nodeUrl: 'http://127.0.0.1:5000',
+      activeModel: 'ModelA.gguf',
+      activeProgram: 'sebile',
+      activeSession: 'default',
+      programs: [{ id: 'sebile', name: 'Sebile', theme: { primary_accent: '#9370db' } }],
+    });
+
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    ctrl = mountProgramThread(host, { programId: 'sebile', sessionId: 'default' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    modal = openSettingsModal({ initialTemperature: 0.9 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const select = dom.document.querySelector('#native-llm-select');
+    assert.ok(select);
+    const opts = select.querySelectorAll('option');
+    assert.equal(opts.length, 2);
+    assert.equal(opts[0].selected, true);
+
+    select.value = 'ModelB.gguf';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(connectionStore.get().activeModel, 'ModelB.gguf');
+
+    const textarea = host.querySelector('#user-input');
+    const form = host.querySelector('#input-area');
+    textarea.value = 'Test with switched model';
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.deepEqual(sentChatModels, ['ModelB.gguf']);
+  } finally {
+    modal?.close?.();
+    ctrl?.destroy();
+    globalThis.fetch = prevFetch;
+    resetAuthStoreForTests();
+    resetOutboxForTests();
+    resetSessionStoreForTests();
+    resetConnectionStoreForTests();
+    resetMemoryStorageForTests();
+    dom.restore();
+  }
+});

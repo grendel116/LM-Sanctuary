@@ -1,4 +1,4 @@
-"""Working plan/task/walkthrough artifacts in ARTIFACTS_DIR with Codex projection & promotion (zero regex)."""
+"""Working plan/task/walkthrough artifacts in ARTIFACTS_DIR with Archive projection & promotion (zero regex)."""
 
 from __future__ import annotations
 
@@ -62,11 +62,11 @@ def _resolve_artifacts_dir(override: str | os.PathLike[str] | None = None) -> Pa
     return Path(_shell_paths.ARTIFACTS_DIR)
 
 
-def _invalidate_codex_safely() -> None:
+def _invalidate_archive_safely() -> None:
     try:
-        from shell.codex.routes import invalidate_codex_cache
+        from shell.archive.routes import invalidate_archive_cache
 
-        invalidate_codex_cache()
+        invalidate_archive_cache()
     except Exception:
         pass
 
@@ -96,14 +96,14 @@ def validate_artifact_type(artifact_type: str) -> str:
 
 
 def artifact_entry_id(session_id: str, artifact_type: str) -> str:
-    """Return canonical Codex entry ID `codex:artifact:<session_id>:<artifact_type>`."""
-    return f"codex:artifact:{validate_artifact_session_id(session_id)}:{validate_artifact_type(artifact_type)}"
+    """Return canonical Archive entry ID `archive:artifact:<session_id>:<artifact_type>`."""
+    return f"archive:artifact:{validate_artifact_session_id(session_id)}:{validate_artifact_type(artifact_type)}"
 
 
 def parse_artifact_entry_id(entry_id: str) -> tuple[str, str] | None:
-    """Parse `codex:artifact:<session_id>:<artifact_type>` -> `(session_id, artifact_type)` or None."""
+    """Parse `archive:artifact:<session_id>:<artifact_type>` -> `(session_id, artifact_type)` or None."""
     raw = str(entry_id or "").strip()
-    prefix = "codex:artifact:"
+    prefix = "archive:artifact:"
     if not raw.startswith(prefix):
         return None
     rest = raw[len(prefix) :]
@@ -202,7 +202,7 @@ def _extract_comment_line(raw_line: str) -> tuple[str, bool] | None:
 
 def parse_artifact_feedback(markdown: str) -> dict[str, Any]:
     """Parse task checkboxes, directives, inline user comments, and `[[wiki]]` mentions (zero regex)."""
-    from shell.codex.schema import parse_mentions
+    from shell.archive.schema import parse_mentions
 
     steps: list[dict[str, Any]] = []
     comments: list[str] = []
@@ -235,9 +235,9 @@ def parse_artifact_feedback(markdown: str) -> dict[str, Any]:
     }
 
 
-def markdown_to_codex_blocks(markdown: str) -> list[dict[str, Any]]:
-    """Convert Markdown text into normalized Codex blocks (preserving `[[wiki]]` & checklists)."""
-    from shell.codex.schema import parse_mentions
+def markdown_to_archive_blocks(markdown: str) -> list[dict[str, Any]]:
+    """Convert Markdown text into normalized Archive blocks (preserving `[[wiki]]` & checklists)."""
+    from shell.archive.schema import parse_mentions
 
     lines = str(markdown or "").replace("\r\n", "\n").split("\n")
     blocks: list[dict[str, Any]] = []
@@ -336,8 +336,8 @@ def markdown_to_codex_blocks(markdown: str) -> list[dict[str, Any]]:
     return blocks
 
 
-def codex_blocks_to_markdown(blocks: Sequence[dict[str, Any]]) -> str:
-    """Serialize Codex blocks back into clean Markdown."""
+def archive_blocks_to_markdown(blocks: Sequence[dict[str, Any]]) -> str:
+    """Serialize Archive blocks back into clean Markdown."""
     sections: list[str] = []
     for blk in blocks or ():
         if not isinstance(blk, dict):
@@ -431,7 +431,7 @@ def write_artifact(
     artifacts_dir: str | os.PathLike[str] | None = None,
     preserve_user_edits: bool = True,
 ) -> Path:
-    """Atomically persist `plan.md`, `task.md`, or `walkthrough.md` and refresh Codex projection."""
+    """Atomically persist `plan.md`, `task.md`, or `walkthrough.md` and refresh Archive projection."""
     clean_sid = validate_artifact_session_id(session_id)
     clean_type = validate_artifact_type(artifact_type)
     target = artifact_path(clean_sid, clean_type, artifacts_dir=artifacts_dir)
@@ -455,14 +455,14 @@ def write_artifact(
     eff_title = (title or "").strip() or _infer_artifact_title(clean_sid, clean_type, final_md)
     eid = artifact_entry_id(clean_sid, clean_type)
     try:
-        from shell.codex import vault_store
-        from shell.codex.graph import codex_graph
+        from shell.archive import vault_store
+        from shell.archive.graph import archive_graph
         from shell.vault import social_vault
         from shell.vault.social_vault import VaultLockedError
 
-        if (social_vault.DATA_DIR / "codex.sqlite3").is_file() or getattr(
+        if (social_vault.DATA_DIR / "archive.sqlite3").is_file() or getattr(
             vault_store.get_entry, "__module__", ""
-        ) != "shell.codex.vault_store":
+        ) != "shell.archive.vault_store":
             try:
                 existing = vault_store.get_entry(eid)
             except (VaultLockedError, PermissionError, OSError):
@@ -471,7 +471,7 @@ def write_artifact(
                 updated = dict(existing)
                 updated["title"] = eff_title
                 updated["subtitle"] = f"{clean_type}.md · {clean_sid}"
-                updated["blocks"] = markdown_to_codex_blocks(final_md)
+                updated["blocks"] = markdown_to_archive_blocks(final_md)
                 updated["payload"] = {
                     **(existing.get("payload") or {}),
                     "session_id": clean_sid,
@@ -482,10 +482,10 @@ def write_artifact(
                 }
                 updated["updated_at"] = int(time.time())
                 saved = vault_store.put_entry(updated)
-                codex_graph.upsert_entry(saved)
+                archive_graph.upsert_entry(saved)
     except Exception:
         pass
-    _invalidate_codex_safely()
+    _invalidate_archive_safely()
     return target
 
 
@@ -530,13 +530,13 @@ def sync_artifacts_into_meta(
     return feedback
 
 
-def project_artifact_to_codex(
+def project_artifact_to_archive(
     session_id: str,
     artifact_type: str,
     *,
     artifacts_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Build a Codex `kind='artifact'` projection dict for an existing working artifact file."""
+    """Build a Archive `kind='artifact'` projection dict for an existing working artifact file."""
     clean_sid = validate_artifact_session_id(session_id)
     clean_type = validate_artifact_type(artifact_type)
     target = artifact_path(clean_sid, clean_type, artifacts_dir=artifacts_dir)
@@ -544,11 +544,11 @@ def project_artifact_to_codex(
         return None
     raw_md = target.read_text(encoding="utf-8")
     feedback = parse_artifact_feedback(raw_md)
-    blocks = markdown_to_codex_blocks(raw_md)
+    blocks = markdown_to_archive_blocks(raw_md)
     return {
         "id": artifact_entry_id(clean_sid, clean_type),
         "kind": "artifact",
-        "domain": "codex",
+        "domain": "archive",
         "parent_id": None,
         "sort_order": 0,
         "title": _infer_artifact_title(clean_sid, clean_type, raw_md),
@@ -577,8 +577,8 @@ def project_artifact_to_codex(
     }
 
 
-def list_codex_artifacts(*, artifacts_dir: str | os.PathLike[str] | None = None) -> list[dict[str, Any]]:
-    """List Codex projections for all working `.md` files under `ARTIFACTS_DIR`."""
+def list_archive_artifacts(*, artifacts_dir: str | os.PathLike[str] | None = None) -> list[dict[str, Any]]:
+    """List Archive projections for all working `.md` files under `ARTIFACTS_DIR`."""
     base = _resolve_artifacts_dir(artifacts_dir)
     if not base.is_dir():
         return []
@@ -591,13 +591,13 @@ def list_codex_artifacts(*, artifacts_dir: str | os.PathLike[str] | None = None)
         except ValueError:
             continue
         for atype in VALID_ARTIFACT_TYPES:
-            item = project_artifact_to_codex(sid, atype, artifacts_dir=base)
+            item = project_artifact_to_archive(sid, atype, artifacts_dir=base)
             if item is not None:
                 out.append(item)
     return out
 
 
-def get_codex_artifact(
+def get_archive_artifact(
     entry_id: str,
     *,
     artifacts_dir: str | os.PathLike[str] | None = None,
@@ -605,22 +605,22 @@ def get_codex_artifact(
     parsed = parse_artifact_entry_id(entry_id)
     if parsed is None:
         return None
-    return project_artifact_to_codex(parsed[0], parsed[1], artifacts_dir=artifacts_dir)
+    return project_artifact_to_archive(parsed[0], parsed[1], artifacts_dir=artifacts_dir)
 
 
-def write_codex_artifact_edit(
+def write_archive_artifact_edit(
     entry: dict[str, Any],
     *,
     artifacts_dir: str | os.PathLike[str] | None = None,
 ) -> Path | None:
-    """Write Codex `PUT` block/comment/checkbox edits back to the working Markdown file."""
+    """Write Archive `PUT` block/comment/checkbox edits back to the working Markdown file."""
     parsed = parse_artifact_entry_id(str(entry.get("id") or ""))
     if parsed is None:
         return None
     sid, atype = parsed
     blocks = entry.get("blocks")
     if isinstance(blocks, list) and blocks:
-        new_md = codex_blocks_to_markdown(blocks)
+        new_md = archive_blocks_to_markdown(blocks)
     else:
         payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
         new_md = str(payload.get("markdown") or "")
@@ -633,11 +633,11 @@ def write_codex_artifact_edit(
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
-    _invalidate_codex_safely()
+    _invalidate_archive_safely()
     return target
 
 
-def delete_codex_artifact(
+def delete_archive_artifact(
     entry_id: str,
     *,
     artifacts_dir: str | os.PathLike[str] | None = None,
@@ -654,7 +654,7 @@ def delete_codex_artifact(
             target.parent.rmdir()
     except OSError:
         pass
-    _invalidate_codex_safely()
+    _invalidate_archive_safely()
     return True
 
 
@@ -669,9 +669,9 @@ def promote_artifact(
     remove_working: bool = False,
     artifacts_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
-    """Promote a working artifact under `ARTIFACTS_DIR` into an encrypted permanent Codex vault entry."""
-    from shell.codex import vault_store
-    from shell.codex.graph import codex_graph
+    """Promote a working artifact under `ARTIFACTS_DIR` into an encrypted permanent Archive vault entry."""
+    from shell.archive import vault_store
+    from shell.archive.graph import archive_graph
 
     clean_sid = validate_artifact_session_id(session_id)
     clean_type = validate_artifact_type(artifact_type)
@@ -681,7 +681,7 @@ def promote_artifact(
 
     raw_md = src.read_text(encoding="utf-8")
     feedback = parse_artifact_feedback(raw_md)
-    perm_id = str(target_id or f"codex:promoted:{clean_sid}:{clean_type}").strip()
+    perm_id = str(target_id or f"archive:promoted:{clean_sid}:{clean_type}").strip()
     eff_title = (title or "").strip() or _infer_artifact_title(clean_sid, clean_type, raw_md)
     merged_tags: list[str] = []
     seen_tags: set[str] = set()
@@ -694,7 +694,7 @@ def promote_artifact(
     entry = {
         "id": perm_id,
         "kind": str(target_kind or "artifact").strip() or "artifact",
-        "domain": "codex",
+        "domain": "archive",
         "parent_id": None,
         "sort_order": 0,
         "title": eff_title,
@@ -712,19 +712,19 @@ def promote_artifact(
             "promoted_from": artifact_entry_id(clean_sid, clean_type),
             "markdown": raw_md,
         },
-        "blocks": markdown_to_codex_blocks(raw_md),
+        "blocks": markdown_to_archive_blocks(raw_md),
         "updated_at": int(time.time()),
     }
     saved = vault_store.put_entry(entry)
-    codex_graph.upsert_entry(saved)
+    archive_graph.upsert_entry(saved)
 
     if remove_working:
         working_eid = artifact_entry_id(clean_sid, clean_type)
-        delete_codex_artifact(working_eid, artifacts_dir=artifacts_dir)
+        delete_archive_artifact(working_eid, artifacts_dir=artifacts_dir)
         vault_store.delete_entry(working_eid)
-        codex_graph.remove_entry(working_eid)
+        archive_graph.remove_entry(working_eid)
 
-    _invalidate_codex_safely()
+    _invalidate_archive_safely()
     return saved
 
 

@@ -22,7 +22,7 @@ import { authStore } from '#fediverse/state/authStore.js';
 import { removeActivityByActor, updateActivityActorFollowState } from '#fediverse/state/activityStore.js';
 import { prefillReply } from '#fediverse/state/composeStore.js';
 import { feedStore, mutatePostAcrossStreams, removePostAcrossStreams } from '#fediverse/state/feedStore.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import { getLocalModeratedAccounts } from '#shell/storage/nativeStore.js';
 import { openFollowGraphModal } from '#fediverse/components/FollowGraphModal.js';
 import { createPostCard } from '#fediverse/components/PostCard.js';

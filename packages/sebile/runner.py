@@ -2026,13 +2026,11 @@ class BaseProgramRunner:
                 persona_prompt = f"{persona_prompt}\n\n{memory_block}".strip() if persona_prompt else str(memory_block)
 
             tier_choice = coding_gear
-            if (
-                coding_gear != "local"
-                and model
-                and str(model).strip() not in ("", "local-llm")
-                and Path(str(model)).suffix.lower() not in (".gguf", ".bin")
-            ):
-                tier_choice = str(model).strip()
+            if model and str(model).strip() not in ("", "local-llm", "local-model"):
+                clean_model = str(model).strip()
+                is_local_weight = Path(clean_model).suffix.lower() in (".gguf", ".bin")
+                if (coding_gear == "local" and is_local_weight) or (coding_gear != "local" and not is_local_weight):
+                    tier_choice = clean_model
 
             valid_payload_skills: list[str] = []
             try:
@@ -2183,9 +2181,18 @@ class BaseProgramRunner:
                             )
                         except TypeError:
                             local_initial_messages = chat_initial_messages
+                    local_tier = (
+                        str(model).strip()
+                        if (
+                            model
+                            and str(model).strip() not in ("", "local-llm", "local-model")
+                            and Path(str(model).strip()).suffix.lower() in (".gguf", ".bin")
+                        )
+                        else "local"
+                    )
                     local_payload = dataclasses.replace(
                         prog_payload,
-                        model_tier="local",
+                        model_tier=local_tier,
                         max_iterations=(6 if shift.tool_band != "coding" else prog_max_iters),
                     )
                     run_res = await loop.run_in_executor(
@@ -4642,6 +4649,8 @@ def _resolve_program_model_target(
         return None, low_tier
     if low_tier in ("coding", "plan", "pro", "architect"):
         return None, "deep"
+    if low_tier.endswith((".gguf", ".bin")):
+        return raw_tier, "local"
     fallback_tier = "local" if (base_url and v1_client.is_local_endpoint(base_url)) else "deep"
     return raw_tier, fallback_tier
 
@@ -4854,10 +4863,11 @@ _HARNESS_TIER_PLACEHOLDERS = frozenset({"local", "fast", "deep", "vision", "inhe
 
 
 def _resolve_fallback_local_model() -> str | None:
-    raw_local = os.getenv("LOCAL_MODEL_NAME")
+    from sanctuary.runners.local_server import get_loaded_model_name, resolve_model_path
+
+    raw_local = get_loaded_model_name() or os.getenv("LOCAL_MODEL_NAME")
     if not raw_local:
         return None
-    from sanctuary.runners.local_server import resolve_model_path
 
     return raw_local if resolve_model_path(raw_local) else None
 

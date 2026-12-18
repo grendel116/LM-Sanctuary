@@ -225,7 +225,7 @@ def _map_step_status_to_acp(status: str) -> str:
 
 
 class SebileACPServer:
-    """Async JSON-RPC 2.0 Agent Client Protocol v2 server backed by Sebile runner, worktrees, and Codex artifacts."""
+    """Async JSON-RPC 2.0 Agent Client Protocol v2 server backed by Sebile runner, worktrees, and Archive artifacts."""
 
     def __init__(
         self,

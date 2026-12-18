@@ -1,5 +1,5 @@
 /* Unified obsidian-and-glass LM-Sanctuary layout, social stage, and modal tokens */
-@import "./codex.css";
+@import "./archive.css";
 
 :root {
   color-scheme: dark;
@@ -271,7 +271,7 @@ dialog.classic-modal-dialog {
   }
 
   .app-shell-frame.is-sanctuary-collapsed {
-    grid-template-columns: var(--shell-rail-w) minmax(0, 1fr);
+    grid-template-columns: var(--shell-rail-w) minmax(0, 1fr) auto;
   }
 
   .app-shell-frame.is-private-browser-window,
@@ -400,6 +400,11 @@ dialog.classic-modal-dialog {
   }
 
   .app-shell-frame.is-sanctuary-collapsed .workspace-split-resizer {
+    inline-size: 8px;
+    cursor: w-resize;
+  }
+
+  .app-shell-frame.is-private-browser-window .workspace-split-resizer {
     display: none;
   }
 
@@ -417,47 +422,8 @@ dialog.classic-modal-dialog {
     display: none;
   }
 
-  .sanctuary-right-dock .sanctuary-thread-view > header {
-    padding-inline-end: 64px;
-  }
-
   .sanctuary-back-btn {
     display: none;
-  }
-}
-
-.sanctuary-dock-toggle {
-  display: none;
-}
-
-@media (min-width: 1024px) {
-  .sanctuary-dock-toggle {
-    position: fixed;
-    inset-block-start: 13px;
-    inset-inline-end: 20px;
-    z-index: 55;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    inline-size: 32px;
-    block-size: 32px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--shell-muted);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    cursor: pointer;
-    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-  }
-
-  .sanctuary-dock-toggle:hover {
-    background: color-mix(in srgb, var(--primary-accent, #9370db) 22%, rgba(255, 255, 255, 0.08));
-    border-color: var(--primary-accent, #9370db);
-    color: #ffffff;
-  }
-
-  #app-shell:has(.sanctuary-dock-toggle:not([hidden])) .browser-stage-header,
-  .app-shell-frame.is-sanctuary-collapsed .stage-header {
-    padding-inline-end: 64px !important;
   }
 }
 
@@ -517,7 +483,7 @@ dialog.classic-modal-dialog {
 .app-shell-frame.is-mobile-sanctuary-active .mobile-compose-fab,
 .app-shell-frame.is-browser-stage-active .mobile-compose-fab,
 .app-shell-frame.is-browser-stage-active .mobile-utility-bar,
-.app-shell-frame.is-codex-stage-active .mobile-utility-bar {
+.app-shell-frame.is-archive-stage-active .mobile-utility-bar {
   display: none;
 }
 
@@ -1150,8 +1116,7 @@ dialog.classic-modal-dialog {
 
 @media (prefers-reduced-motion: reduce) {
   .post-copy-tip,
-  .rail-compose-fab,
-  .sanctuary-dock-toggle {
+  .rail-compose-fab {
     transition: opacity 0.01ms linear;
     transform: none;
   }
@@ -7094,13 +7059,13 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .app-shell-frame.is-browser-stage-active,
 .app-shell-frame.is-oasis-stage-active,
-.app-shell-frame.is-codex-stage-active {
+.app-shell-frame.is-archive-stage-active {
   --mobile-top-h: 0px;
 }
 
 .app-shell-frame.is-browser-stage-active .center-column-wrap,
 .app-shell-frame.is-oasis-stage-active .center-column-wrap,
-.app-shell-frame.is-codex-stage-active .center-column-wrap {
+.app-shell-frame.is-archive-stage-active .center-column-wrap {
   scroll-padding-block-end: 0;
   overflow: hidden;
   block-size: 100%;
@@ -7108,7 +7073,7 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .app-shell-frame.is-browser-stage-active .app-main-stage,
 .app-shell-frame.is-oasis-stage-active .app-main-stage,
-.app-shell-frame.is-codex-stage-active .app-main-stage {
+.app-shell-frame.is-archive-stage-active .app-main-stage {
   max-inline-size: none;
   display: flex;
   flex-direction: column;
@@ -7121,8 +7086,8 @@ progress.threads-import-progress::-moz-progress-bar {
 
 .app-shell-frame.is-browser-stage-active .stage-screen-host,
 .app-shell-frame.is-oasis-stage-active .stage-screen-host,
-.app-shell-frame.is-codex-stage-active .stage-screen-host,
-.app-shell-frame.is-codex-stage-active .stage-subscreen-host,
+.app-shell-frame.is-archive-stage-active .stage-screen-host,
+.app-shell-frame.is-archive-stage-active .stage-subscreen-host,
 .stage-browser-host,
 .stage-oasis-host,
 .browser-screen,
@@ -7134,11 +7099,11 @@ progress.threads-import-progress::-moz-progress-bar {
   min-block-size: 0;
 }
 
-.app-shell-frame.is-codex-stage-active .stage-subscreen-host {
+.app-shell-frame.is-archive-stage-active .stage-subscreen-host {
   inline-size: 100%;
   block-size: 100%;
   overflow: hidden;
-  container: codex-stage / inline-size;
+  container: archive-stage / inline-size;
 }
 
 .oasis-builder-chrome {

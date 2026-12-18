@@ -1,14 +1,10 @@
 import { createOfflineNotice } from '#shell/components/OfflineNotice.js';
-import { attachSearchSuggestions } from '#fediverse/components/SearchSuggestions.js';
+import { attachSearchSuggestions } from '#shell/components/SearchSuggestions.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
-import {
-  openImportProgramModal,
-  openPaletteModal,
-  openProgramCardModal,
-} from '#sanctuary/components/ProgramModals.js';
 import { showAlert, showConfirm } from '#shell/components/SanctuaryDialog.js';
-import { invalidateCodexClientCache } from '#shell/queries/codexClient.js';
+import { invalidateArchiveClientCache } from '#shell/queries/archiveClient.js';
+import { requestNode, resolveSanctuaryMediaUrl } from '#shell/queries/nodeTransport.js';
 import {
   acceptBskyConvo,
   addBskyConvoReaction,
@@ -60,23 +56,105 @@ import {
 } from '#fediverse/queries/matrix.js';
 import { describeFetchError } from '#shell/queries/fetch/FetchError.js';
 import {
-  createSession,
-  deleteProgram,
-  deleteSession,
-  fetchSessions,
-  renameSession,
-  resolveProgramAvatarUrl,
-  selectProgram,
-  startGroupSession,
-} from '#sanctuary/queries/sanctuary.js';
-import { authStore, getAuthenticatedAccount, syncSocialAccountsWithServer, updateAccountTokens } from '#fediverse/state/authStore.js';
-import { checkSanctuaryHealth, connectionStore } from '#sanctuary/state/connection.js';
-import { sessionStore } from '#sanctuary/state/sessionModel.js';
+  authStore,
+  getAuthenticatedAccount,
+  isKeePassVaultMode,
+  syncSocialAccountsWithServer,
+  updateAccountTokens,
+} from '#fediverse/state/authStore.js';
+import {
+  checkSanctuaryHealth,
+  connectionStore,
+  getProgramAvatarVersion,
+} from '#shell/state/connectionStore.js';
 import {
   getCachedProgramHistory,
-  purgeCachedProgramData,
 } from '#shell/storage/kvStorage.js';
 import { getCachedProgramsDirectory } from '#shell/storage/nativeStore.js';
+import { getService, getSlotItems, listModules } from '#shell/kernel/moduleRegistry.js';
+
+const NOOP_SESSION_STORE = { get: () => ({}), set: () => {}, subscribe: () => () => {} };
+
+function _sanctuaryDir() {
+  return getService('sanctuary.programsDirectory', null);
+}
+
+const openImportProgramModal = (...a) => _sanctuaryDir()?.openImportProgramModal?.(...a);
+const openPaletteModal = (...a) => _sanctuaryDir()?.openPaletteModal?.(...a);
+const openProgramCardModal = (...a) => _sanctuaryDir()?.openProgramCardModal?.(...a);
+
+const sessionStore = {
+  get: () => _sanctuaryDir()?.sessionStore?.get?.() || { activeSessionId: 'default', activeProgramId: '', messages: [] },
+  set: (v) => _sanctuaryDir()?.sessionStore?.set?.(v),
+  subscribe: (fn) => (_sanctuaryDir()?.sessionStore || NOOP_SESSION_STORE).subscribe(fn),
+};
+
+function resolveProgramAvatarUrl(programId, opts = {}) {
+  const custom = _sanctuaryDir()?.resolveProgramAvatarUrl;
+  if (typeof custom === 'function') return custom(programId, opts);
+  const id = String(programId || '').trim();
+  if (!id) return '';
+  const ver = opts.cacheBuster ?? getProgramAvatarVersion(id);
+  const suffix = ver ? `?t=${encodeURIComponent(ver)}` : '';
+  return resolveSanctuaryMediaUrl(`/programs/${id}/profile.png${suffix}`, opts);
+}
+
+function fetchSessions(programId = '', opts = {}) {
+  const custom = _sanctuaryDir()?.fetchSessions;
+  if (typeof custom === 'function') return custom(programId, opts);
+  const qs = programId ? `?${new URLSearchParams({ program_id: programId }).toString()}` : '';
+  return requestNode(`/api/sessions${qs}`, opts);
+}
+
+function createSession({ programId = '', title = '' } = {}, opts = {}) {
+  const custom = _sanctuaryDir()?.createSession;
+  if (typeof custom === 'function') return custom({ programId, title }, opts);
+  return requestNode('/api/sessions', {
+    method: 'POST',
+    json: { ...(programId ? { program_id: programId } : {}), ...(title ? { title } : {}) },
+    ...opts,
+  });
+}
+
+function renameSession({ sessionId, title, programId = '' }, opts = {}) {
+  const custom = _sanctuaryDir()?.renameSession;
+  if (typeof custom === 'function') return custom({ sessionId, title, programId }, opts);
+  return requestNode(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'PUT',
+    json: { title, ...(programId ? { program_id: programId } : {}) },
+    ...opts,
+  });
+}
+
+function deleteSession({ sessionId, programId = '' }, opts = {}) {
+  const custom = _sanctuaryDir()?.deleteSession;
+  if (typeof custom === 'function') return custom({ sessionId, programId }, opts);
+  const qs = programId ? `?${new URLSearchParams({ program_id: programId }).toString()}` : '';
+  return requestNode(`/api/sessions/${encodeURIComponent(sessionId)}${qs}`, {
+    method: 'DELETE',
+    ...opts,
+  });
+}
+
+function selectProgram(programId, opts = {}) {
+  const custom = _sanctuaryDir()?.selectProgram;
+  if (typeof custom === 'function') return custom(programId, opts);
+  return requestNode('/api/programs/select', {
+    method: 'POST',
+    json: { program_id: programId },
+    ...opts,
+  });
+}
+
+function startGroupSession(hostId, guestIds = [], opts = {}) {
+  const custom = _sanctuaryDir()?.startGroupSession;
+  if (typeof custom === 'function') return custom(hostId, guestIds, opts);
+  return requestNode('/api/programs/start_group_session', {
+    method: 'POST',
+    json: { host_id: hostId, guest_ids: guestIds },
+    ...opts,
+  });
+}
 
 const SEND_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>`;
 const ATTACH_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>`;
@@ -1984,6 +2062,12 @@ export function mountMessagesScreen(containerEl, {
   directTabLabel.textContent = 'Direct';
   directTabBtn.appendChild(directTabLabel);
 
+  const hasProgramsSlot = () => {
+    const installed = listModules();
+    if (installed.length === 0) return true;
+    return getSlotItems('messageDirectoryTab').some((item) => item.id === 'sanctuary.programs');
+  };
+
   const programsTabBtn = doc.createElement('button');
   programsTabBtn.type = 'button';
   programsTabBtn.className = 'stage-tab-btn';
@@ -1992,6 +2076,7 @@ export function mountMessagesScreen(containerEl, {
   programsTabLabel.className = 'stage-tab-label';
   programsTabLabel.textContent = 'Programs';
   programsTabBtn.appendChild(programsTabLabel);
+  programsTabBtn.hidden = !hasProgramsSlot();
 
   tabsRow.append(directTabBtn, programsTabBtn);
   stageHeader.append(titleEl, tabsRow);
@@ -2294,8 +2379,21 @@ export function mountMessagesScreen(containerEl, {
               const rawMsg = String(err?.message || err || 'unknown error');
               if (err?.needsReconnect || /invalid_grant|no refresh token is available/i.test(rawMsg)) {
                 await syncSocialAccountsWithServer().catch(() => false);
-                matrixNeedsReconnect = true;
-                matrixLoadError = '';
+                const latestMatrix = await getAuthenticatedAccount('matrix').catch(() => null);
+                if (
+                  latestMatrix?.secrets?.accessToken &&
+                  latestMatrix.secrets.accessToken !== matrixAuth.secrets.accessToken
+                ) {
+                  matrixNeedsReconnect = false;
+                  matrixLoadError = '';
+                  setTimeout(() => {
+                    if (!destroyed) void refreshLists({ silent: true });
+                  }, 50);
+                } else {
+                  const curAuth = authStore.get();
+                  matrixNeedsReconnect = !curAuth?.vaultLocked;
+                  matrixLoadError = '';
+                }
               } else {
                 matrixLoadError = rawMsg.slice(0, 160);
               }
@@ -2311,7 +2409,11 @@ export function mountMessagesScreen(containerEl, {
         matrixPeerUsers = [];
         matrixMemberRoomIds = [];
         const curAuth = authStore.get();
-        matrixNeedsReconnect = Boolean(curAuth?.isMatrixConnected && !curAuth?.vaultLocked);
+        const connMode = connectionStore.get().mode;
+        const waitingOnServerVault =
+          Boolean(curAuth?.vaultLocked) ||
+          (isKeePassVaultMode() && connMode !== 'online');
+        matrixNeedsReconnect = Boolean(curAuth?.isMatrixConnected && !waitingOnServerVault);
       }
 
       if (getProgramsDirectory().length > 0 && sessionsByProgram.size === 0) {
@@ -3320,36 +3422,13 @@ export function mountMessagesScreen(containerEl, {
             void onProgramChanged?.();
             void refreshLists();
           },
-        });
-      });
-
-      const deleteBtn = doc.createElement('button');
-      deleteBtn.type = 'button';
-      deleteBtn.className = 'row-icon-btn danger';
-      deleteBtn.title = 'Delete Program';
-      deleteBtn.setAttribute('aria-label', `Delete ${prog.name || prog.id}`);
-      deleteBtn.disabled = !isOnline;
-      deleteBtn.innerHTML = TRASH_ICON_SVG;
-      deleteBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        showConfirm('Delete Program', `Delete "${prog.name || prog.id}" and its history?`, async () => {
-          try {
-            await deleteProgram(prog.id);
-            invalidateCodexClientCache();
-            if (typeof globalThis.CustomEvent === 'function') {
-              globalThis.dispatchEvent?.(
-                new globalThis.CustomEvent('sanctuary:codex-updated', {
-                  detail: { programId: prog.id, deleted: true },
-                })
-              );
-            }
-            await purgeCachedProgramData(prog.id);
-            selectedGroupIds.delete(prog.id);
-            sessionsByProgram.delete(prog.id);
-            await checkSanctuaryHealth();
+          onDeleted: async (deletedId) => {
+            const targetId = deletedId || prog.id;
+            selectedGroupIds.delete(targetId);
+            sessionsByProgram.delete(targetId);
             const latestConn = connectionStore.get();
             const nextProgId = latestConn.activeProgram || latestConn.programs?.[0]?.id || '';
-            if (activeProgId === prog.id || currentId === prog.id) {
+            if (activeProgId === targetId || currentId === targetId) {
               activeProgId = nextProgId;
               newChatProgId = nextProgId;
               activeSessId = 'default';
@@ -3357,13 +3436,11 @@ export function mountMessagesScreen(containerEl, {
             }
             await refreshLists();
             void onProgramChanged?.();
-          } catch (err) {
-            showAlert('Delete Failed', err?.message || 'Unable to delete Program.');
-          }
+          },
         });
       });
 
-      actions.append(editBtn, paletteBtn, deleteBtn);
+      actions.append(editBtn, paletteBtn);
       card.append(mainBtn, actions);
       rosterHost.appendChild(card);
     }

@@ -9,12 +9,18 @@ import {
   associateKeePassXC,
   fetchKeePassXCLogins,
   fetchKeePassXCStatus,
-  fetchSanctuaryBrowserReader,
   lockKeePassXC,
   unlockKeePassXC,
-} from '#sanctuary/queries/sanctuary.js';
-import { authStore, lockSocialVaultSession, setKeePassVaultMode, syncSocialAccountsWithServer } from '#fediverse/state/authStore.js';
-import { connectionStore, emitSanctuaryEvent } from '#sanctuary/state/connection.js';
+} from '#shell/queries/nodeTransport.js';
+import { fetchSanctuaryBrowserReader } from '#browser/queries/browserVault.js';
+import {
+  lockShellVaultSession,
+  notifyShellVaultUnlocked,
+  setShellKeePassVaultMode,
+  vaultStore,
+} from '#shell/state/vaultStore.js';
+import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
+import { connectionStore, emitSanctuaryEvent } from '#shell/state/connectionStore.js';
 
 let cachedKeePassStatus = null;
 
@@ -42,12 +48,12 @@ export async function refreshKeePassStatus(preloadedStatus = null) {
       : await fetchKeePassXCStatus();
     if (st && typeof st === 'object') {
       cachedKeePassStatus = st;
-      await setKeePassVaultMode(st.vault_mode === 'keepassxc');
+      await setShellKeePassVaultMode(st.vault_mode === 'keepassxc');
       if (st.vault_mode === 'keepassxc') {
         if (!st.database_unlocked) {
-          await lockSocialVaultSession();
-        } else if (authStore.get().vaultLocked) {
-          authStore.set({ vaultLocked: false });
+          await lockShellVaultSession();
+        } else if (vaultStore.get().vaultLocked) {
+          await notifyShellVaultUnlocked({ status: st });
         }
       }
       return st;
@@ -191,9 +197,9 @@ export async function connectKeePassXC() {
         : await associateKeePassXC();
       if (st && typeof st === 'object') {
         cachedKeePassStatus = st;
-        await setKeePassVaultMode(st.vault_mode === 'keepassxc');
+        await setShellKeePassVaultMode(st.vault_mode === 'keepassxc');
         if (st.database_unlocked) {
-          await syncSocialAccountsWithServer().catch(() => {});
+          await dispatchIntent('fediverse.syncAccounts').catch(() => {});
           emitSanctuaryEvent('sanctuary:vault-changed', { unlocked: true });
         }
         return Boolean(st.associated && st.database_unlocked);

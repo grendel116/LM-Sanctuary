@@ -7,10 +7,10 @@ import {
   isTailscaleFunnelUrl,
 } from '#shell/constants/endpoints.js';
 import { plainTextToHtml } from '#fediverse/core/schema/unifiedItem.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import { FetchError } from '#shell/queries/fetch/FetchError.js';
 import { fetchWrapper } from '#shell/queries/fetch/fetchWrapper.js';
-import { requestThreadsInsightsBatch, requestThreadsProxy } from '#sanctuary/queries/sanctuary.js';
+import { requestThreadsInsightsBatch, requestThreadsProxy } from '#fediverse/queries/socialVault.js';
 
 function extractThreadsProxyError(body, status) {
   if (body && typeof body === 'object') {
@@ -756,7 +756,6 @@ export async function getThreadsPostsInsightsBatch({ postIds = [], accessToken =
     if (!cid || seen.has(cid)) continue;
     seen.add(cid);
     cleanIds.push(cid);
-    if (cleanIds.length >= 30) break;
   }
   if (cleanIds.length === 0) return {};
 
@@ -778,38 +777,48 @@ export async function getThreadsPostsInsightsBatch({ postIds = [], accessToken =
   if (missingIds.length === 0) return out;
 
   const isNative = Boolean(globalThis.Capacitor?.isNativePlatform?.());
+  let remainingIds = [...missingIds];
   if (useCache && !isNative) {
-    const batchResults = await requestThreadsInsightsBatch({ postIds: missingIds, accessToken });
-    if (batchResults && typeof batchResults === 'object') {
-      const doneNow = Date.now();
-      for (const cid of missingIds) {
-        const entry = batchResults[cid];
-        if (entry && typeof entry === 'object') {
-          const metrics = {
-            likes: Number(entry.likes || 0),
-            replies: Number(entry.replies || 0),
-            reposts: Number(entry.reposts || 0),
-          };
-          out[cid] = metrics;
-          threadsInsightsCache.set(cid, { value: metrics, expiresAt: doneNow + THREADS_INSIGHTS_TTL_MS });
-          threadsInsightsLastGood.set(cid, metrics);
-        } else if (threadsInsightsLastGood.has(cid)) {
-          out[cid] = { ...threadsInsightsLastGood.get(cid) };
+    const stillMissing = [];
+    for (let offset = 0; offset < remainingIds.length; offset += 25) {
+      const chunk = remainingIds.slice(offset, offset + 25);
+      const batchResults = await requestThreadsInsightsBatch({ postIds: chunk, accessToken });
+      if (batchResults && typeof batchResults === 'object') {
+        const doneNow = Date.now();
+        for (const cid of chunk) {
+          const entry = batchResults[cid];
+          if (entry && typeof entry === 'object') {
+            const metrics = {
+              likes: Number(entry.likes || 0),
+              replies: Number(entry.replies || 0),
+              reposts: Number(entry.reposts || 0),
+            };
+            out[cid] = metrics;
+            threadsInsightsCache.set(cid, { value: metrics, expiresAt: doneNow + THREADS_INSIGHTS_TTL_MS });
+            threadsInsightsLastGood.set(cid, metrics);
+          } else {
+            stillMissing.push(cid);
+          }
         }
+      } else {
+        stillMissing.push(...chunk);
       }
-      return out;
     }
+    remainingIds = stillMissing;
+    if (remainingIds.length === 0) return out;
   }
 
   let cursor = 0;
-  const workerCount = Math.min(4, missingIds.length);
+  const workerCount = Math.min(4, remainingIds.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (cursor < missingIds.length) {
-        const cid = missingIds[cursor++];
+      while (cursor < remainingIds.length) {
+        const cid = remainingIds[cursor++];
         const res = await getThreadsPostInsights({ postId: cid, accessToken, fetchImpl }).catch(() => null);
         if (res && typeof res === 'object') {
           out[cid] = res;
+        } else if (threadsInsightsLastGood.has(cid)) {
+          out[cid] = { ...threadsInsightsLastGood.get(cid) };
         }
       }
     })
@@ -820,9 +829,35 @@ export async function getThreadsPostsInsightsBatch({ postIds = [], accessToken =
 /**
  * Read the full conversation thread beneath a Threads post (requires threads_read_replies).
  */
-export async function getThreadsConversation({ postId, accessToken, reverse = false, fetchImpl }) {
-  const url = `${THREADS_GRAPH_BASE}/${encodeURIComponent(postId)}/conversation?fields=${encodeURIComponent(THREADS_REPLY_FIELDS)}&reverse=${reverse ? 'true' : 'false'}&access_token=${encodeURIComponent(accessToken)}`;
-  return threadsFetch(url, { fetchImpl });
+export async function getThreadsConversation({ postId, accessToken, reverse = false, maxPages = 4, fetchImpl }) {
+  const collected = [];
+  const seenIds = new Set();
+  let after = '';
+  let lastBody = { data: [] };
+  for (let page = 0; page < Math.max(1, maxPages); page += 1) {
+    const qs = new URLSearchParams({
+      fields: THREADS_REPLY_FIELDS,
+      reverse: reverse ? 'true' : 'false',
+      access_token: accessToken,
+    });
+    if (after) qs.set('after', after);
+    const url = `${THREADS_GRAPH_BASE}/${encodeURIComponent(postId)}/conversation?${qs.toString()}`;
+    const body = await threadsFetch(url, { fetchImpl });
+    lastBody = body || { data: [] };
+    const rows = Array.isArray(body?.data) ? body.data : [];
+    for (const row of rows) {
+      const rid = String(row?.id || '');
+      if (rid && seenIds.has(rid)) continue;
+      if (rid) seenIds.add(rid);
+      collected.push(row);
+    }
+    const nextAfter = String(body?.paging?.cursors?.after || '').trim();
+    if (!nextAfter || nextAfter === after || !body?.paging?.next || rows.length === 0) {
+      break;
+    }
+    after = nextAfter;
+  }
+  return { ...lastBody, data: collected };
 }
 
 export async function getThreadsMentions({ accessToken, limit = 20, fetchImpl }) {

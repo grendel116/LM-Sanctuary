@@ -1,22 +1,5 @@
 import { createUserIconSvg, DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import { bskyPdsFromDidDoc, DEFAULT_THREADS_SCOPES } from '#shell/constants/endpoints.js';
-import { createBskySession, getBskyProfile } from '#fediverse/queries/bluesky.js';
-import { loginMatrixWithSecret, startMatrixOidcLogin } from '#fediverse/queries/matrix.js';
-import {
-  buildOAuthAuthorizeUrl,
-  registerOAuthApp,
-  verifyCredentials,
-} from '#fediverse/queries/fediverse.js';
-import {
-  completeThreadsOAuthFlow,
-  connectThreadsToken,
-  dismissBridgeRetry,
-  fetchSocialBridgeStatus,
-  refreshConnectedThreadsProfile,
-  refreshConnectedThreadsToken,
-  runBridgeRetry,
-  startThreadsOAuthFlow,
-} from '#fediverse/queries/socialClient.js';
 import { formatApiErrorMessage } from '#shell/queries/fetch/fetchWrapper.js';
 import {
   associateKeePassXC,
@@ -24,22 +7,68 @@ import {
   fetchKeePassXCStatus,
   lockKeePassXC,
   unlockKeePassXC,
-} from '#sanctuary/queries/sanctuary.js';
-import { cleanThreadsAuthCode } from '#fediverse/queries/threads.js';
-import {
-  authStore,
-  getAccountCredentials,
-  lockSocialVaultSession,
-  removeSocialAccount,
-  setKeePassVaultMode,
-  syncSocialAccountsWithServer,
-  upsertSocialAccount,
-} from '#fediverse/state/authStore.js';
-import { connectionStore, emitSanctuaryEvent, onSanctuaryEvent } from '#sanctuary/state/connection.js';
+} from '#shell/queries/nodeTransport.js';
+import { connectionStore, emitSanctuaryEvent, onSanctuaryEvent } from '#shell/state/connectionStore.js';
+import { lockShellVaultSession, setShellKeePassVaultMode } from '#shell/state/vaultStore.js';
+import { ensureInstalledModulesRegistered } from '#shell/kernel/bootstrapModules.js';
+import { dispatchIntent, getService } from '#shell/kernel/moduleRegistry.js';
 import { kvSet } from '#shell/storage/nativeStore.js';
-import { openThreadsImportModal } from '#fediverse/components/ThreadsImportModal.js';
 import { createClassicModalDialog } from '#shell/components/SanctuaryDialog.js';
-import { openKeyBoxModal, openSettingsModal, promptUnlockVault } from '#shell/components/SettingsModal.js';
+import { openKeyBoxModal } from '#shell/components/KeyBoxModal.js';
+import { openSettingsModal } from '#shell/components/SettingsModal.js';
+import { promptUnlockVault } from '#shell/components/VaultUnlockModal.js';
+
+const FALLBACK_AUTH_STORE = {
+  get: () => ({ accounts: [], retryQueue: [], vaultLocked: false }),
+  subscribe: () => () => {},
+};
+
+function _fediAuth() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.auth', null);
+}
+function _fediClient() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.socialClient', {});
+}
+function _fediQueries() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.queries', {});
+}
+function _fediUi() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.ui', {});
+}
+
+const authStore = {
+  get: () => _fediAuth()?.authStore?.get?.() || FALLBACK_AUTH_STORE.get(),
+  subscribe: (fn) => (_fediAuth()?.authStore || FALLBACK_AUTH_STORE).subscribe(fn),
+};
+const getAccountCredentials = (...a) => _fediAuth()?.getAccountCredentials?.(...a) ?? Promise.resolve(null);
+const lockSocialVaultSession = () => lockShellVaultSession();
+const removeSocialAccount = (...a) => _fediAuth()?.removeSocialAccount?.(...a);
+const setKeePassVaultMode = (enabled) => setShellKeePassVaultMode(enabled);
+const syncSocialAccountsWithServer = () => dispatchIntent('fediverse.syncAccounts');
+const upsertSocialAccount = (...a) => _fediAuth()?.upsertSocialAccount?.(...a);
+
+const createBskySession = (...a) => _fediQueries().createBskySession?.(...a);
+const getBskyProfile = (...a) => _fediQueries().getBskyProfile?.(...a);
+const loginMatrixWithSecret = (...a) => _fediQueries().loginMatrixWithSecret?.(...a);
+const startMatrixOidcLogin = (...a) => _fediQueries().startMatrixOidcLogin?.(...a);
+const buildOAuthAuthorizeUrl = (...a) => _fediQueries().buildOAuthAuthorizeUrl?.(...a);
+const registerOAuthApp = (...a) => _fediQueries().registerOAuthApp?.(...a);
+const verifyCredentials = (...a) => _fediQueries().verifyCredentials?.(...a);
+const cleanThreadsAuthCode = (...a) => _fediQueries().cleanThreadsAuthCode?.(...a) ?? '';
+
+const completeThreadsOAuthFlow = (...a) => _fediClient().completeThreadsOAuthFlow?.(...a);
+const connectThreadsToken = (...a) => _fediClient().connectThreadsToken?.(...a);
+const dismissBridgeRetry = (...a) => _fediClient().dismissBridgeRetry?.(...a);
+const fetchSocialBridgeStatus = (...a) => _fediClient().fetchSocialBridgeStatus?.(...a);
+const refreshConnectedThreadsProfile = (...a) => _fediClient().refreshConnectedThreadsProfile?.(...a);
+const refreshConnectedThreadsToken = (...a) => _fediClient().refreshConnectedThreadsToken?.(...a);
+const runBridgeRetry = (...a) => _fediClient().runBridgeRetry?.(...a);
+const startThreadsOAuthFlow = (...a) => _fediClient().startThreadsOAuthFlow?.(...a);
+const openThreadsImportModal = (...a) => _fediUi().openThreadsImportModal?.(...a);
 
 function extractFediverseInstance(rawInput) {
   let clean = String(rawInput || '').trim() || 'mastodon.social';

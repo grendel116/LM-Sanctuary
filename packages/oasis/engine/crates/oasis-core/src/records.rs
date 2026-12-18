@@ -1139,7 +1139,7 @@ pub struct InlineParticle {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct CodexBlock {
+pub struct ArchiveBlock {
     pub id: String,
     #[serde(default)]
     pub kind: String,
@@ -1217,8 +1217,8 @@ pub enum ResolvedRecordData {
         colliders: Vec<ColliderDef>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        codex_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
+        archive_id: Option<String>,
     },
     Item {
         item_class: String,
@@ -1248,8 +1248,8 @@ pub enum ResolvedRecordData {
         particles: Vec<InlineParticle>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        codex_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
+        archive_id: Option<String>,
     },
     Prefab {
         #[serde(default)]
@@ -1302,8 +1302,8 @@ pub enum ResolvedRecordData {
         accent_hex: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        codex_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
+        archive_id: Option<String>,
     },
     Skeleton {
         #[serde(default)]
@@ -1448,8 +1448,8 @@ pub enum ResolvedRecordData {
         linked_cells: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         foliage_patches: Vec<FoliagePatchDef>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        codex_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
+        archive_id: Option<String>,
     },
     Weather {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1499,14 +1499,14 @@ pub enum ResolvedRecordData {
     Article {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        codex_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
+        archive_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
         #[serde(default)]
         tags: Vec<String>,
         #[serde(default)]
-        blocks: Vec<CodexBlock>,
+        blocks: Vec<ArchiveBlock>,
     },
     Map {
         #[serde(default, skip_serializing_if = "Option::is_none")]

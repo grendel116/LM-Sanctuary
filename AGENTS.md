@@ -9,7 +9,7 @@
 
 ## Mandatory Repo & Security Boundaries (`docs/REPO_MAP.md`)
 - **`packages/` is 100% immutable source:** Zero runtime writes, logs, caches, or `.bak` files in `packages/`. Put all scratch files/logs strictly in `data/tmp/scratch/` (`SCRATCH_DIR`) and paths only in `packages/shell/paths.py`.
-- **Single encrypted data manager:** All secrets, tokens, keys, chats, journals, quests, drafts, and Codex entries MUST go through Sanctuary's `.kdbx` vault / Universal Codex (`packages/shell/codex/`, `packages/shell/vault/`). Fail closed (`VaultLockedError` -> HTTP 503) when locked; never leak secrets to `.env`, `project_settings.json`, or browser IndexedDB.
+- **Single encrypted data manager:** All secrets, tokens, keys, chats, journals, quests, drafts, and Archive entries MUST go through Sanctuary's `.kdbx` vault / Universal Archive (`packages/shell/archive/`, `packages/shell/vault/`). Fail closed (`VaultLockedError` -> HTTP 503) when locked; never leak secrets to `.env`, `project_settings.json`, or browser IndexedDB.
 - **Canonical dirs:** Built-in Programs `.agents/agents/*.md`, skills `.agents/skills/*/SKILL.md`, user Programs `data/sanctuary/programs/`.
 
 ## Git, Oasis & Testing Traps

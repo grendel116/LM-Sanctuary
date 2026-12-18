@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
 
-from shell.codex.adapters import (
-    delete_social_draft_from_codex,
-    sync_social_draft_to_codex,
+from shell.archive.adapters import (
+    delete_social_draft_from_archive,
+    sync_social_draft_to_archive,
 )
 from shell.vault import social_vault
 
@@ -28,7 +28,7 @@ def draft(draft_id: str):
     if request.method == "DELETE":
         try:
             social_vault.delete_social_draft(draft_id)
-            delete_social_draft_from_codex(draft_id)
+            delete_social_draft_from_archive(draft_id)
         except social_vault.InvalidSocialDraft as exc:
             return jsonify({"error": str(exc)}), 400
         return "", 204
@@ -38,7 +38,7 @@ def draft(draft_id: str):
     data = request.get_json(silent=True) or {}
     try:
         saved = social_vault.save_social_draft(draft_id, data.get("draft"))
-        sync_social_draft_to_codex(saved)
+        sync_social_draft_to_archive(saved)
     except social_vault.DeletedSocialDraft as exc:
         return jsonify({"error": str(exc)}), 409
     except social_vault.InvalidSocialDraft as exc:

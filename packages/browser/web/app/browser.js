@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { createClassicModalDialog, showAlert } from '#shell/components/SanctuaryDialog.js';
-import { openCodexModal } from '#shell/components/CodexModal.js';
-import { openKeyBoxModal, openSettingsModal, promptUnlockVault } from '#shell/components/SettingsModal.js';
-import { attachSearchSuggestions } from '#fediverse/components/SearchSuggestions.js';
+import { openArchiveModal } from '#shell/components/ArchiveModal.js';
+import { openKeyBoxModal } from '#shell/components/KeyBoxModal.js';
+import { promptUnlockVault } from '#shell/components/VaultUnlockModal.js';
+import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
+import { attachSearchSuggestions } from '#shell/components/SearchSuggestions.js';
 import {
   NEWTAB_URL,
   SEARCH_ENGINES,
@@ -14,8 +16,9 @@ import {
   resolveAddressBarInput,
   stripTrackingParams,
 } from '#browser/core/urlPrivacy.js';
-import { sanitizeFediverseHtmlToString } from '#fediverse/queries/fediverse.js';
-import { fetchProjectSettings, fetchSanctuaryBrowserSuggest, ingestDatabankText } from '#sanctuary/queries/sanctuary.js';
+import { sanitizeFediverseHtmlToString } from '#shell/core/sanitizeHtml.js';
+import { fetchSanctuaryBrowserSuggest } from '#browser/queries/browserVault.js';
+import { fetchProjectSettings } from '#shell/queries/nodeTransport.js';
 import { applyDownloadEvent, formatDownloadBytes, isFinishedDownloadState } from '#browser/core/downloadNotices.js';
 import {
   autofillBrowserHostTab,
@@ -55,7 +58,7 @@ import {
   toggleSiteJavaScript,
   updateBrowserTabResult,
 } from '#browser/state/browserStore.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 
 const BACK_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>`;
 const FORWARD_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>`;
@@ -870,7 +873,7 @@ export function mountBrowserScreen(
             },
           });
         } else {
-          openSettingsModal({
+          void dispatchIntent('shell.openSettings', {
             initialTab: 'project',
             initialVaultUrl: isHttpTab ? activeTab.url : '',
           });
@@ -1254,15 +1257,15 @@ export function mountBrowserScreen(
           void loadTabIntoStore(newId, bm.url);
         });
 
-        const codexBtn = doc.createElement('button');
-        codexBtn.type = 'button';
-        codexBtn.className = 'row-icon-btn browser-bookmark-codex-btn';
-        codexBtn.setAttribute('aria-label', `Edit bookmark ${bm.title || bm.url}`);
-        codexBtn.title = 'Edit bookmark';
-        codexBtn.innerHTML = EDIT_BOOKMARK_SVG;
-        codexBtn.addEventListener('click', () => {
+        const archiveBtn = doc.createElement('button');
+        archiveBtn.type = 'button';
+        archiveBtn.className = 'row-icon-btn browser-bookmark-archive-btn';
+        archiveBtn.setAttribute('aria-label', `Edit bookmark ${bm.title || bm.url}`);
+        archiveBtn.title = 'Edit bookmark';
+        archiveBtn.innerHTML = EDIT_BOOKMARK_SVG;
+        archiveBtn.addEventListener('click', () => {
           modal.close();
-          void openCodexModal({ entryId: `codex:bookmark:${bm.id}`, kind: 'bookmark', initialTab: 'details' });
+          void openArchiveModal({ entryId: `archive:bookmark:${bm.id}`, kind: 'bookmark', initialTab: 'details' });
         });
 
         const delBtn = doc.createElement('button');
@@ -1276,7 +1279,7 @@ export function mountBrowserScreen(
           renderList();
         });
 
-        row.append(badgeEl, openBtn, codexBtn, delBtn);
+        row.append(badgeEl, openBtn, archiveBtn, delBtn);
         listEl.appendChild(row);
       }
     };
@@ -2082,7 +2085,10 @@ export function mountBrowserScreen(
         return;
       }
       const docText = `# ${clipTitle}\nSource: ${clipUrl}\n\n${body}`;
-      await ingestDatabankText(docText, clipTitle);
+      const ingestRes = await dispatchIntent('sanctuary.ingestDatabankText', { text: docText, title: clipTitle });
+      if (!ingestRes.handled) {
+        throw new Error('Sanctuary module is not installed.');
+      }
       announce(extracted?.isSelection ? 'Selection saved to Program Data Bank' : 'Page saved to Program Data Bank');
     } catch (err) {
       showAlert('Data Bank Error', err?.message || 'Unable to save page to Data Bank.');
@@ -2262,7 +2268,7 @@ export function mountBrowserScreen(
       if (evt.type === 'vault-unlock-requested' && kpStatus.initialized) {
         promptUnlockVault({ onUnlocked: runAutofillAfterUnlock });
       } else {
-        openSettingsModal({
+        void dispatchIntent('shell.openSettings', {
           initialTab: 'project',
           initialVaultUrl: targetUrl,
           onVaultAutofill: targetTabId

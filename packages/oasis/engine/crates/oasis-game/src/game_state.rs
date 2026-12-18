@@ -89,9 +89,9 @@ pub struct LoadedAssets {
     pub magic_effects: BTreeMap<String, oasis_core::records::MagicEffectArchetype>,
     pub ammo_items: BTreeMap<String, oasis_core::records::AmmoSpec>,
     pub consumables: BTreeMap<String, ConsumableAsset>,
-    pub codex_articles: BTreeMap<String, CodexArticleAsset>,
+    pub archive_articles: BTreeMap<String, ArchiveArticleAsset>,
     pub world_maps: Vec<WorldMapAsset>,
-    pub item_codex_ids: BTreeMap<String, String>,
+    pub item_archive_ids: BTreeMap<String, String>,
     pub physics_rig: PhysicsRigDef,
     pub softbody_presets: SoftbodyPresetsDef,
     pub reactions: ReactionsDef,
@@ -114,13 +114,13 @@ pub struct ConsumableAsset {
 }
 
 #[derive(Debug, Clone)]
-pub struct CodexArticleAsset {
+pub struct ArchiveArticleAsset {
     pub editor_id: String,
     pub display_name: String,
-    pub codex_id: Option<String>,
+    pub archive_id: Option<String>,
     pub summary: Option<String>,
     pub tags: Vec<String>,
-    pub blocks: Vec<oasis_core::records::CodexBlock>,
+    pub blocks: Vec<oasis_core::records::ArchiveBlock>,
 }
 
 #[derive(Debug, Clone)]
@@ -732,9 +732,9 @@ impl LoadedAssets {
         let mut magic_effects = BTreeMap::new();
         let mut ammo_items = BTreeMap::new();
         let mut consumables = BTreeMap::new();
-        let mut codex_articles = BTreeMap::new();
+        let mut archive_articles = BTreeMap::new();
         let mut world_maps = Vec::new();
-        let mut item_codex_ids = BTreeMap::new();
+        let mut item_archive_ids = BTreeMap::new();
         for rec in records.iter().filter(|r| !r.deleted) {
             match &rec.data {
                 ResolvedRecordData::Physics {
@@ -763,11 +763,11 @@ impl LoadedAssets {
                     ammo,
                     consumable,
                     scripts,
-                    codex_id,
+                    archive_id,
                     ..
                 } => {
-                    if let Some(cid) = codex_id {
-                        item_codex_ids.insert(rec.editor_id.clone(), cid.clone());
+                    if let Some(cid) = archive_id {
+                        item_archive_ids.insert(rec.editor_id.clone(), cid.clone());
                     }
                     if let Some(ammo_spec) = ammo {
                         ammo_items.insert(rec.editor_id.clone(), ammo_spec.clone());
@@ -792,25 +792,25 @@ impl LoadedAssets {
                 }
                 ResolvedRecordData::Article {
                     display_name,
-                    codex_id,
+                    archive_id,
                     summary,
                     tags,
                     blocks,
                 } => {
-                    let asset = CodexArticleAsset {
+                    let asset = ArchiveArticleAsset {
                         editor_id: rec.editor_id.clone(),
                         display_name: display_name
                             .clone()
                             .unwrap_or_else(|| rec.editor_id.clone()),
-                        codex_id: codex_id.clone(),
+                        archive_id: archive_id.clone(),
                         summary: summary.clone(),
                         tags: tags.clone(),
                         blocks: blocks.clone(),
                     };
-                    if let Some(cid) = codex_id {
-                        codex_articles.entry(cid.clone()).or_insert_with(|| asset.clone());
+                    if let Some(cid) = archive_id {
+                        archive_articles.entry(cid.clone()).or_insert_with(|| asset.clone());
                     }
-                    codex_articles.insert(rec.editor_id.clone(), asset);
+                    archive_articles.insert(rec.editor_id.clone(), asset);
                 }
                 ResolvedRecordData::Map {
                     display_name,
@@ -956,9 +956,9 @@ impl LoadedAssets {
             magic_effects,
             ammo_items,
             consumables,
-            codex_articles,
+            archive_articles,
             world_maps,
-            item_codex_ids,
+            item_archive_ids,
             physics_rig,
             softbody_presets,
             reactions,

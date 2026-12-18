@@ -1,4 +1,4 @@
-"""Tests for Sebile working artifacts, Codex `kind='artifact'` sync/promotion, and `SebileScheduler` DAG waves."""
+"""Tests for Sebile working artifacts, Archive `kind='artifact'` sync/promotion, and `SebileScheduler` DAG waves."""
 
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ from sebile import (  # noqa: E402
     write_artifact,
 )
 from shell import paths as shell_paths  # noqa: E402
-from shell.codex import codex_bp, codex_graph, vault_store  # noqa: E402
-from shell.codex.adapters import register_all_adapters  # noqa: E402
-from shell.codex.routes import invalidate_codex_cache, unregister_adapter_provider  # noqa: E402
+from shell.archive import archive_bp, archive_graph, vault_store  # noqa: E402
+from shell.archive.adapters import register_all_adapters  # noqa: E402
+from shell.archive.routes import invalidate_archive_cache, unregister_adapter_provider  # noqa: E402
 from shell.vault import social_vault  # noqa: E402
 
 
@@ -58,7 +58,7 @@ def _init_repo(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_codex_and_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+def _isolated_archive_and_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     art_dir = tmp_path / "artifacts"
     wt_dir = tmp_path / "worktrees"
     ckpt_dir = tmp_path / "checkpoints"
@@ -76,8 +76,8 @@ def _isolated_codex_and_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     os.environ.pop("AUTH_USER", None)
     os.environ.pop("AUTH_PASS", None)
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
-    invalidate_codex_cache()
+    archive_graph.clear()
+    invalidate_archive_cache()
     worktrees._ACTIVE_WORKTREES.clear()
     worktrees._MERGED_WORKTREE_CHECKPOINTS.clear()
 
@@ -89,7 +89,7 @@ def _isolated_codex_and_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(journals, "PROGRAMS_DIR", str(progs_dir))
     monkeypatch.setattr(quest_manager, "PROGRAMS_DIR", str(progs_dir))
 
-    with mock.patch("shell.codex.adapters._default_oasis_catalog", return_value={}):
+    with mock.patch("shell.archive.adapters._default_oasis_catalog", return_value={}):
         register_all_adapters()
         yield {
             "tmp": tmp_path,
@@ -102,31 +102,31 @@ def _isolated_codex_and_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     for name in ("browser", "fediverse", "sanctuary", "oasis", "sebile"):
         unregister_adapter_provider(name)
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
-    invalidate_codex_cache()
+    archive_graph.clear()
+    invalidate_archive_cache()
 
 
-def test_working_artifacts_codex_backlinks_inline_edits_and_promotion(
-    _isolated_codex_and_tmp: dict[str, Path],
+def test_working_artifacts_archive_backlinks_inline_edits_and_promotion(
+    _isolated_archive_and_tmp: dict[str, Path],
 ) -> None:
-    vault_dir = _isolated_codex_and_tmp["vault_dir"]
-    art_dir = _isolated_codex_and_tmp["artifacts_dir"]
+    vault_dir = _isolated_archive_and_tmp["vault_dir"]
+    art_dir = _isolated_archive_and_tmp["artifacts_dir"]
 
     app = Flask(__name__)
-    app.register_blueprint(codex_bp)
+    app.register_blueprint(archive_bp)
     client = app.test_client()
 
-    # Target Codex article for [[wiki]] backlink verification
+    # Target Archive article for [[wiki]] backlink verification
     put_guide = client.put(
-        "/api/codex/entries/codex:article:arch_guide",
-        json={"kind": "article", "domain": "codex", "title": "Architecture Guide", "blocks": []},
+        "/api/archive/entries/archive:article:arch_guide",
+        json={"kind": "article", "domain": "archive", "title": "Architecture Guide", "blocks": []},
     )
     assert put_guide.status_code == 200
 
     p_path = write_artifact(
         "sess_42",
         "plan",
-        "# Plan Overview\n\nFollow [[codex:article:arch_guide]] conventions.\n\n- [ ] Build parser [id=parse]\n",
+        "# Plan Overview\n\nFollow [[archive:article:arch_guide]] conventions.\n\n- [ ] Build parser [id=parse]\n",
     )
     t_path = write_artifact(
         "sess_42",
@@ -136,21 +136,21 @@ def test_working_artifacts_codex_backlinks_inline_edits_and_promotion(
     assert p_path == (art_dir / "sess_42" / "plan.md").resolve()
     assert t_path == (art_dir / "sess_42" / "task.md").resolve()
 
-    res_list = client.get("/api/codex/entries?kind=artifact")
+    res_list = client.get("/api/archive/entries?kind=artifact")
     assert res_list.status_code == 200
     entries = {e["id"]: e for e in res_list.get_json()["entries"]}
-    assert "codex:artifact:sess_42:plan" in entries
-    assert "codex:artifact:sess_42:task" in entries
-    assert entries["codex:artifact:sess_42:task"]["payload"]["user_comments"] == ["Keep it minimal."]
+    assert "archive:artifact:sess_42:plan" in entries
+    assert "archive:artifact:sess_42:task" in entries
+    assert entries["archive:artifact:sess_42:task"]["payload"]["user_comments"] == ["Keep it minimal."]
 
-    # Backlink from plan.md -> codex:article:arch_guide resolves via GET /api/codex/entries/<id>
-    res_guide = client.get("/api/codex/entries/codex:article:arch_guide")
+    # Backlink from plan.md -> archive:article:arch_guide resolves via GET /api/archive/entries/<id>
+    res_guide = client.get("/api/archive/entries/archive:article:arch_guide")
     assert res_guide.status_code == 200
     backlinks = {b["id"] for b in res_guide.get_json()["backlinks"]}
-    assert "codex:artifact:sess_42:plan" in backlinks
+    assert "archive:artifact:sess_42:plan" in backlinks
 
-    # User edits checkbox & adds comment block in Codex PUT -> written straight back to task.md on disk
-    task_entry = dict(entries["codex:artifact:sess_42:task"])
+    # User edits checkbox & adds comment block in Archive PUT -> written straight back to task.md on disk
+    task_entry = dict(entries["archive:artifact:sess_42:task"])
     edited_blocks = []
     for blk in task_entry["blocks"]:
         nb = dict(blk)
@@ -159,7 +159,7 @@ def test_working_artifacts_codex_backlinks_inline_edits_and_promotion(
         edited_blocks.append(nb)
     edited_blocks.append({"id": "usr_note_1", "kind": "callout", "text": "Use typed dataclasses."})
     task_entry["blocks"] = edited_blocks
-    res_put = client.put("/api/codex/entries/codex:artifact:sess_42:task", json={"entry": task_entry})
+    res_put = client.put("/api/archive/entries/archive:artifact:sess_42:task", json={"entry": task_entry})
     assert res_put.status_code == 200
 
     disk_task_md = read_artifact("sess_42", "task")
@@ -180,25 +180,25 @@ def test_working_artifacts_codex_backlinks_inline_edits_and_promotion(
 
     # Promote via HTTP route (remove_working=True) -> persists encrypted in vault_store even after tmp wipe
     prom_res = client.post(
-        "/api/codex/artifacts/promote",
-        json={"entry_id": "codex:artifact:sess_42:plan", "remove_working": True, "tags": ["shipped"]},
+        "/api/archive/artifacts/promote",
+        json={"entry_id": "archive:artifact:sess_42:plan", "remove_working": True, "tags": ["shipped"]},
     )
     assert prom_res.status_code == 200
     prom_entry = prom_res.get_json()["entry"]
-    assert prom_entry["id"] == "codex:promoted:sess_42:plan"
+    assert prom_entry["id"] == "archive:promoted:sess_42:plan"
     assert prom_entry["payload"]["status"] == "promoted"
     assert not p_path.exists()
-    raw_vault_bytes = (vault_dir / "codex.sqlite3").read_bytes()
-    assert b"Follow [[codex:article:arch_guide]]" not in raw_vault_bytes
+    raw_vault_bytes = (vault_dir / "archive.sqlite3").read_bytes()
+    assert b"Follow [[archive:article:arch_guide]]" not in raw_vault_bytes
     assert b"Build parser" not in raw_vault_bytes
 
-    res_prom = client.get("/api/codex/entries/codex:promoted:sess_42:plan")
+    res_prom = client.get("/api/archive/entries/archive:promoted:sess_42:plan")
     assert res_prom.status_code == 200
     assert "shipped" in res_prom.get_json()["entry"]["tags"]
 
 
 def test_scheduler_parallel_worktrees_between_turn_edits_and_verifiers(
-    tmp_path: Path, _isolated_codex_and_tmp: dict[str, Path]
+    tmp_path: Path, _isolated_archive_and_tmp: dict[str, Path]
 ) -> None:
     repo = _init_repo(tmp_path)
 
@@ -261,7 +261,7 @@ def test_scheduler_parallel_worktrees_between_turn_edits_and_verifiers(
 
     sched = SebileScheduler(repo_dir=repo, max_workers=3, runner_fn=_fake_runner)
     goal_md = (
-        "/plan Ship multi-worker update linked to [[codex:article:release]]\n"
+        "/plan Ship multi-worker update linked to [[archive:article:release]]\n"
         "- [ ] Pre-completed setup [id=pre_done]\n"
         "- [ ] User skipped step [id=pre_skip]\n"
         "- [ ] Oasis worker change [id=oasis_w] [program=oasis-specialist] [verify=forge-pack]\n"
@@ -282,8 +282,8 @@ def test_scheduler_parallel_worktrees_between_turn_edits_and_verifiers(
     assert (repo / "oasis_out.txt").read_text(encoding="utf-8") == "OASIS_OK\n"
     assert (repo / "ui_out.txt").read_text(encoding="utf-8") == "UI_OK\n"
     assert (repo / "summary.txt").read_text(encoding="utf-8") == "MERGED_BOTH\n"
-    assert "[[codex:artifact:plan_sess:plan]]" in read_artifact("plan_sess", "walkthrough")
-    assert res.promoted_entry is not None and res.promoted_entry["id"] == "codex:promoted:plan_sess:walkthrough"
+    assert "[[archive:artifact:plan_sess:plan]]" in read_artifact("plan_sess", "walkthrough")
+    assert res.promoted_entry is not None and res.promoted_entry["id"] == "archive:promoted:plan_sess:walkthrough"
     assert not (tmp_path / "worktrees" / "plan_sess__oasis_w").exists()
     assert not (tmp_path / "worktrees" / "plan_sess__ui_w").exists()
     # Neither pre_done nor pre_skip invoked runner_fn

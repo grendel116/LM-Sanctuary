@@ -19,13 +19,15 @@ import {
 } from '#browser/core/urlPrivacy.js';
 import {
   deleteSanctuaryBrowserBookmark,
-  fetchProjectSettings,
   fetchSanctuaryBrowserBookmarks,
-  saveProjectSettings,
   saveSanctuaryBrowserBookmark,
-} from '#sanctuary/queries/sanctuary.js';
+} from '#browser/queries/browserVault.js';
+import {
+  fetchProjectSettings,
+  saveProjectSettings,
+} from '#shell/queries/nodeTransport.js';
 import { kvGet, kvSet } from '#shell/storage/nativeStore.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import { createStore } from '#shell/state/store.js';
 
 const SEARCH_CONFIG_KV_KEY = 'browser_search_config_v1';

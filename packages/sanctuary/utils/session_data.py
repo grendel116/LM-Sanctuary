@@ -1,4 +1,4 @@
-"""Encrypted Universal Codex persistence helpers for Sanctuary sessions, journals, quests, and databanks."""
+"""Encrypted Universal Archive persistence helpers for Sanctuary sessions, journals, quests, and databanks."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from shell.codex import vault_store
+from shell.archive import vault_store
 from shell.vault import social_vault
 from shell.vault.social_vault import VaultLockedError, decrypt_data, encrypt_data
 
@@ -29,10 +29,10 @@ def _invalidate_undecryptable_cache() -> None:
         _undecryptable_cache = None
 
 
-def _invalidate_codex_cache() -> None:
-    routes_mod = sys.modules.get("shell.codex.routes")
+def _invalidate_archive_cache() -> None:
+    routes_mod = sys.modules.get("shell.archive.routes")
     if routes_mod is not None:
-        fn = getattr(routes_mod, "invalidate_codex_cache", None)
+        fn = getattr(routes_mod, "invalidate_archive_cache", None)
         if callable(fn):
             fn()
 
@@ -60,7 +60,7 @@ def _classify_target(path: str | os.PathLike[str]) -> tuple[str, str, str]:
 
 
 def _session_entry_id(prog_id: str, session_id: str) -> str:
-    return f"codex:session:{_safe_id_part(prog_id, 'sebile')}:{_safe_id_part(session_id, 'default')}"
+    return f"archive:session:{_safe_id_part(prog_id, 'sebile')}:{_safe_id_part(session_id, 'default')}"
 
 
 def _session_updated_ms(data: Any) -> int:
@@ -101,7 +101,7 @@ def _write_databank(prog_id: str, data: Any) -> None:
             if did:
                 chunks_by_doc.setdefault(did, []).append(dict(ch))
 
-    prefix = f"codex:databank_doc:{prog_id}:"
+    prefix = f"archive:databank_doc:{prog_id}:"
     existing_ids = {
         h["id"]
         for h in vault_store.list_entry_headers(domain="sanctuary", kind="databank_doc")
@@ -132,7 +132,7 @@ def _write_databank(prog_id: str, data: Any) -> None:
             "id": eid,
             "kind": "databank_doc",
             "domain": "sanctuary",
-            "parent_id": f"codex:program_card:{prog_id}",
+            "parent_id": f"archive:program_card:{prog_id}",
             "sort_order": 0,
             "title": doc_title,
             "subtitle": str(doc.get("source_type") or ""),
@@ -169,12 +169,12 @@ def _write_databank(prog_id: str, data: Any) -> None:
 
     for stale_id in existing_ids - kept_ids:
         vault_store.delete_entry(stale_id)
-    _invalidate_codex_cache()
+    _invalidate_archive_cache()
 
 
 def _read_databank(prog_id: str) -> dict[str, list[dict[str, Any]]]:
     vault_store.require_unlocked()
-    prefix = f"codex:databank_doc:{prog_id}:"
+    prefix = f"archive:databank_doc:{prog_id}:"
     documents: list[dict[str, Any]] = []
     chunks: list[dict[str, Any]] = []
     entries = [
@@ -202,7 +202,7 @@ def _read_databank(prog_id: str) -> dict[str, list[dict[str, Any]]]:
 
 
 def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
-    """Persist Sanctuary session, journal, quest, or databank data as encrypted Codex entries."""
+    """Persist Sanctuary session, journal, quest, or databank data as encrypted Archive entries."""
     bucket, prog_id, item_id = _classify_target(path)
     target = Path(path)
 
@@ -213,7 +213,7 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
             "id": _session_entry_id(prog_id, item_id),
             "kind": "session",
             "domain": "sanctuary",
-            "parent_id": f"codex:program_card:{prog_id}",
+            "parent_id": f"archive:program_card:{prog_id}",
             "title": custom_title or item_id,
             "tags": [prog_id],
             "visibility": [f"program:{prog_id}", "gm_only"],
@@ -229,10 +229,10 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
             journals.save_journal_entries(data, prog_id)
         else:
             vault_store.put_entry({
-                "id": f"codex:journal:{prog_id}:__bundle__",
+                "id": f"archive:journal:{prog_id}:__bundle__",
                 "kind": "journal",
                 "domain": "sanctuary",
-                "parent_id": f"codex:program_card:{prog_id}",
+                "parent_id": f"archive:program_card:{prog_id}",
                 "title": f"{prog_id} journals",
                 "tags": [prog_id],
                 "visibility": [f"program:{prog_id}", "gm_only"],
@@ -240,7 +240,7 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
                 "payload": {"program_id": prog_id, "bundle": True, "data": data},
                 "blocks": [],
             })
-            _invalidate_codex_cache()
+            _invalidate_archive_cache()
     elif bucket == "quests":
         if isinstance(data, list):
             from sanctuary.core import quest_manager
@@ -248,10 +248,10 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
             quest_manager.save_quests(data, prog_id)
         else:
             vault_store.put_entry({
-                "id": f"codex:quest:{prog_id}:__bundle__",
+                "id": f"archive:quest:{prog_id}:__bundle__",
                 "kind": "quest",
                 "domain": "sanctuary",
-                "parent_id": f"codex:program_card:{prog_id}",
+                "parent_id": f"archive:program_card:{prog_id}",
                 "title": f"{prog_id} quests",
                 "tags": [prog_id],
                 "visibility": [f"program:{prog_id}", "gm_only"],
@@ -259,7 +259,7 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
                 "payload": {"program_id": prog_id, "bundle": True, "data": data},
                 "blocks": [],
             })
-            _invalidate_codex_cache()
+            _invalidate_archive_cache()
     elif bucket == "databank":
         _write_databank(prog_id, data)
     else:
@@ -279,7 +279,7 @@ def write_session_data(path: str | os.PathLike[str], data: Any) -> None:
 
 
 def read_session_data(path: str | os.PathLike[str]) -> Any:
-    """Read Sanctuary data from Codex vault_store, one-way migrating any legacy disk file."""
+    """Read Sanctuary data from Archive vault_store, one-way migrating any legacy disk file."""
     target = Path(path)
     if target.is_file():
         try:
@@ -298,7 +298,7 @@ def read_session_data(path: str | os.PathLike[str]) -> Any:
             raise FileNotFoundError(str(target))
         return (entry.get("payload") or {}).get("data")
     if bucket == "journals":
-        bundle = vault_store.get_entry(f"codex:journal:{prog_id}:__bundle__")
+        bundle = vault_store.get_entry(f"archive:journal:{prog_id}:__bundle__")
         if bundle is not None and (bundle.get("payload") or {}).get("bundle"):
             return (bundle.get("payload") or {}).get("data")
         from sanctuary.tools import journals
@@ -318,7 +318,7 @@ def read_session_data(path: str | os.PathLike[str]) -> Any:
 
 
 def has_session_data(path: str | os.PathLike[str]) -> bool:
-    """Check whether data exists on disk or in Codex vault_store without decrypting or requiring unlock."""
+    """Check whether data exists on disk or in Archive vault_store without decrypting or requiring unlock."""
     target = Path(path)
     if target.is_file():
         return True
@@ -326,21 +326,21 @@ def has_session_data(path: str | os.PathLike[str]) -> bool:
     if bucket == "session" or bucket == "generic":
         return vault_store.has_entry(_session_entry_id(prog_id, item_id))
     if bucket == "journals":
-        if vault_store.has_entry(f"codex:journal:{prog_id}:__bundle__"):
+        if vault_store.has_entry(f"archive:journal:{prog_id}:__bundle__"):
             return True
-        parent = f"codex:program_card:{prog_id}"
+        parent = f"archive:program_card:{prog_id}"
         return any(
             h.get("parent_id") == parent
             for h in vault_store.list_entry_headers(domain="sanctuary", kind="journal")
         )
     if bucket == "quests":
-        prefix = f"codex:quest:{prog_id}:"
+        prefix = f"archive:quest:{prog_id}:"
         return any(
             h["id"].startswith(prefix)
             for h in vault_store.list_entry_headers(domain="sanctuary", kind="quest")
         )
     if bucket == "databank":
-        prefix = f"codex:databank_doc:{prog_id}:"
+        prefix = f"archive:databank_doc:{prog_id}:"
         return any(
             h["id"].startswith(prefix)
             for h in vault_store.list_entry_headers(domain="sanctuary", kind="databank_doc")
@@ -349,7 +349,7 @@ def has_session_data(path: str | os.PathLike[str]) -> bool:
 
 
 def session_updated_at(path: str | os.PathLike[str]) -> float:
-    """Return session modification timestamp in epoch seconds from file or Codex metadata."""
+    """Return session modification timestamp in epoch seconds from file or Archive metadata."""
     target = Path(path)
     if target.is_file():
         try:
@@ -366,7 +366,7 @@ def session_updated_at(path: str | os.PathLike[str]) -> float:
 
 
 def delete_session_data(path: str | os.PathLike[str]) -> bool:
-    """Delete a legacy disk file and/or corresponding Codex session entry."""
+    """Delete a legacy disk file and/or corresponding Archive session entry."""
     target = Path(path)
     removed = False
     if target.is_file():
@@ -385,9 +385,9 @@ def delete_session_data(path: str | os.PathLike[str]) -> bool:
 
 
 def list_program_sessions(program_id: str, programs_dir: str | os.PathLike[str] | None = None) -> list[str]:
-    """List session IDs for a Program from Codex vault_store headers and any unmigrated files."""
+    """List session IDs for a Program from Archive vault_store headers and any unmigrated files."""
     pid = _safe_id_part(program_id, "sebile")
-    prefix = f"codex:session:{pid}:"
+    prefix = f"archive:session:{pid}:"
     found: list[str] = []
     seen: set[str] = set()
 
@@ -412,10 +412,10 @@ def list_program_sessions(program_id: str, programs_dir: str | os.PathLike[str] 
 
 
 def list_programs_with_sessions(programs_dir: str | os.PathLike[str] | None = None) -> list[str]:
-    """List program IDs that have sessions in Codex vault_store or folders in programs_dir."""
+    """List program IDs that have sessions in Archive vault_store or folders in programs_dir."""
     found: list[str] = []
     seen: set[str] = set()
-    prefix = "codex:session:"
+    prefix = "archive:session:"
     for h in vault_store.list_entry_headers(domain="sanctuary", kind="session"):
         eid = h["id"]
         if eid.startswith(prefix):
@@ -436,35 +436,35 @@ def list_programs_with_sessions(programs_dir: str | os.PathLike[str] | None = No
     return found
 
 
-def delete_program_codex_data(program_id: str) -> int:
-    """Delete all Codex vault_store records belonging to program_id."""
+def delete_program_archive_data(program_id: str) -> int:
+    """Delete all Archive vault_store records belonging to program_id."""
     pid = _safe_id_part(program_id, "")
     if not pid:
         return 0
-    parent_card = f"codex:program_card:{pid}"
+    parent_card = f"archive:program_card:{pid}"
     matching_ids = [
         h["id"]
         for h in vault_store.list_entry_headers()
         if (
             h.get("parent_id") == parent_card
-            or h["id"] in (parent_card, f"codex:program:{pid}")
-            or h["id"].startswith(f"codex:session:{pid}:")
-            or h["id"].startswith(f"codex:quest:{pid}:")
-            or h["id"].startswith(f"codex:databank_doc:{pid}:")
-            or h["id"].startswith(f"codex:lorebook:{pid}:")
+            or h["id"] in (parent_card, f"archive:program:{pid}")
+            or h["id"].startswith(f"archive:session:{pid}:")
+            or h["id"].startswith(f"archive:quest:{pid}:")
+            or h["id"].startswith(f"archive:databank_doc:{pid}:")
+            or h["id"].startswith(f"archive:lorebook:{pid}:")
         )
     ]
     if not matching_ids:
-        _invalidate_codex_cache()
+        _invalidate_archive_cache()
         return 0
     vault_store.require_unlocked()
-    from shell.codex.graph import codex_graph
+    from shell.archive.graph import archive_graph
     deleted = 0
     for eid in matching_ids:
         if vault_store.delete_entry(eid):
-            codex_graph.remove_entry(eid)
+            archive_graph.remove_entry(eid)
             deleted += 1
-    _invalidate_codex_cache()
+    _invalidate_archive_cache()
     return deleted
 
 
@@ -487,7 +487,7 @@ def _active_probe_key() -> tuple[str, int] | None:
 
 
 def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
-    """Identify legacy encrypted files and Codex entries written under an older .kdbx vault key."""
+    """Identify legacy encrypted files and Archive entries written under an older .kdbx vault key."""
     global _undecryptable_cache
     if (
         not social_vault.is_keepassxc_vault_enabled()
@@ -506,12 +506,12 @@ def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
                 except OSError:
                     continue
 
-    codex_db = social_vault.DATA_DIR / "codex.sqlite3"
+    archive_db = social_vault.DATA_DIR / "archive.sqlite3"
     try:
-        db_st = codex_db.stat()
-        codex_sig: tuple[int, int] | None = (db_st.st_mtime_ns, db_st.st_size)
+        db_st = archive_db.stat()
+        archive_sig: tuple[int, int] | None = (db_st.st_mtime_ns, db_st.st_size)
     except OSError:
-        codex_sig = None
+        archive_sig = None
 
     can_cache = (
         decrypt_data is _ORIG_DECRYPT_DATA
@@ -524,7 +524,7 @@ def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
         cache_key = (
             str(root),
             str(social_vault.DATA_DIR),
-            codex_sig,
+            archive_sig,
             disk_sig,
             id(decrypt_data),
             id(social_vault.decrypt_data),
@@ -553,7 +553,7 @@ def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
         try:
             _decrypt_any_active(blob)
         except InvalidToken:
-            stale.append(f"codex/{eid}")
+            stale.append(f"archive/{eid}")
         except VaultLockedError:
             return []
 
@@ -563,7 +563,7 @@ def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
             cache_key = (
                 str(root),
                 str(social_vault.DATA_DIR),
-                codex_sig,
+                archive_sig,
                 disk_sig,
                 id(decrypt_data),
                 id(social_vault.decrypt_data),
@@ -575,7 +575,7 @@ def find_undecryptable_files(programs_dir: str | os.PathLike[str]) -> list[str]:
 
 
 def reencrypt_with_donor_keys(programs_dir: str | os.PathLike[str], donor_keys: list[bytes]) -> int:
-    """Recover stale-key files and Codex entries using previous .kdbx donor Fernet keys."""
+    """Recover stale-key files and Archive entries using previous .kdbx donor Fernet keys."""
     if not donor_keys:
         return 0
     root = Path(programs_dir)
@@ -629,7 +629,7 @@ def reencrypt_with_donor_keys(programs_dir: str | os.PathLike[str], donor_keys: 
 
 
 def migrate_session_files(programs_dir: str | os.PathLike[str]) -> tuple[int, list[str]]:
-    """One-way migrate legacy Sanctuary data files and standalone lorebooks into Codex vault_store."""
+    """One-way migrate legacy Sanctuary data files and standalone lorebooks into Archive vault_store."""
     root = Path(programs_dir)
     if not root.is_dir():
         return 0, []

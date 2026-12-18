@@ -633,15 +633,44 @@ def save_social_account(account_id: str, meta: dict, secrets: dict) -> dict:
 
     saved_meta = dict(meta)
     saved_meta["platform"] = "fediverse" if saved_meta["platform"] == "mastodon" else saved_meta["platform"]
+    saved_secrets = dict(secrets)
+    cipher = _fernet()
     try:
-        updated_at = max(int(time.time() * 1000), int(saved_meta.get("updatedAt") or 0))
+        requested_ts = int(saved_meta.get("updatedAt") or 0)
     except (TypeError, ValueError) as exc:
         raise InvalidSocialAccount("Account updatedAt must be a timestamp") from exc
-    saved_meta["updatedAt"] = updated_at
-    cipher = _fernet()
-    encrypted_metadata = cipher.encrypt(json.dumps(saved_meta, ensure_ascii=False).encode("utf-8"))
-    encrypted_secrets = cipher.encrypt(json.dumps(secrets, ensure_ascii=False).encode("utf-8"))
+
     with closing(_connect()) as conn:
+        if saved_meta["platform"] == "matrix" and requested_ts > 0:
+            existing_row = conn.execute(
+                "SELECT metadata_json, encrypted_secrets, updated_at FROM social_accounts WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
+            if existing_row is not None:
+                existing_ts = int(existing_row["updated_at"] or 0)
+                try:
+                    existing_secrets = json.loads(
+                        cipher.decrypt(existing_row["encrypted_secrets"]).decode("utf-8")
+                    )
+                except Exception:
+                    existing_secrets = {}
+                if existing_ts > requested_ts and existing_secrets.get("refreshToken"):
+                    raw_meta = existing_row["metadata_json"]
+                    raw_meta_bytes = raw_meta.encode("utf-8") if isinstance(raw_meta, str) else bytes(raw_meta)
+                    existing_meta = (
+                        json.loads(cipher.decrypt(raw_meta_bytes).decode("utf-8"))
+                        if raw_meta_bytes.startswith(b"gAAAA")
+                        else json.loads(raw_meta_bytes.decode("utf-8"))
+                    )
+                    return {"meta": existing_meta, "secrets": existing_secrets}
+                for k in ("refreshToken", "tokenEndpoint", "clientId", "deviceId"):
+                    if not saved_secrets.get(k) and existing_secrets.get(k):
+                        saved_secrets[k] = existing_secrets[k]
+
+        updated_at = max(int(time.time() * 1000), requested_ts)
+        saved_meta["updatedAt"] = updated_at
+        encrypted_metadata = cipher.encrypt(json.dumps(saved_meta, ensure_ascii=False).encode("utf-8"))
+        encrypted_secrets = cipher.encrypt(json.dumps(saved_secrets, ensure_ascii=False).encode("utf-8"))
         with conn:
             conn.execute(
                 """
@@ -662,8 +691,8 @@ def save_social_account(account_id: str, meta: dict, secrets: dict) -> dict:
                 ),
             )
     if is_keepassxc_vault_enabled():
-        _mirror_account_to_keepassxc(account_id, saved_meta, secrets)
-    return {"meta": saved_meta, "secrets": secrets}
+        _mirror_account_to_keepassxc(account_id, saved_meta, saved_secrets)
+    return {"meta": saved_meta, "secrets": saved_secrets}
 
 
 def delete_social_account(account_id: str) -> None:
@@ -725,7 +754,13 @@ def refresh_matrix_accounts(account_id: str | None = None, *, force: bool = Fals
                 continue
 
             if not force and (now - _matrix_last_refresh_at.get(aid, 0.0)) < 240:
-                refreshed_accounts.append({"id": aid, "accessToken": secrets.get("accessToken", ""), "cached": True})
+                refreshed_accounts.append({
+                    "id": aid,
+                    "accessToken": secrets.get("accessToken", ""),
+                    "refreshToken": refresh_tok,
+                    "updatedAt": int(meta.get("updatedAt") or 0),
+                    "cached": True,
+                })
                 continue
 
             token_endpoint = str(secrets.get("tokenEndpoint") or "").strip()
@@ -770,7 +805,13 @@ def refresh_matrix_accounts(account_id: str | None = None, *, force: bool = Fals
                 meta["updatedAt"] = int(time.time() * 1000)
                 save_social_account(aid, meta, secrets)
                 _matrix_last_refresh_at[aid] = time.time()
-                refreshed_accounts.append({"id": aid, "accessToken": new_access, "cached": False})
+                refreshed_accounts.append({
+                    "id": aid,
+                    "accessToken": new_access,
+                    "refreshToken": new_refresh,
+                    "updatedAt": meta["updatedAt"],
+                    "cached": False,
+                })
             except urllib.error.HTTPError as http_err:
                 err_body = ""
                 try:

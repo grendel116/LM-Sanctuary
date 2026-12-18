@@ -74,7 +74,7 @@ import {
   setUserLists,
 } from '#fediverse/state/feedStore.js';
 import { hydrateMetricsLedger } from '#fediverse/state/metricsLedger.js';
-import { connectionStore, onSanctuaryEvent } from '#sanctuary/state/connection.js';
+import { connectionStore, onSanctuaryEvent } from '#shell/state/connectionStore.js';
 import { publishOrganicPost } from '#fediverse/app/composeModal.js';
 import { openEditPostDialog } from '#fediverse/app/profile.js';
 

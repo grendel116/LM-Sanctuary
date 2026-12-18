@@ -513,7 +513,7 @@ test('Messages lists all Program chats under Program Chats in Direct and restric
     assert.equal(progRows[0].textContent.includes('Should not appear on program card'), false);
     assert.equal(progRows[0].textContent.includes('Hidden idle message preview'), false);
     const progActionBtns = host.querySelectorAll('.convo-row--program .row-icon-btn');
-    assert.equal(progActionBtns.length, progFixtures.length * 3);
+    assert.equal(progActionBtns.length, progFixtures.length * 2);
     assert.ok(Array.from(progActionBtns).every((btn) => btn.innerHTML.includes('<svg')));
     assert.equal(host.querySelector('.convo-row--session'), null);
     assert.equal(host.querySelector('[data-action="new-session"]'), null);
@@ -841,10 +841,11 @@ test('PostCard Share-to-Program uses distinct send symbol, stages a compact post
     assert.equal(host.querySelector('.mobile-utility-title')?.textContent, 'Fediverse');
     assert.ok(host.querySelector('.mobile-compose-fab'));
     assert.equal(host.querySelector('.mobile-utility-actions .mobile-compose-fab'), null);
-    host.querySelector('.sanctuary-dock-toggle').click();
+    assert.equal(host.querySelector('.sanctuary-dock-toggle'), null);
+    app.toggleSanctuaryCollapsed();
     assert.equal(host.querySelector('.app-shell-frame').classList.contains('is-sanctuary-collapsed'), true);
     app.sanctuaryCtrl.attachSharedPost(samplePost);
-    host.querySelector('.sanctuary-dock-toggle').click();
+    app.toggleSanctuaryCollapsed();
     assert.equal(host.querySelector('.app-shell-frame').classList.contains('is-sanctuary-collapsed'), false);
 
     const previewArea = host.querySelector('#preview-area');

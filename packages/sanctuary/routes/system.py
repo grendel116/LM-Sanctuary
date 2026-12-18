@@ -35,16 +35,25 @@ def get_models():
     # Check if Remote API key and Cloud URL are validly configured
     is_remote_configured, _, remote_cloud_url = st.remote_configuration()
     
-    from sanctuary.runners.local_server import check_local_server_status
+    from sanctuary.runners.local_server import check_local_server_status, get_loaded_model_name
     is_local_online = check_local_server_status()
     
     # 1. Fetch dynamic local models (only actively loaded models in Local LLM server)
     models = fetch_local_models()
     
-    # Default selection: use the first loaded local model if available, otherwise "local-llm"
-    default_model = "local-llm"
+    # Default selection: prefer the active/configured local model, then first loaded model, otherwise "local-llm"
+    configured_local = get_loaded_model_name() or ""
+    default_model = configured_local or "local-llm"
     if models and models[0]["value"] != "local-llm":
-        default_model = models[0]["value"]
+        if configured_local:
+            cfg_base = os.path.basename(configured_local).lower()
+            matched = next(
+                (m["value"] for m in models if os.path.basename(str(m.get("value") or "")).lower() == cfg_base),
+                None,
+            )
+            default_model = matched or configured_local
+        else:
+            default_model = models[0]["value"]
         
     temperature = st.load_temperature()
         

@@ -1,115 +1,220 @@
-import { openAuthorSheetModal } from '#fediverse/components/AuthorSheetModal.js';
-import { parseSocialPostItemFromUrl } from '#fediverse/components/PostCard.js';
 import { showAlert } from '#shell/components/SanctuaryDialog.js';
-import { openSettingsModal, promptUnlockVault } from '#shell/components/SettingsModal.js';
+import { openSettingsModal } from '#shell/components/SettingsModal.js';
+import { promptUnlockVault } from '#shell/components/VaultUnlockModal.js';
 import { openUserModal } from '#shell/components/UserModal.js';
+import { openShellMediaLightbox } from '#shell/components/MediaLightbox.js';
 import { createUserIconSvg } from '#shell/constants/avatars.js';
-import { toUnifiedItem } from '#fediverse/core/schema/unifiedItem.js';
-import { NEWTAB_URL, stripTrackingParams } from '#browser/core/urlPrivacy.js';
 import { parseSanctuaryUri } from '#shell/core/sanctuaryUri.js';
-import { openMediaLightbox } from '#sanctuary/components/PortraitGrid.js';
-import { refreshKeePassStatus, subscribeBrowserHostEvents } from '#browser/adapters/browserBridge.js';
-import { exchangeOAuthCode, verifyCredentials } from '#fediverse/queries/fediverse.js';
-import { completeMatrixOidcFlow } from '#fediverse/queries/matrix.js';
 import { describeFetchError } from '#shell/queries/fetch/FetchError.js';
-import {
-  completeThreadsOAuthFlow,
-  fetchKeywordFilters,
-  fetchSocialBridgeStatus,
-  recoverUniqueCrossPostLinks,
-  syncLinkedPostsWithSanctuary,
-  syncRecentUserPostsToSanctuary,
-} from '#fediverse/queries/socialClient.js';
-import {
-  authStore,
-  hydrateAuthStore,
-  syncSocialAccountsWithServer,
-  upsertSocialAccount,
-} from '#fediverse/state/authStore.js';
-import { activityStore, hydrateActivityStore, markActivitySeen, refreshActivityNotifications } from '#fediverse/state/activityStore.js';
-import {
-  MAX_SANCTUARY_SPLIT_PCT,
-  MIN_SANCTUARY_SPLIT_PCT,
-  browserStore,
-  clampSanctuarySplitPct,
-  executeBrowserAgentCommand,
-  hydrateBrowserStore,
-  isBrowserPopupWindow,
-  isStandalonePrivateWindow,
-  openBrowserTab,
-  setSanctuarySplitPct,
-  syncBrowserBookmarksWithServer,
-  syncSearchConfigWithServer,
-} from '#browser/state/browserStore.js';
-import { openCompose, prefillFromUserBubble, syncComposeDraftsWithServer } from '#fediverse/state/composeStore.js';
-import { hydrateCachedFilters, hydrateCachedModeration, hydrateFeedTuning } from '#fediverse/state/feedStore.js';
-import { hydrateMetricsLedger } from '#fediverse/state/metricsLedger.js';
-import { connectionStore, initSanctuaryConnection, onSanctuaryEvent } from '#sanctuary/state/connection.js';
-import { attachOutboxAutoFlush, hydrateOutbox } from '#sanctuary/state/outboxModel.js';
+import { connectionStore, initSanctuaryConnection, onSanctuaryEvent } from '#shell/state/connectionStore.js';
 import { kvDelete, kvGet, kvSet } from '#shell/storage/nativeStore.js';
-import { mountActivityScreen } from '#fediverse/app/activity.js';
-import { mountBrowserScreen } from '#browser/app/browser.js';
-import { mountComposeModal } from '#fediverse/app/composeModal.js';
-import { mountFeedScreen } from '#fediverse/app/feed.js';
+import { mountArchiveScreen } from '#shell/app/archive.js';
+import { ensureInstalledModulesRegistered } from '#shell/kernel/bootstrapModules.js';
 import {
-  getDirectConvoKey,
-  mountDirectMessageThread,
-  mountMessagesScreen,
-  resolveDirectConversationTarget,
-} from '#fediverse/app/messages.js';
-import { renderPostThreadView } from '#fediverse/app/postThread.js';
-import { mountProfileScreen, openEditPostDialog } from '#fediverse/app/profile.js';
-import { mountProgramThread } from '#sanctuary/app/programThread.js';
-import { mountSearchScreen } from '#fediverse/app/search.js';
-import { mountOasisScreen } from '#oasis/app/oasis.js';
-import { mountCodexScreen } from '#shell/app/codex.js';
+  dispatchIntent,
+  getPane,
+  getService,
+  hasModule,
+  setWorkspaceController,
+} from '#shell/kernel/moduleRegistry.js';
+import { createPaneHost } from '#shell/kernel/paneHost.js';
+
+const NOOP_STORE = { get: () => ({}), subscribe: () => () => {} };
+const NOOP_HANDLE = { destroy() {} };
+
+function _fediUi() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.ui', {});
+}
+function _fediAuth() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.auth', null);
+}
+function _fediActivity() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.activity', null);
+}
+function _fediCompose() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.compose', null);
+}
+function _fediFeed() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.feed', null);
+}
+function _fediClient() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.socialClient', {});
+}
+function _fediQueries() {
+  ensureInstalledModulesRegistered();
+  return getService('fediverse.queries', {});
+}
+function _browserBridge() {
+  ensureInstalledModulesRegistered();
+  return getService('browser.bridge', null);
+}
+function _browserStoreSvc() {
+  ensureInstalledModulesRegistered();
+  return getService('browser.store', null);
+}
+function _browserPrivacy() {
+  ensureInstalledModulesRegistered();
+  return getService('browser.urlPrivacy', null);
+}
+function _sanctuaryOutbox() {
+  ensureInstalledModulesRegistered();
+  return getService('sanctuary.outbox', null);
+}
+function _sanctuaryUi() {
+  ensureInstalledModulesRegistered();
+  return getService('sanctuary.ui', null);
+}
+function _oasisMount() {
+  ensureInstalledModulesRegistered();
+  return getService('oasis.mountScreen', null);
+}
+
+const NEWTAB_URL = 'sanctuary://newtab';
+const MIN_SANCTUARY_SPLIT_PCT = 24;
+const MAX_SANCTUARY_SPLIT_PCT = 62;
+const stripTrackingParams = (url) => _browserPrivacy()?.stripTrackingParams?.(url) ?? String(url || '');
+const openAuthorSheetModal = (...a) => _fediUi().openAuthorSheetModal?.(...a);
+const parseSocialPostItemFromUrl = (...a) => _fediUi().parseSocialPostItemFromUrl?.(...a) ?? null;
+const toUnifiedItem = (...a) => _fediUi().toUnifiedItem?.(...a) ?? null;
+const renderPostThreadView = (...a) => _fediUi().renderPostThreadView?.(...a) ?? NOOP_HANDLE;
+const openEditPostDialog = (...a) => _fediUi().openEditPostDialog?.(...a);
+const mountActivityScreen = (...a) => _fediUi().mountActivityScreen?.(...a) ?? NOOP_HANDLE;
+const mountFeedScreen = (...a) => _fediUi().mountFeedScreen?.(...a) ?? NOOP_HANDLE;
+const mountMessagesScreen = (...a) => _fediUi().mountMessagesScreen?.(...a) ?? NOOP_HANDLE;
+const mountDirectMessageThread = (...a) => _fediUi().mountDirectMessageThread?.(...a) ?? NOOP_HANDLE;
+const getDirectConvoKey = (...a) => _fediUi().getDirectConvoKey?.(...a) ?? '';
+const resolveDirectConversationTarget = (...a) => _fediUi().resolveDirectConversationTarget?.(...a) ?? null;
+const mountProfileScreen = (...a) => _fediUi().mountProfileScreen?.(...a) ?? NOOP_HANDLE;
+const mountSearchScreen = (...a) => _fediUi().mountSearchScreen?.(...a) ?? NOOP_HANDLE;
+
+const mountBrowserScreen = (...a) => getService('browser.mountScreen', null)?.(...a) ?? NOOP_HANDLE;
+const mountOasisScreen = (...a) => _oasisMount()?.(...a) ?? NOOP_HANDLE;
+const mountProgramThread = (...a) => _sanctuaryUi()?.mountProgramThread?.(...a) ?? NOOP_HANDLE;
+const mountComposeModal = (...a) => _fediCompose()?.mountComposeModal?.(...a) ?? NOOP_HANDLE;
+
+const openMediaLightbox = (url, ctx = {}) => {
+  const custom = _sanctuaryUi()?.openMediaLightbox;
+  if (typeof custom === 'function') return custom(url, ctx);
+  return openShellMediaLightbox(url, ctx);
+};
+
+const refreshKeePassStatus = (...a) => _browserBridge()?.refreshKeePassStatus?.(...a) ?? Promise.resolve(null);
+const subscribeBrowserHostEvents = (...a) => _browserBridge()?.subscribeBrowserHostEvents?.(...a) ?? (() => {});
+
+const exchangeOAuthCode = (...a) => _fediQueries().exchangeOAuthCode?.(...a);
+const verifyCredentials = (...a) => _fediQueries().verifyCredentials?.(...a);
+const completeMatrixOidcFlow = (...a) => _fediQueries().completeMatrixOidcFlow?.(...a);
+
+const completeThreadsOAuthFlow = (...a) => _fediClient().completeThreadsOAuthFlow?.(...a);
+const fetchKeywordFilters = (...a) => _fediClient().fetchKeywordFilters?.(...a) ?? Promise.resolve([]);
+const fetchSocialBridgeStatus = (...a) => _fediClient().fetchSocialBridgeStatus?.(...a) ?? Promise.resolve(null);
+const recoverUniqueCrossPostLinks = (...a) => _fediClient().recoverUniqueCrossPostLinks?.(...a) ?? Promise.resolve(null);
+const syncLinkedPostsWithSanctuary = (...a) => _fediClient().syncLinkedPostsWithSanctuary?.(...a) ?? Promise.resolve(null);
+const syncRecentUserPostsToSanctuary = (...a) => _fediClient().syncRecentUserPostsToSanctuary?.(...a) ?? Promise.resolve(null);
+
+const authStore = {
+  get: () => _fediAuth()?.authStore?.get?.() || { accounts: [], vaultLocked: false },
+  set: (v) => _fediAuth()?.authStore?.set?.(v),
+  subscribe: (fn) => (_fediAuth()?.authStore || NOOP_STORE).subscribe(fn),
+};
+const hydrateAuthStore = (...a) => _fediAuth()?.hydrateAuthStore?.(...a) ?? Promise.resolve();
+const syncSocialAccountsWithServer = (...a) => _fediAuth()?.syncSocialAccountsWithServer?.(...a) ?? Promise.resolve();
+const upsertSocialAccount = (...a) => _fediAuth()?.upsertSocialAccount?.(...a);
+
+const activityStore = {
+  get: () => _fediActivity()?.activityStore?.get?.() || { unreadCount: 0, items: [] },
+  set: (v) => _fediActivity()?.activityStore?.set?.(v),
+  subscribe: (fn) => (_fediActivity()?.activityStore || NOOP_STORE).subscribe(fn),
+};
+const hydrateActivityStore = (...a) => _fediActivity()?.hydrateActivityStore?.(...a) ?? Promise.resolve();
+const markActivitySeen = (...a) => _fediActivity()?.markActivitySeen?.(...a);
+const refreshActivityNotifications = (...a) => _fediActivity()?.refreshActivityNotifications?.(...a) ?? Promise.resolve();
+
+const browserStore = {
+  get: () => _browserStoreSvc()?.browserStore?.get?.() || { tabs: [], activeTabId: '', sanctuarySplitPct: 38 },
+  set: (v) => _browserStoreSvc()?.browserStore?.set?.(v),
+  subscribe: (fn) => (_browserStoreSvc()?.browserStore || NOOP_STORE).subscribe(fn),
+};
+const clampSanctuarySplitPct = (pct) =>
+  _browserStoreSvc()?.clampSanctuarySplitPct?.(pct)
+  ?? Math.min(MAX_SANCTUARY_SPLIT_PCT, Math.max(MIN_SANCTUARY_SPLIT_PCT, Number(pct) || 38));
+const executeBrowserAgentCommand = (...a) => _browserStoreSvc()?.executeBrowserAgentCommand?.(...a) ?? Promise.resolve({ ok: false });
+const hydrateBrowserStore = (...a) => _browserStoreSvc()?.hydrateBrowserStore?.(...a) ?? Promise.resolve();
+const isBrowserPopupWindow = (...a) => _browserStoreSvc()?.isBrowserPopupWindow?.(...a) ?? false;
+const isStandalonePrivateWindow = (...a) => _browserStoreSvc()?.isStandalonePrivateWindow?.(...a) ?? false;
+const openBrowserTab = (...a) => _browserStoreSvc()?.openBrowserTab?.(...a);
+const setSanctuarySplitPct = (...a) => _browserStoreSvc()?.setSanctuarySplitPct?.(...a);
+const syncBrowserBookmarksWithServer = (...a) => _browserStoreSvc()?.syncBrowserBookmarksWithServer?.(...a) ?? Promise.resolve();
+const syncSearchConfigWithServer = (...a) => _browserStoreSvc()?.syncSearchConfigWithServer?.(...a) ?? Promise.resolve();
+
+const openCompose = (...a) => _fediCompose()?.openCompose?.(...a);
+const prefillFromUserBubble = (...a) => _fediCompose()?.prefillFromUserBubble?.(...a);
+const syncComposeDraftsWithServer = (...a) => _fediCompose()?.syncComposeDraftsWithServer?.(...a) ?? Promise.resolve();
+
+const hydrateCachedFilters = (...a) => _fediFeed()?.hydrateCachedFilters?.(...a) ?? Promise.resolve();
+const hydrateCachedModeration = (...a) => _fediFeed()?.hydrateCachedModeration?.(...a) ?? Promise.resolve();
+const hydrateFeedTuning = (...a) => _fediFeed()?.hydrateFeedTuning?.(...a) ?? Promise.resolve();
+const hydrateMetricsLedger = (...a) => _fediFeed()?.hydrateMetricsLedger?.(...a) ?? Promise.resolve();
+
+const attachOutboxAutoFlush = (...a) => _sanctuaryOutbox()?.attachOutboxAutoFlush?.(...a) ?? (() => {});
+const hydrateOutbox = (...a) => _sanctuaryOutbox()?.hydrateOutbox?.(...a) ?? Promise.resolve();
 
 const GLOBE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>`;
 
 const NAV_ITEMS = [
   {
     id: 'browser',
+    moduleId: 'browser',
     label: 'Browser',
     iconSvg: GLOBE_SVG,
   },
   {
     id: 'home',
+    moduleId: 'fediverse',
     label: 'Home',
     desktopOnly: true,
     iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>`,
   },
   {
     id: 'search',
+    moduleId: 'fediverse',
     label: 'Search',
     desktopOnly: true,
     iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`,
   },
   {
     id: 'messages',
+    moduleId: 'fediverse',
     label: 'Messages',
     iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`,
   },
   {
     id: 'home',
+    moduleId: 'fediverse',
     label: 'Home',
     mobileOnly: true,
     iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>`,
   },
   {
     id: 'activity',
+    moduleId: 'fediverse',
     label: 'Activity',
     iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>`,
   },
   {
     id: 'profile',
+    moduleId: 'fediverse',
     label: 'Profile',
     mobileOnly: true,
     iconSvg: createUserIconSvg({ size: 22, strokeWidth: 2 }),
   },
 ];
-
-const PANEL_COLLAPSE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="15" y1="3" x2="15" y2="21"></line><polyline points="10 9 13 12 10 15"></polyline></svg>`;
-const PANEL_EXPAND_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"></rect><line x1="15" y1="3" x2="15" y2="21"></line><polyline points="12 9 9 12 12 15"></polyline></svg>`;
 
 const SEARCH_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
 const USER_SVG = createUserIconSvg({ size: 20, strokeWidth: 2 });
@@ -127,7 +232,7 @@ const TAB_TITLES = {
   profile: 'Profile',
   sanctuary: 'Sanctuary',
   oasis: 'Oasis Builder',
-  codex: 'Codex',
+  archive: 'Archive',
 };
 
 function dismissSplashOverlay(doc) {
@@ -248,7 +353,7 @@ export function createAppShell(
   let savedHomeScrollTop = 0;
   let savedScreenScrollTop = 0;
   let msgNavPayload = {};
-  let codexNavPayload = {};
+  let archiveNavPayload = {};
   let resolveStartupReady = null;
   let startupCapTimer = null;
   const startupReadyPromise = skipBackgroundInit
@@ -280,11 +385,15 @@ export function createAppShell(
   railCenterStack.className = 'rail-center-stack';
 
   const navButtons = new Map();
+  ensureInstalledModulesRegistered();
+  const paneHost = createPaneHost();
+
   const navList = doc.createElement('ul');
   navList.className = 'primary-tab-list';
   navList.setAttribute('role', 'list');
 
   for (const item of NAV_ITEMS) {
+    if (item.moduleId && !hasModule(item.moduleId)) continue;
     const li = doc.createElement('li');
     if (item.mobileOnly) li.className = 'mobile-only-nav-item';
     else if (item.desktopOnly) li.className = 'desktop-only-nav-item';
@@ -329,14 +438,14 @@ export function createAppShell(
   railUserBtn.title = 'User & Accounts';
   railUserBtn.innerHTML = USER_SVG;
 
-  const railCodexBtn = doc.createElement('button');
-  railCodexBtn.type = 'button';
-  railCodexBtn.className = 'rail-utility-btn';
-  railCodexBtn.dataset.tab = 'codex';
-  railCodexBtn.setAttribute('aria-label', 'Codex');
-  railCodexBtn.title = 'Codex';
-  railCodexBtn.innerHTML = BOOK_UTILITY_SVG;
-  railCodexBtn.addEventListener('click', () => navigateToTab('codex'));
+  const railArchiveBtn = doc.createElement('button');
+  railArchiveBtn.type = 'button';
+  railArchiveBtn.className = 'rail-utility-btn';
+  railArchiveBtn.dataset.tab = 'archive';
+  railArchiveBtn.setAttribute('aria-label', 'Archive');
+  railArchiveBtn.title = 'Archive';
+  railArchiveBtn.innerHTML = BOOK_UTILITY_SVG;
+  railArchiveBtn.addEventListener('click', () => navigateToTab('archive'));
 
   const railOasisBtn = doc.createElement('button');
   railOasisBtn.type = 'button';
@@ -355,7 +464,7 @@ export function createAppShell(
   railSettingsBtn.title = 'Settings';
   railSettingsBtn.innerHTML = SETTINGS_SVG;
 
-  railUtilityGroup.append(railUserBtn, railCodexBtn, railOasisBtn, railSettingsBtn);
+  railUtilityGroup.append(railUserBtn, railArchiveBtn, railOasisBtn, railSettingsBtn);
   railCenterStack.append(navList, railDivider, railUtilityGroup);
 
   const railComposeFab = doc.createElement('button');
@@ -388,13 +497,13 @@ export function createAppShell(
   mobileSearchBtn.title = 'Search';
   mobileSearchBtn.innerHTML = SEARCH_UTILITY_SVG;
 
-  const mobileCodexBtn = doc.createElement('button');
-  mobileCodexBtn.type = 'button';
-  mobileCodexBtn.className = 'rail-utility-btn mobile-codex-btn';
-  mobileCodexBtn.dataset.tab = 'codex';
-  mobileCodexBtn.setAttribute('aria-label', 'Codex');
-  mobileCodexBtn.title = 'Codex';
-  mobileCodexBtn.innerHTML = BOOK_UTILITY_SVG;
+  const mobileArchiveBtn = doc.createElement('button');
+  mobileArchiveBtn.type = 'button';
+  mobileArchiveBtn.className = 'rail-utility-btn mobile-archive-btn';
+  mobileArchiveBtn.dataset.tab = 'archive';
+  mobileArchiveBtn.setAttribute('aria-label', 'Archive');
+  mobileArchiveBtn.title = 'Archive';
+  mobileArchiveBtn.innerHTML = BOOK_UTILITY_SVG;
 
   const mobileSettingsBtn = doc.createElement('button');
   mobileSettingsBtn.type = 'button';
@@ -410,7 +519,7 @@ export function createAppShell(
   mobileComposeBtn.innerHTML = PLUS_SVG;
   mobileComposeBtn.addEventListener('click', () => openCompose({}));
 
-  mobileActions.append(mobileSearchBtn, mobileCodexBtn, mobileSettingsBtn);
+  mobileActions.append(mobileSearchBtn, mobileArchiveBtn, mobileSettingsBtn);
   mobileBar.append(mobileTitle, mobileActions);
 
   const mainEl = doc.createElement('main');
@@ -450,7 +559,9 @@ export function createAppShell(
   splitResizerEl.setAttribute('role', 'separator');
   splitResizerEl.setAttribute('aria-orientation', 'vertical');
   splitResizerEl.setAttribute('aria-label', 'Resize Sanctuary sidebar');
-  splitResizerEl.setAttribute('aria-valuemin', String(MIN_SANCTUARY_SPLIT_PCT));
+  const COLLAPSE_SPLIT_THRESHOLD_PCT = 14;
+  const EXPAND_SPLIT_THRESHOLD_PCT = 8;
+  splitResizerEl.setAttribute('aria-valuemin', '0');
   splitResizerEl.setAttribute('aria-valuemax', String(MAX_SANCTUARY_SPLIT_PCT));
   splitResizerEl.setAttribute('aria-valuenow', String(browserStore.get().sanctuarySplitPct));
   splitResizerEl.tabIndex = 0;
@@ -461,17 +572,51 @@ export function createAppShell(
   rightDockEl.className = 'sanctuary-right-dock';
   rightDockEl.setAttribute('aria-label', 'Sanctuary Companion');
 
+  let isSanctuaryCollapsed = false;
+  let lastExpandedSplitPct = browserStore.get().sanctuarySplitPct || 46;
+
   function applySanctuarySplitWidth(pct) {
     const clamped = clampSanctuarySplitPct(pct);
+    lastExpandedSplitPct = clamped;
     shell.style.setProperty('--sanctuary-dock-w', `${clamped}%`);
-    splitResizerEl.setAttribute('aria-valuenow', String(clamped));
+    if (!isSanctuaryCollapsed) {
+      splitResizerEl.setAttribute('aria-valuenow', String(clamped));
+    }
     return clamped;
   }
 
+  function syncSanctuaryCollapseUi() {
+    shell.classList.toggle('is-sanctuary-collapsed', isSanctuaryCollapsed);
+    splitResizerEl.hidden = Boolean(isBrowserOnlyWindow);
+    splitResizerEl.setAttribute(
+      'aria-valuenow',
+      isSanctuaryCollapsed ? '0' : String(lastExpandedSplitPct)
+    );
+    splitResizerEl.setAttribute(
+      'aria-label',
+      isSanctuaryCollapsed ? 'Drag left to expand Sanctuary sidebar' : 'Resize Sanctuary sidebar'
+    );
+    splitResizerEl.title = isSanctuaryCollapsed
+      ? 'Drag or double-click to expand Sanctuary'
+      : 'Drag to resize or pull to edge to collapse';
+  }
+
+  function setSanctuaryCollapsed(next) {
+    isSanctuaryCollapsed = Boolean(next);
+    if (!isSanctuaryCollapsed) {
+      applySanctuarySplitWidth(lastExpandedSplitPct);
+    }
+    syncSanctuaryCollapseUi();
+    void kvSet('sanctuary_dock_collapsed', isSanctuaryCollapsed);
+    browserScreenHandle?.syncViewport?.();
+  }
+
   let draggingSplit = false;
+  let splitDragMoved = false;
   splitResizerEl.addEventListener('pointerdown', (e) => {
     if (e.button && e.button !== 0) return;
     draggingSplit = true;
+    splitDragMoved = false;
     splitResizerEl.setPointerCapture?.(e.pointerId);
     splitResizerEl.classList.add('is-dragging');
   });
@@ -479,62 +624,86 @@ export function createAppShell(
     if (!draggingSplit) return;
     const rect = shell.getBoundingClientRect?.();
     if (!rect || rect.width <= 0) return;
+    splitDragMoved = true;
     const rawPct = ((rect.right - e.clientX) / rect.width) * 100;
+    if (isSanctuaryCollapsed) {
+      if (rawPct >= EXPAND_SPLIT_THRESHOLD_PCT) {
+        isSanctuaryCollapsed = false;
+        applySanctuarySplitWidth(Math.max(MIN_SANCTUARY_SPLIT_PCT, rawPct));
+        syncSanctuaryCollapseUi();
+        browserScreenHandle?.syncViewport?.();
+      }
+      return;
+    }
+    if (rawPct < COLLAPSE_SPLIT_THRESHOLD_PCT) {
+      isSanctuaryCollapsed = true;
+      syncSanctuaryCollapseUi();
+      browserScreenHandle?.syncViewport?.();
+      return;
+    }
     applySanctuarySplitWidth(rawPct);
+    browserScreenHandle?.syncViewport?.();
   });
   const finishSplitDrag = (e) => {
     if (!draggingSplit) return;
     draggingSplit = false;
     splitResizerEl.releasePointerCapture?.(e?.pointerId);
     splitResizerEl.classList.remove('is-dragging');
-    const current = Number(splitResizerEl.getAttribute('aria-valuenow'));
-    setSanctuarySplitPct(current);
+    if (splitDragMoved) {
+      void kvSet('sanctuary_dock_collapsed', isSanctuaryCollapsed);
+      if (!isSanctuaryCollapsed) {
+        setSanctuarySplitPct(lastExpandedSplitPct);
+      }
+    }
   };
   splitResizerEl.addEventListener('pointerup', finishSplitDrag);
   splitResizerEl.addEventListener('pointercancel', finishSplitDrag);
+  splitResizerEl.addEventListener('dblclick', () => {
+    if (isSanctuaryCollapsed) {
+      setSanctuaryCollapsed(false);
+    }
+  });
   splitResizerEl.addEventListener('keydown', (e) => {
-    const current = Number(splitResizerEl.getAttribute('aria-valuenow') || browserStore.get().sanctuarySplitPct);
-    let next = null;
-    if (e.key === 'ArrowLeft') next = current + 2;
-    else if (e.key === 'ArrowRight') next = current - 2;
-    else if (e.key === 'Home') next = MIN_SANCTUARY_SPLIT_PCT;
-    else if (e.key === 'End') next = MAX_SANCTUARY_SPLIT_PCT;
-    if (next === null) return;
-    e.preventDefault();
-    const applied = applySanctuarySplitWidth(next);
-    setSanctuarySplitPct(applied);
+    const current = isSanctuaryCollapsed
+      ? 0
+      : Number(splitResizerEl.getAttribute('aria-valuenow') || lastExpandedSplitPct);
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (isSanctuaryCollapsed) {
+        applySanctuarySplitWidth(lastExpandedSplitPct || MIN_SANCTUARY_SPLIT_PCT);
+        setSanctuaryCollapsed(false);
+        setSanctuarySplitPct(lastExpandedSplitPct);
+      } else {
+        const applied = applySanctuarySplitWidth(current + 2);
+        setSanctuarySplitPct(applied);
+      }
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      if (isSanctuaryCollapsed) return;
+      if (current <= MIN_SANCTUARY_SPLIT_PCT) {
+        setSanctuaryCollapsed(true);
+      } else {
+        const applied = applySanctuarySplitWidth(current - 2);
+        setSanctuarySplitPct(applied);
+      }
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setSanctuaryCollapsed(true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      if (isSanctuaryCollapsed) setSanctuaryCollapsed(false);
+      const applied = applySanctuarySplitWidth(MAX_SANCTUARY_SPLIT_PCT);
+      setSanctuarySplitPct(applied);
+    }
   });
 
-  let isSanctuaryCollapsed = false;
-  const sanctuaryToggleBtn = doc.createElement('button');
-  sanctuaryToggleBtn.type = 'button';
-  sanctuaryToggleBtn.className = 'sanctuary-dock-toggle';
-  sanctuaryToggleBtn.setAttribute('aria-controls', 'sanctuary-right-dock');
-
-  function syncSanctuaryCollapseUi() {
-    shell.classList.toggle('is-sanctuary-collapsed', isSanctuaryCollapsed);
-    splitResizerEl.hidden = isSanctuaryCollapsed;
-    sanctuaryToggleBtn.setAttribute('aria-expanded', isSanctuaryCollapsed ? 'false' : 'true');
-    const lbl = isSanctuaryCollapsed ? 'Expand Sanctuary' : 'Collapse Sanctuary';
-    sanctuaryToggleBtn.setAttribute('aria-label', lbl);
-    sanctuaryToggleBtn.title = lbl;
-    sanctuaryToggleBtn.innerHTML = isSanctuaryCollapsed ? PANEL_EXPAND_SVG : PANEL_COLLAPSE_SVG;
-  }
-
-  function setSanctuaryCollapsed(next) {
-    isSanctuaryCollapsed = Boolean(next);
-    syncSanctuaryCollapseUi();
-    void kvSet('sanctuary_dock_collapsed', isSanctuaryCollapsed);
-  }
-
-  sanctuaryToggleBtn.addEventListener('click', () => setSanctuaryCollapsed(!isSanctuaryCollapsed));
-  syncSanctuaryCollapseUi();
   applySanctuarySplitWidth(browserStore.get().sanctuarySplitPct);
+  syncSanctuaryCollapseUi();
 
   const modalHost = doc.createElement('div');
   modalHost.className = 'compose-modal-host';
 
-  shell.append(nav, centerWrap, splitResizerEl, rightDockEl, sanctuaryToggleBtn, mobileComposeBtn, modalHost);
+  shell.append(nav, centerWrap, splitResizerEl, rightDockEl, mobileComposeBtn, modalHost);
   if (isBrowserOnlyWindow) {
     if (isPrivateWindow && !browserStore.get().isPrivateWindow) {
       browserStore.set((prev) => ({
@@ -546,7 +715,6 @@ export function createAppShell(
     isSanctuaryCollapsed = true;
     nav.hidden = true;
     rightDockEl.hidden = true;
-    sanctuaryToggleBtn.hidden = true;
     splitResizerEl.hidden = true;
     mobileComposeBtn.hidden = true;
   }
@@ -708,14 +876,14 @@ export function createAppShell(
     },
     onArticleCreated(entryId) {
       if (!entryId) return;
-      if (activeTab === 'codex' && typeof activeScreenHandle?.selectEntry === 'function') {
+      if (activeTab === 'archive' && typeof activeScreenHandle?.selectEntry === 'function') {
         void Promise.resolve(activeScreenHandle.refreshList?.({ force: true })).then(() =>
           activeScreenHandle.selectEntry(entryId)
         );
         return;
       }
-      codexNavPayload = { initialEntryId: entryId };
-      navigateToTab('codex');
+      archiveNavPayload = { initialEntryId: entryId };
+      navigateToTab('archive');
     },
   });
 
@@ -823,7 +991,7 @@ export function createAppShell(
 
   railUserBtn.addEventListener('click', () => navigateToTab('profile'));
   mobileSearchBtn.addEventListener('click', () => navigateToTab('search'));
-  mobileCodexBtn.addEventListener('click', () => navigateToTab('codex'));
+  mobileArchiveBtn.addEventListener('click', () => navigateToTab('archive'));
   railSettingsBtn.addEventListener('click', openGlobalSettingsModal);
   mobileSettingsBtn.addEventListener('click', openGlobalSettingsModal);
 
@@ -841,13 +1009,13 @@ export function createAppShell(
     if (isProfile) railUserBtn.setAttribute('aria-current', 'page');
     else railUserBtn.removeAttribute('aria-current');
 
-    const isCodex = activeTab === 'codex';
-    railCodexBtn.classList.toggle('is-active', isCodex);
-    if (isCodex) railCodexBtn.setAttribute('aria-current', 'page');
-    else railCodexBtn.removeAttribute('aria-current');
-    mobileCodexBtn.classList.toggle('is-active', isCodex);
-    if (isCodex) mobileCodexBtn.setAttribute('aria-current', 'page');
-    else mobileCodexBtn.removeAttribute('aria-current');
+    const isArchive = activeTab === 'archive';
+    railArchiveBtn.classList.toggle('is-active', isArchive);
+    if (isArchive) railArchiveBtn.setAttribute('aria-current', 'page');
+    else railArchiveBtn.removeAttribute('aria-current');
+    mobileArchiveBtn.classList.toggle('is-active', isArchive);
+    if (isArchive) mobileArchiveBtn.setAttribute('aria-current', 'page');
+    else mobileArchiveBtn.removeAttribute('aria-current');
 
     const isSearch = activeTab === 'search';
     mobileSearchBtn.classList.toggle('is-active', isSearch);
@@ -862,8 +1030,8 @@ export function createAppShell(
     shell.classList.toggle('is-mobile-sanctuary-active', activeTab === 'sanctuary');
     shell.classList.toggle('is-browser-stage-active', isBrowser);
     shell.classList.toggle('is-oasis-stage-active', isOasis);
-    shell.classList.toggle('is-codex-stage-active', isCodex);
-    mobileBar.hidden = isBrowser || isOasis || isCodex;
+    shell.classList.toggle('is-archive-stage-active', isArchive);
+    mobileBar.hidden = isBrowser || isOasis || isArchive;
     doc.title = isPrivateWindow ? 'Private Browsing — Sanctuary Browser' : (TAB_TITLES[activeTab] || 'Sanctuary Browser');
     syncActivityUnreadBadge();
   }
@@ -893,7 +1061,7 @@ export function createAppShell(
   function askSanctuaryAboutPost(post) {
     closeDirectConvoInDock();
     if (isSanctuaryCollapsed) setSanctuaryCollapsed(false);
-    const directCard = post?.network === 'web' || post?.network === 'oasis' || post?.network === 'codex';
+    const directCard = post?.network === 'web' || post?.network === 'oasis' || post?.network === 'archive';
     sanctuaryCtrl.attachSharedPost(directCard ? post : toUnifiedItem(post));
     if (Number(globalThis.innerWidth || 1280) < 1024) {
       navigateToTab('sanctuary');
@@ -1059,10 +1227,10 @@ export function createAppShell(
         onOpenAccounts: () => openUserAccountsModal(),
         onSelectAuthor: handleSelectAuthor,
       });
-    } else if (activeTab === 'codex') {
-      const payload = { ...codexNavPayload };
-      codexNavPayload = {};
-      activeScreenHandle = mountCodexScreen(subScreenHostEl, {
+    } else if (activeTab === 'archive') {
+      const payload = { ...archiveNavPayload };
+      archiveNavPayload = {};
+      activeScreenHandle = mountArchiveScreen(subScreenHostEl, {
         initialEntryId: payload.entryId || undefined,
       });
     }
@@ -1467,18 +1635,18 @@ export function createAppShell(
   const handleOpenPostEvent = (e) => {
     if (e?.detail) openPostThread(e.detail);
   };
-  const handleOpenCodexEvent = (e) => {
+  const handleOpenArchiveEvent = (e) => {
     const entryId = e?.detail?.entryId || (typeof e?.detail === 'string' ? e.detail : null);
-    if (activeTab === 'codex' && typeof activeScreenHandle?.selectEntry === 'function') {
+    if (activeTab === 'archive' && typeof activeScreenHandle?.selectEntry === 'function') {
       if (entryId) void activeScreenHandle.selectEntry(entryId);
       return;
     }
-    codexNavPayload = entryId ? { entryId } : {};
-    navigateToTab('codex');
+    archiveNavPayload = entryId ? { entryId } : {};
+    navigateToTab('archive');
   };
   doc.addEventListener('sanctuary:open-dm', handleOpenDmEvent);
   doc.addEventListener('sanctuary:open-post', handleOpenPostEvent);
-  doc.addEventListener('sanctuary:open-codex', handleOpenCodexEvent);
+  doc.addEventListener('sanctuary:open-archive', handleOpenArchiveEvent);
   const hostOpenInBrowser = (url, opts) => openExternalInBrowser(url, { activate: true, ...opts });
   const hostOpenExternalPopup = (url) => {
     const clean = String(url || '').trim();
@@ -1584,14 +1752,35 @@ export function createAppShell(
     browserScreenHandle?.syncViewport?.();
   });
 
+  setWorkspaceController({
+    openPane(paneId, params = {}) {
+      const def = getPane(paneId);
+      const navTab = def?.navId === 'feed' ? 'home' : (def?.navId || paneId);
+      navigateToTab(navTab);
+      return { paneId, params };
+    },
+    closePane() {
+      return false;
+    },
+    getActivePaneId() {
+      return activeTab;
+    },
+    resizePane(instanceId, rect) {
+      return paneHost.resizePane(instanceId, rect);
+    },
+  });
+
   return {
     navigateToTab,
     openInBrowser: (url, opts) => openExternalInBrowser(url, opts),
     toggleSanctuaryCollapsed: () => setSanctuaryCollapsed(!isSanctuaryCollapsed),
     composeCtrl,
     sanctuaryCtrl,
+    paneHost,
     initPromise,
     destroy() {
+      setWorkspaceController(null);
+      paneHost.destroyAll();
       if (globalThis.__sanctuaryOpenInBrowser === hostOpenInBrowser) {
         delete globalThis.__sanctuaryOpenInBrowser;
       }
@@ -1602,7 +1791,7 @@ export function createAppShell(
       doc.removeEventListener('click', handleExternalLinkClick, true);
       doc.removeEventListener('sanctuary:open-dm', handleOpenDmEvent);
       doc.removeEventListener('sanctuary:open-post', handleOpenPostEvent);
-      doc.removeEventListener('sanctuary:open-codex', handleOpenCodexEvent);
+      doc.removeEventListener('sanctuary:open-archive', handleOpenArchiveEvent);
       if (onVisibilityActivityCheck) doc.removeEventListener?.('visibilitychange', onVisibilityActivityCheck);
       if (activityPollTimer) clearInterval(activityPollTimer);
       unsubAuthActivity();

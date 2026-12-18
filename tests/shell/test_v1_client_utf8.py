@@ -79,6 +79,53 @@ class V1ClientUtf8Tests(unittest.TestCase):
         self.assertEqual(res["content"], sample)
         self.assertNotIn("\u00e2", res["content"])
 
+    def test_local_model_switch_invalidates_stale_discovery_cache(self) -> None:
+        from sebile import runner as sebile_runner
+
+        local_base = v1_client.resolve_local_v1_base_url()
+        with v1_client._STATE_LOCK:
+            v1_client._MODEL_INFO_CACHE[local_base] = {
+                "old_model.gguf": {"context_tokens": 8192, "max_output_tokens": 2048}
+            }
+
+        wire = json.dumps(
+            {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
+        ).encode("utf-8")
+        resp = _make_real_response(wire, "application/json")
+        started_models: list[str | None] = []
+
+        def _fake_start_llm(model_key: str | None = None, *args: object, **kwargs: object) -> bool:
+            started_models.append(model_key)
+            return True
+
+        # 1. Explicit GGUF tier_choice resolves to (model, "local") rather than ("...", "deep") or (None, "local")
+        payload = sebile_runner.ProgramPayload(id="sebile", name="sebile", persona_prompt="", model_tier="new_model.gguf")
+        t_model, t_tier = sebile_runner._resolve_program_model_target(payload)
+        self.assertEqual((t_model, t_tier), ("new_model.gguf", "local"))
+
+        # 2. Switching local model invalidates cached /v1/models and boots the new model instead of old_model.gguf
+        v1_client.invalidate_local_model_cache()
+        with v1_client._STATE_LOCK:
+            self.assertNotIn(local_base, v1_client._MODEL_INFO_CACHE)
+
+        with (
+            patch("sanctuary.runners.local_server.get_loaded_model_name", return_value="new_model.gguf"),
+            patch("sanctuary.adapters.vram_orchestrator.start_llm", side_effect=_fake_start_llm),
+            patch.object(
+                v1_client,
+                "_discover_base_models",
+                return_value={"new_model.gguf": {"context_tokens": 16384, "max_output_tokens": 4096}},
+            ),
+            patch.object(v1_client, "_http_post", return_value=resp),
+        ):
+            res = v1_client.chat_completion_step(
+                [{"role": "user", "content": "hello"}],
+                model=None,
+                tier="local",
+            )
+        self.assertEqual(started_models, ["new_model.gguf"])
+        self.assertEqual(res["model"], "new_model.gguf")
+
 
 if __name__ == "__main__":
     unittest.main()

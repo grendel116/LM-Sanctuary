@@ -225,10 +225,10 @@ DEFAULT_LORE_MAX_CHARS = 2400
 DEFAULT_LORE_MAX_ENTRIES = 3
 
 
-def _invalidate_codex_cache() -> None:
-    routes_mod = sys.modules.get("shell.codex.routes")
+def _invalidate_archive_cache() -> None:
+    routes_mod = sys.modules.get("shell.archive.routes")
     if routes_mod is not None:
-        fn = getattr(routes_mod, "invalidate_codex_cache", None)
+        fn = getattr(routes_mod, "invalidate_archive_cache", None)
         if callable(fn):
             fn()
 
@@ -242,7 +242,7 @@ def _safe_lorebook_filename(filename: str) -> str:
 
 def _lorebook_entry_id(program_id: str, filename: str) -> str:
     pid = "".join("_" if ch.isspace() else ch for ch in str(program_id or "sebile").strip()) or "sebile"
-    return f"codex:lorebook:{pid}:{_safe_lorebook_filename(filename)}"
+    return f"archive:lorebook:{pid}:{_safe_lorebook_filename(filename)}"
 
 
 def _migrate_legacy_lorebooks_if_needed(
@@ -262,7 +262,7 @@ def _migrate_legacy_lorebooks_if_needed(
     if not files:
         return
 
-    from shell.codex import vault_store
+    from shell.archive import vault_store
     from shell.vault.social_vault import VaultLockedError
 
     try:
@@ -287,15 +287,15 @@ def _migrate_legacy_lorebooks_if_needed(
             print(f"[lorebook] Error migrating {fname}: {e}")
 
 
-def _codex_lore_entries(program_id: str) -> list[dict]:
+def _archive_lore_entries(program_id: str) -> list[dict]:
     try:
-        from shell.codex import codex_graph, vault_store
-        from shell.codex.schema import filter_for_principal
+        from shell.archive import archive_graph, vault_store
+        from shell.archive.schema import filter_for_principal
         from shell.vault import social_vault
 
         if (
-            getattr(vault_store.list_entries, "__module__", "") == "shell.codex.vault_store"
-            and not (social_vault.DATA_DIR / "codex.sqlite3").is_file()
+            getattr(vault_store.list_entries, "__module__", "") == "shell.archive.vault_store"
+            and not vault_store.db_exists()
         ):
             return []
 
@@ -303,7 +303,7 @@ def _codex_lore_entries(program_id: str) -> list[dict]:
         out: list[dict] = []
         included_ids: set[str] = set()
         by_id: dict[str, dict] = {}
-        lore_prefix = f"codex:lorebook:{program_id}:"
+        lore_prefix = f"archive:lorebook:{program_id}:"
 
         for raw in vault_store.list_entries(exclude_kinds=("session",)):
             eid = str(raw.get("id") or "")
@@ -353,9 +353,9 @@ def _codex_lore_entries(program_id: str) -> list[dict]:
             })
 
         # Also enrich with visible graph backlinks mentioning this Program's card
-        if by_id and codex_graph.entries:
-            for target_id in (f"codex:program_card:{program_id}", f"codex:program:{program_id}"):
-                for link in codex_graph.get_backlinks(target_id, principal=principal):
+        if by_id and archive_graph.entries:
+            for target_id in (f"archive:program_card:{program_id}", f"archive:program:{program_id}"):
+                for link in archive_graph.get_backlinks(target_id, principal=principal):
                     src_id = str(link.get("id") or "")
                     if not src_id or src_id in included_ids or src_id not in by_id:
                         continue
@@ -436,7 +436,7 @@ def get_active_lore(
             except Exception as e:
                 print(f"[lorebook] Error reading {fname}: {e}")
 
-    all_entries.extend(_codex_lore_entries(program_id))
+    all_entries.extend(_archive_lore_entries(program_id))
 
     if not all_entries:
         return [], []
@@ -499,7 +499,7 @@ def list_lorebooks(program_id: str, programs_dir: str | None = None) -> list[dic
 
         programs_dir = PROGRAMS_DIR
 
-    from shell.codex import vault_store
+    from shell.archive import vault_store
 
     _migrate_legacy_lorebooks_if_needed(program_id, programs_dir, strict=True)
     vault_store.require_unlocked()
@@ -522,21 +522,21 @@ def list_lorebooks(program_id: str, programs_dir: str | None = None) -> list[dic
         except Exception:
             pass
 
-    prefix = f"codex:lorebook:{program_id}:"
-    codex_books = [
+    prefix = f"archive:lorebook:{program_id}:"
+    archive_books = [
         e
         for e in vault_store.list_entries(domain="sanctuary", kind="lorebook")
         if e["id"].startswith(prefix)
     ]
-    codex_books.sort(key=lambda item: str((item.get("payload") or {}).get("filename") or item["id"]))
-    for entry in codex_books:
+    archive_books.sort(key=lambda item: str((item.get("payload") or {}).get("filename") or item["id"]))
+    for entry in archive_books:
         payload = entry.get("payload") or {}
         fname = str(payload.get("filename") or entry["id"][len(prefix) :])
         book = payload.get("book") or {}
         results.append({
             "id": fname,
             "name": (book.get("name") if isinstance(book, dict) else None) or fname.replace(".json", ""),
-            "source": "codex",
+            "source": "archive",
             "entry_count": len(_parse_lorebook(book)) if isinstance(book, dict) else 0,
             "filename": fname,
         })
@@ -550,7 +550,7 @@ def get_lorebook(program_id: str, filename: str, programs_dir: str | None = None
 
         programs_dir = PROGRAMS_DIR
 
-    from shell.codex import vault_store
+    from shell.archive import vault_store
 
     _migrate_legacy_lorebooks_if_needed(program_id, programs_dir, strict=True)
     vault_store.require_unlocked()
@@ -567,7 +567,7 @@ def import_lorebook(program_id: str, book_data: dict, filename: str, programs_di
 
         programs_dir = PROGRAMS_DIR
 
-    from shell.codex import vault_store
+    from shell.archive import vault_store
 
     safe = _safe_lorebook_filename(filename)
     eid = _lorebook_entry_id(program_id, safe)
@@ -577,7 +577,7 @@ def import_lorebook(program_id: str, book_data: dict, filename: str, programs_di
         "id": eid,
         "kind": "lorebook",
         "domain": "sanctuary",
-        "parent_id": f"codex:program_card:{program_id}",
+        "parent_id": f"archive:program_card:{program_id}",
         "sort_order": 0,
         "title": book_name,
         "subtitle": safe,
@@ -605,7 +605,7 @@ def import_lorebook(program_id: str, book_data: dict, filename: str, programs_di
                 os.rmdir(lorebooks_dir)
         except OSError:
             pass
-    _invalidate_codex_cache()
+    _invalidate_archive_cache()
     return eid
 
 
@@ -615,7 +615,7 @@ def delete_lorebook(program_id: str, filename: str, programs_dir: str | None = N
 
         programs_dir = PROGRAMS_DIR
 
-    from shell.codex import vault_store
+    from shell.archive import vault_store
 
     vault_store.require_unlocked()
     safe = _safe_lorebook_filename(filename)
@@ -629,5 +629,5 @@ def delete_lorebook(program_id: str, filename: str, programs_dir: str | None = N
             except OSError:
                 pass
     if removed:
-        _invalidate_codex_cache()
+        _invalidate_archive_cache()
     return removed

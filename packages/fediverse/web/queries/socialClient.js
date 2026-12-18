@@ -18,6 +18,7 @@ import {
   getNetworkMetrics,
   hydrateMetricsLedger,
   recordItemMetrics,
+  recordNetworkMetrics,
 } from '#fediverse/state/metricsLedger.js';
 import { fetchWrapper } from '#shell/queries/fetch/fetchWrapper.js';
 import { extractFirstHttpsUrl, fetchLinkPreview } from '#shell/queries/linkPreview.js';
@@ -101,7 +102,7 @@ import {
   setFilterRules,
   setModeratedActors,
 } from '#fediverse/state/feedStore.js';
-import { connectionStore } from '#sanctuary/state/connection.js';
+import { connectionStore } from '#shell/state/connectionStore.js';
 import {
   deleteSanctuaryLinkedPost,
   fetchSanctuaryKeywordFilters,
@@ -110,7 +111,7 @@ import {
   saveSanctuaryKeywordFilters,
   saveSanctuaryLinkedPost,
   syncMastodonUserProfileToSanctuary,
-} from '#sanctuary/queries/sanctuary.js';
+} from '#fediverse/queries/socialVault.js';
 import {
   deleteLocalFilterRule,
   deleteLocalLinkedChildren as deleteLocalLinkedChildrenOnDevice,
@@ -633,7 +634,7 @@ export async function enrichUnifiedItemsMetrics(items = []) {
   const threadsMetrics = {};
   const threadsToken = threadsAuth?.secrets?.accessToken || '';
   if (threadsIds.size > 0 && threadsToken) {
-    const tids = [...threadsIds].slice(0, 25);
+    const tids = [...threadsIds];
     const batchRes = await getThreadsPostsInsightsBatch({ postIds: tids, accessToken: threadsToken }).catch((err) => {
       console.warn('[socialClient] getThreadsPostsInsightsBatch failed:', err);
       return {};
@@ -670,9 +671,23 @@ export async function enrichUnifiedItemsMetrics(items = []) {
     if (bM) {
       breakdown.bluesky = { ...bM };
     }
-    const tM = link.threadsPostId
-      ? (threadsMetrics[link.threadsPostId] || prevBd?.threads || getNetworkMetrics(`threads:${link.threadsPostId}`))
-      : null;
+    const liveThreads = link.threadsPostId ? threadsMetrics[link.threadsPostId] : null;
+    const knownThreads = link.threadsPostId ? getNetworkMetrics(`threads:${link.threadsPostId}`) : null;
+    const fallbackThreads = prevBd?.threads && knownThreads
+      ? {
+          likes: Math.max(Number(prevBd.threads.likes || 0), Number(knownThreads.likes || 0)),
+          replies: Math.max(Number(prevBd.threads.replies || 0), Number(knownThreads.replies || 0)),
+          reposts: Math.max(Number(prevBd.threads.reposts || 0), Number(knownThreads.reposts || 0)),
+        }
+      : (prevBd?.threads || knownThreads || null);
+    const tM = liveThreads
+      ? {
+          likes: Number(liveThreads.likes || 0),
+          // Meta Threads /insights reply counts frequently lag behind observed /replies & Activity notifications.
+          replies: Math.max(Number(liveThreads.replies || 0), Number(knownThreads?.replies || 0)),
+          reposts: Number(liveThreads.reposts || 0),
+        }
+      : fallbackThreads;
     if (tM) {
       breakdown.threads = { ...tM };
     }
@@ -2019,10 +2034,43 @@ export async function fetchUnifiedNotifications({ limit = 60, forceRefresh = fal
   const threadsInsights = {};
   const threadsToken = threadsAuth?.secrets?.accessToken || '';
   if (threadsToken && trackedPostIds.length > 0) {
-    const tids = [...new Set(trackedPostIds)].slice(0, 25);
+    const tids = [...new Set(trackedPostIds)].slice(0, 50);
     const batchRes = await getThreadsPostsInsightsBatch({ postIds: tids, accessToken: threadsToken, forceRefresh }).catch(() => ({}));
     if (batchRes && typeof batchRes === 'object') {
       Object.assign(threadsInsights, batchRes);
+    }
+  }
+
+  // Track observed Threads replies per parent post so Meta /insights lag never under-reports reply counts
+  const observedThreadsReplies = new Map();
+  for (const it of collected) {
+    if (it?.protocol !== 'threads') continue;
+    const kind = String(it?._meta?.notification?.type || '');
+    if (kind !== 'reply' && kind !== 'mention') continue;
+    const parentTid = String(
+      it?._meta?.threads?.parentPostId || it?._meta?.threads?.repliedToId || it?._meta?.threads?.rootPostId || ''
+    ).trim();
+    if (!parentTid) continue;
+    const rid = String(it?._meta?.threads?.postId || it?.id || '');
+    const bucket = observedThreadsReplies.get(parentTid) || new Set();
+    if (rid) bucket.add(rid);
+    observedThreadsReplies.set(parentTid, bucket);
+  }
+  for (const [tid, ins] of Object.entries(threadsInsights)) {
+    const obsCount = observedThreadsReplies.get(tid)?.size || 0;
+    const merged = {
+      likes: Number(ins?.likes || 0),
+      replies: Math.max(Number(ins?.replies || 0), obsCount),
+      reposts: Number(ins?.reposts || 0),
+    };
+    threadsInsights[tid] = merged;
+    recordNetworkMetrics(`threads:${tid}`, merged);
+  }
+  for (const [tid, set] of observedThreadsReplies.entries()) {
+    if (threadsInsights[tid]) continue;
+    const existing = getNetworkMetrics(`threads:${tid}`) || { likes: 0, replies: 0, reposts: 0 };
+    if (set.size > existing.replies) {
+      recordNetworkMetrics(`threads:${tid}`, { ...existing, replies: set.size });
     }
   }
 
@@ -2642,7 +2690,7 @@ async function fetchBridgeThreadsTabItems(tab) {
   try {
     const { threads } = await getClientAdapters();
     if (!threads) return [];
-    const own = await threads.fetchOwnPosts(20, { includeInsights: false }).catch(() => []);
+    const own = await threads.fetchOwnPosts(50, { includeInsights: false }).catch(() => []);
     const unified = (Array.isArray(own) ? own : [])
       .map((r) => toUnifiedItem(r))
       .filter((it) => hasRenderablePostContent(it) && !isRepostUnifiedItem(it) && !isReplyUnifiedItem(it));
@@ -2939,17 +2987,17 @@ export async function fetchOwnStatuses(
       .filter((it) => Boolean(it?._meta?.mastodon?.pinned) && !isBoostUnifiedItem(it));
     const basePosts = items.filter((it) => !isBoostUnifiedItem(it) && !isReplyUnifiedItem(it));
     const { mergedMasto: mergedPinned } = linkAndMergeOwnCrossPosts(pinnedItems, bskyItems, threadsItems, targetOrigin, storedLinks);
-    const { mergedMasto, standaloneBsky } = linkAndMergeOwnCrossPosts(basePosts, bskyItems, threadsItems, targetOrigin, storedLinks);
+    const { mergedMasto, standaloneBsky, standaloneThreads } = linkAndMergeOwnCrossPosts(basePosts, bskyItems, threadsItems, targetOrigin, storedLinks);
     const nonPinnedCombined = sortTabStatuses(
-      deduplicateUnifiedItems([...mergedMasto, ...standaloneBsky]),
+      deduplicateUnifiedItems([...mergedMasto, ...standaloneBsky, ...standaloneThreads]),
       'posts'
     );
     items = mergePinnedAndPosts(mergedPinned, nonPinnedCombined);
   } else if (tab === 'media') {
     const mediaBase = items.filter((it) => !isBoostUnifiedItem(it));
-    const { mergedMasto, standaloneBsky } = linkAndMergeOwnCrossPosts(mediaBase, bskyItems, threadsItems, targetOrigin, storedLinks);
+    const { mergedMasto, standaloneBsky, standaloneThreads } = linkAndMergeOwnCrossPosts(mediaBase, bskyItems, threadsItems, targetOrigin, storedLinks);
     items = sortTabStatuses(
-      deduplicateUnifiedItems([...mergedMasto, ...standaloneBsky]),
+      deduplicateUnifiedItems([...mergedMasto, ...standaloneBsky, ...standaloneThreads]),
       'media'
     );
   } else if (tab === 'replies') {
@@ -4115,7 +4163,11 @@ export async function fetchPostThread(rawPost) {
 
   // Merge cross-posted Bluesky & Threads replies locally (works offline / Android / fallback mode too)
   const group = await findLocalLinkedPostGroup(primaryFocal.id || focal.id).catch(() => []);
-  const linkedSummary = primaryFocal._meta?.linkedIds || focal._meta?.linkedIds || cleanLinkedIdsSummary(group[0] || {});
+  const linkedSummary = {
+    ...cleanLinkedIdsSummary(group[0] || {}),
+    ...(focal._meta?.linkedIds || {}),
+    ...(primaryFocal._meta?.linkedIds || {}),
+  };
   const linkedBskyUris = [
     ...new Set([
       ...(linkedSummary.blueskyUri ? [linkedSummary.blueskyUri] : []),
@@ -4190,9 +4242,39 @@ export async function fetchPostThread(rawPost) {
       return e;
     });
 
+  const threadsReplyCount = visibleDescendants.filter((e) => e.item?.protocol === 'threads').length;
+  if (threadsReplyCount > 0 && linkedSummary.threadsPostId) {
+    const prevBd = finalFocal._meta?.metricsBreakdown && typeof finalFocal._meta.metricsBreakdown === 'object'
+      ? { ...finalFocal._meta.metricsBreakdown }
+      : null;
+    if (prevBd) {
+      const prevT = prevBd.threads || getNetworkMetrics(`threads:${linkedSummary.threadsPostId}`) || { likes: 0, replies: 0, reposts: 0 };
+      if (threadsReplyCount > Number(prevT.replies || 0)) {
+        prevBd.threads = {
+          likes: Number(prevT.likes || 0),
+          replies: threadsReplyCount,
+          reposts: Number(prevT.reposts || 0),
+        };
+        const nextTotal = { likes: 0, replies: 0, reposts: 0 };
+        for (const m of Object.values(prevBd)) {
+          nextTotal.likes += Number(m?.likes || 0);
+          nextTotal.replies += Number(m?.replies || 0);
+          nextTotal.reposts += Number(m?.reposts || 0);
+        }
+        finalFocal.metrics = nextTotal;
+        finalFocal._meta = { ...(finalFocal._meta || {}), metricsBreakdown: prevBd };
+      }
+    }
+    const knownT = getNetworkMetrics(`threads:${linkedSummary.threadsPostId}`) || { likes: 0, replies: 0, reposts: 0 };
+    if (threadsReplyCount > knownT.replies) {
+      recordNetworkMetrics(`threads:${linkedSummary.threadsPostId}`, { ...knownT, replies: threadsReplyCount });
+    }
+  }
+
   if (finalFocal.metrics) {
     finalFocal.metrics.replies = Math.max(Number(finalFocal.metrics.replies || 0), visibleDescendants.length);
   }
+  recordItemMetrics(finalFocal);
 
   return {
     focal: finalFocal,

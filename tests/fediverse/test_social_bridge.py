@@ -123,6 +123,8 @@ def test_route_surface() -> None:
         "/api/social/linked-posts",
         "/api/social/linked-posts/<canonical_id>",
         "/api/social/link-preview",
+        "/api/social/matrix/e2ee",
+        "/api/social/matrix/refresh",
         "/api/social/translate",
         "/api/social/feed/semantic-score",
         "/api/social/threads-insights-batch",

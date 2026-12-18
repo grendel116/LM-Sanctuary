@@ -450,7 +450,7 @@ test('Browser stage handles no-default search setup, 2-pane split view, JS shiel
     assert.ok(shellCss.includes('@supports (position-area: block-end)'));
     assert.ok(shellCss.includes('.browser-tab-label'));
     assert.ok(shellCss.includes('--sanctuary-dock-w'));
-    assert.ok(shellCss.includes('#app-shell:has(.sanctuary-dock-toggle:not([hidden])) .browser-stage-header'));
+    assert.equal(shellCss.includes('.sanctuary-dock-toggle'), false);
   } finally {
     app?.destroy();
     resetBrowserStoreForTests();

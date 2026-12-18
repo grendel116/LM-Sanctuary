@@ -1,0 +1,102 @@
+import { createStore } from '#shell/state/store.js';
+import { emitSanctuaryEvent } from '#shell/state/connectionStore.js';
+import { clearAllCachedProgramHistory, clearAllLocalVaultSecrets } from '#shell/storage/nativeStore.js';
+
+function createInitialVaultState() {
+  return {
+    keepassMode: false,
+    vaultLocked: false,
+    unlockedAt: 0,
+    status: null,
+  };
+}
+
+export const vaultStore = createStore(createInitialVaultState());
+
+const lockListeners = new Set();
+const unlockListeners = new Set();
+const modeListeners = new Set();
+
+export function isKeePassVaultMode() {
+  return Boolean(vaultStore.get().keepassMode);
+}
+
+export function isVaultLocked() {
+  return Boolean(vaultStore.get().vaultLocked);
+}
+
+export function onVaultLock(handler) {
+  if (typeof handler !== 'function') return () => {};
+  lockListeners.add(handler);
+  return () => lockListeners.delete(handler);
+}
+
+export function onVaultUnlock(handler) {
+  if (typeof handler !== 'function') return () => {};
+  unlockListeners.add(handler);
+  return () => unlockListeners.delete(handler);
+}
+
+export function onKeePassVaultModeChange(handler) {
+  if (typeof handler !== 'function') return () => {};
+  modeListeners.add(handler);
+  return () => modeListeners.delete(handler);
+}
+
+export async function setShellKeePassVaultMode(enabled) {
+  const next = Boolean(enabled);
+  const prev = Boolean(vaultStore.get().keepassMode);
+  vaultStore.set({ keepassMode: next });
+  for (const fn of [...modeListeners]) {
+    try {
+      await fn(next, prev);
+    } catch {
+      // Listener errors should not abort mode transition
+    }
+  }
+  if (next && !prev) {
+    await clearAllLocalVaultSecrets();
+    await clearAllCachedProgramHistory();
+  }
+}
+
+export async function lockShellVaultSession(detail = {}) {
+  vaultStore.set({ vaultLocked: true });
+  for (const fn of [...lockListeners]) {
+    try {
+      await fn(detail);
+    } catch {
+      // Listener errors should not block vault locking
+    }
+  }
+  await clearAllCachedProgramHistory();
+  emitSanctuaryEvent('sanctuary:vault-changed', { locked: true, ...detail });
+}
+
+export async function notifyShellVaultUnlocked(detail = {}) {
+  vaultStore.set({ vaultLocked: false, unlockedAt: Date.now(), ...(detail?.status ? { status: detail.status } : {}) });
+  for (const fn of [...unlockListeners]) {
+    try {
+      await fn(detail);
+    } catch {
+      // Keep unlocking other modules
+    }
+  }
+  emitSanctuaryEvent('sanctuary:vault-changed', { locked: false, ...detail });
+}
+
+export function setVaultStatusSnapshot(status) {
+  if (!status || typeof status !== 'object') return;
+  const locked = Boolean(status.configured && !status.unlocked && status.vault_mode === 'keepassxc');
+  vaultStore.set({
+    status,
+    vaultLocked: locked,
+  });
+}
+
+export function resetVaultStoreForTests() {
+  lockListeners.clear();
+  unlockListeners.clear();
+  modeListeners.clear();
+  vaultStore.set(createInitialVaultState());
+}

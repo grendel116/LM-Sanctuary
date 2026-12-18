@@ -46,7 +46,7 @@ from sebile.tools import (  # noqa: E402
 from sebile.types import ProgramPayload, RunResult  # noqa: E402
 from shell import paths as shell_paths  # noqa: E402
 from shell import v1_client  # noqa: E402
-from shell.codex import codex_graph  # noqa: E402
+from shell.archive import archive_graph  # noqa: E402
 from shell.vault import social_vault  # noqa: E402
 
 
@@ -67,7 +67,7 @@ def sandbox_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sebile_tools, "SCRATCH_DIR", scratch_dir)
     monkeypatch.setattr(social_vault, "DATA_DIR", vault_dir)
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
+    archive_graph.clear()
 
     monkeypatch.setattr(vs, "PROGRAMS_DIR", str(progs_dir))
     monkeypatch.setattr(shell_paths, "SANCTUARY_PROGRAMS_DIR", progs_dir)
@@ -90,7 +90,7 @@ def sandbox_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
 
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
+    archive_graph.clear()
 
 
 def test_openai_schemas_capability_aliases_and_zero_regex() -> None:
@@ -269,14 +269,14 @@ def test_domain_extension_hooks_sanctuary_browser_oasis_and_custom(
     scratch_dir: Path = sandbox_env["scratch_dir"]
     ctx: ToolContext = sandbox_env["ctx"]
 
-    # 1. Sanctuary Codex journals + lorebook + speech sandboxing
+    # 1. Sanctuary Archive journals + lorebook + speech sandboxing
     j_res = execute_tool(
         "add_journal_entry",
         {"keyphrases": "clockwork,observatory", "content": "Calibrated brass telescope."},
         ctx,
         catch_errors=False,
     )
-    assert "Saved Codex journal" in j_res
+    assert "Saved Archive journal" in j_res
     assert "brass telescope" in execute_tool("query_journals", {"query": "observatory"}, ctx, catch_errors=False)
 
     lb_res = execute_tool(
@@ -288,7 +288,7 @@ def test_domain_extension_hooks_sanctuary_browser_oasis_and_custom(
         ctx,
         catch_errors=False,
     )
-    assert "codex:lorebook:test_prog:sky.json" in lb_res
+    assert "archive:lorebook:test_prog:sky.json" in lb_res
     assert "Comet arrives at dusk." in execute_tool("query_lorebook", {"query": "Watch the comet tonight"}, ctx, catch_errors=False)
 
     with pytest.raises(SandboxViolationError):
@@ -305,7 +305,7 @@ def test_domain_extension_hooks_sanctuary_browser_oasis_and_custom(
                             "ok": True,
                             "title": "Sanctuary Home",
                             "url": "https://127.0.0.1:5000",
-                            "snapshot": "[e1] Button: Open Codex",
+                            "snapshot": "[e1] Button: Open Archive",
                         }
                         cmd["status"] = "completed"
                         cmd["event"].set()
@@ -317,7 +317,7 @@ def test_domain_extension_hooks_sanctuary_browser_oasis_and_custom(
     gecko_out = execute_tool("gecko_ipc", {"action": "snapshot"}, ctx, catch_errors=False)
     t.join(timeout=2.0)
     assert "[Sanctuary Browser" in gecko_out
-    assert "[e1] Button: Open Codex" in gecko_out
+    assert "[e1] Button: Open Archive" in gecko_out
 
     # 3. Oasis `forge_pack` hook (enforces loadorder.yaml file path + sandboxes build output)
     lo_dir = workdir / "plugins"
@@ -1207,7 +1207,7 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
     from sebile.tools import ToolContext, execute_tool, get_tool_schemas
     from sanctuary.tools import journals as journals_mod
     from sanctuary.tools import tools as tools_mod
-    from shell.codex import vault_store
+    from shell.archive import vault_store
     from shell.vault.social_vault import VaultLockedError
 
     workdir: Path = sandbox_env["workdir"]
@@ -1233,7 +1233,7 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
     locked_err = execute_tool("read_file", {"path": "README.md"}, ctx, allowed_tools=["*"])
     assert "locked outside an active coding session" in locked_err
 
-    # 2. Encrypted Codex coding note recall when start_coding begins + VaultLockedError enforcement
+    # 2. Encrypted Archive coding note recall when start_coding begins + VaultLockedError enforcement
     note = journals_mod.add_coding_note("oasis, E_DANGLING_REF", "Check tombstones in sanctuary.oesp/records/deleted/", program_id="sebile")
     assert note["id"]
     out_start = json.loads(execute_tool("start_coding", {"goal": "Fix oasis E_DANGLING_REF compaction"}, ctx, allowed_tools=["*"]))
@@ -1263,7 +1263,7 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
         allowed_tools=["*"],
         catch_errors=False,
     )
-    assert "Saved Codex coding note" in saved_msg
+    assert "Saved Archive coding note" in saved_msg
     queried = execute_tool("query_coding_notes", {"query": "thresholds"}, ctx, allowed_tools=["*"], catch_errors=False)
     assert "40/60/80 thresholds" in queried
 

@@ -180,8 +180,8 @@ def crop_profile_picture():
         cropped.save(dest_path, 'PNG')
         st.broadcast_media_change(program_id, profile=True)
         try:
-            from shell.codex.adapters import sync_program_card_to_codex
-            sync_program_card_to_codex(program_id)
+            from shell.archive.adapters import sync_program_card_to_archive
+            sync_program_card_to_archive(program_id)
         except Exception:
             pass
         

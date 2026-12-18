@@ -1410,7 +1410,7 @@ export function syncCkModalDialog(
   const heading = doc.createElement('h3');
   heading.className = 'classic-modal-title';
   const iconWrap = doc.createElement('span');
-  iconWrap.className = 'codex-svg-icon';
+  iconWrap.className = 'archive-svg-icon';
   iconWrap.setAttribute('aria-hidden', 'true');
   iconWrap.innerHTML = OASIS_CUBE_SVG;
   const titleText = doc.createElement('span');

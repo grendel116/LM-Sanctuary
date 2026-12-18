@@ -1,4 +1,4 @@
-"""Unit tests for Part 4: Sebile types, Program overlay/card compiler, Codex stores, and skill resolution."""
+"""Unit tests for Part 4: Sebile types, Program overlay/card compiler, Archive stores, and skill resolution."""
 
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ from sebile import (  # noqa: E402
     skill_retriever,
 )
 from shell import paths as shell_paths  # noqa: E402
-from shell.codex import codex_graph, vault_store  # noqa: E402
-from shell.codex.adapters import SanctuaryAdapter  # noqa: E402
+from shell.archive import archive_graph, vault_store  # noqa: E402
+from shell.archive.adapters import SanctuaryAdapter  # noqa: E402
 from shell.vault import social_vault  # noqa: E402
 from shell.vault.keepassxc_client import KeePassXCLockedError  # noqa: E402
 
@@ -48,7 +48,7 @@ def _isolated_sanctuary_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(social_vault, "DATA_DIR", vault_dir)
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
+    archive_graph.clear()
 
     monkeypatch.setattr(vs, "PROGRAMS_DIR", str(progs_dir))
     monkeypatch.setattr(shell_paths, "SANCTUARY_PROGRAMS_DIR", progs_dir)
@@ -66,7 +66,7 @@ def _isolated_sanctuary_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
 
     social_vault.clear_cached_vault_key()
-    codex_graph.clear()
+    archive_graph.clear()
     skill_retriever._skill_cache = None
     skill_retriever._AGENTS_MD_CACHE.clear()
 
@@ -112,7 +112,7 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
     # Real repo built-in worker specs under .agents/agents/*.md
     built_ins = program_config.load_programs(
         user_dir=tmp_path / "empty_user_programs",
-        include_codex=False,
+        include_archive=False,
     )
     assert "oasis-modeler" in built_ins
     assert "oasis-specialist" in built_ins
@@ -151,7 +151,7 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
     assert compiled.requires_worktree is True
     assert "Verify every citation before answering." in compiled.persona_prompt
 
-    # 3-layer overlay: BUILTIN < SANCTUARY_PROGRAMS_DIR < Codex (kind="program")
+    # 3-layer overlay: BUILTIN < SANCTUARY_PROGRAMS_DIR < Archive (kind="program")
     bdir = tmp_path / "builtin"
     udir = tmp_path / "user"
     bdir.mkdir()
@@ -173,10 +173,10 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
         encoding="utf-8",
     )
     vault_store.put_entry({
-        "id": "codex:program:worker",
+        "id": "archive:program:worker",
         "kind": "program",
         "domain": "sanctuary",
-        "title": "Codex Worker",
+        "title": "Archive Worker",
         "payload": {
             "program_id": "worker",
             "skills": ["skill-b"],
@@ -184,8 +184,8 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
         },
     })
 
-    merged = program_config.load_program("worker", builtin_dir=bdir, user_dir=udir, include_codex=True)
-    assert merged.name == "Codex Worker"
+    merged = program_config.load_program("worker", builtin_dir=bdir, user_dir=udir, include_archive=True)
+    assert merged.name == "Archive Worker"
     assert merged.description == "User override desc"
     assert merged.model_tier == "fast"
     assert merged.allowed_tools == ["read_file", "apply_patch"]
@@ -193,7 +193,7 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
     assert merged.requires_worktree is True
 
 
-def test_sanctuary_stores_persist_encrypted_in_universal_codex(
+def test_sanctuary_stores_persist_encrypted_in_universal_archive(
     _isolated_sanctuary_state: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -237,7 +237,7 @@ def test_sanctuary_stores_persist_encrypted_in_universal_codex(
     assert not session_path.exists()
     assert has_session_data(session_path)
 
-    raw_db = (vault_dir / "codex.sqlite3").read_bytes()
+    raw_db = (vault_dir / "archive.sqlite3").read_bytes()
     for secret_bytes in (b"Chart the eclipse", b"Secret lunar observation", b"Brass celestial dial", b"Confidential greeting", b"Hidden databank passage"):
         assert secret_bytes not in raw_db
 
@@ -247,13 +247,13 @@ def test_sanctuary_stores_persist_encrypted_in_universal_codex(
     assert read_session_data(session_path)["messages"][0]["text"] == "Confidential greeting"
     assert db._load_data(str(prog_dir / "databank.json"))["documents"][0]["id"] == "doc_lunar"
 
-    # SanctuaryAdapter projects program_card + lore_entry from Codex lorebook without duplicating stored kinds
+    # SanctuaryAdapter projects program_card + lore_entry from Archive lorebook without duplicating stored kinds
     projected_ids = [e["id"] for e in SanctuaryAdapter().list_entries()]
-    assert "codex:program_card:aria" in projected_ids
-    assert "codex:lore_entry:aria:lunar_0" in projected_ids
-    assert "codex:journal:j_moon" not in projected_ids
-    assert "codex:quest:aria:q_moon" not in projected_ids
-    assert "codex:databank_doc:aria:doc_lunar" not in projected_ids
+    assert "archive:program_card:aria" in projected_ids
+    assert "archive:lore_entry:aria:lunar_0" in projected_ids
+    assert "archive:journal:j_moon" not in projected_ids
+    assert "archive:quest:aria:q_moon" not in projected_ids
+    assert "archive:databank_doc:aria:doc_lunar" not in projected_ids
 
     # Legacy file one-way migration
     legacy_dir = progs_dir / "legacy"
@@ -290,7 +290,7 @@ def test_skill_retriever_resolves_program_payload_skills_and_agents_md(tmp_path:
     oasis_modeler = program_config.load_program(
         "oasis-modeler",
         user_dir=tmp_path / "empty_user",
-        include_codex=False,
+        include_archive=False,
     )
     records = resolve_program_skills(oasis_modeler)
     assert [r["name"] for r in records] == ["oasis-modeling", "oasis-engine"]

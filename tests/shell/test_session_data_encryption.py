@@ -29,15 +29,15 @@ def run_tests():
 
         assert read_session_data(session_path) == legacy_data
         assert not session_path.exists()
-        codex_db = social_vault.DATA_DIR / "codex.sqlite3"
-        assert codex_db.is_file()
-        assert private_text.encode("utf-8") not in codex_db.read_bytes()
+        archive_db = social_vault.DATA_DIR / "archive.sqlite3"
+        assert archive_db.is_file()
+        assert private_text.encode("utf-8") not in archive_db.read_bytes()
         assert read_session_data(session_path) == legacy_data
 
         updated = {"messages": [{"role": "user", "text": "Updated private message"}]}
         write_session_data(session_path, updated)
         assert read_session_data(session_path) == updated
-        assert b"Updated private message" not in codex_db.read_bytes()
+        assert b"Updated private message" not in archive_db.read_bytes()
         print("SESSION_DATA_ENCRYPTION_VERIFIED")
     finally:
         social_vault.DATA_DIR = original_data_dir

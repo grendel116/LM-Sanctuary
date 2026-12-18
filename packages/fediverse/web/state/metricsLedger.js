@@ -168,8 +168,20 @@ export function applyKnownMetrics(item) {
     const known = getNetworkMetrics(keys[net]);
     if (!known) continue;
     const cur = nextBd[net];
-    if (!cur || (!hasAnyCount(cur) && hasAnyCount(known))) {
+    if (!cur) {
       nextBd[net] = known;
+      changed = true;
+    } else if (
+      (!hasAnyCount(cur) && hasAnyCount(known))
+      || known.likes > cur.likes
+      || known.replies > cur.replies
+      || known.reposts > cur.reposts
+    ) {
+      nextBd[net] = {
+        likes: Math.max(cur.likes, known.likes),
+        replies: Math.max(cur.replies, known.replies),
+        reposts: Math.max(cur.reposts, known.reposts),
+      };
       changed = true;
     }
   }

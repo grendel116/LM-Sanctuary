@@ -4,53 +4,67 @@ import {
   getProgramAvatarVersion,
   getSanctuaryAuthHeaders,
   getSanctuaryNodeUrl,
-} from '#sanctuary/state/connection.js';
+} from '#shell/state/connectionStore.js';
+import {
+  nodeUrlFor,
+  requestNode,
+  requestNodeRaw,
+  requestSocialBridge,
+  resolveSanctuaryMediaUrl,
+  fetchProjectSettings,
+  saveProjectSettings,
+  fetchShellModules,
+  fetchKeePassXCStatus,
+  setupKeePassXCVault,
+  associateKeePassXC,
+  unlockKeePassXC,
+  recoverStaleEncryptedFiles,
+  lockKeePassXC,
+  disconnectKeePassXC,
+  changeKeePassXCPassword,
+  fetchKeePassXCLogins,
+  saveKeePassXCLogin,
+  fetchKeePassXCEntries,
+  fetchKeePassXCEntry,
+  saveKeePassXCEntry,
+  deleteKeePassXCEntry,
+  saveKeePassXCApiKey,
+  importKeePassXCVault,
+  browseKeePassXCFile,
+  openKeePassXCFile,
+  exportKeePassXCVaultUrl,
+} from '#shell/queries/nodeTransport.js';
 import { fetchWrapper } from '#shell/queries/fetch/fetchWrapper.js';
 
-function nodeUrlFor(path, opts = {}) {
-  const base = opts.nodeUrl ?? getSanctuaryNodeUrl();
-  const url = resolveNodeUrl(path, base);
-  if (!isSecureSanctuaryNodeUrl(url)) {
-    throw new Error('HTTPS is required for Sanctuary connections over the network. HTTP is allowed only on localhost.');
-  }
-  return url;
-}
-
-function requestNode(path, opts = {}) {
-  const { nodeUrl, headers = {}, ...rest } = opts;
-  return fetchWrapper(nodeUrlFor(path, { nodeUrl }), {
-    credentials: 'same-origin',
-    ...rest,
-    headers: {
-      ...getSanctuaryAuthHeaders(),
-      ...headers,
-    },
-  });
-}
-
-/**
- * Resolve any Sanctuary media path (/images/..., /programs/..., /speech_cache/...)
- * against the active or provided node URL.
- * @param {string} mediaPath
- * @param {{ nodeUrl?: string }} [opts]
- * @returns {string}
- */
-export function resolveSanctuaryMediaUrl(mediaPath, opts = {}) {
-  if (!mediaPath) return '';
-  if (typeof mediaPath === 'string' && (mediaPath.startsWith('data:') || mediaPath.startsWith('blob:'))) {
-    return mediaPath;
-  }
-  if (typeof mediaPath === 'string' && /^https?:\/\//i.test(mediaPath.trim())) {
-    return mediaPath.trim();
-  }
-  const base = opts.nodeUrl ?? getSanctuaryNodeUrl();
-  if (!base) return mediaPath;
-  const url = resolveNodeUrl(mediaPath, base);
-  if (!isSecureSanctuaryNodeUrl(url)) {
-    throw new Error('HTTPS is required for Sanctuary connections over the network. HTTP is allowed only on localhost.');
-  }
-  return url;
-}
+export {
+  nodeUrlFor,
+  requestNode,
+  requestNodeRaw,
+  requestSocialBridge,
+  resolveSanctuaryMediaUrl,
+  fetchProjectSettings,
+  saveProjectSettings,
+  fetchShellModules,
+  fetchKeePassXCStatus,
+  setupKeePassXCVault,
+  associateKeePassXC,
+  unlockKeePassXC,
+  recoverStaleEncryptedFiles,
+  lockKeePassXC,
+  disconnectKeePassXC,
+  changeKeePassXCPassword,
+  fetchKeePassXCLogins,
+  saveKeePassXCLogin,
+  fetchKeePassXCEntries,
+  fetchKeePassXCEntry,
+  saveKeePassXCEntry,
+  deleteKeePassXCEntry,
+  saveKeePassXCApiKey,
+  importKeePassXCVault,
+  browseKeePassXCFile,
+  openKeePassXCFile,
+  exportKeePassXCVaultUrl,
+};
 
 export function resolveProgramAvatarUrl(programId, opts = {}) {
   const id = String(programId || '').trim();
@@ -676,18 +690,6 @@ export function fetchModels(opts = {}) {
   return requestNode('/models', opts);
 }
 
-export function fetchProjectSettings(opts = {}) {
-  return requestNode('/api/project_settings', opts);
-}
-
-export function saveProjectSettings(settings, opts = {}) {
-  return requestNode('/api/project_settings', {
-    method: 'POST',
-    json: settings,
-    ...opts,
-  });
-}
-
 export function fetchV1Models({ refresh = false, ...opts } = {}) {
   const qs = refresh ? '?refresh=1' : '';
   return requestNode(`/api/v1/models${qs}`, opts);
@@ -746,467 +748,11 @@ export function browseWorkspaceFolder(opts = {}) {
   });
 }
 
-export function requestNodeRaw(path, opts = {}) {
-  return requestNode(path, { responseType: 'raw', ...opts });
-}
-
-export function syncMastodonUserProfileToSanctuary(profile, opts = {}) {
-  return requestNode('/api/user_profiles/sync_mastodon', {
-    method: 'POST',
-    json: profile,
-    background: true,
-    timeoutMs: 4000,
-    ...opts,
-  });
-}
-
-export function fetchSanctuaryFeedProfile(opts = {}) {
-  return requestNode('/api/feed_profile', {
-    background: true,
-    timeoutMs: 3000,
-    ...opts,
-  });
-}
-
-export function saveSanctuaryFeedProfile(profile, opts = {}) {
-  return requestNode('/api/feed_profile', {
-    method: 'PUT',
-    json: profile,
-    background: true,
-    timeoutMs: 3000,
-    ...opts,
-  });
-}
-
-export function fetchSanctuarySocialAccounts(opts = {}) {
-  return requestNode('/api/social/accounts', {
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function saveSanctuarySocialAccount(accountId, record, opts = {}) {
-  return requestNode(`/api/social/accounts/${encodeURIComponent(accountId)}`, {
-    method: 'PUT',
-    json: record,
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function deleteSanctuarySocialAccount(accountId, opts = {}) {
-  return requestNode(`/api/social/accounts/${encodeURIComponent(accountId)}`, {
-    method: 'DELETE',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export async function fetchSanctuaryKeywordFilters(opts = {}) {
-  const nodeUrl = opts.nodeUrl ?? getSanctuaryNodeUrl();
-  if (!nodeUrl || (connectionStore.get().mode !== 'online' && !opts.nodeUrl)) return [];
-  try {
-    const res = await requestNode('/api/social/accounts/filters', {
-      timeoutMs: 8000,
-      ...opts,
-    });
-    return Array.isArray(res?.filters) ? res.filters : [];
-  } catch {
-    return [];
-  }
-}
-
-export async function saveSanctuaryKeywordFilters(filters = [], opts = {}) {
-  const nodeUrl = opts.nodeUrl ?? getSanctuaryNodeUrl();
-  if (!nodeUrl || (connectionStore.get().mode !== 'online' && !opts.nodeUrl)) return [];
-  try {
-    const res = await requestNode('/api/social/accounts/filters', {
-      method: 'PUT',
-      json: { filters: Array.isArray(filters) ? filters : [] },
-      timeoutMs: 8000,
-      ...opts,
-    });
-    return Array.isArray(res?.filters) ? res.filters : [];
-  } catch {
-    return [];
-  }
-}
-
-export function fetchSanctuarySocialDrafts(opts = {}) {
-  return requestNode('/api/social/drafts', {
-    timeoutMs: 20000,
-    ...opts,
-  });
-}
-
-export function saveSanctuarySocialDraft(draftId, draft, opts = {}) {
-  return requestNode(`/api/social/drafts/${encodeURIComponent(draftId)}`, {
-    method: 'PUT',
-    json: { draft },
-    timeoutMs: 30000,
-    ...opts,
-  });
-}
-
-export function deleteSanctuarySocialDraft(draftId, opts = {}) {
-  return requestNode(`/api/social/drafts/${encodeURIComponent(draftId)}`, {
-    method: 'DELETE',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function fetchSanctuaryLinkedPosts(opts = {}) {
-  return requestNode('/api/social/linked-posts', {
-    timeoutMs: 20000,
-    ...opts,
-  });
-}
-
-export function saveSanctuaryLinkedPost(canonicalId, record, opts = {}) {
-  return requestNode(`/api/social/linked-posts/${encodeURIComponent(canonicalId)}`, {
-    method: 'PUT',
-    json: { record },
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function deleteSanctuaryLinkedPost(canonicalId, opts = {}) {
-  return requestNode(`/api/social/linked-posts/${encodeURIComponent(canonicalId)}`, {
-    method: 'DELETE',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-/**
- * Call a stateless /api/social/* bridge endpoint on the configured Sanctuary node.
- * Returns null when the node is offline/dormant or on any error so callers fall back silently.
- */
-export async function requestSocialBridge(path, payload, { timeoutMs = 8000 } = {}) {
-  if (connectionStore.get().mode !== 'online') return null;
-  try {
-    return await requestNode(`/api/social${path}`, {
-      method: 'POST',
-      json: payload,
-      timeoutMs,
-    });
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Relay a stateless https://graph.threads.net request through the configured Sanctuary node
- * to bypass browser CORS omissions on Threads API endpoints.
- */
-export async function requestThreadsProxy({ url, method = 'GET', body = '', timeoutMs = 45000 } = {}) {
-  if (connectionStore.get().mode !== 'online') return null;
-  try {
-    return await requestNode('/api/social/threads-proxy', {
-      method: 'POST',
-      json: { url, method, body },
-      timeoutMs,
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function requestThreadsInsightsBatch({ postIds = [], accessToken = '', timeoutMs = 15000 } = {}) {
-  if (connectionStore.get().mode !== 'online') return null;
-  const ids = Array.isArray(postIds) ? postIds.filter(Boolean) : [];
-  if (ids.length === 0 || !accessToken) return null;
-  try {
-    const res = await requestNode('/api/social/threads-insights-batch', {
-      method: 'POST',
-      json: { postIds: ids, accessToken },
-      timeoutMs,
-    });
-    if (res && typeof res.results === 'object' && !Array.isArray(res.results)) {
-      return res.results;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function resolveVideoEmbedUrl(embedSrc) {
-  const cleanSrc = String(embedSrc || '').trim();
-  if (!cleanSrc) return '';
-  const loc = globalThis.location;
-  const host = String(loc?.hostname || '').toLowerCase();
-  if (host === '127.0.0.1' || host === '[::1]') {
-    const proto = loc.protocol === 'https:' ? 'https:' : 'http:';
-    const port = loc.port ? `:${loc.port}` : '';
-    return `${proto}//localhost${port}/api/social/video-embed?src=${encodeURIComponent(cleanSrc)}`;
-  }
-  return cleanSrc;
-}
-
-// Browser Bookmark Sync & Reader Fallback
-
-export function fetchSanctuaryBrowserBookmarks(opts = {}) {
-  return requestNode('/api/browser/bookmarks', {
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function saveSanctuaryBrowserBookmark(bookmarkId, bookmark, opts = {}) {
-  return requestNode(`/api/browser/bookmarks/${encodeURIComponent(bookmarkId)}`, {
-    method: 'PUT',
-    json: { bookmark },
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function deleteSanctuaryBrowserBookmark(bookmarkId, opts = {}) {
-  return requestNode(`/api/browser/bookmarks/${encodeURIComponent(bookmarkId)}`, {
-    method: 'DELETE',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function fetchSanctuaryBrowserReader(url, { mode = 'reader', ...opts } = {}) {
-  return requestNode('/api/browser/reader', {
-    method: 'POST',
-    json: { url, mode },
-    timeoutMs: 15000,
-    ...opts,
-  });
-}
-
-export async function fetchSanctuaryBrowserSuggest(query, engine = 'ecosia', opts = {}) {
-  const clean = String(query || '').trim();
-  if (!clean || connectionStore.get().mode !== 'online') return [];
-  try {
-    const qs = new URLSearchParams({ q: clean, engine: String(engine || 'ecosia') }).toString();
-    const res = await requestNode(`/api/browser/suggest?${qs}`, {
-      background: true,
-      timeoutMs: 2500,
-      ...opts,
-    });
-    return Array.isArray(res?.suggestions) ? res.suggestions : [];
-  } catch {
-    return [];
-  }
-}
-
 export function submitBrowserCommandResult(cmdId, result, opts = {}) {
   return requestNode('/api/browser/command_result', {
     method: 'POST',
     json: { cmd_id: cmdId, result },
     timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-// In-app KDBX 4.0 credential vault & KeePassXC-protocol endpoints
-
-export function fetchKeePassXCStatus(opts = {}) {
-  return requestNode('/api/keepassxc/status', { background: true, timeoutMs: 4000, ...opts });
-}
-
-export function setupKeePassXCVault(password, opts = {}) {
-  return requestNode('/api/keepassxc/setup', {
-    method: 'POST',
-    json: { password },
-    timeoutMs: 30000,
-    ...opts,
-  });
-}
-
-export function associateKeePassXC(password = '', opts = {}) {
-  return requestNode('/api/keepassxc/associate', {
-    method: 'POST',
-    json: password ? { password } : {},
-    timeoutMs: 30000,
-    ...opts,
-  });
-}
-
-export function unlockKeePassXC(password = '', opts = {}) {
-  const { previousPassword = '', ...rest } = opts || {};
-  return requestNode('/api/keepassxc/unlock', {
-    method: 'POST',
-    json: {
-      ...(password ? { password } : {}),
-      ...(previousPassword ? { previousPassword } : {}),
-    },
-    timeoutMs: 30000,
-    ...rest,
-  });
-}
-
-export function recoverStaleEncryptedFiles(previousPassword, opts = {}) {
-  return requestNode('/api/keepassxc/recover-encrypted', {
-    method: 'POST',
-    json: { previousPassword },
-    timeoutMs: 30000,
-    ...opts,
-  });
-}
-
-export function lockKeePassXC(opts = {}) {
-  return requestNode('/api/keepassxc/lock', { method: 'POST', timeoutMs: 5000, ...opts });
-}
-
-export function disconnectKeePassXC(password = '', opts = {}) {
-  return requestNode('/api/keepassxc/disconnect', {
-    method: 'POST',
-    json: password ? { password } : {},
-    timeoutMs: 15000,
-    ...opts,
-  });
-}
-
-export function changeKeePassXCPassword(currentPassword, newPassword, opts = {}) {
-  return requestNode('/api/keepassxc/change-password', {
-    method: 'POST',
-    json: { currentPassword, newPassword },
-    timeoutMs: 30000,
-    ...opts,
-  });
-}
-
-export function fetchKeePassXCLogins(url, submitUrl = '', opts = {}) {
-  return requestNode('/api/keepassxc/logins', {
-    method: 'POST',
-    json: { url, ...(submitUrl ? { submitUrl } : {}) },
-    timeoutMs: 20000,
-    ...opts,
-  });
-}
-
-export function saveKeePassXCLogin({ url, login, password, name = '', uuid = '' }, opts = {}) {
-  return requestNode('/api/keepassxc/save-login', {
-    method: 'POST',
-    json: { url, login, password, ...(name ? { name } : {}), ...(uuid ? { uuid } : {}) },
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function fetchKeePassXCEntries(opts = {}) {
-  return requestNode('/api/keepassxc/entries', { background: true, timeoutMs: 10000, ...opts });
-}
-
-export function fetchKeePassXCEntry(uuid, opts = {}) {
-  return requestNode('/api/keepassxc/entry', {
-    method: 'POST',
-    json: { uuid },
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function saveKeePassXCEntry(payload, opts = {}) {
-  return requestNode('/api/keepassxc/save-entry', {
-    method: 'POST',
-    json: payload,
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function deleteKeePassXCEntry(uuid, opts = {}) {
-  return requestNode('/api/keepassxc/delete-entry', {
-    method: 'POST',
-    json: { uuid },
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function saveKeePassXCApiKey({ keyName, secret, title = '' }, opts = {}) {
-  return requestNode('/api/keepassxc/api-keys', {
-    method: 'POST',
-    json: { key_name: keyName, secret, ...(title ? { title } : {}) },
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function importKeePassXCVault({ kdbxBase64, password, masterPassword = '' }, opts = {}) {
-  return requestNode('/api/keepassxc/import', {
-    method: 'POST',
-    json: {
-      kdbxBase64,
-      password,
-      ...(masterPassword ? { masterPassword } : {}),
-    },
-    timeoutMs: 60000,
-    ...opts,
-  });
-}
-
-export function browseKeePassXCFile(opts = {}) {
-  return requestNode('/api/keepassxc/browse-file', {
-    method: 'POST',
-    json: {},
-    timeoutMs: 120000,
-    ...opts,
-  });
-}
-
-export function openKeePassXCFile({ path, password, previousPassword = '' }, opts = {}) {
-  return requestNode('/api/keepassxc/open-file', {
-    method: 'POST',
-    json: { path, password, ...(previousPassword ? { previousPassword } : {}) },
-    timeoutMs: 60000,
-    ...opts,
-  });
-}
-
-export function exportKeePassXCVaultUrl(opts = {}) {
-  return nodeUrlFor('/api/keepassxc/export', opts);
-}
-
-export function fetchMatrixE2eeState(accountId, opts = {}) {
-  const qs = new URLSearchParams({ account_id: String(accountId || '').trim() }).toString();
-  return requestNode(`/api/social/matrix/e2ee?${qs}`, {
-    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
-    method: 'GET',
-    responseType: 'json',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function saveMatrixE2eeState(accountId, state, opts = {}) {
-  return requestNode('/api/social/matrix/e2ee', {
-    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
-    method: 'PUT',
-    json: { account_id: String(accountId || '').trim(), state },
-    responseType: 'json',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function deleteMatrixE2eeState(accountId, opts = {}) {
-  const qs = new URLSearchParams({ account_id: String(accountId || '').trim() }).toString();
-  return requestNode(`/api/social/matrix/e2ee?${qs}`, {
-    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
-    method: 'DELETE',
-    responseType: 'json',
-    timeoutMs: 10000,
-    ...opts,
-  });
-}
-
-export function refreshMatrixSocialSession(payload = {}, opts = {}) {
-  return requestNode('/api/social/matrix/refresh', {
-    nodeUrl: opts.nodeUrl || getSanctuaryNodeUrl() || 'http://127.0.0.1:5000',
-    method: 'POST',
-    json: payload,
-    responseType: 'json',
-    timeoutMs: 12000,
     ...opts,
   });
 }

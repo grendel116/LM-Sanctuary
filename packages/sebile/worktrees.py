@@ -583,9 +583,13 @@ def restore_workspace_checkpoint(
                     restored.extend(f"packages/oasis/plugins/staging.oesl/{p}" for p in s_rest)
                     removed.extend(f"packages/oasis/plugins/staging.oesl/{p}" for p in s_rem)
                     try:
-                        from oasis.routes.oasis import compile_world
+                        from shell.modules import shell_kernel
 
-                        compile_world()
+                        if not shell_kernel.list_manifests():
+                            shell_kernel.discover()
+                        compile_world = shell_kernel.get_capability("oasis.compile_world")
+                        if callable(compile_world):
+                            compile_world()
                     except Exception as comp_exc:
                         print(f"[Checkpoint] Oasis world.opak recompile after rollback failed: {comp_exc}", flush=True)
         else:

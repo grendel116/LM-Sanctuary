@@ -4,7 +4,7 @@ import {
   clearAllCachedProgramHistory,
   getCachedProgramHistory,
 } from '#shell/storage/kvStorage.js';
-import { isKeePassVaultMode } from '#fediverse/state/authStore.js';
+import { isKeePassVaultMode } from '#shell/state/vaultStore.js';
 import { createStore } from '#shell/state/store.js';
 import { connectionStore } from '#sanctuary/state/connection.js';
 import { getOutboxForSession } from '#sanctuary/state/outboxModel.js';

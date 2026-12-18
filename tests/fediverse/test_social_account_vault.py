@@ -84,6 +84,28 @@ def run_tests():
         assert len(loaded_mx) == 1
         assert loaded_mx[0]["meta"]["platform"] == "matrix"
         assert loaded_mx[0]["secrets"]["accessToken"] == mx_secret
+
+        # Stale client PUT must NEVER overwrite a newer server-rotated Matrix refresh token
+        server_ts = int(loaded_mx[0]["meta"]["updatedAt"])
+        rotated = social_vault.save_social_account(
+            mx_id,
+            {**loaded_mx[0]["meta"], "updatedAt": server_ts + 5000},
+            {"accessToken": "mdat_rotated_new", "refreshToken": "mref_rotated_new", "clientId": "cid_1"},
+        )
+        assert rotated["secrets"]["refreshToken"] == "mref_rotated_new"
+        stale_put = client.put(
+            f"/api/social/accounts/{mx_id}",
+            json={
+                "meta": {**loaded_mx[0]["meta"], "updatedAt": server_ts + 100},
+                "secrets": {"accessToken": mx_secret, "refreshToken": "mref_123"},
+            },
+        )
+        assert stale_put.status_code == 200
+        after_stale = client.get("/api/social/accounts").get_json()["accounts"][0]
+        assert after_stale["secrets"]["accessToken"] == "mdat_rotated_new"
+        assert after_stale["secrets"]["refreshToken"] == "mref_rotated_new"
+        assert after_stale["secrets"]["clientId"] == "cid_1"
+
         assert client.delete(f"/api/social/accounts/{mx_id}").status_code == 204
         print("SERVER_SOCIAL_ACCOUNT_VAULT_VERIFIED")
     finally:

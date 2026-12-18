@@ -285,14 +285,14 @@ def from_character_card(
     return _merge_program_overlay(pid, None, overlay)
 
 
-def _list_codex_program_entries() -> list[dict[str, Any]]:
-    from shell.codex import vault_store
+def _list_archive_program_entries() -> list[dict[str, Any]]:
+    from shell.archive import vault_store
     from shell.vault import social_vault
     from shell.vault.social_vault import VaultLockedError
 
     if (
-        getattr(vault_store.list_entries, "__module__", "") == "shell.codex.vault_store"
-        and not (social_vault.DATA_DIR / "codex.sqlite3").is_file()
+        getattr(vault_store.list_entries, "__module__", "") == "shell.archive.vault_store"
+        and not vault_store.db_exists()
     ):
         return []
     try:
@@ -302,7 +302,7 @@ def _list_codex_program_entries() -> list[dict[str, Any]]:
     return list(reversed(entries))
 
 
-def _codex_entry_overlay(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def _archive_entry_overlay(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     entry_id = str(entry.get("id") or "").strip()
     payload = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
     props = entry.get("properties") if isinstance(entry.get("properties"), Mapping) else {}
@@ -316,8 +316,8 @@ def _codex_entry_overlay(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any]]
         or str(sref.get("native_id") or "").strip()
     )
     if not pid and entry_id:
-        if entry_id.startswith("codex:program:"):
-            pid = entry_id[len("codex:program:") :].strip()
+        if entry_id.startswith("archive:program:"):
+            pid = entry_id[len("archive:program:") :].strip()
         elif entry_id.startswith("program:"):
             pid = entry_id[len("program:") :].strip()
         else:
@@ -414,9 +414,9 @@ def _find_program_markdown(udir: Path, bdir: Path, program_id: str) -> Path | No
     return None
 
 
-def _apply_codex_card_overlay(card: dict[str, Any], program_id: str) -> dict[str, Any]:
-    for entry in _list_codex_program_entries():
-        epid, overlay = _codex_entry_overlay(entry)
+def _apply_archive_card_overlay(card: dict[str, Any], program_id: str) -> dict[str, Any]:
+    for entry in _list_archive_program_entries():
+        epid, overlay = _archive_entry_overlay(entry)
         if epid != program_id:
             continue
         payload = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
@@ -467,7 +467,7 @@ def _apply_codex_card_overlay(card: dict[str, Any], program_id: str) -> dict[str
 
 
 def _load_card_data(program_id: str) -> dict:
-    """Load the program's character card (user JSON, markdown fallback, plus Codex overlay)."""
+    """Load the program's character card (user JSON, markdown fallback, plus Archive overlay)."""
     pid = str(program_id or "").strip()
     if not pid:
         return {}
@@ -497,16 +497,16 @@ def _load_card_data(program_id: str) -> dict:
                 "system_prompt": overlay.get("persona_prompt", ""),
             }
 
-    return _apply_codex_card_overlay(card, pid)
+    return _apply_archive_card_overlay(card, pid)
 
 
 def load_programs(
     *,
     builtin_dir: str | os.PathLike[str] | None = None,
     user_dir: str | os.PathLike[str] | None = None,
-    include_codex: bool = True,
+    include_archive: bool = True,
 ) -> dict[str, ProgramPayload]:
-    """Load Programs across BUILTIN_PROGRAMS_DIR < SANCTUARY_PROGRAMS_DIR < Codex (kind='program')."""
+    """Load Programs across BUILTIN_PROGRAMS_DIR < SANCTUARY_PROGRAMS_DIR < Archive (kind='program')."""
     programs: dict[str, ProgramPayload] = {}
     bdir = _resolve_builtin_programs_dir(builtin_dir)
     if bdir.is_dir():
@@ -567,9 +567,9 @@ def load_programs(
                 )
                 programs[pid] = _merge_program_overlay(pid, programs.get(pid), overlay)
 
-    if include_codex:
-        for entry in _list_codex_program_entries():
-            pid, overlay = _codex_entry_overlay(entry)
+    if include_archive:
+        for entry in _list_archive_program_entries():
+            pid, overlay = _archive_entry_overlay(entry)
             if pid:
                 programs[pid] = _merge_program_overlay(pid, programs.get(pid), overlay)
 
@@ -581,7 +581,7 @@ def load_program(
     *,
     builtin_dir: str | os.PathLike[str] | None = None,
     user_dir: str | os.PathLike[str] | None = None,
-    include_codex: bool = True,
+    include_archive: bool = True,
 ) -> ProgramPayload:
     """Resolve a single compiled ProgramPayload by id (or active program when omitted)."""
     if program_id is None or not str(program_id).strip():
@@ -594,7 +594,7 @@ def load_program(
         raise ValueError("program_id must be non-empty")
 
     programs = load_programs(
-        builtin_dir=builtin_dir, user_dir=user_dir, include_codex=include_codex
+        builtin_dir=builtin_dir, user_dir=user_dir, include_archive=include_archive
     )
     if pid in programs:
         return programs[pid]

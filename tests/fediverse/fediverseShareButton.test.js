@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installMockDom } from '#mocks/mockDom.js';
+import '#shell/kernel/bootstrapModules.js';
 import { buildMessageRow } from '#sanctuary/components/MessageRow.js';
 import { composeStore, resetCompose } from '#fediverse/state/composeStore.js';
 
