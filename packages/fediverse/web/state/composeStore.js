@@ -1,8 +1,4 @@
-import {
-  BLUESKY_MAX_GRAPHEMES,
-  MASTODON_MAX_CHARS,
-  THREADS_MAX_CHARS,
-} from '#shell/constants/endpoints.js';
+import { MASTODON_MAX_CHARS } from '#shell/constants/endpoints.js';
 import {
   deleteSanctuarySocialDraft,
   fetchSanctuarySocialDrafts,
@@ -34,8 +30,6 @@ function createInitialComposeState() {
     replyTo: null,
     targets: {
       fediverse: true,
-      bluesky: false,
-      threads: false,
     },
     submitting: false,
     error: null,
@@ -182,7 +176,7 @@ export function resetCompose() {
 /**
  * Populate the composer directly from a user-authored Sanctuary chat bubble.
  * Opens composeModal with raw draft text and any attached turn media.
- * @param {{ messageId?: string | null, text?: string, media?: Array<any>, targets?: Partial<{ fediverse: boolean, bluesky: boolean, threads: boolean }> }} [payload]
+ * @param {{ messageId?: string | null, text?: string, media?: Array<any>, targets?: Partial<{ fediverse: boolean }> }} [payload]
  */
 export function prefillFromUserBubble({
   messageId = null,
@@ -224,7 +218,6 @@ export function prefillReply(post) {
   const notifActor = post?._meta?.notification?.actor;
   const rawHandle = notifActor?.handle || post?.author?.handle || post?.author?.acct || '';
   const mentionPrefix = rawHandle ? `@${String(rawHandle).replace(/^@/, '')} ` : '';
-  const proto = post?.protocol || (post?.network === 'bluesky' ? 'bluesky' : post?.network === 'threads' ? 'threads' : 'mastodon');
   composeStore.set({
     isOpen: true,
     activeDraftId: null,
@@ -240,9 +233,7 @@ export function prefillReply(post) {
     dismissedLinkUrl: '',
     replyTo: post || null,
     targets: {
-      fediverse: proto === 'mastodon',
-      bluesky: proto === 'bluesky',
-      threads: proto === 'threads',
+      fediverse: true,
     },
     submitting: false,
     error: null,
@@ -598,7 +589,7 @@ const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter =
   : null;
 
 /**
- * Count Unicode graphemes accurately for Bluesky ATProto's 300-grapheme limit.
+ * Count Unicode graphemes accurately for compose text.
  * @param {string} str
  * @returns {number}
  */
@@ -616,30 +607,20 @@ export function countGraphemes(str) {
 }
 
 /**
- * Compute remaining character / grapheme budgets per target network plus the active tightest limit.
+ * Compute remaining character budget for the Fediverse composer.
  * @param {ReturnType<typeof composeStore.get>} [state]
- * @param {{ isBlueskyConnected?: boolean, isThreadsConnected?: boolean }} [authState]
- * @returns {{ fediverse: number, bluesky: number, threads: number, tightestLimit: number, tightestRemaining: number }}
+ * @returns {{ fediverse: number, tightestLimit: number, tightestRemaining: number }}
  */
-export function computeRemainingCounts(state = composeStore.get(), authState = null) {
+export function computeRemainingCounts(state = composeStore.get()) {
   const text = state.text || '';
   const cw = state.spoilerText || '';
   const textCodepoints = [...text].length;
   const cwCodepoints = [...cw].length;
-  const graphemes = countGraphemes(text);
 
   const fediverse = MASTODON_MAX_CHARS - (textCodepoints + cwCodepoints);
-  const bluesky = BLUESKY_MAX_GRAPHEMES - graphemes;
-  const threads = THREADS_MAX_CHARS - textCodepoints;
-  const bskyActive = Boolean(authState?.isBlueskyConnected);
-  const tightestLimit = bskyActive ? BLUESKY_MAX_GRAPHEMES : MASTODON_MAX_CHARS;
-  const tightestRemaining = bskyActive ? bluesky : Math.min(fediverse, authState?.isThreadsConnected ? threads : MASTODON_MAX_CHARS);
-
   return {
     fediverse,
-    bluesky,
-    threads,
-    tightestLimit,
-    tightestRemaining,
+    tightestLimit: MASTODON_MAX_CHARS,
+    tightestRemaining: fediverse,
   };
 }

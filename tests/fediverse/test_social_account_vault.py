@@ -33,11 +33,11 @@ def run_tests():
 
         assert client.get("/api/social/accounts").status_code == 200
 
-        account_id = "bluesky:did:plc:alice"
-        secret_token = "refresh_token_not_plaintext"
+        account_id = "fediverse:u_alice_1"
+        secret_token = "access_token_not_plaintext"
         record = {
-            "meta": {"id": account_id, "platform": "bluesky", "handle": "alice.test"},
-            "secrets": {"refreshJwt": secret_token},
+            "meta": {"id": account_id, "platform": "fediverse", "handle": "alice_secret@mastodon.test"},
+            "secrets": {"accessToken": secret_token},
         }
         saved = client.put(
             f"/api/social/accounts/{account_id}",
@@ -48,12 +48,12 @@ def run_tests():
 
         raw_db = (temp_dir / "accounts.sqlite3").read_bytes()
         assert secret_token.encode("utf-8") not in raw_db
-        assert b"alice.test" not in raw_db
+        assert b"alice_secret@mastodon.test" not in raw_db
         key_file = (temp_dir / "social_vault.key").read_bytes()
         assert key_file.startswith(b"DPAPI1:" if os.name == "nt" else b"RAW1:")
         loaded = client.get("/api/social/accounts")
         assert loaded.status_code == 200
-        assert loaded.get_json()["accounts"][0]["secrets"]["refreshJwt"] == secret_token
+        assert loaded.get_json()["accounts"][0]["secrets"]["accessToken"] == secret_token
 
         os.environ.pop("AUTH_USER", None)
         os.environ.pop("AUTH_PASS", None)
@@ -107,6 +107,32 @@ def run_tests():
         assert after_stale["secrets"]["clientId"] == "cid_1"
 
         assert client.delete(f"/api/social/accounts/{mx_id}").status_code == 204
+
+        # Legacy Threads & Bluesky rows are auto-purged on list, and saving them fails closed
+        cipher = social_vault._fernet()
+        for legacy_id, legacy_platform in (("threads:legacy_user", "threads"), ("bluesky:did:plc:legacy", "bluesky")):
+            with social_vault._connect() as conn:
+                conn.execute(
+                    "INSERT INTO social_accounts(account_id, platform, metadata_json, encrypted_secrets, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        legacy_id,
+                        legacy_platform,
+                        cipher.encrypt(f'{{"id":"{legacy_id}","platform":"{legacy_platform}","handle":"old"}}'.encode("utf-8")),
+                        cipher.encrypt(b'{"accessToken":"tok"}'),
+                        12345,
+                    ),
+                )
+                conn.commit()
+            assert social_vault.list_social_accounts() == []
+            with social_vault._connect() as conn:
+                row = conn.execute("SELECT 1 FROM social_accounts WHERE account_id = ?", (legacy_id,)).fetchone()
+                assert row is None
+            rejected = client.put(
+                f"/api/social/accounts/{legacy_id}",
+                json={"meta": {"id": legacy_id, "platform": legacy_platform, "handle": "old"}, "secrets": {"accessToken": "tok"}},
+            )
+            assert rejected.status_code == 400
+
         print("SERVER_SOCIAL_ACCOUNT_VAULT_VERIFIED")
     finally:
         social_vault.DATA_DIR = original_data_dir

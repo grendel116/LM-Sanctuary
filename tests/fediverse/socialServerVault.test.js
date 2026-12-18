@@ -13,6 +13,7 @@ import {
 } from '#fediverse/state/authStore.js';
 import { connectionStore, resetConnectionStoreForTests } from '#sanctuary/state/connection.js';
 import { resetMemoryStorageForTests, storeGet } from '#shell/storage/kvStorage.js';
+import { getLocalModeratedAccounts, kvGet, kvSet, saveLocalModeratedAccounts, saveVaultSecret } from '#shell/storage/nativeStore.js';
 
 test('Sanctuary server sync shares social accounts and token updates without app credentials', async () => {
   resetMemoryStorageForTests();
@@ -20,8 +21,8 @@ test('Sanctuary server sync shares social accounts and token updates without app
   resetConnectionStoreForTests();
 
   await upsertSocialAccount(
-    { id: 'bluesky:local', platform: 'bluesky', handle: 'local.test' },
-    { refreshJwt: 'local-refresh' }
+    { id: 'fediverse:local', platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'local@mastodon.social' },
+    { accessToken: 'local-access' }
   );
   connectionStore.set({
     mode: 'online',
@@ -30,16 +31,31 @@ test('Sanctuary server sync shares social accounts and token updates without app
   });
 
   const remoteRecord = {
-    meta: { id: 'threads:remote', platform: 'threads', handle: 'remote_user', updatedAt: 1 },
+    meta: { id: 'matrix:remote', platform: 'matrix', handle: '@remote:matrix.org', updatedAt: 1 },
     secrets: { accessToken: 'remote-access' },
+  };
+  const legacyThreadsRecord = {
+    meta: { id: 'threads:legacy', platform: 'threads', handle: 'legacy_threads', updatedAt: 1 },
+    secrets: { accessToken: 'legacy-threads-tok' },
+  };
+  const legacyBlueskyRecord = {
+    meta: { id: 'bluesky:legacy', platform: 'bluesky', handle: 'legacy.bsky.social', updatedAt: 1 },
+    secrets: { accessJwt: 'legacy-bsky-jwt' },
   };
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options = {}) => {
     const method = options.method || 'GET';
-    calls.push({ url: String(url), method, body: options.body ? JSON.parse(options.body) : null });
+    const urlStr = String(url);
+    if (urlStr.includes('/api/user_profiles/sync_mastodon')) {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    calls.push({ url: urlStr, method, body: options.body ? JSON.parse(options.body) : null });
     if (method === 'GET') {
-      return new Response(JSON.stringify({ accounts: [remoteRecord] }), {
+      return new Response(JSON.stringify({ accounts: [remoteRecord, legacyThreadsRecord, legacyBlueskyRecord] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -60,19 +76,19 @@ test('Sanctuary server sync shares social accounts and token updates without app
     assert.equal(await syncSocialAccountsWithServer(), true);
     assert.deepEqual(
       authStore.get().accounts.map((account) => account.id).sort(),
-      ['bluesky:local', 'threads:remote']
+      ['fediverse:local', 'matrix:remote']
     );
-    assert.equal((await getAccountCredentials('threads:remote')).accessToken, 'remote-access');
+    assert.equal((await getAccountCredentials('matrix:remote')).accessToken, 'remote-access');
     assert.equal(calls[1].method, 'PUT');
-    assert.equal(calls[1].body.secrets.refreshJwt, 'local-refresh');
+    assert.equal(calls[1].body.secrets.accessToken, 'local-access');
 
-    await updateAccountTokens('threads:remote', { accessToken: 'rotated-access' });
+    await updateAccountTokens('matrix:remote', { accessToken: 'rotated-access' });
     assert.equal(calls[2].method, 'PUT');
     assert.equal(calls[2].body.secrets.accessToken, 'rotated-access');
 
-    await removeSocialAccount('threads:remote');
+    await removeSocialAccount('matrix:remote');
     assert.equal(calls[3].method, 'DELETE');
-    assert.equal(await getAccountCredentials('threads:remote'), null);
+    assert.equal(await getAccountCredentials('matrix:remote'), null);
   } finally {
     globalThis.fetch = originalFetch;
     resetConnectionStoreForTests();
@@ -99,8 +115,8 @@ test('server-synced credentials stay memory-only and reload from the server with
   });
 
   let serverRecord = {
-    meta: { id: 'bluesky:remote-http', platform: 'bluesky', handle: 'remote.test', updatedAt: 1 },
-    secrets: { accessJwt: 'initial-token', refreshJwt: 'refresh-token' },
+    meta: { id: 'fediverse:remote-http', platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'remote@mastodon.social', updatedAt: 1 },
+    secrets: { accessToken: 'initial-token', clientSecret: 'cs-token' },
   };
   const methods = [];
   const originalFetch = globalThis.fetch;
@@ -125,16 +141,16 @@ test('server-synced credentials stay memory-only and reload from the server with
 
   try {
     assert.equal(await syncSocialAccountsWithServer(), true);
-    assert.equal((await getAccountCredentials('bluesky:remote-http')).accessJwt, 'initial-token');
-    assert.equal(await storeGet('social_vault', 'bluesky:remote-http'), null);
+    assert.equal((await getAccountCredentials('fediverse:remote-http')).accessToken, 'initial-token');
+    assert.equal(await storeGet('social_vault', 'fediverse:remote-http'), null);
 
-    await updateAccountTokens('bluesky:remote-http', { accessJwt: 'rotated-token' });
-    assert.equal(serverRecord.secrets.accessJwt, 'rotated-token');
+    await updateAccountTokens('fediverse:remote-http', { accessToken: 'rotated-token' });
+    assert.equal(serverRecord.secrets.accessToken, 'rotated-token');
 
     resetAuthStoreForTests();
     await hydrateAuthStore();
     assert.equal(await syncSocialAccountsWithServer(), true);
-    assert.equal((await getAccountCredentials('bluesky:remote-http')).accessJwt, 'rotated-token');
+    assert.equal((await getAccountCredentials('fediverse:remote-http')).accessToken, 'rotated-token');
     assert.deepEqual(methods, ['GET', 'PUT', 'GET']);
   } finally {
     globalThis.fetch = originalFetch;
@@ -154,10 +170,10 @@ test('social account deletions queue while the server is unavailable and replay 
   resetAuthStoreForTests();
   resetConnectionStoreForTests();
 
-  const accountId = 'bluesky:removed';
+  const accountId = 'fediverse:removed';
   await upsertSocialAccount(
-    { id: accountId, platform: 'bluesky', handle: 'removed.test' },
-    { refreshJwt: 'refresh-token' }
+    { id: accountId, platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'removed@mastodon.social' },
+    { accessToken: 'removed-token' }
   );
   connectionStore.set({
     mode: 'online',
@@ -199,6 +215,77 @@ test('social account deletions queue while the server is unavailable and replay 
     globalThis.fetch = originalFetch;
     resetConnectionStoreForTests();
     resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+  }
+});
+
+test('hydrateAuthStore silently purges legacy Threads and Bluesky accounts and secrets', async () => {
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetConnectionStoreForTests();
+
+  await kvSet('social_accounts_meta', [
+    { id: 'fediverse:keep', platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'keep@mastodon.social' },
+    { id: 'threads:legacy_1', platform: 'threads', handle: 'legacy_threads' },
+    { id: 'bluesky:legacy_1', platform: 'bluesky', handle: 'legacy.bsky.social' },
+  ]);
+  await kvSet('social_active_accounts', {
+    activeFediverseId: 'fediverse:keep',
+    activeBlueskyId: 'bluesky:legacy_1',
+    activeMatrixId: null,
+    activeThreadsId: 'threads:legacy_1',
+  });
+  await saveVaultSecret('threads:legacy_1', { accessToken: 'old_threads_tok' });
+  await saveVaultSecret('bluesky:legacy_1', { refreshJwt: 'old_bsky_ref' });
+  await saveVaultSecret('fediverse:keep', { accessToken: 'keep_tok' });
+
+  try {
+    await hydrateAuthStore();
+    const state = authStore.get();
+    assert.deepEqual(state.accounts.map((a) => a.id), ['fediverse:keep']);
+    assert.equal(await getAccountCredentials('threads:legacy_1'), null);
+    assert.equal(await getAccountCredentials('bluesky:legacy_1'), null);
+    assert.deepEqual(await getAccountCredentials('fediverse:keep'), { accessToken: 'keep_tok' });
+    const cleanedMeta = await kvGet('social_accounts_meta');
+    assert.deepEqual(cleanedMeta.map((a) => a.id), ['fediverse:keep']);
+  } finally {
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+  }
+});
+
+test('getLocalModeratedAccounts and saveLocalModeratedAccounts strip and auto-purge legacy Bluesky and Threads entries', async () => {
+  resetMemoryStorageForTests();
+  try {
+    await kvSet('local_moderated_accounts_v1', {
+      mutes: [
+        { id: 'm1', acct: 'keep@mastodon.social', protocol: 'mastodon', canonicalActor: 'mastodon:keep@mastodon.social' },
+        { id: 'did:plc:abc', acct: 'old.bsky.social', protocol: 'bluesky', canonicalActor: 'bluesky:old.bsky.social' },
+        { id: 'threads:123', acct: 'old_threads', protocol: 'threads', canonicalActor: 'threads:old_threads' },
+      ],
+      blocks: [
+        { id: 'b1', acct: 'blocked@fosstodon.org', protocol: 'mastodon', canonicalActor: 'mastodon:blocked@fosstodon.org' },
+        { id: 'did:plc:xyz', acct: 'blocked.bsky.social', protocol: 'mastodon', canonicalActor: 'mastodon:blocked.bsky.social' },
+      ],
+    });
+
+    const cleaned = await getLocalModeratedAccounts();
+    assert.deepEqual(cleaned.mutes.map((m) => m.acct), ['keep@mastodon.social']);
+    assert.deepEqual(cleaned.blocks.map((b) => b.acct), ['blocked@fosstodon.org']);
+
+    const persisted = await kvGet('local_moderated_accounts_v1');
+    assert.deepEqual(persisted.mutes.map((m) => m.acct), ['keep@mastodon.social']);
+    assert.deepEqual(persisted.blocks.map((b) => b.acct), ['blocked@fosstodon.org']);
+
+    const saved = await saveLocalModeratedAccounts({
+      mutes: [
+        { id: 'm2', acct: 'valid@hachyderm.io' },
+        { id: 'did:plc:new', acct: 'nope.bsky.social', protocol: 'bluesky' },
+      ],
+    });
+    assert.deepEqual(saved.mutes.map((m) => m.acct), ['valid@hachyderm.io']);
+  } finally {
     resetMemoryStorageForTests();
   }
 });

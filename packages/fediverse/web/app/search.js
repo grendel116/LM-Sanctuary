@@ -4,7 +4,6 @@ import { showConfirm } from '#shell/components/SanctuaryDialog.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import { applyKeywordFilters } from '#fediverse/core/schema/unifiedItem.js';
-import { normalizeBskyActorSummary, searchBskyActors } from '#fediverse/queries/bluesky.js';
 import { searchFediverse } from '#fediverse/queries/fediverse.js';
 import { getService } from '#shell/kernel/moduleRegistry.js';
 import { requestNode } from '#shell/queries/nodeTransport.js';
@@ -23,15 +22,15 @@ import {
   toggleFollowAuthor,
   toggleMuteAuthor,
 } from '#fediverse/queries/socialClient.js';
-import { authStore, getAuthenticatedAccount, updateAccountTokens } from '#fediverse/state/authStore.js';
+import { authStore, getAuthenticatedAccount } from '#fediverse/state/authStore.js';
 import { prefillReply } from '#fediverse/state/composeStore.js';
 import { applyPostInterestFeedback, feedStore, removePostAcrossStreams } from '#fediverse/state/feedStore.js';
 import { connectionStore } from '#shell/state/connectionStore.js';
 import { getCachedJournalsAndQuests } from '#shell/storage/nativeStore.js';
 
 /**
- * Search view: unified single-bar search across Mastodon accounts/hashtags/posts,
- * Bluesky actors/posts, and local Sanctuary Program journals.
+ * Search view: unified single-bar search across Mastodon accounts/hashtags/posts
+ * and local Sanctuary Program journals.
  */
 export function mountSearchScreen(containerEl, {
   onOpenPostThread,
@@ -99,7 +98,7 @@ export function mountSearchScreen(containerEl, {
       const localItems = [];
       const seenHandles = new Set();
 
-      const pushAccount = (acc, protoHint = '') => {
+      const pushAccount = (acc) => {
         if (localItems.length >= 3) return;
         const handle = stripLeadingAt(acc?.acct || acc?.handle || acc?.username || '');
         const name = String(acc?.displayName || acc?.name || acc?.username || handle || '').trim();
@@ -109,24 +108,23 @@ export function mountSearchScreen(containerEl, {
         const dedupeKey = (handle || name).toLowerCase();
         if (seenHandles.has(dedupeKey)) return;
         seenHandles.add(dedupeKey);
-        const isBsky = protoHint === 'bluesky' || acc?.platform === 'bluesky' || acc?.protocol === 'bluesky' || acc?.network === 'bluesky';
         localItems.push({
           kind: 'account',
           label: name || `@${handle}`,
-          sublabel: `@${handle || name} · ${isBsky ? 'Bluesky' : 'Mastodon'}`,
+          sublabel: `@${handle || name} · Mastodon`,
           value: `@${handle || name}`,
-          account: { ...acc, protocol: isBsky ? 'bluesky' : 'mastodon' },
+          account: { ...acc, protocol: 'mastodon' },
         });
       };
 
       for (const acc of authStore.get().accounts || []) {
-        pushAccount(acc, acc?.platform);
+        pushAccount(acc);
       }
       const streams = feedStore.get().streams || {};
       for (const sName of ['feed', 'following', 'photos', 'video']) {
         for (const item of streams[sName]?.items || []) {
           if (localItems.length >= 3) break;
-          if (item?.author) pushAccount(item.author, item.network);
+          if (item?.author) pushAccount(item.author);
         }
       }
 
@@ -153,70 +151,38 @@ export function mountSearchScreen(containerEl, {
     fetchRemoteSuggestions: async (rawQ) => {
       const q = String(rawQ || '').trim();
       if (q.length < 2) return [];
-      const cleanActor = stripLeadingAt(q);
-      const [bskyAuth, fediAuth] = await Promise.all([
-        getAuthenticatedAccount('bluesky').catch(() => null),
-        getAuthenticatedAccount('fediverse').catch(() => null),
-      ]);
-      const bskyOpts = bskyAuth?.meta?.serviceUrl && bskyAuth?.secrets?.accessJwt
-        ? {
-            serviceUrl: bskyAuth.meta.serviceUrl,
-            accessJwt: bskyAuth.secrets.accessJwt,
-            refreshJwt: bskyAuth.secrets.refreshJwt,
-            onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
-          }
-        : {};
-      const [bskyRes, fediRes] = await Promise.allSettled([
-        cleanActor ? searchBskyActors({ ...bskyOpts, query: cleanActor, limit: 5 }) : Promise.resolve({ actors: [] }),
-        fediAuth?.secrets?.accessToken
-          ? searchFediverse({
-              instanceUrl: fediAuth.meta.instanceUrl || 'https://mastodon.social',
-              accessToken: fediAuth.secrets.accessToken,
-              query: q,
-              resolve: false,
-              limit: 5,
-              timeoutMs: 3500,
-            })
-          : Promise.resolve({ accounts: [], hashtags: [] }),
-      ]);
+      const fediAuth = await getAuthenticatedAccount('fediverse').catch(() => null);
+      if (!fediAuth?.secrets?.accessToken) return [];
+      const fediVal = await searchFediverse({
+        instanceUrl: fediAuth.meta.instanceUrl || 'https://mastodon.social',
+        accessToken: fediAuth.secrets.accessToken,
+        query: q,
+        resolve: false,
+        limit: 5,
+        timeoutMs: 3500,
+      }).catch(() => ({ accounts: [], hashtags: [] }));
 
       const items = [];
-      if (fediRes.status === 'fulfilled') {
-        for (const acc of (fediRes.value?.accounts || []).slice(0, 3)) {
-          const handle = stripLeadingAt(acc?.acct || acc?.handle || '');
-          if (!handle) continue;
-          items.push({
-            kind: 'account',
-            label: acc.displayName || acc.name || acc.username || handle,
-            sublabel: `@${handle} · Mastodon`,
-            value: `@${handle}`,
-            account: { ...acc, protocol: 'mastodon', network: 'fediverse' },
-          });
-        }
-        for (const tag of (fediRes.value?.hashtags || []).slice(0, 2)) {
-          const name = stripLeadingHash(tag?.name || tag || '');
-          if (!name) continue;
-          items.push({
-            kind: 'hashtag',
-            label: `#${name}`,
-            sublabel: 'Hashtag',
-            value: `#${name}`,
-          });
-        }
+      for (const acc of (fediVal?.accounts || []).slice(0, 3)) {
+        const handle = stripLeadingAt(acc?.acct || acc?.handle || '');
+        if (!handle) continue;
+        items.push({
+          kind: 'account',
+          label: acc.displayName || acc.name || acc.username || handle,
+          sublabel: `@${handle} · Mastodon`,
+          value: `@${handle}`,
+          account: { ...acc, protocol: 'mastodon', network: 'fediverse' },
+        });
       }
-      if (bskyRes.status === 'fulfilled') {
-        for (const rawActor of (bskyRes.value?.actors || []).slice(0, 4)) {
-          const acc = normalizeBskyActorSummary(rawActor);
-          const handle = stripLeadingAt(acc?.acct || acc?.handle || '');
-          if (!handle) continue;
-          items.push({
-            kind: 'account',
-            label: acc.displayName || acc.username || handle,
-            sublabel: `@${handle} · Bluesky`,
-            value: `@${handle}`,
-            account: { ...acc, protocol: 'bluesky', network: 'bluesky' },
-          });
-        }
+      for (const tag of (fediVal?.hashtags || []).slice(0, 2)) {
+        const name = stripLeadingHash(tag?.name || tag || '');
+        if (!name) continue;
+        items.push({
+          kind: 'hashtag',
+          label: `#${name}`,
+          sublabel: 'Hashtag',
+          value: `#${name}`,
+        });
       }
       return items;
     },
@@ -224,15 +190,14 @@ export function mountSearchScreen(containerEl, {
     onSelect: (item) => {
       if (item.kind === 'account' && item.account && onSelectAuthor) {
         const acc = item.account;
-        const isBsky = acc.protocol === 'bluesky' || acc.network === 'bluesky';
         onSelectAuthor({
-          id: acc.id || acc.did || '',
+          id: acc.id || '',
           name: acc.displayName || acc.name || acc.username || acc.acct || acc.handle || '',
           handle: acc.acct || acc.handle || acc.username || '',
           avatar_url: acc.avatar || acc.avatar_url || '',
           url: acc.url || '',
-          protocol: isBsky ? 'bluesky' : 'mastodon',
-          network: acc.network || (isBsky ? 'bluesky' : 'fediverse'),
+          protocol: 'mastodon',
+          network: acc.network || 'fediverse',
           viewer: acc.viewer || null,
         });
         return;
@@ -261,7 +226,7 @@ export function mountSearchScreen(containerEl, {
     if (destroyed) return;
     const epoch = ++searchEpoch;
     results = { accounts: [], posts: [], hashtags: [], journals: [], error: '' };
-    resultsEl.replaceChildren(createLoadingState('Searching Mastodon, Bluesky & journals…'));
+    resultsEl.replaceChildren(createLoadingState('Searching Mastodon & journals…'));
 
     try {
       const conn = connectionStore.get();
@@ -317,7 +282,7 @@ export function mountSearchScreen(containerEl, {
     if (!lastQuery) {
       const hint = doc.createElement('p');
       hint.className = 'empty-state';
-      hint.textContent = 'Search @user@instance, Bluesky handles, #tags, or Program journals.';
+      hint.textContent = 'Search @user@instance, #tags, or Program journals.';
       resultsEl.appendChild(hint);
       return;
     }
@@ -352,9 +317,7 @@ export function mountSearchScreen(containerEl, {
       h2.textContent = 'Accounts';
       box.appendChild(h2);
       const hasMastodon = authStore.get().isMastodonConnected;
-      const hasBluesky = authStore.get().isBlueskyConnected;
       for (const acc of results.accounts) {
-        const isBsky = acc.network === 'bluesky' || acc.protocol === 'bluesky';
         const card = doc.createElement('div');
         card.className = 'search-account-row';
         const img = doc.createElement('img');
@@ -373,7 +336,7 @@ export function mountSearchScreen(containerEl, {
         name.textContent = acc.displayName || acc.username || acc.acct || '';
         const protoBadge = doc.createElement('span');
         protoBadge.className = 'post-protocol-badge';
-        protoBadge.textContent = isBsky ? 'Bluesky' : 'Mastodon';
+        protoBadge.textContent = 'Mastodon';
         titleRow.append(name, protoBadge);
 
         const acct = doc.createElement('span');
@@ -388,18 +351,15 @@ export function mountSearchScreen(containerEl, {
             handle: acc.acct || acc.username,
             avatar_url: acc.avatar || '',
             url: acc.url || '',
-            protocol: isBsky ? 'bluesky' : 'mastodon',
-            network: acc.network || (isBsky ? 'bluesky' : 'fediverse'),
+            protocol: 'mastodon',
+            network: acc.network || 'fediverse',
             viewer: acc.viewer || null,
           });
         });
         card.append(img, metaBtn);
-        const canFollow = (isBsky ? hasBluesky : hasMastodon) && acc.id;
+        const canFollow = hasMastodon && acc.id;
         if (canFollow) {
-          let isFollowing = isBsky
-            ? Boolean(acc.viewer?.following)
-            : Boolean(acc.relationship?.following);
-          let followUri = acc.viewer?.following || null;
+          let isFollowing = Boolean(acc.relationship?.following);
           const fBtn = doc.createElement('button');
           fBtn.type = 'button';
           fBtn.className = isFollowing
@@ -410,11 +370,9 @@ export function mountSearchScreen(containerEl, {
             fBtn.disabled = true;
             try {
               const rel = await toggleFollowAuthor(acc.id, isFollowing, {
-                protocol: isBsky ? 'bluesky' : 'mastodon',
-                followUri,
+                protocol: 'mastodon',
               });
               isFollowing = Boolean(rel?.following ?? !isFollowing);
-              if (rel && 'followUri' in rel) followUri = rel.followUri || null;
               fBtn.textContent = isFollowing ? 'Following' : 'Follow';
               fBtn.className = isFollowing
                 ? 'edit-btn search-account-follow-btn is-following'

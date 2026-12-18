@@ -20,7 +20,7 @@ export class FetchError extends Error {
   }
 }
 
-/** User-facing error text that names the failing server, e.g. "MethodNotImplemented (HTTP 501 from bsky.social/xrpc/chat.bsky.convo.getConvoForMembers)". */
+/** User-facing error text that names the failing server, e.g. "MethodNotImplemented (HTTP 501 from mastodon.social/api/v1/statuses)". */
 export function describeFetchError(err, fallback = 'Request failed.') {
   const base = err?.message || fallback;
   if (!(err instanceof FetchError) || !err.status || !err.url) return base;

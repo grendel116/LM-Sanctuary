@@ -6,7 +6,7 @@ import {
 import { kvGet, kvSet } from '#shell/storage/nativeStore.js';
 
 const LEDGER_KV_KEY = 'post_metrics_ledger_v2';
-const NETWORKS = ['mastodon', 'bluesky', 'threads'];
+const NETWORKS = ['mastodon'];
 const MAX_ENTRIES = 1500;
 const PERSIST_DEBOUNCE_MS = 150;
 
@@ -88,10 +88,6 @@ export function networkKeysOf(item) {
     || meta.mastodon?.statusId
     || (item.protocol === 'mastodon' && item.id ? String(item.id).replace(/^mastodon:/, '') : '');
   if (mastoId) keys.mastodon = `mastodon:${String(mastoId)}`;
-  const rawBsky = linked.blueskyUri || meta.bluesky?.uri || '';
-  if (rawBsky) keys.bluesky = `bluesky:${normalizeNativeUri(rawBsky) || String(rawBsky)}`;
-  const threadsId = linked.threadsPostId || meta.threads?.postId || '';
-  if (threadsId) keys.threads = `threads:${String(threadsId)}`;
   return keys;
 }
 

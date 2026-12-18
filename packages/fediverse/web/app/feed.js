@@ -21,7 +21,6 @@ import {
   isUnifiedItemModerated,
   resolveContextualStreamItems,
 } from '#fediverse/core/schema/unifiedItem.js';
-import { getBskyTimeline } from '#fediverse/queries/bluesky.js';
 import { harvestSanctuaryFeed, syncOwnViewerActivity } from '#fediverse/queries/feedHarvester.js';
 import { formatApiErrorMessage } from '#shell/queries/fetch/fetchWrapper.js';
 import { getTimeline, searchFediverse, toggleBookmark } from '#fediverse/queries/fediverse.js';
@@ -47,7 +46,7 @@ import {
   toggleMuteAuthor,
 } from '#fediverse/queries/socialClient.js';
 import { removeActivityByActor } from '#fediverse/state/activityStore.js';
-import { authStore, getAuthenticatedAccount, updateAccountTokens } from '#fediverse/state/authStore.js';
+import { authStore, getAuthenticatedAccount } from '#fediverse/state/authStore.js';
 import { openCompose, prefillReply } from '#fediverse/state/composeStore.js';
 import {
   appendStreamItems,
@@ -91,12 +90,12 @@ const DISCOVERY_STREAMS = new Set(['feed', 'photos', 'video', 'visual']);
 const ALLOWED_STREAMS = new Set(STREAM_TABS.map(([id]) => id));
 
 function hasAnySocialAccount(authState) {
-  return (authState?.accounts || []).some((a) => a.platform === 'fediverse' || a.platform === 'bluesky');
+  return (authState?.accounts || []).some((a) => a.platform === 'fediverse');
 }
 
 function getSocialIdsSig(authState) {
   return (authState?.accounts || [])
-    .filter((a) => a.platform === 'fediverse' || a.platform === 'mastodon' || a.platform === 'bluesky')
+    .filter((a) => a.platform === 'fediverse' || a.platform === 'mastodon')
     .map((a) => `${a.platform}:${a.id}`)
     .sort()
     .join('|');
@@ -114,13 +113,11 @@ function getRetrySig(authState) {
     .join('|');
 }
 
-function computePostStructureSig(post, showSanctuary, hasMasto, hasBsky = false, hasThreads = false, retrySig = '', manifestSig = '', streamVariant = 'default') {
+function computePostStructureSig(post, showSanctuary, hasMasto, retrySig = '', manifestSig = '', streamVariant = 'default') {
   const key = String(post?.id || post?.key || '');
   const m = post?._meta?.mastodon || {};
-  const b = post?._meta?.bluesky || {};
   const attUrls = Array.isArray(post?.attachments) ? post.attachments.map((a) => a?.url || '').join(',') : '';
   const quoteKey = post?._meta?.quotePost?.id || post?._meta?.quotePost?.url || (post?._meta?.quotePost?.unavailable ? 'unavail' : '');
-  const bskyLabels = Array.isArray(b.labels) ? b.labels.join(',') : '';
   return [
     streamVariant,
     key,
@@ -128,19 +125,16 @@ function computePostStructureSig(post, showSanctuary, hasMasto, hasBsky = false,
     post?.language || '',
     m.spoilerText || post?.spoilerText || '',
     Boolean(m.sensitive),
-    bskyLabels,
     post?._meta?.linkCard?.url || post?.linkCard?.url || '',
     attUrls,
     quoteKey,
     post?._meta?.replyContext?.id || '',
     Boolean(m.pinned),
-    m.rebloggedBy?.handle || b.rebloggedBy?.handle || '',
+    m.rebloggedBy?.handle || '',
     Array.isArray(post?._meta?.boosters) ? post._meta.boosters.length : 0,
     Number(post?._meta?.peerVouches || 0),
     Boolean(showSanctuary),
     Boolean(hasMasto),
-    Boolean(hasBsky),
-    Boolean(hasThreads),
     retrySig,
     manifestSig,
   ].join('\u001f');
@@ -148,23 +142,19 @@ function computePostStructureSig(post, showSanctuary, hasMasto, hasBsky = false,
 
 function computePostReactionSig(post) {
   const m = post?._meta?.mastodon || {};
-  const b = post?._meta?.bluesky || {};
   const linked = post?._meta?.linkedIds || {};
   const metrics = post?.metrics || {};
   return [
     metrics.likes ?? 0,
     metrics.replies ?? 0,
     metrics.reposts ?? 0,
-    Boolean(m.favourited || b.likeUri || post?.viewerState?.favourited),
-    Boolean(post?._meta?.viewerReplied || m.replied || b.replied || post?.viewerState?.replied),
-    Boolean(m.reblogged || b.repostUri || post?.viewerState?.reblogged),
+    Boolean(m.favourited || post?.viewerState?.favourited),
+    Boolean(post?._meta?.viewerReplied || m.replied || post?.viewerState?.replied),
+    Boolean(m.reblogged || post?.viewerState?.reblogged),
     Boolean(m.bookmarked || post?.viewerState?.bookmarked),
-    Boolean(b.replyDisabled),
     String(m.visibility || 'public'),
     post?._meta?.feedFeedback || '',
     linked.mastodonStatusId || m.statusId || '',
-    linked.blueskyUri || b.uri || '',
-    linked.threadsPostId || post?._meta?.threads?.postId || '',
     Boolean(authStore.get()?.vaultLocked),
     JSON.stringify(post?._meta?.metricsBreakdown || null),
   ].join('\u001f');
@@ -200,22 +190,13 @@ function buildOptimisticReactionPost(cur, kind, nextActive) {
     nextMetrics[metricKey] = Math.max(0, Number(nextMetrics[metricKey] || 0) + delta);
   }
   const nextMeta = { ...(cur?._meta || {}) };
-  if (proto === 'bluesky') {
-    const prevBsky = cur?._meta?.bluesky || {};
-    nextMeta.bluesky = {
-      ...prevBsky,
-      ...(kind === 'like' ? { likeUri: nextActive ? (prevBsky.likeUri || 'optimistic:like') : null } : {}),
-      ...(kind === 'repost' ? { repostUri: nextActive ? (prevBsky.repostUri || 'optimistic:repost') : null } : {}),
-    };
-  } else {
-    const prevProtoMeta = cur?._meta?.[proto] || {};
-    nextMeta[proto] = {
-      ...prevProtoMeta,
-      ...(kind === 'like' ? { favourited: nextActive } : {}),
-      ...(kind === 'repost' ? { reblogged: nextActive } : {}),
-      ...(kind === 'bookmark' ? { bookmarked: nextActive } : {}),
-    };
-  }
+  const prevProtoMeta = cur?._meta?.[proto] || {};
+  nextMeta[proto] = {
+    ...prevProtoMeta,
+    ...(kind === 'like' ? { favourited: nextActive } : {}),
+    ...(kind === 'repost' ? { reblogged: nextActive } : {}),
+    ...(kind === 'bookmark' ? { bookmarked: nextActive } : {}),
+  };
   if (metricKey && cur?._meta?.metricsBreakdown?.[proto] && typeof cur._meta.metricsBreakdown[proto] === 'object') {
     const prevProtoBd = cur._meta.metricsBreakdown[proto];
     nextMeta.metricsBreakdown = {
@@ -250,7 +231,7 @@ function scheduleMetricsEnrichment(items, isStale, streamName = null) {
 
 /**
  * Center column Home view: clean two-tab chronological discovery (`Feed` | `Following`)
- * combining Mastodon & Bluesky posts with infinite scroll and keyed DOM stability.
+ * for Mastodon posts with infinite scroll and keyed DOM stability.
  */
 export function mountFeedScreen(containerEl, {
   onOpenPostThread,
@@ -687,7 +668,7 @@ export function mountFeedScreen(containerEl, {
     const lockKey = `like:${postKey}`;
     if (!postKey || pendingReactions.has(lockKey)) return;
     pendingReactions.add(lockKey);
-    const wasLiked = Boolean(cur?._meta?.mastodon?.favourited || cur?._meta?.bluesky?.likeUri || cur?.viewerState?.favourited);
+    const wasLiked = Boolean(cur?._meta?.mastodon?.favourited || cur?.viewerState?.favourited);
     const optimistic = buildOptimisticReactionPost(cur, 'like', !wasLiked);
     mutatePostAcrossStreams(postKey, () => optimistic);
     try {
@@ -717,7 +698,7 @@ export function mountFeedScreen(containerEl, {
     const lockKey = `repost:${postKey}`;
     if (!postKey || pendingReactions.has(lockKey)) return;
     pendingReactions.add(lockKey);
-    const wasReposted = Boolean(cur?._meta?.mastodon?.reblogged || cur?._meta?.bluesky?.repostUri || cur?.viewerState?.reblogged);
+    const wasReposted = Boolean(cur?._meta?.mastodon?.reblogged || cur?.viewerState?.reblogged);
     const optimistic = buildOptimisticReactionPost(cur, 'repost', !wasReposted);
     mutatePostAcrossStreams(postKey, () => optimistic);
     try {
@@ -1056,22 +1037,18 @@ export function mountFeedScreen(containerEl, {
     }
 
     try {
-      const [fediAuth, bskyAuth, threadsAuth] = await Promise.all([
-        getAuthenticatedAccount('fediverse'),
-        getAuthenticatedAccount('bluesky'),
-        DISCOVERY_STREAMS.has(streamName) ? getAuthenticatedAccount('threads') : Promise.resolve(null),
-      ]);
+      const fediAuth = await getAuthenticatedAccount('fediverse');
       if (destroyed || epoch !== requestEpoch) return;
 
-      const curFilterAccSig = `${fediAuth?.meta?.id || ''}|${bskyAuth?.meta?.id || ''}`;
+      const curFilterAccSig = `${fediAuth?.meta?.id || ''}`;
       if (!append && curFilterAccSig !== syncedFilterAccountsSig) {
         await fetchKeywordFilters().catch(() => {});
         syncedFilterAccountsSig = curFilterAccSig;
         if (destroyed || epoch !== requestEpoch) return;
       }
 
-      if (!append && streamName === 'following' && (fediAuth || bskyAuth)) {
-        void syncOwnViewerActivity({ fediAuth, bskyAuth })
+      if (!append && streamName === 'following' && fediAuth) {
+        void syncOwnViewerActivity({ fediAuth })
           .then((entries) => {
             if (!destroyed && Array.isArray(entries) && entries.length > 0) {
               mergeDiscoveredViewerInteractions(entries);
@@ -1083,14 +1060,13 @@ export function mountFeedScreen(containerEl, {
       const curCursor = feedStore.get().streams[streamName]?.nextCursor || {};
 
       if (streamName === 'following') {
-        if (!fediAuth && !bskyAuth) {
+        if (!fediAuth) {
           if (!append) setStreamItems('following', [], null);
           return;
         }
 
         const wantFedi = Boolean(fediAuth) && (!append || Boolean(curCursor.fedi));
-        const wantBsky = Boolean(bskyAuth && !selectedListId) && (!append || Boolean(curCursor.bsky));
-        if (append && !wantFedi && !wantBsky) {
+        if (append && !wantFedi) {
           appendStreamItems('following', [], null);
           return;
         }
@@ -1117,31 +1093,12 @@ export function mountFeedScreen(containerEl, {
             void fetchLists().then((lists) => { if (!destroyed) setUserLists(lists); }).catch(() => {});
           }
         }
-        if (wantBsky) {
-          tasks.push(
-            getBskyTimeline({
-              serviceUrl: bskyAuth.meta.serviceUrl,
-              accessJwt: bskyAuth.secrets.accessJwt,
-              refreshJwt: bskyAuth.secrets.refreshJwt,
-              onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
-              cursor: append ? (curCursor.bsky || '') : '',
-              limit: 50,
-              ...(forceRefresh && !append ? { cache: 'no-store' } : {}),
-            })
-              .then((r) => ({ source: 'bsky', items: r.items, nextBsky: r.nextCursor }))
-              .catch((err) => {
-                err._source = 'bsky';
-                throw err;
-              })
-          );
-        }
 
         const settled = await Promise.allSettled(tasks);
         if (destroyed || epoch !== requestEpoch) return;
 
         const combinedItems = [];
         let nextFedi = null;
-        let nextBsky = null;
         let anySucceeded = false;
         let firstError = '';
 
@@ -1150,11 +1107,9 @@ export function mountFeedScreen(containerEl, {
             anySucceeded = true;
             combinedItems.push(...(res.value.items || []));
             if (res.value.source === 'fedi') nextFedi = res.value.nextFedi || null;
-            if (res.value.source === 'bsky') nextBsky = res.value.nextBsky || null;
           } else {
             if (!firstError) firstError = res.reason?.message || 'Unable to load Following stream.';
             if (append && res.reason?._source === 'fedi' && curCursor.fedi) nextFedi = curCursor.fedi;
-            if (append && res.reason?._source === 'bsky' && curCursor.bsky) nextBsky = curCursor.bsky;
           }
         }
 
@@ -1175,7 +1130,7 @@ export function mountFeedScreen(containerEl, {
           return;
         }
 
-        const nextCursor = (nextFedi || nextBsky) ? { fedi: nextFedi, bsky: nextBsky } : null;
+        const nextCursor = nextFedi ? { fedi: nextFedi } : null;
         if (append) appendStreamItems('following', combinedItems, nextCursor);
         else {
           warmHydratedStreams.delete('following');
@@ -1186,7 +1141,7 @@ export function mountFeedScreen(containerEl, {
         return;
       }
 
-      // Discovery streams ('feed', 'photos', 'video'): Unmediated Jetstream + FediDB + RankingManifest
+      // Discovery streams ('feed', 'photos', 'video'): FediDB + RankingManifest
       const latestState = feedStore.get();
       lastHarvestSourceSig = computeHarvestSourceSig(latestState.tuning);
       const discoveryMode = streamName === 'photos' || streamName === 'video' || streamName === 'visual'
@@ -1195,8 +1150,6 @@ export function mountFeedScreen(containerEl, {
       const prevCount = append ? (feedStore.get().streams[streamName]?.items?.length || 0) : 0;
       const harvestOpts = {
         fediAuth,
-        bskyAuth,
-        threadsAuth,
         tuning: latestState.tuning,
         manifest: latestState.rankingManifest,
         discoveryMode,
@@ -1340,9 +1293,9 @@ export function mountFeedScreen(containerEl, {
     }
   }
 
-  function buildCardForPost(key, initialPost, showSanctuary, hasMasto, hasBsky, hasThreads, streamVariant = 'default', slideIdx = 0) {
+  function buildCardForPost(key, initialPost, showSanctuary, hasMasto, streamVariant = 'default', slideIdx = 0) {
     const getLivePost = () => cardCache.get(key)?.post || initialPost;
-    const postProto = initialPost?.protocol || (initialPost?.network === 'bluesky' ? 'bluesky' : initialPost?.network === 'threads' ? 'threads' : 'mastodon');
+    const postProto = initialPost?.protocol || 'mastodon';
     const canModerateProto = Boolean(initialPost?.author?.id || initialPost?.author?.handle);
     const commonHandlers = {
       onReply: () => {
@@ -1374,7 +1327,7 @@ export function mountFeedScreen(containerEl, {
             onSelectAuthor(author, p);
           }
         : undefined,
-      onEditPost: ((hasMasto && postProto === 'mastodon') || (authStore.get().isBlueskyConnected && postProto === 'bluesky')) ? () => {
+      onEditPost: (hasMasto && postProto === 'mastodon') ? () => {
         const p = getLivePost();
         openEditPostDialog(p, {
           onSaved: (updated) => mutatePostAcrossStreams(
@@ -1388,8 +1341,6 @@ export function mountFeedScreen(containerEl, {
         const linked = p._meta?.linkedIds || {};
         const targets = [
           p.protocol === 'mastodon' || linked.mastodonStatusId ? 'Mastodon' : '',
-          linked.blueskyUri || p.protocol === 'bluesky' ? 'Bluesky' : '',
-          linked.threadsPostId || p.protocol === 'threads' ? 'Threads' : '',
         ].filter(Boolean);
         showConfirm(
           'Delete Post',
@@ -1608,7 +1559,7 @@ export function mountFeedScreen(containerEl, {
     return applyKeywordFilters(contextualized, state.filters || [], state.moderatedActors || []);
   }
 
-  function reconcilePostList(visibleItems, { streamName = 'feed', showSanctuary, hasMasto, hasBsky, hasThreads = false, retrySig = '', manifestSig = '', isLoading, errorMsg }) {
+  function reconcilePostList(visibleItems, { streamName = 'feed', showSanctuary, hasMasto, retrySig = '', manifestSig = '', isLoading, errorMsg }) {
     if (visibleItems.length === 0) {
       clearCardCache();
       if (errorMsg) {
@@ -1660,13 +1611,13 @@ export function mountFeedScreen(containerEl, {
     const prevActiveKey = activeLoopsSlide?.dataset?.postKey || activeLoopsSlide?.dataset?.postId || '';
     for (let idx = 0; idx < keyedEntries.length; idx += 1) {
       const { post, key } = keyedEntries[idx];
-      const structSig = computePostStructureSig(post, showSanctuary, hasMasto, hasBsky, hasThreads, retrySig, manifestSig, streamVariant);
+      const structSig = computePostStructureSig(post, showSanctuary, hasMasto, retrySig, manifestSig, streamVariant);
       const reactSig = computePostReactionSig(post);
       const existing = cardCache.get(key);
       let cardEl = existing?.card || null;
       if (!existing || existing.structSig !== structSig) {
         if (existing?.card) unobserveCardLoops(existing.card);
-        const nextCard = buildCardForPost(key, post, showSanctuary, hasMasto, hasBsky, hasThreads, streamVariant, idx);
+        const nextCard = buildCardForPost(key, post, showSanctuary, hasMasto, streamVariant, idx);
         if (existing?.card && existing.card.parentNode === listEl) {
           listEl.replaceChild(nextCard, existing.card);
         }
@@ -1793,8 +1744,6 @@ export function mountFeedScreen(containerEl, {
     }
 
     const hasMasto = authState.accounts.some((a) => a.platform === 'fediverse');
-    const hasBsky = authState.accounts.some((a) => a.platform === 'bluesky');
-    const hasThreads = authState.accounts.some((a) => a.platform === 'threads');
     listFilterBar.hidden = !(streamName === 'following' && hasMasto);
     if (!listFilterBar.hidden) {
       const curLists = state.lists || [];
@@ -1824,7 +1773,7 @@ export function mountFeedScreen(containerEl, {
       box.className = 'empty-state';
       const p = doc.createElement('p');
       p.style.margin = '0 0 14px';
-      p.textContent = 'Connect Mastodon or Bluesky under Profile → Accounts & Bridges to see people you follow.';
+      p.textContent = 'Connect Mastodon under Settings → Accounts to see people you follow.';
       const connectBtn = doc.createElement('button');
       connectBtn.type = 'button';
       connectBtn.className = 'btn-sleek-pill following-connect-btn';
@@ -1851,8 +1800,6 @@ export function mountFeedScreen(containerEl, {
       streamName,
       showSanctuary,
       hasMasto,
-      hasBsky,
-      hasThreads,
       retrySig: getRetrySig(authState),
       manifestSig,
       isLoading: isHashtagView ? hashtagLoading : Boolean(state.loading),

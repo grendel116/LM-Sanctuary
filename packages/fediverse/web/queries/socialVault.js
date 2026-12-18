@@ -133,38 +133,6 @@ export function deleteSanctuaryLinkedPost(canonicalId, opts = {}) {
   });
 }
 
-export async function requestThreadsProxy({ url, method = 'GET', body = '', timeoutMs = 45000 } = {}) {
-  if (connectionStore.get().mode !== 'online') return null;
-  try {
-    return await requestNode('/api/social/threads-proxy', {
-      method: 'POST',
-      json: { url, method, body },
-      timeoutMs,
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function requestThreadsInsightsBatch({ postIds = [], accessToken = '', timeoutMs = 15000 } = {}) {
-  if (connectionStore.get().mode !== 'online') return null;
-  const ids = Array.isArray(postIds) ? postIds.filter(Boolean) : [];
-  if (ids.length === 0 || !accessToken) return null;
-  try {
-    const res = await requestNode('/api/social/threads-insights-batch', {
-      method: 'POST',
-      json: { postIds: ids, accessToken },
-      timeoutMs,
-    });
-    if (res && typeof res.results === 'object' && !Array.isArray(res.results)) {
-      return res.results;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export function resolveVideoEmbedUrl(embedSrc) {
   const cleanSrc = String(embedSrc || '').trim();
   if (!cleanSrc) return '';

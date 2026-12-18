@@ -101,29 +101,6 @@ function buildMediaElement(doc, item, idx, total, onExpand, allItems, { onRatioR
       video.setAttribute('src', url);
     }
 
-    if (item.did && item.cid) {
-      video.addEventListener('error', () => {
-        void (async () => {
-          try {
-            const plcRes = await fetch(`https://plc.directory/${encodeURIComponent(item.did)}`);
-            if (!plcRes.ok) return;
-            const plcDoc = await plcRes.json();
-            const services = Array.isArray(plcDoc?.service) ? plcDoc.service : [];
-            const pds = services.find((s) => s?.id === '#atproto_pds')?.serviceEndpoint || '';
-            if (typeof pds === 'string' && pds.startsWith('https://')) {
-              const directUrl = `${pds.replace(/\/+$/, '')}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(item.did)}&cid=${encodeURIComponent(item.cid)}`;
-              if (directUrl !== video.src) {
-                video.src = directUrl;
-                video.setAttribute('src', directUrl);
-              }
-            }
-          } catch {
-            // Ignore PDS lookup failure
-          }
-        })();
-      }, { once: true });
-    }
-
     video.addEventListener('click', (e) => e.stopPropagation());
     return video;
   }

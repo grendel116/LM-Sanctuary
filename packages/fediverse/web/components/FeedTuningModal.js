@@ -2,8 +2,11 @@ import {
   isDefaultFeedTuning,
   normalizeFeedTuning,
 } from '#fediverse/core/feedRanker.js';
-import { searchBskyFeedGenerators } from '#fediverse/queries/bluesky.js';
-import { fetchDynamicFediverseInstances, searchFediverse } from '#fediverse/queries/fediverse.js';
+import {
+  fetchCommonsInstances,
+  saveCommonsOverrides,
+} from '#fediverse/feedModule.js';
+import { searchFediverse } from '#fediverse/queries/fediverse.js';
 import { getAuthenticatedAccount } from '#fediverse/state/authStore.js';
 import {
   clearLearnedTasteMemory,
@@ -96,7 +99,7 @@ export function openFeedTuningModal() {
 
   const desc = doc.createElement('p');
   desc.className = 'classic-modal-desc';
-  desc.textContent = 'Type to search and subscribe to Bluesky custom feeds, Mastodon #hashtags, or trusted servers. Direct posts from accounts you follow stay in Following.';
+  desc.textContent = 'Search and subscribe to Fediverse #hashtags or trusted servers, and manage your FediDB commons instances. Direct posts from accounts you follow stay in Following.';
 
   const scrollBody = doc.createElement('div');
   scrollBody.className = 'classic-modal-scroll-body';
@@ -173,54 +176,25 @@ export function openFeedTuningModal() {
     },
     fetchRemoteSuggestions: async (rawQ) => {
       const clean = String(rawQ || '').replace(/\s+/g, ' ').trim();
-      if (!clean || clean.toLowerCase().startsWith('at://')) return [];
+      if (!clean) return [];
       const cleanQuery = clean.replace(/^#+/, '');
       if (!cleanQuery) return [];
 
-      const [bskyAuth, fediAuth] = await Promise.all([
-        getAuthenticatedAccount('bluesky').catch(() => null),
-        getAuthenticatedAccount('fediverse').catch(() => null),
-      ]);
+      const fediAuth = await getAuthenticatedAccount('fediverse').catch(() => null);
       if (closed) return [];
 
-      const [feeds, fediRes] = await Promise.all([
-        searchBskyFeedGenerators({
-          query: cleanQuery,
-          limit: 6,
-          ...(bskyAuth?.secrets?.accessJwt
-            ? { serviceUrl: bskyAuth.meta?.serviceUrl, accessJwt: bskyAuth.secrets.accessJwt }
-            : {}),
-        }).catch(() => []),
-        searchFediverse({
-          instanceUrl: fediAuth?.meta?.instanceUrl || DEFAULT_PUBLIC_MASTO_HOST,
-          accessToken: fediAuth?.secrets?.accessToken || '',
-          query: cleanQuery,
-          type: 'hashtags',
-          limit: 5,
-        }).catch(() => ({ hashtags: [] })),
-      ]);
+      const fediRes = await searchFediverse({
+        instanceUrl: fediAuth?.meta?.instanceUrl || DEFAULT_PUBLIC_MASTO_HOST,
+        accessToken: fediAuth?.secrets?.accessToken || '',
+        query: cleanQuery,
+        type: 'hashtags',
+        limit: 8,
+      }).catch(() => ({ hashtags: [] }));
 
       const curChannels = new Set(
         normalizeFeedTuning(feedStore.get().tuning).discoveryChannels.map((c) => c.toLowerCase())
       );
       const remoteItems = [];
-      for (const g of Array.isArray(feeds) ? feeds : []) {
-        const title = g.displayName || g.uri.split('/').pop() || 'Bluesky Feed';
-        const isSub = curChannels.has(String(g.uri || '').toLowerCase());
-        const likesLabel = g.likeCount > 0 ? ` · ${g.likeCount.toLocaleString()} likes` : '';
-        const creator = g.creatorHandle ? `by @${g.creatorHandle}` : '';
-        const descSnippet = g.description ? ` — ${g.description.replace(/\s+/g, ' ').slice(0, 75)}` : '';
-        const baseSub = `${creator}${likesLabel}${descSnippet}`.trim() || g.uri;
-        remoteItems.push({
-          kind: 'feed',
-          icon: 'feed',
-          label: title,
-          sublabel: isSub ? `Subscribed · ${baseSub}` : baseSub,
-          value: g.uri,
-          displayName: title,
-          creatorHandle: g.creatorHandle || '',
-        });
-      }
       for (const t of Array.isArray(fediRes?.hashtags) ? fediRes.hashtags : []) {
         const name = String(t?.name || '').trim().replace(/^#+/, '');
         if (!name) continue;
@@ -259,13 +233,29 @@ export function openFeedTuningModal() {
   browserSection.append(browserLabel, searchForm, activeChipsWrap);
   scrollBody.appendChild(browserSection);
 
-  // 2. Trusted Fediverse / Lemmy Servers
+  // 2. Fediverse Commons (unified FediDB pool + pinned / excluded servers)
   const serversSection = doc.createElement('div');
   serversSection.className = 'classic-section-divider feed-tuning-section';
+
+  const srvHead = doc.createElement('div');
+  srvHead.className = 'option-header';
   const srvLabel = doc.createElement('label');
   srvLabel.setAttribute('for', 'feed-instance-input');
   srvLabel.className = 'feed-concept-heading';
-  srvLabel.textContent = 'Trusted Fediverse / Lemmy Servers';
+  srvLabel.style.margin = '0';
+  srvLabel.textContent = 'Fediverse Commons';
+  const refreshCommonsBtn = doc.createElement('button');
+  refreshCommonsBtn.type = 'button';
+  refreshCommonsBtn.className = 'btn-sleek-pill';
+  refreshCommonsBtn.textContent = 'Refresh Pool';
+  srvHead.append(srvLabel, refreshCommonsBtn);
+
+  const commonsStatusEl = doc.createElement('p');
+  commonsStatusEl.className = 'classic-card-subtext';
+  commonsStatusEl.textContent = 'Sampling active ActivityPub instances via FediDB…';
+
+  let commonsOverrides = { include: [], exclude: [] };
+  let cachedPoolList = [];
 
   const srvForm = doc.createElement('form');
   srvForm.className = 'list-create-row feed-concept-form';
@@ -274,7 +264,7 @@ export function openFeedTuningModal() {
   srvInput.id = 'feed-instance-input';
   srvInput.name = 'feed-instance-input';
   srvInput.className = 'onboarding-input';
-  srvInput.placeholder = 'e.g. fosstodon.org, hachyderm.io, hexbear.net...';
+  srvInput.placeholder = 'e.g. fosstodon.org, pixelfed.social, hexbear.net...';
   srvInput.setAttribute('autocomplete', 'off');
   srvInput.setAttribute('autocorrect', 'off');
   srvInput.setAttribute('autocapitalize', 'none');
@@ -283,19 +273,64 @@ export function openFeedTuningModal() {
   const srvAddBtn = doc.createElement('button');
   srvAddBtn.type = 'submit';
   srvAddBtn.className = 'btn-sleek-pill';
-  srvAddBtn.textContent = '+ Server';
-  srvForm.append(srvInput, srvAddBtn);
+  srvAddBtn.textContent = '+ Pin';
+  const srvExcludeBtn = doc.createElement('button');
+  srvExcludeBtn.type = 'button';
+  srvExcludeBtn.className = 'btn-sleek-pill';
+  srvExcludeBtn.textContent = '- Exclude';
+  srvForm.append(srvInput, srvAddBtn, srvExcludeBtn);
 
   const srvChipsWrap = doc.createElement('div');
   srvChipsWrap.className = 'moderation-filter-chips feed-concept-chips';
   srvChipsWrap.dataset.sourceKind = 'instances';
 
-  function addTrustedInstance(rawVal) {
-    const clean = String(rawVal || '').replace(/\s+/g, ' ').trim();
+  const excChipsWrap = doc.createElement('div');
+  excChipsWrap.className = 'moderation-filter-chips feed-concept-chips';
+  excChipsWrap.dataset.commonsKind = 'exclude';
+  excChipsWrap.hidden = true;
+
+  function cleanHostInput(rawVal) {
+    return String(rawVal || '').trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+  }
+
+  async function persistCommonsOverrides(next) {
+    try {
+      const saved = await saveCommonsOverrides(next);
+      if (closed) return;
+      commonsOverrides = saved;
+      syncFromStore();
+    } catch {
+      // Backend node may be dormant/offline in unit tests; local tuning still applies.
+    }
+  }
+
+  function addPinnedInstance(rawVal) {
+    const clean = cleanHostInput(rawVal);
     if (!clean) return;
     lastLocalEditAt = Date.now();
     const cur = normalizeFeedTuning(feedStore.get().tuning);
-    void updateFeedTuning({ discoveryInstances: [...cur.discoveryInstances, clean] });
+    const nextInstances = [...new Set([...cur.discoveryInstances, clean])];
+    void updateFeedTuning({ discoveryInstances: nextInstances });
+    const nextInclude = [...new Set([...commonsOverrides.include, ...nextInstances])];
+    const nextExclude = commonsOverrides.exclude.filter((d) => d !== clean);
+    commonsOverrides = { include: nextInclude, exclude: nextExclude };
+    void persistCommonsOverrides(commonsOverrides);
+  }
+
+  function excludeCommonsInstance(rawVal) {
+    const clean = cleanHostInput(rawVal);
+    if (!clean) return;
+    lastLocalEditAt = Date.now();
+    const cur = normalizeFeedTuning(feedStore.get().tuning);
+    const nextInstances = cur.discoveryInstances.filter((d) => d.toLowerCase() !== clean);
+    if (nextInstances.length !== cur.discoveryInstances.length) {
+      void updateFeedTuning({ discoveryInstances: nextInstances });
+    }
+    const nextExclude = [...new Set([...commonsOverrides.exclude, clean])];
+    const nextInclude = commonsOverrides.include.filter((d) => d !== clean);
+    commonsOverrides = { include: nextInclude, exclude: nextExclude };
+    syncFromStore();
+    void persistCommonsOverrides(commonsOverrides);
   }
 
   const serverSuggest = attachSearchSuggestions(srvInput, {
@@ -304,22 +339,30 @@ export function openFeedTuningModal() {
     minChars: 1,
     maxItems: 7,
     getLocalSuggestions: (rawQ) => {
-      const host = String(rawQ || '').trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+      const host = cleanHostInput(rawQ);
       if (!host || !host.includes('.')) return [];
       return [{
         kind: 'server',
         icon: 'server',
         label: host,
-        sublabel: 'Add server domain',
+        sublabel: 'Pin server to Fediverse Commons',
         value: host,
       }];
     },
     fetchRemoteSuggestions: async (rawQ) => {
-      const q = String(rawQ || '').trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+      const q = cleanHostInput(rawQ);
       if (!q) return [];
-      const pool = await fetchDynamicFediverseInstances().catch(() => []);
+      let pool = cachedPoolList;
+      if (pool.length === 0) {
+        const res = await fetchCommonsInstances().catch(() => ({ instances: [] }));
+        pool = Array.isArray(res?.instances) ? res.instances : [];
+        cachedPoolList = pool;
+      }
       if (closed) return [];
-      const curSet = new Set(normalizeFeedTuning(feedStore.get().tuning).discoveryInstances);
+      const curSet = new Set([
+        ...normalizeFeedTuning(feedStore.get().tuning).discoveryInstances,
+        ...commonsOverrides.include,
+      ]);
       return pool
         .filter((e) => e?.domain && e.domain.includes(q))
         .slice(0, 7)
@@ -327,14 +370,14 @@ export function openFeedTuningModal() {
           kind: 'server',
           icon: 'server',
           label: e.domain,
-          sublabel: curSet.has(e.domain) ? `Added · ${e.software || 'fediverse'} server` : `${e.software || 'fediverse'} server`,
+          sublabel: curSet.has(e.domain) ? `Pinned · ${e.software || 'activitypub'} server` : `${e.software || 'activitypub'} server`,
           value: e.domain,
         }));
     },
     mergeSuggestions: (localItems, remoteItems) => [...localItems, ...remoteItems],
     onSelect: (item) => {
       srvInput.value = '';
-      addTrustedInstance(item.value);
+      addPinnedInstance(item.value);
     },
   });
 
@@ -344,11 +387,45 @@ export function openFeedTuningModal() {
     if (!raw) return;
     srvInput.value = '';
     serverSuggest.close();
-    addTrustedInstance(raw);
+    addPinnedInstance(raw);
   });
 
-  serversSection.append(srvLabel, srvForm, srvChipsWrap);
+  srvExcludeBtn.addEventListener('click', () => {
+    const raw = srvInput.value.replace(/\s+/g, ' ').trim();
+    if (!raw) return;
+    srvInput.value = '';
+    serverSuggest.close();
+    excludeCommonsInstance(raw);
+  });
+
+  async function loadCommonsState({ refresh = false } = {}) {
+    refreshCommonsBtn.disabled = true;
+    try {
+      const res = await fetchCommonsInstances({ refresh });
+      if (closed) return;
+      cachedPoolList = Array.isArray(res.instances) ? res.instances : [];
+      commonsOverrides = res.overrides || { include: [], exclude: [] };
+      const staleTag = res.cache?.stale ? ' (cached)' : '';
+      commonsStatusEl.textContent = res.warning
+        ? `${res.totalCount} active instances${staleTag} · ${res.warning}`
+        : `${res.totalCount} active ActivityPub instances via FediDB${staleTag}.`;
+      syncFromStore();
+    } catch {
+      if (!closed) {
+        commonsStatusEl.textContent = 'Connect to your Sanctuary node to view or refresh the FediDB pool.';
+      }
+    } finally {
+      if (!closed) refreshCommonsBtn.disabled = false;
+    }
+  }
+
+  refreshCommonsBtn.addEventListener('click', () => {
+    void loadCommonsState({ refresh: true });
+  });
+
+  serversSection.append(srvHead, commonsStatusEl, srvForm, srvChipsWrap, excChipsWrap);
   scrollBody.appendChild(serversSection);
+  void loadCommonsState();
 
   // 3. Explicit Taste Memory section
   const tasteSection = doc.createElement('div');
@@ -506,14 +583,19 @@ export function openFeedTuningModal() {
     clearTasteBtn.disabled = posCount === 0 && negCount === 0;
     resetBtn.disabled = isDefaultFeedTuning(tuning) && posCount === 0 && negCount === 0 && authorCount === 0;
 
+    const pinnedInstances = [...new Set([
+      ...tuning.discoveryInstances,
+      ...commonsOverrides.include,
+    ])];
     const nextSig = JSON.stringify([
       tuning.discoveryChannels,
-      tuning.discoveryInstances,
+      pinnedInstances,
+      commonsOverrides.exclude,
     ]);
     if (nextSig !== lastChipSig) {
       lastChipSig = nextSig;
       renderChipList(activeChipsWrap, tuning.discoveryChannels, {
-        emptyText: 'No manual subscriptions yet (auto-syncing your saved Bluesky feeds, Mastodon followed hashtags/lists, and explicit taste).',
+        emptyText: 'No manual subscriptions yet (auto-syncing your followed Fediverse hashtags, lists, and FediDB commons).',
         chipClass: 'feed-source-chip',
         ariaPrefix: 'Remove channel',
         formatLabel: formatChannelLabel,
@@ -523,16 +605,36 @@ export function openFeedTuningModal() {
           void updateFeedTuning({ discoveryChannels: cur.discoveryChannels.filter((c) => c.toLowerCase() !== low) });
         },
       });
-      renderChipList(srvChipsWrap, tuning.discoveryInstances, {
-        emptyText: 'None added (querying /api/v1/trends/statuses strictly on your connected home server).',
+      renderChipList(srvChipsWrap, pinnedInstances, {
+        emptyText: 'Auto-sampling open ActivityPub servers from FediDB (pin any server above to always include it).',
         chipClass: 'feed-source-chip',
-        ariaPrefix: 'Remove instance',
+        ariaPrefix: 'Unpin instance',
         onRemove: (entry) => {
           const cur = normalizeFeedTuning(feedStore.get().tuning);
           const low = entry.toLowerCase();
           void updateFeedTuning({ discoveryInstances: cur.discoveryInstances.filter((c) => c.toLowerCase() !== low) });
+          const nextInclude = commonsOverrides.include.filter((d) => d.toLowerCase() !== low);
+          commonsOverrides = { ...commonsOverrides, include: nextInclude };
+          void persistCommonsOverrides(commonsOverrides);
         },
       });
+      excChipsWrap.hidden = commonsOverrides.exclude.length === 0;
+      if (commonsOverrides.exclude.length > 0) {
+        renderChipList(excChipsWrap, commonsOverrides.exclude, {
+          emptyText: '',
+          chipClass: 'feed-source-chip',
+          ariaPrefix: 'Stop excluding instance',
+          formatLabel: (dom) => `Excluded: ${dom}`,
+          onRemove: (dom) => {
+            const nextExclude = commonsOverrides.exclude.filter((d) => d !== dom);
+            commonsOverrides = { ...commonsOverrides, exclude: nextExclude };
+            syncFromStore();
+            void persistCommonsOverrides(commonsOverrides);
+          },
+        });
+      } else {
+        excChipsWrap.replaceChildren();
+      }
     }
   }
 

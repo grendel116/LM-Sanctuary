@@ -30,7 +30,7 @@ import { createClassicModalDialog, showAlert, showConfirm } from '#shell/compone
 import { createLoadingState } from '#shell/components/ui/index.js';
 
 /**
- * Native ActivityPub / Bluesky Author sheet dialog: profile preview, bio/metadata fields,
+ * Native ActivityPub / Fediverse Author sheet dialog: profile preview, bio/metadata fields,
  * Follow/Unfollow, List membership picker, Mute, Block, and recent posts.
  */
 export function openAuthorSheetModal({
@@ -47,43 +47,16 @@ export function openAuthorSheetModal({
   const doc = globalThis.document;
   if (!author?.id && !author?.handle && !author?.acct) return null;
 
-  const rawAcct = String(author.handle || author.acct || '').trim().replace(/^@/, '');
-  const isBridgyBluesky = rawAcct.toLowerCase().endsWith('@bsky.brid.gy');
-  const isThreads = Boolean(
-    !isBridgyBluesky
-    && (
-      author?.protocol === 'threads'
-      || author?.network === 'threads'
-      || item?.protocol === 'threads'
-      || String(author?.url || '').includes('threads.net')
-    )
-  );
-  const nativeAcct = isBridgyBluesky ? rawAcct.slice(0, -'@bsky.brid.gy'.length) : rawAcct;
-
-  const protocol = isThreads
-    ? 'threads'
-    : (
-        isBridgyBluesky
-        || author?.protocol === 'bluesky'
-        || author?.network === 'bluesky'
-        || item?.protocol === 'bluesky'
-        || String(author?.id || '').startsWith('did:')
-        || String(author?.url || '').includes('bsky.app')
-      )
-      ? 'bluesky'
-      : 'mastodon';
+  const nativeAcct = String(author.handle || author.acct || '').trim().replace(/^@/, '');
+  const protocol = 'mastodon';
 
   let profile = {
-    id: isBridgyBluesky && !String(author.id || '').startsWith('did:') ? '' : String(author.id || ''),
+    id: String(author.id || ''),
     displayName: author.name || author.displayName || nativeAcct,
     acct: nativeAcct,
     avatar: cleanMastodonMediaUrl(author.avatar_url || author.avatar) || DEFAULT_AVATAR_DATA_URI,
     header: cleanMastodonMediaUrl(author.header_url || author.header),
-    url: author.url || (
-      protocol === 'bluesky' && nativeAcct
-        ? `https://bsky.app/profile/${nativeAcct}`
-        : (protocol === 'threads' && nativeAcct ? `https://www.threads.net/@${nativeAcct}` : '')
-    ),
+    url: author.url || '',
     note: '',
     fields: [],
     emojis: [],
@@ -92,8 +65,6 @@ export function openAuthorSheetModal({
     followersCount: 0,
     followingCount: 0,
     statusesCount: 0,
-    threadsLimited: false,
-    federatedMastodonId: '',
   };
   let statsLoaded = Boolean(author.followersCount || author.followingCount || author.statusesCount);
   let rel = author.viewer
@@ -178,7 +149,7 @@ export function openAuthorSheetModal({
     dn.textContent = profile.displayName || profile.acct;
     const protoBadge = doc.createElement('span');
     protoBadge.className = `post-protocol-badge post-protocol-badge--${protocol}`;
-    protoBadge.textContent = protocol === 'threads' ? 'Threads' : (protocol === 'bluesky' ? 'Bluesky' : 'Mastodon');
+    protoBadge.textContent = 'Fediverse';
     titleLine.append(dn, protoBadge);
 
     const hdl = doc.createElement('span');
@@ -204,7 +175,7 @@ export function openAuthorSheetModal({
       const canon = cleanAcct ? canonicalizeActorHandle(cleanAcct, protocol) : '';
       const rows = Array.isArray(localModState?.[listKey]) ? localModState[listKey] : [];
       if (rows.some((r) => {
-        const rp = r?.protocol === 'fediverse' ? 'mastodon' : String(r?.protocol || 'threads').toLowerCase();
+        const rp = r?.protocol === 'fediverse' ? 'mastodon' : String(r?.protocol || 'mastodon').toLowerCase();
         if (rp !== protocol) return false;
         const rc = String(r?.canonicalActor || '').toLowerCase();
         const ra = String(r?.acct || '').replace(/^@/, '').toLowerCase();
@@ -275,95 +246,65 @@ export function openAuthorSheetModal({
     if (statsLoaded || !loadingDetails) {
       const stats = doc.createElement('div');
       stats.className = 'profile-stats-row';
-      if (protocol === 'threads') {
-        if (Number(profile.statusesCount || 0) > 0) {
-          const postsLbl = doc.createElement('span');
-          postsLbl.textContent = `${Number(profile.statusesCount).toLocaleString()} Posts`;
-          stats.appendChild(postsLbl);
-        }
-        if (Number(profile.followersCount || 0) > 0) {
-          const followersLbl = doc.createElement('span');
-          followersLbl.textContent = `${Number(profile.followersCount).toLocaleString()} Followers`;
-          stats.appendChild(followersLbl);
-        } else {
-          const protoLbl = doc.createElement('span');
-          protoLbl.textContent = profile.federatedMastodonId ? 'Federated Threads account' : 'Threads account';
-          stats.appendChild(protoLbl);
-        }
-      } else {
-        const postsLbl = doc.createElement('span');
-        postsLbl.textContent = `${Number(profile.statusesCount ?? 0).toLocaleString()} Posts`;
-        const followingBtn = doc.createElement('button');
-        followingBtn.type = 'button';
-        followingBtn.className = 'profile-stat-btn';
-        followingBtn.textContent = `${Number(profile.followingCount ?? 0).toLocaleString()} Following`;
-        followingBtn.addEventListener('click', () => {
-          openFollowGraphModal({
-            accountId: profile.id || profile.acct,
-            acct: profile.acct,
-            displayName: profile.displayName || profile.acct,
-            instanceUrl: protocol === 'mastodon' ? instanceUrl : 'https://bsky.app',
-            protocol,
-            initialTab: 'following',
-            onSelectAuthor: (nextAuthor) => openAuthorSheetModal({
-              author: nextAuthor,
-              instanceUrl,
-              onReply,
-              onMessageAuthor,
-              onOpenPostThread,
-              onAskSanctuary,
-            }),
-          });
+      const postsLbl = doc.createElement('span');
+      postsLbl.textContent = `${Number(profile.statusesCount ?? 0).toLocaleString()} Posts`;
+      const followingBtn = doc.createElement('button');
+      followingBtn.type = 'button';
+      followingBtn.className = 'profile-stat-btn';
+      followingBtn.textContent = `${Number(profile.followingCount ?? 0).toLocaleString()} Following`;
+      followingBtn.addEventListener('click', () => {
+        openFollowGraphModal({
+          accountId: profile.id || profile.acct,
+          acct: profile.acct,
+          displayName: profile.displayName || profile.acct,
+          instanceUrl,
+          protocol,
+          initialTab: 'following',
+          onSelectAuthor: (nextAuthor) => openAuthorSheetModal({
+            author: nextAuthor,
+            instanceUrl,
+            onReply,
+            onMessageAuthor,
+            onOpenPostThread,
+            onAskSanctuary,
+          }),
         });
+      });
 
-        const followersBtn = doc.createElement('button');
-        followersBtn.type = 'button';
-        followersBtn.className = 'profile-stat-btn';
-        followersBtn.textContent = `${Number(profile.followersCount ?? 0).toLocaleString()} Followers`;
-        followersBtn.addEventListener('click', () => {
-          openFollowGraphModal({
-            accountId: profile.id || profile.acct,
-            acct: profile.acct,
-            displayName: profile.displayName || profile.acct,
-            instanceUrl: protocol === 'mastodon' ? instanceUrl : 'https://bsky.app',
-            protocol,
-            initialTab: 'followers',
-            onSelectAuthor: (nextAuthor) => openAuthorSheetModal({
-              author: nextAuthor,
-              instanceUrl,
-              onReply,
-              onMessageAuthor,
-              onOpenPostThread,
-              onAskSanctuary,
-            }),
-          });
+      const followersBtn = doc.createElement('button');
+      followersBtn.type = 'button';
+      followersBtn.className = 'profile-stat-btn';
+      followersBtn.textContent = `${Number(profile.followersCount ?? 0).toLocaleString()} Followers`;
+      followersBtn.addEventListener('click', () => {
+        openFollowGraphModal({
+          accountId: profile.id || profile.acct,
+          acct: profile.acct,
+          displayName: profile.displayName || profile.acct,
+          instanceUrl,
+          protocol,
+          initialTab: 'followers',
+          onSelectAuthor: (nextAuthor) => openAuthorSheetModal({
+            author: nextAuthor,
+            instanceUrl,
+            onReply,
+            onMessageAuthor,
+            onOpenPostThread,
+            onAskSanctuary,
+          }),
         });
+      });
 
-        stats.append(postsLbl, followingBtn, followersBtn);
-      }
+      stats.append(postsLbl, followingBtn, followersBtn);
       hero.appendChild(stats);
     }
 
     const authSnapshot = authStore.get();
-    const cleanThrHandle = String(profile.acct || profile.username || '').trim().replace(/^@/, '').split('@')[0].toLowerCase();
-    const isThrMuted = protocol === 'threads' && Boolean(
-      rel?.muting || (localModState.mutes || []).some((r) => String(r?.username || '').toLowerCase() === cleanThrHandle)
-    );
-    const isThrBlocked = protocol === 'threads' && Boolean(
-      rel?.blocking || (localModState.blocks || []).some((r) => String(r?.username || '').toLowerCase() === cleanThrHandle)
-    );
-    const canInteract = protocol === 'bluesky'
-      ? Boolean(authSnapshot.isBlueskyConnected)
-      : (protocol === 'threads'
-        ? Boolean(cleanThrHandle || (authSnapshot.isMastodonConnected && profile.federatedMastodonId))
-        : Boolean(authSnapshot.isMastodonConnected));
+    const canInteract = Boolean(authSnapshot.isMastodonConnected);
 
     const actionsRow = doc.createElement('div');
     actionsRow.className = 'author-sheet-actions';
 
-    const actionTargetId = protocol === 'threads' && profile.federatedMastodonId
-      ? profile.federatedMastodonId
-      : (profile.id || profile.acct);
+    const actionTargetId = profile.id || profile.acct;
     const canModerateRemote = Boolean(actionTargetId || profile.acct);
 
     const buildFollowButton = (targetId, opts) => {
@@ -400,21 +341,8 @@ export function openAuthorSheetModal({
       }
     };
     const buildDmRecipient = () => {
-      if (protocol === 'bluesky') {
-        const handle = String(profile.acct || nativeAcct || '').trim().replace(/^@/, '');
-        const did = String(profile.id || '').startsWith('did:') ? String(profile.id) : '';
-        return {
-          protocol: 'bluesky',
-          handle,
-          did,
-          displayName: profile.displayName || handle,
-          avatar: profile.avatar || '',
-        };
-      }
-      let handle = protocol === 'threads'
-        ? (String(profile.acct || '').includes('@') ? String(profile.acct).replace(/^@/, '') : (cleanThrHandle ? `${cleanThrHandle}@threads.net` : ''))
-        : String(profile.acct || '').trim().replace(/^@/, '');
-      if (protocol === 'mastodon' && handle && !handle.includes('@')) {
+      let handle = String(profile.acct || '').trim().replace(/^@/, '');
+      if (handle && !handle.includes('@')) {
         const ownFedi = (authSnapshot.accounts || []).find((a) => a.platform === 'fediverse');
         const ownHost = extractHost(ownFedi?.instanceUrl);
         const profileHost = extractHost(profile.url) || extractHost(instanceUrl);
@@ -449,67 +377,9 @@ export function openAuthorSheetModal({
       return msgBtn;
     };
 
-    if (canInteract && protocol === 'threads') {
-      if (authSnapshot.isMastodonConnected && profile.federatedMastodonId) {
-        actionsRow.appendChild(buildFollowButton(profile.federatedMastodonId, { protocol: 'mastodon' }));
-        actionsRow.appendChild(buildMessageButton());
-      }
-      const muteBtn = doc.createElement('button');
-      muteBtn.type = 'button';
-      muteBtn.className = 'edit-btn edit-cancel-btn';
-      muteBtn.disabled = busy;
-      muteBtn.textContent = isThrMuted ? 'Unmute' : 'Mute';
-      muteBtn.addEventListener('click', () =>
-        void runGraphAction(
-          async () => {
-            const res = await toggleMuteAuthor(cleanThrHandle || profile.id, isThrMuted, {
-              protocol: 'threads',
-              acct: cleanThrHandle,
-              displayName: profile.displayName || cleanThrHandle,
-            });
-            localModState = await getLocalModeratedAccounts().catch(() => localModState);
-            if (!isThrMuted) {
-              removeActivityByActor(profile, 'threads');
-              removePostAcrossStreams((it) => isUnifiedItemModerated(it, feedStore.get().moderatedActors) || it?.author?.handle === profile.acct || it?.author?.id === profile.id);
-            }
-            return res;
-          },
-          'Unable to update mute status.'
-        )
-      );
-      const blockBtn = doc.createElement('button');
-      blockBtn.type = 'button';
-      blockBtn.className = 'edit-btn edit-cancel-btn';
-      blockBtn.disabled = busy;
-      blockBtn.textContent = isThrBlocked ? 'Unblock' : 'Block';
-      blockBtn.addEventListener('click', () =>
-        void runGraphAction(
-          async () => {
-            const res = await toggleBlockAuthor(cleanThrHandle || profile.id, isThrBlocked, {
-              protocol: 'threads',
-              acct: cleanThrHandle,
-              displayName: profile.displayName || cleanThrHandle,
-            });
-            localModState = await getLocalModeratedAccounts().catch(() => localModState);
-            if (!isThrBlocked) {
-              removeActivityByActor(profile, 'threads');
-              removePostAcrossStreams((it) => isUnifiedItemModerated(it, feedStore.get().moderatedActors) || it?.author?.handle === profile.acct || it?.author?.id === profile.id);
-            }
-            return res;
-          },
-          'Unable to update block status.'
-        )
-      );
-      actionsRow.append(muteBtn, blockBtn);
-      if (!(authSnapshot.isMastodonConnected && profile.federatedMastodonId)) {
-        const hint = doc.createElement('span');
-        hint.className = 'classic-card-subtext';
-        hint.textContent = 'Follows are managed on Threads.';
-        actionsRow.appendChild(hint);
-      }
-    } else if (canInteract || canModerateRemote) {
+    if (canInteract || canModerateRemote) {
       const actionOpts = {
-        protocol: protocol === 'threads' ? 'mastodon' : protocol,
+        protocol,
         acct: profile.acct || '',
         displayName: profile.displayName || profile.acct || '',
         instanceUrl,
@@ -577,17 +447,13 @@ export function openAuthorSheetModal({
       if (!canInteract) {
         const hint = doc.createElement('span');
         hint.className = 'classic-card-subtext';
-        hint.textContent = protocol === 'threads'
-          ? 'Follows are managed on Threads.'
-          : `Connect ${protocol === 'bluesky' ? 'Bluesky' : 'Mastodon'} under Profile → Accounts & Bridges to follow (Mute/Block saved locally).`;
+        hint.textContent = 'Connect Mastodon under Settings → Accounts to follow (Mute/Block saved locally).';
         actionsRow.appendChild(hint);
       }
     } else {
       const hint = doc.createElement('span');
       hint.className = 'classic-card-subtext';
-      hint.textContent = protocol === 'threads'
-        ? 'Follow and moderation for Threads accounts are managed on Threads — use Open ↗.'
-        : `Connect ${protocol === 'bluesky' ? 'Bluesky' : 'Mastodon'} under Profile → Accounts & Bridges to follow, mute, or block.`;
+      hint.textContent = 'Connect Mastodon under Settings → Accounts to follow, mute, or block.';
       actionsRow.appendChild(hint);
     }
     hero.appendChild(actionsRow);
@@ -642,9 +508,7 @@ export function openAuthorSheetModal({
     } else if (recentPosts.length === 0) {
       const empty = doc.createElement('p');
       empty.className = 'empty-state';
-      empty.textContent = protocol === 'threads' && profile.threadsLimited
-        ? 'Threads does not expose other users’ timelines via the API — use Open ↗ to view their posts on Threads.'
-        : 'No public posts yet.';
+      empty.textContent = 'No public posts yet.';
       recentSection.appendChild(empty);
     } else {
       const connState = connectionStore.get();
@@ -695,9 +559,7 @@ export function openAuthorSheetModal({
             onDeletePost: (target) => {
               showConfirm(
                 'Delete Post',
-                target?._meta?.linkedIds?.blueskyUri || target?._meta?.linkedIds?.threadsPostId
-                  ? 'Delete this post from Mastodon and all linked bridges?'
-                  : 'Delete this post?',
+                'Delete this post?',
                 async () => {
                   const res = await deleteUnified(target);
                   recentPosts = recentPosts.filter((x) => x !== target && (!target?.id || x.id !== target.id));
@@ -751,22 +613,19 @@ export function openAuthorSheetModal({
           followersCount: detail.profile.followers_count ?? detail.profile.followersCount ?? 0,
           followingCount: detail.profile.following_count ?? detail.profile.followingCount ?? 0,
           statusesCount: detail.profile.statuses_count ?? detail.profile.statusesCount ?? 0,
-          threadsLimited: Boolean(detail.profile.threadsLimited),
-          federatedMastodonId: String(detail.profile.federatedMastodonId || profile.federatedMastodonId || ''),
         };
         statsLoaded = true;
       }
       rel = detail?.relationship || rel;
       heading.textContent = profile.displayName || `@${profile.acct}`;
 
-      const statusInstanceUrl = detail?.resolvedInstanceUrl || (protocol === 'mastodon' ? instanceUrl : (protocol === 'threads' ? 'https://www.threads.net' : 'https://bsky.app'));
+      const statusInstanceUrl = detail?.resolvedInstanceUrl || instanceUrl;
       const [statuses, userLists, freshLocalMod] = await Promise.all([
         fetchOwnStatuses(profile.id || profile.acct, {
           tab: 'posts',
           instanceUrl: statusInstanceUrl,
           protocol,
           acct: profile.acct,
-          federatedMastodonId: profile.federatedMastodonId || '',
         }).catch(() => []),
         protocol === 'mastodon' && authStore.get().isMastodonConnected
           ? fetchLists().catch(() => [])

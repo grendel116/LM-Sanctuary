@@ -21,21 +21,16 @@ import { prefillReply } from '#fediverse/state/composeStore.js';
 import { mutatePostAcrossStreams, recordAuthorInteraction, removePostAcrossStreams, applyPostInterestFeedback } from '#fediverse/state/feedStore.js';
 import { openEditPostDialog } from '#fediverse/app/profile.js';
 
-function pickReplyAvatar(authState, protocol) {
+function pickReplyAvatar(authState) {
   const accounts = authState?.accounts || [];
-  const targetPlatform = protocol === 'bluesky'
-    ? 'bluesky'
-    : protocol === 'threads'
-      ? 'threads'
-      : 'fediverse';
-  const exact = accounts.find((a) => a.platform === targetPlatform && a.avatar);
+  const exact = accounts.find((a) => a.platform === 'fediverse' && a.avatar);
   if (exact?.avatar) return exact.avatar;
   const anyAvatar = accounts.find((a) => a.avatar);
   return anyAvatar?.avatar || DEFAULT_AVATAR_DATA_URI;
 }
 
 /**
- * Unified context thread view (Mastodon & Bluesky) showing ancestors, focal post,
+ * Context thread view (Mastodon) showing ancestors, focal post,
  * an inline reply box, and interactive replies (each independently replyable/navigable).
  */
 export function renderPostThreadView(containerEl, {
@@ -51,7 +46,6 @@ export function renderPostThreadView(containerEl, {
   let destroyed = false;
   let currentFocal = toUnifiedItem(post);
   const initialFocusReplyId = String(post?._meta?.focusReplyId || '');
-  const normFocusReplyId = initialFocusReplyId.replace(/^threads:notif:/, 'threads:');
   let didScrollFocusReply = false;
   let ancestors = [];
   let descendants = [];
@@ -181,7 +175,7 @@ export function renderPostThreadView(containerEl, {
     return {
       onReply: (p) => prefillReply(p),
       onToggleLike: async (p) => {
-        const wasLiked = Boolean(p?._meta?.mastodon?.favourited || p?._meta?.bluesky?.likeUri);
+        const wasLiked = Boolean(p?._meta?.mastodon?.favourited);
         const updated = await likeUnified(p);
         if (!updated || destroyed) return;
         if (!wasLiked) {
@@ -216,11 +210,9 @@ export function renderPostThreadView(containerEl, {
             onAskSanctuary(p);
           }
         : undefined,
-      onEditPost: (authStore.get().isMastodonConnected || authStore.get().isBlueskyConnected) ? (p) => {
+      onEditPost: authStore.get().isMastodonConnected ? (p) => {
         const authNow = authStore.get();
-        const canEdit = (p?.protocol === 'mastodon' && authNow.isMastodonConnected)
-          || (p?.protocol === 'bluesky' && authNow.isBlueskyConnected);
-        if (!canEdit) return;
+        if (p?.protocol !== 'mastodon' || !authNow.isMastodonConnected) return;
         openEditPostDialog(p, {
           onSaved: (updated) => {
             if (!updated || destroyed) return;
@@ -290,16 +282,13 @@ export function renderPostThreadView(containerEl, {
       onBlockAuthor: (_raw, u) => {
         const cleanH = String(u?.author?.handle || '').replace(/^@/, '');
         if (!u?.author?.id && !cleanH) return;
-        const ownThread = isOwnThreadFocal() || Boolean(u?._meta?.onOwnThread);
-        const hideNote = ownThread && u.protocol === 'threads' ? ' and hide their comment on Threads' : '';
-        showConfirm('Block Account', `Block @${cleanH || u.author.id}${hideNote}?`, async () => {
+        showConfirm('Block Account', `Block @${cleanH || u.author.id}?`, async () => {
           try {
             const res = await toggleBlockAuthor(u.author.id || cleanH, false, {
               protocol: u.protocol,
               acct: cleanH,
               displayName: u.author.name || cleanH,
               instanceUrl: u._meta?.mastodon?.instanceUrl || '',
-              replyPostId: ownThread && u.protocol === 'threads' ? (u._meta?.threads?.postId || '') : '',
             });
             if (!destroyed) purgeAuthorFromThread(u);
             if (res?.warnings?.length > 0) {
@@ -313,9 +302,7 @@ export function renderPostThreadView(containerEl, {
       onDeletePost: (p) => {
         showConfirm(
           'Delete Post',
-          p?._meta?.linkedIds?.blueskyUri || p?._meta?.linkedIds?.threadsPostId
-            ? 'Delete this post from Mastodon and all linked bridges?'
-            : 'Delete this post?',
+          'Delete this post?',
           async () => {
             const res = await deleteUnified(p);
             removePostAcrossStreams(p.id || p.key);
@@ -381,10 +368,7 @@ export function renderPostThreadView(containerEl, {
       ...descendants.map((entry) => {
         const itemWrap = doc.createElement('div');
         const entryId = String(entry?.item?.id || '');
-        const normEntryId = entryId.replace(/^threads:notif:/, 'threads:');
-        const isHighlighted = Boolean(
-          initialFocusReplyId && (entryId === initialFocusReplyId || normEntryId === normFocusReplyId)
-        );
+        const isHighlighted = Boolean(initialFocusReplyId && entryId === initialFocusReplyId);
         itemWrap.className = `thread-reply-item${isHighlighted ? ' is-highlighted-reply' : ''}`;
         itemWrap.dataset.depth = String(Math.max(0, Math.min(Number(entry.depth || 0), 3)));
         itemWrap.appendChild(createPostCard(toUnifiedItem(entry.item), makeCardOpts({ isFocal: false })));
@@ -400,13 +384,9 @@ export function renderPostThreadView(containerEl, {
   async function loadThreadContext({ silent = false } = {}) {
     const seq = ++loadSeq;
     const canFetch =
-      currentFocal.protocol === 'bluesky'
-        ? Boolean(currentFocal._meta?.bluesky?.uri || currentFocal.id.replace(/^bluesky:/, ''))
-        : currentFocal.protocol === 'threads'
-          ? Boolean(currentFocal._meta?.threads?.postId || currentFocal.id.replace(/^threads:(?:notif:)?/, ''))
-          : currentFocal.protocol === 'mastodon'
-            ? Boolean(currentFocal._meta?.mastodon?.statusId || currentFocal.id.replace(/^mastodon:/, ''))
-            : false;
+      currentFocal.protocol === 'mastodon'
+        ? Boolean(currentFocal._meta?.mastodon?.statusId || currentFocal.id.replace(/^mastodon:/, ''))
+        : false;
 
     if (!canFetch) {
       statusEl.replaceChildren();
@@ -472,9 +452,6 @@ export function renderPostThreadView(containerEl, {
           viewerReplied: true,
           ...(currentFocal.protocol === 'mastodon' || currentFocal._meta?.mastodon
             ? { mastodon: { ...(currentFocal._meta?.mastodon || {}), replied: true } }
-            : {}),
-          ...(currentFocal.protocol === 'bluesky' || currentFocal._meta?.bluesky
-            ? { bluesky: { ...(currentFocal._meta?.bluesky || {}), replied: true } }
             : {}),
         },
       };

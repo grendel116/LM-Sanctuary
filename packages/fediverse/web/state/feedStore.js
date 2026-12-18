@@ -103,8 +103,6 @@ function getViewerInteractionKeys(rawItem) {
   if (u.id) keys.push(String(u.id));
   const mUri = normalizeNativeUri(u._meta?.mastodon?.uri || '');
   if (mUri) keys.push(mUri);
-  const bUri = String(u._meta?.bluesky?.uri || '').trim();
-  if (bUri) keys.push(bUri);
   const normUrl = normalizeNativeUri(u.url || '');
   if (normUrl) keys.push(normUrl);
   return [...new Set(keys)];
@@ -149,28 +147,6 @@ export function applyViewerInteractionsToItem(rawItem, ledger = feedStore.get().
     if (changed) nextMeta.mastodon = nextM;
   }
 
-  if (u.protocol === 'bluesky' || u._meta?.bluesky) {
-    const pb = u._meta?.bluesky || {};
-    const nextB = { ...pb };
-    let bChanged = false;
-    if (entry.likeUri !== undefined && (pb.likeUri || null) !== (entry.likeUri || null)) {
-      nextB.likeUri = entry.likeUri || null;
-      bChanged = true;
-    }
-    if (entry.repostUri !== undefined && (pb.repostUri || null) !== (entry.repostUri || null)) {
-      nextB.repostUri = entry.repostUri || null;
-      bChanged = true;
-    }
-    if (entry.replied && !pb.replied) {
-      nextB.replied = true;
-      bChanged = true;
-    }
-    if (bChanged) {
-      nextMeta.bluesky = nextB;
-      changed = true;
-    }
-  }
-
   if (entry.replied && !u._meta?.viewerReplied) {
     nextMeta.viewerReplied = true;
     changed = true;
@@ -182,8 +158,8 @@ export function applyViewerInteractionsToItem(rawItem, ledger = feedStore.get().
   }
 
   const base = changed ? { ...u, _meta: nextMeta } : u;
-  const isNowLiked = Boolean(base._meta?.mastodon?.favourited || base._meta?.bluesky?.likeUri);
-  const isNowReposted = Boolean(base._meta?.mastodon?.reblogged || base._meta?.bluesky?.repostUri);
+  const isNowLiked = Boolean(base._meta?.mastodon?.favourited);
+  const isNowReposted = Boolean(base._meta?.mastodon?.reblogged);
   const floorLikes = isNowLiked ? Math.max(1, Number(entry.minLikes || 1)) : 0;
   const floorReposts = isNowReposted ? Math.max(1, Number(entry.minReposts || 1)) : 0;
   const curLikes = Number(base.metrics?.likes || 0);
@@ -215,20 +191,14 @@ export function recordViewerInteraction(rawItem) {
     entry.bookmarked = Boolean(m.bookmarked);
     if (m.replied || u._meta?.viewerReplied) entry.replied = true;
   }
-  if (u.protocol === 'bluesky' || u._meta?.bluesky) {
-    const b = u._meta?.bluesky || {};
-    entry.likeUri = b.likeUri || null;
-    entry.repostUri = b.repostUri || null;
-    if (b.replied || u._meta?.viewerReplied) entry.replied = true;
-  }
   if (u._meta?.viewerReplied) {
     entry.replied = true;
   }
   if (u._meta?.feedFeedback) {
     entry.feedFeedback = u._meta.feedFeedback;
   }
-  const hasLiked = Boolean(entry.favourited || entry.likeUri);
-  const hasReposted = Boolean(entry.reblogged || entry.repostUri);
+  const hasLiked = Boolean(entry.favourited);
+  const hasReposted = Boolean(entry.reblogged);
   if (hasLiked) {
     entry.minLikes = Math.max(1, Number(u.metrics?.likes || 0));
   }
@@ -495,15 +465,6 @@ export function mergePostMutation(prevItem, nextItem) {
     mergedMeta.mastodon = mergedMasto;
   }
 
-  if (prev._meta?.bluesky || next._meta?.bluesky) {
-    const pb = prev._meta?.bluesky || {};
-    const nb = next._meta?.bluesky || {};
-    const mergedBsky = { ...pb, ...nb };
-    if (pb.rebloggedBy) mergedBsky.rebloggedBy = pb.rebloggedBy;
-    else delete mergedBsky.rebloggedBy;
-    mergedMeta.bluesky = mergedBsky;
-  }
-
   if (next._meta?.linkCard || prev._meta?.linkCard) {
     mergedMeta.linkCard = next._meta?.linkCard || prev._meta?.linkCard;
   }
@@ -656,15 +617,9 @@ export function reconcileEnrichedStreamItems(enrichedItems = []) {
         const l = it?._meta?.linkedIds;
         if (l && typeof l === 'object') {
           if (l.mastodonStatusId) out.push(`masto:${String(l.mastodonStatusId)}`);
-          if (l.blueskyUri) out.push(`bsky:${String(l.blueskyUri)}`);
-          if (l.threadsPostId) out.push(`threads:${String(l.threadsPostId)}`);
         }
         if (it?.protocol === 'mastodon' && it?._meta?.mastodon?.statusId) {
           out.push(`masto:${String(it._meta.mastodon.statusId)}`);
-        } else if (it?.protocol === 'bluesky' && it?._meta?.bluesky?.uri) {
-          out.push(`bsky:${String(it._meta.bluesky.uri)}`);
-        } else if (it?.protocol === 'threads' && it?._meta?.threads?.postId) {
-          out.push(`threads:${String(it._meta.threads.postId)}`);
         }
         return out;
       };
@@ -829,7 +784,7 @@ export async function hydrateCachedModeration() {
   const actors = [];
   for (const row of [...blocks, ...mutes]) {
     if (!row) continue;
-    const rawProto = String(row.protocol || 'threads').trim().toLowerCase();
+    const rawProto = String(row.protocol || 'mastodon').trim().toLowerCase();
     const proto = rawProto === 'fediverse' ? 'mastodon' : rawProto;
     if (row.canonicalActor) {
       actors.push(String(row.canonicalActor).trim().toLowerCase());
@@ -839,10 +794,9 @@ export async function hydrateCachedModeration() {
       const canon = canonicalizeActorHandle(handleVal, proto);
       if (canon && canon !== `${proto}:`) actors.push(canon);
     }
-    const idVal = String(row.id || row.did || '').trim().toLowerCase();
+    const idVal = String(row.id || '').trim().toLowerCase();
     if (idVal) {
-      actors.push(idVal.includes(':') && !idVal.startsWith('did:') ? idVal : `${proto}:${idVal}`);
-      if (idVal.startsWith('did:')) actors.push(idVal);
+      actors.push(idVal.includes(':') ? idVal : `${proto}:${idVal}`);
     }
   }
   return setModeratedActors(actors);
@@ -1017,12 +971,7 @@ export function buildFollowingStyleAnchors(followingItems = [], { maxAnchors = 1
   for (const raw of list) {
     if (!raw || typeof raw !== 'object') continue;
     const u = toUnifiedItem(raw);
-    const isBoost = Boolean(
-      u?._meta?.mastodon?.rebloggedBy
-      || u?._meta?.bluesky?.rebloggedBy
-      || u?._meta?.bluesky?.repostedBy
-      || u?._meta?.threads?.isRepost
-    );
+    const isBoost = Boolean(u?._meta?.mastodon?.rebloggedBy);
     if (isBoost) continue;
     if (actorMatchesOwnAccountSet(u.author, u.protocol, u._meta?.mastodon?.instanceUrl || '', ownAccountKeys)) continue;
     const postKey = getPostIdentityKey(u);

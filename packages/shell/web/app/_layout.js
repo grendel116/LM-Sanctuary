@@ -1,12 +1,14 @@
+import { mountAuthGate } from '#shell/components/AuthGate.js';
 import { showAlert } from '#shell/components/SanctuaryDialog.js';
 import { openSettingsModal } from '#shell/components/SettingsModal.js';
 import { promptUnlockVault } from '#shell/components/VaultUnlockModal.js';
-import { openUserModal } from '#shell/components/UserModal.js';
 import { openShellMediaLightbox } from '#shell/components/MediaLightbox.js';
 import { createUserIconSvg } from '#shell/constants/avatars.js';
 import { parseSanctuaryUri } from '#shell/core/sanctuaryUri.js';
 import { describeFetchError } from '#shell/queries/fetch/FetchError.js';
+import { fetchAuthStatus } from '#shell/queries/nodeTransport.js';
 import { connectionStore, initSanctuaryConnection, onSanctuaryEvent } from '#shell/state/connectionStore.js';
+import { setVaultStatusSnapshot, vaultStore } from '#shell/state/vaultStore.js';
 import { kvDelete, kvGet, kvSet } from '#shell/storage/nativeStore.js';
 import { mountArchiveScreen } from '#shell/app/archive.js';
 import { ensureInstalledModulesRegistered } from '#shell/kernel/bootstrapModules.js';
@@ -74,6 +76,10 @@ function _oasisMount() {
   ensureInstalledModulesRegistered();
   return getService('oasis.mountScreen', null);
 }
+function _messagesUi() {
+  ensureInstalledModulesRegistered();
+  return getService('messages.ui', null);
+}
 
 const NEWTAB_URL = 'sanctuary://newtab';
 const MIN_SANCTUARY_SPLIT_PCT = 24;
@@ -86,10 +92,10 @@ const renderPostThreadView = (...a) => _fediUi().renderPostThreadView?.(...a) ??
 const openEditPostDialog = (...a) => _fediUi().openEditPostDialog?.(...a);
 const mountActivityScreen = (...a) => _fediUi().mountActivityScreen?.(...a) ?? NOOP_HANDLE;
 const mountFeedScreen = (...a) => _fediUi().mountFeedScreen?.(...a) ?? NOOP_HANDLE;
-const mountMessagesScreen = (...a) => _fediUi().mountMessagesScreen?.(...a) ?? NOOP_HANDLE;
-const mountDirectMessageThread = (...a) => _fediUi().mountDirectMessageThread?.(...a) ?? NOOP_HANDLE;
-const getDirectConvoKey = (...a) => _fediUi().getDirectConvoKey?.(...a) ?? '';
-const resolveDirectConversationTarget = (...a) => _fediUi().resolveDirectConversationTarget?.(...a) ?? null;
+const mountMessagesScreen = (...a) => (_messagesUi()?.mountMessagesScreen || _fediUi().mountMessagesScreen)?.(...a) ?? NOOP_HANDLE;
+const mountDirectMessageThread = (...a) => (_messagesUi()?.mountDirectMessageThread || _fediUi().mountDirectMessageThread)?.(...a) ?? NOOP_HANDLE;
+const getDirectConvoKey = (...a) => (_messagesUi()?.getDirectConvoKey || _fediUi().getDirectConvoKey)?.(...a) ?? '';
+const resolveDirectConversationTarget = (...a) => (_messagesUi()?.resolveDirectConversationTarget || _fediUi().resolveDirectConversationTarget)?.(...a) ?? null;
 const mountProfileScreen = (...a) => _fediUi().mountProfileScreen?.(...a) ?? NOOP_HANDLE;
 const mountSearchScreen = (...a) => _fediUi().mountSearchScreen?.(...a) ?? NOOP_HANDLE;
 
@@ -111,7 +117,6 @@ const exchangeOAuthCode = (...a) => _fediQueries().exchangeOAuthCode?.(...a);
 const verifyCredentials = (...a) => _fediQueries().verifyCredentials?.(...a);
 const completeMatrixOidcFlow = (...a) => _fediQueries().completeMatrixOidcFlow?.(...a);
 
-const completeThreadsOAuthFlow = (...a) => _fediClient().completeThreadsOAuthFlow?.(...a);
 const fetchKeywordFilters = (...a) => _fediClient().fetchKeywordFilters?.(...a) ?? Promise.resolve([]);
 const fetchSocialBridgeStatus = (...a) => _fediClient().fetchSocialBridgeStatus?.(...a) ?? Promise.resolve(null);
 const recoverUniqueCrossPostLinks = (...a) => _fediClient().recoverUniqueCrossPostLinks?.(...a) ?? Promise.resolve(null);
@@ -248,21 +253,6 @@ async function handlePendingOAuthCallback() {
   const params = new URLSearchParams(loc.search);
   const code = params.get('code');
   if (!code) return false;
-
-  const pendingThreads = await kvGet('pending_threads_oauth', null);
-  if (pendingThreads?.clientId && pendingThreads?.clientSecret) {
-    if (!pendingThreads.state || params.get('state') === pendingThreads.state) {
-      try {
-        await completeThreadsOAuthFlow({ ...pendingThreads, code });
-        await kvDelete('pending_threads_oauth');
-        const cleanUrl = `${loc.origin}${loc.pathname}${loc.hash || ''}`;
-        globalThis.history?.replaceState?.(null, '', cleanUrl);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-  }
 
   const pendingMatrix = await kvGet('pending_matrix_oauth', null);
   if (pendingMatrix?.clientId && pendingMatrix?.tokenEndpoint && pendingMatrix?.codeVerifier) {
@@ -888,49 +878,23 @@ export function createAppShell(
   });
 
   function openUserAccountsModal() {
-    openUserModal({
-      onAccountsUpdated: () => {
-        if (activeTab === 'profile') {
-          renderActiveScreen();
-        }
-      },
-    });
+    openGlobalSettingsModal('accounts');
   }
 
   function handleSelectAuthor(author, item) {
     const accounts = authStore.get().accounts || [];
-    const rawAcct = String(author?.handle || author?.acct || '').trim().replace(/^@/, '').toLowerCase();
-    const authorId = String(author?.id || author?.did || '');
-    const targetProto = (
-      author?.protocol === 'threads'
-      || author?.network === 'threads'
-      || item?.protocol === 'threads'
-      || String(author?.url || '').includes('threads.net')
-    )
-      ? 'threads'
-      : (
-          author?.protocol === 'bluesky'
-          || author?.network === 'bluesky'
-          || item?.protocol === 'bluesky'
-          || rawAcct.endsWith('@bsky.brid.gy')
-          || authorId.startsWith('did:')
-          || String(author?.url || '').includes('bsky.app')
-        )
-        ? 'bluesky'
-        : 'mastodon';
-
-    const cleanTargetAcct = rawAcct.endsWith('@bsky.brid.gy')
-      ? rawAcct.slice(0, -'@bsky.brid.gy'.length)
-      : rawAcct;
+    const cleanTargetAcct = String(author?.handle || author?.acct || '').trim().replace(/^@/, '').toLowerCase();
+    const authorId = String(author?.id || '');
+    const targetProto = 'mastodon';
 
     const sameUser = accounts.some((acc) => {
       const accProto = acc.platform === 'fediverse' ? 'mastodon' : acc.platform;
       if (accProto !== targetProto) return false;
-      const accId = String(acc.userId || acc.did || String(acc.id || '').replace(/^(?:fediverse|mastodon|bluesky|threads):/, ''));
+      const accId = String(acc.userId || String(acc.id || '').replace(/^(?:fediverse|mastodon):/, ''));
       if (authorId && accId && authorId === accId) return true;
       const accAcct = String(acc.acct || acc.handle || '').trim().replace(/^@/, '').toLowerCase();
       if (cleanTargetAcct && accAcct && cleanTargetAcct === accAcct) return true;
-      if (targetProto === 'mastodon' && cleanTargetAcct && accAcct && cleanTargetAcct === accAcct.split('@')[0]) {
+      if (cleanTargetAcct && accAcct && cleanTargetAcct === accAcct.split('@')[0]) {
         const myInstance = String(acc.instanceUrl || '').replace(/\/+$/, '');
         const itemInstance = String(item?._meta?.mastodon?.instanceUrl || '').replace(/\/+$/, '');
         if (!itemInstance || itemInstance === myInstance) return true;
@@ -967,14 +931,19 @@ export function createAppShell(
     }
   }
 
-  function openGlobalSettingsModal() {
+  function openGlobalSettingsModal(initialTab = 'engine') {
     openSettingsModal({
-      initialTab: 'engine',
+      initialTab,
       temperature: sanctuaryCtrl.getTemperature(),
       onSettingsChanged: ({ temperature } = {}) => {
         if (temperature !== undefined) sanctuaryCtrl.setTemperature(temperature);
         void sanctuaryCtrl.refreshModels();
         void sanctuaryCtrl.refresh();
+      },
+      onAccountsUpdated: () => {
+        if (activeTab === 'profile') {
+          renderActiveScreen();
+        }
       },
     });
   }
@@ -992,8 +961,8 @@ export function createAppShell(
   railUserBtn.addEventListener('click', () => navigateToTab('profile'));
   mobileSearchBtn.addEventListener('click', () => navigateToTab('search'));
   mobileArchiveBtn.addEventListener('click', () => navigateToTab('archive'));
-  railSettingsBtn.addEventListener('click', openGlobalSettingsModal);
-  mobileSettingsBtn.addEventListener('click', openGlobalSettingsModal);
+  railSettingsBtn.addEventListener('click', () => openGlobalSettingsModal('engine'));
+  mobileSettingsBtn.addEventListener('click', () => openGlobalSettingsModal('engine'));
 
   function syncNavIndicators() {
     for (const [id, btns] of navButtons.entries()) {
@@ -1298,6 +1267,50 @@ export function createAppShell(
   let unsubAuthActivity = () => {};
   let onVisibilityActivityCheck = null;
   let initialBootVaultSyncDone = false;
+  let authGateHandle = null;
+
+  const syncRailUserTooltip = () => {
+    const vs = vaultStore.get();
+    const who = String(vs.displayName || vs.primaryEmail || '').trim();
+    const label = who ? `${who} · Account` : 'Account';
+    railUserBtn.setAttribute('aria-label', label);
+    railUserBtn.title = label;
+  };
+  syncRailUserTooltip();
+  const unsubRailUser = vaultStore.subscribe(() => syncRailUserTooltip());
+
+  const ensureAuthGateForStatus = (authStatus) => {
+    if (isBrowserOnlyWindow || !authStatus) return;
+    setVaultStatusSnapshot(authStatus);
+    if (authStatus.signedIn) {
+      authGateHandle?.destroy?.();
+      authGateHandle = null;
+      return;
+    }
+    if (authGateHandle) {
+      authGateHandle.updateStatus(authStatus);
+      return;
+    }
+    const gateHost = doc.body || rootEl;
+    authGateHandle = mountAuthGate(gateHost, {
+      initialStatus: authStatus,
+      doc,
+      onAuthenticated: async () => {
+        authGateHandle = null;
+        await syncSocialAccountsWithServer().catch(() => {});
+        void syncComposeDraftsWithServer().catch(() => {});
+        void syncBrowserBookmarksWithServer().catch(() => {});
+        void syncLinkedPostsWithSanctuary().catch(() => {});
+        if ((authStore.get().accounts || []).length > 0) {
+          void refreshActivityNotifications({
+            limit: 40,
+            markSeen: activeTab === 'activity',
+            background: true,
+          }).catch(() => {});
+        }
+      },
+    });
+  };
   const syncComposeVaultLock = (s = authStore.get()) => {
     const locked = Boolean(s?.vaultLocked);
     railComposeFab.disabled = locked;
@@ -1328,7 +1341,24 @@ export function createAppShell(
       });
   });
   const offVaultChangedSync = onSanctuaryEvent('sanctuary:vault-changed', (e) => {
-    if (!e?.detail?.unlocked) return;
+    const detail = e?.detail || {};
+    if (detail.locked === true || detail.unlocked === false) {
+      if (!isBrowserOnlyWindow && connectionStore.get().mode === 'online') {
+        void fetchAuthStatus()
+          .then((st) => ensureAuthGateForStatus(st))
+          .catch(() => {});
+      }
+      return;
+    }
+    if (!detail.unlocked) return;
+    if (detail.authStatus?.signedIn === true) {
+      authGateHandle?.destroy?.();
+      authGateHandle = null;
+    } else if (!isBrowserOnlyWindow && connectionStore.get().mode === 'online') {
+      void fetchAuthStatus()
+        .then((st) => ensureAuthGateForStatus(st))
+        .catch(() => {});
+    }
     void syncSocialAccountsWithServer()
       .then(() => {
         if (authStore.get().accounts.length > 0) {
@@ -1392,6 +1422,12 @@ export function createAppShell(
         void fetchSocialBridgeStatus().catch(() => {});
         detachOutbox = attachOutboxAutoFlush();
         await initSanctuaryConnection();
+        const bootAuthStatus = connectionStore.get().mode === 'online'
+          ? await fetchAuthStatus().catch(() => null)
+          : null;
+        if (bootAuthStatus) {
+          ensureAuthGateForStatus(bootAuthStatus);
+        }
         await refreshKeePassStatus().catch(() => {});
         const handledOAuth = await handlePendingOAuthCallback();
         try {
@@ -1501,10 +1537,7 @@ export function createAppShell(
       /\bhashtag\b/i.test(cls)
       || rel.split(/\s+/).some((t) => t.toLowerCase() === 'tag');
     const pathMatch = parsed.pathname.match(/^\/(?:tags?|hashtag)\/([^/?#]+)/i);
-    const threadsQ = parsed.hostname.toLowerCase().includes('threads.net')
-      ? String(parsed.searchParams.get('q') || '').trim()
-      : '';
-    if (!isTaggedEl && !pathMatch && !threadsQ.startsWith('#')) return '';
+    if (!isTaggedEl && !pathMatch) return '';
     let raw = '';
     if (pathMatch?.[1]) {
       try {
@@ -1512,8 +1545,6 @@ export function createAppShell(
       } catch {
         raw = pathMatch[1];
       }
-    } else if (threadsQ.startsWith('#')) {
-      raw = threadsQ;
     } else if (text.startsWith('#')) {
       raw = text;
     }
@@ -1527,43 +1558,6 @@ export function createAppShell(
     const isMentionEl = clsTokens.includes('mention') || clsTokens.includes('u-url');
     const host = parsed.hostname.toLowerCase();
     const segs = parsed.pathname.split('/').filter(Boolean);
-
-    if (host === 'bsky.app' && segs.length === 2 && segs[0] === 'profile') {
-      let target = segs[1];
-      try {
-        target = decodeURIComponent(segs[1]);
-      } catch {
-        target = segs[1];
-      }
-      const textHandle = String(anchor.textContent || '').trim().replace(/^@/, '');
-      if (target.startsWith('did:')) {
-        return {
-          id: target,
-          handle: textHandle && textHandle.includes('.') ? textHandle : '',
-          protocol: 'bluesky',
-          url: parsed.href,
-        };
-      }
-      return {
-        handle: target,
-        protocol: 'bluesky',
-        url: parsed.href,
-      };
-    }
-
-    if ((host === 'threads.net' || host === 'www.threads.net') && segs.length === 1 && segs[0].startsWith('@')) {
-      let handle = segs[0].slice(1);
-      try {
-        handle = decodeURIComponent(handle);
-      } catch {
-        // Keep raw handle
-      }
-      return {
-        handle,
-        protocol: 'threads',
-        url: parsed.href,
-      };
-    }
 
     if (isMentionEl && segs.length === 1 && segs[0].startsWith('@')) {
       let user = segs[0].slice(1);
@@ -1770,6 +1764,40 @@ export function createAppShell(
     },
   });
 
+  const offOpenMessagesThread = onSanctuaryEvent('sanctuary:open-messages-thread', (ev) => {
+    const payload = ev?.detail || {};
+    const proto = String(payload?.protocol || '').toLowerCase();
+    if (proto === 'email') {
+      const threadId = String(payload?.threadId || '');
+      const folder = String(payload?.folder || 'INBOX');
+      if (activeTab === 'messages' && typeof activeScreenHandle?.openEmailThread === 'function') {
+        void activeScreenHandle.openEmailThread({ threadId, folder });
+        return;
+      }
+      msgNavPayload = {
+        initialTab: 'direct',
+        initialProtocol: 'email',
+        initialThreadId: threadId,
+        initialFolder: folder,
+      };
+      navigateToTab('messages');
+      return;
+    }
+    if (proto === 'matrix' || proto === 'fediverse' || proto === 'mastodon') {
+      if (payload?.recipient || payload?.handle || payload?.roomId) {
+        void openMessageAuthor(payload.recipient || payload);
+        return;
+      }
+      msgNavPayload = {
+        initialTab: 'direct',
+        initialProtocol: proto === 'matrix' ? 'matrix' : 'fediverse',
+      };
+      navigateToTab('messages');
+      return;
+    }
+    navigateToTab('messages');
+  });
+
   return {
     navigateToTab,
     openInBrowser: (url, opts) => openExternalInBrowser(url, opts),
@@ -1800,6 +1828,9 @@ export function createAppShell(
       globalThis.removeEventListener?.('sanctuary:share-to-program', onShareToProgram);
       globalThis.removeEventListener?.('sanctuary:navigate-tab', onNavigateTab);
       unsubComposeVaultLock();
+      unsubRailUser();
+      authGateHandle?.destroy?.();
+      authGateHandle = null;
       closePostThread({ restoreScroll: false });
       feedScreenHandle?.destroy?.();
       browserScreenHandle?.destroy?.();
@@ -1815,6 +1846,7 @@ export function createAppShell(
       offDraftsSync();
       offLinkedPostSync();
       offBookmarkSync();
+      offOpenMessagesThread();
     },
   };
 }

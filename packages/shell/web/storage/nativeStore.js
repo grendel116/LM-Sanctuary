@@ -415,6 +415,18 @@ export async function listVaultIds() {
 
 // ── Cross-Post Linked IDs, Filter Rules, and Retry Queue ──
 
+function stripLegacyLinkedPostFields(record) {
+  if (!record || typeof record !== 'object') return record;
+  if (!('threadsPostId' in record) && !('blueskyUri' in record) && !('blueskyCid' in record)) {
+    return { ...record };
+  }
+  const clean = { ...record };
+  delete clean.threadsPostId;
+  delete clean.blueskyUri;
+  delete clean.blueskyCid;
+  return clean;
+}
+
 async function ensureLinkedPostsHydrated() {
   if (!linkedPostsHydrationPromise) {
     linkedPostsHydrationPromise = (async () => {
@@ -422,7 +434,7 @@ async function ensureLinkedPostsHydrated() {
       if (Array.isArray(saved)) {
         for (const rec of saved) {
           if (rec?.canonicalId && !memoryLinkedPosts.has(String(rec.canonicalId))) {
-            memoryLinkedPosts.set(String(rec.canonicalId), { ...rec });
+            memoryLinkedPosts.set(String(rec.canonicalId), stripLegacyLinkedPostFields(rec));
           }
         }
       }
@@ -442,7 +454,7 @@ export async function listLocalLinkedPosts(limit = 50) {
   const android = getAndroidPlugin();
   if (android && typeof android.listLinkedPosts === 'function') {
     const res = await android.listLinkedPosts({ limit });
-    return Array.isArray(res?.records) ? res.records : [];
+    return Array.isArray(res?.records) ? res.records.map(stripLegacyLinkedPostFields) : [];
   }
   await ensureLinkedPostsHydrated();
   return [...memoryLinkedPosts.values()].reverse().slice(0, Math.max(1, limit));
@@ -450,20 +462,18 @@ export async function listLocalLinkedPosts(limit = 50) {
 
 export async function saveLocalLinkedPost(record) {
   if (!record?.canonicalId) return;
+  const cleanRecord = stripLegacyLinkedPostFields(record);
   const android = getAndroidPlugin();
   if (!android || typeof android.listLinkedPosts !== 'function') {
     await ensureLinkedPostsHydrated();
   }
-  memoryLinkedPosts.set(record.canonicalId, { ...record });
+  memoryLinkedPosts.set(cleanRecord.canonicalId, cleanRecord);
   if (android) {
     await android.saveLinkedPost({
-      canonicalId: record.canonicalId,
-      mastodonStatusId: record.mastodonStatusId || '',
-      mastodonInstance: record.mastodonInstance || '',
-      blueskyUri: record.blueskyUri || '',
-      blueskyCid: record.blueskyCid || '',
-      threadsPostId: record.threadsPostId || '',
-      parentCanonicalId: record.parentCanonicalId || '',
+      canonicalId: cleanRecord.canonicalId,
+      mastodonStatusId: cleanRecord.mastodonStatusId || '',
+      mastodonInstance: cleanRecord.mastodonInstance || '',
+      parentCanonicalId: cleanRecord.parentCanonicalId || '',
     });
   }
   await syncLinkedPostsKvSnapshot();
@@ -475,18 +485,14 @@ export async function findLocalLinkedPost(anyId) {
   const android = getAndroidPlugin();
   if (android) {
     const res = await android.findLinkedPost({ id: clean });
-    return res?.record || null;
+    return res?.record ? stripLegacyLinkedPostFields(res.record) : null;
   }
   await ensureLinkedPostsHydrated();
   const bareMasto = clean.replace(/^mastodon:/, '');
-  const bareBsky = clean.replace(/^bluesky:/, '');
-  const bareThreads = clean.replace(/^threads:/, '');
   for (const rec of memoryLinkedPosts.values()) {
     if (
       rec.canonicalId === clean ||
-      rec.mastodonStatusId === bareMasto ||
-      rec.blueskyUri === bareBsky ||
-      rec.threadsPostId === bareThreads
+      rec.mastodonStatusId === bareMasto
     ) {
       return { ...rec };
     }
@@ -562,14 +568,12 @@ export async function deleteLocalLinkedPost(anyId) {
   }
   const group = await findLocalLinkedPostGroup(clean);
   const groupIds = new Set(group.map((g) => g.canonicalId || g.canonical_id).filter(Boolean));
-  const bare = clean.replace(/^(?:mastodon|bluesky|threads):/, '');
+  const bare = clean.replace(/^mastodon:/, '');
   for (const [k, rec] of [...memoryLinkedPosts.entries()]) {
     if (
       groupIds.has(k) ||
       k === clean ||
       rec.mastodonStatusId === bare ||
-      rec.blueskyUri === bare ||
-      rec.threadsPostId === bare ||
       rec.parentCanonicalId === clean
     ) {
       memoryLinkedPosts.delete(k);
@@ -712,53 +716,40 @@ export async function getCachedJournalsAndQuests(programId, sessionId = 'default
   return storeGet('journals_quests', historyCacheKey(programId, sessionId));
 }
 
-function normalizeModProtocol(rawProto, rawHandle = '', rawId = '') {
-  const cleanP = String(rawProto || '').trim().toLowerCase();
-  if (cleanP === 'fediverse' || cleanP === 'mastodon') return 'mastodon';
-  if (cleanP === 'bluesky') return 'bluesky';
-  if (cleanP === 'threads') return 'threads';
-  const lowH = String(rawHandle || '').trim().toLowerCase();
-  const lowId = String(rawId || '').trim().toLowerCase();
-  if (lowH.endsWith('@bsky.brid.gy') || lowId.startsWith('did:') || lowId.startsWith('bluesky:')) return 'bluesky';
-  if (lowH.includes('@') && !lowH.endsWith('@threads.net')) return 'mastodon';
-  return 'threads';
+function isLegacyRemovedModEntry(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  const proto = String(raw.protocol || '').trim().toLowerCase();
+  if (proto === 'bluesky' || proto === 'threads') return true;
+  const canon = String(raw.canonicalActor || '').trim().toLowerCase();
+  if (canon.startsWith('bluesky:') || canon.startsWith('threads:')) return true;
+  const rawId = String(raw.id || raw.did || '').trim().toLowerCase();
+  if (rawId.startsWith('did:') || rawId.startsWith('bluesky:') || rawId.startsWith('threads:')) return true;
+  const handle = String(raw.acct || raw.username || raw.handle || '').trim().replace(/^@/, '').toLowerCase();
+  if (handle.startsWith('bluesky:') || handle.startsWith('threads:')) return true;
+  if (handle && !handle.includes('@') && handle.endsWith('.bsky.social')) return true;
+  return false;
+}
+
+function normalizeModProtocol() {
+  return 'mastodon';
 }
 
 function normalizeModEntry(raw) {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || isLegacyRemovedModEntry(raw)) return null;
   const rawHandleInput = String(raw.acct || raw.username || raw.handle || '').trim().replace(/^@/, '');
-  const rawId = String(raw.id || raw.did || '').trim();
-  const proto = normalizeModProtocol(raw.protocol, rawHandleInput, rawId);
+  const rawId = String(raw.id || '').trim();
+  const proto = normalizeModProtocol();
   const lowH = rawHandleInput.toLowerCase();
   const lowId = rawId.toLowerCase();
 
-  let username = '';
-  let acct = '';
   let canonicalActor = String(raw.canonicalActor || '').trim().toLowerCase();
-
-  if (proto === 'threads') {
-    username = lowH.replace(/^threads:/, '').replace(/@threads\.net$/, '').split('@')[0];
-    if (!username && lowId) username = lowId.replace(/^threads:/, '').split('@')[0];
-    acct = username ? `${username}@threads.net` : '';
-    if (!canonicalActor && username) canonicalActor = `threads:${username}`;
-  } else if (proto === 'bluesky') {
-    const cleanBsky = lowH.replace(/^bluesky:/, '').replace(/@bsky\.brid\.gy$/, '');
-    username = cleanBsky || lowId.replace(/^bluesky:/, '');
-    acct = cleanBsky || rawId;
-    if (!canonicalActor) {
-      canonicalActor = cleanBsky
-        ? `bluesky:${cleanBsky}`
-        : (lowId ? (lowId.startsWith('bluesky:') ? lowId : `bluesky:${lowId}`) : '');
-    }
-  } else {
-    const cleanMasto = lowH.replace(/^(?:mastodon|fediverse):/, '');
-    username = cleanMasto ? cleanMasto.split('@')[0] : lowId.replace(/^mastodon:/, '');
-    acct = cleanMasto || rawId;
-    if (!canonicalActor) {
-      canonicalActor = cleanMasto
-        ? `mastodon:${cleanMasto}`
-        : (lowId ? (lowId.startsWith('mastodon:') ? lowId : `mastodon:${lowId}`) : '');
-    }
+  const cleanMasto = lowH.replace(/^(?:mastodon|fediverse):/, '');
+  const username = cleanMasto ? cleanMasto.split('@')[0] : lowId.replace(/^mastodon:/, '');
+  const acct = cleanMasto || rawId;
+  if (!canonicalActor) {
+    canonicalActor = cleanMasto
+      ? `mastodon:${cleanMasto}`
+      : (lowId ? (lowId.startsWith('mastodon:') ? lowId : `mastodon:${lowId}`) : '');
   }
 
   if (!username && !rawId && !acct) return null;
@@ -774,10 +765,14 @@ function normalizeModEntry(raw) {
 
 export async function getLocalModeratedAccounts() {
   const raw = await kvGet('local_moderated_accounts_v1', null);
-  return {
-    blocks: Array.isArray(raw?.blocks) ? raw.blocks : [],
-    mutes: Array.isArray(raw?.mutes) ? raw.mutes : [],
-  };
+  const rawBlocks = Array.isArray(raw?.blocks) ? raw.blocks : [];
+  const rawMutes = Array.isArray(raw?.mutes) ? raw.mutes : [];
+  const blocks = rawBlocks.filter((row) => row && !isLegacyRemovedModEntry(row));
+  const mutes = rawMutes.filter((row) => row && !isLegacyRemovedModEntry(row));
+  if (blocks.length !== rawBlocks.length || mutes.length !== rawMutes.length) {
+    await kvSet('local_moderated_accounts_v1', { blocks, mutes }).catch(() => {});
+  }
+  return { blocks, mutes };
 }
 
 export async function saveLocalModeratedAccounts({ blocks = null, mutes = null } = {}) {
@@ -800,36 +795,24 @@ export async function removeLocalModeratedAccount(kind, actorOrHandle) {
     .replace(/^@/, '')
     .toLowerCase();
   const targetCanon = String(targetObj?.canonicalActor || '').trim().toLowerCase();
-  const targetBareThreads = targetHandle.replace(/^threads:/, '').replace(/@threads\.net$/, '').split('@')[0];
-  const targetCleanBsky = targetHandle.replace(/^bluesky:/, '').replace(/@bsky\.brid\.gy$/, '');
   const targetCleanMasto = targetHandle.replace(/^(?:mastodon|fediverse):/, '');
   const rawCanonCandidates = new Set(
     [
       targetId,
       targetCanon,
       targetHandle,
-      targetBareThreads ? `threads:${targetBareThreads}` : '',
-      targetBareThreads ? `${targetBareThreads}@threads.net` : '',
-      targetCleanBsky ? `bluesky:${targetCleanBsky}` : '',
       targetCleanMasto ? `mastodon:${targetCleanMasto}` : '',
     ].filter(Boolean)
   );
 
   const nextList = cur[key].filter((row) => {
-    const rowProto = String(row?.protocol || 'threads').toLowerCase();
+    const rowProto = String(row?.protocol || 'mastodon').toLowerCase();
     const rowId = String(row?.id || '').trim().toLowerCase();
-    const rowU = String(row?.username || '').trim().replace(/^@/, '').toLowerCase();
     const rowC = String(row?.canonicalActor || '').trim().toLowerCase();
     const rowA = String(row?.acct || '').trim().replace(/^@/, '').toLowerCase();
     if (rowC && rawCanonCandidates.has(rowC)) return false;
     if (rowId && (rowId === targetId || rawCanonCandidates.has(rowId) || rawCanonCandidates.has(`${rowProto}:${rowId}`))) return false;
     if (rowA && (rowA === targetHandle || rawCanonCandidates.has(rowA) || rawCanonCandidates.has(`${rowProto}:${rowA}`))) return false;
-    if (rowProto === 'threads' && rowU && targetBareThreads && rowU === targetBareThreads && !targetCleanMasto.includes('@')) {
-      return false;
-    }
-    if (rowProto === 'bluesky' && rowU && targetCleanBsky && rowU === targetCleanBsky) {
-      return false;
-    }
     return true;
   });
   const next = { ...cur, [key]: nextList };

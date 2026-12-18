@@ -18,9 +18,14 @@
 - **`packages/browser/` — Embedded Gecko Desktop Host & Browser Workspace:**
   - `packages/browser/routes/browser_vault.py` & `packages/browser/gecko/` (`bootstrap_gecko.py`, `branding/`, `chrome/`, `packaging/`, `patches/`)
   - `packages/browser/web/` — `adapters/browserBridge.js`, `app/browser.js`, `core/urlPrivacy.js`, `state/browserStore.js`
-- **`packages/fediverse/` — Fediverse / Bluesky / Threads / Matrix Client & Social Bridge:**
-  - `packages/fediverse/routes/` (`social_accounts.py`, `social_bridge.py`, `social_drafts.py`, `social_linked_posts.py`)
-  - `packages/fediverse/web/` — `adapters/`, `app/`, `components/`, `core/`, `queries/`, `state/`
+- **`packages/fediverse/` — Modular Fediverse / ActivityPub (`FeedModule`) & Activity:**
+  - `packages/fediverse/services/` (`instance_source.py` FediDB commons cache + overrides, `activitypub_feed.py` server-to-server ActivityPub/Fediverse fetcher)
+  - `packages/fediverse/routes/` (`fediverse_commons.py`, `social_accounts.py`, `social_bridge.py`, `social_drafts.py`, `social_linked_posts.py`)
+  - `packages/fediverse/web/` — `feedModule.js`, `module.js`, `adapters/`, `app/`, `components/`, `core/`, `queries/`, `state/`
+- **`packages/messages/` — Unified Messages Hub (`MessagesModule`) & Self-Hosted Email:**
+  - `packages/messages/services/` (`stalwart_admin.py` Stalwart Management API provisioning, `identity_anchor.py` email-anchored federated identity mapping, `mail_client.py` IMAP/SMTP threading + encrypted cache)
+  - `packages/messages/routes/mail.py` (`/api/messages/*`) & `packages/messages/web/` (`module.js`, `app/messagesHub.js`, `components/{EmailOnboardingCard,EmailComposerModal}.js`, `queries/mailClient.js`)
+  - `deploy/mail/` — Self-hosted Stalwart Mail Server Docker Compose stack, `stalwart.toml`, and DNS/TLS checklist
 - **`packages/oasis/` — Oasis 3D Engine & Oasis Builder:**
   - `packages/oasis/engine/crates/` (`oasis-core`, `forge-pack`, `oasis-sim`, `oasis-mcp`, `oasis-game`)
   - `packages/oasis/plugins/` (`loadorder.yaml`, `core.oesm`, `sanctuary.oesp`)
@@ -39,7 +44,7 @@
    - Desktop renders a 68px left icon rail (`Home`, `Search`, `Messages`, `Activity`, `User`, `Settings`, and bottom `+` Compose), a hairline center social column (`feed.js` with inline `"What's new?"` bar, `search.js`, `messages.js` with `Direct | Programs`, `activity.js`), and a permanently mounted right Sanctuary dock (`programThread.js`) so social browsing never interrupts AI turns, media streaming, or voice calls.
    - Mobile displays a 5-tab bottom bar (`Home`, `Search`, `Messages`, `Activity`, `Sanctuary`) with compact top-bar triggers for `User`, `Settings`, and `+` Compose.
 2. **Protocols & Organic Composer (Single Source of Truth in `web/`)**:
-   - All social protocols (**ActivityPub** via OAuth2 + REST, **AT Protocol** for `Bluesky`, and **Threads Graph API** for `Threads`) and social state live in `packages/fediverse/web/` so the Capacitor APK and static webapp run standalone with zero desktop dependency.
+   - All social protocols (**ActivityPub** via FediDB commons + OAuth2/REST, and **Matrix** for DMs/spaces) and social state live in `packages/fediverse/` and register cleanly with the shell module registry (`FeedModule`).
    - Top-level posts from `composeModal.js` or `feed.js`'s inline bar publish organically across all signed-in accounts without per-post toggles, while replies target the post's origin network.
 3. **Encrypted Social Vault & Zero AI Social Dispatch**:
    - Clients keep social credentials in their local vault when secure storage is available: Android uses `AndroidKeyStore`; secure browser origins and desktop WebView2 use encrypted storage when unlocked (`packages/shell/web/storage/nativeStore.js` never caches plaintext chat/secret data when `.kdbx` mode is enabled). On Tailscale HTTP browser origins, synced credentials stay in memory and are reloaded from the server after each app load.
@@ -48,7 +53,7 @@
    - Cross-post ID mappings merge through `/api/social/linked-posts` and are encrypted in the same database. If local mappings are missing, the client scans connected own-post histories and restores only unique exact-text matches within ten minutes; ambiguous posts remain unlinked.
    - Ordinary LAN clients must connect over HTTPS; cleartext HTTP is limited to loopback or Tailscale peers (whose traffic is carried in Tailscale's encrypted tunnel). Configure `USE_HTTPS`, `SSL_CERT`, and `SSL_KEY` for ordinary LAN access.
    - The server-side vault only synchronizes credentials; AI Programs still receive no social credentials and have no social publishing or timeline-reading tools.
-   - When `connectionStore.get().mode === 'online'`, `packages/shell/web/queries/nodeTransport.js` (`requestSocialBridge`) and `packages/fediverse/web/queries/socialVault.js` (`requestThreadsProxy`) may call the stateless endpoints in `packages/fediverse/routes/social_bridge.py` (`POST /api/social/link-preview`, `POST /api/social/translate`, `POST /api/social/feed/semantic-score`, and `POST /api/social/threads-proxy` strictly pinned to `https://graph.threads.net` for browser CORS bypass; Capacitor Android uses `CapacitorHttp` directly), always falling back silently on failure or offline mode.
+   - When `connectionStore.get().mode === 'online'`, `packages/shell/web/queries/nodeTransport.js` (`requestSocialBridge`) may call the stateless endpoints in `packages/fediverse/routes/social_bridge.py` (`POST /api/social/link-preview`, `POST /api/social/translate`, `POST /api/social/feed/semantic-score`), always falling back silently on failure or offline mode.
 4. **Known Storage & Hosting Limitations**:
    - Browser/WebView2 IndexedDB is origin-scoped: if desktop port `5000` is occupied at startup and `desktop.py` picks a different port, previously stored accounts will appear absent until port `5000` is used again.
    - A publicly hosted `https://` webapp requires any remote Sanctuary node origin to be reachable over `https://` and explicitly listed in `SANCTUARY_ALLOWED_ORIGINS`.

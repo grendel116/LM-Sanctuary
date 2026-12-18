@@ -3,17 +3,6 @@
  */
 
 export const MASTODON_MAX_CHARS = 500;
-export const BLUESKY_MAX_GRAPHEMES = 300;
-export const THREADS_MAX_CHARS = 500;
-
-export const BLUESKY_CHAT_PROXY = 'did:web:api.bsky.chat#bsky_chat';
-export const DEFAULT_BSKY_SERVICE = 'https://bsky.social';
-export const PUBLIC_BSKY_API = 'https://public.api.bsky.app';
-export const BLUESKY_VIDEO_SERVICE = 'https://video.bsky.app';
-export const THREADS_GRAPH_BASE = 'https://graph.threads.net/v1.0';
-export const THREADS_TOKEN_BASE = 'https://graph.threads.net';
-export const THREADS_OAUTH_AUTHORIZE_URL = 'https://threads.net/oauth/authorize';
-export const DEFAULT_THREADS_SCOPES = 'threads_basic,threads_content_publish,threads_delete,threads_read_replies,threads_manage_replies,threads_manage_insights';
 
 const LOCAL_DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:local|ts\.net)$/;
 const TAILSCALE_DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net$/;
@@ -196,7 +185,7 @@ export function isAllowedSocialUrl(urlInput) {
 }
 
 /**
- * Normalize a public Fediverse / ATProto instance URL to its strict https:// origin.
+ * Normalize a public Fediverse / ActivityPub instance URL to its strict https:// origin.
  * @param {string} input
  * @returns {string}
  */
@@ -337,12 +326,4 @@ export function resolveNodeUrl(path, nodeUrl) {
   }
   const cleanRel = raw.replace(/^\.?\//, '');
   return `${base}/${cleanRel}`;
-}
-
-/** Resolve the account's real PDS origin from an atproto session/didDoc; '' when absent. */
-export function bskyPdsFromDidDoc(didDoc) {
-  const services = Array.isArray(didDoc?.service) ? didDoc.service : [];
-  const pds = services.find((s) => String(s?.id || '').endsWith('#atproto_pds') && s?.type === 'AtprotoPersonalDataServer');
-  const endpoint = String(pds?.serviceEndpoint || '').trim();
-  return endpoint.startsWith('https://') ? normalizeInstanceUrl(endpoint) : '';
 }

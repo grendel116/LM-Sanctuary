@@ -38,7 +38,7 @@ def run_tests():
             "mastodonInstance": "https://mastodon.social",
             "blueskyUri": "at://did:plc:user/app.bsky.feed.post/abc",
             "blueskyCid": "bafy-cid",
-            "threadsPostId": "threads-post-id",
+            "threadsPostId": "legacy-threads-ignored",
             "parentCanonicalId": "",
             "formId": "core:anim_paddle_right",
             "mediaHash": "a" * 64,
@@ -50,29 +50,34 @@ def run_tests():
         )
         assert saved.status_code == 200, saved.get_data(as_text=True)
         saved_rec = saved.get_json()["record"]
-        assert saved_rec["blueskyUri"] == record["blueskyUri"]
+        assert saved_rec["mastodonStatusId"] == "12345"
+        assert "threadsPostId" not in saved_rec
+        assert "blueskyUri" not in saved_rec
+        assert "blueskyCid" not in saved_rec
         assert saved_rec["formId"] == "core:anim_paddle_right"
         assert saved_rec["mediaHash"] == "a" * 64
         assert saved_rec["chatThreadId"] == "sebile/default"
 
         raw_db = (temp_dir / "accounts.sqlite3").read_bytes()
-        assert record["blueskyUri"].encode("utf-8") not in raw_db
-        assert record["threadsPostId"].encode("utf-8") not in raw_db
+        assert b"legacy-threads-ignored" not in raw_db
+        assert b"app.bsky.feed.post" not in raw_db
         assert record["formId"].encode("utf-8") not in raw_db
         assert record["chatThreadId"].encode("utf-8") not in raw_db
         listing = client.get("/api/social/linked-posts").get_json()
         assert listing["records"][0]["canonicalId"] == record["canonicalId"]
+        assert "threadsPostId" not in listing["records"][0]
+        assert "blueskyUri" not in listing["records"][0]
         assert set(["formId", "mediaHash", "chatThreadId"]).issubset(set(listing["fields"]))
 
         # Merge preserves existing fields when update omits them
         merged = client.put(
             "/api/social/linked-posts/sanc_12345",
-            json={"record": {"canonicalId": "sanc_12345", "threadsPostId": "threads-2"}},
+            json={"record": {"canonicalId": "sanc_12345", "mastodonStatusId": "99999"}},
         )
         assert merged.status_code == 200
         merged_rec = merged.get_json()["record"]
         assert merged_rec["formId"] == "core:anim_paddle_right"
-        assert merged_rec["threadsPostId"] == "threads-2"
+        assert merged_rec["mastodonStatusId"] == "99999"
 
         assert client.put(
             "/api/social/linked-posts/mastodon%3Amismatch",

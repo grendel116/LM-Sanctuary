@@ -41,8 +41,8 @@ function walkJsFiles(dir, out = []) {
 }
 
 test('Repo-wide JS module boundary: zero static or dynamic peer imports across all packages/*/web/', () => {
-  const pkgNames = ['shell', 'browser', 'fediverse', 'oasis', 'sanctuary'];
-  const importRe = /(?:from|import\s*\()\s*['"]#(sanctuary|fediverse|browser|oasis)\//g;
+  const pkgNames = ['shell', 'browser', 'fediverse', 'messages', 'oasis', 'sanctuary'];
+  const importRe = /(?:from|import\s*\()\s*['"]#(sanctuary|fediverse|messages|browser|oasis)\//g;
   const violations = [];
 
   for (const pkg of pkgNames) {
@@ -214,15 +214,15 @@ test('createPaneHost drives mount, suspend/resume for keepAlive, destroy for non
   }
 });
 
-test('Presence discovery registers all 4 installed frontend modules and sanctuary messageDirectoryTab slot', () => {
+test('Presence discovery registers all 5 installed frontend modules and sanctuary messageDirectoryTab slot', () => {
   ensureInstalledModulesRegistered();
   const discoveredIds = getDiscoveredModules().map((m) => m.id).sort();
-  assert.deepEqual(discoveredIds, ['browser', 'fediverse', 'oasis', 'sanctuary']);
+  assert.deepEqual(discoveredIds, ['browser', 'fediverse', 'messages', 'oasis', 'sanctuary']);
 
   const paneIds = getPanes().map((p) => p.id);
   assert.ok(paneIds.includes('browser.navigator'));
   assert.ok(paneIds.includes('fediverse.home'));
-  assert.ok(paneIds.includes('fediverse.messages'));
+  assert.ok(paneIds.includes('messages.hub'));
   assert.ok(paneIds.includes('oasis.viewport'));
   assert.ok(paneIds.includes('sanctuary.assistant'));
 
@@ -230,31 +230,33 @@ test('Presence discovery registers all 4 installed frontend modules and sanctuar
   assert.equal(msgTabs.some((t) => t.id === 'sanctuary.programs'), true);
 });
 
-test('Isolated module mount: Fediverse Messages hides Programs tab when Sanctuary is not installed, and shows it once Sanctuary registers', async () => {
+test('Isolated module mount: MessagesModule hides Programs tab when Sanctuary is not installed, and shows it once Sanctuary registers', async () => {
   const prevDoc = globalThis.document;
   const doc = new MockDocument();
   globalThis.document = doc;
   const fediManifest = getDiscoveredModules().find((m) => m.id === 'fediverse');
+  const messagesManifest = getDiscoveredModules().find((m) => m.id === 'messages');
   const sanctuaryManifest = getDiscoveredModules().find((m) => m.id === 'sanctuary');
-  assert.ok(fediManifest && sanctuaryManifest);
+  assert.ok(fediManifest && messagesManifest && sanctuaryManifest);
 
   setIsolatedModuleModeForTests(true);
   try {
-    // 1. Mount Fediverse alone without Sanctuary
+    // 1. Mount Messages + Fediverse without Sanctuary
     await registerModule(fediManifest);
+    await registerModule(messagesManifest);
     const mockHost = createMockHostApi();
     const paneHost = createPaneHost({ getPane, getHostApi: () => mockHost });
     const hostEl1 = doc.createElement('div');
-    const rec1 = paneHost.mountPane('fediverse.messages', hostEl1, { hostApi: mockHost });
+    const rec1 = paneHost.mountPane('messages.hub', hostEl1, { hostApi: mockHost });
     const progBtnAlone = hostEl1.querySelector('[data-messages-tab="programs"]');
     assert.ok(progBtnAlone, 'Programs tab button exists in DOM');
     assert.equal(progBtnAlone.hidden, true, 'Programs tab must stay hidden when Sanctuary is not installed');
     paneHost.destroyPane(rec1.instanceId);
 
-    // 2. Register Sanctuary alongside Fediverse -> messageDirectoryTab slot activates Programs tab
+    // 2. Register Sanctuary alongside Messages -> messageDirectoryTab slot activates Programs tab
     await registerModule(sanctuaryManifest);
     const hostEl2 = doc.createElement('div');
-    const rec2 = paneHost.mountPane('fediverse.messages', hostEl2, { hostApi: mockHost });
+    const rec2 = paneHost.mountPane('messages.hub', hostEl2, { hostApi: mockHost });
     const progBtnWithSanctuary = hostEl2.querySelector('[data-messages-tab="programs"]');
     assert.equal(progBtnWithSanctuary.hidden, false, 'Programs tab must appear when Sanctuary registers messageDirectoryTab');
     paneHost.destroyAll();

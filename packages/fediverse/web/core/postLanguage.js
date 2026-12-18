@@ -286,7 +286,6 @@ export function detectPostLanguageInfo(rawPost, targetLang = 'en') {
     rawPost.language
     || (Array.isArray(rawPost.langs) ? rawPost.langs[0] : '')
     || rawPost._meta?.mastodon?.language
-    || rawPost._meta?.bluesky?.language
     || '';
   const declaredTag = cleanBcp47Tag(declaredRaw);
   const declaredPrimary = getPrimarySubtag(declaredTag);

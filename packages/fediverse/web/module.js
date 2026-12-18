@@ -2,9 +2,15 @@ import { openAuthorSheetModal } from '#fediverse/components/AuthorSheetModal.js'
 import { openFeedTuningModal } from '#fediverse/components/FeedTuningModal.js';
 import { createFediverseShareButton } from '#fediverse/components/FediverseShareButton.js';
 import { parseSocialPostItemFromUrl } from '#fediverse/components/PostCard.js';
-import { openThreadsImportModal } from '#fediverse/components/ThreadsImportModal.js';
 import { toUnifiedItem } from '#fediverse/core/schema/unifiedItem.js';
-import { createBskySession, getBskyProfile } from '#fediverse/queries/bluesky.js';
+import {
+  FeedModule,
+  bindFeedModuleHost,
+  fetchCommonsFeed,
+  fetchCommonsInstances,
+  fetchCommonsOverrides,
+  saveCommonsOverrides,
+} from '#fediverse/feedModule.js';
 import {
   buildOAuthAuthorizeUrl,
   exchangeOAuthCode,
@@ -17,7 +23,6 @@ import {
   startMatrixOidcLogin,
 } from '#fediverse/queries/matrix.js';
 import * as socialClient from '#fediverse/queries/socialClient.js';
-import { cleanThreadsAuthCode } from '#fediverse/queries/threads.js';
 import {
   activityStore,
   hydrateActivityStore,
@@ -96,6 +101,7 @@ export const moduleManifest = {
   version: '2.0.0',
   iconSvg: HOME_SVG,
   capabilities: [
+    'feed.commons',
     'social.feed',
     'social.search',
     'social.compose',
@@ -103,6 +109,9 @@ export const moduleManifest = {
     'social.moderation',
     'social.accounts',
   ],
+  onRegister(host) {
+    bindFeedModuleHost(host);
+  },
   panes: [
     {
       id: 'fediverse.home',
@@ -125,17 +134,6 @@ export const moduleManifest = {
       singleton: true,
       keepAlive: false,
       mount: wrapScreen(mountSearchScreen),
-    },
-    {
-      id: 'fediverse.messages',
-      navId: 'messages',
-      title: 'Messages',
-      iconSvg: MESSAGES_SVG,
-      defaultPlacement: 'primary',
-      order: 40,
-      singleton: true,
-      keepAlive: false,
-      mount: wrapScreen(mountMessagesScreen),
     },
     {
       id: 'fediverse.activity',
@@ -171,6 +169,7 @@ export const moduleManifest = {
     'fediverse.syncFeedTuning': () => syncFeedTuningFromSanctuary(),
     'fediverse.openAuthorSheet': (payload = {}) => openAuthorSheetModal(payload),
     'fediverse.openFeedTuning': (payload = {}) => openFeedTuningModal(payload),
+    'fediverse.refreshCommons': () => fetchCommonsInstances({ refresh: true }),
   },
   archiveRenderers: [
     {
@@ -182,19 +181,24 @@ export const moduleManifest = {
   ],
   settingsTabs: [
     {
-      id: 'moderation',
-      label: 'Moderation',
-      description: 'Keyword filters, public discovery, feed ranking, mutes, and blocks.',
+      id: 'accounts',
+      label: 'Accounts',
+      description: 'Primary email account, connected open protocols, and boundaries.',
       order: 30,
     },
   ],
   accountProviders: [
-    { id: 'fediverse', label: 'Mastodon / Fediverse', order: 10 },
-    { id: 'bluesky', label: 'Bluesky', order: 20 },
-    { id: 'matrix', label: 'Matrix', order: 30 },
-    { id: 'threads', label: 'Threads', order: 40 },
+    { id: 'fediverse', label: 'ActivityPub', order: 10 },
+    { id: 'matrix', label: 'Matrix', order: 20 },
   ],
   services: {
+    'fediverse.commons': {
+      FeedModule,
+      fetchCommonsInstances,
+      fetchCommonsOverrides,
+      saveCommonsOverrides,
+      fetchCommonsFeed,
+    },
     'fediverse.auth': {
       authStore,
       getAccountCredentials,
@@ -227,8 +231,6 @@ export const moduleManifest = {
     },
     'fediverse.socialClient': socialClient,
     'fediverse.queries': {
-      createBskySession,
-      getBskyProfile,
       loginMatrixWithSecret,
       startMatrixOidcLogin,
       completeMatrixOidcFlow,
@@ -236,14 +238,12 @@ export const moduleManifest = {
       registerOAuthApp,
       exchangeOAuthCode,
       verifyCredentials,
-      cleanThreadsAuthCode,
     },
     'fediverse.ui': {
       createFediverseShareButton,
       openAuthorSheetModal,
       openFeedTuningModal,
       parseSocialPostItemFromUrl,
-      openThreadsImportModal,
       toUnifiedItem,
       renderPostThreadView,
       openEditPostDialog,
@@ -259,4 +259,5 @@ export const moduleManifest = {
   },
 };
 
+export { FeedModule };
 export default moduleManifest;

@@ -12,32 +12,16 @@ import { authStore } from '#fediverse/state/authStore.js';
 import { createClassicModalDialog } from '#shell/components/SanctuaryDialog.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
 
-function getAccountMetaByProtocol(accounts = [], protocol = 'mastodon') {
+function getAccountMetaByProtocol(accounts = []) {
   const list = Array.isArray(accounts) ? accounts : [];
-  if (protocol === 'bluesky') return list.find((a) => a?.platform === 'bluesky') || null;
   return list.find((a) => a?.platform === 'fediverse' || a?.platform === 'mastodon') || null;
 }
 
-function getRowProtocol(acc, fallbackProtocol = 'mastodon') {
-  if (acc?.protocol === 'bluesky' || String(acc?.did || acc?.id || '').startsWith('did:')) {
-    return 'bluesky';
-  }
-  if (acc?.protocol === 'mastodon' || acc?.protocol === 'fediverse') {
-    return 'mastodon';
-  }
-  return fallbackProtocol === 'bluesky' ? 'bluesky' : 'mastodon';
+function getRowProtocol() {
+  return 'mastodon';
 }
 
-function isSameAccount(acc, accProto, ownMasto, ownBsky) {
-  if (accProto === 'bluesky') {
-    if (!ownBsky) return false;
-    const accDid = String(acc?.did || acc?.id || '');
-    const ownDid = String(ownBsky.did || '');
-    if (accDid && ownDid && accDid === ownDid) return true;
-    const accHandle = String(acc?.acct || acc?.handle || '').replace(/^@/, '').toLowerCase();
-    const ownHandle = String(ownBsky.handle || ownBsky.acct || '').replace(/^@/, '').toLowerCase();
-    return Boolean(accHandle && ownHandle && accHandle === ownHandle);
-  }
+function isSameAccount(acc, ownMasto) {
   if (!ownMasto) return false;
   const accAcct = String(acc?.acct || acc?.username || '').replace(/^@/, '').toLowerCase();
   const ownAcct = String(ownMasto.acct || ownMasto.handle || '').replace(/^@/, '').toLowerCase();
@@ -45,7 +29,7 @@ function isSameAccount(acc, accProto, ownMasto, ownBsky) {
 }
 
 /**
- * Interactive Following / Followers / Requests manager modal for Mastodon and Bluesky.
+ * Interactive Following / Followers / Requests manager modal for the Fediverse.
  */
 export function openFollowGraphModal({
   accountId = '',
@@ -62,8 +46,7 @@ export function openFollowGraphModal({
   if (!doc) return null;
 
   const snap = authStore.get();
-  const ownMasto = getAccountMetaByProtocol(snap.accounts, 'mastodon');
-  const ownBsky = getAccountMetaByProtocol(snap.accounts, 'bluesky');
+  const ownMasto = getAccountMetaByProtocol(snap.accounts);
 
   let activeTab = initialTab === 'followers' || initialTab === 'requests' ? initialTab : 'following';
   if (activeTab === 'requests' && (!isOwnProfile || !ownMasto)) {
@@ -80,13 +63,12 @@ export function openFollowGraphModal({
     followers: { items: [], cursor: '', cursors: {}, hasMore: false, loading: false, loaded: false, error: '' },
   };
 
-  const normalizedProto = protocol === 'bluesky' ? 'bluesky' : 'mastodon';
   const contextTarget = {
     accountId,
     acct,
     titleName: displayName || acct || 'Account',
     instanceUrl,
-    protocol: normalizedProto,
+    protocol: 'mastodon',
   };
 
   doc.getElementById('follow-graph-dialog')?.remove?.();
@@ -153,9 +135,7 @@ export function openFollowGraphModal({
 
   async function openAuthor(acc, accProto) {
     const cleanAcct = String(acc?.acct || acc?.handle || acc?.username || '').replace(/^@/, '');
-    const rowInstanceUrl = accProto === 'bluesky'
-      ? 'https://bsky.app'
-      : (ownMasto?.instanceUrl || contextTarget.instanceUrl || 'https://mastodon.social');
+    const rowInstanceUrl = ownMasto?.instanceUrl || contextTarget.instanceUrl || 'https://mastodon.social';
     const targetAuthor = {
       id: acc?.id || acc?.did || '',
       did: acc?.did || '',
@@ -221,10 +201,8 @@ export function openFollowGraphModal({
   }
 
   function renderAccountRow(acc) {
-    const accProto = getRowProtocol(acc, isOwnProfile ? 'mastodon' : contextTarget.protocol);
-    const rowInstanceUrl = accProto === 'bluesky'
-      ? 'https://bsky.app'
-      : (ownMasto?.instanceUrl || contextTarget.instanceUrl || 'https://mastodon.social');
+    const accProto = getRowProtocol();
+    const rowInstanceUrl = ownMasto?.instanceUrl || contextTarget.instanceUrl || 'https://mastodon.social';
 
     const row = doc.createElement('div');
     row.className = 'search-account-row follow-graph-row';
@@ -254,7 +232,7 @@ export function openFollowGraphModal({
       const protoBadge = doc.createElement('span');
       protoBadge.className = 'post-protocol-badge follow-graph-proto-pill';
       protoBadge.dataset.protocol = accProto;
-      protoBadge.textContent = accProto === 'bluesky' ? 'Bluesky' : 'Fediverse';
+      protoBadge.textContent = 'Fediverse';
       nameLine.append(protoBadge);
     }
 
@@ -312,19 +290,9 @@ export function openFollowGraphModal({
       rejectBtn.addEventListener('click', () => void handleRequest(false));
       actionWrap.append(acceptBtn, rejectBtn);
     } else {
-      const isSelf = isSameAccount(acc, accProto, ownMasto, ownBsky);
+      const isSelf = isSameAccount(acc, ownMasto);
       const isOwnFollowingRow = isOwnProfile && activeTab === 'following';
-      const hasExplicitViewer = Boolean(
-        accProto === 'bluesky'
-          ? (acc.viewer && Object.keys(acc.viewer).length > 0) || acc.relationship?.followUri
-          : acc.relationship && typeof acc.relationship.following === 'boolean'
-      );
-      let isFollowing = accProto === 'bluesky'
-        ? (hasExplicitViewer
-          ? Boolean(acc.relationship?.following || acc.viewer?.following)
-          : isOwnFollowingRow)
-        : Boolean(acc.relationship?.following ?? isOwnFollowingRow);
-      let followUri = acc.relationship?.followUri || acc.viewer?.following || null;
+      let isFollowing = Boolean(acc.relationship?.following ?? isOwnFollowingRow);
 
       if (!isSelf) {
         const fBtn = doc.createElement('button');
@@ -337,18 +305,12 @@ export function openFollowGraphModal({
           fBtn.disabled = true;
           statusMessage = '';
           try {
-            const rel = await toggleFollowAuthor(acc.id || acc.did, isFollowing, {
+            const rel = await toggleFollowAuthor(acc.id, isFollowing, {
               protocol: accProto,
               instanceUrl: rowInstanceUrl,
-              followUri,
-              did: acc.did || '',
             });
             isFollowing = Boolean(rel?.following ?? !isFollowing);
-            followUri = rel?.followUri ?? (isFollowing ? followUri : null);
-            acc.relationship = { ...(acc.relationship || {}), following: isFollowing, followUri };
-            if (accProto === 'bluesky') {
-              acc.viewer = { ...(acc.viewer || {}), following: followUri || isFollowing };
-            }
+            acc.relationship = { ...(acc.relationship || {}), following: isFollowing };
             fBtn.textContent = isFollowing ? 'Following' : 'Follow';
             fBtn.className = isFollowing
               ? 'edit-btn search-account-follow-btn is-following'
@@ -473,19 +435,13 @@ export function openFollowGraphModal({
         });
         if (closed) return;
         bucket.items = append
-          ? mergeCentralizedConnectionAccounts(
-            bucket.items,
-            res?.mastoAccounts || [],
-            res?.bskyAccounts || []
-          )
+          ? mergeCentralizedConnectionAccounts(bucket.items, res?.mastoAccounts || [])
           : (Array.isArray(res?.accounts) ? res.accounts : []);
         bucket.cursors = res?.cursors || {};
         bucket.hasMore = Boolean(res?.hasMore);
         bucket.loaded = true;
         if (res?.errors?.length) {
-          statusMessage = res.errors
-            .map((e) => `${e.protocol === 'bluesky' ? 'Bluesky' : 'Mastodon'}: ${e.message}`)
-            .join(' · ');
+          statusMessage = res.errors.map((e) => `Mastodon: ${e.message}`).join(' · ');
         }
       } else {
         const res = await fetchFollowConnections(contextTarget.accountId || contextTarget.acct, {

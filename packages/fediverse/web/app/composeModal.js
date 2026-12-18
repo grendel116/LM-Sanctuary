@@ -6,16 +6,14 @@ import { createClassicModalDialog, showAlert } from '#shell/components/Sanctuary
 import { mountArchiveBlockEditor } from '#shell/components/ArchiveBlockEditor.js';
 import { isVaultLockedError, saveEntry } from '#shell/queries/archiveClient.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
-import { BLUESKY_MAX_GRAPHEMES, MASTODON_MAX_CHARS } from '#shell/constants/endpoints.js';
+import { MASTODON_MAX_CHARS } from '#shell/constants/endpoints.js';
 import { shrinkImageBlobForCrosspost } from '#fediverse/app/crosspostImageResize.js';
 import { buildSynthesizedReplyContext, toUnifiedItem } from '#fediverse/core/schema/unifiedItem.js';
-import { createBskyPost, searchBskyActors, uploadBskyBlob, uploadBskyVideo } from '#fediverse/queries/bluesky.js';
 import { searchFediverse } from '#fediverse/queries/fediverse.js';
 import { extractFirstHttpsUrl, fetchLinkPreview } from '#shell/queries/linkPreview.js';
 import { resolveSanctuaryMediaUrl } from '#shell/queries/nodeTransport.js';
 import { publishUnified, replyUnified, syncRecentUserPostsToSanctuary } from '#fediverse/queries/socialClient.js';
-import { publishThreadsPost } from '#fediverse/queries/threads.js';
-import { authStore, getAuthenticatedAccount, updateAccountTokens } from '#fediverse/state/authStore.js';
+import { authStore, getAuthenticatedAccount } from '#fediverse/state/authStore.js';
 import { feedStore, mutatePostAcrossStreams, persistStreamCache, recordViewerInteraction } from '#fediverse/state/feedStore.js';
 import {
   addMediaAttachment,
@@ -42,7 +40,6 @@ import {
 } from '#fediverse/state/composeStore.js';
 
 const MEDIA_ICON_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" ry="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></svg>`;
-const BRIDGE_AUTOSPLIT_NOTE = 'Auto-splits on bridges';
 
 function isMentionCaretChar(code) {
   const isAlnum =
@@ -131,7 +128,6 @@ export function summarizeAccountIdentity(accounts = [], activeFediverseId = null
   const primary =
     (activeFediverseId && list.find((a) => a.id === activeFediverseId))
     || list.find((a) => a.platform === 'fediverse' || a.platform === 'mastodon')
-    || list.find((a) => a.platform === 'bluesky')
     || list[0]
     || null;
   const handle = formatComposerAuthorHandle(primary);
@@ -139,8 +135,6 @@ export function summarizeAccountIdentity(accounts = [], activeFediverseId = null
 
   const platforms = [];
   if (list.some((a) => a.platform === 'fediverse' || a.platform === 'mastodon')) platforms.push('Fediverse');
-  if (list.some((a) => a.platform === 'bluesky')) platforms.push('Bluesky');
-  if (list.some((a) => a.platform === 'threads')) platforms.push('Threads');
 
   const destLabel = platforms.length > 0
     ? platforms.join(' · ')
@@ -200,26 +194,15 @@ export async function publishOrganicPost({
     throw new Error('Write something first.');
   }
 
-  const [fediAccount, bskyAccount, threadsAccount] = await Promise.all([
-    getAuthenticatedAccount('fediverse'),
-    getAuthenticatedAccount('bluesky'),
-    getAuthenticatedAccount('threads'),
-  ]);
-
+  const fediAccount = await getAuthenticatedAccount('fediverse');
   const isReply = Boolean(replyTo);
-  const replyProto = isReply
-    ? (replyTo.protocol || (replyTo.network === 'bluesky' ? 'bluesky' : replyTo.network === 'threads' ? 'threads' : 'mastodon'))
-    : '';
-  const sendFedi = isReply ? replyProto === 'mastodon' : Boolean(fediAccount);
-  const sendBsky = isReply ? replyProto === 'bluesky' : Boolean(bskyAccount);
-  const sendThreads = isReply ? replyProto === 'threads' : Boolean(threadsAccount);
 
-  if (isReply) {
-    if (sendFedi && !fediAccount) throw new Error('Connect Fediverse under User → Accounts.');
-    if (sendBsky && !bskyAccount) throw new Error('Connect Bluesky under User → Accounts.');
-    if (sendThreads && !threadsAccount) throw new Error('Connect Threads under User → Accounts.');
-  } else if (!sendFedi && !sendBsky && !sendThreads) {
-    throw new Error('Connect an account under User → Accounts.');
+  if (!fediAccount) {
+    throw new Error(
+      isReply
+        ? 'Connect Fediverse under User → Accounts.'
+        : 'Connect an account under User → Accounts.'
+    );
   }
 
   const preparedAttachments = [];
@@ -247,150 +230,23 @@ export async function publishOrganicPost({
     return { results: replied ? [replied] : [], errors: [] };
   }
 
-  if (fediAccount) {
-    const out = await publishUnified({
-      text: cleanText,
-      mediaAttachments: preparedAttachments,
-      threadItems: extraPosts,
-      visibility: visibility || 'public',
-      spoilerText,
-      sensitive: Boolean(sensitive),
-      language,
-      linkCard,
-      dismissLinkCard,
-    });
-    return {
-      results: out.results || out.items || [],
-      errors: out.warnings || [],
-      linkedIds: out.linkedIds || null,
-      retryQueue: out.retryQueue || [],
-    };
-  }
-
-  const results = [];
-  const errors = [];
-  let resolvedCard = null;
-  if (preparedAttachments.length === 0 && !dismissLinkCard) {
-    if (linkCard?.url && String(linkCard.url).startsWith('https://')) {
-      resolvedCard = { ...linkCard };
-    } else {
-      const firstUrl = extractFirstHttpsUrl(cleanText);
-      if (firstUrl) {
-        resolvedCard = await fetchLinkPreview(firstUrl).catch(() => null);
-      }
-    }
-  }
-
-  if (sendBsky && bskyAccount) {
-    try {
-      const uploadedImages = [];
-      let uploadedVideo = null;
-      const videoAtt = preparedAttachments.find(
-        (att) => att.blob && (att.type === 'video' || String(att.mimeType || att.blob.type || '').startsWith('video/'))
-      );
-      if (videoAtt) {
-        const uploadedVideoBlob = await uploadBskyVideo({
-          serviceUrl: bskyAccount.meta.serviceUrl,
-          did: bskyAccount.meta.did,
-          accessJwt: bskyAccount.secrets.accessJwt,
-          refreshJwt: bskyAccount.secrets.refreshJwt,
-          onSessionRefreshed: (tok) => updateAccountTokens(bskyAccount.meta.id, tok),
-          blob: videoAtt.blob,
-          mimeType: videoAtt.mimeType || videoAtt.blob.type || 'video/mp4',
-          name: videoAtt.blob.name || 'video.mp4',
-        });
-        uploadedVideo = { blob: uploadedVideoBlob, alt: videoAtt.altText || '' };
-      } else {
-        for (const att of preparedAttachments.slice(0, 4)) {
-          if (!att.blob) continue;
-          const uploadedBlob = await uploadBskyBlob({
-            serviceUrl: bskyAccount.meta.serviceUrl,
-            accessJwt: bskyAccount.secrets.accessJwt,
-            refreshJwt: bskyAccount.secrets.refreshJwt,
-            onSessionRefreshed: (tok) => updateAccountTokens(bskyAccount.meta.id, tok),
-            blob: att.blob,
-            mimeType: att.mimeType || att.blob.type || 'image/jpeg',
-          });
-          uploadedImages.push({ alt: att.altText || '', blob: uploadedBlob });
-        }
-      }
-      const replyParentRef = replyTo?.network === 'bluesky'
-        ? { uri: replyTo.uri, cid: replyTo.cid }
-        : null;
-      const created = await createBskyPost({
-        serviceUrl: bskyAccount.meta.serviceUrl,
-        repo: bskyAccount.meta.did,
-        accessJwt: bskyAccount.secrets.accessJwt,
-        refreshJwt: bskyAccount.secrets.refreshJwt,
-        onSessionRefreshed: (tok) => updateAccountTokens(bskyAccount.meta.id, tok),
-        text: cleanText,
-        images: uploadedImages,
-        video: uploadedVideo,
-        externalEmbed: !uploadedVideo && uploadedImages.length === 0 ? resolvedCard : null,
-        reply: replyParentRef ? { root: replyParentRef, parent: replyParentRef } : null,
-        sensitive: Boolean(sensitive),
-      });
-      results.push(created);
-
-      if (extraPosts.length > 0 && created?.uri && created?.cid) {
-        const rootRef = replyParentRef || { uri: created.uri, cid: created.cid };
-        let currentParentRef = { uri: created.uri, cid: created.cid };
-        for (const followUpText of extraPosts) {
-          const nextCreated = await createBskyPost({
-            serviceUrl: bskyAccount.meta.serviceUrl,
-            repo: bskyAccount.meta.did,
-            accessJwt: bskyAccount.secrets.accessJwt,
-            refreshJwt: bskyAccount.secrets.refreshJwt,
-            onSessionRefreshed: (tok) => updateAccountTokens(bskyAccount.meta.id, tok),
-            text: followUpText,
-            reply: { root: rootRef, parent: currentParentRef },
-          });
-          results.push(nextCreated);
-          if (nextCreated?.uri && nextCreated?.cid) {
-            currentParentRef = { uri: nextCreated.uri, cid: nextCreated.cid };
-          }
-        }
-      }
-    } catch (err) {
-      errors.push(`Bluesky: ${err?.message || 'publish failed'}`);
-    }
-  }
-
-  if (sendThreads && threadsAccount) {
-    try {
-      const thr = await publishThreadsPost({
-        userId: threadsAccount.meta.userId,
-        accessToken: threadsAccount.secrets.accessToken,
-        text: cleanText,
-        media: preparedAttachments,
-        mastodonUrls: [],
-        publicMediaBaseUrl: authStore.get().publicMediaBaseUrl || '',
-        ...(preparedAttachments.length === 0 && resolvedCard?.url ? { linkAttachment: resolvedCard.url } : {}),
-      });
-      results.push(thr);
-
-      if (extraPosts.length > 0 && thr?.id) {
-        let currentParentId = thr.id;
-        for (const followUpText of extraPosts) {
-          const nextThr = await publishThreadsPost({
-            userId: threadsAccount.meta.userId,
-            accessToken: threadsAccount.secrets.accessToken,
-            text: followUpText,
-            replyToId: currentParentId,
-          });
-          results.push(nextThr);
-          if (nextThr?.id) currentParentId = nextThr.id;
-        }
-      }
-    } catch (err) {
-      errors.push(`Threads: ${err?.message || 'publish failed'}`);
-    }
-  }
-
-  if (results.length === 0 && errors.length > 0) {
-    throw new Error(errors.join(' | '));
-  }
-  return { results, errors };
+  const out = await publishUnified({
+    text: cleanText,
+    mediaAttachments: preparedAttachments,
+    threadItems: extraPosts,
+    visibility: visibility || 'public',
+    spoilerText,
+    sensitive: Boolean(sensitive),
+    language,
+    linkCard,
+    dismissLinkCard,
+  });
+  return {
+    results: out.results || out.items || [],
+    errors: out.warnings || [],
+    linkedIds: out.linkedIds || null,
+    retryQueue: out.retryQueue || [],
+  };
 }
 
 /**
@@ -650,7 +506,7 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
 
       const protoEl = doc.createElement('span');
       protoEl.className = `post-protocol-badge post-protocol-badge--${s.protocol}`;
-      protoEl.textContent = s.protocol === 'bluesky' ? 'Bluesky' : 'Fediverse';
+      protoEl.textContent = 'Fediverse';
 
       opt.append(av, meta, protoEl);
       opt.addEventListener('mousedown', (e) => {
@@ -698,67 +554,37 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
     mentionTimer = setTimeout(() => {
       void (async () => {
         const accts = authStore.get().accounts || [];
-        const bskyAcc = accts.find((a) => a.platform === 'bluesky');
         const fediAcc = accts.find((a) => a.platform === 'fediverse');
-        const lookups = [];
-        if (bskyAcc) {
-          lookups.push(
-            searchBskyActors({
-              query: match.query,
-              limit: 4,
-              serviceUrl: bskyAcc.serviceUrl || bskyAcc.meta?.serviceUrl,
-            })
-              .then((res) =>
-                (Array.isArray(res?.actors) ? res.actors : [])
-                  .filter((a) => a?.handle)
-                  .map((a) => ({
-                    protocol: 'bluesky',
-                    insertHandle: String(a.handle).replace(/^@/, ''),
-                    displayName: a.displayName || a.handle,
-                    avatar: a.avatar || '',
-                  }))
-              )
-              .catch(() => [])
-          );
-        }
-        if (fediAcc && fediAcc.instanceUrl) {
-          lookups.push(
-            searchFediverse({
-              instanceUrl: fediAcc.instanceUrl,
-              query: match.query,
-              type: 'accounts',
-              resolve: false,
-              limit: 4,
-            })
-              .then((res) =>
-                (Array.isArray(res?.accounts) ? res.accounts : [])
-                  .filter((a) => a?.acct)
-                  .map((a) => ({
-                    protocol: 'mastodon',
-                    insertHandle: String(a.acct).replace(/^@/, ''),
-                    displayName: a.displayName || a.acct,
-                    avatar: a.avatar || '',
-                  }))
-              )
-              .catch(() => [])
-          );
-        }
-        if (lookups.length === 0) {
+        if (!fediAcc?.instanceUrl) {
           if (epoch === mentionEpoch) closeMentionMenu();
           return;
         }
-        const lists = await Promise.all(lookups);
+        const list = await searchFediverse({
+          instanceUrl: fediAcc.instanceUrl,
+          query: match.query,
+          type: 'accounts',
+          resolve: false,
+          limit: 6,
+        })
+          .then((res) =>
+            (Array.isArray(res?.accounts) ? res.accounts : [])
+              .filter((a) => a?.acct)
+              .map((a) => ({
+                protocol: 'mastodon',
+                insertHandle: String(a.acct).replace(/^@/, ''),
+                displayName: a.displayName || a.acct,
+                avatar: a.avatar || '',
+              }))
+          )
+          .catch(() => []);
         if (epoch !== mentionEpoch) return;
         const merged = [];
         const seen = new Set();
-        for (const list of lists) {
-          for (const entry of list) {
-            const key = `${entry.protocol}:${entry.insertHandle.toLowerCase()}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            merged.push(entry);
-            if (merged.length >= 6) break;
-          }
+        for (const entry of list) {
+          const key = `${entry.protocol}:${entry.insertHandle.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          merged.push(entry);
           if (merged.length >= 6) break;
         }
         mentionSuggestions = merged;
@@ -1160,8 +986,7 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
 
   addThreadBtn.addEventListener('click', () => {
     const s = composeStore.get();
-    const accts = authStore.get().accounts || [];
-    const maxLimit = accts.some((a) => a.platform === 'bluesky') ? BLUESKY_MAX_GRAPHEMES : MASTODON_MAX_CHARS;
+    const maxLimit = MASTODON_MAX_CHARS;
     const extraItems = Array.isArray(s.threadItems) ? s.threadItems : [];
 
     if (extraItems.length === 0 && [...(s.text || '')].length > maxLimit) {
@@ -1302,16 +1127,12 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
         const parentTarget = toUnifiedItem(s.replyTo);
         const parentId = String(parentTarget.id || '');
         const parentMastoId = String(parentTarget._meta?.mastodon?.statusId || '');
-        const parentBskyUri = String(parentTarget._meta?.bluesky?.uri || '');
         const parentUrl = String(parentTarget.url || '');
         const markReplied = (item) => {
           const base = toUnifiedItem(item);
           const nextMeta = { ...(base._meta || {}), viewerReplied: true };
           if (base.protocol === 'mastodon' || nextMeta.mastodon) {
             nextMeta.mastodon = { ...(nextMeta.mastodon || {}), replied: true };
-          }
-          if (base.protocol === 'bluesky' || nextMeta.bluesky) {
-            nextMeta.bluesky = { ...(nextMeta.bluesky || {}), replied: true };
           }
           return {
             ...base,
@@ -1327,7 +1148,6 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
           (item) =>
             (parentId && item?.id === parentId)
             || (parentMastoId && item?._meta?.mastodon?.statusId === parentMastoId)
-            || (parentBskyUri && item?._meta?.bluesky?.uri === parentBskyUri)
             || (parentUrl && item?.url === parentUrl),
           markReplied
         );
@@ -1353,13 +1173,8 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
 
   publishBtn.addEventListener('click', () => void publishAll());
 
-  function minRemainingForItem(itemState, hasFedi, hasBsky, hasThreads) {
-    const rem = computeRemainingCounts(itemState);
-    if (hasBsky && !hasFedi && !hasThreads) return rem.bluesky;
-    let remaining = rem.fediverse;
-    if (hasBsky) remaining = Math.min(remaining, rem.bluesky);
-    if (hasThreads) remaining = Math.min(remaining, rem.threads);
-    return remaining;
+  function minRemainingForItem(itemState) {
+    return computeRemainingCounts(itemState).fediverse;
   }
 
   function syncUi(s, authState) {
@@ -1475,18 +1290,12 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
     addThreadBtn.disabled = !canAddThread;
     mainRail.style.opacity = s.replyTo ? '0.25' : '';
 
-    const hasBsky = s.replyTo ? (s.replyTo.protocol === 'bluesky' || s.replyTo.network === 'bluesky') : accts.some((a) => a.platform === 'bluesky');
-    const hasFedi = s.replyTo ? (!hasBsky) : accts.some((a) => a.platform === 'fediverse');
-    const hasThreads = !s.replyTo && accts.some((a) => a.platform === 'threads');
-
-    const mainRemaining = minRemainingForItem(s, hasFedi, hasBsky, hasThreads);
+    const mainRemaining = minRemainingForItem(s);
     countsEl.textContent = String(mainRemaining);
     countsEl.classList.toggle('is-over-limit', mainRemaining < 0);
 
-    let allWithinLimit = mainRemaining >= 0;
     for (const item of extraItems) {
-      const itemRem = minRemainingForItem({ text: item.text || '', spoilerText: '' }, hasFedi, hasBsky, hasThreads);
-      if (itemRem < 0) allWithinLimit = false;
+      const itemRem = minRemainingForItem({ text: item.text || '', spoilerText: '' });
       const entry = renderedThreadRows.get(item.id);
       if (entry?.itemCountEl) {
         entry.itemCountEl.textContent = String(itemRem);
@@ -1494,16 +1303,10 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
       }
     }
 
-    const overMastodonLimit = hasFedi
-      ? ([...(s.text || '')].length > MASTODON_MAX_CHARS || extraItems.some((it) => [...(it.text || '')].length > MASTODON_MAX_CHARS))
-      : !allWithinLimit;
-    const showAutoSplitNote = mainRemaining < 0 && hasFedi && (hasBsky || hasThreads) && !overMastodonLimit && !s.submitting && !s.error;
-    statusLine.classList.toggle('is-info', showAutoSplitNote);
-    if (showAutoSplitNote) {
-      statusLine.textContent = BRIDGE_AUTOSPLIT_NOTE;
-    } else if (!s.submitting && !s.error && statusLine.textContent === BRIDGE_AUTOSPLIT_NOTE) {
-      statusLine.textContent = '';
-    }
+    const overMastodonLimit =
+      [...(s.text || '')].length > MASTODON_MAX_CHARS
+      || extraItems.some((it) => [...(it.text || '')].length > MASTODON_MAX_CHARS);
+    statusLine.classList.remove('is-info');
 
     const hasAnyContent = Boolean(
       s.text.trim().length > 0
@@ -1609,7 +1412,7 @@ export function mountComposeModal(hostEl, { onPublished, onArticleCreated } = {}
     if (s.error) {
       statusLine.classList.remove('is-info');
       statusLine.textContent = s.error;
-    } else if (!s.submitting && statusLine.textContent !== BRIDGE_AUTOSPLIT_NOTE) {
+    } else if (!s.submitting) {
       statusLine.textContent = '';
     }
 

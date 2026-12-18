@@ -49,28 +49,28 @@ test('AES-GCM vault encrypts social credentials without plaintext leakage and ro
 
   await upsertSocialAccount(
     {
-      id: 'bsky_1',
-      platform: 'bluesky',
-      serviceUrl: 'https://bsky.social',
-      handle: 'alice.bsky.social',
-      did: 'did:plc:alice123',
+      id: 'fedi_acct_1',
+      platform: 'fediverse',
+      instanceUrl: 'https://mastodon.social',
+      handle: 'alice@mastodon.social',
+      acct: 'alice@mastodon.social',
     },
-    { accessJwt: 'jwt_old', refreshJwt: 'ref_1' }
+    { accessToken: 'tok_old', clientSecret: 'cs_1' }
   );
-  await updateAccountTokens('bsky_1', { accessJwt: 'jwt_rotated' });
+  await updateAccountTokens('fedi_acct_1', { accessToken: 'tok_rotated' });
 
   // Reset in-memory authStore slice and re-hydrate cleanly from storage.
   resetAuthStoreForTests();
   await hydrateAuthStore();
-  assert.equal(authStore.get().activeBlueskyId, 'bsky_1');
+  assert.equal(authStore.get().activeFediverseId, 'fedi_acct_1');
 
-  const resolved = await getAuthenticatedAccount('bluesky');
-  assert.equal(resolved.meta.handle, 'alice.bsky.social');
-  assert.equal(resolved.secrets.accessJwt, 'jwt_rotated');
-  assert.equal(resolved.secrets.refreshJwt, 'ref_1');
+  const resolved = await getAuthenticatedAccount('fediverse');
+  assert.equal(resolved.meta.handle, 'alice@mastodon.social');
+  assert.equal(resolved.secrets.accessToken, 'tok_rotated');
+  assert.equal(resolved.secrets.clientSecret, 'cs_1');
 
-  await removeSocialAccount('bsky_1');
-  assert.equal(await loadVaultSecret('bsky_1'), null);
+  await removeSocialAccount('fedi_acct_1');
+  assert.equal(await loadVaultSecret('fedi_acct_1'), null);
   assert.equal(authStore.get().accounts.length, 0);
 });
 
@@ -103,17 +103,17 @@ test('composeStore prefillFromUserBubble populates draft text, turn media, and a
   assert.equal(s.mediaAttachments[0].url, '/images/portraits/p1.png');
 
   const counts = computeRemainingCounts(s);
-  assert.equal(counts.bluesky, 300 - 29);
   assert.equal(counts.fediverse, 500 - 29);
+  assert.equal(counts.tightestRemaining, 500 - 29);
 });
 
 test('enqueueLocalRetry and saveLocalFilterRule persist kv snapshots and vault roundtrips save/load/delete', async () => {
   resetMemoryStorageForTests();
 
   await enqueueLocalRetry({
-    id: 'retry_bsky_1',
+    id: 'retry_masto_1',
     operation: 'publish',
-    protocol: 'bluesky',
+    protocol: 'mastodon',
     payload: { textParts: ['hello'] },
   });
   await saveLocalFilterRule({
@@ -126,7 +126,7 @@ test('enqueueLocalRetry and saveLocalFilterRule persist kv snapshots and vault r
   const retrySnap = await storeGet('kv', 'local_retries_v1');
   const filterSnap = await storeGet('kv', 'local_filter_rules_v1');
   assert.equal(Array.isArray(retrySnap), true);
-  assert.equal(retrySnap.some((r) => r.id === 'retry_bsky_1'), true);
+  assert.equal(retrySnap.some((r) => r.id === 'retry_masto_1'), true);
   assert.equal(Array.isArray(filterSnap), true);
   assert.equal(filterSnap.some((f) => f.id === 'local_filter_1'), true);
   assert.equal((await listLocalRetries()).length, 1);

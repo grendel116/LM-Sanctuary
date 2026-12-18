@@ -549,6 +549,24 @@ def _init_db(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS identity_anchor (
+            anchor_id TEXT PRIMARY KEY,
+            encrypted_payload BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS email_cache (
+            cache_key TEXT PRIMARY KEY,
+            encrypted_payload BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
 
 
 def _connect() -> sqlite3.Connection:
@@ -608,15 +626,25 @@ def list_social_accounts() -> list[dict]:
                         (cipher.encrypt(raw_metadata), row["account_id"]),
                     )
     accounts = []
+    legacy_removed_ids = []
     for row in rows:
         metadata = row["metadata_json"]
         raw_metadata = metadata.encode("utf-8") if isinstance(metadata, str) else bytes(metadata)
         if not raw_metadata.startswith(b"gAAAA"):
             raw_metadata = cipher.encrypt(raw_metadata)
+        parsed_meta = json.loads(cipher.decrypt(raw_metadata).decode("utf-8"))
+        if str(parsed_meta.get("platform") or "").strip().lower() in {"threads", "bluesky"}:
+            legacy_removed_ids.append(row["account_id"])
+            continue
         accounts.append({
-            "meta": json.loads(cipher.decrypt(raw_metadata).decode("utf-8")),
+            "meta": parsed_meta,
             "secrets": json.loads(cipher.decrypt(row["encrypted_secrets"]).decode("utf-8")),
         })
+    if legacy_removed_ids:
+        with closing(_connect()) as conn:
+            with conn:
+                for rid in legacy_removed_ids:
+                    conn.execute("DELETE FROM social_accounts WHERE account_id = ?", (rid,))
     return accounts
 
 
@@ -626,7 +654,7 @@ def save_social_account(account_id: str, meta: dict, secrets: dict) -> dict:
         raise InvalidSocialAccount("Account ID must be between 1 and 256 characters")
     if not isinstance(meta, dict) or str(meta.get("id") or "") != account_id:
         raise InvalidSocialAccount("Account metadata ID must match the requested account ID")
-    if meta.get("platform") not in {"fediverse", "mastodon", "bluesky", "threads", "matrix"}:
+    if meta.get("platform") not in {"fediverse", "mastodon", "matrix", "email"}:
         raise InvalidSocialAccount("Unsupported social account platform")
     if not isinstance(secrets, dict):
         raise InvalidSocialAccount("Account secrets must be an object")
@@ -937,9 +965,6 @@ def delete_social_draft(draft_id: str) -> None:
 LINKED_POST_FIELDS: tuple[str, ...] = (
     "mastodonStatusId",
     "mastodonInstance",
-    "blueskyUri",
-    "blueskyCid",
-    "threadsPostId",
     "parentCanonicalId",
     "formId",
     "mediaHash",
@@ -959,12 +984,17 @@ def list_social_linked_posts() -> dict:
                 "SELECT canonical_id FROM social_linked_post_deletions ORDER BY deleted_at"
             ).fetchall()
         ]
+    records = []
+    for row in rows:
+        rec = json.loads(cipher.decrypt(row["encrypted_record"]).decode("utf-8"))
+        if isinstance(rec, dict):
+            rec.pop("threadsPostId", None)
+            rec.pop("blueskyUri", None)
+            rec.pop("blueskyCid", None)
+        records.append(rec)
     return {
         "fields": list(LINKED_POST_FIELDS),
-        "records": [
-            json.loads(cipher.decrypt(row["encrypted_record"]).decode("utf-8"))
-            for row in rows
-        ],
+        "records": records,
         "deletedIds": deleted_ids,
     }
 
@@ -1205,3 +1235,107 @@ def delete_matrix_e2ee_state(account_id: str) -> bool:
                 (clean_id,),
             )
     return bool(cur.rowcount and cur.rowcount > 0)
+
+
+def get_social_account(account_id: str) -> dict | None:
+    clean_id = str(account_id or "").strip()
+    if not clean_id:
+        return None
+    for rec in list_social_accounts():
+        if str(rec.get("meta", {}).get("id") or "") == clean_id:
+            return rec
+    return None
+
+
+def get_identity_anchor() -> dict | None:
+    _fernet()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT encrypted_payload FROM identity_anchor WHERE anchor_id = ?",
+            ("primary",),
+        ).fetchone()
+    if row is None:
+        return None
+    parsed = json.loads(decrypt_data(bytes(row["encrypted_payload"])).decode("utf-8"))
+    return parsed if isinstance(parsed, dict) else None
+
+
+def save_identity_anchor(anchor: dict) -> dict:
+    if not isinstance(anchor, dict):
+        raise InvalidSocialAccount("Identity anchor must be a JSON object")
+    saved = dict(anchor)
+    saved["updatedAt"] = int(time.time() * 1000)
+    encrypted = encrypt_data(json.dumps(saved, ensure_ascii=False).encode("utf-8"))
+    with closing(_connect()) as conn:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO identity_anchor (anchor_id, encrypted_payload, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(anchor_id) DO UPDATE SET
+                    encrypted_payload = excluded.encrypted_payload,
+                    updated_at = excluded.updated_at
+                """,
+                ("primary", encrypted, saved["updatedAt"]),
+            )
+    return saved
+
+
+def delete_identity_anchor() -> bool:
+    _fernet()
+    with closing(_connect()) as conn:
+        with conn:
+            cur = conn.execute("DELETE FROM identity_anchor WHERE anchor_id = ?", ("primary",))
+    return bool(cur.rowcount and cur.rowcount > 0)
+
+
+def get_email_cache(cache_key: str) -> dict | None:
+    key = str(cache_key or "").strip()
+    if not key or len(key) > 512:
+        return None
+    _fernet()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT encrypted_payload FROM email_cache WHERE cache_key = ?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        return None
+    parsed = json.loads(decrypt_data(bytes(row["encrypted_payload"])).decode("utf-8"))
+    return parsed if isinstance(parsed, dict) else None
+
+
+def save_email_cache(cache_key: str, payload: dict) -> dict:
+    key = str(cache_key or "").strip()
+    if not key or len(key) > 512:
+        raise InvalidSocialAccount("Invalid email cache key")
+    if not isinstance(payload, dict):
+        raise InvalidSocialAccount("Email cache payload must be a JSON object")
+    saved = dict(payload)
+    updated_at = int(time.time() * 1000)
+    encrypted = encrypt_data(json.dumps(saved, ensure_ascii=False).encode("utf-8"))
+    with closing(_connect()) as conn:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO email_cache (cache_key, encrypted_payload, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    encrypted_payload = excluded.encrypted_payload,
+                    updated_at = excluded.updated_at
+                """,
+                (key, encrypted, updated_at),
+            )
+    return saved
+
+
+def clear_email_cache(prefix: str = "") -> int:
+    _fernet()
+    clean_prefix = str(prefix or "").strip()
+    with closing(_connect()) as conn:
+        with conn:
+            if clean_prefix:
+                cur = conn.execute("DELETE FROM email_cache WHERE cache_key LIKE ?", (f"{clean_prefix}%",))
+            else:
+                cur = conn.execute("DELETE FROM email_cache")
+    return int(cur.rowcount or 0)

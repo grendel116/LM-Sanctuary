@@ -127,8 +127,6 @@ def test_route_surface() -> None:
         "/api/social/matrix/refresh",
         "/api/social/translate",
         "/api/social/feed/semantic-score",
-        "/api/social/threads-insights-batch",
-        "/api/social/threads-proxy",
         "/api/social/video-embed",
     }, f"Unexpected /api/social routes: {sorted(social_rules)}"
 
@@ -137,7 +135,8 @@ def test_route_surface() -> None:
     assert client.post("/api/social/link-preview", json={}).status_code == 400
     assert client.post("/api/social/link-preview", json={"url": "https://127.0.0.1/secret"}).status_code == 400
     assert client.post("/api/social/translate", json={"text": ""}).status_code == 400
-    assert client.post("/api/social/threads-proxy", json={"url": "https://evil.example/me"}).status_code == 400
+    assert client.post("/api/social/threads-proxy", json={"url": "https://graph.threads.net/v1.0/me"}).status_code == 404
+    assert client.post("/api/social/threads-insights-batch", json={"accessToken": "tok", "postIds": ["1"]}).status_code == 404
 
     with mock.patch("fediverse.routes.social_bridge.translate_with_local_llm", return_value=None):
         res_503 = client.post("/api/social/translate", json={"text": "Bonjour", "targetLang": "en"})
@@ -381,69 +380,6 @@ def test_llm_translate() -> None:
     )
 
 
-def test_threads_proxy() -> None:
-    from fediverse.routes.social_bridge import _relay_threads_request, _validate_threads_url
-
-    assert _validate_threads_url("https://graph.threads.net/v1.0/me?fields=id") == (
-        "https://graph.threads.net/v1.0/me?fields=id"
-    )
-    for bad_url in (
-        "",
-        "http://graph.threads.net/v1.0/me",
-        "https://evil.example/v1.0/me",
-        "https://graph.threads.net:8443/v1.0/me",
-        "https://user:pass@graph.threads.net/v1.0/me",
-        "https://127.0.0.1/v1.0/me",
-    ):
-        rejected = False
-        try:
-            _validate_threads_url(bad_url)
-        except ValueError:
-            rejected = True
-        assert rejected, f"Expected ValueError for {bad_url!r}"
-
-    seen_reqs: list[tuple[str, str, str, str]] = []
-
-    def _threads_handler(request: httpx.Request) -> httpx.Response:
-        seen_reqs.append(
-            (
-                request.method,
-                str(request.url),
-                request.headers.get("content-type", ""),
-                request.content.decode("utf-8", errors="ignore"),
-            )
-        )
-        if request.method == "POST":
-            return httpx.Response(200, json={"id": "cont_123"})
-        if request.method == "DELETE":
-            return httpx.Response(400, json={"error": {"message": "Bad token"}})
-        return httpx.Response(200, json={"id": "u_1", "username": "davy"})
-
-    client = httpx.Client(transport=httpx.MockTransport(_threads_handler))
-    res_get = _relay_threads_request("https://graph.threads.net/v1.0/me", method="GET", http_client=client)
-    assert res_get == {"status": 200, "body": {"id": "u_1", "username": "davy"}}
-
-    res_post = _relay_threads_request(
-        "https://graph.threads.net/v1.0/me/threads",
-        method="POST",
-        body="media_type=TEXT&text=hello",
-        http_client=client,
-    )
-    assert res_post == {"status": 200, "body": {"id": "cont_123"}}
-    assert seen_reqs[1][2] == "application/x-www-form-urlencoded"
-    assert seen_reqs[1][3] == "media_type=TEXT&text=hello"
-
-    res_del = _relay_threads_request("https://graph.threads.net/v1.0/123", method="DELETE", http_client=client)
-    assert res_del == {"status": 400, "body": {"error": {"message": "Bad token"}}}
-
-    bad_method = False
-    try:
-        _relay_threads_request("https://graph.threads.net/v1.0/me", method="PUT", http_client=client)
-    except ValueError:
-        bad_method = True
-    assert bad_method
-
-
 def test_video_embed_route() -> None:
     client = app_mod.app.test_client()
     ok_res = client.get(
@@ -474,61 +410,11 @@ def test_video_embed_route() -> None:
         assert bad_res.status_code == 400, f"Expected 400 for {bad!r}, got {bad_res.status_code}"
 
 
-def test_threads_insights_batch() -> None:
-    client = app_mod.app.test_client()
-
-    bad = client.post("/api/social/threads-insights-batch", json={"postIds": ["123"]})
-    assert bad.status_code == 400
-
-    empty_res = client.post("/api/social/threads-insights-batch", json={"accessToken": "tok_1", "postIds": ["bad id!", ""]})
-    assert empty_res.status_code == 200
-    assert empty_res.get_json() == {"results": {}}
-
-    seen_urls: list[str] = []
-
-    def _fake_relay(raw_url: str, *, method: str = "GET", body: str = "", http_client=None):
-        seen_urls.append(raw_url)
-        if "/th_1/insights" in raw_url:
-            return {
-                "status": 200,
-                "body": {
-                    "data": [
-                        {"name": "likes", "total_value": {"value": 4}},
-                        {"name": "replies", "total_value": {"value": 1}},
-                        {"name": "reposts", "total_value": {"value": 2}},
-                        {"name": "quotes", "total_value": {"value": 1}},
-                    ]
-                },
-            }
-        return {"status": 500, "body": {"error": "transient"}}
-
-    import fediverse.routes.social_bridge as sb
-
-    orig_relay = sb._relay_threads_request
-    sb._relay_threads_request = _fake_relay
-    try:
-        ok = client.post(
-            "/api/social/threads-insights-batch",
-            json={"accessToken": "tok_1", "postIds": ["threads:th_1", "th_1", "th_2"]},
-        )
-        assert ok.status_code == 200
-        assert ok.get_json() == {
-            "results": {
-                "th_1": {"likes": 4, "replies": 1, "reposts": 3},
-            }
-        }
-        assert len(seen_urls) == 2
-    finally:
-        sb._relay_threads_request = orig_relay
-
-
 def run_tests() -> None:
     test_route_surface()
     test_link_preview()
     test_semantic_scorer()
     test_llm_translate()
-    test_threads_proxy()
-    test_threads_insights_batch()
     test_video_embed_route()
     print("SOCIAL_BRIDGE_VERIFIED")
 

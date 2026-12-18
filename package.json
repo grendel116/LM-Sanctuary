@@ -8,6 +8,7 @@
     "#sanctuary/*": "./packages/sanctuary/web/*",
     "#browser/*": "./packages/browser/web/*",
     "#fediverse/*": "./packages/fediverse/web/*",
+    "#messages/*": "./packages/messages/web/*",
     "#oasis/*": "./packages/oasis/web/*",
     "#mocks/*": "./tests/mocks/*"
   },

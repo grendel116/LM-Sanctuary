@@ -317,10 +317,11 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     const accountsBtn = host.querySelector('.profile-accounts-btn');
     assert.ok(accountsBtn);
     accountsBtn.click();
-    const userDialog = doc.getElementById('user-accounts-dialog');
-    assert.ok(userDialog);
-    assert.equal(userDialog.open, true);
-    userDialog.close();
+    const accountsSettingsDialog = doc.getElementById('connection-settings-dialog');
+    assert.ok(accountsSettingsDialog);
+    assert.equal(accountsSettingsDialog.open, true);
+    assert.ok(accountsSettingsDialog.querySelector('.settings-accounts-host'));
+    accountsSettingsDialog.close();
 
     const settingsBtn = host.querySelector('.rail-utility-btn[data-modal="settings"]');
     assert.ok(settingsBtn);

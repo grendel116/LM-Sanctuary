@@ -7,7 +7,6 @@ import assert from 'node:assert/strict';
 
 import { installMockDom } from '#mocks/mockDom.js';
 import { resolvePostEmbedCard } from '#fediverse/components/EmbedCard.js';
-import { openThreadsImportModal } from '#fediverse/components/ThreadsImportModal.js';
 import { openFeedTuningModal } from '#fediverse/components/FeedTuningModal.js';
 import { createAppShell } from '#shell/app/_layout.js';
 import { openAuthorSheetModal } from '#fediverse/components/AuthorSheetModal.js';
@@ -38,7 +37,6 @@ import {
   resolveContextualStreamItems,
   toUnifiedItem,
 } from '#fediverse/core/schema/unifiedItem.js';
-import { getBskyPosts, harvestBlueskyJetstreamBurst, normalizeBskyPost } from '#fediverse/queries/bluesky.js';
 import {
   clearHarvesterCacheForTests,
   harvestSanctuaryFeed,
@@ -46,8 +44,6 @@ import {
 } from '#fediverse/queries/feedHarvester.js';
 import {
   clearFediverseDiscoveryCacheForTests,
-  fetchDynamicFediverseInstances,
-  harvestDynamicFediversePool,
   isPublicDiscoveryOptOut,
   normalizeMastodonStatus,
 } from '#fediverse/queries/fediverse.js';
@@ -58,13 +54,6 @@ import {
   isUnifiedPublicDiscoveryEnabled,
   setUnifiedPublicDiscovery,
 } from '#fediverse/queries/socialClient.js';
-import { clearThreadsInsightsCacheForTests } from '#fediverse/queries/threads.js';
-import {
-  clearThreadsImportStateForTests,
-  parseThreadsArchiveBuffer,
-  startThreadsArchiveSync,
-  syncArchiveHiddenWords,
-} from '#fediverse/queries/threadsArchive.js';
 import {
   activityStore,
   hydrateActivityStore,
@@ -119,47 +108,47 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
-test('deduplicateUnifiedItems handles cross-platform notification links without TypeError on explicitLinkTokens', () => {
+test('deduplicateUnifiedItems handles notification links without TypeError on explicitLinkTokens', () => {
   const mastoNotif = {
     id: 'mastodon:notif:1',
     protocol: 'mastodon',
     content_text: 'Hello',
     date_published: '2026-11-20T12:00:00Z',
-    author: { id: 'a1', handle: 'alice.bsky.social@bsky.brid.gy', name: 'Alice' },
+    author: { id: 'a1', handle: 'alice@mastodon.social', name: 'Alice' },
     _meta: {
-      mastodon: { statusId: 'st1' },
-      linkedIds: { mastodonStatusId: 'st1', blueskyUri: 'at://did:plc:1/app.bsky.feed.post/1' },
+      mastodon: { statusId: 'st1', uri: 'https://mastodon.social/users/alice/statuses/st1' },
+      linkedIds: { mastodonStatusId: 'st1' },
       notification: {
         notifId: 'm1',
         type: 'like',
-        actor: { id: 'a1', handle: 'alice.bsky.social@bsky.brid.gy' },
+        actor: { id: 'a1', handle: 'alice@mastodon.social' },
         canonicalPostKey: 'mastodon:st1',
-        linkedIds: { mastodonStatusId: 'st1', blueskyUri: 'at://did:plc:1/app.bsky.feed.post/1' },
+        linkedIds: { mastodonStatusId: 'st1' },
       },
     },
   };
-  const bskyNotif = {
-    id: 'bluesky:notif:1',
-    protocol: 'bluesky',
+  const dupNotif = {
+    id: 'mastodon:notif:2',
+    protocol: 'mastodon',
     content_text: 'Hello',
     date_published: '2026-11-20T12:00:10Z',
-    author: { id: 'did:plc:2', handle: 'alice.bsky.social', name: 'Alice' },
+    author: { id: 'a1', handle: 'alice@mastodon.social', name: 'Alice' },
     _meta: {
-      bluesky: { uri: 'at://did:plc:1/app.bsky.feed.post/1' },
-      linkedIds: { blueskyUri: 'at://did:plc:1/app.bsky.feed.post/1', threadsPostId: 'th9' },
+      mastodon: { statusId: 'st1', uri: 'https://mastodon.social/users/alice/statuses/st1' },
+      linkedIds: { mastodonStatusId: 'st1' },
       notification: {
-        notifId: 'b1',
+        notifId: 'm2',
         type: 'like',
-        actor: { id: 'did:plc:2', handle: 'alice.bsky.social' },
+        actor: { id: 'a1', handle: 'alice@mastodon.social' },
         canonicalPostKey: 'mastodon:st1',
-        linkedIds: { mastodonStatusId: 'st1', threadsPostId: 'th9' },
+        linkedIds: { mastodonStatusId: 'st1' },
       },
     },
   };
 
-  const out = deduplicateUnifiedItems([mastoNotif, bskyNotif]);
+  const out = deduplicateUnifiedItems([mastoNotif, dupNotif]);
   assert.equal(out.length, 1);
-  assert.equal(out[0]._meta.linkedIds.threadsPostId, 'th9');
+  assert.equal(out[0]._meta.linkedIds.mastodonStatusId, 'st1');
 });
 
 test('applyKeywordFilters catches AI acronym variants without false positives and merges local + Mastodon rules', async () => {
@@ -174,10 +163,9 @@ test('applyKeywordFilters catches AI acronym variants without false positives an
       { id: 'h1', protocol: 'mastodon', content_text: 'New AI models everywhere' },
       { id: 'h2', protocol: 'mastodon', content_text: 'These AIs keep hallucinating' },
       { id: 'h3', protocol: 'mastodon', content_text: 'What A.I. actually does' },
-      { id: 'h4', protocol: 'bluesky', content_text: 'Announcement from OpenAI and GenAI startups' },
+      { id: 'h4', protocol: 'mastodon', content_text: 'Announcement from OpenAI and GenAI startups' },
       { id: 'h5', protocol: 'mastodon', content_text: 'Look at #AIArt and #aislop today' },
-      { id: 'h6', protocol: 'threads', content_text: 'Discussion post', _meta: { threads: { topicTag: 'AI Threads' } } },
-      { id: 'h7', protocol: 'bluesky', content_text: 'Art showcase', _meta: { bluesky: { facets: [{ features: [{ $type: 'app.bsky.richtext.facet#tag', tag: 'AI' }] }] } } },
+      { id: 'h7', protocol: 'mastodon', content_text: 'Art showcase #AI' },
       { id: 'k1', protocol: 'mastodon', content_text: 'He said she paid to wait for chai and email about #paint.' },
       { id: 'k2', protocol: 'mastodon', content_text: 'WE SAID NO CHAIR WAIT!' },
     ];
@@ -273,68 +261,6 @@ test('rankFeedItems deweights external-link posts in Default Feed, spreads back-
   assert.equal(defaultFeedOut[3].id, 'mastodon:link_1');
   for (let i = 1; i < defaultFeedOut.length; i += 1) {
     assert.notEqual(getCanonicalAuthorKey(defaultFeedOut[i - 1]), getCanonicalAuthorKey(defaultFeedOut[i]));
-  }
-});
-
-test('Threads import queries leading @handle@threads.net via WebFinger and surfaces errors cleanly', async () => {
-  const dom = installMockDom();
-  const prevFetch = globalThis.fetch;
-  resetMemoryStorageForTests();
-  resetAuthStoreForTests();
-  clearThreadsImportStateForTests();
-
-  const seenSearchQueries = [];
-  let modal = null;
-  try {
-    await upsertSocialAccount(
-      { id: 'fediverse:me', platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'me', acct: 'me' },
-      { accessToken: 'tok_masto' }
-    );
-    await kvSet('threads_import_archive_v1', {
-      sourceName: 'threads.zip',
-      importedAt: Date.now(),
-      counts: { mutuals: 2, following: 2 },
-      mutuals: [{ username: 'alice' }, { username: 'bob' }],
-      following: [{ username: 'alice' }, { username: 'bob' }],
-    });
-
-    globalThis.fetch = async (url, init = {}) => {
-      const u = String(url);
-      if (u.includes('/api/v1/accounts/lookup')) {
-        return jsonResponse({ error: 'Not found' }, 404);
-      }
-      if (u.includes('/api/v2/search')) {
-        const parsed = new URL(u);
-        const q = parsed.searchParams.get('q') || '';
-        seenSearchQueries.push(q);
-        if (q === '@alice@threads.net') {
-          return jsonResponse({ accounts: [{ id: 'f_alice', acct: 'alice@threads.net', username: 'alice' }], statuses: [], hashtags: [] });
-        }
-        return jsonResponse({ error: 'Missing read:search scope' }, 403);
-      }
-      if (u.includes('/api/v1/accounts/f_alice/follow') && init.method === 'POST') {
-        return jsonResponse({ id: 'f_alice', following: true });
-      }
-      return jsonResponse({});
-    };
-
-    const job = await startThreadsArchiveSync({ followScope: 'mutuals', delayMs: 0 });
-    assert.deepEqual(seenSearchQueries, ['@alice@threads.net', '@bob@threads.net']);
-    assert.equal(job.followed, 1);
-    assert.equal(job.errors, 1);
-    assert.ok(job.errorMessage.includes('403') || job.errorMessage.includes('scope'));
-
-    modal = openThreadsImportModal();
-    await new Promise((r) => setTimeout(r, 20));
-    const statusText = modal.dialog.querySelector('.threads-import-status')?.textContent || '';
-    assert.ok(statusText.includes('1 followed'));
-    assert.ok(statusText.includes('1 error'));
-  } finally {
-    modal?.close();
-    clearThreadsImportStateForTests();
-    resetAuthStoreForTests();
-    globalThis.fetch = prevFetch;
-    dom.restore();
   }
 });
 
@@ -449,7 +375,7 @@ test('programThread edits user messages in place, hides rerolled replies until r
   }
 });
 
-test('hidden words enforce inflections, Bluesky mutedWordsPref, Mastodon filtered status, Threads ZIP import, and auth-race safety', async () => {
+test('hidden words enforce inflections, Mastodon filtered status, and auth-race safety', async () => {
   const { deflateRawSync } = await import('node:zlib');
   const buildZip = (files) => {
     const locals = [];
@@ -510,7 +436,7 @@ test('hidden words enforce inflections, Bluesky mutedWordsPref, Mastodon filtere
       },
       'https://mastodon.social'
     );
-    const ukrainianPost = { id: 'ukr_2', protocol: 'bluesky', content_text: 'Concert in Kyiv by Ukrainian jazz trio' };
+    const ukrainianPost = { id: 'ukr_2', protocol: 'mastodon', content_text: 'Concert in Kyiv by Ukrainian jazz trio' };
     const hashtagCompoundPost = { id: 'ukr_3', protocol: 'mastodon', content_text: 'Thread on #UkraineWar Logistics' };
     const camelCompoundPost = { id: 'ukr_4', protocol: 'mastodon', content_text: 'Updates on UkraineAid shipments' };
     const cleanHumanPost = { id: 'hum_1', protocol: 'mastodon', content_text: 'My cat just tried to fight a cucumber on the kitchen floor.' };
@@ -537,14 +463,10 @@ test('hidden words enforce inflections, Bluesky mutedWordsPref, Mastodon filtere
     const beforeAuth = await fetchKeywordFilters();
     assert.equal(beforeAuth.some((r) => r.phrase === 'Ukraine'), true);
 
-    // 3. Multi-source sync: Bluesky mutedWordsPref + Mastodon v2 + Sanctuary server filters
+    // 3. Multi-source sync: Mastodon v2 + Sanctuary server filters
     await upsertSocialAccount(
       { id: 'fediverse:me', platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'me', acct: 'me' },
       { accessToken: 'tok_masto' }
-    );
-    await upsertSocialAccount(
-      { id: 'bluesky:did:plc:me', platform: 'bluesky', serviceUrl: 'https://bsky.social', handle: 'me.bsky.social', acct: 'me.bsky.social', did: 'did:plc:me' },
-      { accessJwt: 'tok_bsky', refreshJwt: 'ref_bsky' }
     );
     connectionStore.set({ mode: 'online', nodeUrl: 'http://127.0.0.1:5000' });
 
@@ -556,21 +478,10 @@ test('hidden words enforce inflections, Bluesky mutedWordsPref, Mastodon filtere
           { id: 'm_v2', title: 'News Bots', keywords: [{ keyword: 'sportsball' }, { keyword: 'AI' }], filter_action: 'hide' },
         ]);
       }
-      if (u.includes('app.bsky.actor.getPreferences')) {
-        return jsonResponse({
-          preferences: [
-            {
-              $type: 'app.bsky.actor.defs#mutedWordsPref',
-              items: [
-                { id: 'mw1', value: 'Ukraine', targets: ['content', 'tag'] },
-                { id: 'mw_exp', value: 'expiredword', expiresAt: '2020-01-01T00:00:00Z' },
-              ],
-            },
-          ],
-        });
-      }
       if (u.includes('/api/social/accounts/filters') && (!init.method || init.method === 'GET')) {
-        return jsonResponse({ filters: [] });
+        return jsonResponse({
+          filters: [{ id: 'srv_ukr', title: 'Ukraine', phrase: 'Ukraine', filter_action: 'hide' }],
+        });
       }
       if (u.includes('/api/social/accounts/filters') && init.method === 'PUT') {
         savedServerBodies.push(JSON.parse(init.body || '{}'));
@@ -583,20 +494,7 @@ test('hidden words enforce inflections, Bluesky mutedWordsPref, Mastodon filtere
     const allTerms = synced.flatMap((r) => [r.phrase, ...(r.keywords || [])]).map((t) => String(t).toLowerCase());
     assert.equal(allTerms.includes('ukraine'), true);
     assert.equal(allTerms.includes('ai'), true);
-    assert.equal(allTerms.includes('expiredword'), false);
     assert.ok(savedServerBodies.length >= 1);
-
-    // 4. Threads ZIP hidden_words extraction & sync
-    const archiveBuf = buildZip({
-      'threads/followers.json': { text_post_app_text_post_app_followers: [] },
-      'threads/following.json': { text_post_app_text_post_app_following: [] },
-      'hidden_words/custom_words_and_phrases.json': { custom_words: ['Substack', 'Crypto'] },
-    });
-    const parsedZip = await parseThreadsArchiveBuffer(archiveBuf, 'threads.zip');
-    assert.equal(parsedZip.counts.hiddenWords, 2);
-    assert.deepEqual(parsedZip.hiddenWords, ['Substack', 'Crypto']);
-    const afterZip = await syncArchiveHiddenWords(parsedZip.hiddenWords);
-    assert.equal(afterZip.some((r) => r.phrase === 'Substack'), true);
   } finally {
     clearHarvesterCacheForTests();
     resetMemoryStorageForTests();
@@ -611,60 +509,7 @@ test('hidden words enforce inflections, Bluesky mutedWordsPref, Mastodon filtere
 test('contextful replies drop orphan fragments, attach initial posts above replies, and enforce moderation on reply context', () => {
   const dom = installMockDom();
   try {
-    // Direct Bluesky reply with hydrated initial parent (parent.uri === root.uri)
-    const rootUri = 'at://did:plc:orig/app.bsky.feed.post/root1';
-    const bskyDirectReply = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:pal/app.bsky.feed.post/rep1',
-        cid: 'c_rep1',
-        author: { did: 'did:plc:pal', handle: 'pal.bsky.social', displayName: 'Pal' },
-        record: {
-          text: 'Honestly the funniest part was the raccoon wearing the miniature traffic cone.',
-          createdAt: '2026-11-21T12:05:00Z',
-          reply: { root: { uri: rootUri, cid: 'c_root1' }, parent: { uri: rootUri, cid: 'c_root1' } },
-        },
-        likeCount: 12,
-        repostCount: 1,
-        replyCount: 0,
-      },
-      reply: {
-        root: {
-          uri: rootUri,
-          cid: 'c_root1',
-          author: { did: 'did:plc:orig', handle: 'orig.bsky.social', displayName: 'Orig' },
-          record: { text: 'Look what happened outside my bakery window this morning.', createdAt: '2026-11-21T12:00:00Z' },
-        },
-        parent: {
-          uri: rootUri,
-          cid: 'c_root1',
-          author: { did: 'did:plc:orig', handle: 'orig.bsky.social', displayName: 'Orig' },
-          record: { text: 'Look what happened outside my bakery window this morning.', createdAt: '2026-11-21T12:00:00Z' },
-        },
-      },
-    });
-
-    // Mid-thread reply (parent.uri !== root.uri) lacks initial context -> must be dropped
-    const bskyMidThread = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:mid/app.bsky.feed.post/rep2',
-        cid: 'c_rep2',
-        author: { did: 'did:plc:mid', handle: 'mid.bsky.social', displayName: 'Mid' },
-        record: {
-          text: 'Yeah totally agree with step 4 here',
-          createdAt: '2026-11-21T12:06:00Z',
-          reply: {
-            root: { uri: rootUri, cid: 'c_root1' },
-            parent: { uri: 'at://did:plc:pal/app.bsky.feed.post/rep1', cid: 'c_rep1' },
-          },
-        },
-      },
-      reply: {
-        root: { uri: rootUri, cid: 'c_root1', author: { did: 'did:plc:orig', handle: 'orig.bsky.social' }, record: { text: 'Root' } },
-        parent: { uri: 'at://did:plc:pal/app.bsky.feed.post/rep1', cid: 'c_rep1', author: { did: 'did:plc:pal', handle: 'pal.bsky.social' }, record: { text: 'Mid' } },
-      },
-    });
-
-    // Orphan Mastodon reply (no parent post in stream) + paired Mastodon root+reply in batch
+    // Orphan Mastodon reply (no parent post in stream) + paired Mastodon root+reply + mid-thread reply in batch
     const mastoOrphanReply = normalizeMastodonStatus(
       {
         id: 'm_orphan',
@@ -694,41 +539,50 @@ test('contextful replies drop orphan fragments, attach initial posts above repli
       },
       'https://mastodon.social'
     );
+    const mastoMidThreadReply = normalizeMastodonStatus(
+      {
+        id: 'm_reply_9',
+        in_reply_to_id: 'm_reply_8',
+        created_at: '2026-11-21T12:05:00Z',
+        content: '<p>Yeah totally agree with step 4 here</p>',
+        account: { id: 'f4', username: 'mid', acct: 'mid@mastodon.social', display_name: 'Mid' },
+      },
+      'https://mastodon.social'
+    );
 
     const followingResolved = resolveContextualStreamItems(
-      [bskyDirectReply, bskyMidThread, mastoOrphanReply, mastoRoot, mastoPairedReply],
+      [mastoOrphanReply, mastoRoot, mastoPairedReply, mastoMidThreadReply],
       { streamMode: 'following' }
     );
     assert.deepEqual(
       followingResolved.map((p) => p.id),
-      ['bluesky:at://did:plc:pal/app.bsky.feed.post/rep1', 'mastodon:m_reply_8']
+      ['mastodon:m_reply_8']
     );
-    assert.ok(followingResolved[1]._meta.replyContext.text.includes('Baked cheddar biscuits'));
+    assert.ok(followingResolved[0]._meta.replyContext.text.includes('Baked cheddar biscuits'));
 
     // Card renders initial post block right above the reply
     const card = createPostCard(followingResolved[0], { onOpenThread: () => {} });
     const ctxEl = card.querySelector('.post-reply-context');
     assert.ok(ctxEl);
-    assert.ok(ctxEl.textContent.includes('Look what happened outside my bakery window'));
+    assert.ok(ctxEl.textContent.includes('Baked cheddar biscuits'));
 
     // Hidden word in initial replyContext hides the entire contextualized card
-    const bskyWithFilteredCtx = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:x/app.bsky.feed.post/rx1',
-        cid: 'cx1',
-        author: { did: 'did:plc:x', handle: 'x.bsky.social', displayName: 'X' },
-        record: {
-          text: 'Interesting point!',
-          createdAt: '2026-11-21T12:05:00Z',
-          reply: { root: { uri: 'at://did:plc:y/app.bsky.feed.post/ry1', cid: 'cy1' }, parent: { uri: 'at://did:plc:y/app.bsky.feed.post/ry1', cid: 'cy1' } },
+    const mastoWithFilteredCtx = {
+      ...toUnifiedItem(mastoPairedReply),
+      _meta: {
+        ...toUnifiedItem(mastoPairedReply)._meta,
+        replyContext: {
+          id: 'mastodon:m_root_ukr',
+          protocol: 'mastodon',
+          authorId: 'u_ukr',
+          authorName: 'Reporter',
+          authorHandle: 'rep@mastodon.social',
+          text: 'Breaking news from Ukraine today',
+          createdAt: '2026-11-21T12:00:00Z',
         },
       },
-      reply: {
-        root: { uri: 'at://did:plc:y/app.bsky.feed.post/ry1', cid: 'cy1', author: { did: 'did:plc:y', handle: 'y.bsky.social' }, record: { text: 'Breaking news from Ukraine today' } },
-        parent: { uri: 'at://did:plc:y/app.bsky.feed.post/ry1', cid: 'cy1', author: { did: 'did:plc:y', handle: 'y.bsky.social' }, record: { text: 'Breaking news from Ukraine today' } },
-      },
-    });
-    assert.equal(applyKeywordFilters([bskyWithFilteredCtx], [{ phrase: 'Ukraine', filter_action: 'hide' }]).length, 0);
+    };
+    assert.equal(applyKeywordFilters([mastoWithFilteredCtx], [{ phrase: 'Ukraine', filter_action: 'hide' }]).length, 0);
   } finally {
     dom.restore();
   }
@@ -754,11 +608,11 @@ test('Feed sieve & ranker reject RSS news bots, penalize/hide Substacks & hot ta
     assert.equal(isAutomatedSyndicationOrBotItem(rssBotPost), true);
 
     const substackPost = {
-      id: 'bluesky:sub_1',
-      protocol: 'bluesky',
+      id: 'mastodon:sub_1',
+      protocol: 'mastodon',
       content_text: 'My new Substack essay is up! Subscribe to my newsletter for weekly takes https://writer.substack.com/p/essay',
       date_published: isoMinsAgo(3),
-      author: { id: 'u_sub', handle: 'pundit.bsky.social', name: 'TakeWriter' },
+      author: { id: 'u_sub', handle: 'pundit@mastodon.social', name: 'TakeWriter' },
       metrics: { likes: 6, replies: 0, reposts: 2 },
       _meta: { feedSource: 'discovery', linkCard: { url: 'https://writer.substack.com/p/essay', title: 'Substack' } },
     };
@@ -813,61 +667,29 @@ test('Feed sieve & ranker reject RSS news bots, penalize/hide Substacks & hot ta
 test('Blank-slate reset (0 sliders) harvests unmediated commons without curated feeds, drops Federated Reader & link floods, never repeats authors back-to-back, and caps affinity', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;
-  const prevWebSocket = globalThis.WebSocket;
   const requests = [];
   const nowMs = Date.UTC(2026, 10, 21, 12, 0, 0);
   const isoMinsAgo = (m) => new Date(nowMs - m * 60_000).toISOString();
-
-  globalThis.WebSocket = class BlankSlateMockJetstream {
-    constructor() {
-      this.listeners = new Map();
-      queueMicrotask(() => {
-        this._emit('open', {});
-        this._emit('message', {
-          data: JSON.stringify({
-            kind: 'commit',
-            did: 'did:plc:pub',
-            commit: {
-              operation: 'create',
-              collection: 'app.bsky.feed.post',
-              rkey: 'jet1',
-              record: {
-                text: 'Saw three owls sitting in a row on a suburban mailbox tonight.',
-                createdAt: isoMinsAgo(1),
-                langs: ['en'],
-              },
-            },
-          }),
-        });
-        this._emit('close', {});
-      });
-    }
-    addEventListener(type, fn) {
-      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-      this.listeners.get(type).add(fn);
-    }
-    removeEventListener(type, fn) {
-      this.listeners.get(type)?.delete(fn);
-    }
-    _emit(type, ev) {
-      this[`on${type}`]?.(ev);
-      for (const fn of this.listeners.get(type) || []) fn(ev);
-    }
-    close() {}
-  };
 
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
     const authHeader = new Headers(init?.headers || {}).get('Authorization') || '';
     requests.push({ url: u, authHeader });
 
-    if (u.startsWith('https://api.fedidb.org/')) {
+    if (u.includes('/api/fediverse/commons')) {
       return jsonResponse({
-        data: [
-          { domain: 'mastodon.social', software: { name: 'mastodon' }, stats: { status_count: 50000 } },
-          { domain: 'mastodon.world', software: { name: 'mastodon' }, stats: { status_count: 20000 } },
-          { domain: 'hachyderm.io', software: { name: 'mastodon' }, stats: { status_count: 15000 } },
+        items: [
+          {
+            id: 'mastodon:commons_1',
+            protocol: 'mastodon',
+            content_text: 'Saw three owls sitting in a row on a suburban mailbox tonight.',
+            date_published: isoMinsAgo(1),
+            author: { id: 'u_owls', handle: 'owls@mastodon.world', name: 'Owls', discoverable: true, indexable: true },
+            metrics: { likes: 30, reposts: 4, replies: 2 },
+            _meta: { mastodon: { statusId: 'commons_1', instanceUrl: 'https://mastodon.world' } },
+          },
         ],
+        hosts: ['mastodon.world'],
       });
     }
 
@@ -887,118 +709,42 @@ test('Blank-slate reset (0 sliders) harvests unmediated commons without curated 
       );
     }
 
-    if (u.includes('/api/v1/timelines/public')) {
-      if (u.startsWith('https://mastodon.social/') && authHeader !== 'Bearer masto_blank_tok') {
-        return new Response(
-          JSON.stringify({ error: 'This method requires an authenticated user' }),
-          { status: 422, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      const host = new URL(u).hostname;
-      const isLocal = u.includes('local=true');
-      const items = [
+    if (u.includes('/api/v1/trends/statuses')) {
+      return jsonResponse([
         {
-          id: `${host}_${isLocal ? 'local' : 'fed'}_1`,
-          uri: `tag:${host}:${isLocal ? 'local' : 'fed'}_1`,
-          url: `https://${host}/@member_${host}/1`,
-          created_at: isoMinsAgo(isLocal ? 3 : 5),
-          content: `<p>Quiet evening walk past the bookshop on ${host} tonight.</p>`,
-          account: { id: `${host}_u1`, username: `member_${host}`, acct: `member_${host}@${host}`, display_name: `Member ${host}` },
+          id: 'mastodon.social_reader_1',
+          uri: 'tag:mastodon.social:reader_1',
+          url: 'https://mastodon.social/@reader/1',
+          created_at: isoMinsAgo(1),
+          content: '<p>Federated Reader automated link roundups https://example.com/feed</p>',
+          card: { url: 'https://example.com/feed', title: 'Reader Feed' },
+          account: { id: 'reader_u', username: 'reader', acct: 'reader@mastodon.social', display_name: 'Federated Reader' },
         },
         {
-          id: `${host}_${isLocal ? 'local' : 'fed'}_2`,
-          uri: `tag:${host}:${isLocal ? 'local' : 'fed'}_2`,
-          url: `https://${host}/@member_${host}/2`,
-          created_at: isoMinsAgo(isLocal ? 4 : 6),
-          content: `<p>Second note from the same account on ${host} after making tea.</p>`,
-          account: { id: `${host}_u1`, username: `member_${host}`, acct: `member_${host}@${host}`, display_name: `Member ${host}` },
+          id: 'mastodon.social_human_1',
+          uri: 'tag:mastodon.social:human_1',
+          url: 'https://mastodon.social/@member/1',
+          created_at: isoMinsAgo(3),
+          content: '<p>Quiet evening walk past the bookshop tonight.</p>',
+          account: { id: 'm_u1', username: 'member', acct: 'member@mastodon.social', display_name: 'Member' },
         },
-      ];
-      if (host === 'mastodon.social' && isLocal) {
-        items.push(
-          {
-            id: 'mastodon.social_reader_1',
-            uri: 'tag:mastodon.social:reader_1',
-            url: 'https://mastodon.social/@reader/1',
-            created_at: isoMinsAgo(1),
-            content: '<p>Federated Reader automated link roundups https://example.com/feed</p>',
-            card: { url: 'https://example.com/feed', title: 'Reader Feed' },
-            account: { id: 'reader_u', username: 'reader', acct: 'reader@mastodon.social', display_name: 'Federated Reader' },
-          },
-          {
-            id: 'mastodon.social_deal_1',
-            uri: 'tag:mastodon.social:deal_1',
-            url: 'https://mastodon.social/@shopper/1',
-            created_at: isoMinsAgo(2),
-            content: '<p>Found a solid local studio workbench listing with spare drawers in town today https://example.com/deal</p>',
-            card: { url: 'https://example.com/deal', title: 'Sponsor Deal' },
-            favourites_count: 5,
-            account: { id: 'shop_u', username: 'shopper', acct: 'shopper@mastodon.social', display_name: 'Shopper' },
-          },
-          ...[1, 2, 3].map((n) => ({
-            id: `mastodon.social_burst_${n}`,
-            uri: `tag:mastodon.social:burst_${n}`,
-            url: `https://mastodon.social/@linkdropper/${n}`,
-            created_at: isoMinsAgo(n),
-            content: `<p>Daily article roundup issue number ${n} from our archive desk https://example.com/post-${n}</p>`,
-            card: { url: `https://example.com/post-${n}`, title: `Issue ${n}` },
-            favourites_count: 4,
-            account: { id: 'drop_u', username: 'linkdropper', acct: 'linkdropper@mastodon.social', display_name: 'Link Dropper' },
-          }))
-        );
-      }
-      return new Response(
-        JSON.stringify(items),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (u.includes('app.bsky.feed.getTimeline')) {
-      return new Response(
-        JSON.stringify({
-          feed: [
-            {
-              post: {
-                uri: 'at://did:plc:pal/app.bsky.feed.post/home1',
-                cid: 'c_home1',
-                author: { did: 'did:plc:pal', handle: 'pal.bsky.social', displayName: 'Pal' },
-                record: { text: 'My dog found a stick taller than the fence.', createdAt: isoMinsAgo(2) },
-                likeCount: 6,
-                repostCount: 0,
-                replyCount: 1,
-              },
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (u.includes('app.bsky.feed.getPosts')) {
-      return jsonResponse({
-        posts: [
-          {
-            uri: 'at://did:plc:pub/app.bsky.feed.post/jet1',
-            cid: 'c_jet1',
-            author: { did: 'did:plc:pub', handle: 'owls.bsky.social', displayName: 'Owls' },
-            record: {
-              text: 'Saw three owls sitting in a row on a suburban mailbox tonight.',
-              createdAt: isoMinsAgo(1),
-              langs: ['en'],
-            },
-            likeCount: 30,
-            repostCount: 4,
-            replyCount: 2,
-          },
-        ],
-      });
-    }
-
-    if (u.includes('/api/v1/trends/statuses') || u.includes('app.bsky.feed.searchPosts') || u.includes('getPopularFeedGenerators')) {
-      return new Response(JSON.stringify(u.includes('trends') ? [] : { posts: [], feeds: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+        {
+          id: 'mastodon.social_human_2',
+          uri: 'tag:mastodon.social:human_2',
+          url: 'https://mastodon.social/@member/2',
+          created_at: isoMinsAgo(4),
+          content: '<p>Second note from the same account after making tea.</p>',
+          account: { id: 'm_u1', username: 'member', acct: 'member@mastodon.social', display_name: 'Member' },
+        },
+        {
+          id: 'mastodon.social_human_3',
+          uri: 'tag:mastodon.social:human_3',
+          url: 'https://mastodon.social/@gardener/1',
+          created_at: isoMinsAgo(5),
+          content: '<p>Repotted the rosemary and basil on the windowsill this afternoon.</p>',
+          account: { id: 'm_u2', username: 'gardener', acct: 'gardener@hachyderm.io', display_name: 'Gardener' },
+        },
+      ]);
     }
 
     return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -1008,20 +754,15 @@ test('Blank-slate reset (0 sliders) harvests unmediated commons without curated 
     resetAuthStoreForTests();
     resetFeedStoreForTests();
     clearHarvesterCacheForTests();
+    connectionStore.set({ mode: 'online', nodeUrl: 'http://127.0.0.1:5000' });
 
     await upsertSocialAccount(
       { id: 'fedi_1', platform: 'fediverse', instanceUrl: 'https://mastodon.social', handle: 'davy' },
       { accessToken: 'masto_blank_tok' },
       { syncToServer: false }
     );
-    await upsertSocialAccount(
-      { id: 'bsky_1', platform: 'bluesky', serviceUrl: 'https://bsky.social', handle: 'davy.bsky.social', did: 'did:plc:me' },
-      { accessJwt: 'bsky_blank_jwt', refreshJwt: 'bsky_ref' },
-      { syncToServer: false }
-    );
 
     const fediAuth = await getAuthenticatedAccount('fediverse');
-    const bskyAuth = await getAuthenticatedAccount('bluesky');
 
     // Pollute state with explicit affinity, custom channels, and verify passive dwell is ignored
     await updateFeedTuning({
@@ -1069,18 +810,17 @@ test('Blank-slate reset (0 sliders) harvests unmediated commons without curated 
 
     const harvested = await harvestSanctuaryFeed({
       fediAuth,
-      bskyAuth,
       tuning: resetState.tuning,
       interactedAuthors: resetState.interactedAuthors,
       tasteMemory: resetState.tasteMemory,
     });
 
-    // Signal-first discovery: strictly connected home /api/v1/trends/statuses + Jetstream (no FediDB/firehose)
+    // Signal-first discovery: connected home /api/v1/trends/statuses + backend /api/fediverse/commons (no client FediDB/firehose)
     assert.equal(requests.some((r) => r.url.startsWith('https://api.fedidb.org/')), false);
     assert.equal(requests.some((r) => r.url.includes('/api/v1/timelines/public')), false);
     assert.ok(requests.some((r) => r.url.startsWith('https://mastodon.social/api/v1/trends/statuses')));
-    assert.ok(requests.some((r) => r.url.includes('public.api.bsky.app/xrpc/app.bsky.feed.getPosts')));
-    assert.ok(harvested.items.some((item) => item.id.includes('jet1')));
+    assert.ok(requests.some((r) => r.url.includes('/api/fediverse/commons')));
+    assert.ok(harvested.items.some((item) => item.id.includes('commons_1')));
 
     // Federated Reader bots are filtered out
     assert.equal(harvested.items.some((item) => item.id.includes('reader_1')), false);
@@ -1135,34 +875,31 @@ test('Blank-slate reset (0 sliders) harvests unmediated commons without curated 
     clearHarvesterCacheForTests();
     resetAuthStoreForTests();
     resetFeedStoreForTests();
+    resetConnectionStoreForTests();
     resetMemoryStorageForTests();
     globalThis.fetch = prevFetch;
-    globalThis.WebSocket = prevWebSocket;
     dom.restore();
   }
 });
 
-test('Sensitive/adult/porn media is blurred with accessible inert reveal gate across Bluesky labels, Mastodon sensitive flag, and #nsfw tags', () => {
+test('Sensitive/adult/porn media is blurred with accessible inert reveal gate across content labels, Mastodon sensitive flag, and #nsfw tags', () => {
   const dom = installMockDom();
   try {
     let openedThreadCount = 0;
 
-    // 1. Bluesky post with porn label and no CW spoilerText
-    const bskyPorn = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:adult1/app.bsky.feed.post/porn1',
-        cid: 'c_porn1',
-        labels: [{ val: 'porn' }],
-        author: { did: 'did:plc:adult1', handle: 'adult1.bsky.social', displayName: 'Adult 1' },
-        record: { text: 'Explicit studio photo set', createdAt: '2026-11-21T12:00:00Z' },
-        embed: {
-          $type: 'app.bsky.embed.images#view',
-          images: [{ thumb: 'https://cdn.example/porn.jpg', fullsize: 'https://cdn.example/porn.jpg', alt: 'Explicit' }],
-        },
-      },
-    });
-    const bskyCard = createPostCard(bskyPorn, { onOpenThread: () => { openedThreadCount += 1; } });
-    const wrap = bskyCard.querySelector('.post-media-sensitive-wrap');
+    // 1. Labeled post with porn label and no CW spoilerText
+    const labeledPorn = {
+      id: 'mastodon:porn1',
+      protocol: 'mastodon',
+      labels: [{ val: 'porn' }],
+      content_text: 'Explicit studio photo set',
+      date_published: '2026-11-21T12:00:00Z',
+      author: { id: 'adult1', handle: 'adult1@mastodon.social', name: 'Adult 1' },
+      attachments: [{ type: 'image', url: 'https://cdn.example/porn.jpg', previewUrl: 'https://cdn.example/porn.jpg', alt_text: 'Explicit' }],
+      _meta: { mastodon: { statusId: 'porn1' } },
+    };
+    const labeledCard = createPostCard(labeledPorn, { onOpenThread: () => { openedThreadCount += 1; } });
+    const wrap = labeledCard.querySelector('.post-media-sensitive-wrap');
     assert.ok(wrap && wrap.classList.contains('is-blurred'));
     const stage = wrap.querySelector('.post-media-sensitive-stage');
     assert.ok(stage);
@@ -1183,27 +920,20 @@ test('Sensitive/adult/porn media is blurred with accessible inert reveal gate ac
     assert.equal(btn.getAttribute('aria-expanded'), 'true');
     assert.match(btn.textContent, /Hide media/);
 
-    // 2. Bluesky post whose author carries account-level sexual label
-    const bskyAuthorLabeled = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:adult2/app.bsky.feed.post/sex1',
-        cid: 'c_sex1',
-        author: {
-          did: 'did:plc:adult2',
-          handle: 'adult2.bsky.social',
-          displayName: 'Adult 2',
-          labels: [{ val: 'sexual' }],
-        },
-        record: { text: 'New shot', createdAt: '2026-11-21T12:01:00Z' },
-        embed: {
-          $type: 'app.bsky.embed.images#view',
-          images: [{ thumb: 'https://cdn.example/sex.jpg', fullsize: 'https://cdn.example/sex.jpg' }],
-        },
-      },
-    });
-    const authorCard = createPostCard(bskyAuthorLabeled, { onOpenThread: () => {} });
-    assert.ok(authorCard.querySelector('.post-media-sensitive-wrap.is-blurred'));
-    assert.match(authorCard.querySelector('.post-media-sensitive-btn').textContent, /Sexual content/);
+    // 2. Post with sexual content label
+    const sexualLabeled = {
+      id: 'mastodon:sex1',
+      protocol: 'mastodon',
+      labels: [{ val: 'sexual' }],
+      content_text: 'New shot',
+      date_published: '2026-11-21T12:01:00Z',
+      author: { id: 'adult2', handle: 'adult2@mastodon.social', name: 'Adult 2' },
+      attachments: [{ type: 'image', url: 'https://cdn.example/sex.jpg', previewUrl: 'https://cdn.example/sex.jpg' }],
+      _meta: { mastodon: { statusId: 'sex1' } },
+    };
+    const sexualCard = createPostCard(sexualLabeled, { onOpenThread: () => {} });
+    assert.ok(sexualCard.querySelector('.post-media-sensitive-wrap.is-blurred'));
+    assert.match(sexualCard.querySelector('.post-media-sensitive-btn').textContent, /Sexual content/);
 
     // 3. Mastodon status with sensitive: true and empty spoiler_text
     const mastoSensitive = normalizeMastodonStatus(
@@ -1225,10 +955,10 @@ test('Sensitive/adult/porn media is blurred with accessible inert reveal gate ac
     // 4. Unlabeled #nsfw hashtag image post
     const tagNsfwCard = createPostCard(
       {
-        id: 'bluesky:nsfw_tag',
-        protocol: 'bluesky',
+        id: 'mastodon:nsfw_tag',
+        protocol: 'mastodon',
         content_text: 'Evening sketch dump #nsfw',
-        author: { id: 'u9', handle: 'u9.bsky.social' },
+        author: { id: 'u9', handle: 'u9@mastodon.social' },
         attachments: [{ type: 'image', url: 'https://cdn.example/sketch.jpg' }],
       },
       { onOpenThread: () => {} }
@@ -1253,295 +983,11 @@ test('Sensitive/adult/porn media is blurred with accessible inert reveal gate ac
   }
 });
 
-test('harvestBlueskyJetstreamBurst enforces jetstream2->jetstream1 fallback, targetCount & maxDurationMs cutoffs, reply/media/label filters, and 25-URI getPosts batching', async () => {
-  const connectedUrls = [];
-  const getPostsChunks = [];
-
-  class FallbackAndCutoffWs {
-    constructor(url) {
-      connectedUrls.push(String(url));
-      this.listeners = new Map();
-      queueMicrotask(() => {
-        if (String(url).includes('jetstream2')) {
-          this._emit('error', new Error('jetstream2 unavailable'));
-          this._emit('close', {});
-          return;
-        }
-        this._emit('open', {});
-        // Reply record (must be skipped)
-        this._emit('message', {
-          data: JSON.stringify({
-            kind: 'commit',
-            did: 'did:plc:r1',
-            commit: {
-              operation: 'create',
-              collection: 'app.bsky.feed.post',
-              rkey: 'reply1',
-              record: { text: 'Reply', reply: { root: {}, parent: {} }, langs: ['en'] },
-            },
-          }),
-        });
-        // Self-labeled porn record (must be skipped at socket level)
-        this._emit('message', {
-          data: JSON.stringify({
-            kind: 'commit',
-            did: 'did:plc:n1',
-            commit: {
-              operation: 'create',
-              collection: 'app.bsky.feed.post',
-              rkey: 'porn1',
-              record: {
-                text: 'Adult',
-                langs: ['en'],
-                labels: { $type: 'com.atproto.label.defs#selfLabels', values: [{ val: 'porn' }] },
-                embed: { $type: 'app.bsky.embed.images', images: [{ image: {} }] },
-              },
-            },
-          }),
-        });
-        // Text-only post (must be skipped when mediaFilter === 'images')
-        this._emit('message', {
-          data: JSON.stringify({
-            kind: 'commit',
-            did: 'did:plc:t1',
-            commit: {
-              operation: 'create',
-              collection: 'app.bsky.feed.post',
-              rkey: 'txt1',
-              record: { text: 'Just text', langs: ['en'] },
-            },
-          }),
-        });
-        // Video-only post (must be skipped when mediaFilter === 'images')
-        this._emit('message', {
-          data: JSON.stringify({
-            kind: 'commit',
-            did: 'did:plc:v1',
-            commit: {
-              operation: 'create',
-              collection: 'app.bsky.feed.post',
-              rkey: 'vid1',
-              record: {
-                text: 'Clip',
-                langs: ['en'],
-                embed: { $type: 'app.bsky.embed.video', video: {} },
-              },
-            },
-          }),
-        });
-        // Emit 30 valid image posts so targetCount=28 cuts off and hydrates in 2 chunks (25 + 3)
-        for (let i = 0; i < 30; i++) {
-          this._emit('message', {
-            data: JSON.stringify({
-              kind: 'commit',
-              did: `did:plc:img${i}`,
-              commit: {
-                operation: 'create',
-                collection: 'app.bsky.feed.post',
-                rkey: `img${i}`,
-                record: {
-                  text: `Photo #${i}`,
-                  langs: ['en'],
-                  createdAt: '2026-11-21T12:00:00Z',
-                  embed: { $type: 'app.bsky.embed.images', images: [{ image: { ref: {} } }] },
-                },
-              },
-            }),
-          });
-        }
-      });
-    }
-    addEventListener(type, fn) {
-      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-      this.listeners.get(type).add(fn);
-    }
-    removeEventListener(type, fn) {
-      this.listeners.get(type)?.delete(fn);
-    }
-    _emit(type, ev) {
-      this[`on${type}`]?.(ev);
-      for (const fn of this.listeners.get(type) || []) fn(ev);
-    }
-    close() {
-      this.closed = true;
-    }
-  }
-
-  const mockFetch = async (url) => {
-    const u = new URL(String(url));
-    const uris = u.searchParams.getAll('uris');
-    getPostsChunks.push(uris.length);
-    return jsonResponse({
-      posts: uris.map((uri, idx) => ({
-        uri,
-        cid: `c_${idx}`,
-        author: { did: `did:plc:a${idx}`, handle: `a${idx}.bsky.social`, displayName: `A${idx}` },
-        record: { text: `Photo ${uri.split('/').pop()}`, createdAt: '2026-11-21T12:00:00Z', langs: ['en'] },
-        embed: { $type: 'app.bsky.embed.images#view', images: [{ thumb: 'https://cdn.example/a.jpg', fullsize: 'https://cdn.example/a.jpg' }] },
-      })),
-    });
-  };
-
-  const res = await harvestBlueskyJetstreamBurst({
-    targetCount: 28,
-    maxDurationMs: 2500,
-    cursorRewindMs: 45_000,
-    mediaOnly: true,
-    mediaFilter: 'images',
-    preferredLanguage: 'en',
-    blockedSelfLabels: ['!hide', '!takedown', 'spam', 'porn'],
-    WebSocketImpl: FallbackAndCutoffWs,
-    fetchImpl: mockFetch,
-  });
-
-  assert.equal(connectedUrls.length, 2);
-  assert.ok(connectedUrls[0].startsWith('wss://jetstream2.us-east.bsky.network/subscribe'));
-  assert.ok(connectedUrls[0].includes('cursor='));
-  assert.ok(connectedUrls[1].startsWith('wss://jetstream1.us-east.bsky.network/subscribe'));
-  assert.deepEqual(getPostsChunks, [25, 3]);
-  assert.equal(res.length, 28);
-  assert.equal(res.some((p) => {
-    const id = String(p?.id || p?.uri || '');
-    return id.includes('reply1') || id.includes('porn1') || id.includes('txt1') || id.includes('vid1');
-  }), false);
-
-  // Also verify strict maxDurationMs timeout cutoff closes silent socket cleanly without stalling
-  let silentClosed = false;
-  class SilentWs {
-    constructor() {}
-    addEventListener() {}
-    removeEventListener() {}
-    close() { silentClosed = true; }
-  }
-  const timedStart = Date.now();
-  const silentRes = await harvestBlueskyJetstreamBurst({
-    maxDurationMs: 110,
-    mediaFilter: 'video',
-    WebSocketImpl: SilentWs,
-    fetchImpl: mockFetch,
-  });
-  assert.equal(silentClosed, true);
-  assert.ok(Date.now() - timedStart < 500);
-  assert.equal(silentRes.length, 0);
-});
-
-test('harvestDynamicFediversePool caches FediDB 24h, fans out across Mastodon/Misskey/#loops, quarantines 401/404/422 failures, and enforces public opt-outs', async () => {
-  clearFediverseDiscoveryCacheForTests();
-  resetMemoryStorageForTests();
-
-  const seenRequests = [];
-  let fediDbFetches = 0;
-
-  const mockFetch = async (url, init = {}) => {
-    const u = String(url);
-    seenRequests.push({ url: u, method: String(init?.method || 'GET').toUpperCase() });
-
-    if (u.startsWith('https://api.fedidb.org/v1/servers')) {
-      fediDbFetches += 1;
-      return jsonResponse({
-        data: [
-          { domain: 'pixelfed.social', software: { name: 'pixelfed' }, stats: { status_count: 10000 } },
-          { domain: 'misskey.io', software: { name: 'misskey' }, stats: { status_count: 50000 } },
-          { domain: 'fosstodon.org', software: { name: 'mastodon' }, stats: { status_count: 40000 } },
-          { domain: 'dead.example', software: { name: 'mastodon' }, stats: { status_count: 500 } },
-        ],
-      });
-    }
-    if (u.startsWith('https://pixelfed.social/')) {
-      return jsonResponse({ error: 'Unauthorized' }, 401);
-    }
-    if (u.startsWith('https://dead.example/')) {
-      return jsonResponse({ error: 'Not Found' }, 404);
-    }
-    if (u.startsWith('https://misskey.io/api/notes/local-timeline')) {
-      return jsonResponse([
-        {
-          id: 'mk_1',
-          createdAt: '2026-11-21T11:58:00Z',
-          text: 'Kinetic sculpture test clip',
-          user: { id: 'mu1', username: 'maker', host: null, name: 'Maker' },
-          files: [{ id: 'f1', type: 'video/mp4', url: 'https://misskey.io/files/clip.mp4', thumbnailUrl: 'https://misskey.io/files/thumb.jpg' }],
-        },
-        {
-          id: 'mk_optout',
-          createdAt: '2026-11-21T11:59:00Z',
-          text: 'Private studio dump #nobot',
-          user: { id: 'mu2', username: 'priv', host: null, name: 'Priv', noindex: true },
-          files: [{ id: 'f2', type: 'video/mp4', url: 'https://misskey.io/files/priv.mp4' }],
-        },
-      ]);
-    }
-    if (u.includes('/api/v1/timelines/tag/loops')) {
-      return jsonResponse([
-        {
-          id: 'loops_m_1',
-          created_at: '2026-11-21T11:57:00Z',
-          content: '<p>Short animation loop #loops</p>',
-          url: 'https://fosstodon.org/@loopster/1',
-          account: { id: 'la1', username: 'loopster', acct: 'loopster@loops.video', display_name: 'Loopster', discoverable: true, indexable: true },
-          media_attachments: [{ id: 'lv1', type: 'video', url: 'https://loops.video/media/1.mp4', preview_url: 'https://loops.video/media/1.jpg' }],
-        },
-      ]);
-    }
-    if (u.includes('/api/v1/timelines/public')) {
-      return jsonResponse([
-        {
-          id: 'foss_v_1',
-          created_at: '2026-11-21T11:56:00Z',
-          content: '<p>Field recording demo</p>',
-          url: 'https://fosstodon.org/@field/1',
-          account: { id: 'fv1', username: 'field', acct: 'field@fosstodon.org', display_name: 'Field', discoverable: true, indexable: true },
-          media_attachments: [{ id: 'fv_m1', type: 'video', url: 'https://fosstodon.org/media/field.mp4', preview_url: 'https://fosstodon.org/media/field.jpg' }],
-        },
-        {
-          id: 'foss_optout_1',
-          created_at: '2026-11-21T11:55:00Z',
-          content: '<p>Do not index me</p>',
-          account: { id: 'opt1', username: 'opt1', acct: 'opt1@fosstodon.org', discoverable: false, indexable: false, note: 'Hi #noindex' },
-          media_attachments: [{ id: 'opt_m1', type: 'image', url: 'https://fosstodon.org/media/opt.jpg' }],
-        },
-      ]);
-    }
-    return jsonResponse([]);
-  };
-
-  try {
-    const pool = await fetchDynamicFediverseInstances({ fetchImpl: mockFetch });
-    assert.equal(fediDbFetches, 1);
-    assert.ok(pool.some((s) => s.domain === 'misskey.io' && s.weight === 1));
-
-    const firstHarvest = await harvestDynamicFediversePool({
-      sampleSize: 10,
-      onlyMedia: true,
-      mediaType: 'video',
-      includeLoopsTags: true,
-      rng: () => 0,
-      fetchImpl: mockFetch,
-    });
-    assert.equal(fediDbFetches, 1, 'FediDB instance directory must use 24h KV cache on subsequent harvests');
-    assert.ok(seenRequests.some((r) => r.url.startsWith('https://misskey.io/api/notes/local-timeline') && r.method === 'POST'));
-    assert.ok(seenRequests.some((r) => r.url.includes('/api/v1/timelines/tag/loops') && r.url.includes('only_media=true')));
-    assert.ok(firstHarvest.some((it) => it.id.includes('mk_1')));
-    assert.ok(firstHarvest.some((it) => it.id.includes('loops_m_1')));
-    assert.equal(firstHarvest.some((it) => it.id.includes('optout') || it.id.includes('mk_optout')), false);
-
-    // 401/404 quarantine prevents re-querying pixelfed.social & dead.example on next harvest
-    seenRequests.length = 0;
-    await harvestDynamicFediversePool({
-      sampleSize: 10,
-      onlyMedia: true,
-      mediaType: 'video',
-      rng: () => 0,
-      fetchImpl: mockFetch,
-    });
-    assert.equal(seenRequests.some((r) => r.url.includes('pixelfed.social') || r.url.includes('dead.example')), false);
-    assert.equal(isPublicDiscoveryOptOut({ author: { discoverable: false } }), true);
-    assert.equal(isPublicDiscoveryOptOut({ content_text: 'casual art #nobot' }), true);
-    assert.equal(isPublicDiscoveryOptOut({ author: { noteText: 'Opted out #noindex', discoverable: true } }), true);
-  } finally {
-    clearFediverseDiscoveryCacheForTests();
-    resetMemoryStorageForTests();
-  }
+test('isPublicDiscoveryOptOut enforces discoverable, #nobot, and #noindex opt-out flags', () => {
+  assert.equal(isPublicDiscoveryOptOut({ author: { discoverable: false } }), true);
+  assert.equal(isPublicDiscoveryOptOut({ content_text: 'casual art #nobot' }), true);
+  assert.equal(isPublicDiscoveryOptOut({ author: { noteText: 'Opted out #noindex', discoverable: true } }), true);
+  assert.equal(isPublicDiscoveryOptOut({ author: { discoverable: true, indexable: true }, content_text: 'Public note' }), false);
 });
 
 test('User-sovereign RankingManifest exports, imports, applies custom rules via FeedTuningModal, disables rules with empty regex/labels, and resets cleanly', async () => {
@@ -1584,16 +1030,15 @@ test('User-sovereign RankingManifest exports, imports, applies custom rules via 
     );
 
     // Local sovereign sensitive trigger override: empty blurLabels MUST NOT blur labeled media even with remote porn label
-    const labeledItem = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:a/app.bsky.feed.post/1',
-        cid: 'c1',
-        labels: [{ val: 'porn' }],
-        author: { did: 'did:plc:a', handle: 'a.bsky.social' },
-        record: { text: 'Test media', createdAt: '2026-11-21T12:00:00Z' },
-        embed: { $type: 'app.bsky.embed.images#view', images: [{ thumb: 'https://cdn.example/1.jpg', fullsize: 'https://cdn.example/1.jpg' }] },
-      },
-    });
+    const labeledItem = {
+      id: 'mastodon:labeled_1',
+      protocol: 'mastodon',
+      labels: [{ val: 'porn' }],
+      content_text: 'Test media',
+      date_published: '2026-11-21T12:00:00Z',
+      author: { id: 'a', handle: 'a@mastodon.social' },
+      attachments: [{ type: 'image', url: 'https://cdn.example/1.jpg', previewUrl: 'https://cdn.example/1.jpg' }],
+    };
     assert.equal(getSensitiveMediaWarning(labeledItem, feedStore.get().rankingManifest), '');
 
     // Sieve enforces custom maxDiscoveryPerAuthor=1 and importRankingManifest persists normalized caps
@@ -1682,13 +1127,10 @@ test('discoveryMode photos/video strictly sieve media types and 24h TTL rolling 
   assert.deepEqual(hydratedIds, ['mastodon:fresh_1']);
 });
 
-test('Public Commons Visibility switch in Settings -> Moderation and Profile Studio syncs Mastodon & Bluesky discovery flags', async () => {
+test('Public Commons Visibility switch in Settings -> Moderation syncs Mastodon discovery flags', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;
   const requests = [];
-  let bskySelfLabels = [];
-  let bskyDisplayName = 'Davy';
-  let bskyDescription = 'Original bio';
   let mastoState = {
     discoverable: true,
     indexable: true,
@@ -1731,46 +1173,10 @@ test('Public Commons Visibility switch in Settings -> Moderation and Profile Stu
     if (u.includes('/api/v2/filters') || u.includes('/api/v1/mutes') || u.includes('/api/v1/blocks')) {
       return jsonResponse([]);
     }
-    if (u.includes('com.atproto.repo.getRecord') && u.includes('app.bsky.actor.profile')) {
-      return jsonResponse({
-        uri: 'at://did:plc:pubtest/app.bsky.actor.profile/self',
-        cid: 'cid_prof_1',
-        value: {
-          $type: 'app.bsky.actor.profile',
-          displayName: bskyDisplayName,
-          description: bskyDescription,
-          createdAt: '2026-01-01T00:00:00Z',
-          ...(bskySelfLabels.length > 0
-            ? { labels: { $type: 'com.atproto.label.defs#selfLabels', values: bskySelfLabels } }
-            : {}),
-        },
-      });
-    }
-    if (u.includes('com.atproto.repo.listRecords') && u.includes('app.bsky.actor.link')) {
-      return jsonResponse({ records: [] });
-    }
-    if (u.includes('com.atproto.repo.putRecord')) {
-      const payload = JSON.parse(init?.body || '{}');
-      bskySelfLabels = Array.isArray(payload?.record?.labels?.values) ? payload.record.labels.values : [];
-      return jsonResponse({ uri: 'at://did:plc:pubtest/app.bsky.actor.profile/self', cid: 'cid_prof_2' });
-    }
-    if (u.includes('app.bsky.actor.getProfile')) {
-      return jsonResponse({
-        did: 'did:plc:pubtest',
-        handle: 'davy.bsky.social',
-        displayName: bskyDisplayName,
-        description: bskyDescription,
-        labels: bskySelfLabels.map((l) => ({ val: l.val })),
-        followersCount: 10,
-        followsCount: 5,
-        postsCount: 2,
-      });
-    }
     return jsonResponse({});
   };
 
   let settingsModal = null;
-  let editModal = null;
   try {
     resetMemoryStorageForTests();
     resetAuthStoreForTests();
@@ -1793,20 +1199,6 @@ test('Public Commons Visibility switch in Settings -> Moderation and Profile Stu
       { accessToken: 'masto_pub_tok' },
       { syncToServer: false }
     );
-    await upsertSocialAccount(
-      {
-        id: 'bluesky:did:plc:pubtest',
-        platform: 'bluesky',
-        serviceUrl: 'https://bsky.social',
-        handle: 'davy.bsky.social',
-        acct: 'davy.bsky.social',
-        did: 'did:plc:pubtest',
-        displayName: 'Davy',
-        publicVisible: true,
-      },
-      { accessJwt: 'bsky_pub_jwt', refreshJwt: 'bsky_pub_ref' },
-      { syncToServer: false }
-    );
 
     settingsModal = openSettingsModal({ initialTab: 'moderation' });
     const toggle = settingsModal.dialog.querySelector('#settings-public-discovery-toggle');
@@ -1816,7 +1208,7 @@ test('Public Commons Visibility switch in Settings -> Moderation and Profile Stu
     assert.equal(toggle.checked, true);
     assert.equal(isUnifiedPublicDiscoveryEnabled(authStore.get().accounts), true);
 
-    // Toggle OFF: Mastodon discoverable=false, indexable=false + Bluesky !no-unauthenticated self-label
+    // Toggle OFF: Mastodon discoverable=false, indexable=false
     toggle.checked = false;
     toggle.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 35));
@@ -1824,15 +1216,9 @@ test('Public Commons Visibility switch in Settings -> Moderation and Profile Stu
     const offPatch = requests.find((r) => r.url.includes('update_credentials') && r.body.get('discoverable') === 'false');
     assert.ok(offPatch);
     assert.equal(offPatch.body.get('source[indexable]'), 'false');
-
-    const offPut = requests.filter((r) => r.url.includes('com.atproto.repo.putRecord')).pop();
-    const offBody = JSON.parse(offPut.body);
-    assert.equal(offBody.record.displayName, 'Davy');
-    assert.equal(offBody.record.description, 'Original bio');
-    assert.deepEqual(offBody.record.labels?.values, [{ val: '!no-unauthenticated' }]);
     assert.equal(isUnifiedPublicDiscoveryEnabled(authStore.get().accounts), false);
 
-    // Toggle ON again: Mastodon discoverable=true, indexable=true, locked=false, public + clears !no-unauthenticated
+    // Toggle ON again: Mastodon discoverable=true, indexable=true, locked=false, public
     toggle.checked = true;
     toggle.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 35));
@@ -1842,37 +1228,20 @@ test('Public Commons Visibility switch in Settings -> Moderation and Profile Stu
     assert.equal(onPatch.body.get('source[indexable]'), 'true');
     assert.equal(onPatch.body.get('locked'), 'false');
     assert.equal(onPatch.body.get('source[privacy]'), 'public');
-
-    const onPut = requests.filter((r) => r.url.includes('com.atproto.repo.putRecord')).pop();
-    const onBody = JSON.parse(onPut.body);
-    assert.equal(onBody.record.labels, undefined);
     assert.equal(isUnifiedPublicDiscoveryEnabled(authStore.get().accounts), true);
     settingsModal.close();
     settingsModal = null;
 
-    // Profile Studio exposes Bluesky logged-out visibility switch and syncs on save
-    const mastoMeta = authStore.get().accounts.find((a) => a.platform === 'fediverse');
-    editModal = openEditMastodonProfileModal({ accountMeta: mastoMeta });
-    const bskyPubSwitch = editModal.dialog.querySelector('#edit-bsky-public-visible');
-    assert.ok(bskyPubSwitch);
-    assert.equal(bskyPubSwitch.hasAttribute('switch'), true);
-    assert.equal(bskyPubSwitch.checked, true);
+    // setUnifiedPublicDiscovery toggles directly
+    const offRes = await setUnifiedPublicDiscovery(false);
+    assert.deepEqual(offRes, { enabled: false, updatedMastodon: true });
+    assert.equal(isUnifiedPublicDiscoveryEnabled(authStore.get().accounts), false);
 
-    bskyPubSwitch.checked = false;
-    editModal.dialog.querySelector('.profile-edit-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await new Promise((r) => setTimeout(r, 35));
-
-    assert.deepEqual(bskySelfLabels, [{ val: '!no-unauthenticated' }]);
-    assert.equal(authStore.get().accounts.find((a) => a.platform === 'bluesky')?.publicVisible, false);
-
-    // setUnifiedPublicDiscovery flips both back ON directly
-    const res = await setUnifiedPublicDiscovery(true);
-    assert.deepEqual(res, { enabled: true, updatedMastodon: true, updatedBluesky: true });
-    assert.deepEqual(bskySelfLabels, []);
+    const onRes = await setUnifiedPublicDiscovery(true);
+    assert.deepEqual(onRes, { enabled: true, updatedMastodon: true });
     assert.equal(isUnifiedPublicDiscoveryEnabled(authStore.get().accounts), true);
   } finally {
     settingsModal?.close?.();
-    editModal?.close?.();
     resetAuthStoreForTests();
     resetFeedStoreForTests();
     resetMemoryStorageForTests();
@@ -1909,14 +1278,6 @@ test('Photos stream enforces Pixelfed/square IG framing and Video stream renders
   const mockFetch = async (url) => {
     const u = String(url);
     requestedUrls.push(u);
-    if (u.startsWith('https://api.fedidb.org/v1/servers')) {
-      return jsonResponse({
-        data: [
-          { domain: 'pixelfed.example', software: { name: 'pixelfed' }, stats: { status_count: 5000 } },
-          { domain: 'mastodon.world', software: { name: 'mastodon' }, stats: { status_count: 40000 } },
-        ],
-      });
-    }
     if (u.includes('/api/v1/timelines/tag/pixelfed')) {
       return jsonResponse([
         {
@@ -2105,11 +1466,11 @@ test('Photos stream enforces Pixelfed/square IG framing and Video stream renders
   }
 });
 
-test('Activity follow notifications show Following when already followed and toggle Follow Back <-> Following across Mastodon and Bluesky', async () => {
+test('Activity follow notifications show Following when already followed and toggle Follow Back <-> Following on Mastodon', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;
   const followCalls = [];
-  const deletePayloads = [];
+  const unfollowCalls = [];
 
   const mockFetch = async (url, opts = {}) => {
     const u = String(url || '');
@@ -2154,48 +1515,9 @@ test('Activity follow notifications show Following when already followed and tog
       followCalls.push(u);
       return jsonResponse({ id: 'm_new', following: true, requested: false });
     }
-    if (u.includes('app.bsky.notification.listNotifications')) {
-      return jsonResponse({
-        notifications: [
-          {
-            uri: 'at://did:plc:gorom/app.bsky.graph.follow/f1',
-            cid: 'cid_bf1',
-            reason: 'follow',
-            isRead: false,
-            indexedAt: '2026-11-21T12:02:00Z',
-            author: {
-              did: 'did:plc:gorom',
-              handle: 'gorom.bsky.social',
-              displayName: 'Gorom',
-              avatar: '',
-              viewer: { following: 'at://did:plc:me/app.bsky.graph.follow/rkey1' },
-            },
-            record: { $type: 'app.bsky.graph.follow', subject: 'did:plc:me' },
-          },
-          {
-            uri: 'at://did:plc:fresh/app.bsky.graph.follow/f2',
-            cid: 'cid_bf2',
-            reason: 'follow',
-            isRead: false,
-            indexedAt: '2026-11-21T12:01:00Z',
-            author: {
-              did: 'did:plc:fresh',
-              handle: 'fresh.bsky.social',
-              displayName: 'Fresh',
-              avatar: '',
-              viewer: {},
-            },
-            record: { $type: 'app.bsky.graph.follow', subject: 'did:plc:me' },
-          },
-        ],
-      });
-    }
-    if (u.includes('com.atproto.repo.deleteRecord') && method === 'POST') {
-      deletePayloads.push(JSON.parse(opts?.body || '{}'));
-      return jsonResponse({});
-    }
-    if (u.includes('app.bsky.notification.updateSeen') && method === 'POST') {
-      return jsonResponse({});
+    if (u.includes('/api/v1/accounts/m_already/unfollow') && method === 'POST') {
+      unfollowCalls.push(u);
+      return jsonResponse({ id: 'm_already', following: false, requested: false });
     }
     return jsonResponse({});
   };
@@ -2220,16 +1542,6 @@ test('Activity follow notifications show Following when already followed and tog
       },
       { accessToken: 'm_tok' }
     );
-    await upsertSocialAccount(
-      {
-        id: 'bluesky:did:plc:me',
-        platform: 'bluesky',
-        serviceUrl: 'https://bsky.social',
-        did: 'did:plc:me',
-        handle: 'me.bsky.social',
-      },
-      { accessJwt: 'b_jwt', refreshJwt: 'b_ref' }
-    );
 
     await refreshActivityNotifications({ limit: 40, markSeen: false });
 
@@ -2243,25 +1555,15 @@ test('Activity follow notifications show Following when already followed and tog
 
     const bimboBtn = findFollowBtnByActor('Bimbo');
     const newcomerBtn = findFollowBtnByActor('Newcomer');
-    const goromBtn = findFollowBtnByActor('Gorom');
-    const freshBtn = findFollowBtnByActor('Fresh');
 
-    assert.ok(bimboBtn && newcomerBtn && goromBtn && freshBtn, 'All four follow notifications should render action buttons');
+    assert.ok(bimboBtn && newcomerBtn, 'Both follow notifications should render action buttons');
     assert.equal(bimboBtn.textContent, 'Following');
     assert.equal(bimboBtn.classList.contains('is-following'), true);
     assert.equal(bimboBtn.getAttribute('aria-pressed'), 'true');
 
-    assert.equal(goromBtn.textContent, 'Following');
-    assert.equal(goromBtn.classList.contains('is-following'), true);
-    assert.equal(goromBtn.getAttribute('aria-pressed'), 'true');
-
     assert.equal(newcomerBtn.textContent, 'Follow Back');
     assert.equal(newcomerBtn.classList.contains('is-following'), false);
     assert.equal(newcomerBtn.getAttribute('aria-pressed'), 'false');
-
-    assert.equal(freshBtn.textContent, 'Follow Back');
-    assert.equal(freshBtn.classList.contains('is-following'), false);
-    assert.equal(freshBtn.getAttribute('aria-pressed'), 'false');
 
     // Follow Newcomer on Mastodon -> updates button to Following
     newcomerBtn.click();
@@ -2271,14 +1573,14 @@ test('Activity follow notifications show Following when already followed and tog
     assert.equal(updatedNewcomerBtn?.textContent, 'Following');
     assert.equal(updatedNewcomerBtn?.getAttribute('aria-pressed'), 'true');
 
-    // Unfollow Gorom on Bluesky -> calls deleteRecord with rkey1 and flips back to Follow Back
-    findFollowBtnByActor('Gorom')?.click();
+    // Unfollow Bimbo on Mastodon -> flips back to Follow Back
+    findFollowBtnByActor('Bimbo')?.click();
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal(deletePayloads.some((p) => p.rkey === 'rkey1' && p.collection === 'app.bsky.graph.follow'), true);
-    const updatedGoromBtn = findFollowBtnByActor('Gorom');
-    assert.equal(updatedGoromBtn?.textContent, 'Follow Back');
-    assert.equal(updatedGoromBtn?.getAttribute('aria-pressed'), 'false');
-    assert.ok(activityStore.get().items.length >= 4);
+    assert.equal(unfollowCalls.some((u) => u.includes('/api/v1/accounts/m_already/unfollow')), true);
+    const updatedBimboBtn = findFollowBtnByActor('Bimbo');
+    assert.equal(updatedBimboBtn?.textContent, 'Follow Back');
+    assert.equal(updatedBimboBtn?.getAttribute('aria-pressed'), 'false');
+    assert.ok(activityStore.get().items.length >= 2);
   } finally {
     actCtrl?.destroy();
     resetActivityStoreForTests();
@@ -2291,80 +1593,27 @@ test('Activity follow notifications show Following when already followed and tog
   }
 });
 
-test('Bluesky Klipy GIFs, blob image fallback, unknown Mastodon types, no-referrer images, attachment preservation, and 1:1 IG carousel frames', () => {
+test('Image-only embed cards, unknown Mastodon types, no-referrer images, attachment preservation, and 1:1 IG carousel frames', () => {
   const dom = installMockDom();
   try {
     resetFeedStoreForTests();
 
-    // 1. Klipy animated GIF external embed normalizes into attachments without ALT prefix
-    const klipyRaw = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:mnoi4b5qc2suuinlnf5artur/app.bsky.feed.post/klipy1',
-        cid: 'cid_klipy1',
-        indexedAt: '2026-11-21T15:10:00Z',
-        author: { did: 'did:plc:mnoi4b5qc2suuinlnf5artur', handle: 'pittodriepride.bsky.social', displayName: 'PittodriePride' },
-        record: { text: '', createdAt: '2026-11-21T15:10:00Z' },
-        embed: {
-          $type: 'app.bsky.embed.external#view',
-          external: {
-            uri: 'https://static.klipy.com/ii/71b2873e478b9d8d0482ea3ec777ba7f/e5/4c/Ppcey4PZ.gif?hh=368&ww=498&mp4=Lkr',
-            title: 'Man Fingers Crossed, Hopeful',
-            description: 'ALT: Man Fingers Crossed, Hopeful',
-            thumb: 'https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:mnoi4b5qc2suuinlnf5artur/bafkreicj5',
-          },
-        },
-      },
-    });
-    assert.equal(klipyRaw.media.length, 1);
-    assert.equal(klipyRaw.media[0].mimeType, 'image/gif');
-    assert.equal(klipyRaw.media[0].width, 498);
-    assert.equal(klipyRaw.media[0].height, 368);
-    assert.equal(klipyRaw.media[0].description, 'Man Fingers Crossed, Hopeful');
-    assert.equal(klipyRaw.linkCard, null);
-
-    // 2. record.embed.images blob-to-CDN fallback when AppView embed.images is absent
-    const blobRaw = normalizeBskyPost({
-      post: {
-        uri: 'at://did:plc:blobuser/app.bsky.feed.post/blob1',
-        cid: 'cid_blob1',
-        indexedAt: '2026-11-21T15:09:00Z',
-        author: { did: 'did:plc:blobuser', handle: 'blobuser.bsky.social', displayName: 'BlobUser' },
-        record: {
-          text: 'Fresh upload',
-          createdAt: '2026-11-21T15:09:00Z',
-          embed: {
-            $type: 'app.bsky.embed.images',
-            images: [
-              {
-                alt: 'Sunrise',
-                aspectRatio: { width: 1080, height: 1080 },
-                image: { ref: { $link: 'bafkreiabc123' }, mimeType: 'image/jpeg' },
-              },
-            ],
-          },
-        },
-      },
-    });
-    assert.equal(blobRaw.media.length, 1);
-    assert.equal(blobRaw.media[0].url, 'https://cdn.bsky.app/img/feed_fullsize/plain/did%3Aplc%3Ablobuser/bafkreiabc123@jpeg');
-    assert.equal(blobRaw.media[0].previewUrl, 'https://cdn.bsky.app/img/feed_thumbnail/plain/did%3Aplc%3Ablobuser/bafkreiabc123@jpeg');
-
-    // 3. Image-only external embed card renders even when title & description are empty
+    // 1. Image-only external embed card renders even when title & description are empty
     const imageOnlyCard = resolvePostEmbedCard({
       _meta: {
         linkCard: {
           url: 'https://example.org/photo-story',
           title: '',
           description: '',
-          image: 'https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:x/cid_thumb',
+          image: 'https://cdn.example.org/img/thumb.jpg',
         },
       },
     });
     assert.ok(imageOnlyCard);
     assert.equal(imageOnlyCard.title, 'example.org');
-    assert.equal(imageOnlyCard.image, 'https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:x/cid_thumb');
+    assert.equal(imageOnlyCard.image, 'https://cdn.example.org/img/thumb.jpg');
 
-    // 4. Mastodon 'unknown' media type & relative path resolve to valid image attachment
+    // 2. Mastodon 'unknown' media type & relative path resolve to valid image attachment
     const unknownMasto = normalizeMastodonStatus(
       {
         id: 'unk_1',
@@ -2386,7 +1635,7 @@ test('Bluesky Klipy GIFs, blob image fallback, unknown Mastodon types, no-referr
     assert.equal(unknownMasto.media[0].type, 'image');
     assert.equal(unknownMasto.media[0].url, 'https://pixelfed.social/storage/m/_v2/123/photo.jpg');
 
-    // 5. Empty-attachment stub does not wipe existing attachments in mergePostMutation or deduplicateUnifiedItems
+    // 3. Empty-attachment stub does not wipe existing attachments in mergePostMutation or deduplicateUnifiedItems
     const withAtts = toUnifiedItem({
       id: 'mastodon:keep_att_1',
       protocol: 'mastodon',
@@ -2403,13 +1652,13 @@ test('Bluesky Klipy GIFs, blob image fallback, unknown Mastodon types, no-referr
       date_published: '2026-11-21T15:00:00Z',
       author: { id: 'a1', handle: 'a1@m.social' },
       attachments: [],
-      _meta: { mastodon: { statusId: 'keep_att_1', uri: 'https://m.social/users/a1/statuses/1' }, linkedIds: { blueskyUri: 'at://did:plc:a/post/1' } },
+      _meta: { mastodon: { statusId: 'keep_att_1', uri: 'https://m.social/users/a1/statuses/1' }, linkedIds: { mastodonStatusId: 'keep_att_1' } },
     };
     assert.equal(mergePostMutation(withAtts, stubNoAtts).attachments.length, 1);
     const deduped = deduplicateUnifiedItems([withAtts, stubNoAtts]);
     assert.equal(deduped[0].attachments.length, 1);
 
-    // 6. Photos 2+ image post uses square 1:1 carousel + no-referrer + previewUrl fallback, and sieves reject extreme non-IG multi-slide ratios
+    // 4. Photos 2+ image post uses square 1:1 carousel + no-referrer + previewUrl fallback, and sieves reject extreme non-IG multi-slide ratios
     const ig2Card = createPostCard(
       {
         id: 'mastodon:ig_2up',
@@ -2678,60 +1927,60 @@ test('Sebile restrictions are removed so any user can edit, recolor, rename, and
   }
 });
 
-test('AuthorSheetModal includes Message button that opens 1:1 Mastodon and Bluesky DM threads', async () => {
+test('AuthorSheetModal includes Message button that opens 1:1 Mastodon DM threads', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;
-  const convoMemberCalls = [];
   globalThis.fetch = async (url) => {
     const u = String(url);
-    if (u.includes('chat.bsky.convo.getConvoForMembers')) {
-      convoMemberCalls.push(u);
+    if (u.includes('/api/v1/conversations')) {
       return new Response(
-        JSON.stringify({
-          convo: {
-            id: 'convo_alice_1',
-            status: 'accepted',
-            members: [
-              { did: 'did:plc:self', handle: 'me.bsky.social' },
-              { did: 'did:plc:alice_bsky', handle: 'alice.bsky.social', displayName: 'Alice Bsky' },
+        JSON.stringify([
+          {
+            id: 'conv_alice_1',
+            unread: false,
+            accounts: [
+              { id: '9901', username: 'alice', acct: 'alice@fosstodon.org', display_name: 'Alice Foss', avatar: 'https://fosstodon.org/avatars/alice.png' },
             ],
+            last_status: {
+              id: 'dm_st_2',
+              created_at: '2026-11-21T18:02:00Z',
+              content: '<p>@alice@fosstodon.org My outgoing DM</p>',
+              visibility: 'direct',
+              account: { id: 'u_me', username: 'me', acct: 'me', display_name: 'Me', avatar: '' },
+            },
           },
-        }),
+        ]),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
-    if (u.includes('chat.bsky.convo.listConvos')) {
+    if (u.includes('/api/v1/statuses/dm_st_2/context')) {
       return new Response(
         JSON.stringify({
-          convos: [
+          ancestors: [
             {
-              id: 'convo_alice_1',
-              status: 'accepted',
-              unreadCount: 0,
-              members: [
-                { did: 'did:plc:self', handle: 'me.bsky.social' },
-                { did: 'did:plc:alice_bsky', handle: 'alice.bsky.social', displayName: 'Alice Bsky' },
-              ],
-              lastMessage: { text: 'Latest from Alice' },
+              id: 'dm_st_1',
+              created_at: '2026-11-21T18:01:00Z',
+              content: '<p>@me Hello from Alice</p>',
+              visibility: 'direct',
+              account: { id: '9901', username: 'alice', acct: 'alice@fosstodon.org', display_name: 'Alice Foss', avatar: 'https://fosstodon.org/avatars/alice.png' },
             },
           ],
+          descendants: [],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
-    if (u.includes('chat.bsky.convo.getMessages')) {
+    if (u.includes('/api/v1/statuses/dm_st_2')) {
       return new Response(
         JSON.stringify({
-          messages: [
-            { id: 'm2', sender: { did: 'did:plc:self' }, text: 'My outgoing DM', sentAt: '2026-11-21T18:02:00Z' },
-            { id: 'm1', sender: { did: 'did:plc:alice_bsky' }, text: 'Hello from Alice', sentAt: '2026-11-21T18:01:00Z' },
-          ],
+          id: 'dm_st_2',
+          created_at: '2026-11-21T18:02:00Z',
+          content: '<p>@alice@fosstodon.org My outgoing DM</p>',
+          visibility: 'direct',
+          account: { id: 'u_me', username: 'me', acct: 'me', display_name: 'Me', avatar: '' },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
-    }
-    if (u.includes('/api/v1/conversations')) {
-      return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
   };
@@ -2744,10 +1993,6 @@ test('AuthorSheetModal includes Message button that opens 1:1 Mastodon and Blues
     await upsertSocialAccount(
       { id: 'fedi_1', platform: 'fediverse', instanceUrl: 'https://mastodon.social', acct: 'me', userId: 'u_me' },
       { accessToken: 'tok_fedi' }
-    );
-    await upsertSocialAccount(
-      { id: 'bsky_1', platform: 'bluesky', serviceUrl: 'https://bsky.social', did: 'did:plc:self', handle: 'me.bsky.social' },
-      { accessJwt: 'jwt_a', refreshJwt: 'jwt_r' }
     );
 
     const root = dom.document.createElement('div');
@@ -2771,25 +2016,14 @@ test('AuthorSheetModal includes Message button that opens 1:1 Mastodon and Blues
     assert.ok(dmDockThread.querySelector('.input-wrapper .sanctuary-user-input'));
     assert.ok(dmDockThread.querySelector('.send-btn'));
 
-    // 2. Bluesky user sheet Message button resolves getConvoForMembers with DID and switches thread
-    const bskySheet = openAuthorSheetModal({
-      author: { id: 'did:plc:alice_bsky', name: 'Alice Bsky', handle: 'alice.bsky.social', protocol: 'bluesky' },
-    });
-    const bskyMsgBtn = bskySheet.dialog.querySelector('.author-dm-btn');
-    assert.ok(bskyMsgBtn);
-    bskyMsgBtn.click();
-    await new Promise((r) => setTimeout(r, 40));
-    assert.ok(convoMemberCalls.some((u) => u.includes('did%3Aplc%3Aalice_bsky') || u.includes('did:plc:alice_bsky')));
-    assert.equal(root.querySelector('#sanctuary-right-dock .human-dm-thread .post-author-handle')?.textContent, '@alice.bsky.social');
-
-    // 3. Back button in DM header restores Sanctuary Program chat in right dock
+    // 2. Back button in DM header restores Sanctuary Program chat in right dock
     const backToSanctuaryBtn = root.querySelector('#sanctuary-right-dock .dm-dock-back-btn');
     assert.ok(backToSanctuaryBtn);
     backToSanctuaryBtn.click();
     assert.equal(root.querySelector('#sanctuary-right-dock .human-dm-thread'), null);
     assert.equal(root.querySelector('#sanctuary-right-dock .sanctuary-program-dock-pane')?.hidden, false);
 
-    // 4. Selecting a Direct Message in Messages keeps the list visible and renders Sanctuary-styled bubbles in the right dock
+    // 3. Selecting a Direct Message in Messages keeps the list visible and renders Sanctuary-styled bubbles in the right dock
     shell.navigateToTab('messages');
     await new Promise((r) => setTimeout(r, 40));
     const humanRow = root.querySelector('.messages-screen .convo-row--human');
@@ -2817,11 +2051,7 @@ test('AuthorSheetModal includes Message button that opens 1:1 Mastodon and Blues
 test('Loops reels open unclipped rail context menu, update Interested in place without resetting video, and loop seamlessly', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    const u = String(url);
-    if (u.includes('jetstream')) {
-      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
-    }
+  globalThis.fetch = async () => {
     return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
   };
 
@@ -3022,14 +2252,11 @@ test('Refresh feed captures a fresh Fediverse snapshot with cache: no-store, avo
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
     fetchCalls.push({ url: u, cache: init?.cache || '' });
-    if (u.includes('api.fedidb.org')) {
+    if (u.includes('/api/fediverse/commons')) {
       return new Response(
-        JSON.stringify({ data: [] }),
+        JSON.stringify({ items: [], hosts: [] }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
-    }
-    if (u.includes('jetstream')) {
-      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (u.includes('/api/notes/local-timeline')) {
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -3299,9 +2526,8 @@ test('Consideration & use-value sublation: Feed/Photos/Loops UX, Profile 0ms SWR
     assert.equal(Math.round(v0.currentTime), 38);
     assert.equal(playedInReducedMotion, false);
 
-    // 2. Profile: 2-phase non-blocking load, in-place resonance update, cross-post unification, & 0ms SWR cache
+    // 2. Profile: non-blocking load & 0ms SWR cache
     resetMemoryStorageForTests();
-    const bskyMetricsGate = createDeferred();
     globalThis.fetch = async (url) => {
       const u = String(url);
       if (u.includes('/api/v1/accounts/verify_credentials')) {
@@ -3332,44 +2558,6 @@ test('Consideration & use-value sublation: Feed/Photos/Loops UX, Profile 0ms SWR
           },
         ]);
       }
-      if (u.includes('graph.threads.net/v1.0/th_me/threads')) {
-        return jsonResponse({
-          data: [
-            { id: 'th_repost_stub', media_type: 'REPOST_FACADE', timestamp: '2026-11-22T07:50:00.000Z' },
-            { id: 'th_short_1', text: 'I need money.', media_type: 'TEXT_POST', timestamp: '2026-11-22T07:45:10.000Z' },
-          ],
-        });
-      }
-      if (u.includes('app.bsky.feed.getAuthorFeed')) {
-        return jsonResponse({
-          feed: [
-            {
-              post: {
-                uri: 'at://did:plc:davy/app.bsky.feed.post/bp1',
-                cid: 'cid_bp1',
-                record: { text: 'Cross-posted worker cooperative notes for all networks', createdAt: '2026-11-22T08:00:05.000Z' },
-                author: { did: 'did:plc:davy', handle: 'davy.bsky.social', displayName: 'Davy' },
-              },
-            },
-            {
-              post: {
-                uri: 'at://did:plc:davy/app.bsky.feed.post/bp_solo',
-                cid: 'cid_solo',
-                record: { text: 'Bluesky-only sketch', createdAt: '2026-11-22T07:30:00.000Z' },
-                author: { did: 'did:plc:davy', handle: 'davy.bsky.social', displayName: 'Davy' },
-              },
-            },
-          ],
-        });
-      }
-      if (u.includes('app.bsky.feed.getPosts')) {
-        await bskyMetricsGate.promise;
-        return jsonResponse({
-          posts: [
-            { uri: 'at://did:plc:davy/app.bsky.feed.post/bp1', likeCount: 6, replyCount: 2, repostCount: 1 },
-          ],
-        });
-      }
       return jsonResponse({});
     };
 
@@ -3377,37 +2565,17 @@ test('Consideration & use-value sublation: Feed/Photos/Loops UX, Profile 0ms SWR
       { id: 'fediverse:davy@mastodon.social', platform: 'fediverse', instanceUrl: 'https://mastodon.social', userId: 'm_me', acct: 'davy@mastodon.social', handle: 'davy', displayName: 'Davy' },
       { accessToken: 'm_tok' }
     );
-    await upsertSocialAccount(
-      { id: 'bluesky:did:plc:davy', platform: 'bluesky', serviceUrl: 'https://bsky.social', did: 'did:plc:davy', handle: 'davy.bsky.social', acct: 'davy.bsky.social' },
-      { accessJwt: 'b_jwt', refreshJwt: 'b_ref' }
-    );
-    await upsertSocialAccount(
-      { id: 'threads:th_me', platform: 'threads', userId: 'th_me', handle: 'davyrhodes_', acct: 'davyrhodes_' },
-      { accessToken: 't_tok' }
-    );
 
     const profHost = dom.document.createElement('div');
     dom.document.body.appendChild(profHost);
     profCtrl = mountProfileScreen(profHost, {});
     await new Promise((r) => setTimeout(r, 40));
 
-    // Phase 1 painted BEFORE bskyMetricsGate resolved, unified matched cross-post + short post + standalone Bluesky without REPOST_FACADE blank stubs
     const initialCards = Array.from(profHost.querySelectorAll('article.post-card'));
-    assert.equal(initialCards.length, 3);
+    assert.equal(initialCards.length, 2);
     assert.equal(initialCards.every((c) => !c.querySelector('.post-body-html')?.textContent?.trim() === false), true);
-    assert.ok(profHost.querySelector('.profile-connected-pills'));
     const firstCardNode = initialCards[0];
     assert.equal(firstCardNode.querySelector('.post-action-like .post-action-count')?.textContent, '3');
-
-    // Phase 2 resolves -> updates counts & cross-platform resonance strip IN-PLACE, hiding redundant top-right protocol badge
-    bskyMetricsGate.resolve();
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(profHost.querySelector('article.post-card'), firstCardNode);
-    assert.equal(firstCardNode.querySelector('.post-action-like .post-action-count')?.textContent, '9');
-    assert.ok(firstCardNode.querySelector('.post-network-resonance'));
-    assert.equal(firstCardNode.querySelector('.post-protocol-badge--icons'), null);
-    assert.equal(firstCardNode.querySelector('.post-resonance-chip--mastodon')?.dataset.networkTotal, '5');
-    assert.equal(firstCardNode.querySelector('.post-resonance-chip--bluesky')?.dataset.networkTotal, '9');
     profCtrl.destroy();
     profCtrl = null;
 
@@ -3418,7 +2586,7 @@ test('Consideration & use-value sublation: Feed/Photos/Loops UX, Profile 0ms SWR
     dom.document.body.appendChild(profHost2);
     profCtrl2 = mountProfileScreen(profHost2, {});
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(profHost2.querySelectorAll('article.post-card').length, 3);
+    assert.equal(profHost2.querySelectorAll('article.post-card').length, 2);
     slowNetGate.resolve();
 
     // 3. Activity: 0ms SWR cache, unread "New" badge, Dialogue-First sections, & stacked facepile + People disclosure
@@ -3495,7 +2663,7 @@ test('Consideration & use-value sublation: Feed/Photos/Loops UX, Profile 0ms SWR
   }
 });
 
-test('Feed snapshot stays locked across background sync/scoring/enrichment and Threads batch insights preserve metrics', async () => {
+test('Feed snapshot stays locked across background sync/scoring/enrichment and preserves cross-platform metrics', async () => {
   const dom = installMockDom();
   const prevFetch = globalThis.fetch;
   let feedCtrl = null;
@@ -3504,7 +2672,6 @@ test('Feed snapshot stays locked across background sync/scoring/enrichment and T
     resetAuthStoreForTests();
     resetConnectionStoreForTests();
     resetFeedStoreForTests();
-    clearThreadsInsightsCacheForTests();
 
     const p1 = toUnifiedItem({
       id: 'mastodon:m_lock_1',
@@ -3546,21 +2713,21 @@ test('Feed snapshot stays locked across background sync/scoring/enrichment and T
     assert.deepEqual(ids, ['mastodon:m_lock_2', 'mastodon:m_lock_1']);
     assert.equal(host.querySelector('.post-card[data-post-id="mastodon:m_lock_2"]'), firstCardBefore);
 
-    // 2. reconcileEnrichedStreamItems adding linkedIds & metricsBreakdown must update in place without rebuilding <article>
+    // 2. reconcileEnrichedStreamItems updating metrics must update in place without rebuilding <article>
     reconcileEnrichedStreamItems([
       {
         ...p2,
         metrics: { likes: 4, replies: 1, reposts: 0 },
         _meta: {
           ...p2._meta,
-          linkedIds: { mastodonStatusId: 'm_lock_2', threadsPostId: 'th_lock_2' },
-          metricsBreakdown: { mastodon: { likes: 0, replies: 0, reposts: 0 }, threads: { likes: 4, replies: 1, reposts: 0 } },
+          linkedIds: { mastodonStatusId: 'm_lock_2' },
+          metricsBreakdown: { mastodon: { likes: 4, replies: 1, reposts: 0 } },
         },
       },
     ]);
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(host.querySelector('.post-card[data-post-id="mastodon:m_lock_2"]'), firstCardBefore);
-    assert.equal(firstCardBefore.querySelector('.post-resonance-chip--threads')?.dataset?.networkTotal, '5');
+    assert.equal(firstCardBefore.querySelector('.post-action-like .post-action-count')?.textContent, '4');
 
     // 3. Remote syncFeedTuningFromSanctuary with updatedAt >= local must NOT re-order the mounted snapshot
     connectionStore.set({ mode: 'online', nodeUrl: 'http://127.0.0.1:5000' });
@@ -3574,12 +2741,6 @@ test('Feed snapshot stays locked across background sync/scoring/enrichment and T
             updatedBy: 'user',
             sliders: { recencyHalfLifeHours: 12, everydayChatter: 0, scienceTheory: 90, newsPolitics: 0, commercial: 0, matureContent: 0 },
           }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        );
-      }
-      if (u.includes('/api/social/threads-insights-batch')) {
-        return new Response(
-          JSON.stringify({ results: { th_lock_2: { likes: 6, replies: 2, reposts: 1 } } }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
       }
@@ -3599,25 +2760,13 @@ test('Feed snapshot stays locked across background sync/scoring/enrichment and T
     ids = [...host.querySelectorAll('.post-card')].map((el) => el.dataset.postId);
     assert.deepEqual(ids, ['mastodon:m_lock_1', 'mastodon:m_lock_2']);
 
-    // 5. enrichUnifiedItemsMetrics uses /api/social/threads-insights-batch and preserves prior breakdown on subsequent miss
-    await upsertSocialAccount({ id: 'threads:u_me', platform: 'threads', handle: 'me', userId: 'u_me' }, { accessToken: 'th_tok' });
+    // 5. enrichUnifiedItemsMetrics preserves existing Mastodon metrics cleanly on pass-through
     const enriched1 = await enrichUnifiedItemsMetrics([
-      { ...p2, _meta: { ...p2._meta, linkedIds: { mastodonStatusId: 'm_lock_2', threadsPostId: 'th_lock_2' } } },
+      { ...p2, metrics: { likes: 6, replies: 2, reposts: 1 }, _meta: { ...p2._meta, linkedIds: { mastodonStatusId: 'm_lock_2' } } },
     ]);
-    assert.deepEqual(enriched1[0]._meta.metricsBreakdown.threads, { likes: 6, replies: 2, reposts: 1 });
-
-    clearThreadsInsightsCacheForTests();
-    globalThis.fetch = async (url) => {
-      if (String(url).includes('/api/social/threads-insights-batch')) {
-        return new Response(JSON.stringify({ results: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      return new Response('{}', { status: 500 });
-    };
-    const enriched2 = await enrichUnifiedItemsMetrics(enriched1);
-    assert.deepEqual(enriched2[0]._meta.metricsBreakdown.threads, { likes: 6, replies: 2, reposts: 1 });
+    assert.deepEqual(enriched1[0].metrics, { likes: 6, replies: 2, reposts: 1 });
   } finally {
     feedCtrl?.destroy?.();
-    clearThreadsInsightsCacheForTests();
     resetAuthStoreForTests();
     resetConnectionStoreForTests();
     resetFeedStoreForTests();

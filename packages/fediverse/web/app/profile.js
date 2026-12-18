@@ -23,13 +23,11 @@ import {
   dismissBridgeRetry,
   editUnified,
   enrichUnifiedItemsMetrics,
-  fetchAuthorWithRelationship,
   fetchOwnStatuses,
   likeUnified,
   pinUnified,
   repostUnified,
   runBridgeRetry,
-  syncConnectedBlueskyProfile,
   syncRecentUserPostsToSanctuary,
   updateMastodonProfileCredentials,
 } from '#fediverse/queries/socialClient.js';
@@ -39,7 +37,7 @@ import { computeRemainingCounts, prefillReply } from '#fediverse/state/composeSt
 import { applyPostInterestFeedback, mutatePostAcrossStreams, removePostAcrossStreams } from '#fediverse/state/feedStore.js';
 import { applyKnownMetrics, dropLinkedSiblings, hydrateMetricsLedger, recordItemMetrics } from '#fediverse/state/metricsLedger.js';
 import { connectionStore } from '#shell/state/connectionStore.js';
-import { findLocalLinkedPostGroup, kvGet, kvSet } from '#shell/storage/nativeStore.js';
+import { kvGet, kvSet } from '#shell/storage/nativeStore.js';
 import { formatComposerAuthorHandle, summarizeAccountIdentity, syncAutoHeight } from '#fediverse/app/composeModal.js';
 
 const PROFILE_TABS_CACHE_KV_KEY = 'profile_tabs_cache_v1';
@@ -79,13 +77,11 @@ const LANGUAGE_OPTIONS = [
 
 /**
  * Open the consolidated native Profile Studio dialog
- * (Mastodon update_credentials + optional Bluesky app.bsky.actor.profile/link sync).
+ * (Mastodon update_credentials).
  */
 export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
   const doc = globalThis.document;
   const meta = accountMeta || {};
-  const isBskyConnected = Boolean(authStore.get().isBlueskyConnected);
-  const bskyAccountMeta = (authStore.get().accounts || []).find((a) => a.platform === 'bluesky') || null;
   let closed = false;
   let activeTab = 'media';
   const objectUrls = [];
@@ -115,7 +111,7 @@ export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
   const heading = doc.createElement('h3');
   heading.id = modal.titleId;
   heading.className = 'classic-modal-title';
-  heading.textContent = isBskyConnected ? 'Edit Profile (Mastodon & Bluesky)' : 'Edit Profile';
+  heading.textContent = 'Edit Profile';
 
   const tabBar = doc.createElement('div');
   tabBar.className = 'classic-modal-tabs';
@@ -369,9 +365,7 @@ export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
   const bioCounter = doc.createElement('span');
   bioCounter.className = 'profile-bio-counter';
   const updateBioCounter = () => {
-    bioCounter.textContent = isBskyConnected
-      ? `${bioIn.value.length} / 500 · Bluesky syncs first 256 chars`
-      : `${bioIn.value.length} / 500`;
+    bioCounter.textContent = `${bioIn.value.length} / 500`;
   };
   bioIn.addEventListener('input', updateBioCounter);
   updateBioCounter();
@@ -384,7 +378,7 @@ export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
   linksHead.className = 'profile-links-header';
   const linksLbl = doc.createElement('span');
   linksLbl.className = 'onboarding-label';
-  linksLbl.textContent = isBskyConnected ? 'Links & Labels (Mastodon & Bluesky)' : 'Links & Labels';
+  linksLbl.textContent = 'Links & Labels';
   const addLinkBtn = doc.createElement('button');
   addLinkBtn.type = 'button';
   addLinkBtn.className = 'edit-btn profile-add-link-btn';
@@ -547,14 +541,6 @@ export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
     subtitle: 'Allow Mastodon full-text search to index your public posts.',
     checked: meta.indexable !== false,
   });
-  const bskyPubSw = isBskyConnected
-    ? mkSwitchRow({
-        id: 'edit-bsky-public-visible',
-        title: 'Allow logged-out & Jetstream public visibility (Bluesky)',
-        subtitle: 'Let unauthenticated readers and public Bluesky streams view your profile and posts.',
-        checked: bskyAccountMeta?.publicVisible !== false,
-      })
-    : null;
   const hideCollSw = mkSwitchRow({
     id: 'edit-masto-hide-collections',
     title: 'Hide follower and following lists',
@@ -574,7 +560,6 @@ export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
     lockedSw.row,
     discSw.row,
     indexSw.row,
-    ...(bskyPubSw ? [bskyPubSw.row] : []),
     hideCollSw.row,
     botSw.row
   );
@@ -741,34 +726,9 @@ export function openEditMastodonProfileModal({ accountMeta, onSaved } = {}) {
         userId: updated.id,
       });
 
-      let bskyWarning = '';
-      if (isBskyConnected && !closed) {
-        statusEl.textContent = 'Syncing profile with Bluesky...';
-        try {
-          await syncConnectedBlueskyProfile({
-            displayName: nameIn.value,
-            note: bioIn.value,
-            fields: submittedFields,
-            publicVisible: bskyPubSw ? bskyPubSw.input.checked : undefined,
-            avatarFile,
-            headerFile,
-            removeAvatar,
-            removeHeader,
-          });
-        } catch (bskyErr) {
-          bskyWarning = bskyErr?.message || 'Bluesky sync failed.';
-        }
-      }
-
       if (!closed) {
-        if (bskyWarning) {
-          await onSaved?.(updated);
-          statusEl.hidden = false;
-          statusEl.textContent = `Mastodon profile saved, but Bluesky sync failed: ${bskyWarning}`;
-        } else {
-          modal.close();
-          await onSaved?.(updated);
-        }
+        modal.close();
+        await onSaved?.(updated);
       }
     } catch (err) {
       statusEl.hidden = false;
@@ -803,23 +763,19 @@ export function openEditPostDialog(post, { onSaved } = {}) {
   const authState = authStore.get();
   const fallbackIdentity = summarizeAccountIdentity(authState.accounts || [], authState.activeFediverseId);
   const mastoMeta = post?._meta?.mastodon || {};
-  const isBskyPost = post?.protocol === 'bluesky' || String(post?.id || '').startsWith('bluesky:');
-  const matchingAccount = (authState.accounts || []).find((a) =>
-    isBskyPost ? a.platform === 'bluesky' : (a.platform === 'fediverse' || a.platform === 'mastodon')
+  const matchingAccount = (authState.accounts || []).find(
+    (a) => a.platform === 'fediverse' || a.platform === 'mastodon'
   ) || null;
   const rawPostHandle = String(post?.author?.acct || post?.author?.handle || '').trim().replace(/^@/, '');
   const handle = matchingAccount
     ? formatComposerAuthorHandle(matchingAccount)
     : (rawPostHandle
-      ? (isBskyPost ? rawPostHandle : `@${rawPostHandle.split('@')[0] || rawPostHandle}`)
+      ? `@${rawPostHandle.split('@')[0] || rawPostHandle}`
       : fallbackIdentity.handle);
   const avatarUrl = post?.author?.avatar || matchingAccount?.avatar || fallbackIdentity.avatarUrl;
 
   const spoiler = String(mastoMeta.spoilerText || post?.spoilerText || '');
   const visibility = String(mastoMeta.visibility || 'public').toLowerCase();
-  const linked = post?._meta?.linkedIds || {};
-  let hasLinkedBsky = Boolean(linked.blueskyUri);
-  let hasLinkedThreads = Boolean(linked.threadsPostId);
   const attachments = Array.isArray(post?.attachments) ? post.attachments : [];
   const initialText = String(post?.content_text || '');
   let submitting = false;
@@ -977,30 +933,14 @@ export function openEditPostDialog(post, { onSaved } = {}) {
 
   function updateComposerMetrics() {
     syncAutoHeight(ta, 68, 340);
-    const syncBsky = !isBskyPost && visibility !== 'direct' && hasLinkedBsky && Boolean(authState.isBlueskyConnected);
-    const syncThreads = !isBskyPost && visibility !== 'direct' && hasLinkedThreads && Boolean(authState.isThreadsConnected);
+    destEl.textContent = visibility === 'direct' ? 'Direct message' : 'Fediverse';
 
-    if (isBskyPost) {
-      destEl.textContent = 'Bluesky';
-    } else if (visibility === 'direct') {
-      destEl.textContent = 'Direct message';
-    } else {
-      destEl.textContent = ['Fediverse', syncBsky ? 'Bluesky' : '', syncThreads ? 'Threads' : '']
-        .filter(Boolean)
-        .join(' · ');
-    }
-
-    const counts = computeRemainingCounts(
-      { text: ta.value, spoilerText: spoiler },
-      { isBlueskyConnected: isBskyPost || syncBsky, isThreadsConnected: syncThreads }
-    );
-    const remaining = isBskyPost ? counts.bluesky : counts.tightestRemaining;
+    const counts = computeRemainingCounts({ text: ta.value, spoilerText: spoiler });
+    const remaining = counts.fediverse;
     countsEl.textContent = String(remaining);
     countsEl.classList.toggle('is-over-limit', remaining < 0);
 
-    const overLimit = isBskyPost
-      ? counts.bluesky < 0
-      : ([...(ta.value || '')].length + [...spoiler].length > MASTODON_MAX_CHARS);
+    const overLimit = [...(ta.value || '')].length + [...spoiler].length > MASTODON_MAX_CHARS;
     const hasContent = Boolean(ta.value.trim() || attachments.length > 0);
     const isChanged = ta.value !== initialText;
     const isReady = !submitting && hasContent && !overLimit && isChanged;
@@ -1012,22 +952,6 @@ export function openEditPostDialog(post, { onSaved } = {}) {
     captureCaret();
     updateComposerMetrics();
   });
-
-  if (!isBskyPost && visibility !== 'direct') {
-    const canonId = post?.id || (mastoMeta.statusId ? `mastodon:${mastoMeta.statusId}` : '');
-    if (canonId) {
-      void findLocalLinkedPostGroup(canonId).then((group) => {
-        if (closed || !Array.isArray(group) || group.length === 0) return;
-        const foundBsky = group.some((g) => Boolean(g?.blueskyUri));
-        const foundThreads = group.some((g) => Boolean(g?.threadsPostId));
-        if (foundBsky !== hasLinkedBsky || foundThreads !== hasLinkedThreads) {
-          hasLinkedBsky = hasLinkedBsky || foundBsky;
-          hasLinkedThreads = hasLinkedThreads || foundThreads;
-          updateComposerMetrics();
-        }
-      }).catch(() => {});
-    }
-  }
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1091,7 +1015,7 @@ export function mountProfileScreen(containerEl, {
   const accountsBtn = doc.createElement('button');
   accountsBtn.type = 'button';
   accountsBtn.className = 'messages-header-pill profile-accounts-btn';
-  accountsBtn.textContent = 'Accounts & Bridges';
+  accountsBtn.textContent = 'Accounts';
   accountsBtn.addEventListener('click', () => onOpenAccounts?.());
   topActions.appendChild(accountsBtn);
   header.append(titleEl, topActions);
@@ -1163,94 +1087,50 @@ export function mountProfileScreen(containerEl, {
     const s = authStore.get();
     return s.accounts.find((a) => a.id === s.activeFediverseId)
       || s.accounts.find((a) => a.platform === 'fediverse' || a.platform === 'mastodon')
-      || s.accounts.find((a) => a.platform === 'bluesky')
       || null;
   }
 
   async function refreshProfileFromServer() {
-    const [mastoAuth, bskyAuth] = await Promise.all([
-      getAuthenticatedAccount('fediverse'),
-      getAuthenticatedAccount('bluesky'),
-    ]);
-    if (destroyed) return;
+    const mastoAuth = await getAuthenticatedAccount('fediverse');
+    if (destroyed || !mastoAuth) return;
 
-    const tasks = [];
-    if (mastoAuth) {
-      tasks.push((async () => {
-        try {
-          const fresh = await verifyCredentials({
-            instanceUrl: mastoAuth.meta.instanceUrl,
-            accessToken: mastoAuth.secrets.accessToken,
-          });
-          if (destroyed || (!fresh?.acct && !fresh?.username)) return;
-          await upsertSocialAccount({
-            id: mastoAuth.meta.id,
-            platform: 'fediverse',
-            instanceUrl: mastoAuth.meta.instanceUrl,
-            handle: fresh.username,
-            acct: fresh.acct,
-            displayName: fresh.displayName,
-            avatar: fresh.avatar,
-            header: fresh.header,
-            url: fresh.url,
-            note: fresh.note,
-            noteText: fresh.noteText,
-            fields: fresh.fields,
-            locked: fresh.locked,
-            bot: fresh.bot,
-            discoverable: fresh.discoverable,
-            indexable: fresh.indexable,
-            hideCollections: fresh.hideCollections,
-            defaultVisibility: fresh.defaultVisibility,
-            defaultSensitive: fresh.defaultSensitive,
-            defaultLanguage: fresh.defaultLanguage,
-            attributionDomains: fresh.attributionDomains || [],
-            emojis: fresh.emojis || [],
-            followersCount: fresh.followersCount,
-            followingCount: fresh.followingCount,
-            statusesCount: fresh.statusesCount,
-            userId: fresh.id,
-          });
-        } catch {
-          // Keep cached Mastodon profile metadata offline
-        }
-      })());
+    try {
+      const fresh = await verifyCredentials({
+        instanceUrl: mastoAuth.meta.instanceUrl,
+        accessToken: mastoAuth.secrets.accessToken,
+      });
+      if (destroyed || (!fresh?.acct && !fresh?.username)) return;
+      await upsertSocialAccount({
+        id: mastoAuth.meta.id,
+        platform: 'fediverse',
+        instanceUrl: mastoAuth.meta.instanceUrl,
+        handle: fresh.username,
+        acct: fresh.acct,
+        displayName: fresh.displayName,
+        avatar: fresh.avatar,
+        header: fresh.header,
+        url: fresh.url,
+        note: fresh.note,
+        noteText: fresh.noteText,
+        fields: fresh.fields,
+        locked: fresh.locked,
+        bot: fresh.bot,
+        discoverable: fresh.discoverable,
+        indexable: fresh.indexable,
+        hideCollections: fresh.hideCollections,
+        defaultVisibility: fresh.defaultVisibility,
+        defaultSensitive: fresh.defaultSensitive,
+        defaultLanguage: fresh.defaultLanguage,
+        attributionDomains: fresh.attributionDomains || [],
+        emojis: fresh.emojis || [],
+        followersCount: fresh.followersCount,
+        followingCount: fresh.followingCount,
+        statusesCount: fresh.statusesCount,
+        userId: fresh.id,
+      });
+    } catch {
+      // Keep cached Mastodon profile metadata offline
     }
-
-    const bskyActor = bskyAuth?.meta?.did || bskyAuth?.meta?.handle || bskyAuth?.meta?.acct || '';
-    if (bskyAuth && bskyActor) {
-      tasks.push((async () => {
-        try {
-          const res = await fetchAuthorWithRelationship(bskyActor, 'https://bsky.app', {
-            protocol: 'bluesky',
-            acct: bskyAuth.meta.handle || bskyAuth.meta.acct || bskyActor,
-          });
-          const prof = res?.profile;
-          if (destroyed || !prof) return;
-          await upsertSocialAccount({
-            id: bskyAuth.meta.id,
-            platform: 'bluesky',
-            serviceUrl: bskyAuth.meta.serviceUrl || 'https://bsky.social',
-            handle: prof.acct || bskyAuth.meta.handle || '',
-            acct: prof.acct || bskyAuth.meta.acct || '',
-            displayName: prof.displayName || bskyAuth.meta.displayName || prof.acct || '',
-            avatar: prof.avatar || bskyAuth.meta.avatar || '',
-            header: prof.banner || prof.header || bskyAuth.meta.header || '',
-            url: prof.url || bskyAuth.meta.url || '',
-            noteText: prof.noteText || bskyAuth.meta.noteText || '',
-            publicVisible: prof.publicVisible !== false,
-            followersCount: Number(prof.followersCount ?? 0),
-            followingCount: Number(prof.followingCount ?? 0),
-            statusesCount: Number(prof.statusesCount ?? 0),
-            did: prof.did || bskyAuth.meta.did || bskyActor,
-          });
-        } catch {
-          // Keep cached Bluesky profile metadata offline
-        }
-      })());
-    }
-
-    await Promise.all(tasks);
   }
 
   let loadPostsEpoch = 0;
@@ -1345,7 +1225,7 @@ export function mountProfileScreen(containerEl, {
       onToggleRepost: async (p) => {
         const updated = await repostUnified(p);
         mutatePostAcrossStreams(updated.id, () => updated);
-        const stillBoosted = Boolean(updated?._meta?.mastodon?.reblogged || updated?._meta?.bluesky?.repostUri);
+        const stillBoosted = Boolean(updated?._meta?.mastodon?.reblogged);
         ownItems = activeSubTab === 'boosts' && !stillBoosted
           ? ownItems.filter((it) => it.id !== updated.id)
           : ownItems.map((it) => (it.id === updated.id ? updated : it));
@@ -1398,9 +1278,7 @@ export function mountProfileScreen(containerEl, {
       onDeletePost: (p) => {
         showConfirm(
           'Delete Post',
-          p._meta?.linkedIds?.blueskyUri || p._meta?.linkedIds?.threadsPostId
-            ? 'Delete this post from Mastodon and all linked bridges?'
-            : 'Delete this Mastodon post?',
+          'Delete this Mastodon post?',
           async () => {
             const res = await deleteUnified(p);
             ownItems = ownItems.filter((it) => it.id !== p.id);
@@ -1462,10 +1340,7 @@ export function mountProfileScreen(containerEl, {
     if (destroyed) return;
     await hydrateMetricsLedger();
     const primary = getPrimaryAccount();
-    const isPrimaryBsky = primary?.platform === 'bluesky';
-    const targetId = isPrimaryBsky
-      ? (primary.did || primary.handle || primary.acct || '')
-      : (primary?.userId || primary?.acct || primary?.handle || '');
+    const targetId = primary?.userId || primary?.acct || primary?.handle || '';
     if (!primary || !targetId) {
       ownItems = [];
       renderPosts();
@@ -1493,10 +1368,9 @@ export function mountProfileScreen(containerEl, {
     try {
       const pageRes = await fetchOwnStatuses(targetId, {
         tab,
-        protocol: isPrimaryBsky ? 'bluesky' : 'mastodon',
+        protocol: 'mastodon',
         acct: primary.acct || primary.handle || '',
-        instanceUrl: isPrimaryBsky ? 'https://bsky.app' : (primary.instanceUrl || 'https://mastodon.social'),
-        includeBridges: !isPrimaryBsky,
+        instanceUrl: primary.instanceUrl || 'https://mastodon.social',
         skipMetricsEnrichment: true,
         returnPageMeta: true,
       });
@@ -1533,10 +1407,7 @@ export function mountProfileScreen(containerEl, {
   async function loadMoreOwnPosts() {
     if (!canLoadOlderProfilePosts()) return;
     const primary = getPrimaryAccount();
-    const isPrimaryBsky = primary?.platform === 'bluesky';
-    const targetId = isPrimaryBsky
-      ? (primary.did || primary.handle || primary.acct || '')
-      : (primary?.userId || primary?.acct || primary?.handle || '');
+    const targetId = primary?.userId || primary?.acct || primary?.handle || '';
     const tab = activeSubTab;
     const cursor = tabCursors.get(tab);
     if (!primary || !targetId || !cursor) return;
@@ -1548,13 +1419,11 @@ export function mountProfileScreen(containerEl, {
     try {
       const pageRes = await fetchOwnStatuses(targetId, {
         tab,
-        protocol: isPrimaryBsky ? 'bluesky' : 'mastodon',
+        protocol: 'mastodon',
         acct: primary.acct || primary.handle || '',
-        instanceUrl: isPrimaryBsky ? 'https://bsky.app' : (primary.instanceUrl || 'https://mastodon.social'),
-        includeBridges: !isPrimaryBsky,
+        instanceUrl: primary.instanceUrl || 'https://mastodon.social',
         skipMetricsEnrichment: true,
         maxId: cursor.maxId || '',
-        bskyCursor: cursor.bskyCursor || '',
         mastoDone: Boolean(cursor.mastoDone),
         returnPageMeta: true,
       });
@@ -1637,8 +1506,7 @@ export function mountProfileScreen(containerEl, {
     const dn = doc.createElement('h2');
     dn.className = 'profile-display-name';
     dn.textContent = primary.displayName || primary.handle || primary.acct;
-    const isPrimaryBsky = primary.platform === 'bluesky';
-    const primaryProto = isPrimaryBsky ? 'bluesky' : 'mastodon';
+    const primaryProto = 'mastodon';
     const acctEl = doc.createElement('span');
     acctEl.className = 'post-author-handle profile-primary-handle';
     if (PROTOCOL_LOGO_SVGS[primaryProto]) {
@@ -1656,7 +1524,6 @@ export function mountProfileScreen(containerEl, {
     editBtn.type = 'button';
     editBtn.className = 'btn-sleek-pill profile-edit-btn';
     editBtn.textContent = 'Edit Profile';
-    editBtn.hidden = isPrimaryBsky;
     editBtn.addEventListener('click', () => {
       openEditMastodonProfileModal({
         accountMeta: primary,
@@ -1667,10 +1534,7 @@ export function mountProfileScreen(containerEl, {
       });
     });
 
-    topRow.append(av, names);
-    if (!isPrimaryBsky) {
-      topRow.append(editBtn);
-    }
+    topRow.append(av, names, editBtn);
     card.appendChild(topRow);
 
     const badges = doc.createElement('div');
@@ -1709,16 +1573,13 @@ export function mountProfileScreen(containerEl, {
       }
     }
 
-    const bskyAccount = isPrimaryBsky ? null : (s.accounts || []).find((a) => a.platform === 'bluesky');
-    const totalFollowing = Number(primary.followingCount ?? 0) + Number(bskyAccount?.followingCount ?? 0);
-    const totalFollowers = Number(primary.followersCount ?? 0) + Number(bskyAccount?.followersCount ?? 0);
+    const totalFollowing = Number(primary.followingCount ?? 0);
+    const totalFollowers = Number(primary.followersCount ?? 0);
 
-    const primaryAccountId = isPrimaryBsky
-      ? (primary.did || primary.handle || primary.acct || '')
-      : (primary.userId || primary.acct || primary.handle || '');
+    const primaryAccountId = primary.userId || primary.acct || primary.handle || '';
     const primaryAcct = primary.acct || primary.handle || '';
-    const primaryInstanceUrl = isPrimaryBsky ? 'https://bsky.app' : (primary.instanceUrl || 'https://mastodon.social');
-    const primaryProtocol = isPrimaryBsky ? 'bluesky' : 'mastodon';
+    const primaryInstanceUrl = primary.instanceUrl || 'https://mastodon.social';
+    const primaryProtocol = 'mastodon';
 
     const stats = doc.createElement('div');
     stats.className = 'profile-stats-row';
@@ -1728,9 +1589,6 @@ export function mountProfileScreen(containerEl, {
     followingBtn.type = 'button';
     followingBtn.className = 'profile-stat-btn';
     followingBtn.textContent = `${totalFollowing.toLocaleString()} Following`;
-    if (bskyAccount) {
-      followingBtn.title = `Fediverse: ${Number(primary.followingCount ?? 0).toLocaleString()} · Bluesky: ${Number(bskyAccount.followingCount ?? 0).toLocaleString()}`;
-    }
     followingBtn.addEventListener('click', () => {
       openFollowGraphModal({
         accountId: primaryAccountId,
@@ -1749,9 +1607,6 @@ export function mountProfileScreen(containerEl, {
     followersBtn.type = 'button';
     followersBtn.className = 'profile-stat-btn';
     followersBtn.textContent = `${totalFollowers.toLocaleString()} Followers`;
-    if (bskyAccount) {
-      followersBtn.title = `Fediverse: ${Number(primary.followersCount ?? 0).toLocaleString()} · Bluesky: ${Number(bskyAccount.followersCount ?? 0).toLocaleString()}`;
-    }
     followersBtn.addEventListener('click', () => {
       openFollowGraphModal({
         accountId: primaryAccountId,
@@ -1768,33 +1623,6 @@ export function mountProfileScreen(containerEl, {
 
     stats.append(postsStat, followingBtn, followersBtn);
     card.appendChild(stats);
-
-    const bridgeAccounts = (s.accounts || []).filter((a) => {
-      if (!a) return false;
-      const proto = a.platform === 'bluesky' ? 'bluesky' : (a.platform === 'threads' ? 'threads' : (a.platform === 'fediverse' || a.platform === 'mastodon' ? 'mastodon' : ''));
-      if (!proto) return false;
-      if (a.id && primary.id && a.id === primary.id) return false;
-      return proto !== primaryProto;
-    });
-    if (bridgeAccounts.length > 0) {
-      const pillsRow = doc.createElement('div');
-      pillsRow.className = 'profile-connected-pills';
-      for (const acc of bridgeAccounts) {
-        const proto = acc.platform === 'bluesky' ? 'bluesky' : (acc.platform === 'threads' ? 'threads' : 'mastodon');
-        const pill = doc.createElement('span');
-        pill.className = `profile-connected-pill profile-connected-pill--${proto}`;
-        const iconSpan = doc.createElement('span');
-        iconSpan.className = 'profile-connected-pill-icon';
-        iconSpan.setAttribute('aria-hidden', 'true');
-        iconSpan.innerHTML = PROTOCOL_LOGO_SVGS[proto] || '';
-        const textSpan = doc.createElement('span');
-        const cleanH = String(acc.acct || acc.handle || '').replace(/^@/, '');
-        textSpan.textContent = cleanH ? `@${cleanH}` : proto;
-        pill.append(iconSpan, textSpan);
-        pillsRow.appendChild(pill);
-      }
-      card.appendChild(pillsRow);
-    }
 
     heroHost.appendChild(card);
   }
@@ -1845,14 +1673,13 @@ export function mountProfileScreen(containerEl, {
 
   function computeProfileItemStructSig(item) {
     const m = item?._meta?.mastodon || {};
-    const b = item?._meta?.bluesky || {};
     const retryCount = (authStore.get()?.retryQueue || []).length;
     return [
       item?.id || '',
       item?.content_html || item?.content_text || '',
       Boolean(m.pinned),
-      Boolean(m.favourited || b.likeUri),
-      Boolean(m.reblogged || b.repostUri),
+      Boolean(m.favourited),
+      Boolean(m.reblogged),
       m.spoilerText || '',
       item?._meta?.replyContext?.id || item?._meta?.replyContext?.text || '',
       JSON.stringify(item?._meta?.linkedIds || null),

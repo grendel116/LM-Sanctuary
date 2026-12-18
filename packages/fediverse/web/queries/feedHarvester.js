@@ -28,20 +28,7 @@ import {
   resolveContextualStreamItems,
   toUnifiedItem,
 } from '#fediverse/core/schema/unifiedItem.js';
-import { updateAccountTokens } from '#fediverse/state/authStore.js';
-import { kvGet, kvSet } from '#shell/storage/nativeStore.js';
-import {
-  getBskyActorLikes,
-  getBskyAuthorFeed,
-  getBskyCustomFeed,
-  getBskyFollows,
-  getBskyPostLikes,
-  getBskySavedFeedUris,
-  getBskyTimeline,
-  harvestBlueskyJetstreamBurst,
-  searchBskyFeedGenerators,
-  searchBskyPosts,
-} from '#fediverse/queries/bluesky.js';
+import { fetchCommonsFeed } from '#fediverse/feedModule.js';
 import {
   clearFediverseDiscoveryCacheForTests,
   getAccountStatuses,
@@ -58,7 +45,6 @@ import {
   isPublicDiscoveryOptOut,
   lookupAccountByAcct,
 } from '#fediverse/queries/fediverse.js';
-import { normalizeThreadsPostRecord, searchThreadsKeyword } from '#fediverse/queries/threads.js';
 
 const DEFAULT_PUBLIC_MASTO_HOST = 'https://mastodon.world';
 
@@ -81,58 +67,8 @@ const CONCEPT_HASHTAG_MAP = Object.freeze({
   'today i learned': 'til',
 });
 
-const REJECTED_GENERATOR_RE = /\b(furry|yiff|nsfw|foxhole)\b/i;
-const GENERATOR_CACHE_KV_KEY = 'sanctuary_bsky_gen_cache_v1';
-const GENERATOR_CACHE_TTL_MS = 30 * 60_000;
-const bskyGeneratorCache = new Map();
-let generatorCacheHydrated = false;
-
-function shouldPersistHarvesterCache(fetchImpl) {
-  const isNode = typeof globalThis.process?.versions?.node === 'string';
-  return typeof fetchImpl !== 'function' && !isNode;
-}
-
-async function ensureGeneratorCacheHydrated(fetchImpl) {
-  if (generatorCacheHydrated || !shouldPersistHarvesterCache(fetchImpl)) return;
-  generatorCacheHydrated = true;
-  const saved = await kvGet(GENERATOR_CACHE_KV_KEY, null).catch(() => null);
-  if (!saved || typeof saved !== 'object') return;
-  const now = Date.now();
-  for (const [key, entry] of Object.entries(saved)) {
-    if (entry && typeof entry === 'object' && Number(entry.expiresAt || 0) > now) {
-      bskyGeneratorCache.set(key, { uri: String(entry.uri || ''), expiresAt: Number(entry.expiresAt) });
-    }
-  }
-}
-
-function persistGeneratorCache(fetchImpl) {
-  if (!shouldPersistHarvesterCache(fetchImpl)) return;
-  const now = Date.now();
-  const snapshot = {};
-  for (const [k, v] of bskyGeneratorCache.entries()) {
-    if (v && v.expiresAt > now) snapshot[k] = v;
-  }
-  void kvSet(GENERATOR_CACHE_KV_KEY, snapshot).catch(() => {});
-}
-
 export function clearHarvesterCacheForTests() {
-  bskyGeneratorCache.clear();
-  generatorCacheHydrated = false;
   clearFediverseDiscoveryCacheForTests();
-}
-
-function getBskyReadOpts(bskyAuth, fetchImpl) {
-  const base = bskyAuth?.secrets?.accessJwt
-    ? {
-        serviceUrl: bskyAuth.meta?.serviceUrl,
-        accessJwt: bskyAuth.secrets.accessJwt,
-        refreshJwt: bskyAuth.secrets.refreshJwt,
-        ...(bskyAuth.meta?.id
-          ? { onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok) }
-          : {}),
-      }
-    : {};
-  return fetchImpl ? { ...base, fetchImpl } : base;
 }
 
 function normalizeHostName(raw) {
@@ -146,92 +82,10 @@ function normalizeHostName(raw) {
 
 export function conceptToHashtag(raw) {
   const clean = String(raw || '').trim().replace(/^#+/, '').toLowerCase();
-  if (!clean || clean.startsWith('at://')) return '';
+  if (!clean) return '';
   if (CONCEPT_HASHTAG_MAP[clean]) return CONCEPT_HASHTAG_MAP[clean];
   const collapsed = clean.replace(/[^a-z0-9\p{L}]+/gu, '');
   return collapsed.length >= 2 && collapsed.length <= 40 ? collapsed : '';
-}
-
-function isAcceptableFeedGenerator(gen, query) {
-  const uri = String(gen?.uri || '').trim();
-  if (!uri.startsWith('at://')) {
-    return false;
-  }
-  const combined = `${gen?.displayName || ''} ${gen?.description || ''}`;
-  if (REJECTED_GENERATOR_RE.test(combined)) return false;
-
-  const cleanTokens = String(query || '')
-    .toLowerCase()
-    .split(/[^a-z0-9\p{L}]+/u)
-    .filter((t) => t.length >= 3);
-  if (cleanTokens.length === 0) return false;
-  const hay = combined.toLowerCase();
-  return cleanTokens.some((tok) => hay.includes(tok));
-}
-
-async function resolveCommunityBskyGenerators(channels, bskyAuth, fetchImpl, maxGenerators = 5) {
-  await ensureGeneratorCacheHydrated(fetchImpl);
-  const uris = [];
-  const seen = new Set();
-  const addUri = (uri) => {
-    const clean = String(uri || '').trim();
-    if (!clean.startsWith('at://')) return;
-    if (seen.has(clean)) return;
-    seen.add(clean);
-    uris.push(clean);
-  };
-
-  const toLookup = [];
-  for (const ch of channels) {
-    const clean = String(ch || '').trim();
-    if (!clean) continue;
-    if (clean.toLowerCase().startsWith('at://')) {
-      addUri(clean);
-    } else {
-      toLookup.push(clean.replace(/^#+/, ''));
-    }
-  }
-
-  const now = Date.now();
-  const readOpts = getBskyReadOpts(bskyAuth, fetchImpl);
-  const pendingQueries = [];
-  for (const query of toLookup.slice(0, 4)) {
-    if (uris.length >= maxGenerators) break;
-    const cacheKey = query.toLowerCase();
-    const cached = bskyGeneratorCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      if (cached.uri) addUri(cached.uri);
-      continue;
-    }
-    pendingQueries.push(query);
-  }
-
-  if (pendingQueries.length > 0 && uris.length < maxGenerators) {
-    const lookupTimeoutMs = typeof fetchImpl === 'function' ? undefined : 4000;
-    const results = await Promise.all(
-      pendingQueries.map(async (query) => {
-        const found = await searchBskyFeedGenerators({
-          query,
-          limit: 6,
-          ...readOpts,
-          ...(lookupTimeoutMs ? { timeoutMs: lookupTimeoutMs } : {}),
-        }).catch(() => []);
-        const picked = found.find((g) => isAcceptableFeedGenerator(g, query));
-        return { query, cacheKey: query.toLowerCase(), uri: picked?.uri || '' };
-      })
-    );
-    let cacheMutated = false;
-    for (const { cacheKey, uri } of results) {
-      if (typeof fetchImpl !== 'function') {
-        bskyGeneratorCache.set(cacheKey, { uri, expiresAt: now + GENERATOR_CACHE_TTL_MS });
-        cacheMutated = true;
-      }
-      if (uri) addUri(uri);
-    }
-    if (cacheMutated) persistGeneratorCache(fetchImpl);
-  }
-
-  return uris.slice(0, maxGenerators);
 }
 
 export function resolveDiscoverySources(rawTuning, fediAuth = null) {
@@ -262,7 +116,7 @@ export function resolveDiscoverySources(rawTuning, fediAuth = null) {
     tagList.push(tag);
   }
 
-  const searchQueries = activeChannels.filter((c) => !c.toLowerCase().startsWith('at://'));
+  const searchQueries = [...activeChannels];
   const hasCustomChannels = channelOut.length > 0;
   const hasCustomInstances = activeInstances.length > 0;
 
@@ -282,11 +136,10 @@ function tagFeedSource(rawItems = [], defaultSource = 'discovery', endorsedBy = 
   for (const raw of Array.isArray(rawItems) ? rawItems : []) {
     if (!raw || typeof raw !== 'object') continue;
     const u = toUnifiedItem(raw);
-    const hasRepost = Boolean(u._meta?.mastodon?.rebloggedBy || u._meta?.bluesky?.rebloggedBy);
+    const hasRepost = Boolean(u._meta?.mastodon?.rebloggedBy);
     const source = defaultSource === 'following' && hasRepost ? 'second_degree' : defaultSource;
     const endorser = endorsedBy
       || u._meta?.mastodon?.rebloggedBy?.handle
-      || u._meta?.bluesky?.rebloggedBy?.handle
       || '';
     u._meta = {
       ...(u._meta || {}),
@@ -388,7 +241,7 @@ export function sieveSovereignCandidates(
     if (!u || typeof u !== 'object') continue;
     if (isUnifiedItemModerated(u, modSet)) continue;
     if (isOwnOrSelfBoostedUnifiedItem(u, ownAccountKeys)) continue;
-    if (ownAccountKeys.size > 0 && Boolean(u._meta?.mastodon?.reblogged || u._meta?.bluesky?.repostUri)) continue;
+    if (ownAccountKeys.size > 0 && Boolean(u._meta?.mastodon?.reblogged)) continue;
     if (followedSet.size > 0 && actorMatchesOwnAccountSet(u.author, u.protocol, u._meta?.mastodon?.instanceUrl || '', followedSet)) {
       continue;
     }
@@ -472,14 +325,14 @@ export function sieveSovereignCandidates(
   return capped;
 }
 
-function topAffinityActors(affinities = {}, proto = 'bluesky', limit = 3, ownAccountKeys = null) {
+function topAffinityActors(affinities = {}, proto = 'mastodon', limit = 3, ownAccountKeys = null) {
   const prefix = `${proto}:`;
   const canonProto = proto === 'fediverse' ? 'mastodon' : proto;
   return Object.entries(affinities && typeof affinities === 'object' ? affinities : {})
     .filter(([key, weight]) => key.startsWith(prefix) && Number(weight || 0) > 0)
     .sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0))
     .map(([key]) => canonicalizeActorHandle(key, proto).replace(new RegExp(`^${proto}:`), ''))
-    .filter((handle) => (proto === 'bluesky' ? Boolean(handle) && handle.includes('.') : Boolean(handle) && handle.includes('@')))
+    .filter((handle) => Boolean(handle) && handle.includes('@'))
     .filter((handle) => !(ownAccountKeys?.size > 0 && ownAccountKeys.has(canonicalizeActorHandle(handle, canonProto))))
     .slice(0, limit);
 }
@@ -616,29 +469,6 @@ export async function fetchDiscoveryInstanceTimeline({
   }
 }
 
-function buildJetstreamRecordMatcher(topicTerms = []) {
-  const topicTokens = (Array.isArray(topicTerms) ? topicTerms : [])
-    .flatMap((c) => String(c || '').toLowerCase().split(/[^a-z0-9\p{L}]+/u))
-    .filter((t) => t.length >= 3);
-
-  return (record) => {
-    const text = String(record?.text || '');
-    const hashCount = (text.match(/#[\p{L}\p{N}_]+/gu) || []).length;
-    if (hashCount > 5) return 'skip';
-    if (/\b(#ad|#sponsored|#affiliate|promo\s+code|shop\s+now|buy\s+now)\b/i.test(text)) {
-      return 'skip';
-    }
-    if (topicTokens.length > 0) {
-      const tagStr = Array.isArray(record?.tags) ? record.tags.join(' ') : '';
-      const hay = `${text} ${tagStr}`.toLowerCase();
-      return topicTokens.some((tok) => hay.includes(tok)) ? 'prefer' : 'skip';
-    }
-    const embedType = String(record?.embed?.$type || '');
-    if (embedType === 'app.bsky.embed.external' || embedType.startsWith('app.bsky.embed.record')) return 'accept';
-    return text.length >= 25 && text.length <= 360 ? 'prefer' : 'accept';
-  };
-}
-
 const repliedParentKeysCache = new Map();
 
 function buildItemLookupKeys(raw) {
@@ -647,23 +477,19 @@ function buildItemLookupKeys(raw) {
   if (u.id) keys.push(String(u.id));
   const mUri = normalizeNativeUri(u._meta?.mastodon?.uri || '');
   if (mUri) keys.push(mUri);
-  const bUri = String(u._meta?.bluesky?.uri || '').trim();
-  if (bUri) keys.push(bUri);
   const normUrl = normalizeNativeUri(u.url || '');
   if (normUrl) keys.push(normUrl);
   return { u, keys: [...new Set(keys)] };
 }
 
 /**
- * Fetch the signed-in user's recent Mastodon & Bluesky likes, boosts, and replies
+ * Fetch the signed-in user's recent Mastodon likes, boosts, and replies
  * (resolving remote Mastodon reply targets to canonical URIs/URLs) so feed cards
  * accurately show viewer activity even on posts harvested from remote servers.
  */
 export async function syncOwnViewerActivity({
   fediAuth = null,
-  bskyAuth = null,
   prefetchedFediFavs = null,
-  prefetchedBskyLikes = null,
   timeoutMs = 5500,
   fetchImpl,
 } = {}) {
@@ -773,48 +599,6 @@ export async function syncOwnViewerActivity({
     })());
   }
 
-  const bskyJwt = bskyAuth?.secrets?.accessJwt || '';
-  const bskyActor = bskyAuth?.meta?.did || bskyAuth?.meta?.handle || bskyAuth?.meta?.acct || '';
-  if (bskyJwt && bskyActor) {
-    const bskyOpts = {
-      ...getBskyReadOpts(bskyAuth, fetchImpl),
-      ...(timeoutMs ? { timeoutMs } : {}),
-    };
-    tasks.push((async () => {
-      const [likesRes, feedRes] = await Promise.all([
-        Array.isArray(prefetchedBskyLikes?.items)
-          ? Promise.resolve(prefetchedBskyLikes)
-          : (prefetchedBskyLikes && typeof prefetchedBskyLikes.then === 'function'
-              ? prefetchedBskyLikes
-              : getBskyActorLikes({ actor: bskyActor, limit: 30, ...bskyOpts }).catch(() => ({ items: [] }))),
-        getBskyAuthorFeed({ actor: bskyActor, filter: 'posts_with_replies', limit: 40, ...bskyOpts }).catch(() => ({ items: [] })),
-      ]);
-      for (const item of Array.isArray(likesRes?.items) ? likesRes.items : []) {
-        const { u, keys } = buildItemLookupKeys(item);
-        if (keys.length > 0) {
-          entries.push({
-            keys,
-            likeUri: u._meta?.bluesky?.likeUri || 'liked',
-            minLikes: Math.max(1, Number(u.metrics?.likes || 0)),
-          });
-        }
-      }
-      for (const item of Array.isArray(feedRes?.items) ? feedRes.items : []) {
-        if (!item || typeof item !== 'object') continue;
-        if (item.rebloggedBy) {
-          const { u, keys } = buildItemLookupKeys(item);
-          if (keys.length > 0) {
-            entries.push({ keys, repostUri: u._meta?.bluesky?.repostUri || item.rebloggedBy?.uri || 'reposted' });
-          }
-        }
-        const parentUri = String(item.reply?.parent?.uri || item._meta?.bluesky?.reply?.parent?.uri || '').trim();
-        if (parentUri) {
-          entries.push({ keys: [`bluesky:${parentUri}`, parentUri], replied: true });
-        }
-      }
-    })());
-  }
-
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
   }
@@ -823,13 +607,11 @@ export async function syncOwnViewerActivity({
 
 /**
  * Harvest Discovery (`Feed`) candidates from 2-hop peer activity (Home boosts, co-likers /
- * taste twins, peer likes), auto-synced subscriptions, explicit taste `top` searches,
- * trusted server `/api/v1/trends/statuses`, and minimal gated Jetstream serendipity.
+ * taste twins), auto-synced Mastodon followed tags and lists, and trusted server
+ * `/api/v1/trends/statuses`.
  */
 export async function harvestSanctuaryFeed({
   fediAuth = null,
-  bskyAuth = null,
-  threadsAuth = null,
   tuning: rawTuning = null,
   manifest: rawManifest = null,
   discoveryMode = 'default',
@@ -840,7 +622,6 @@ export async function harvestSanctuaryFeed({
   cursor = null,
   append = false,
   forceRefresh = false,
-  WebSocketImpl,
   fetchImpl,
 } = {}) {
   const page = append ? Math.max(0, Number(cursor?.page || 0)) : 0;
@@ -849,11 +630,9 @@ export async function harvestSanctuaryFeed({
   const isMediaMode = discoveryMode === 'visual' || discoveryMode === 'photos' || discoveryMode === 'video';
   const {
     tuning,
-    activeChannels,
     hasCustomChannels,
     tagList,
     activeInstances,
-    searchQueries,
   } = resolveDiscoverySources(rawTuning, fediAuth);
 
   const learnedTopics = extractLearnedTasteTopics(tasteMemory, 4);
@@ -864,19 +643,12 @@ export async function harvestSanctuaryFeed({
   const tagToken = fediAuth?.secrets?.accessToken || '';
   const legTimeoutMs = typeof fetchImpl === 'function' ? undefined : 6500;
   const reqCache = forceRefresh && !append ? 'no-store' : undefined;
-  const bskyReadOpts = {
-    ...getBskyReadOpts(bskyAuth, fetchImpl),
-    ...(reqCache ? { cache: reqCache } : {}),
-    ...(legTimeoutMs ? { timeoutMs: legTimeoutMs } : {}),
-  };
-  const hasBskyToken = Boolean(bskyAuth?.secrets?.accessJwt);
   const hasFediToken = Boolean(fediAuth?.secrets?.accessToken);
-  const ownAccounts = [fediAuth?.meta, bskyAuth?.meta, threadsAuth?.meta].filter(Boolean);
+  const ownAccounts = [fediAuth?.meta].filter(Boolean);
   const ownAccountKeys = buildOwnAccountKeySet(ownAccounts);
 
-  // Page 0 pre-fetch: auto-synced Mastodon followed tags/lists & Bluesky saved feeds/follows
+  // Page 0 pre-fetch: auto-synced Mastodon followed tags and lists
   let syncedFollowedTags = Array.isArray(cursorState.syncedFollowedTags) ? cursorState.syncedFollowedTags : [];
-  let syncedSavedBskyFeeds = Array.isArray(cursorState.syncedSavedBskyFeeds) ? cursorState.syncedSavedBskyFeeds : [];
   let fediLists = [];
   const followedActorKeys = new Set();
 
@@ -901,25 +673,6 @@ export async function harvestSanctuaryFeed({
         }).then((lists) => { fediLists = Array.isArray(lists) ? lists : []; }).catch(() => {})
       );
     }
-    if (hasBskyToken) {
-      preTasks.push(
-        getBskySavedFeedUris(bskyReadOpts)
-          .then((uris) => { syncedSavedBskyFeeds = uris; })
-          .catch(() => {})
-      );
-      const bskyActor = bskyAuth?.meta?.did || bskyAuth?.meta?.handle || '';
-      if (bskyActor) {
-        preTasks.push(
-          getBskyFollows({ actor: bskyActor, limit: 100, ...bskyReadOpts })
-            .then((res) => {
-              for (const actor of Array.isArray(res?.follows) ? res.follows : []) {
-                addActorToKeySet(actor, 'bluesky', '', followedActorKeys);
-              }
-            })
-            .catch(() => {})
-        );
-      }
-    }
     if (preTasks.length > 0) {
       await Promise.allSettled(preTasks);
     }
@@ -937,25 +690,6 @@ export async function harvestSanctuaryFeed({
     if (effectiveTags.length >= 8) break;
   }
 
-  const effectiveSearchQueries = [];
-  const seenQueries = new Set();
-  const modeDefaultQueries = discoveryMode === 'photos' ? ['photography', 'digital art', 'illustration'] : [];
-  for (const q of [...learnedTopics, ...searchQueries, ...modeDefaultQueries]) {
-    const clean = String(q || '').trim();
-    const low = clean.toLowerCase();
-    if (!clean || seenQueries.has(low)) continue;
-    seenQueries.add(low);
-    effectiveSearchQueries.push(clean);
-    if (effectiveSearchQueries.length >= 6) break;
-  }
-
-  const bskyFeedCandidates = [...activeChannels, ...learnedTopics, ...syncedSavedBskyFeeds];
-  const bskyFeedUris = Array.isArray(cursorState.bskyFeedUris) && cursorState.bskyFeedUris.length > 0
-    ? cursorState.bskyFeedUris
-    : (bskyFeedCandidates.length > 0
-        ? await resolveCommunityBskyGenerators(bskyFeedCandidates, bskyAuth, fetchImpl, 6)
-        : []);
-
   const hasTagSource = hasFediToken || activeInstances.length > 0 || hasCustomChannels || effectiveTags.length > 0;
   const tagBatch = hasTagSource ? buildKeyedBatch(effectiveTags, cursorState.tagCursors, page, 4) : [];
   const defaultPublicMastoHost = normalizeHostName(DEFAULT_PUBLIC_MASTO_HOST);
@@ -965,16 +699,10 @@ export async function harvestSanctuaryFeed({
   const instanceBatch = effectiveInstances.length > 0
     ? buildKeyedBatch(effectiveInstances, cursorState.instanceCursors, page, 4)
     : [];
-  const bskyFeedBatch = bskyFeedUris.length > 0
-    ? buildKeyedBatch(bskyFeedUris, cursorState.bskyFeedCursors, page, 4)
-    : [];
-  const bskySearchBatch = effectiveSearchQueries.length > 0
-    ? buildKeyedBatch(effectiveSearchQueries, cursorState.bskySearchCursors, page, 3)
-    : [];
 
   const tasks = [];
 
-  // 1. Home Timelines: collect followed authors AND extract Home boosts of unfollowed authors (2-hop)
+  // 1. Home Timeline: collect followed authors AND extract Home boosts of unfollowed authors (2-hop)
   if (hasFediToken && discoveryMode === 'default' && (!append || cursorState.fediHomeCursor)) {
     tasks.push(
       getTimeline({
@@ -1009,31 +737,27 @@ export async function harvestSanctuaryFeed({
     );
   }
 
-  if (hasBskyToken && discoveryMode === 'default' && (!append || cursorState.bskyHomeCursor)) {
+  // 0. Backend FediDB ActivityPub Commons (FeedModule -> GET /api/fediverse/commons)
+  if (page === 0) {
+    const commonsMedia = discoveryMode === 'photos'
+      ? 'image'
+      : (discoveryMode === 'video' ? 'video' : 'any');
     tasks.push(
-      getBskyTimeline({
-        ...bskyReadOpts,
-        cursor: append ? (cursorState.bskyHomeCursor || '') : '',
-        limit: 40,
-      }).then((res) => {
-        const homeBoosts = [];
-        for (const raw of res.items || []) {
-          const u = toUnifiedItem(raw);
-          const reblogger = u._meta?.bluesky?.rebloggedBy;
-          if (reblogger) {
-            addActorToKeySet(reblogger, 'bluesky', '', followedActorKeys);
-            homeBoosts.push(u);
-          } else {
-            addActorToKeySet(u.author, 'bluesky', '', followedActorKeys);
-          }
-        }
-        return {
-          kind: 'bskyHome',
-          key: 'home',
-          items: tagFeedSource(homeBoosts, 'second_degree'),
-          nextCursor: res.nextCursor || null,
-        };
+      fetchCommonsFeed({
+        limit: isMediaMode ? 45 : 40,
+        sample: 8,
+        media: commonsMedia,
+        onlyMedia: isMediaMode,
+        refresh: Boolean(forceRefresh && !append),
+        fetchImpl,
       })
+        .then((res) => ({
+          kind: 'commons',
+          key: 'fedidb',
+          items: tagFeedSource(res?.items || [], 'discovery'),
+          nextCursor: null,
+        }))
+        .catch(() => ({ kind: 'commons', key: 'fedidb', items: [], nextCursor: null }))
     );
   }
 
@@ -1089,25 +813,7 @@ export async function harvestSanctuaryFeed({
     );
   }
 
-  // 4. Bluesky Custom Feeds, Mastodon Hashtags, & Taste-Topic `top` Search
-  for (const { key: feedUri, cursor: bskyCursor } of bskyFeedBatch) {
-    tasks.push(
-      getBskyCustomFeed({
-        feed: feedUri,
-        cursor: bskyCursor,
-        limit: 35,
-        ...bskyReadOpts,
-      })
-        .then((res) => ({
-          kind: 'bskyFeed',
-          key: feedUri,
-          items: tagFeedSource(res.items || [], 'discovery'),
-          nextCursor: res.nextCursor || null,
-        }))
-        .catch(() => ({ kind: 'bskyFeed', key: feedUri, items: [], nextCursor: null }))
-    );
-  }
-
+  // 4. Mastodon Hashtags
   for (const { key: tag, cursor: maxId } of tagBatch) {
     tasks.push(
       getTagTimeline({
@@ -1155,31 +861,7 @@ export async function harvestSanctuaryFeed({
     );
   }
 
-  for (const { key: query, cursor: searchCursor } of bskySearchBatch) {
-    tasks.push(
-      searchBskyPosts({
-        query,
-        sort: isMediaMode ? 'latest' : 'top',
-        cursor: searchCursor,
-        limit: isMediaMode ? 30 : 25,
-        ...bskyReadOpts,
-      })
-        .then((res) => ({
-          kind: 'bskySearch',
-          key: query,
-          items: tagFeedSource(res.items || [], 'discovery'),
-          nextCursor: res.nextCursor || null,
-        }))
-        .catch(() => ({ kind: 'bskySearch', key: query, items: [], nextCursor: null }))
-    );
-  }
-
   // 5. 2-Hop Peer Likes & Co-Likers ("Taste Twins") + shared viewer activity fetch
-  const ownBskyActor = bskyAuth?.meta?.did || bskyAuth?.meta?.handle || '';
-  const sharedBskyLikesPromise =
-    page === 0 && hasBskyToken && ownBskyActor
-      ? getBskyActorLikes({ actor: ownBskyActor, limit: 30, ...bskyReadOpts }).catch(() => ({ items: [] }))
-      : null;
   const sharedFediFavsPromise =
     page === 0 && hasFediToken
       ? getFavouritedStatuses({
@@ -1191,95 +873,42 @@ export async function harvestSanctuaryFeed({
         }).catch(() => [])
       : null;
 
-  if (page === 0 && discoveryMode === 'default') {
-    for (const actor of topAffinityActors(interactedAuthors, 'bluesky', 3, ownAccountKeys)) {
+  if (page === 0 && discoveryMode === 'default' && hasFediToken) {
+    for (const acct of topAffinityActors(interactedAuthors, 'mastodon', 3, ownAccountKeys)) {
       tasks.push(
-        getBskyActorLikes({ actor, limit: 8, ...bskyReadOpts })
-          .then((res) => ({
-            kind: 'secondDegree',
-            key: `likes:${actor}`,
-            items: tagFeedSource(res.items || [], 'second_degree', actor),
+        lookupAccountByAcct({
+          instanceUrl: tagHomeOrigin,
+          accessToken: tagToken,
+          acct,
+          ...(legTimeoutMs ? { timeoutMs: legTimeoutMs } : {}),
+          fetchImpl,
+        })
+          .then((prof) => (prof?.id
+            ? getAccountStatuses({
+                instanceUrl: tagHomeOrigin,
+                accessToken: tagToken,
+                accountId: prof.id,
+                excludeReblogs: false,
+                excludeReplies: true,
+                limit: 6,
+                ...(legTimeoutMs ? { timeoutMs: legTimeoutMs } : {}),
+                fetchImpl,
+              })
+            : []))
+          .then((list) => ({
+            kind: 'secondDegreeMasto',
+            key: acct,
+            items: tagFeedSource(list || [], 'second_degree', acct),
             nextCursor: null,
           }))
-          .catch(() => ({ kind: 'secondDegree', key: `likes:${actor}`, items: [], nextCursor: null }))
+          .catch(() => ({ kind: 'secondDegreeMasto', key: acct, items: [], nextCursor: null }))
       );
     }
 
-    if (sharedBskyLikesPromise) {
+    if (sharedFediFavsPromise) {
       tasks.push(
         (async () => {
-          const ownLikes = await sharedBskyLikesPromise;
-          const likedUris = (ownLikes.items || []).map((it) => it?.uri).filter(Boolean).slice(0, 4);
-          if (likedUris.length === 0) return { kind: 'coLikersBsky', key: 'twins', items: [], nextCursor: null };
-
-          const likeLists = await Promise.all(
-            likedUris.map((uri) => getBskyPostLikes({ uri, limit: 25, ...bskyReadOpts }).catch(() => ({ likes: [] })))
-          );
-          const twinCounts = new Map();
-          const twinHandles = new Map();
-          for (const res of likeLists) {
-            for (const actor of res.likes || []) {
-              const handle = String(actor?.handle || actor?.did || '').trim();
-              if (!handle) continue;
-              if (actorMatchesOwnAccountSet(actor, 'bluesky', '', ownAccountKeys)) continue;
-              const key = String(actor?.did || handle).toLowerCase();
-              twinCounts.set(key, (twinCounts.get(key) || 0) + 1);
-              twinHandles.set(key, actor?.handle || actor?.did);
-            }
-          }
-          const topTwins = [...twinCounts.entries()]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 4)
-            .map(([k]) => twinHandles.get(k))
-            .filter(Boolean);
-          const twinFeeds = await Promise.all(
-            topTwins.map((twin) =>
-              getBskyActorLikes({ actor: twin, limit: 8, ...bskyReadOpts })
-                .then((r) => tagFeedSource(r.items || [], 'second_degree', twin))
-                .catch(() => [])
-            )
-          );
-          return { kind: 'coLikersBsky', key: 'twins', items: twinFeeds.flat(), ownLikedItems: ownLikes.items || [], nextCursor: null };
-        })()
-      );
-    }
-
-    if (hasFediToken) {
-      for (const acct of topAffinityActors(interactedAuthors, 'mastodon', 3, ownAccountKeys)) {
-        tasks.push(
-          lookupAccountByAcct({
-            instanceUrl: tagHomeOrigin,
-            accessToken: tagToken,
-            acct,
-            ...(legTimeoutMs ? { timeoutMs: legTimeoutMs } : {}),
-            fetchImpl,
-          })
-            .then((prof) => (prof?.id
-              ? getAccountStatuses({
-                  instanceUrl: tagHomeOrigin,
-                  accessToken: tagToken,
-                  accountId: prof.id,
-                  excludeReblogs: false,
-                  excludeReplies: true,
-                  limit: 6,
-                  ...(legTimeoutMs ? { timeoutMs: legTimeoutMs } : {}),
-                  fetchImpl,
-                })
-              : []))
-            .then((list) => ({
-              kind: 'secondDegreeMasto',
-              key: acct,
-              items: tagFeedSource(list || [], 'second_degree', acct),
-              nextCursor: null,
-            }))
-            .catch(() => ({ kind: 'secondDegreeMasto', key: acct, items: [], nextCursor: null }))
-        );
-      }
-
-      if (sharedFediFavsPromise) {
-        tasks.push(
-          (async () => {
-            const favs = (await sharedFediFavsPromise).slice(0, 8);
+          const favs = (await sharedFediFavsPromise).slice(0, 8);
           const topIds = favs.map((s) => s?.id).filter(Boolean).slice(0, 3);
           if (topIds.length === 0) return { kind: 'coLikersMasto', key: 'twins', items: [], nextCursor: null };
 
@@ -1329,59 +958,6 @@ export async function harvestSanctuaryFeed({
           return { kind: 'coLikersMasto', key: 'twins', items: twinFeeds.flat(), ownFavItems: favs || [], nextCursor: null };
         })()
       );
-      }
-    }
-  }
-
-  // 6. Minimal Gated Bluesky Jetstream Serendipity (capped to 10 items)
-  const jetstreamMediaFilter = discoveryMode === 'photos'
-    ? 'images'
-    : (discoveryMode === 'video' ? 'video' : (discoveryMode === 'visual' ? 'media' : 'text'));
-  const recordMatcher = buildJetstreamRecordMatcher([...searchQueries, ...learnedTopics]);
-  tasks.push(
-    harvestBlueskyJetstreamBurst({
-      targetCount: isMediaMode ? 28 : 10,
-      maxDurationMs: isMediaMode ? 2200 : 1800,
-      cursorRewindMs: 45_000 + page * 180_000,
-      mediaOnly: isMediaMode,
-      mediaFilter: jetstreamMediaFilter,
-      blockedSelfLabels: manifest.sensitiveContentTriggers.jetstreamBlockedSelfLabels,
-      recordMatcher,
-      timeoutMs: legTimeoutMs || 3500,
-      ...(WebSocketImpl ? { WebSocketImpl } : {}),
-      fetchImpl,
-    })
-      .then((resItems) => ({
-        kind: 'jetstream',
-        key: discoveryMode,
-        items: tagFeedSource(resItems || [], 'discovery'),
-        nextCursor: null,
-      }))
-      .catch(() => ({ kind: 'jetstream', key: discoveryMode, items: [], nextCursor: null }))
-  );
-
-  if (page === 0 && hasCustomChannels && threadsAuth?.secrets?.accessToken && effectiveSearchQueries.length > 0) {
-    for (const q of effectiveSearchQueries.slice(0, 2)) {
-      tasks.push(
-        searchThreadsKeyword({
-          query: q,
-          searchType: 'RECENT',
-          limit: 20,
-          accessToken: threadsAuth.secrets.accessToken,
-          ...(legTimeoutMs ? { timeoutMs: legTimeoutMs } : {}),
-          fetchImpl,
-        })
-          .then((res) => ({
-            kind: 'threadsSearch',
-            key: q,
-            items: tagFeedSource(
-              (Array.isArray(res?.data) ? res.data : []).map((raw) => normalizeThreadsPostRecord(raw)),
-              'discovery'
-            ),
-            nextCursor: null,
-          }))
-          .catch(() => ({ kind: 'threadsSearch', key: q, items: [], nextCursor: null }))
-      );
     }
   }
 
@@ -1389,9 +965,7 @@ export async function harvestSanctuaryFeed({
     tasks.push(
       syncOwnViewerActivity({
         fediAuth,
-        bskyAuth,
         prefetchedFediFavs: sharedFediFavsPromise,
-        prefetchedBskyLikes: sharedBskyLikesPromise,
         timeoutMs: legTimeoutMs || 5500,
         fetchImpl,
       })
@@ -1409,52 +983,36 @@ export async function harvestSanctuaryFeed({
   const ownInteractedItems = [];
   const nextTagCursors = {};
   const nextInstanceCursors = {};
-  const nextBskyFeedCursors = {};
-  const nextBskySearchCursors = {};
   let nextFediHomeCursor = '';
-  let nextBskyHomeCursor = '';
   let anySucceeded = false;
   let firstError = '';
 
   const optionalKinds = new Set([
+    'commons',
     'fediList',
-    'threadsSearch',
-    'secondDegree',
     'secondDegreeMasto',
-    'coLikersBsky',
     'coLikersMasto',
-    'jetstream',
     'viewerActivity',
   ]);
-  let hadPoolResponse = false;
-  let hadJetstreamItems = false;
   const discoveredViewerEntries = [];
   for (const entry of settled) {
     if (entry.status !== 'fulfilled') {
       if (!firstError) firstError = entry.reason?.message || 'Unable to load Sanctuary feed.';
       continue;
     }
-    const { kind, key, items, nextCursor, ownLikedItems, ownFavItems, viewerEntries } = entry.value;
-    if (kind === 'jetstream') {
-      hadPoolResponse = true;
-      if (Array.isArray(items) && items.length > 0) hadJetstreamItems = true;
-    }
+    const { kind, key, items, nextCursor, ownFavItems, viewerEntries } = entry.value;
     if (!optionalKinds.has(kind) || items.length > 0) {
       anySucceeded = true;
     }
     rawCollected.push(...(items || []));
-    if (Array.isArray(ownLikedItems) && ownLikedItems.length > 0) ownInteractedItems.push(...ownLikedItems);
     if (Array.isArray(ownFavItems) && ownFavItems.length > 0) ownInteractedItems.push(...ownFavItems);
     if (Array.isArray(viewerEntries) && viewerEntries.length > 0) discoveredViewerEntries.push(...viewerEntries);
     if (kind === 'fediHome' && nextCursor) nextFediHomeCursor = nextCursor;
-    else if (kind === 'bskyHome' && nextCursor) nextBskyHomeCursor = nextCursor;
     else if (kind === 'tag' && nextCursor) nextTagCursors[key] = nextCursor;
     else if (kind === 'instance' && nextCursor) nextInstanceCursors[key] = nextCursor;
-    else if (kind === 'bskyFeed' && nextCursor) nextBskyFeedCursors[key] = nextCursor;
-    else if (kind === 'bskySearch' && nextCursor) nextBskySearchCursors[key] = nextCursor;
   }
 
-  if (!anySucceeded && !hadPoolResponse) {
+  if (!anySucceeded && firstError) {
     throw new Error(firstError || 'Unable to load Sanctuary feed.');
   }
 
@@ -1484,15 +1042,6 @@ export async function harvestSanctuaryFeed({
                 ...(ent.favourited ? { favourited: true } : {}),
                 ...(ent.reblogged ? { reblogged: true } : {}),
                 ...(ent.bookmarked ? { bookmarked: true } : {}),
-                ...(ent.replied ? { replied: true } : {}),
-              },
-            }
-          : {}),
-        ...(ent.likeUri || ent.repostUri || ent.replied
-          ? {
-              bluesky: {
-                ...(ent.likeUri ? { likeUri: ent.likeUri } : {}),
-                ...(ent.repostUri ? { repostUri: ent.repostUri } : {}),
                 ...(ent.replied ? { replied: true } : {}),
               },
             }
@@ -1544,33 +1093,22 @@ export async function harvestSanctuaryFeed({
     && (
       (hasTagSource && nextPage * 4 < effectiveTags.length)
       || (effectiveInstances.length > 0 && nextPage * 4 < effectiveInstances.length)
-      || (bskyFeedUris.length > 0 && nextPage * 4 < bskyFeedUris.length)
-      || (bskySearchBatch.length > 0 && nextPage * 3 < effectiveSearchQueries.length)
     );
   const hasUpstreamCursors =
     nextPage < 12
     && (
       Boolean(nextFediHomeCursor)
-      || Boolean(nextBskyHomeCursor)
-      || (isMediaMode && hadJetstreamItems)
       || Object.keys(nextTagCursors).length > 0
       || Object.keys(nextInstanceCursors).length > 0
-      || Object.keys(nextBskyFeedCursors).length > 0
-      || Object.keys(nextBskySearchCursors).length > 0
     );
 
   const nextCursor = (hasMoreSlices || hasUpstreamCursors)
     ? {
         page: nextPage,
-        bskyFeedUris,
         syncedFollowedTags,
-        syncedSavedBskyFeeds,
         ...(nextFediHomeCursor ? { fediHomeCursor: nextFediHomeCursor } : {}),
-        ...(nextBskyHomeCursor ? { bskyHomeCursor: nextBskyHomeCursor } : {}),
         tagCursors: nextTagCursors,
         instanceCursors: nextInstanceCursors,
-        bskyFeedCursors: nextBskyFeedCursors,
-        bskySearchCursors: nextBskySearchCursors,
       }
     : null;
 

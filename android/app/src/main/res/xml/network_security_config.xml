@@ -13,14 +13,8 @@
   </base-config>
 
   <domain-config cleartextTrafficPermitted="false">
-    <domain includeSubdomains="true">bsky.social</domain>
-    <domain includeSubdomains="true">bsky.app</domain>
-    <domain includeSubdomains="true">api.bsky.app</domain>
-    <domain includeSubdomains="true">api.bsky.chat</domain>
-    <domain includeSubdomains="true">brid.gy</domain>
-    <domain includeSubdomains="true">threads.net</domain>
-    <domain includeSubdomains="true">graph.threads.net</domain>
     <domain includeSubdomains="true">mastodon.social</domain>
     <domain includeSubdomains="true">pixelfed.social</domain>
+    <domain includeSubdomains="true">api.fedidb.org</domain>
   </domain-config>
 </network-security-config>

@@ -5,13 +5,13 @@ import {
   fetchUnifiedNotifications,
   markUnifiedNotificationsSeen,
 } from '#fediverse/queries/socialClient.js';
+import { getService } from '#shell/kernel/moduleRegistry.js';
 import { kvGet, kvSet } from '#shell/storage/nativeStore.js';
 import { authStore } from '#fediverse/state/authStore.js';
 import { feedStore, hydrateCachedFilters, hydrateCachedModeration } from '#fediverse/state/feedStore.js';
 import { createStore } from '#shell/state/store.js';
 
 const LAST_SEEN_TS_KEY = 'activity_last_seen_ts_v1';
-const SEEN_THREADS_METRICS_KEY = 'activity_seen_threads_metrics_v1';
 const ACTIVITY_ITEMS_CACHE_KEY = 'activity_items_cache_v1';
 
 const KIND_NORMALIZE = {
@@ -26,12 +26,14 @@ const KIND_NORMALIZE = {
   follow_request: 'follow',
   poll: 'poll',
   status: 'status',
+  email: 'email',
+  matrix_dm: 'message',
 };
 
 const PROTO_PRIORITY = {
   mastodon: 0,
-  bluesky: 1,
-  threads: 2,
+  email: 1,
+  matrix: 2,
 };
 
 function createInitialActivityState() {
@@ -43,9 +45,7 @@ function createInitialActivityState() {
     hydrated: false,
     lastFetchedAt: 0,
     lastSeenTs: 0,
-    seenThreadsMetrics: {},
     visitCutoffTs: null,
-    visitSeenThreads: {},
     hasUnread: false,
   };
 }
@@ -68,8 +68,6 @@ export function resolveCanonicalNotificationPostKey(item) {
 
   const linked = nm.linkedIds || meta.linkedIds || {};
   if (linked.mastodonStatusId) return `mastodon:${linked.mastodonStatusId}`;
-  if (linked.blueskyUri) return `bluesky:${linked.blueskyUri}`;
-  if (linked.threadsPostId) return `threads:${linked.threadsPostId}`;
 
   const kind = normalizeNotificationKind(nm.type || item.type);
   if (item.protocol === 'mastodon' && meta.mastodon?.statusId) {
@@ -77,21 +75,7 @@ export function resolveCanonicalNotificationPostKey(item) {
     if (meta.mastodon?.inReplyToId) return `mastodon:${meta.mastodon.inReplyToId}`;
     return `mastodon:${meta.mastodon.statusId}`;
   }
-  if (item.protocol === 'bluesky') {
-    const targetUri = nm.targetPostUri || meta.bluesky?.subjectUri || '';
-    if (targetUri) return `bluesky:${targetUri}`;
-    if (meta.bluesky?.uri) return `bluesky:${meta.bluesky.uri}`;
-  }
-  if (item.protocol === 'threads') {
-    const tid = nm.threadsPostId || meta.threads?.parentPostId || meta.threads?.repliedToId || meta.threads?.postId || '';
-    if (tid) return `threads:${tid}`;
-  }
   return '';
-}
-
-function isSyntheticThreadsInsightItem(item) {
-  const id = String(item?.id || '');
-  return id.startsWith('threads:notif:likes:') || id.startsWith('threads:notif:reposts:');
 }
 
 function parseItemTimeMs(item) {
@@ -121,59 +105,19 @@ function mergeBreakdowns(target, incoming) {
   }
 }
 
-function collectThreadsSeenSnapshot(items = []) {
-  const snapshot = {};
-  for (const it of items) {
-    if (!isSyntheticThreadsInsightItem(it)) continue;
-    const nm = it?._meta?.notification || {};
-    const tid = String(nm.threadsPostId || it?._meta?.threads?.postId || '').trim();
-    if (!tid) continue;
-    const prev = snapshot[tid] && typeof snapshot[tid] === 'object' ? { ...snapshot[tid] } : {};
-    const kind = normalizeNotificationKind(nm.type);
-    const rawTotal = Number(nm.rawInsightsTotal ?? nm.aggregateCount ?? 0) || 0;
-    if (kind === 'like') prev.likes = Math.max(Number(prev.likes || 0), rawTotal);
-    else if (kind === 'repost') prev.reposts = Math.max(Number(prev.reposts || 0), rawTotal);
-    snapshot[tid] = prev;
-  }
-  return snapshot;
-}
-
-function mergeThreadsSeenSnapshots(base = {}, incoming = {}) {
-  const next = { ...(base && typeof base === 'object' ? base : {}) };
-  for (const [tid, counts] of Object.entries(incoming || {})) {
-    if (!counts || typeof counts !== 'object') continue;
-    const prev = next[tid] || {};
-    next[tid] = {
-      likes: Math.max(Number(prev.likes || 0), Number(counts.likes || 0)),
-      reposts: Math.max(Number(prev.reposts || 0), Number(counts.reposts || 0)),
-    };
-  }
-  return next;
-}
-
 function computeNewestActivityTs(items = [], floorTs = 0) {
   let newestMs = Number(floorTs || 0) || 0;
   for (const it of items) {
-    if (isSyntheticThreadsInsightItem(it)) continue;
     const ms = parseItemTimeMs(it);
     if (ms > newestMs) newestMs = ms;
   }
   return newestMs > 0 ? newestMs : Date.now();
 }
 
-export function computeUnreadFromItems(items = [], lastSeenTs = 0, seenThreadsMetrics = {}) {
+export function computeUnreadFromItems(items = [], lastSeenTs = 0) {
   if (!Array.isArray(items) || items.length === 0) return false;
   for (const it of items) {
     if (!it || typeof it !== 'object') continue;
-    if (isSyntheticThreadsInsightItem(it)) {
-      const nm = it._meta?.notification || {};
-      const tid = String(nm.threadsPostId || it._meta?.threads?.postId || '').trim();
-      const kind = normalizeNotificationKind(nm.type);
-      const rawTotal = Number(nm.rawInsightsTotal ?? nm.aggregateCount ?? 0) || 0;
-      const seenVal = Number(seenThreadsMetrics?.[tid]?.[kind === 'like' ? 'likes' : 'reposts'] || 0);
-      if (rawTotal > seenVal) return true;
-      continue;
-    }
     const ts = parseItemTimeMs(it);
     if (lastSeenTs === 0 || (ts > 0 && ts > lastSeenTs)) return true;
     if (it._meta?.notification?.isRead === false && lastSeenTs <= 0) return true;
@@ -183,9 +127,6 @@ export function computeUnreadFromItems(items = [], lastSeenTs = 0, seenThreadsMe
 
 function pickPrimaryGroupItem(items, kind) {
   return [...items].sort((a, b) => {
-    const aSyn = isSyntheticThreadsInsightItem(a) ? 1 : 0;
-    const bSyn = isSyntheticThreadsInsightItem(b) ? 1 : 0;
-    if (aSyn !== bSyn) return aSyn - bSyn;
     const aHasText = a.content_text?.trim() ? 0 : 1;
     const bHasText = b.content_text?.trim() ? 0 : 1;
     if (aHasText !== bHasText) return aHasText - bHasText;
@@ -270,25 +211,6 @@ function buildThreadTargetItem(primaryItem, kind) {
     };
   }
 
-  if (primaryItem.protocol === 'threads' && primaryItem._meta?.threads?.parentPostId) {
-    const parentPid = String(primaryItem._meta.threads.parentPostId);
-    return {
-      id: `threads:${parentPid}`,
-      protocol: 'threads',
-      url: `https://www.threads.net/post/${parentPid}`,
-      content_text: '',
-      content_html: '',
-      date_published: primaryItem.date_published || '',
-      author: { id: '', name: 'Post', handle: '' },
-      attachments: [],
-      metrics: { likes: 0, replies: 0, reposts: 0 },
-      _meta: {
-        threads: { postId: parentPid },
-        focusReplyId: primaryItem.id,
-      },
-    };
-  }
-
   if (kind === 'reply' || kind === 'mention' || kind === 'quote') {
     return primaryItem;
   }
@@ -318,7 +240,7 @@ function localDayKey(ms) {
 }
 
 /**
- * Group like and repost notifications targeting the same canonical/linked post across Mastodon, Bluesky, and Threads,
+ * Group like and repost notifications targeting the same canonical/linked Fediverse post,
  * and group follow notifications per local calendar day, while keeping replies, mentions, and quotes individually actionable.
  */
 export function groupActivityNotifications(items = []) {
@@ -349,11 +271,9 @@ export function groupActivityNotifications(items = []) {
 
     const actors = [];
     const seenActors = new Set();
-    let aggregateExtraCount = 0;
     const protocols = new Set();
     const notificationIds = [];
     const mastodonNotifIds = [];
-    const threadsWatermarks = {};
     const breakdown = {};
 
     let maxReportedLikes = 0;
@@ -380,25 +300,11 @@ export function groupActivityNotifications(items = []) {
         if (rawMid) mastodonNotifIds.push(rawMid);
       }
 
-      if (isSyntheticThreadsInsightItem(it)) {
-        const agg = Math.max(1, Number(nm.aggregateCount || 1));
-        aggregateExtraCount += agg;
-        const tid = String(nm.threadsPostId || it._meta?.threads?.postId || '').trim();
-        if (tid) {
-          const insKey = bucket.kind === 'repost' ? 'reposts' : 'likes';
-          const prev = threadsWatermarks[tid] || {};
-          threadsWatermarks[tid] = {
-            ...prev,
-            [insKey]: Math.max(Number(prev[insKey] || 0), Number(nm.rawInsightsTotal ?? agg)),
-          };
-        }
-      } else {
-        const actor = nm.actor || it.author || {};
-        const actorKey = String(actor.id || actor.handle || actor.name || '').toLowerCase();
-        if (actorKey && !seenActors.has(actorKey)) {
-          seenActors.add(actorKey);
-          actors.push({ ...actor, protocol: actor.protocol || it.protocol || 'mastodon' });
-        }
+      const actor = nm.actor || it.author || {};
+      const actorKey = String(actor.id || actor.handle || actor.name || '').toLowerCase();
+      if (actorKey && !seenActors.has(actorKey)) {
+        seenActors.add(actorKey);
+        actors.push({ ...actor, protocol: actor.protocol || it.protocol || 'mastodon' });
       }
 
       mergeBreakdowns(breakdown, nm.postMetricsBreakdown || it._meta?.metricsBreakdown);
@@ -408,7 +314,7 @@ export function groupActivityNotifications(items = []) {
       maxReportedReplies = Math.max(maxReportedReplies, Number(pm.replies || 0));
     }
 
-    const totalActorCount = actors.length + aggregateExtraCount;
+    const totalActorCount = actors.length;
     let bdLikes = 0;
     let bdReposts = 0;
     let bdReplies = 0;
@@ -425,7 +331,7 @@ export function groupActivityNotifications(items = []) {
     };
 
     const primaryActor = actors[0] || (primaryItem?._meta?.notification?.actor || primaryItem?.author || {});
-    const isSyntheticOnly = actors.length === 0 && aggregateExtraCount > 0;
+    const isSyntheticOnly = false;
     const snippetText = String(
       primaryItem?.content_text
       || primaryItem?._meta?.notification?.targetPost?.text
@@ -445,7 +351,7 @@ export function groupActivityNotifications(items = []) {
       actors,
       primaryActor,
       isSyntheticOnly,
-      aggregateExtraCount,
+      aggregateExtraCount: 0,
       totalActorCount: Math.max(1, totalActorCount),
       protocols: [...protocols],
       latestDate: latestDate || latestTimeSourceItem?.date_published || '',
@@ -459,7 +365,6 @@ export function groupActivityNotifications(items = []) {
       metricsBreakdown: Object.keys(breakdown).length > 0 ? breakdown : null,
       notificationIds: [...new Set(notificationIds)],
       mastodonNotifIds: [...new Set(mastodonNotifIds)],
-      threadsWatermarks,
       items: sortedItems,
     });
   }
@@ -477,10 +382,9 @@ export function computeActivityTotals(items = []) {
       reposts: 0,
       comments: 0,
       follows: 0,
+      mail: 0,
       byPlatform: {
         mastodon: { likes: 0, reposts: 0, comments: 0 },
-        bluesky: { likes: 0, reposts: 0, comments: 0 },
-        threads: { likes: 0, reposts: 0, comments: 0 },
       },
     };
   }
@@ -490,10 +394,9 @@ export function computeActivityTotals(items = []) {
   let unlinkedReposts = 0;
   let unlinkedComments = 0;
   let follows = 0;
+  let mail = 0;
   const byPlatform = {
     mastodon: { likes: 0, reposts: 0, comments: 0 },
-    bluesky: { likes: 0, reposts: 0, comments: 0 },
-    threads: { likes: 0, reposts: 0, comments: 0 },
   };
   const postBreakdowns = new Map();
 
@@ -501,13 +404,17 @@ export function computeActivityTotals(items = []) {
     if (!it || typeof it !== 'object') continue;
     const nm = it._meta?.notification || {};
     const kind = normalizeNotificationKind(nm.type || it.type);
+    if (kind === 'email') {
+      mail += 1;
+      continue;
+    }
     if (kind === 'follow') {
       follows += 1;
       continue;
     }
 
     const postKey = resolveCanonicalNotificationPostKey(it);
-    const deltaCount = isSyntheticThreadsInsightItem(it) ? Math.max(1, Number(nm.aggregateCount || 1)) : 1;
+    const deltaCount = 1;
 
     if (!postKey) {
       const proto = byPlatform[it.protocol] ? it.protocol : 'mastodon';
@@ -582,50 +489,43 @@ export function computeActivityTotals(items = []) {
     comments += Math.max(b.reportedReplies, bdC, b.notifComments);
   }
 
-  return { likes, reposts, comments, follows, byPlatform };
+  return { likes, reposts, comments, follows, mail, byPlatform };
 }
 
 export function isActivityGroupUnread(group, state = activityStore.get()) {
   if (!group || !state) return false;
   const cutoffTs = state.visitCutoffTs;
   if (cutoffTs === null || cutoffTs === undefined) return false;
-  const seenThreads = state.visitSeenThreads || {};
-  if (Number(cutoffTs) <= 0 && Object.keys(seenThreads).length === 0) return false;
+  if (Number(cutoffTs) <= 0) return false;
 
   for (const it of group.items || []) {
     if (!it || typeof it !== 'object') continue;
-    if (isSyntheticThreadsInsightItem(it)) {
-      const nm = it._meta?.notification || {};
-      const tid = String(nm.threadsPostId || it._meta?.threads?.postId || '').trim();
-      const kind = normalizeNotificationKind(nm.type);
-      const rawTotal = Number(nm.rawInsightsTotal ?? nm.aggregateCount ?? 0) || 0;
-      const seenVal = Number(seenThreads?.[tid]?.[kind === 'repost' ? 'reposts' : 'likes'] || 0);
-      if (rawTotal > seenVal) return true;
-      continue;
-    }
     const ts = parseItemTimeMs(it);
-    if (Number(cutoffTs) > 0 && ts > Number(cutoffTs)) return true;
+    if (ts > Number(cutoffTs)) return true;
   }
   return false;
 }
 
 export async function hydrateActivityStore() {
-  const [lastSeenRaw, seenThreadsRaw, cachedItemsRaw] = await Promise.all([
+  const [lastSeenRaw, cachedItemsRaw] = await Promise.all([
     kvGet(LAST_SEEN_TS_KEY, 0).catch(() => 0),
-    kvGet(SEEN_THREADS_METRICS_KEY, {}).catch(() => ({})),
     kvGet(ACTIVITY_ITEMS_CACHE_KEY, []).catch(() => []),
   ]);
   const lastSeenTs = Number(lastSeenRaw || 0) || 0;
-  const seenThreadsMetrics = seenThreadsRaw && typeof seenThreadsRaw === 'object' ? seenThreadsRaw : {};
-  const cachedItems = Array.isArray(cachedItemsRaw) ? cachedItemsRaw : [];
+  const cachedItems = (Array.isArray(cachedItemsRaw) ? cachedItemsRaw : [])
+    .filter((it) => {
+      if (!it) return false;
+      const proto = String(it.protocol || '').toLowerCase();
+      const id = String(it.id || '');
+      return proto !== 'threads' && proto !== 'bluesky' && !id.startsWith('threads:') && !id.startsWith('bluesky:');
+    });
   const cur = activityStore.get();
   const nextItems = cur.items.length > 0 ? cur.items : cachedItems;
   activityStore.set({
     hydrated: true,
     items: nextItems,
     lastSeenTs,
-    seenThreadsMetrics,
-    hasUnread: computeUnreadFromItems(nextItems, lastSeenTs, seenThreadsMetrics),
+    hasUnread: computeUnreadFromItems(nextItems, lastSeenTs),
   });
 }
 
@@ -633,15 +533,12 @@ export async function markActivitySeen() {
   const cur = activityStore.get();
   const prevSeenTs = Number(cur.lastSeenTs || 0);
   const newestMs = computeNewestActivityTs(cur.items, prevSeenTs);
-  const nextSeenThreads = mergeThreadsSeenSnapshots(cur.seenThreadsMetrics, collectThreadsSeenSnapshot(cur.items));
   activityStore.set({
     lastSeenTs: newestMs,
-    seenThreadsMetrics: nextSeenThreads,
     hasUnread: false,
   });
   await Promise.allSettled([
     kvSet(LAST_SEEN_TS_KEY, newestMs),
-    kvSet(SEEN_THREADS_METRICS_KEY, nextSeenThreads),
     markUnifiedNotificationsSeen(),
   ]);
 }
@@ -651,7 +548,6 @@ export function beginActivityVisit() {
   if (cur.visitCutoffTs === null) {
     activityStore.set({
       visitCutoffTs: Number(cur.lastSeenTs || 0),
-      visitSeenThreads: { ...(cur.seenThreadsMetrics || {}) },
     });
   }
   return markActivitySeen();
@@ -660,13 +556,12 @@ export function beginActivityVisit() {
 export function resetActivityVisitCutoff() {
   const cur = activityStore.get();
   const newestMs = computeNewestActivityTs(cur.items, cur.lastSeenTs);
-  const seen = mergeThreadsSeenSnapshots(cur.seenThreadsMetrics, collectThreadsSeenSnapshot(cur.items));
-  activityStore.set({ visitCutoffTs: newestMs, visitSeenThreads: seen });
+  activityStore.set({ visitCutoffTs: newestMs });
   return markActivitySeen();
 }
 
 export function endActivityVisit() {
-  activityStore.set({ visitCutoffTs: null, visitSeenThreads: {} });
+  activityStore.set({ visitCutoffTs: null });
 }
 
 export async function refreshActivityNotifications({
@@ -680,7 +575,8 @@ export async function refreshActivityNotifications({
     await hydrateActivityStore();
   }
   const hasAccounts = (authStore.get().accounts || []).length > 0;
-  if (!hasAccounts) {
+  const mailSvc = getService('messages.mail', null);
+  if (!hasAccounts && !mailSvc?.fetchMessagesAlerts) {
     activityStore.set({ items: [], warnings: [], loading: false, error: null, hasUnread: false });
     return { items: [], warnings: [] };
   }
@@ -690,12 +586,57 @@ export async function refreshActivityNotifications({
   }
   try {
     await Promise.allSettled([hydrateCachedModeration(), hydrateCachedFilters()]);
-    const { items: rawItems = [], warnings = [] } = await fetchUnifiedNotifications({ limit, forceRefresh });
+    const [fediRes, mailAlertsRes] = await Promise.all([
+      hasAccounts
+        ? fetchUnifiedNotifications({ limit, forceRefresh })
+        : Promise.resolve({ items: [], warnings: [] }),
+      typeof mailSvc?.fetchMessagesAlerts === 'function'
+        ? mailSvc.fetchMessagesAlerts({ sync: Boolean(forceRefresh && !background), limit: 15 }).catch(() => ({ alerts: [] }))
+        : Promise.resolve({ alerts: [] }),
+    ]);
+    const rawItems = Array.isArray(fediRes?.items) ? fediRes.items : [];
+    const warnings = Array.isArray(fediRes?.warnings) ? fediRes.warnings : [];
+    const mailItems = (Array.isArray(mailAlertsRes?.alerts) ? mailAlertsRes.alerts : []).map((al) => {
+      const fromName = al.from?.name || al.from?.email || 'Sender';
+      const fromEmail = al.from?.email || '';
+      const subj = al.subject || '(No subject)';
+      const snippet = al.snippet ? `${subj} — ${al.snippet}` : subj;
+      return {
+        id: String(al.id || `email:alert:${al.threadId}`),
+        protocol: 'email',
+        content_text: snippet,
+        date_published: al.date || new Date(Number(al.timestampMs || Date.now())).toISOString(),
+        author: {
+          id: fromEmail || fromName,
+          name: fromName,
+          handle: fromEmail,
+          avatar_url: '',
+        },
+        _meta: {
+          notification: {
+            type: 'email',
+            notifId: String(al.id || `email:alert:${al.threadId}`),
+            threadId: String(al.threadId || ''),
+            folder: String(al.folder || 'INBOX'),
+            subject: subj,
+            actor: {
+              id: fromEmail || fromName,
+              name: fromName,
+              handle: fromEmail,
+            },
+          },
+        },
+      };
+    });
+
     const feedState = feedStore.get();
-    const filtered = applyKeywordFilters(
+    const filteredFedi = applyKeywordFilters(
       rawItems,
       feedState.filters || [],
       feedState.moderatedActors || []
+    );
+    const filtered = [...filteredFedi, ...mailItems].sort(
+      (a, b) => parseItemTimeMs(b) - parseItemTimeMs(a)
     );
     const state = activityStore.get();
     if (markSeen) {
@@ -714,7 +655,7 @@ export async function refreshActivityNotifications({
         loading: false,
         error: null,
         lastFetchedAt: Date.now(),
-        hasUnread: computeUnreadFromItems(filtered, state.lastSeenTs, state.seenThreadsMetrics),
+        hasUnread: computeUnreadFromItems(filtered, state.lastSeenTs),
       });
     }
     void kvSet(ACTIVITY_ITEMS_CACHE_KEY, filtered.slice(0, 80)).catch(() => {});
@@ -739,13 +680,12 @@ export async function dismissActivityGroup(group) {
   });
   activityStore.set({
     items: nextItems,
-    hasUnread: computeUnreadFromItems(nextItems, cur.lastSeenTs, cur.seenThreadsMetrics),
+    hasUnread: computeUnreadFromItems(nextItems, cur.lastSeenTs),
   });
   void kvSet(ACTIVITY_ITEMS_CACHE_KEY, nextItems.slice(0, 80)).catch(() => {});
   await dismissUnifiedNotifications({
     ids: group.notificationIds || [],
     mastodonNotifIds: group.mastodonNotifIds || [],
-    threadsWatermarks: group.threadsWatermarks || {},
   });
 }
 
@@ -769,21 +709,21 @@ function doesActivityItemMatchActor(item, { handle, aid, canon }) {
   );
 }
 
-export function removeActivityByActor(actor, protocol = 'threads') {
+export function removeActivityByActor(actor, protocol = 'mastodon') {
   const keys = extractActorMatchKeys(actor, protocol);
   if (!keys.handle && !keys.aid && !keys.canon) return;
   const cur = activityStore.get();
   const nextItems = (cur.items || []).filter((it) => !doesActivityItemMatchActor(it, keys));
   activityStore.set({
     items: nextItems,
-    hasUnread: computeUnreadFromItems(nextItems, cur.lastSeenTs, cur.seenThreadsMetrics),
+    hasUnread: computeUnreadFromItems(nextItems, cur.lastSeenTs),
   });
   void kvSet(ACTIVITY_ITEMS_CACHE_KEY, nextItems.slice(0, 80)).catch(() => {});
 }
 
 /**
  * Sync the cached follow state across matching Activity notification rows
- * (following, requested, Bluesky followUri) without waiting for a network refetch.
+ * (following, requested) without waiting for a network refetch.
  */
 export function updateActivityActorFollowState(
   actor,
@@ -827,7 +767,6 @@ export function updateActivityActorFollowState(
 
 export async function clearAllActivity() {
   const cur = activityStore.get();
-  const threadsWatermarks = collectThreadsSeenSnapshot(cur.items);
   const nowMs = Math.max(Date.now(), cur.lastSeenTs || 0);
   activityStore.set({
     items: [],
@@ -837,6 +776,6 @@ export async function clearAllActivity() {
   await Promise.allSettled([
     kvSet(LAST_SEEN_TS_KEY, nowMs),
     kvSet(ACTIVITY_ITEMS_CACHE_KEY, []),
-    clearUnifiedNotifications({ threadsWatermarks }),
+    clearUnifiedNotifications(),
   ]);
 }

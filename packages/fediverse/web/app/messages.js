@@ -6,20 +6,6 @@ import { showAlert, showConfirm } from '#shell/components/SanctuaryDialog.js';
 import { invalidateArchiveClientCache } from '#shell/queries/archiveClient.js';
 import { requestNode, resolveSanctuaryMediaUrl } from '#shell/queries/nodeTransport.js';
 import {
-  acceptBskyConvo,
-  addBskyConvoReaction,
-  describeBskyChatRefusal,
-  getBskyConvoForMembers,
-  getBskyConvoLog,
-  getBskyConvoMessages,
-  getBskyProfile,
-  listBskyConvos,
-  removeBskyConvoReaction,
-  searchBskyActors,
-  sendBskyConvoMessage,
-  updateBskyConvoRead,
-} from '#fediverse/queries/bluesky.js';
-import {
   cleanMastodonMediaUrl,
   decodeHtmlEntities,
   getConversations,
@@ -262,27 +248,6 @@ function bindAvatarImage(imgEl, rawAvatarUrl, { mxAuth = null } = {}) {
   imgEl.src = cleanMastodonMediaUrl(raw) || DEFAULT_AVATAR_DATA_URI;
 }
 
-function aggregateBskyMessageReactions(rawReactions = [], ownDid = '') {
-  const byEmoji = new Map();
-  for (const r of Array.isArray(rawReactions) ? rawReactions : []) {
-    const emoji = String(r?.value || '').trim();
-    const senderDid = String(r?.sender?.did || '').trim();
-    if (!emoji) continue;
-    let entry = byEmoji.get(emoji);
-    if (!entry) {
-      entry = { emoji, count: 0, senders: [], reactedByMe: false };
-      byEmoji.set(emoji, entry);
-    }
-    if (senderDid && entry.senders.includes(senderDid)) continue;
-    entry.count += 1;
-    if (senderDid) entry.senders.push(senderDid);
-    if (ownDid && senderDid === ownDid) {
-      entry.reactedByMe = true;
-    }
-  }
-  return [...byEmoji.values()];
-}
-
 function buildFediverseStatusReactions(st) {
   const list = [];
   const favCount = Number(st?.counts?.likes || 0);
@@ -433,43 +398,29 @@ function formatHumanFileSize(bytes) {
 
 export function getDirectConvoKey(convo) {
   if (!convo || typeof convo !== 'object') return '';
-  const network = convo.network === 'bluesky'
-    ? 'bluesky'
-    : (convo.network === 'matrix' ? 'matrix' : 'fediverse');
+  const network = convo.network === 'matrix' ? 'matrix' : 'fediverse';
   const idPart = String(convo.id || '').trim();
   const handlePart = String(convo.handle || '').trim().replace(/^@/, '').toLowerCase();
   return `${network}:${idPart || (handlePart ? `new:${handlePart}` : '')}`;
 }
 
-async function withBskyChatRefusal(peerHandle, call) {
-  try {
-    return await call();
-  } catch (err) {
-    const friendly = describeBskyChatRefusal(err, peerHandle);
-    if (friendly) throw new Error(friendly, { cause: err });
-    throw err;
-  }
-}
-
 /**
- * Resolve a DM recipient handle, DID, or author object into a normalized conversation descriptor.
+ * Resolve a DM recipient handle or author object into a normalized conversation descriptor.
  */
 export async function resolveDirectConversationTarget(
   recipient,
-  { fediConvos = [], bskyConvos = [], matrixConvos = [] } = {}
+  { fediConvos = [], matrixConvos = [] } = {}
 ) {
   const isObj = Boolean(recipient && typeof recipient === 'object');
-  const rawFull = String(isObj ? (recipient.handle || recipient.did || '') : (recipient || '')).trim();
+  const rawFull = String(isObj ? (recipient.handle || '') : (recipient || '')).trim();
   const rawHandle = rawFull.replace(/^@/, '');
   const explicitProto = isObj ? String(recipient.protocol || recipient.network || '').toLowerCase() : '';
-  const rawDid = isObj ? String(recipient.did || '').trim() : '';
-  if (!rawHandle && !rawDid) return null;
+  if (!rawHandle) return null;
 
-  const authState = authStore.get();
   const looksMatrix = explicitProto === 'matrix' || (!explicitProto && isMatrixHandleOrRoom(rawFull));
   if (looksMatrix) {
     const mx = await getAuthenticatedAccount('matrix');
-    if (!mx) throw new Error('Connect Matrix under Profile → Accounts & Bridges.');
+    if (!mx) throw new Error('Connect Matrix under Settings → Accounts.');
     const resolved = await startOrJoinMatrixTarget({
       homeserverUrl: mx.meta.instanceUrl || mx.meta.serviceUrl,
       ownUserId: mx.meta.userId || mx.meta.acct || '',
@@ -484,61 +435,6 @@ export async function resolveDirectConversationTarget(
     return {
       kind: 'human',
       ...resolved,
-    };
-  }
-  const looksBluesky = explicitProto === 'bluesky'
-    || (
-      !explicitProto
-      && authState.isBlueskyConnected
-      && (rawHandle.startsWith('did:') || (!rawHandle.includes('@') && (rawHandle.includes('.') || !authState.isMastodonConnected)))
-    );
-
-  if (looksBluesky) {
-    const cleanHandle = rawHandle.toLowerCase();
-    const targetDid = rawDid || (rawHandle.startsWith('did:') ? rawHandle : '');
-    const existingBsky = bskyConvos.find((c) => {
-      const peerDidMatch = targetDid && (c.rawConvo?.members || []).some((m) => m.did === targetDid);
-      const peerHandleMatch = cleanHandle && String(c.handle || '').replace(/^@/, '').toLowerCase() === cleanHandle;
-      return Boolean(peerDidMatch || peerHandleMatch);
-    });
-    if (existingBsky) return existingBsky;
-
-    const bsky = await getAuthenticatedAccount('bluesky');
-    if (!bsky) throw new Error('Connect Bluesky under Profile → Accounts & Bridges.');
-    let peerDid = targetDid;
-    let peerDisplay = isObj ? (recipient.displayName || rawHandle) : rawHandle;
-    let peerAvatar = isObj ? (recipient.avatar || '') : '';
-    if (!peerDid) {
-      const prof = await getBskyProfile({
-        serviceUrl: bsky.meta.serviceUrl,
-        accessJwt: bsky.secrets.accessJwt,
-        refreshJwt: bsky.secrets.refreshJwt,
-        onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
-        actor: rawHandle,
-      });
-      peerDid = prof?.did || '';
-      peerDisplay = prof?.displayName || prof?.handle || peerDisplay;
-      peerAvatar = prof?.avatar || peerAvatar;
-    }
-    if (!peerDid) throw new Error(`Could not find Bluesky account @${rawHandle}.`);
-    const res = await withBskyChatRefusal(rawHandle, () => getBskyConvoForMembers({
-      serviceUrl: bsky.meta.serviceUrl,
-      accessJwt: bsky.secrets.accessJwt,
-      refreshJwt: bsky.secrets.refreshJwt,
-      onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
-      members: bsky.meta.did ? [bsky.meta.did, peerDid] : [peerDid],
-    }));
-    const convo = res?.convo;
-    const peer = (convo?.members || []).find((m) => m.did !== bsky.meta.did) || convo?.members?.[0];
-    return {
-      kind: 'human',
-      network: 'bluesky',
-      id: convo?.id || '',
-      displayName: peer?.displayName || peerDisplay || rawHandle,
-      handle: peer?.handle || rawHandle,
-      avatar: peer?.avatar || peerAvatar || '',
-      status: convo?.status || 'accepted',
-      rawConvo: convo || null,
     };
   }
 
@@ -615,11 +511,9 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
   const netPill = doc.createElement('span');
   netPill.className = 'badge-default dm-network-pill';
   const syncNetPill = () => {
-    netPill.textContent = convo?.network === 'bluesky'
-      ? 'Bluesky'
-      : (convo?.network === 'matrix'
-        ? (convo?.encrypted ? 'Matrix · E2EE' : 'Matrix')
-        : 'Fediverse');
+    netPill.textContent = convo?.network === 'matrix'
+      ? (convo?.encrypted ? 'Matrix · E2EE' : 'Matrix')
+      : 'Fediverse';
   };
   syncNetPill();
   headerActions.appendChild(netPill);
@@ -628,7 +522,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
   const streamEl = doc.createElement('div');
   streamEl.className = 'sanctuary-chat-container human-dm-messages';
-  if (convo?.rawConvo || convo?.network === 'bluesky' || convo?.network === 'matrix') {
+  if (convo?.rawConvo || convo?.network === 'matrix') {
     streamEl.appendChild(createLoadingState('Loading messages…', { doc, compact: true }));
   } else {
     const promptEl = doc.createElement('p');
@@ -1319,86 +1213,6 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
       return;
     }
 
-    if (convo.network === 'bluesky') {
-      const bsky = await getAuthenticatedAccount('bluesky');
-      if (!bsky || threadDestroyed) return;
-      const bskyAuth = {
-        serviceUrl: bsky.meta.serviceUrl,
-        accessJwt: bsky.secrets.accessJwt,
-        refreshJwt: bsky.secrets.refreshJwt,
-        onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
-      };
-      const data = await getBskyConvoMessages({
-        ...bskyAuth,
-        convoId: convo.id,
-      });
-      if (threadDestroyed) return;
-      const msgs = [...(data?.messages || [])].reverse();
-      if (msgs.length === 0) {
-        const emptyEl = doc.createElement('p');
-        emptyEl.className = 'empty-state';
-        emptyEl.textContent = `Start a conversation with ${convo.displayName || convo.handle || 'this user'}.`;
-        streamEl.replaceChildren(emptyEl);
-        return;
-      }
-      const membersByDid = new Map();
-      for (const member of convo.rawConvo?.members || []) {
-        if (member?.did) membersByDid.set(member.did, member);
-      }
-      const ownDid = String(bsky.meta?.did || '');
-      streamEl.replaceChildren(
-        ...msgs.map((m) => {
-          const senderDid = String(m.sender?.did || '');
-          const isMe = Boolean(ownDid && senderDid === ownDid);
-          const member = senderDid ? membersByDid.get(senderDid) : null;
-          const senderName = member?.displayName
-            || (isMe ? (bsky.meta?.displayName || bsky.meta?.handle || 'You') : (convo.displayName || convo.handle || 'Peer'));
-          const senderHandle = member?.handle || (isMe ? (bsky.meta?.handle || '') : (convo.handle || ''));
-          const avatarUrl = member?.avatar || (isMe ? (bsky.meta?.avatar || '') : (convo.avatar || ''));
-          const reactions = aggregateBskyMessageReactions(m.reactions, ownDid);
-          return buildDmBubbleRow({
-            isMe,
-            senderName,
-            senderHandle,
-            avatarUrl,
-            text: m.text || '',
-            timestamp: m.sentAt || '',
-            reactions,
-            reactionOptions: DEFAULT_REACTION_EMOJIS,
-            onToggleReaction: m.id
-              ? async (emoji, existing) => {
-                  try {
-                    if (existing?.reactedByMe) {
-                      await removeBskyConvoReaction({
-                        ...bskyAuth,
-                        convoId: convo.id,
-                        messageId: m.id,
-                        value: emoji,
-                      });
-                    } else {
-                      await addBskyConvoReaction({
-                        ...bskyAuth,
-                        convoId: convo.id,
-                        messageId: m.id,
-                        value: emoji,
-                      });
-                    }
-                    await loadMessages();
-                  } catch (err) {
-                    showAlert(
-                      'Reaction Failed',
-                      describeBskyChatRefusal(err, convo.handle) || describeFetchError(err, 'Unable to update reaction.')
-                    );
-                  }
-                }
-              : null,
-          });
-        })
-      );
-      scrollStreamToBottom();
-      return;
-    }
-
     if (convo.rawConvo?.lastStatus) {
       const fedi = await getAuthenticatedAccount('fediverse');
       if (threadDestroyed) return;
@@ -1489,7 +1303,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
   const replyForm = doc.createElement('form');
   replyForm.className = 'sanctuary-input-area human-dm-reply-form';
-  const allowMedia = convo?.network !== 'bluesky';
+  const allowMedia = true;
   let stagedFile = null;
 
   const dmAttachmentBar = doc.createElement('div');
@@ -1662,7 +1476,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     try {
       if (convo.network === 'matrix') {
         const mx = await getAuthenticatedAccount('matrix');
-        if (!mx) throw new Error('Connect Matrix under Profile → Accounts & Bridges.');
+        if (!mx) throw new Error('Connect Matrix under Settings → Accounts.');
         const hs = mx.meta.instanceUrl || mx.meta.serviceUrl;
         const refreshCb = (tok) => updateAccountTokens(mx.meta.id, tok);
         const mxAuth = {
@@ -1865,33 +1679,9 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
           throw sendErr;
         }
         await loadMessages();
-      } else if (convo.network === 'bluesky') {
-        const bsky = await getAuthenticatedAccount('bluesky');
-        if (!bsky) throw new Error('Connect Bluesky under Profile → Accounts & Bridges.');
-        if (convo.status === 'request') {
-          await acceptBskyConvo({
-            serviceUrl: bsky.meta.serviceUrl,
-            accessJwt: bsky.secrets.accessJwt,
-            refreshJwt: bsky.secrets.refreshJwt,
-            onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
-            convoId: convo.id,
-          });
-          convo.status = 'accepted';
-        }
-        await withBskyChatRefusal(convo.handle, () => sendBskyConvoMessage({
-          serviceUrl: bsky.meta.serviceUrl,
-          accessJwt: bsky.secrets.accessJwt,
-          refreshJwt: bsky.secrets.refreshJwt,
-          onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
-          convoId: convo.id,
-          text,
-        }));
-        input.value = '';
-        syncInputState();
-        await loadMessages();
       } else {
         const fedi = await getAuthenticatedAccount('fediverse');
-        if (!fedi) throw new Error('Connect Fediverse under Profile → Accounts & Bridges.');
+        if (!fedi) throw new Error('Connect Fediverse under Settings → Accounts.');
         const uploaded = stagedFile
           ? await uploadMedia({
               instanceUrl: fedi.meta.instanceUrl,
@@ -1961,7 +1751,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     }
   });
 
-  if (convo?.rawConvo || convo?.network === 'bluesky' || convo?.network === 'matrix') {
+  if (convo?.rawConvo || convo?.network === 'matrix') {
     void loadMessages();
   }
 
@@ -1979,8 +1769,8 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 }
 
 /**
- * Messages screen: `Direct` holds human DMs alongside all Programs' chat
- * sessions under `Program Chats`, while `Programs` manages Program entries.
+ * Messages screen: `Direct` holds human DMs, while `Programs` manages Program
+ * entries alongside all Program chat sessions under `Program Chats`.
  */
 export function mountMessagesScreen(containerEl, {
   initialTab = 'direct',
@@ -1995,6 +1785,7 @@ export function mountMessagesScreen(containerEl, {
   onOpenCompose,
   onOpenAccounts,
   onProgramChanged,
+  onTabChange = null,
 } = {}) {
   const doc = globalThis.document;
   containerEl.replaceChildren();
@@ -2005,7 +1796,6 @@ export function mountMessagesScreen(containerEl, {
   let inlineDmHandle = null;
   let selectedDirectKey = activeDirectConvoKey || '';
   let fediConvos = [];
-  let bskyConvos = [];
   let matrixConvos = [];
   let matrixDiscoverableChannels = [];
   let matrixPeerUsers = [];
@@ -2018,7 +1808,6 @@ export function mountMessagesScreen(containerEl, {
   let newDmDraft = '';
   let dmSearchForm = null;
   let dmLoading = false;
-  let bskyLogCursor = '';
   let dmPollInFlight = false;
   let cachedPrograms = [];
   const sessionsByProgram = new Map();
@@ -2035,10 +1824,10 @@ export function mountMessagesScreen(containerEl, {
 
   function hasConnectedDmAccount(authState = authStore.get()) {
     if (!authState) return false;
-    if (authState.isMastodonConnected || authState.isBlueskyConnected || authState.isMatrixConnected) return true;
+    if (authState.isMastodonConnected || authState.isMatrixConnected) return true;
     return Array.isArray(authState.accounts)
       && authState.accounts.some(
-        (a) => a.platform === 'fediverse' || a.platform === 'mastodon' || a.platform === 'bluesky' || a.platform === 'matrix'
+        (a) => a.platform === 'fediverse' || a.platform === 'mastodon' || a.platform === 'matrix'
       );
   }
 
@@ -2110,7 +1899,7 @@ export function mountMessagesScreen(containerEl, {
     activeTab = 'direct';
     destroyInlineDm();
     activeDirectConvo = null;
-    void loadAllProgramSessions();
+    onTabChange?.(activeTab);
     renderView();
   });
 
@@ -2119,6 +1908,8 @@ export function mountMessagesScreen(containerEl, {
     destroyInlineDm();
     activeDirectConvo = null;
     renamingSessionKey = null;
+    onTabChange?.(activeTab);
+    void loadAllProgramSessions();
     renderView();
   });
 
@@ -2155,7 +1946,7 @@ export function mountMessagesScreen(containerEl, {
           meta
         ),
       ]);
-      if (renderOnFinish && activeTab === 'direct' && !activeDirectConvo && !destroyed) renderView();
+      if (renderOnFinish && activeTab === 'programs' && !destroyed) renderView();
       return;
     }
 
@@ -2183,7 +1974,7 @@ export function mountMessagesScreen(containerEl, {
       if (meta.id === activeProgId && data?.active_session && !activeSessId) {
         activeSessId = data.active_session;
       }
-      if (renderOnFinish && activeTab === 'direct' && !activeDirectConvo && !destroyed) renderView();
+      if (renderOnFinish && activeTab === 'programs' && !destroyed) renderView();
     } catch {
       if (destroyed) return;
       sessionsByProgram.set(meta.id, [
@@ -2196,7 +1987,7 @@ export function mountMessagesScreen(containerEl, {
           meta
         ),
       ]);
-      if (renderOnFinish && activeTab === 'direct' && !activeDirectConvo && !destroyed) renderView();
+      if (renderOnFinish && activeTab === 'programs' && !destroyed) renderView();
     }
   }
 
@@ -2208,24 +1999,22 @@ export function mountMessagesScreen(containerEl, {
     }
     if (!Array.isArray(programs) || programs.length === 0) return;
     await Promise.all(programs.map((prog) => loadSessionsForProgram(prog, { renderOnFinish: false })));
-    if (activeTab === 'direct' && !activeDirectConvo && !destroyed) renderView();
+    if (activeTab === 'programs' && !destroyed) renderView();
   }
 
-  async function refreshLists({ silent = false, skipBskyConvos = false } = {}) {
+  async function refreshLists({ silent = false } = {}) {
     if (!silent) dmLoading = true;
     try {
-      let [progsFromStore, fediAuth, bskyAuth, matrixAuth] = await Promise.all([
+      let [progsFromStore, fediAuth, matrixAuth] = await Promise.all([
         getCachedProgramsDirectory().catch(() => []),
         getAuthenticatedAccount('fediverse'),
-        getAuthenticatedAccount('bluesky'),
         getAuthenticatedAccount('matrix'),
       ]);
       if (!matrixAuth && !destroyed) {
         const synced = await syncSocialAccountsWithServer().catch(() => false);
         if (synced && !destroyed) {
-          [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
+          [fediAuth, matrixAuth] = await Promise.all([
             getAuthenticatedAccount('fediverse'),
-            getAuthenticatedAccount('bluesky'),
             getAuthenticatedAccount('matrix'),
           ]);
         }
@@ -2263,54 +2052,6 @@ export function mountMessagesScreen(containerEl, {
         );
       } else {
         fediConvos = [];
-      }
-
-      if (bskyAuth) {
-        if (!skipBskyConvos) {
-          tasks.push(
-            listBskyConvos({
-              serviceUrl: bskyAuth.meta.serviceUrl,
-              accessJwt: bskyAuth.secrets.accessJwt,
-              refreshJwt: bskyAuth.secrets.refreshJwt,
-              onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
-            })
-              .then((data) => {
-                bskyConvos = (data?.convos || []).map((c) => {
-                  const peer = (c.members || []).find((m) => m.did !== bskyAuth.meta.did) || c.members?.[0];
-                  return {
-                    kind: 'human',
-                    network: 'bluesky',
-                    id: c.id,
-                    displayName: peer?.displayName || peer?.handle || 'Bluesky DM',
-                    handle: peer?.handle || '',
-                    avatar: peer?.avatar || '',
-                    snippet: c.lastMessage?.text || '',
-                    unread: (c.unreadCount || 0) > 0,
-                    status: c.status || 'accepted',
-                    rawConvo: c,
-                  };
-                });
-              })
-              .catch(() => {})
-          );
-        }
-        if (!bskyLogCursor) {
-          tasks.push(
-            getBskyConvoLog({
-              serviceUrl: bskyAuth.meta.serviceUrl,
-              accessJwt: bskyAuth.secrets.accessJwt,
-              refreshJwt: bskyAuth.secrets.refreshJwt,
-              onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
-            })
-              .then((res) => {
-                if (res?.cursor) bskyLogCursor = String(res.cursor);
-              })
-              .catch(() => {})
-          );
-        }
-      } else {
-        bskyConvos = [];
-        bskyLogCursor = '';
       }
 
       if (matrixAuth) {
@@ -2435,29 +2176,13 @@ export function mountMessagesScreen(containerEl, {
     if (destroyed || dmPollInFlight || doc.visibilityState === 'hidden') return;
     dmPollInFlight = true;
     try {
-      const [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
+      const [fediAuth, matrixAuth] = await Promise.all([
         getAuthenticatedAccount('fediverse').catch(() => null),
-        getAuthenticatedAccount('bluesky').catch(() => null),
         getAuthenticatedAccount('matrix').catch(() => null),
       ]);
-      if (destroyed || (!fediAuth && !bskyAuth && !matrixAuth)) return;
-      let bskyChanged = Boolean(bskyAuth);
-      if (bskyAuth && bskyLogCursor) {
-        const logRes = await getBskyConvoLog({
-          serviceUrl: bskyAuth.meta.serviceUrl,
-          accessJwt: bskyAuth.secrets.accessJwt,
-          refreshJwt: bskyAuth.secrets.refreshJwt,
-          onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
-          cursor: bskyLogCursor,
-        }).catch(() => null);
-        if (logRes && Array.isArray(logRes.logs)) {
-          if (logRes.cursor) bskyLogCursor = String(logRes.cursor);
-          bskyChanged = logRes.logs.length > 0;
-        }
-      }
-      if (!fediAuth && !bskyChanged && !matrixAuth) return;
-      await refreshLists({ silent: true, skipBskyConvos: Boolean(bskyAuth && !bskyChanged) });
-      if (!destroyed && inlineDmHandle?.refresh && (fediAuth || bskyChanged || matrixAuth)) {
+      if (destroyed || (!fediAuth && !matrixAuth)) return;
+      await refreshLists({ silent: true });
+      if (!destroyed && inlineDmHandle?.refresh && (fediAuth || matrixAuth)) {
         await inlineDmHandle.refresh().catch?.(() => {});
       }
     } finally {
@@ -2787,9 +2512,7 @@ export function mountMessagesScreen(containerEl, {
     const wasUnread = Boolean(convo.unread || (convo.unreadCount && convo.unreadCount > 0));
     convo.unread = false;
     convo.unreadCount = 0;
-    const list = convo.network === 'bluesky'
-      ? bskyConvos
-      : (convo.network === 'matrix' ? matrixConvos : fediConvos);
+    const list = convo.network === 'matrix' ? matrixConvos : fediConvos;
     for (const item of list) {
       if (item.id === convo.id) {
         item.unread = false;
@@ -2798,18 +2521,7 @@ export function mountMessagesScreen(containerEl, {
     }
     if (!wasUnread || !convo.id || convo.network === 'matrix') return;
     try {
-      if (convo.network === 'bluesky') {
-        const bsky = await getAuthenticatedAccount('bluesky');
-        if (bsky?.secrets?.accessJwt) {
-          await updateBskyConvoRead({
-            serviceUrl: bsky.meta.serviceUrl,
-            accessJwt: bsky.secrets.accessJwt,
-            refreshJwt: bsky.secrets.refreshJwt,
-            onSessionRefreshed: (tok) => updateAccountTokens(bsky.meta.id, tok),
-            convoId: convo.id,
-          });
-        }
-      } else if (convo.network === 'fediverse') {
+      if (convo.network === 'fediverse') {
         const fedi = await getAuthenticatedAccount('fediverse');
         if (fedi?.secrets?.accessToken) {
           await markConversationRead({
@@ -2842,7 +2554,6 @@ export function mountMessagesScreen(containerEl, {
   async function startDirectConversation(recipient) {
     const convo = await resolveDirectConversationTarget(recipient, {
       fediConvos,
-      bskyConvos,
       matrixConvos: [...matrixConvos, ...matrixDiscoverableChannels],
     });
     if (!convo || destroyed) return;
@@ -2915,7 +2626,7 @@ export function mountMessagesScreen(containerEl, {
         if (!q) return [];
         const matches = [];
         const seen = new Set();
-        for (const c of [...fediConvos, ...bskyConvos, ...matrixConvos, ...matrixDiscoverableChannels]) {
+        for (const c of [...fediConvos, ...matrixConvos, ...matrixDiscoverableChannels]) {
           if (c?.network === 'matrix' && c.isSpace) continue;
           const rawAcct = String(c?.peerAcct || c?.peerHandle || c?.handle || c?.acct || '');
           const acct = c?.network === 'matrix' ? rawAcct : rawAcct.replace(/^@/, '');
@@ -2964,9 +2675,8 @@ export function mountMessagesScreen(containerEl, {
       fetchRemoteSuggestions: async (rawQ) => {
         const cleanQ = String(rawQ || '').trim().replace(/^[@#]/, '');
         if (!cleanQ) return [];
-        const [fediAuth, bskyAuth, matrixAuth] = await Promise.all([
+        const [fediAuth, matrixAuth] = await Promise.all([
           getAuthenticatedAccount('fediverse').catch(() => null),
-          getAuthenticatedAccount('bluesky').catch(() => null),
           getAuthenticatedAccount('matrix').catch(() => null),
         ]);
         const mxOpts = matrixAuth?.secrets?.accessToken
@@ -2981,7 +2691,7 @@ export function mountMessagesScreen(containerEl, {
             }
           : null;
         const mxOwnUid = matrixAuth?.meta?.userId || matrixAuth?.meta?.acct || '';
-        const [fediRes, bskyRes, mxUsers, mxRooms] = await Promise.all([
+        const [fediRes, mxUsers, mxRooms] = await Promise.all([
           fediAuth?.secrets?.accessToken
             ? searchFediverse({
                 instanceUrl: fediAuth.meta?.instanceUrl,
@@ -2992,16 +2702,6 @@ export function mountMessagesScreen(containerEl, {
                 limit: 4,
               }).catch(() => ({ accounts: [] }))
             : Promise.resolve({ accounts: [] }),
-          bskyAuth?.secrets?.accessJwt
-            ? searchBskyActors({
-                query: cleanQ,
-                limit: 4,
-                serviceUrl: bskyAuth.meta?.serviceUrl,
-                accessJwt: bskyAuth.secrets.accessJwt,
-                refreshJwt: bskyAuth.secrets.refreshJwt,
-                onSessionRefreshed: (tok) => updateAccountTokens(bskyAuth.meta.id, tok),
-              }).catch(() => ({ actors: [] }))
-            : Promise.resolve({ actors: [] }),
           mxOpts
             ? searchMatrixUsers({
                 ...mxOpts,
@@ -3012,7 +2712,6 @@ export function mountMessagesScreen(containerEl, {
             : Promise.resolve([]),
           mxOpts ? searchMatrixRooms({ ...mxOpts, query: cleanQ }).catch((e) => { console.warn('[messages] Matrix room search failed', e); return []; }) : Promise.resolve([]),
         ]);
-        const bskyActors = bskyRes?.actors || [];
         const items = [];
         for (const a of fediRes?.accounts || []) {
           if (!a?.acct) continue;
@@ -3022,17 +2721,6 @@ export function mountMessagesScreen(containerEl, {
             label: a.displayName || a.username || a.acct,
             sublabel: `@${a.acct}`,
             value: a.acct,
-          });
-        }
-        for (const b of bskyActors) {
-          const h = b?.handle || '';
-          if (!h) continue;
-          items.push({
-            kind: 'account',
-            icon: 'account',
-            label: b.displayName || h,
-            sublabel: `@${h}`,
-            value: h,
           });
         }
         for (const m of Array.isArray(mxUsers) ? mxUsers : []) {
@@ -3073,27 +2761,15 @@ export function mountMessagesScreen(containerEl, {
     });
     }
     const placeholderParts = ['@user@instance'];
-    if (authState.isBlueskyConnected) placeholderParts.push('handle.bsky.social');
     if (authState.isMatrixConnected) placeholderParts.push('@user:server', '#channel:server');
     newDmForm.querySelector('input').placeholder = `${authState.isMatrixConnected ? 'Find people or channels: ' : ''}${placeholderParts.join(', ')}`;
     wrap.appendChild(newDmForm);
-
-    const focusRenameEl = appendAllProgramSessionsSection(wrap);
-    if (getProgramsDirectory().length > 0) {
-      const dmHeader = doc.createElement('div');
-      dmHeader.className = 'messages-section-header';
-      const dmLabel = doc.createElement('span');
-      dmLabel.className = 'messages-section-label';
-      dmLabel.textContent = 'Direct Messages';
-      dmHeader.appendChild(dmLabel);
-      wrap.appendChild(dmHeader);
-    }
 
     const rowsHost = doc.createElement('div');
     rowsHost.className = 'messages-rows-list';
     const channelsHost = doc.createElement('div');
     channelsHost.className = 'messages-rows-list';
-    const humanPool = [...fediConvos, ...bskyConvos, ...matrixConvos];
+    const humanPool = [...fediConvos, ...matrixConvos];
     const isChannel = (c) => c.network === 'matrix' && c.isRoom;
     const dmCount = humanPool.filter((c) => !isChannel(c)).length;
 
@@ -3171,7 +2847,7 @@ export function mountMessagesScreen(containerEl, {
         rowsHost.appendChild(
           createOfflineNotice({
             variant: 'info',
-            message: 'Connect Mastodon, Bluesky, or Matrix under Profile → Accounts & Bridges.',
+            message: 'Connect ActivityPub or Matrix under Settings → Accounts.',
             actionLabel: 'Accounts',
             onAction: () => onOpenAccounts?.(),
           })
@@ -3197,11 +2873,6 @@ export function mountMessagesScreen(containerEl, {
       wrap.append(chHeader, channelsHost);
     }
     bodyHost.appendChild(wrap);
-
-    if (focusRenameEl) {
-      focusRenameEl.focus?.();
-      focusRenameEl.select?.();
-    }
   }
 
   function renderProgramsTab() {
@@ -3257,7 +2928,7 @@ export function mountMessagesScreen(containerEl, {
             activeProgId = hostId;
             newChatProgId = hostId;
             activeSessId = res.session_id;
-            activeTab = 'direct';
+            activeTab = 'programs';
             onSwitchProgram?.(hostId, res.session_id);
             await loadAllProgramSessions();
             renderView();
@@ -3453,7 +3124,13 @@ export function mountMessagesScreen(containerEl, {
     }
 
     wrap.appendChild(rosterHost);
+    const focusRenameEl = appendAllProgramSessionsSection(wrap);
     bodyHost.appendChild(wrap);
+
+    if (focusRenameEl) {
+      focusRenameEl.focus?.();
+      focusRenameEl.select?.();
+    }
   }
 
   function renderView() {
@@ -3487,7 +3164,7 @@ export function mountMessagesScreen(containerEl, {
     const sig = `${connState.mode}:${(connState.programs || []).map((p) => p.id).join(',')}`;
     if (sig !== prevProgSig) {
       prevProgSig = sig;
-      if (activeTab === 'direct') void loadAllProgramSessions();
+      if (activeTab === 'programs') void loadAllProgramSessions();
     }
     // The 4s health poll rewrites lastCheckedAt every tick; only re-render on displayed changes.
     const nextConnSig = connSig(connState);
@@ -3497,7 +3174,7 @@ export function mountMessagesScreen(containerEl, {
   });
 
   const buildAuthSig = (s) =>
-    `${Boolean(s?.hydrated)}:${Boolean(s?.vaultLocked)}:${s?.activeFediverseId || ''}:${s?.activeBlueskyId || ''}:${s?.activeMatrixId || ''}:${(s?.accounts || []).map((a) => a.id).join(',')}`;
+    `${Boolean(s?.hydrated)}:${Boolean(s?.vaultLocked)}:${s?.activeFediverseId || ''}:${s?.activeMatrixId || ''}:${(s?.accounts || []).map((a) => a.id).join(',')}`;
   let prevAuthSig = buildAuthSig(authStore.get());
   const unsubAuth = authStore.subscribe((authState) => {
     if (destroyed) return;
@@ -3512,7 +3189,7 @@ export function mountMessagesScreen(containerEl, {
 
   let prevSessSig = '';
   const unsubSession = sessionStore.subscribe((sessState) => {
-    if (destroyed || activeTab !== 'direct' || activeDirectConvo || renamingSessionKey) return;
+    if (destroyed || activeTab !== 'programs' || renamingSessionKey) return;
     let progChanged = false;
     if (sessState.activeProgramId && sessState.activeProgramId !== activeProgId) {
       activeProgId = sessState.activeProgramId;
@@ -3549,7 +3226,7 @@ export function mountMessagesScreen(containerEl, {
     renderView();
   });
 
-  if (activeTab === 'direct' && connectionStore.get().programs?.length > 0) {
+  if (activeTab === 'programs' && connectionStore.get().programs?.length > 0) {
     void loadAllProgramSessions();
   }
   void refreshLists();
@@ -3576,7 +3253,8 @@ export function mountMessagesScreen(containerEl, {
       destroyInlineDm();
       activeDirectConvo = null;
       renamingSessionKey = null;
-      if (activeTab === 'direct') void loadAllProgramSessions();
+      onTabChange?.(activeTab);
+      if (activeTab === 'programs') void loadAllProgramSessions();
       renderView();
     },
     setSelectedDirectConvo(convoOrNull) {

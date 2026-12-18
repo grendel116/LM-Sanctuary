@@ -119,7 +119,6 @@ export function buildItemSignalText(item) {
     item._meta?.linkCard?.title || item.linkCard?.title || '',
     item._meta?.linkCard?.description || item.linkCard?.description || '',
     item._meta?.quotePost?.text || item.quotePost?.text || '',
-    item._meta?.threads?.topicTag || '',
   ];
   for (const att of (Array.isArray(item.attachments) ? item.attachments : [])) {
     if (att?.alt_text) parts.push(att.alt_text);
@@ -155,11 +154,7 @@ function getLinkDomains(item) {
 export function hasPostExternalLink(item) {
   if (!item || typeof item !== 'object') return false;
   if (item._meta?.linkCard?.url || item.linkCard?.url) return true;
-  if (/https?:\/\/\S+/i.test(String(item.content_text || item.text || ''))) return true;
-  const facets = Array.isArray(item._meta?.bluesky?.facets) ? item._meta.bluesky.facets : [];
-  return facets.some(
-    (f) => Array.isArray(f?.features) && f.features.some((ft) => ft?.$type === 'app.bsky.richtext.facet#link' && ft?.uri)
-  );
+  return /https?:\/\/\S+/i.test(String(item.content_text || item.text || ''));
 }
 
 function isVisualAttachment(att) {
@@ -304,10 +299,6 @@ export function normalizeRankingManifest(raw) {
     blurLabels = { ...ds.blurLabels };
   }
 
-  const blockedSelf = Array.isArray(rs.jetstreamBlockedSelfLabels)
-    ? [...new Set(rs.jetstreamBlockedSelfLabels.map((l) => String(l || '').trim().toLowerCase()).filter(Boolean))]
-    : [...ds.jetstreamBlockedSelfLabels];
-
   return {
     version: Number(src.version) === 1 ? 1 : 1,
     name: typeof src.name === 'string' && src.name.trim() ? src.name.trim().slice(0, 80) : DEFAULT_RANKING_MANIFEST.name,
@@ -352,7 +343,6 @@ export function normalizeRankingManifest(raw) {
       respectAuthorSensitiveFlag: rs.respectAuthorSensitiveFlag !== false,
       blurLabels,
       keywordRegex: typeof rs.keywordRegex === 'string' ? rs.keywordRegex : ds.keywordRegex,
-      jetstreamBlockedSelfLabels: blockedSelf,
     },
   };
 }
@@ -484,15 +474,6 @@ export function scoreMatureSignal(item, rawManifest = null) {
     ? compileManifestRegex(triggers.keywordRegex, MATURE_STRONG_RE)
     : MATURE_STRONG_RE;
 
-  const bskyLabels = Array.isArray(item?._meta?.bluesky?.labels) ? item._meta.bluesky.labels : [];
-  if (
-    bskyLabels.some((l) => {
-      const k = String(l).toLowerCase();
-      return labelMap ? Object.prototype.hasOwnProperty.call(labelMap, k) : MATURE_LABELS.has(k);
-    })
-  ) {
-    score = Math.max(score, 1);
-  }
   const mastoSensitive = respectSensitive && Boolean(item?._meta?.mastodon?.sensitive);
   const spoilerText = String(item?._meta?.mastodon?.spoilerText || item?.spoilerText || '');
   if (mastoSensitive) {
@@ -581,7 +562,7 @@ export function resolvePoleCoordinates(item, semEntry = null, rawManifest = null
 const TASTE_STOPWORDS = new Set([
   'about', 'after', 'again', 'against', 'almost', 'alone', 'along', 'already', 'also',
   'although', 'always', 'among', 'another', 'around', 'because', 'before', 'being',
-  'below', 'between', 'both', 'bsky', 'could', 'didn', 'does', 'doesn', 'doing',
+  'below', 'between', 'both', 'could', 'didn', 'does', 'doesn', 'doing',
   'during', 'each', 'else', 'even', 'every', 'everyone', 'first', 'from', 'good',
   'great', 'have', 'here', 'hers', 'herself', 'himself', 'http', 'https', 'into',
   'just', 'know', 'like', 'make', 'many', 'mastodon', 'more', 'most', 'much', 'must',
@@ -688,19 +669,13 @@ function parseTimestampMs(item) {
 }
 
 function isItemRepost(item) {
-  return Boolean(
-    item?._meta?.mastodon?.rebloggedBy ||
-    item?._meta?.bluesky?.rebloggedBy ||
-    item?._meta?.threads?.isRepost
-  );
+  return Boolean(item?._meta?.mastodon?.rebloggedBy);
 }
 
 function isViewerAlreadyInteracted(item) {
   return Boolean(
     item?._meta?.mastodon?.favourited ||
-    item?._meta?.mastodon?.reblogged ||
-    item?._meta?.bluesky?.likeUri ||
-    item?._meta?.bluesky?.repostUri
+    item?._meta?.mastodon?.reblogged
   );
 }
 
@@ -724,7 +699,6 @@ export function getCanonicalBoosterKey(item) {
   const proto = item.protocol || 'mastodon';
   const booster =
     item._meta?.mastodon?.rebloggedBy
-    || item._meta?.bluesky?.rebloggedBy
     || (Array.isArray(item._meta?.boosters) ? item._meta.boosters[0] : null);
   const raw = booster?.handle || booster?.acct || booster?.id || booster?.did || item._meta?.endorsedBy || '';
   if (!raw) return '';

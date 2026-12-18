@@ -1,8 +1,9 @@
 import { createOfflineNotice } from '#shell/components/OfflineNotice.js';
-import { getPostActionCapabilities, PROTOCOL_LOGO_SVGS } from '#fediverse/components/PostCard.js';
+import { getPostActionCapabilities } from '#fediverse/components/PostCard.js';
 import { attachPullToRefresh } from '#shell/components/PullToRefresh.js';
 import { showAlert, showConfirm } from '#shell/components/SanctuaryDialog.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
+import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
 import { DEFAULT_AVATAR_DATA_URI } from '#shell/constants/avatars.js';
 import {
   hideReplyUnified,
@@ -50,12 +51,14 @@ const VERB_LABELS = {
   follow: 'followed you',
   poll: 'ended a poll',
   status: 'posted',
+  email: 'sent you an email',
+  message: 'sent you a message',
 };
 
 const PROTO_DISPLAY = {
   mastodon: 'Mastodon',
-  bluesky: 'Bluesky',
-  threads: 'Threads',
+  email: 'Email',
+  matrix: 'Matrix',
 };
 
 let popoverIdSeq = 1;
@@ -78,7 +81,7 @@ function formatRelativeShort(dateStr) {
 function formatBreakdownTitle(breakdown) {
   if (!breakdown || typeof breakdown !== 'object') return '';
   const lines = [];
-  for (const proto of ['mastodon', 'bluesky', 'threads']) {
+  for (const proto of ['mastodon']) {
     const vals = breakdown[proto];
     if (!vals) continue;
     lines.push(
@@ -90,7 +93,7 @@ function formatBreakdownTitle(breakdown) {
 
 function formatPlatformTotalTitle(totals, field) {
   const parts = [];
-  for (const proto of ['mastodon', 'bluesky', 'threads']) {
+  for (const proto of ['mastodon']) {
     const val = Number(totals?.byPlatform?.[proto]?.[field] || 0);
     if (val > 0) parts.push(`${PROTO_DISPLAY[proto]}: ${val}`);
   }
@@ -139,8 +142,8 @@ function positionPopoverNearTrigger(panelEl, triggerEl) {
 }
 
 /**
- * Activity view: grouped chronological notifications across Mastodon, Bluesky, and Threads
- * with cross-platform engagement totals and per-item/bulk deletion.
+ * Activity view: grouped chronological Mastodon notifications
+ * with engagement totals and per-item/bulk deletion.
  */
 export function mountActivityScreen(containerEl, {
   onOpenPostThread,
@@ -227,12 +230,12 @@ export function mountActivityScreen(containerEl, {
     const accounts = authStore.get().accounts || [];
     const state = activityStore.get();
 
-    if (accounts.length === 0) {
+    if (accounts.length === 0 && state.items.length === 0) {
       clearAllBtn.hidden = true;
       totalsBarEl.hidden = true;
       const notice = createOfflineNotice({
         variant: 'info',
-        message: 'Connect Mastodon under Profile → Accounts & Bridges to view notifications.',
+        message: 'Connect Mastodon or Email under Settings → Accounts to view notifications.',
         actionLabel: 'Accounts',
         onAction: () => onOpenAccounts?.(),
       });
@@ -273,6 +276,9 @@ export function mountActivityScreen(containerEl, {
       { id: 'like', label: `♥ ${totals.likes}`, aria: `${totals.likes} total likes`, title: formatPlatformTotalTitle(totals, 'likes') || 'Likes' },
       { id: 'repost', label: `↻ ${totals.reposts}`, aria: `${totals.reposts} total reposts`, title: formatPlatformTotalTitle(totals, 'reposts') || 'Reposts' },
     ];
+    if (totals.mail > 0) {
+      filters.push({ id: 'mail', label: `Mail (${totals.mail})`, title: 'New email alerts' });
+    }
     if (totals.follows > 0) {
       filters.push({ id: 'follow', label: `Follows (${totals.follows})`, title: 'Follows' });
     }
@@ -308,6 +314,7 @@ export function mountActivityScreen(containerEl, {
       if (activeFilter === 'like') return g.kind === 'like';
       if (activeFilter === 'repost') return g.kind === 'repost';
       if (activeFilter === 'comment') return g.kind === 'reply' || g.kind === 'mention' || g.kind === 'quote';
+      if (activeFilter === 'mail') return g.kind === 'email';
       if (activeFilter === 'follow') return g.kind === 'follow';
       return true;
     });
@@ -324,8 +331,7 @@ export function mountActivityScreen(containerEl, {
   }
 
   function canFollowPerson(person, protocol, authState) {
-    return Boolean(person?.id) && ((protocol === 'mastodon' && authState.isMastodonConnected)
-      || (protocol === 'bluesky' && authState.isBlueskyConnected));
+    return Boolean(person?.id) && protocol === 'mastodon' && authState.isMastodonConnected;
   }
 
   function buildFollowButton(person, protocol) {
@@ -414,7 +420,7 @@ export function mountActivityScreen(containerEl, {
     if (group.isSyntheticOnly) {
       const synSpan = doc.createElement('span');
       synSpan.className = 'activity-synthetic-actor';
-      synSpan.textContent = actor.name || `${group.totalActorCount} people on Threads`;
+      synSpan.textContent = actor.name || `${group.totalActorCount} people`;
       headline.appendChild(synSpan);
     } else {
       const actorBtn = doc.createElement('button');
@@ -469,6 +475,34 @@ export function mountActivityScreen(containerEl, {
     mainCol.appendChild(headline);
 
     const openThread = () => {
+      const nm = primaryItem?._meta?.notification || {};
+      if (group.kind === 'email' || primaryItem?.protocol === 'email') {
+        void dispatchIntent('messages.openThread', {
+          protocol: 'email',
+          threadId: nm.threadId || '',
+          folder: nm.folder || 'INBOX',
+        });
+        return;
+      }
+      if (primaryItem?.protocol === 'matrix') {
+        void dispatchIntent('messages.openThread', {
+          protocol: 'matrix',
+          roomId: nm.roomId || '',
+          handle: actor?.handle || '',
+        });
+        return;
+      }
+      if (primaryItem?._meta?.mastodon?.visibility === 'direct') {
+        void dispatchIntent('messages.openThread', {
+          protocol: 'fediverse',
+          recipient: {
+            protocol: 'mastodon',
+            handle: actor?.handle || '',
+            displayName: actor?.name || actor?.handle || '',
+          },
+        });
+        return;
+      }
       if (targetItem && group.kind !== 'follow') {
         onOpenPostThread?.(targetItem);
       }
@@ -507,9 +541,7 @@ export function mountActivityScreen(containerEl, {
       }
       const peopleSummary = doc.createElement('summary');
       peopleSummary.className = 'activity-actors-summary';
-      peopleSummary.textContent = group.aggregateExtraCount > 0
-        ? `People (${group.actors.length} + ${group.aggregateExtraCount} on Threads)`
-        : `People (${group.actors.length})`;
+      peopleSummary.textContent = `People (${group.actors.length})`;
       const peopleList = doc.createElement('div');
       peopleList.className = 'activity-actors-list';
       for (const a of group.actors.slice(0, 12)) {
@@ -555,36 +587,6 @@ export function mountActivityScreen(containerEl, {
       const bdTitle = formatBreakdownTitle(group.metricsBreakdown);
       if (bdTitle) metricsRow.title = bdTitle;
       subFooter.appendChild(metricsRow);
-
-      if (group.metricsBreakdown && typeof group.metricsBreakdown === 'object') {
-        const bdEntries = ['mastodon', 'bluesky', 'threads']
-          .filter((p) => group.metricsBreakdown[p] && typeof group.metricsBreakdown[p] === 'object')
-          .map((p) => ({
-            proto: p,
-            total: Number(group.metricsBreakdown[p].likes || 0)
-              + Number(group.metricsBreakdown[p].reposts || 0)
-              + Number(group.metricsBreakdown[p].replies || 0),
-          }))
-          .filter((e) => e.total > 0);
-        if (bdEntries.length >= 2) {
-          const bdStrip = doc.createElement('span');
-          bdStrip.className = 'post-network-resonance activity-network-resonance';
-          for (const e of bdEntries) {
-            const chip = doc.createElement('span');
-            chip.className = `post-resonance-chip post-resonance-chip--${e.proto}`;
-            const ic = doc.createElement('span');
-            ic.className = 'post-resonance-icon';
-            ic.setAttribute('aria-hidden', 'true');
-            ic.innerHTML = PROTOCOL_LOGO_SVGS[e.proto] || '';
-            const cnt = doc.createElement('span');
-            cnt.className = 'post-resonance-count';
-            cnt.textContent = String(e.total);
-            chip.append(ic, cnt);
-            bdStrip.appendChild(chip);
-          }
-          subFooter.appendChild(bdStrip);
-        }
-      }
     }
 
     const replyCap = getPostActionCapabilities(primaryItem, authState).reply;
@@ -716,16 +718,13 @@ export function mountActivityScreen(containerEl, {
           });
         });
         addPanelBtn(`Block ${displayTarget}`, () => {
-          const replyPid = proto === 'threads' && group.kind === 'reply' ? (primaryItem?._meta?.threads?.postId || '') : '';
-          const hideNote = replyPid ? ' and hide their comment on Threads' : '';
-          showConfirm('Block Account', `Block ${displayTarget}${hideNote}?`, async () => {
+          showConfirm('Block Account', `Block ${displayTarget}?`, async () => {
             try {
               const res = await toggleBlockAuthor(actor.id || cleanH, false, {
                 protocol: proto,
                 acct: cleanH,
                 displayName: actor.name || cleanH,
                 instanceUrl: primaryItem?._meta?.mastodon?.instanceUrl || '',
-                replyPostId: replyPid,
               });
               removeActivityByActor(actor, proto);
               await dismissActivityGroup(group);
@@ -802,13 +801,9 @@ export function mountActivityScreen(containerEl, {
       if (resetNew) {
         void resetActivityVisitCutoff();
       }
-      const [fedi, bsky, thr] = await Promise.all([
-        getAuthenticatedAccount('fediverse'),
-        getAuthenticatedAccount('bluesky'),
-        getAuthenticatedAccount('threads'),
-      ]);
+      const fedi = await getAuthenticatedAccount('fediverse');
       if (destroyed || epoch !== requestEpoch) return;
-      if (!fedi && !bsky && !thr && (authStore.get().accounts || []).length === 0) {
+      if (!fedi && (authStore.get().accounts || []).length === 0) {
         renderFromStore();
         return;
       }
@@ -842,7 +837,7 @@ export function mountActivityScreen(containerEl, {
   const unsubActivity = activityStore.subscribe(() => renderFromStore());
 
   const buildAuthSig = (s) =>
-    `${Boolean(s?.hydrated)}:${Boolean(s?.vaultLocked)}:${s?.activeFediverseId || ''}:${s?.activeBlueskyId || ''}:${s?.activeThreadsId || ''}:${(s?.accounts || []).map((a) => a.id).join(',')}`;
+    `${Boolean(s?.hydrated)}:${Boolean(s?.vaultLocked)}:${s?.activeFediverseId || ''}:${(s?.accounts || []).map((a) => a.id).join(',')}`;
   let prevAuthSig = buildAuthSig(authStore.get());
   const unsubAuth = authStore.subscribe((authState) => {
     if (destroyed) return;

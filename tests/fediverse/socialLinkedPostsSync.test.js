@@ -40,26 +40,31 @@ test('linked-post sync merges local and server mappings and imports remote-only 
     canonicalId: 'mastodon:shared',
     mastodonStatusId: 'shared',
     mastodonInstance: 'https://mastodon.social',
-    threadsPostId: 'threads-shared',
+    formId: 'core:local_form',
     updatedAt: 2,
   };
   const remoteRecord = {
     canonicalId: 'mastodon:shared',
     mastodonStatusId: 'shared',
     mastodonInstance: 'https://mastodon.social',
-    blueskyUri: 'at://did:plc:user/app.bsky.feed.post/shared',
-    blueskyCid: 'shared-cid',
+    chatThreadId: 'thread_shared',
+    mediaHash: 'hash_shared',
+    blueskyUri: 'at://did:plc:user/app.bsky.feed.post/legacy',
+    blueskyCid: 'legacy-cid',
+    threadsPostId: 'legacy-threads-id',
     updatedAt: 1,
   };
   const remoteOnly = {
     canonicalId: 'mastodon:remote',
     mastodonStatusId: 'remote',
-    blueskyUri: 'at://did:plc:user/app.bsky.feed.post/remote',
+    chatThreadId: 'thread_remote',
+    mediaHash: 'hash_remote',
   };
   const localOnly = {
     canonicalId: 'mastodon:local',
     mastodonStatusId: 'local',
-    threadsPostId: 'threads-local',
+    chatThreadId: 'thread_local',
+    mediaHash: 'hash_local',
   };
   let serverRecords = [remoteRecord, remoteOnly];
   const originalFetch = globalThis.fetch;
@@ -94,10 +99,14 @@ test('linked-post sync merges local and server mappings and imports remote-only 
     assert.equal(await syncLinkedPostsWithSanctuary(), true);
 
     const merged = await findLocalLinkedPost(localRecord.canonicalId);
-    assert.equal(merged.blueskyUri, remoteRecord.blueskyUri);
-    assert.equal(merged.threadsPostId, localRecord.threadsPostId);
+    assert.equal(merged.chatThreadId, remoteRecord.chatThreadId);
+    assert.equal(merged.mediaHash, remoteRecord.mediaHash);
+    assert.equal(merged.formId, localRecord.formId);
+    assert.equal(merged.blueskyUri, undefined);
+    assert.equal(merged.blueskyCid, undefined);
+    assert.equal(merged.threadsPostId, undefined);
     assert.ok(serverRecords.some((record) => record.canonicalId === localOnly.canonicalId));
-    assert.equal((await findLocalLinkedPost(remoteOnly.canonicalId)).blueskyUri, remoteOnly.blueskyUri);
+    assert.equal((await findLocalLinkedPost(remoteOnly.canonicalId)).chatThreadId, remoteOnly.chatThreadId);
   } finally {
     globalThis.fetch = originalFetch;
     resetConnectionStoreForTests();

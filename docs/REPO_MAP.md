@@ -121,7 +121,7 @@ data/
 ├── vault/                              # ENCRYPTED SECRETS, CREDENTIALS & UNIFIED ARCHIVE DB
 │   ├── sanctuary.kdbx                  # KeePassXC-compatible master password vault
 │   ├── archive.sqlite3                   # Encrypted Universal Archive SQLite store (+ archive_maps/)
-│   ├── accounts.sqlite3                # Encrypted Fediverse/Bluesky/Threads/Matrix credentials, drafts & links
+│   ├── accounts.sqlite3                # Encrypted Fediverse/Matrix credentials, drafts & links
 │   └── social_vault.key                # DPAPI / chmod-600 key wrapper
 ├── sanctuary/                          # DURABLE SANCTUARY PROGRAMS, MEDIA & USER STATE
 │   ├── .gitkeep

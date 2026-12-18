@@ -32,17 +32,6 @@ function buildCompositeSignal(callerSignal, timeoutMs) {
   return { signal: AbortSignal.any(signals), cleanup };
 }
 
-const THREADS_REFRESH_TOO_SOON_MSG =
-  '60-day tokens must be at least 24 hours old before refreshing.';
-
-function appendKnownSubcodeHint(detail, subcode) {
-  const clean = String(detail || '').trim();
-  if (Number(subcode) === 5258005 && !/24\s*hours/i.test(clean)) {
-    return clean ? `${clean} ${THREADS_REFRESH_TOO_SOON_MSG}` : THREADS_REFRESH_TOO_SOON_MSG;
-  }
-  return clean;
-}
-
 function extractJsonStringField(rawJson, key) {
   const re = new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 'i');
   const match = re.exec(rawJson);
@@ -72,13 +61,11 @@ export function formatApiErrorMessage(raw, fallback = '') {
 
   const tail = txt.slice(jsonIdx).trim();
   let detail = '';
-  let subcode = 0;
 
   try {
     const parsed = JSON.parse(tail);
     if (parsed && typeof parsed === 'object') {
       const errObj = parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
-      subcode = Number(errObj?.error_subcode ?? errObj?.subcode ?? 0);
       detail = String(
         errObj?.error_user_msg
         || errObj?.message
@@ -91,11 +78,9 @@ export function formatApiErrorMessage(raw, fallback = '') {
     detail = extractJsonStringField(tail, 'error_user_msg')
       || extractJsonStringField(tail, 'message')
       || extractJsonStringField(tail, 'error_description');
-    const subMatch = /"error_subcode"\s*:\s*(\d+)/i.exec(tail);
-    if (subMatch) subcode = Number(subMatch[1]);
   }
 
-  detail = appendKnownSubcodeHint(detail, subcode);
+  detail = String(detail || '').trim();
   if (!detail) return txt;
 
   const prefix = txt.slice(0, jsonIdx).trim().replace(/:$/, '').trim();
@@ -108,10 +93,7 @@ function extractErrorMessage(body, status) {
       return formatApiErrorMessage(body.error, `HTTP ${status}`);
     }
     if (body.error && typeof body.error === 'object') {
-      const detail = appendKnownSubcodeHint(
-        body.error.error_user_msg || body.error.message || '',
-        body.error.error_subcode
-      );
+      const detail = String(body.error.error_user_msg || body.error.message || '').trim();
       if (detail) return detail;
     }
     if (typeof body.message === 'string' && body.message) {

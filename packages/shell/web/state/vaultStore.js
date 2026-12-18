@@ -8,6 +8,10 @@ function createInitialVaultState() {
     vaultLocked: false,
     unlockedAt: 0,
     status: null,
+    authStatus: null,
+    vaultId: '',
+    primaryEmail: '',
+    displayName: '',
   };
 }
 
@@ -87,11 +91,24 @@ export async function notifyShellVaultUnlocked(detail = {}) {
 
 export function setVaultStatusSnapshot(status) {
   if (!status || typeof status !== 'object') return;
-  const locked = Boolean(status.configured && !status.unlocked && status.vault_mode === 'keepassxc');
-  vaultStore.set({
+  const initialized = Boolean(status.initialized ?? status.configured);
+  const unlocked = Boolean(status.database_unlocked ?? status.unlocked);
+  const mode = status.vault_mode ?? status.vaultMode ?? '';
+  const locked = Boolean(initialized && !unlocked && (!mode || mode === 'keepassxc'));
+  const patch = {
     status,
     vaultLocked: locked,
-  });
+  };
+  if (typeof status.signedIn === 'boolean' || 'vaultIdHint' in status || 'emailHint' in status || 'identity' in status) {
+    patch.authStatus = status;
+    const vaultId = String(status.identity?.vaultId || status.vaultIdHint || '').trim();
+    const identityEmail = String(status.identity?.email || status.emailHint || '').trim();
+    const identityName = String(status.identity?.displayName || status.displayNameHint || '').trim();
+    if (vaultId) patch.vaultId = vaultId;
+    if (identityEmail) patch.primaryEmail = identityEmail;
+    if (identityName) patch.displayName = identityName;
+  }
+  vaultStore.set(patch);
 }
 
 export function resetVaultStoreForTests() {

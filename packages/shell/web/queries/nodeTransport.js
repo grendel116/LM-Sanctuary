@@ -82,6 +82,38 @@ export async function requestSocialBridge(path, payload, { timeoutMs = 8000 } = 
   }
 }
 
+// Unified Email-First Auth & Auto-Vault endpoints (owned by Shell Kernel)
+
+export function fetchAuthStatus(opts = {}) {
+  return requestNode('/api/auth/status', { background: true, timeoutMs: 5000, ...opts });
+}
+
+export function signInWithEmail(payload = {}, opts = {}) {
+  return requestNode('/api/auth/signin', {
+    method: 'POST',
+    json: payload,
+    timeoutMs: 30000,
+    ...opts,
+  });
+}
+
+export function signUpWithEmail(payload = {}, opts = {}) {
+  return requestNode('/api/auth/signup', {
+    method: 'POST',
+    json: payload,
+    timeoutMs: 30000,
+    ...opts,
+  });
+}
+
+export function signOutSanctuary(opts = {}) {
+  return requestNode('/api/auth/signout', {
+    method: 'POST',
+    timeoutMs: 8000,
+    ...opts,
+  });
+}
+
 // In-app KDBX 4.0 credential vault & KeePassXC-protocol endpoints (owned by Shell Kernel)
 
 export function fetchKeePassXCStatus(opts = {}) {

@@ -1,4 +1,3 @@
-import { bskyPdsFromDidDoc } from '#shell/constants/endpoints.js';
 import {
   deleteSanctuarySocialAccount,
   fetchSanctuarySocialAccounts,
@@ -96,15 +95,13 @@ async function loadAccountSecrets(accountId) {
 
 function computeConnectionFlags(accounts = []) {
   const isMastodonConnected = accounts.some((a) => a.platform === 'fediverse' || a.platform === 'mastodon');
-  const isBlueskyConnected = accounts.some((a) => a.platform === 'bluesky');
-  const isThreadsConnected = accounts.some((a) => a.platform === 'threads');
   const isMatrixConnected = accounts.some((a) => a.platform === 'matrix');
+  const isEmailConnected = accounts.some((a) => a.platform === 'email');
   return {
     isMastodonConnected,
-    isBlueskyConnected,
-    isThreadsConnected,
     isMatrixConnected,
-    tightestCharLimit: isBlueskyConnected ? 300 : 500,
+    isEmailConnected,
+    tightestCharLimit: 500,
   };
 }
 
@@ -112,13 +109,11 @@ function createInitialAuthState() {
   return {
     accounts: [],
     activeFediverseId: null,
-    activeBlueskyId: null,
-    activeThreadsId: null,
     activeMatrixId: null,
+    activeEmailId: null,
     isMastodonConnected: false,
-    isBlueskyConnected: false,
-    isThreadsConnected: false,
     isMatrixConnected: false,
+    isEmailConnected: false,
     tightestCharLimit: 500,
     retryQueue: [],
     publicMediaBaseUrl: '',
@@ -133,12 +128,16 @@ function normalizePlatformKey(platform) {
   return platform === 'mastodon' ? 'fediverse' : platform;
 }
 
+function isLegacyRemovedPlatform(platform) {
+  const clean = String(platform || '').trim().toLowerCase();
+  return clean === 'threads' || clean === 'bluesky';
+}
+
 function activeFieldForPlatform(platform) {
   const norm = normalizePlatformKey(platform);
   if (norm === 'fediverse') return 'activeFediverseId';
-  if (norm === 'bluesky') return 'activeBlueskyId';
-  if (norm === 'threads') return 'activeThreadsId';
   if (norm === 'matrix') return 'activeMatrixId';
+  if (norm === 'email') return 'activeEmailId';
   throw new TypeError(`Unsupported social platform: ${platform}`);
 }
 
@@ -147,9 +146,8 @@ async function persistAuthMetadata() {
   await kvSet(ACCOUNTS_META_KV_KEY, s.accounts);
   await kvSet(ACTIVE_ACCOUNTS_KV_KEY, {
     activeFediverseId: s.activeFediverseId,
-    activeBlueskyId: s.activeBlueskyId,
-    activeThreadsId: s.activeThreadsId,
     activeMatrixId: s.activeMatrixId,
+    activeEmailId: s.activeEmailId,
   });
 }
 
@@ -245,9 +243,11 @@ export async function syncSocialAccountsWithServer() {
 
     const response = await requestServerVault('GET', '', undefined, { allowOffline: true });
     if (!response) return false;
-    const remoteAccounts = Array.isArray(response?.accounts) ? response.accounts : [];
+    const remoteAccounts = (Array.isArray(response?.accounts) ? response.accounts : [])
+      .filter((account) => !isLegacyRemovedPlatform(account?.meta?.platform));
     const remoteById = new Map(remoteAccounts.map((account) => [account?.meta?.id, account]));
-    const localAccounts = authStore.get().accounts || [];
+    const localAccounts = (authStore.get().accounts || [])
+      .filter((account) => !isLegacyRemovedPlatform(account?.platform));
     const localIds = new Set(localAccounts.map((account) => account.id));
 
     for (const localMeta of localAccounts) {
@@ -315,7 +315,9 @@ export async function hydrateAuthStore() {
     kvGet(ACTIVE_ACCOUNTS_KV_KEY, {}),
     kvGet(PUBLIC_MEDIA_BASE_KV_KEY, ''),
   ]);
-  const normalizedAccounts = Array.isArray(accounts) ? accounts : [];
+  const rawAccounts = Array.isArray(accounts) ? accounts : [];
+  const legacyRemoved = rawAccounts.filter((acc) => isLegacyRemovedPlatform(acc?.platform));
+  const normalizedAccounts = rawAccounts.filter((acc) => !isLegacyRemovedPlatform(acc?.platform));
   const pickValidActive = (platform, storedId) => {
     const matches = normalizedAccounts.filter((acc) => normalizePlatformKey(acc.platform) === platform);
     if (storedId && matches.some((acc) => acc.id === storedId)) {
@@ -327,13 +329,21 @@ export async function hydrateAuthStore() {
   authStore.set({
     accounts: normalizedAccounts,
     activeFediverseId: pickValidActive('fediverse', activeMap?.activeFediverseId),
-    activeBlueskyId: pickValidActive('bluesky', activeMap?.activeBlueskyId),
-    activeThreadsId: pickValidActive('threads', activeMap?.activeThreadsId),
     activeMatrixId: pickValidActive('matrix', activeMap?.activeMatrixId),
+    activeEmailId: pickValidActive('email', activeMap?.activeEmailId),
     ...computeConnectionFlags(normalizedAccounts),
     publicMediaBaseUrl: typeof publicMediaBaseUrl === 'string' ? publicMediaBaseUrl : '',
     hydrated: true,
   });
+  if (legacyRemoved.length > 0 || (activeMap && ('activeThreadsId' in activeMap || 'activeBlueskyId' in activeMap))) {
+    for (const acc of legacyRemoved) {
+      if (acc?.id) {
+        serverSyncedSecrets.delete(String(acc.id));
+        await deleteVaultSecret(String(acc.id)).catch(() => {});
+      }
+    }
+    await persistAuthMetadata();
+  }
   return authStore.get();
 }
 
@@ -487,11 +497,9 @@ export async function updateAccountTokens(accountId, tokenPatch) {
   }
   const currentMeta = authStore.get().accounts.find((account) => account.id === accountId);
   if (currentMeta) {
-    const refreshedPds = currentMeta.platform === 'bluesky' ? bskyPdsFromDidDoc(tokenPatch?.didDoc) : '';
     const nextUpdatedAt = Number(backendUpdatedAt) || Date.now();
     const meta = {
       ...currentMeta,
-      ...(refreshedPds ? { serviceUrl: refreshedPds } : {}),
       updatedAt: nextUpdatedAt,
     };
     delete meta.needsReconnect;

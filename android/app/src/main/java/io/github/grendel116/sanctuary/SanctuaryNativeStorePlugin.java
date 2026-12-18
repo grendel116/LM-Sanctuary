@@ -212,9 +212,6 @@ public class SanctuaryNativeStorePlugin extends Plugin {
         cv.put("canonical_id", canonicalId);
         cv.put("mastodon_status_id", call.getString("mastodonStatusId", ""));
         cv.put("mastodon_instance", call.getString("mastodonInstance", ""));
-        cv.put("bluesky_uri", call.getString("blueskyUri", ""));
-        cv.put("bluesky_cid", call.getString("blueskyCid", ""));
-        cv.put("threads_post_id", call.getString("threadsPostId", ""));
         cv.put("parent_canonical_id", call.getString("parentCanonicalId", ""));
         cv.put("created_at", System.currentTimeMillis() / 1000.0);
         db.insertWithOnConflict("linked_posts", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
@@ -226,19 +223,16 @@ public class SanctuaryNativeStorePlugin extends Plugin {
         String anyId = call.getString("id", "");
         SQLiteDatabase db = dbHelper.getReadableDatabase();
         try (Cursor c = db.rawQuery(
-                "SELECT canonical_id, mastodon_status_id, mastodon_instance, bluesky_uri, bluesky_cid, threads_post_id, parent_canonical_id "
-                        + "FROM linked_posts WHERE canonical_id = ? OR mastodon_status_id = ? OR bluesky_uri = ? OR threads_post_id = ? LIMIT 1",
-                new String[]{anyId, anyId, anyId, anyId}
+                "SELECT canonical_id, mastodon_status_id, mastodon_instance, parent_canonical_id "
+                        + "FROM linked_posts WHERE canonical_id = ? OR mastodon_status_id = ? LIMIT 1",
+                new String[]{anyId, anyId}
         )) {
             if (c.moveToFirst()) {
                 JSObject out = new JSObject();
                 out.put("canonical_id", c.getString(0));
                 out.put("mastodonStatusId", c.getString(1));
                 out.put("mastodonInstance", c.getString(2));
-                out.put("blueskyUri", c.getString(3));
-                out.put("blueskyCid", c.getString(4));
-                out.put("threadsPostId", c.getString(5));
-                out.put("parentCanonicalId", c.getString(6));
+                out.put("parentCanonicalId", c.getString(3));
                 call.resolve(new JSObject().put("record", out));
             } else {
                 call.resolve(new JSObject().put("record", (Object) null));
@@ -252,8 +246,8 @@ public class SanctuaryNativeStorePlugin extends Plugin {
         SQLiteDatabase db = dbHelper.getWritableDatabase();
         db.delete(
                 "linked_posts",
-                "canonical_id = ? OR mastodon_status_id = ? OR bluesky_uri = ? OR threads_post_id = ? OR parent_canonical_id = ?",
-                new String[]{anyId, anyId, anyId, anyId, anyId}
+                "canonical_id = ? OR mastodon_status_id = ? OR parent_canonical_id = ?",
+                new String[]{anyId, anyId, anyId}
         );
         call.resolve();
     }
@@ -287,15 +281,10 @@ public class SanctuaryNativeStorePlugin extends Plugin {
                             + "canonical_id TEXT PRIMARY KEY, "
                             + "mastodon_status_id TEXT DEFAULT '', "
                             + "mastodon_instance TEXT DEFAULT '', "
-                            + "bluesky_uri TEXT DEFAULT '', "
-                            + "bluesky_cid TEXT DEFAULT '', "
-                            + "threads_post_id TEXT DEFAULT '', "
                             + "parent_canonical_id TEXT DEFAULT '', "
                             + "created_at REAL NOT NULL)"
             );
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_linked_masto ON linked_posts (mastodon_status_id)");
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_linked_bsky ON linked_posts (bluesky_uri)");
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_linked_threads ON linked_posts (threads_post_id)");
         }
 
         @Override

@@ -33,6 +33,7 @@ import {
 } from '#shell/kernel/moduleRegistry.js';
 import { createLoadingState } from '#shell/components/ui/index.js';
 import { openKeyBoxModal } from '#shell/components/KeyBoxModal.js';
+import { mountAccountsPanel } from '#shell/components/UserModal.js';
 import {
   isPreviousVaultPasswordNeeded,
   promptPreviousVaultPassword,
@@ -134,7 +135,7 @@ const LOCK_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" st
 const TAB_DESCRIPTORS = {
   engine: 'Select local chat and image models.',
   project: 'Credential vault, workspace folders, execution policy, search, and node connection.',
-  moderation: 'Keyword filters, public discovery, feed ranking, mutes, and blocks.',
+  accounts: 'Connected accounts, keyword filters, public discovery, mutes, and blocks.',
 };
 
 const DEFAULT_V1_BASE_URL = 'https://gateway.inference.coop/v1';
@@ -172,19 +173,23 @@ function normalizeSecurityPreset(raw) {
 }
 
 /**
- * Left-Rail Connection & Project Settings modal (Models | Project | Moderation).
+ * Left-Rail Connection & Project Settings modal (Models | Project | Accounts).
  */
 export function openSettingsModal({
   initialTab = 'engine',
   temperature = 0.95,
   onSettingsChanged,
+  onAccountsUpdated,
   initialVaultUrl = '',
   onVaultAutofill = null,
 } = {}) {
   const doc = globalThis.document;
-  const resolvedInitial = initialTab === 'node' ? 'project' : initialTab;
+  const resolvedInitial = initialTab === 'node'
+    ? 'project'
+    : (initialTab === 'moderation' ? 'accounts' : initialTab);
   let activeTab = TAB_DESCRIPTORS[resolvedInitial] ? resolvedInitial : 'engine';
   let nodeStatusRefs = null;
+  let accountsPanelHandle = null;
   let currentTemp = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.95;
   let nativeInfo = null;
   let vaultStatus = null;
@@ -268,6 +273,8 @@ export function openSettingsModal({
     maxWidth: '560px',
     onClose: () => {
       closed = true;
+      accountsPanelHandle?.destroy?.();
+      accountsPanelHandle = null;
       void flushPendingSaves();
       unsubConn();
       unsubOut();
@@ -290,11 +297,11 @@ export function openSettingsModal({
   projBtn.type = 'button';
   projBtn.className = 'modal-tab-btn';
   projBtn.textContent = 'Project';
-  const modBtn = doc.createElement('button');
-  modBtn.type = 'button';
-  modBtn.className = 'modal-tab-btn';
-  modBtn.textContent = 'Moderation';
-  tabBar.append(engineBtn, projBtn, modBtn);
+  const accountsBtn = doc.createElement('button');
+  accountsBtn.type = 'button';
+  accountsBtn.className = 'modal-tab-btn';
+  accountsBtn.textContent = 'Accounts';
+  tabBar.append(engineBtn, projBtn, accountsBtn);
 
   const descriptorEl = doc.createElement('p');
   descriptorEl.id = 'connection-descriptor';
@@ -1637,12 +1644,37 @@ export function openSettingsModal({
 
   let modTabEpoch = 0;
 
-  async function renderModerationTab() {
+  async function renderAccountsTab() {
     nodeStatusRefs = null;
+    accountsPanelHandle?.destroy?.();
+    accountsPanelHandle = null;
     const epoch = ++modTabEpoch;
+
+    const stack = doc.createElement('div');
+    stack.className = 'classic-cards-stack';
+
+    const accountsHost = doc.createElement('div');
+    accountsHost.className = 'settings-accounts-host';
+    accountsPanelHandle = mountAccountsPanel(accountsHost, {
+      onAccountsUpdated,
+      showDesc: false,
+      onOpenProjectTab: () => {
+        activeTab = 'project';
+        renderBody();
+      },
+    });
+
     const card = doc.createElement('div');
     card.className = 'form-card-container';
-    bodyHost.replaceChildren(card);
+    const boundariesHead = doc.createElement('div');
+    boundariesHead.className = 'modal-section-header';
+    const boundariesTitle = doc.createElement('span');
+    boundariesTitle.textContent = 'Boundaries';
+    boundariesHead.appendChild(boundariesTitle);
+    card.appendChild(boundariesHead);
+
+    stack.append(accountsHost, card);
+    bodyHost.replaceChildren(stack);
 
     // 1. Keyword Filters (mount form immediately & pre-populate from feedStore)
     const filterBlock = doc.createElement('div');
@@ -1732,7 +1764,7 @@ export function openSettingsModal({
           delBtn.disabled = true;
           try {
             await removeKeywordFilter(f.id);
-            if (!closed && activeTab === 'moderation' && epoch === modTabEpoch) {
+            if (!closed && activeTab === 'accounts' && epoch === modTabEpoch) {
               renderFilterChips(feedStore.get().filters || []);
             }
           } catch (err) {
@@ -1753,7 +1785,7 @@ export function openSettingsModal({
       try {
         await addKeywordFilter({ title: phrase, phrase, filterAction: actSelect.value });
         phraseIn.value = '';
-        if (!closed && activeTab === 'moderation' && epoch === modTabEpoch) {
+        if (!closed && activeTab === 'accounts' && epoch === modTabEpoch) {
           renderFilterChips(feedStore.get().filters || []);
         }
       } catch (err) {
@@ -1767,7 +1799,7 @@ export function openSettingsModal({
     renderFilterChips(cachedFilters, { loading: cachedFilters.length === 0 });
     filterBlock.append(fh, fSub, addForm, filtersWrap);
 
-    // 2. Public Discovery Toggle (Mastodon discoverable/indexable + Bluesky logged-out visibility)
+    // 2. Public Discovery Toggle (Mastodon discoverable/indexable)
     const publicBlock = doc.createElement('div');
     publicBlock.className = 'classic-section-divider';
     const ph = doc.createElement('h4');
@@ -1777,7 +1809,7 @@ export function openSettingsModal({
 
     const accounts = authStore.get().accounts || [];
     const hasConnectedSocial = accounts.some(
-      (a) => a && (a.platform === 'fediverse' || a.platform === 'mastodon' || a.platform === 'bluesky')
+      (a) => a && (a.platform === 'fediverse' || a.platform === 'mastodon')
     );
 
     const pubLabel = doc.createElement('label');
@@ -1792,8 +1824,8 @@ export function openSettingsModal({
     const pubSub = doc.createElement('span');
     pubSub.className = 'switch-subtitle';
     pubSub.textContent = hasConnectedSocial
-      ? 'Make your public posts discoverable across unmediated Mastodon & Bluesky streams and search.'
-      : 'Connect Mastodon or Bluesky in Accounts to toggle public discovery.';
+      ? 'Make your public posts discoverable across ActivityPub streams and search.'
+      : 'Connect an ActivityPub account above to toggle public discovery.';
     pubTextCol.append(pubTitle, pubSub);
 
     const publicInput = doc.createElement('input');
@@ -1829,18 +1861,18 @@ export function openSettingsModal({
       pubStatus.textContent = 'Updating public discovery…';
       try {
         await setUnifiedPublicDiscovery(desired);
-        if (!closed && activeTab === 'moderation' && epoch === modTabEpoch) {
+        if (!closed && activeTab === 'accounts' && epoch === modTabEpoch) {
           pubStatus.textContent = desired
             ? 'Public discovery enabled across connected accounts.'
             : 'Public discovery turned off.';
         }
       } catch (err) {
-        if (!closed && activeTab === 'moderation' && epoch === modTabEpoch) {
+        if (!closed && activeTab === 'accounts' && epoch === modTabEpoch) {
           publicInput.checked = !desired;
           pubStatus.textContent = formatApiErrorMessage(err?.message, 'Unable to update public discovery.');
         }
       } finally {
-        if (!closed && activeTab === 'moderation' && epoch === modTabEpoch) {
+        if (!closed && activeTab === 'accounts' && epoch === modTabEpoch) {
           publicInput.disabled = !hasConnectedSocial;
           pubLabel.classList.toggle('is-disabled', !hasConnectedSocial);
         }
@@ -1943,12 +1975,6 @@ export function openSettingsModal({
               info.appendChild(handleEl);
             }
 
-            const badgeEl = doc.createElement('span');
-            badgeEl.className = 'post-protocol-badge';
-            badgeEl.textContent = acc.protocol === 'threads'
-              ? 'Threads'
-              : (acc.protocol === 'bluesky' ? 'Bluesky' : 'Mastodon');
-
             const btn = doc.createElement('button');
             btn.type = 'button';
             btn.className = 'edit-btn moderation-unaction-btn';
@@ -1958,7 +1984,7 @@ export function openSettingsModal({
               try {
                 await actionFn(acc);
                 items = items.filter((entry) => entry !== acc);
-                if (!closed && activeTab === 'moderation' && epoch === modTabEpoch) {
+                if (!closed && activeTab === 'accounts' && epoch === modTabEpoch) {
                   h.textContent = items.length > 0 ? `${title} (${items.length})` : title;
                   if (items.length === 0) renderSectionBody();
                   else renderRows();
@@ -1968,7 +1994,7 @@ export function openSettingsModal({
                 showAlert('Moderation Error', err?.message || `Unable to ${btnLabel.toLowerCase()} account.`);
               }
             });
-            row.append(avatar, info, badgeEl, btn);
+            row.append(avatar, info, btn);
             stack.appendChild(row);
           }
           const rem = filtered.length - slice.length;
@@ -2052,23 +2078,23 @@ export function openSettingsModal({
 
     void fetchKeywordFilters()
       .then((freshFilters) => {
-        if (closed || activeTab !== 'moderation' || epoch !== modTabEpoch) return;
+        if (closed || activeTab !== 'accounts' || epoch !== modTabEpoch) return;
         renderFilterChips(freshFilters || [], { loading: false });
       })
       .catch(() => {
-        if (closed || activeTab !== 'moderation' || epoch !== modTabEpoch) return;
+        if (closed || activeTab !== 'accounts' || epoch !== modTabEpoch) return;
         renderFilterChips(feedStore.get().filters || [], { loading: false });
       });
 
     void fetchModerationAccounts('mutes')
       .then((mutes) => {
-        if (closed || activeTab !== 'moderation' || epoch !== modTabEpoch) return;
+        if (closed || activeTab !== 'accounts' || epoch !== modTabEpoch) return;
         mutesHost.replaceChildren(
           buildModAccountSection('Muted Accounts', 'No muted accounts.', mutes, 'Unmute', unmuteAccount)
         );
       })
       .catch(() => {
-        if (closed || activeTab !== 'moderation' || epoch !== modTabEpoch) return;
+        if (closed || activeTab !== 'accounts' || epoch !== modTabEpoch) return;
         mutesHost.replaceChildren(
           buildModAccountSection('Muted Accounts', 'No muted accounts.', cachedMutes || [], 'Unmute', unmuteAccount)
         );
@@ -2076,13 +2102,13 @@ export function openSettingsModal({
 
     void fetchModerationAccounts('blocks')
       .then((blocks) => {
-        if (closed || activeTab !== 'moderation' || epoch !== modTabEpoch) return;
+        if (closed || activeTab !== 'accounts' || epoch !== modTabEpoch) return;
         blocksHost.replaceChildren(
           buildModAccountSection('Blocked Accounts', 'No blocked accounts.', blocks, 'Unblock', unblockAccount)
         );
       })
       .catch(() => {
-        if (closed || activeTab !== 'moderation' || epoch !== modTabEpoch) return;
+        if (closed || activeTab !== 'accounts' || epoch !== modTabEpoch) return;
         blocksHost.replaceChildren(
           buildModAccountSection('Blocked Accounts', 'No blocked accounts.', cachedBlocks || [], 'Unblock', unblockAccount)
         );
@@ -2093,8 +2119,13 @@ export function openSettingsModal({
     if (closed) return;
     engineBtn.classList.toggle('active', activeTab === 'engine');
     projBtn.classList.toggle('active', activeTab === 'project');
-    modBtn.classList.toggle('active', activeTab === 'moderation');
+    accountsBtn.classList.toggle('active', activeTab === 'accounts');
     descriptorEl.textContent = TAB_DESCRIPTORS[activeTab] || '';
+
+    if (activeTab !== 'accounts') {
+      accountsPanelHandle?.destroy?.();
+      accountsPanelHandle = null;
+    }
 
     if (activeTab === 'engine') {
       nodeStatusRefs = null;
@@ -2102,7 +2133,7 @@ export function openSettingsModal({
     } else if (activeTab === 'project') {
       renderProjectTab();
     } else {
-      void renderModerationTab();
+      void renderAccountsTab();
     }
   }
 
@@ -2143,9 +2174,9 @@ export function openSettingsModal({
     activeTab = 'project';
     renderBody();
   });
-  modBtn.addEventListener('click', () => {
+  accountsBtn.addEventListener('click', () => {
     void flushPendingSaves();
-    activeTab = 'moderation';
+    activeTab = 'accounts';
     renderBody();
   });
 

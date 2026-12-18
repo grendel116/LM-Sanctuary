@@ -4945,56 +4945,6 @@ dialog.classic-modal-dialog#crop-modal .modal-card {
   white-space: nowrap;
 }
 
-.threads-card-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding-block-start: 2px;
-}
-
-.threads-setup-steps {
-  margin: 4px 0 6px;
-  padding-inline-start: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 0.84rem;
-  line-height: 1.48;
-  color: var(--text-main, #f3effa);
-}
-
-.threads-setup-steps code {
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--accent-bg, rgba(147, 112, 219, 0.14));
-  border: 1px solid var(--accent-border, rgba(147, 112, 219, 0.28));
-  font-size: 0.78rem;
-}
-
-.threads-setup-steps a {
-  color: var(--primary-accent, #a78bfa);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.threads-inline-input-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.threads-inline-input-row input {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-
-.threads-setup-oauth-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 /* Conversation Snippet Inline Markdown & Staged Post Comment Counts */
 .convo-snippet em {
   color: var(--action-color, #cbc3e3);
@@ -6583,11 +6533,6 @@ progress.loading-spinner:indeterminate {
   letter-spacing: 0.02em;
 }
 
-.follow-graph-proto-pill[data-protocol="bluesky"] {
-  border-color: rgba(59, 130, 246, 0.45);
-  color: #93c5fd;
-}
-
 .follow-graph-row-actions {
   display: flex;
   align-items: center;
@@ -6872,149 +6817,7 @@ progress.loading-spinner:indeterminate {
   background: rgba(248, 113, 113, 0.85);
 }
 
-/* Threads Archive Importer & Moderation Filter */
-
-.threads-import-field-label {
-  display: block;
-  font-size: 0.86rem;
-  font-weight: 600;
-  margin-block-end: 6px;
-}
-
-.threads-import-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-block-end: 10px;
-}
-
-.threads-import-count-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--shell-hairline);
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 0.78rem;
-  color: var(--text-main, #f3effa);
-}
-
-.threads-import-csv-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-block-start: 4px;
-}
-
-.threads-import-csv-btn {
-  font-size: 0.76rem;
-  padding: 5px 10px;
-}
-
-.threads-import-fieldset {
-  border: 1px solid var(--shell-hairline);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin: 0 0 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.threads-import-fieldset legend {
-  padding: 0 6px;
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text-main, #f3effa);
-}
-
-.threads-import-radio-row,
-.threads-import-check-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.84rem;
-}
-
-.threads-import-radio-row input,
-.threads-import-check-row input {
-  accent-color: var(--primary-accent, #8b5cf6);
-  inline-size: 16px;
-  block-size: 16px;
-  margin: 0;
-}
-
-.threads-import-radio-row label,
-.threads-import-check-row label {
-  cursor: pointer;
-}
-
-.threads-import-progress-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-block-end: 8px;
-}
-
-progress.threads-import-progress {
-  appearance: none;
-  border: 0 solid;
-  overflow: clip;
-  container-type: inline-size;
-  inline-size: 100%;
-  block-size: 8px;
-  --progress-bar-radius: 1e5px;
-  --progress-bar-indeterminate-size: 30%;
-  --progress-bar-indeterminate-animation-duration: 1.5s;
-  border-radius: var(--progress-bar-radius);
-  background: var(--shell-hairline, rgba(255, 255, 255, 0.14));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  progress.threads-import-progress {
-    --progress-bar-indeterminate-animation-duration: 10s;
-  }
-}
-
-progress.threads-import-progress:dir(rtl) {
-  --progress-bar-indeterminate-animation: threads-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
-}
-
-progress.threads-import-progress:indeterminate {
-  --progress-bar-animation: var(
-    --progress-bar-indeterminate-animation,
-    threads-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
-  );
-}
-
-progress.threads-import-progress::-webkit-progress-bar {
-  background: transparent;
-}
-
-progress.threads-import-progress::-webkit-progress-value {
-  background: var(--primary-accent, #8b5cf6);
-  border-radius: var(--progress-bar-radius);
-  transition: inline-size 0.3s;
-  animation: var(--progress-bar-animation, revert-rule);
-}
-
-progress.threads-import-progress::-moz-progress-bar {
-  background: var(--primary-accent, #8b5cf6);
-  border-radius: var(--progress-bar-radius);
-  transition: inline-size 0.3s;
-  animation: var(--progress-bar-animation, revert-rule);
-}
-
-@keyframes threads-progress-indeterminate {
-  from, to {
-    inline-size: var(--progress-bar-indeterminate-size);
-    margin-right: auto;
-  }
-  from {
-    translate: -100%;
-  }
-  to {
-    translate: 100cqi;
-  }
-}
+/* Moderation Filter */
 
 .moderation-account-search {
   display: block;
@@ -9898,4 +9701,285 @@ dialog.classic-modal-dialog.oasis-ck-modal .modal-card.oasis-modal-card {
 
 .activity-network-resonance {
   margin-inline-start: 0;
+}
+
+/* ── Strict Email Sign-In Gate (AuthGate) ─────────────────────────── */
+.auth-gate-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at top, rgba(44, 30, 68, 0.98), rgba(8, 8, 12, 0.995) 65%);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+.auth-gate-card {
+  width: min(100%, 340px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 20px 22px;
+  border-radius: 16px;
+  border: 1px solid var(--shell-hairline, rgba(255, 255, 255, 0.14));
+  background: rgba(18, 18, 25, 0.98);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-gate-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+
+.auth-gate-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid rgba(147, 112, 219, 0.35);
+  box-shadow: 0 8px 24px rgba(147, 112, 219, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(147, 112, 219, 0.14);
+  color: #a855f7;
+}
+
+.auth-gate-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--text-color, #ececf1);
+}
+
+.auth-gate-subtitle {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--shell-muted, #9da2b0);
+}
+
+.auth-gate-vault-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  opacity: 0.85;
+}
+
+.auth-gate-mode-switch {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.auth-gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-gate-form input:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.auth-gate-submit:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.auth-gate-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-size: 0.82rem;
+}
+
+.auth-gate-submit {
+  width: 100%;
+  margin-block-start: 4px;
+}
+
+.auth-gate-advanced {
+  border-top: 1px solid var(--shell-hairline, rgba(255, 255, 255, 0.08));
+  padding-block-start: 8px;
+}
+
+.auth-gate-advanced > summary,
+.protocol-advanced-details > summary {
+  font-size: 0.8rem;
+  color: var(--shell-muted, #9da2b0);
+  cursor: pointer;
+  user-select: none;
+}
+
+.auth-gate-advanced-body,
+.protocol-advanced-grid {
+  margin-block-start: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ── Simplified Accounts Hub & Connected Protocols ────────────────── */
+.form-card-container.account-hero-card,
+.account-hero-card {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.account-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.account-hero-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(147, 112, 219, 0.22);
+  color: var(--primary-accent, #c4b5fd);
+  font-weight: 700;
+  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.account-hero-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.account-hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.account-hero-name {
+  font-size: 0.98rem;
+  color: var(--text-color, #ececf1);
+}
+
+.account-hero-email {
+  font-size: 0.82rem;
+  color: var(--shell-muted, #9da2b0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.protocol-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.protocol-item {
+  border: 1px solid var(--shell-hairline, rgba(255, 255, 255, 0.08));
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.protocol-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.protocol-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.protocol-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.protocol-linked-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block-start: 8px;
+  border-top: 1px solid var(--shell-hairline, rgba(255, 255, 255, 0.06));
+}
+
+.protocol-linked-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.protocol-disconnect-btn {
+  padding: 4px 10px;
+  font-size: 0.76rem;
+}
+
+.protocol-drawer {
+  padding-block-start: 10px;
+  border-top: 1px solid var(--shell-hairline, rgba(255, 255, 255, 0.08));
+}
+
+.protocol-drawer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.protocol-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.post-protocol-badge.is-primary {
+  background: rgba(147, 112, 219, 0.2);
+  color: var(--primary-accent, #c4b5fd);
+}
+
+.post-protocol-badge.is-muted {
+  opacity: 0.65;
 }

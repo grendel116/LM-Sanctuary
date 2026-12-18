@@ -117,11 +117,14 @@ def _stale_encrypted_files() -> list[str]:
         return []
 
 
-def _status_payload() -> dict:
+def get_vault_status_payload() -> dict:
     status = get_keepassxc_bridge().get_status()
     status["vault_mode"] = social_vault.get_vault_mode()
     status["stale_encrypted_files"] = _stale_encrypted_files()
     return status
+
+
+_status_payload = get_vault_status_payload
 
 
 def _clear_runner_session_cache() -> None:
@@ -190,14 +193,7 @@ def status():
     return jsonify(_status_payload())
 
 
-@keepassxc_bp.route("/setup", methods=["POST"])
-@keepassxc_bp.route("/associate", methods=["POST"])
-def setup_or_associate():
-    data = request.get_json(silent=True) or {}
-    password = str(data.get("password") or "")
-    prev_pw = str(data.get("previousPassword") or "")
-    if not password:
-        return jsonify({"error": "Master password is required."}), 400
+def initialize_vault_with_password(password: str, previous_password: str = "") -> dict:
     bridge = get_keepassxc_bridge()
     if bridge.is_unlocked():
         _flush_runner_sessions()
@@ -206,20 +202,14 @@ def setup_or_associate():
     else:
         if not bridge.is_unlocked():
             bridge.unlock(password)
-    _sync_unlocked_vault_master_key(bridge, password=password, previous_password=prev_pw)
+    _sync_unlocked_vault_master_key(bridge, password=password, previous_password=previous_password)
     _migrate_encrypted_program_files()
     _clear_runner_session_cache()
     _sync_system_api_keys(migrate=True)
-    return jsonify(_status_payload())
+    return get_vault_status_payload()
 
 
-@keepassxc_bp.route("/unlock", methods=["POST"])
-def unlock():
-    data = request.get_json(silent=True) or {}
-    password = str(data.get("password") or "")
-    prev_pw = str(data.get("previousPassword") or "")
-    if not password:
-        return jsonify({"error": "Master password is required."}), 400
+def unlock_vault_with_password(password: str, previous_password: str = "") -> dict:
     bridge = get_keepassxc_bridge()
     if bridge.is_unlocked():
         _flush_runner_sessions()
@@ -234,13 +224,44 @@ def unlock():
                 expected_hash = stored[len(social_vault._KXC_PREFIX) :].decode("utf-8", errors="ignore").strip()
         has_master = bool(bridge.get_logins(VAULT_MASTER_KEY_URL))
         if not has_master or (expected_hash and expected_hash != db_hash):
-            _sync_unlocked_vault_master_key(bridge, password=password, previous_password=prev_pw)
+            _sync_unlocked_vault_master_key(bridge, password=password, previous_password=previous_password)
         social_vault._fernet()
     _migrate_encrypted_program_files()
-    _recover_donor_encrypted_files(bridge, password=password, previous_password=prev_pw)
+    _recover_donor_encrypted_files(bridge, password=password, previous_password=previous_password)
     _clear_runner_session_cache()
     _sync_system_api_keys(migrate=True)
-    return jsonify(_status_payload())
+    return get_vault_status_payload()
+
+
+def lock_vault_session() -> dict:
+    _flush_runner_sessions()
+    bridge = get_keepassxc_bridge()
+    bridge.lock_database()
+    social_vault.clear_cached_vault_key()
+    _clear_runner_session_cache()
+    _sync_system_api_keys(clear=True)
+    return get_vault_status_payload()
+
+
+@keepassxc_bp.route("/setup", methods=["POST"])
+@keepassxc_bp.route("/associate", methods=["POST"])
+def setup_or_associate():
+    data = request.get_json(silent=True) or {}
+    password = str(data.get("password") or "")
+    prev_pw = str(data.get("previousPassword") or "")
+    if not password:
+        return jsonify({"error": "Master password is required."}), 400
+    return jsonify(initialize_vault_with_password(password, previous_password=prev_pw))
+
+
+@keepassxc_bp.route("/unlock", methods=["POST"])
+def unlock():
+    data = request.get_json(silent=True) or {}
+    password = str(data.get("password") or "")
+    prev_pw = str(data.get("previousPassword") or "")
+    if not password:
+        return jsonify({"error": "Master password is required."}), 400
+    return jsonify(unlock_vault_with_password(password, previous_password=prev_pw))
 
 
 @keepassxc_bp.route("/recover-encrypted", methods=["POST"])
@@ -421,13 +442,7 @@ def open_kdbx_file():
 
 @keepassxc_bp.route("/lock", methods=["POST"])
 def lock():
-    _flush_runner_sessions()
-    bridge = get_keepassxc_bridge()
-    bridge.lock_database()
-    social_vault.clear_cached_vault_key()
-    _clear_runner_session_cache()
-    _sync_system_api_keys(clear=True)
-    return jsonify(_status_payload())
+    return jsonify(lock_vault_session())
 
 
 @keepassxc_bp.route("/disconnect", methods=["POST"])

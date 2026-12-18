@@ -1,8 +1,7 @@
 /**
- * Cross-post image shrinking. Bluesky caps image blobs at 1,000,000 bytes, the
- * strictest limit among connected networks, so every compose attachment is
- * brought under one budget (with headroom, matching the 950_000 thumb budget
- * already used in web/adapters/bluesky/index.js) before fan-out.
+ * Image attachment shrinking for Fediverse publishing. Resizes and re-encodes
+ * oversized or WebP/AVIF image blobs under a safe size/dimension budget before
+ * upload while passing animated GIFs through unchanged.
  */
 
 export const CROSSPOST_IMAGE_MAX_BYTES = 950_000;

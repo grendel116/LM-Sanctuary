@@ -7,7 +7,7 @@ import {
 
 export { MAX_VISIBLE_URL_CHARS, formatTruncatedUrlInnerHtml, splitUrlDisplayParts };
 
-export const ORIGIN_PROTOCOLS = Object.freeze(['mastodon', 'bluesky', 'threads']);
+export const ORIGIN_PROTOCOLS = Object.freeze(['mastodon']);
 
 function escapeHtml(text) {
   return String(text || '')
@@ -136,10 +136,6 @@ export function linkifyMentionsInEscapedSegment(escapedSegment, handleMap = null
       const domain = body.slice(atPos + 1);
       const href = `https://${domain}/@${encodeURIComponent(user)}`;
       anchorHtml = `<a href="${escapeAttr(href)}" class="mention" target="_blank" rel="noopener noreferrer">@${body}</a>`;
-    } else if (!body.includes('@') && isValidDomainHandle(body)) {
-      const targetActor = handleMap?.get?.(body.toLowerCase()) || body.toLowerCase();
-      const href = `https://bsky.app/profile/${encodeURIComponent(targetActor)}`;
-      anchorHtml = `<a href="${escapeAttr(href)}" class="mention" target="_blank" rel="noopener noreferrer">@${body}</a>`;
     }
     if (anchorHtml) {
       if (idx > cursor) parts.push(input.slice(cursor, idx));
@@ -265,8 +261,7 @@ function normalizeLinkCard(rawCard) {
 }
 
 /**
- * Normalize bridged ActivityPub handles (@u.bsky.social@bsky.brid.gy, @u@threads.net)
- * into a canonical actor key for cross-protocol deduplication.
+ * Normalize Fediverse/ActivityPub handles into a canonical actor key for deduplication.
  * @param {string} handle
  * @param {string} [protocol]
  * @returns {string}
@@ -274,14 +269,6 @@ function normalizeLinkCard(rawCard) {
 export function canonicalizeActorHandle(handle, protocol = 'mastodon') {
   const clean = String(handle || '').trim().replace(/^@/, '').toLowerCase();
   if (!clean) return '';
-  if (protocol === 'bluesky' || clean.endsWith('@bsky.brid.gy')) {
-    const base = clean.endsWith('@bsky.brid.gy') ? clean.slice(0, -'@bsky.brid.gy'.length) : clean;
-    return `bluesky:${base}`;
-  }
-  if (protocol === 'threads' || clean.endsWith('@threads.net')) {
-    const base = clean.endsWith('@threads.net') ? clean.slice(0, -'@threads.net'.length) : clean;
-    return `threads:${base}`;
-  }
   return `${protocol === 'fediverse' ? 'mastodon' : protocol}:${clean}`;
 }
 
@@ -332,10 +319,9 @@ function normalizeLangTag(raw) {
 export function reconcileViewerMetricFloors(item) {
   if (!item || typeof item !== 'object') return item;
   const mMeta = item._meta?.mastodon || {};
-  const bMeta = item._meta?.bluesky || {};
-  const minLikes = Boolean(mMeta.favourited || bMeta.likeUri) ? 1 : 0;
-  const minReposts = Boolean(mMeta.reblogged || bMeta.repostUri) ? 1 : 0;
-  const minReplies = Boolean(item._meta?.viewerReplied || mMeta.replied || bMeta.replied) ? 1 : 0;
+  const minLikes = Boolean(mMeta.favourited) ? 1 : 0;
+  const minReposts = Boolean(mMeta.reblogged) ? 1 : 0;
+  const minReplies = Boolean(item._meta?.viewerReplied || mMeta.replied) ? 1 : 0;
   if (minLikes === 0 && minReposts === 0 && minReplies === 0) return item;
 
   const curMetrics = item.metrics || { replies: 0, reposts: 0, likes: 0 };
@@ -422,24 +408,14 @@ export function toUnifiedItem(item) {
   // Already a UnifiedItem
   if (ORIGIN_PROTOCOLS.includes(item.protocol) && typeof item.date_published === 'string' && item._meta) {
     if (item.language === undefined) {
-      const inferred = normalizeLangTag(item._meta?.mastodon?.language || item._meta?.bluesky?.language || '');
+      const inferred = normalizeLangTag(item._meta?.mastodon?.language || '');
       if (inferred) return reconcileViewerMetricFloors({ ...item, language: inferred });
     }
     return reconcileViewerMetricFloors(item);
   }
 
-  const protocol = ORIGIN_PROTOCOLS.includes(item.protocol)
-    ? item.protocol
-    : item.network === 'bluesky'
-      ? 'bluesky'
-      : item.network === 'threads'
-        ? 'threads'
-        : 'mastodon';
-  const nativeId = protocol === 'bluesky'
-    ? (item._meta?.bluesky?.uri || item.uri || String(item.id || '').replace(/^bluesky:/, ''))
-    : protocol === 'threads'
-      ? (item._meta?.threads?.postId || String(item.id || '').replace(/^threads:/, ''))
-      : (item._meta?.mastodon?.statusId || String(item.id || item.uri || '').replace(/^mastodon:/, ''));
+  const protocol = 'mastodon';
+  const nativeId = item._meta?.mastodon?.statusId || String(item.id || item.uri || '').replace(/^mastodon:/, '');
   const html = item.content_html || item.sanitizedHtml || item.contentHtml || (item.content_text || item.text ? plainTextToHtml(item.content_text || item.text) : '');
   const text = item.content_text || item.text || stripHtmlToText(html);
   const handle = item.author?.handle || item.author?.acct || item.author?.username || '';
@@ -447,16 +423,13 @@ export function toUnifiedItem(item) {
     item.language
     || (Array.isArray(item.langs) ? item.langs[0] : '')
     || item._meta?.mastodon?.language
-    || item._meta?.bluesky?.language
     || item.raw?.reblog?.language
     || item.raw?.language
-    || item.raw?.post?.record?.langs?.[0]
     || ''
   );
 
   const meta = {};
-  if (protocol === 'mastodon') {
-    meta.mastodon = {
+  meta.mastodon = {
       statusId: String(item._meta?.mastodon?.statusId || nativeId || ''),
       uri: item._meta?.mastodon?.uri || item.uri || item.url || '',
       visibility: item._meta?.mastodon?.visibility || item.visibility || 'public',
@@ -484,54 +457,7 @@ export function toUnifiedItem(item) {
       emojis: Array.isArray(item._meta?.mastodon?.emojis) ? item._meta.mastodon.emojis : (Array.isArray(item.emojis) ? item.emojis : []),
       ...(item._meta?.mastodon?.rebloggedBy || item.rebloggedBy ? { rebloggedBy: item._meta?.mastodon?.rebloggedBy || item.rebloggedBy } : {}),
       ...(item._meta?.mastodon?.rebloggedAt || item.rebloggedAt ? { rebloggedAt: String(item._meta?.mastodon?.rebloggedAt || item.rebloggedAt) } : {}),
-    };
-  } else if (protocol === 'bluesky') {
-    const bskyFacets = Array.isArray(item._meta?.bluesky?.facets)
-      ? item._meta.bluesky.facets
-      : (Array.isArray(item.facets) ? item.facets : []);
-    const bskyLabels = [
-      ...new Set(
-        [
-          ...(Array.isArray(item._meta?.bluesky?.labels) ? item._meta.bluesky.labels : []),
-          ...(Array.isArray(item.labels) ? item.labels : []),
-        ]
-          .map((l) => String(l?.val ?? l ?? '').trim().toLowerCase())
-          .filter(Boolean)
-      ),
-    ];
-    meta.bluesky = {
-      uri: item._meta?.bluesky?.uri || item.uri || '',
-      cid: item._meta?.bluesky?.cid || item.cid || '',
-      likeUri: item._meta?.bluesky?.likeUri ?? item.viewerState?.likeUri ?? null,
-      repostUri: item._meta?.bluesky?.repostUri ?? item.viewerState?.repostUri ?? null,
-      ...(language ? { language } : {}),
-      ...(item._meta?.bluesky?.replyDisabled || item.viewerState?.replyDisabled ? { replyDisabled: true } : {}),
-      ...(item._meta?.bluesky?.viewerMuted || item.viewerState?.viewerMuted ? { viewerMuted: true } : {}),
-      ...(item._meta?.bluesky?.viewerBlocking || item.viewerState?.viewerBlocking ? { viewerBlocking: true } : {}),
-      ...(bskyFacets.length > 0 ? { facets: bskyFacets } : {}),
-      ...(bskyLabels.length > 0 ? { labels: bskyLabels } : {}),
-      ...(item._meta?.bluesky?.reply || item.reply ? { reply: item._meta?.bluesky?.reply || item.reply } : {}),
-      ...(item._meta?.bluesky?.rebloggedBy || item.rebloggedBy
-        ? { rebloggedBy: item._meta?.bluesky?.rebloggedBy || item.rebloggedBy }
-        : {}),
-      ...(item._meta?.bluesky?.rebloggedAt || item.rebloggedAt
-        ? { rebloggedAt: String(item._meta?.bluesky?.rebloggedAt || item.rebloggedAt) }
-        : {}),
-    };
-  } else {
-    meta.threads = {
-      postId: String(item._meta?.threads?.postId || nativeId || ''),
-      ...(item._meta?.threads?.mediaType ? { mediaType: String(item._meta.threads.mediaType) } : {}),
-      ...(item._meta?.threads?.isRepost ? { isRepost: true } : {}),
-      ...(item._meta?.threads?.hideStatus ? { hideStatus: String(item._meta.threads.hideStatus) } : {}),
-      ...(item._meta?.threads?.parentPostId ? { parentPostId: String(item._meta.threads.parentPostId) } : {}),
-      ...(item._meta?.threads?.repliedToId ? { repliedToId: String(item._meta.threads.repliedToId) } : {}),
-      ...(item._meta?.threads?.rootPostId ? { rootPostId: String(item._meta.threads.rootPostId) } : {}),
-      ...(item._meta?.threads?.topicTag ? { topicTag: String(item._meta.threads.topicTag) } : {}),
-      ...(item._meta?.threads?.shortcode ? { shortcode: String(item._meta.threads.shortcode) } : {}),
-      ...(item._meta?.threads?.isQuotePost ? { isQuotePost: true } : {}),
-    };
-  }
+  };
 
   const linkCard = normalizeLinkCard(item.linkCard || item.link_card || item._meta?.linkCard);
   if (linkCard) {
@@ -592,7 +518,7 @@ export function toUnifiedItem(item) {
 }
 
 /**
- * Deduplicate and sort UnifiedItem[] newest-first, collapsing Bridgy/Threads Fediverse mirrors.
+ * Deduplicate and sort UnifiedItem[] newest-first.
  * @param {Array<object>} items
  * @param {number} [windowMs]
  * @returns {Array<object>}
@@ -734,7 +660,6 @@ function extractMetaBoosters(meta = {}) {
     for (const b of meta.boosters) push(b);
   }
   push(meta?.mastodon?.rebloggedBy);
-  push(meta?.bluesky?.rebloggedBy);
   return out;
 }
 
@@ -760,7 +685,7 @@ export function mergeViewerActivityMeta(primaryMeta = {}, secondaryMeta = {}) {
   const b = secondaryMeta && typeof secondaryMeta === 'object' ? secondaryMeta : {};
   const patch = {};
   const replied = Boolean(
-    a.viewerReplied || b.viewerReplied || a.mastodon?.replied || b.mastodon?.replied || a.bluesky?.replied || b.bluesky?.replied
+    a.viewerReplied || b.viewerReplied || a.mastodon?.replied || b.mastodon?.replied
   );
 
   if (a.mastodon || b.mastodon) {
@@ -772,17 +697,6 @@ export function mergeViewerActivityMeta(primaryMeta = {}, secondaryMeta = {}) {
       reblogged: Boolean(am.reblogged || bm.reblogged),
       bookmarked: Boolean(am.bookmarked || bm.bookmarked),
       ...(replied || am.replied || bm.replied ? { replied: true } : {}),
-    };
-  }
-
-  if (a.bluesky || b.bluesky) {
-    const ab = a.bluesky || {};
-    const bb = b.bluesky || {};
-    patch.bluesky = {
-      ...ab,
-      likeUri: ab.likeUri || bb.likeUri || null,
-      repostUri: ab.repostUri || bb.repostUri || null,
-      ...(replied || ab.replied || bb.replied ? { replied: true } : {}),
     };
   }
 
@@ -846,16 +760,10 @@ export function addActorToKeySet(actor, protocol = 'mastodon', instanceUrl = '',
       }
     }
   }
-  if (actor.did) {
-    const didLow = String(actor.did).trim().toLowerCase();
-    targetSet.add(`bluesky:${didLow}`);
-    targetSet.add(`bluesky:id:${didLow}`);
-  }
   const rawId = actor.id ?? actor.userId;
   if (rawId) {
     const idLow = String(rawId).trim().toLowerCase();
     targetSet.add(`${proto}:id:${idLow}`);
-    if (proto === 'bluesky') targetSet.add(`bluesky:${idLow}`);
   }
   return targetSet;
 }
@@ -864,7 +772,7 @@ export function buildFollowedActorKeySet(actors = []) {
   const keys = new Set();
   for (const entry of Array.isArray(actors) ? actors : []) {
     if (!entry || typeof entry !== 'object') continue;
-    addActorToKeySet(entry, entry.protocol || 'bluesky', entry.instanceUrl || '', keys);
+    addActorToKeySet(entry, entry.protocol || 'mastodon', entry.instanceUrl || '', keys);
   }
   return keys;
 }
@@ -892,11 +800,6 @@ export function buildOwnAccountKeySet(ownAccounts = []) {
         }
       }
     }
-    if (acc.did) {
-      const didLow = String(acc.did).trim().toLowerCase();
-      keys.add(`bluesky:${didLow}`);
-      keys.add(`bluesky:id:${didLow}`);
-    }
     if (acc.userId) {
       keys.add(`${proto}:id:${String(acc.userId).trim().toLowerCase()}`);
     }
@@ -921,15 +824,10 @@ export function actorMatchesOwnAccountSet(actor, protocol = 'mastodon', instance
       }
     }
   }
-  if (actor.did) {
-    const didLow = String(actor.did).trim().toLowerCase();
-    if (ownAccountKeys.has(`bluesky:${didLow}`) || ownAccountKeys.has(`bluesky:id:${didLow}`)) return true;
-  }
   const rawId = actor.id ?? actor.userId;
   if (rawId) {
     const idLow = String(rawId).trim().toLowerCase();
     if (ownAccountKeys.has(`${proto}:id:${idLow}`)) return true;
-    if (proto === 'bluesky' && ownAccountKeys.has(`bluesky:${idLow}`)) return true;
   }
   return false;
 }
@@ -942,25 +840,18 @@ export function isOwnOrSelfBoostedUnifiedItem(item, ownAccountsOrKeySet) {
   if (ownAccountKeys.size === 0) return false;
   const proto = item.protocol || 'mastodon';
   const instUrl = item._meta?.mastodon?.instanceUrl || '';
-  const rebloggedBy = item._meta?.mastodon?.rebloggedBy || item._meta?.bluesky?.rebloggedBy || null;
+  const rebloggedBy = item._meta?.mastodon?.rebloggedBy || null;
   if (rebloggedBy && actorMatchesOwnAccountSet(rebloggedBy, proto, instUrl, ownAccountKeys)) {
     return true;
   }
   return actorMatchesOwnAccountSet(item.author, proto, instUrl, ownAccountKeys);
 }
 
-function extractAuthorStem(handle, protocol) {
+function extractAuthorStem(handle) {
   const clean = String(handle || '').trim().replace(/^@/, '').toLowerCase();
   if (!clean) return '';
-  let local = clean;
-  if (protocol === 'bluesky' || clean.endsWith('@bsky.brid.gy')) {
-    const noBridge = clean.replace(/@bsky\.brid\.gy$/i, '').replace(/\.bsky\.social$/i, '');
-    const dotIdx = noBridge.indexOf('.');
-    local = dotIdx > 0 ? noBridge.slice(0, dotIdx) : noBridge;
-  } else {
-    const atIdx = clean.indexOf('@');
-    local = atIdx > 0 ? clean.slice(0, atIdx) : clean;
-  }
+  const atIdx = clean.indexOf('@');
+  const local = atIdx > 0 ? clean.slice(0, atIdx) : clean;
   const stem = local.replace(/[^a-z0-9]/g, '');
   return stem.length >= 4 ? stem : '';
 }
@@ -984,33 +875,18 @@ function extractDedupeFeatures(item, ownAccountKeys) {
   }
 
   const proto = item.protocol || 'mastodon';
-  const isBoost = Boolean(item._meta?.mastodon?.rebloggedBy || item._meta?.bluesky?.rebloggedBy);
-  let nativeUri = '';
-  if (proto === 'mastodon') {
-    nativeUri = normalizeNativeUri(item._meta?.mastodon?.uri || item.url || '');
-  } else if (proto === 'bluesky') {
-    nativeUri = String(item._meta?.bluesky?.uri || '').trim();
-  } else if (proto === 'threads' && item._meta?.threads?.postId) {
-    nativeUri = `threads:${String(item._meta.threads.postId).trim()}`;
-  }
+  const isBoost = Boolean(item._meta?.mastodon?.rebloggedBy);
+  const nativeUri = normalizeNativeUri(item._meta?.mastodon?.uri || item.url || '');
 
   const linked = item._meta?.linkedIds;
   const hasExplicitLinks = Boolean(linked && typeof linked === 'object' && Object.values(linked).some(Boolean));
   const explicitLinkTokens = new Set();
   if (hasExplicitLinks) {
-    if (linked.blueskyUri) explicitLinkTokens.add(`bsky:${String(linked.blueskyUri).trim()}`);
-    if (linked.threadsPostId) explicitLinkTokens.add(`threads:${String(linked.threadsPostId).trim()}`);
     if (linked.mastodonStatusId) explicitLinkTokens.add(`masto_linked:${String(linked.mastodonStatusId).trim()}`);
   }
   const selfLinkTokens = new Set();
-  if (proto === 'bluesky' && item._meta?.bluesky?.uri) {
-    selfLinkTokens.add(`bsky:${String(item._meta.bluesky.uri).trim()}`);
-  } else if (proto === 'threads' && item._meta?.threads?.postId) {
-    selfLinkTokens.add(`threads:${String(item._meta.threads.postId).trim()}`);
-  } else if (proto === 'mastodon') {
-    const sid = item._meta?.mastodon?.statusId || String(item.id || '').replace(/^mastodon:/, '');
-    if (sid) selfLinkTokens.add(`masto_linked:${String(sid).trim()}`);
-  }
+  const sid = item._meta?.mastodon?.statusId || String(item.id || '').replace(/^mastodon:/, '');
+  if (sid) selfLinkTokens.add(`masto_linked:${String(sid).trim()}`);
 
   const rawHandle = String(item.author?.handle || '').trim();
   const canonActor = canonicalizeActorHandle(rawHandle, proto);
@@ -1109,7 +985,7 @@ function matchPostDuplicate(exFeat, candFeat, windowMs) {
   const dt = Math.abs(exFeat.ts - candFeat.ts);
   const crossProto = exFeat.item.protocol !== candFeat.item.protocol;
 
-  // Rule C: Same canonical actor (or Bridgy mirror)
+  // Rule C: Same canonical actor
   if (exFeat.canonActor && exFeat.canonActor === candFeat.canonActor) {
     const limitC = crossProto ? Math.max(windowMs, 12 * 3600_000) : Math.max(windowMs, 15 * 60_000);
     if (dt <= limitC) {
@@ -1218,7 +1094,7 @@ function mergeAbsorbedMeta(target, absorbed, { mergeCrossProtocolMeta = false } 
   };
 
   if (mergeCrossProtocolMeta) {
-    for (const k of ['mastodon', 'bluesky', 'threads', 'linkCard']) {
+    for (const k of ['mastodon', 'linkCard']) {
       if (absorbed._meta?.[k] && !nextMeta[k]) {
         nextMeta = { ...nextMeta, [k]: absorbed._meta[k] };
       }
@@ -1277,15 +1153,12 @@ function cloneFeatureSetWithAbsorbed(feat, mergedItem) {
     const linked = mergedItem._meta.linkedIds;
     feat.hasExplicitLinks = Object.values(linked).some(Boolean);
     if (!feat.explicitLinkTokens) feat.explicitLinkTokens = new Set();
-    if (linked.blueskyUri) feat.explicitLinkTokens.add(`bsky:${String(linked.blueskyUri).trim()}`);
-    if (linked.threadsPostId) feat.explicitLinkTokens.add(`threads:${String(linked.threadsPostId).trim()}`);
     if (linked.mastodonStatusId) feat.explicitLinkTokens.add(`masto_linked:${String(linked.mastodonStatusId).trim()}`);
   }
 }
 
 /**
- * Deduplicate and sort UnifiedItem[] newest-first, collapsing Bridgy/Threads mirrors,
- * multi-account cross-posts, syndicated link reposts, and federated copies.
+ * Deduplicate and sort UnifiedItem[] newest-first, collapsing syndicated link reposts and federated copies.
  * @param {Array<object>} items
  * @param {number} [windowMs]
  * @param {{ ownAccounts?: Array<object> }} [options]
@@ -1293,7 +1166,7 @@ function cloneFeatureSetWithAbsorbed(feat, mergedItem) {
  */
 export function deduplicateUnifiedItems(items = [], windowMs = 120_000, options = {}) {
   const normalized = items.filter(Boolean).map((it) => toUnifiedItem(it));
-  const priority = { mastodon: 0, bluesky: 1, threads: 2 };
+  const priority = { mastodon: 0 };
   const ownAccountKeys = buildOwnAccountKeySet(options?.ownAccounts);
   const byId = new Map();
 
@@ -1321,8 +1194,8 @@ export function deduplicateUnifiedItems(items = [], windowMs = 120_000, options 
     const sA = FEED_SOURCE_RANK[a._meta?.feedSource] ?? 3;
     const sB = FEED_SOURCE_RANK[b._meta?.feedSource] ?? 3;
     if (sA !== sB) return sA - sB;
-    const bBoostA = (a._meta?.mastodon?.rebloggedBy || a._meta?.bluesky?.rebloggedBy) ? 1 : 0;
-    const bBoostB = (b._meta?.mastodon?.rebloggedBy || b._meta?.bluesky?.rebloggedBy) ? 1 : 0;
+    const bBoostA = a._meta?.mastodon?.rebloggedBy ? 1 : 0;
+    const bBoostB = b._meta?.mastodon?.rebloggedBy ? 1 : 0;
     if (bBoostA !== bBoostB) return bBoostA - bBoostB;
     const pDiff = (priority[a.protocol] ?? 9) - (priority[b.protocol] ?? 9);
     if (pDiff !== 0) return pDiff;
@@ -1498,8 +1371,7 @@ function actorMatchesModSet(modSet, handleRaw, idRaw, protocol = 'mastodon', ins
 }
 
 /**
- * Determine whether a UnifiedItem (its author, booster, quoted author, or Bluesky viewer flags)
- * is muted or blocked.
+ * Determine whether a UnifiedItem (its author, booster, or quoted author) is muted or blocked.
  * @param {object} rawItem
  * @param {Array<string> | Set<string>} [moderatedActors]
  * @returns {boolean}
@@ -1507,9 +1379,6 @@ function actorMatchesModSet(modSet, handleRaw, idRaw, protocol = 'mastodon', ins
 export function isUnifiedItemModerated(rawItem, moderatedActors = []) {
   if (!rawItem || typeof rawItem !== 'object') return false;
   const item = toUnifiedItem(rawItem);
-  if (item._meta?.bluesky?.viewerMuted || item._meta?.bluesky?.viewerBlocking) {
-    return true;
-  }
   const modSet = buildModeratedActorSet(moderatedActors);
   if (modSet.size === 0) return false;
 
@@ -1519,11 +1388,11 @@ export function isUnifiedItemModerated(rawItem, moderatedActors = []) {
     return true;
   }
   const nmActor = item._meta?.notification?.actor;
-  if (nmActor && actorMatchesModSet(modSet, nmActor.handle || nmActor.acct, nmActor.id || nmActor.did, proto, inst)) {
+  if (nmActor && actorMatchesModSet(modSet, nmActor.handle || nmActor.acct, nmActor.id, proto, inst)) {
     return true;
   }
-  const rebloggedBy = item._meta?.mastodon?.rebloggedBy || item._meta?.bluesky?.rebloggedBy || null;
-  if (rebloggedBy && actorMatchesModSet(modSet, rebloggedBy.acct || rebloggedBy.handle, rebloggedBy.id || rebloggedBy.did, proto, inst)) {
+  const rebloggedBy = item._meta?.mastodon?.rebloggedBy || null;
+  if (rebloggedBy && actorMatchesModSet(modSet, rebloggedBy.acct || rebloggedBy.handle, rebloggedBy.id, proto, inst)) {
     return true;
   }
   const quote = item._meta?.quotePost || null;
@@ -1545,21 +1414,13 @@ export function isUnifiedItemModerated(rawItem, moderatedActors = []) {
 export function isReplyUnifiedItem(rawItem) {
   if (!rawItem || typeof rawItem !== 'object') return false;
   const item = rawItem._meta ? rawItem : toUnifiedItem(rawItem);
-  const m = item._meta?.mastodon || {};
-  const b = item._meta?.bluesky || {};
-  const t = item._meta?.threads || {};
-  return Boolean(m.inReplyToId || b.reply || t.repliedToId || t.parentPostId);
+  return Boolean(item._meta?.mastodon?.inReplyToId);
 }
 
 export function isRepostUnifiedItem(rawItem) {
   if (!rawItem || typeof rawItem !== 'object') return false;
   const item = rawItem._meta ? rawItem : toUnifiedItem(rawItem);
-  return Boolean(
-    item._meta?.mastodon?.rebloggedBy
-    || item._meta?.bluesky?.rebloggedBy
-    || item._meta?.threads?.isRepost
-    || item._meta?.threads?.mediaType === 'REPOST_FACADE'
-  );
+  return Boolean(item._meta?.mastodon?.rebloggedBy);
 }
 
 export function hasRenderablePostContent(rawItem) {
@@ -1594,7 +1455,6 @@ export const DEFAULT_SENSITIVE_CONTENT_TRIGGERS = Object.freeze({
     '!warn': 'Sensitive media',
   }),
   keywordRegex: '#(?:nsfw|18plus|porn|xxx|hentai|nudity|explicit|onlyfans|lewds?|erotica)\\b|\\b(?:18\\+\\s*only|nsfw\\s*warning)\\b',
-  jetstreamBlockedSelfLabels: Object.freeze(['!hide', '!takedown', 'spam']),
 });
 
 const EXPLICIT_NSFW_MEDIA_RE = new RegExp(DEFAULT_SENSITIVE_CONTENT_TRIGGERS.keywordRegex, 'i');
@@ -1629,10 +1489,7 @@ export function getSensitiveMediaWarning(rawItem, rawManifest = null) {
     ? resolveKeywordTriggerRegex(triggers.keywordRegex)
     : EXPLICIT_NSFW_MEDIA_RE;
 
-  const rawLabels = [
-    ...(Array.isArray(u._meta?.bluesky?.labels) ? u._meta.bluesky.labels : []),
-    ...(Array.isArray(rawItem.labels) ? rawItem.labels : []),
-  ];
+  const rawLabels = Array.isArray(rawItem.labels) ? rawItem.labels : [];
   for (const rawLabel of rawLabels) {
     const key = String(rawLabel?.val ?? rawLabel ?? '').trim().toLowerCase();
     if (key && Object.prototype.hasOwnProperty.call(blurLabels, key) && blurLabels[key]) {
@@ -1663,8 +1520,6 @@ export function buildSynthesizedReplyContext(rawParentRoot) {
     id: parentRoot.id,
     protocol: parentRoot.protocol,
     ...(parentRoot._meta?.mastodon?.statusId ? { statusId: String(parentRoot._meta.mastodon.statusId), instanceUrl: parentRoot._meta.mastodon.instanceUrl || 'https://mastodon.social' } : {}),
-    ...(parentRoot._meta?.bluesky?.uri ? { uri: String(parentRoot._meta.bluesky.uri), cid: String(parentRoot._meta.bluesky.cid || '') } : {}),
-    ...(parentRoot._meta?.threads?.postId ? { postId: String(parentRoot._meta.threads.postId) } : {}),
     url: parentRoot.url || '',
     authorId: parentRoot.author?.id || '',
     authorName: parentRoot.author?.name || parentRoot.author?.handle || '',
@@ -1682,35 +1537,15 @@ function getDirectInitialParentKeys(item) {
     const pid = item._meta?.mastodon?.inReplyToId;
     return pid ? [`mastodon:${String(pid)}`] : [];
   }
-  if (item.protocol === 'bluesky') {
-    const parentUri = String(item._meta?.bluesky?.reply?.parent?.uri || '');
-    const rootUri = String(item._meta?.bluesky?.reply?.root?.uri || '');
-    if (!parentUri || (rootUri && parentUri !== rootUri)) return [];
-    return [`bluesky:${parentUri}`];
-  }
-  if (item.protocol === 'threads') {
-    const pid = String(item._meta?.threads?.repliedToId || item._meta?.threads?.parentPostId || '');
-    const rid = String(item._meta?.threads?.rootPostId || '');
-    if (!pid || (rid && pid !== rid)) return [];
-    return [`threads:${pid}`];
-  }
   return [];
 }
 
 export function getThreadRootIdentityKey(rawItem) {
   if (!rawItem || typeof rawItem !== 'object') return '';
   const u = rawItem._meta ? rawItem : toUnifiedItem(rawItem);
-  if (u.protocol === 'bluesky') {
-    const rootUri = u._meta?.bluesky?.reply?.root?.uri || u._meta?.bluesky?.uri || '';
-    return rootUri ? `bluesky:${String(rootUri)}` : String(u.id || '');
-  }
   if (u.protocol === 'mastodon') {
     const rootId = u._meta?.mastodon?.inReplyToId || u._meta?.mastodon?.statusId || '';
     return rootId ? `mastodon:${String(rootId)}` : String(u.id || '');
-  }
-  if (u.protocol === 'threads') {
-    const rootId = u._meta?.threads?.rootPostId || u._meta?.threads?.repliedToId || u._meta?.threads?.postId || '';
-    return rootId ? `threads:${String(rootId)}` : String(u.id || '');
   }
   return String(u.id || u.key || '');
 }
@@ -1745,15 +1580,11 @@ export function resolveContextualStreamItems(items = [], { streamMode = 'feed' }
     if (isReplyUnifiedItem(u)) continue;
     if (u.id) rootIndex.set(u.id, u);
     if (u._meta?.mastodon?.statusId) rootIndex.set(`mastodon:${String(u._meta.mastodon.statusId)}`, u);
-    if (u._meta?.bluesky?.uri) rootIndex.set(`bluesky:${String(u._meta.bluesky.uri)}`, u);
-    if (u._meta?.threads?.postId) rootIndex.set(`threads:${String(u._meta.threads.postId)}`, u);
   }
 
   const absorbedRootIds = new Set();
   const resolved = normalized.map((u) => {
     if (!isReplyUnifiedItem(u)) return u;
-    const bMeta = u._meta?.bluesky;
-    if (bMeta?.reply?.parent?.uri && bMeta?.reply?.root?.uri && String(bMeta.reply.parent.uri) !== String(bMeta.reply.root.uri)) return null;
 
     const existingCtx = u._meta?.replyContext;
     if (existingCtx && (existingCtx.text || existingCtx.authorHandle || existingCtx.authorName)) {
@@ -1824,13 +1655,6 @@ export function applyKeywordFilters(items = [], rules = [], moderatedActors = []
         : [];
       const quote = item._meta?.quotePost || null;
       const replyCtx = item._meta?.replyContext || null;
-      const bskyTagTokens = Array.isArray(item._meta?.bluesky?.facets)
-        ? item._meta.bluesky.facets.flatMap((f) =>
-            Array.isArray(f?.features)
-              ? f.features.map((ft) => (ft?.tag ? `#${ft.tag}` : ''))
-              : []
-          ).filter(Boolean)
-        : [];
       const htmlPlainText = String(item.content_html || '').replace(/<[^>]+>/g, ' ').trim();
       const haystack = [
         item.content_text || '',
@@ -1838,7 +1662,6 @@ export function applyKeywordFilters(items = [], rules = [], moderatedActors = []
         item.url || '',
         extractPrimaryUrlFromItem(item),
         item._meta?.mastodon?.spoilerText || '',
-        item._meta?.threads?.topicTag || '',
         linkCard.title || '',
         linkCard.description || '',
         linkCard.url || '',
@@ -1851,8 +1674,6 @@ export function applyKeywordFilters(items = [], rules = [], moderatedActors = []
         replyCtx?.text || '',
         replyCtx?.authorName || '',
         replyCtx?.authorHandle || '',
-        ...(Array.isArray(item._meta?.bluesky?.labels) ? item._meta.bluesky.labels : []),
-        ...bskyTagTokens,
         ...altTexts,
         item.author?.name || '',
         item.author?.handle || '',

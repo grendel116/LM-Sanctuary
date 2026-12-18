@@ -26,6 +26,7 @@ from flask import Flask, jsonify, make_response, request, send_file, send_from_d
 
 from shell.archive.routes import archive_bp, register_archive_ws
 from shell.modules import parse_enabled_modules_env, shell_kernel, shell_modules_bp
+from shell.routes.auth import auth_bp, write_auth_hint
 from shell.routes.keepassxc import keepassxc_bp
 from shell.vault import social_vault
 
@@ -110,9 +111,12 @@ def create_shell_app(
     flask_app = Flask(__name__, static_folder=None)
 
     flask_app.register_blueprint(shell_modules_bp)
+    flask_app.register_blueprint(auth_bp)
     flask_app.register_blueprint(keepassxc_bp)
     flask_app.register_blueprint(archive_bp)
     register_archive_ws(flask_app)
+
+    shell_kernel.register_capability("shell.update_auth_hint", write_auth_hint)
 
     selected = enabled_modules if enabled_modules is not None else parse_enabled_modules_env()
     shell_kernel.discover(enabled_ids=selected)

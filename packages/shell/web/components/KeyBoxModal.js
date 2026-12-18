@@ -523,7 +523,7 @@ export function openKeyBoxModal({
     titleIn.name = 'title';
     titleIn.className = 'onboarding-input';
     titleIn.value = draft.title || '';
-    titleIn.placeholder = draft.kind === 'api_key' ? 'e.g. OpenAI API Key' : 'e.g. Bluesky';
+    titleIn.placeholder = draft.kind === 'api_key' ? 'e.g. OpenAI API Key' : 'e.g. Mastodon';
     titleGroup.append(titleLbl, titleIn);
 
     const grpGroup = doc.createElement('div');

@@ -42,15 +42,11 @@ export const VOLUME_MUTED_SVG = `<svg width="17" height="17" viewBox="0 0 24 24"
 export const VOLUME_ON_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`;
 
 const PROTOCOL_LABELS = Object.freeze({
-  mastodon: 'Mastodon',
-  bluesky: 'Bluesky',
-  threads: 'Threads',
+  mastodon: 'Fediverse',
 });
 
 export const PROTOCOL_LOGO_SVGS = Object.freeze({
   mastodon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M23.268 5.313c-.35-2.578-2.617-4.61-5.304-5.004C17.51.242 15.792 0 11.813 0h-.03c-3.98 0-4.835.242-5.288.309C3.882.692 1.496 2.518.917 5.127.64 6.412.61 7.837.661 9.143c.074 1.874.088 3.745.26 5.611.118 1.24.325 2.47.62 3.68.55 2.237 2.777 4.098 4.96 4.857 2.336.792 4.849.923 7.256.38.265-.061.527-.132.786-.213.585-.184 1.27-.39 1.774-.753a.057.057 0 0 0 .023-.043v-1.809a.052.052 0 0 0-.02-.041.053.053 0 0 0-.046-.01 20.282 20.282 0 0 1-4.709.545c-2.73 0-3.463-1.284-3.674-1.818a5.593 5.593 0 0 1-.319-1.433.053.053 0 0 1 .066-.054c1.517.363 3.072.546 4.632.546.376 0 .75 0 1.125-.01 1.57-.044 3.224-.124 4.768-.422.038-.008.077-.015.11-.024 2.435-.464 4.753-1.92 4.989-5.604.008-.145.03-1.52.03-1.67.002-.512.167-3.63-.024-5.545zm-3.748 9.195h-2.561V8.29c0-1.309-.55-1.976-1.67-1.976-1.23 0-1.846.79-1.846 2.35v3.403h-2.546V8.663c0-1.56-.617-2.35-1.848-2.35-1.112 0-1.668.668-1.67 1.977v6.218H4.822V8.102c0-1.31.337-2.35 1.011-3.12.696-.77 1.608-1.164 2.74-1.164 1.311 0 2.302.5 2.962 1.498l.638 1.06.638-1.06c.66-.999 1.65-1.498 2.96-1.498 1.13 0 2.043.395 2.74 1.164.675.77 1.012 1.81 1.012 3.12v6.406z"/></svg>`,
-  bluesky: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 10.8c-1.087-2.114-4.046-6.053-6.798-7.995C2.566.944 1.561 1.266.902 1.565.139 1.908 0 3.08 0 3.768c0 .69.378 5.65.624 6.479.815 2.736 3.713 3.66 6.383 3.364.136-.02.275-.039.415-.056-.138.022-.276.04-.415.056-3.912.58-7.387 2.005-2.83 7.078 5.013 5.19 6.87-1.113 7.823-4.308.953 3.195 2.05 9.271 7.733 4.308 4.267-4.308 1.172-6.498-2.74-7.078a8.741 8.741 0 0 1-.415-.056c.14.017.279.036.415.056 2.67.297 5.568-.628 6.383-3.364.246-.828.624-5.79.624-6.478 0-.69-.139-1.861-.902-2.206-.659-.298-1.664-.62-4.3 1.24C16.046 4.748 13.087 8.687 12 10.8Z"/></svg>`,
-  threads: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16.75 19.75C15.35 20.7 13.7 21.15 11.9 21.15 6.85 21.15 3.35 17.35 3.35 12c0-5.35 3.6-9.15 8.8-9.15 5.1 0 8.5 3.5 8.5 8.6 0 3.1-1.7 4.8-3.7 4.8-1.6 0-2.4-1.2-2.25-3.1l.25-3.2c.15-1.75-1.1-2.75-3-2.75-1.7 0-2.9.85-3.3 2.15"/><path d="M14.8 11.85c-.9-.5-2.05-.7-3.15-.6-2 .2-3.1 1.3-3.1 2.8 0 1.5 1.25 2.4 3.05 2.4 1.95 0 3.05-1.15 3.15-3.05"/></svg>`,
 });
 
 const copyTimers = new WeakMap();
@@ -269,65 +265,14 @@ export function getPostActionCapabilities(rawPost, authState = authStore.get()) 
   const unified = toUnifiedItem(rawPost);
   const accounts = Array.isArray(authState?.accounts) ? authState.accounts : [];
   const hasMastodon = Boolean(authState?.isMastodonConnected || accounts.some((a) => a.platform === 'fediverse'));
-  const hasBluesky = Boolean(authState?.isBlueskyConnected || accounts.some((a) => a.platform === 'bluesky'));
-  const hasThreads = Boolean(authState?.isThreadsConnected || accounts.some((a) => a.platform === 'threads'));
   const isSynthetic = Boolean(unified._meta?.notification?.synthetic);
   const isVaultLocked = Boolean(authState?.vaultLocked);
 
   if (isVaultLocked) {
-    if (unified.protocol === 'threads') {
-      return {
-        like: { enabled: false, reason: 'Likes are not supported by the Threads API' },
-        reply: { enabled: false, needsUnlock: true, reason: 'Unlock vault to reply' },
-        repost: { enabled: false, reason: 'Boosts are not supported by the Threads API' },
-      };
-    }
     return {
       like: { enabled: false, needsUnlock: true, reason: 'Unlock vault to like' },
       reply: { enabled: false, needsUnlock: true, reason: 'Unlock vault to reply' },
       repost: { enabled: false, needsUnlock: true, reason: 'Unlock vault to boost' },
-    };
-  }
-
-  if (unified.protocol === 'threads') {
-    const postId = String(unified._meta?.threads?.postId || String(unified.id || '').replace(/^threads:(?:notif:)?/, '')).trim();
-    const reply = isSynthetic || !postId
-      ? { enabled: false, reason: 'Replies unavailable for this post' }
-      : !hasThreads
-        ? { enabled: false, reason: 'Connect Threads bridge to reply' }
-        : { enabled: true, reason: '' };
-    return {
-      like: { enabled: false, reason: 'Likes are not supported by the Threads API' },
-      reply,
-      repost: { enabled: false, reason: 'Boosts are not supported by the Threads API' },
-    };
-  }
-
-  if (unified.protocol === 'bluesky') {
-    const bMeta = unified._meta?.bluesky || {};
-    const uri = String(
-      bMeta.uri || rawPost?.uri || (String(unified.id || '').startsWith('bluesky:') ? String(unified.id).slice('bluesky:'.length) : '')
-    ).trim();
-    const replyDisabled = Boolean(
-      bMeta.replyDisabled || rawPost?.viewerState?.replyDisabled || rawPost?.raw?.post?.viewer?.replyDisabled || rawPost?.viewer?.replyDisabled
-    );
-    if (isSynthetic || !uri) {
-      const unavail = { enabled: false, reason: 'Action unavailable for this post' };
-      return { like: unavail, reply: unavail, repost: unavail };
-    }
-    if (!hasBluesky) {
-      return {
-        like: { enabled: false, reason: 'Connect Bluesky bridge to like' },
-        reply: { enabled: false, reason: 'Connect Bluesky bridge to reply' },
-        repost: { enabled: false, reason: 'Connect Bluesky bridge to boost' },
-      };
-    }
-    return {
-      like: { enabled: true, reason: '' },
-      reply: replyDisabled
-        ? { enabled: false, reason: 'Author restricted replies on Bluesky' }
-        : { enabled: true, reason: '' },
-      repost: { enabled: true, reason: '' },
     };
   }
 
@@ -364,27 +309,13 @@ export function resolvePostBadgeProtocols(rawPost) {
   const hasMastodon =
     unified.protocol === 'mastodon' ||
     Boolean(linked.mastodonStatusId || unified._meta?.mastodon?.statusId || unified._meta?.mastodon?.uri);
-  const hasBluesky =
-    unified.protocol === 'bluesky' ||
-    Boolean(linked.blueskyUri || unified._meta?.bluesky?.uri);
-  const hasThreads =
-    unified.protocol === 'threads' ||
-    Boolean(linked.threadsPostId || unified._meta?.threads?.postId);
 
-  const protocols = [];
-  if (hasMastodon) protocols.push('mastodon');
-  if (hasBluesky) protocols.push('bluesky');
-  if (hasThreads) protocols.push('threads');
-  return protocols;
+  return hasMastodon ? ['mastodon'] : [];
 }
 
 function formatBreakdownTip(breakdown, baseLabel, metricKey) {
   if (!breakdown || typeof breakdown !== 'object') return baseLabel;
-  const order = [
-    ['mastodon', 'Mastodon'],
-    ['bluesky', 'Bluesky'],
-    ['threads', 'Threads'],
-  ];
+  const order = [['mastodon', 'Fediverse']];
   const parts = order
     .filter(([k]) => breakdown[k] && typeof breakdown[k] === 'object')
     .map(([k, lbl]) => `${lbl}: ${Number(breakdown[k][metricKey] || 0)}`);
@@ -406,10 +337,9 @@ function updateActionButtonState(btn, { iconSvg, count, label, tooltip, active, 
 
 function buildReactionControls(unified, rawPost) {
   const mMeta = unified._meta?.mastodon || {};
-  const bMeta = unified._meta?.bluesky || {};
-  const liked = Boolean(mMeta.favourited || bMeta.likeUri || rawPost?.viewerState?.favourited);
-  const replied = Boolean(unified._meta?.viewerReplied || mMeta.replied || bMeta.replied || rawPost?.viewerState?.replied);
-  const reposted = Boolean(mMeta.reblogged || bMeta.repostUri || rawPost?.viewerState?.reblogged);
+  const liked = Boolean(mMeta.favourited || rawPost?.viewerState?.favourited);
+  const replied = Boolean(unified._meta?.viewerReplied || mMeta.replied || rawPost?.viewerState?.replied);
+  const reposted = Boolean(mMeta.reblogged || rawPost?.viewerState?.reblogged);
   const caps = getPostActionCapabilities(rawPost ?? unified);
   return [
     {
@@ -472,7 +402,7 @@ function syncCrossPlatformResonanceStrip(actionsEl, unified, doc = globalThis.do
     : null;
   const protocols = resolvePostBadgeProtocols(unified);
   if (bd) {
-    for (const p of ['mastodon', 'bluesky', 'threads']) {
+    for (const p of ['mastodon']) {
       if (bd[p] && typeof bd[p] === 'object' && !protocols.includes(p)) {
         protocols.push(p);
       }
@@ -635,43 +565,12 @@ export function parseSocialPostItemFromUrl(rawUrl, fallback = {}) {
   if (!input) return null;
   let parsed;
   try {
-    parsed = new URL(input, 'https://bsky.app');
+    parsed = new URL(input);
   } catch {
     return null;
   }
   const host = parsed.hostname.toLowerCase();
   const segs = parsed.pathname.split('/').filter(Boolean);
-
-  if ((host === 'bsky.app' || host === 'staging.bsky.app') && segs.length === 4 && segs[0] === 'profile' && segs[2] === 'post') {
-    let actor = segs[1];
-    let rkey = segs[3];
-    try {
-      actor = decodeURIComponent(actor);
-      rkey = decodeURIComponent(rkey);
-    } catch {
-      // keep raw path segment
-    }
-    if (!actor || !rkey) return null;
-    const cleanHandle = stripLeadingAt(fallback.authorHandle || (actor.startsWith('did:') ? '' : actor));
-    const uri = fallback.uri || `at://${actor}/app.bsky.feed.post/${rkey}`;
-    return toUnifiedItem({
-      id: fallback.id || `bluesky:${uri}`,
-      protocol: 'bluesky',
-      url: parsed.href,
-      content_text: fallback.text || '',
-      date_published: fallback.createdAt || '',
-      author: {
-        id: fallback.authorDid || fallback.authorId || (actor.startsWith('did:') ? actor : cleanHandle),
-        name: fallback.authorName || cleanHandle || actor,
-        handle: cleanHandle,
-        avatar_url: fallback.authorAvatar || '',
-        url: `https://bsky.app/profile/${actor}`,
-      },
-      attachments: [],
-      metrics: { replies: 0, reposts: 0, likes: 0 },
-      _meta: { bluesky: { uri, cid: fallback.cid || '' } },
-    });
-  }
 
   let mastoUser = '';
   let mastoStatusId = '';
@@ -712,34 +611,27 @@ export function parseSocialPostItemFromUrl(rawUrl, fallback = {}) {
   return null;
 }
 
-function buildEmbeddedPostTarget(item, protocolDefault = 'bluesky') {
+function buildEmbeddedPostTarget(item) {
   if (!item || typeof item !== 'object') return null;
-  const proto = item.protocol || protocolDefault;
   const cleanHandle = stripLeadingAt(item.authorHandle || '');
   const hasDirectId = Boolean(item.uri || item.statusId || item.postId || item.id);
   if (!hasDirectId) {
     return item.url ? parseSocialPostItemFromUrl(item.url, item) : null;
   }
   let authorUrl = '';
-  if (proto === 'mastodon') {
-    try {
-      authorUrl = item.url ? `${new URL(item.url).origin}/@${cleanHandle.split('@')[0]}` : '';
-    } catch {
-      authorUrl = '';
-    }
-  } else if (proto === 'threads' && cleanHandle) {
-    authorUrl = `https://www.threads.net/@${cleanHandle}`;
-  } else if (cleanHandle) {
-    authorUrl = `https://bsky.app/profile/${cleanHandle}`;
+  try {
+    authorUrl = item.url ? `${new URL(item.url).origin}/@${cleanHandle.split('@')[0]}` : '';
+  } catch {
+    authorUrl = '';
   }
   return toUnifiedItem({
     id: item.id || '',
-    protocol: proto,
+    protocol: 'mastodon',
     url: item.url || '',
     content_text: item.text || '',
     date_published: item.createdAt || '',
     author: {
-      id: item.authorDid || item.authorId || cleanHandle,
+      id: item.authorId || cleanHandle,
       name: item.authorName || cleanHandle,
       handle: cleanHandle,
       avatar_url: item.authorAvatar || '',
@@ -747,11 +639,7 @@ function buildEmbeddedPostTarget(item, protocolDefault = 'bluesky') {
     },
     attachments: [],
     metrics: { replies: 0, reposts: 0, likes: 0 },
-    _meta: proto === 'mastodon'
-      ? { mastodon: { statusId: item.statusId || '', instanceUrl: item.instanceUrl || 'https://mastodon.social' } }
-      : proto === 'threads'
-        ? { threads: { postId: item.postId || '' } }
-        : { bluesky: { uri: item.uri || '', cid: item.cid || '' } },
+    _meta: { mastodon: { statusId: item.statusId || '', instanceUrl: item.instanceUrl || 'https://mastodon.social' } },
   });
 }
 
@@ -764,7 +652,7 @@ function createQuotePostCard(doc, quote, { onOpenThread } = {}) {
     return box;
   }
 
-  const resolvedTarget = buildEmbeddedPostTarget(quote, 'bluesky');
+  const resolvedTarget = buildEmbeddedPostTarget(quote);
   const canOpenInternal = Boolean(resolvedTarget);
   const openHandler = typeof onOpenThread === 'function'
     ? onOpenThread
@@ -828,7 +716,7 @@ export function createReplyContextBlock(doc, replyCtx, { onOpenThread } = {}) {
   if (!replyCtx || typeof replyCtx !== 'object') return null;
   if (!replyCtx.text && !replyCtx.authorHandle && !replyCtx.authorName) return null;
 
-  const resolvedTarget = buildEmbeddedPostTarget(replyCtx, 'bluesky');
+  const resolvedTarget = buildEmbeddedPostTarget(replyCtx);
   const canOpenInternal = Boolean(resolvedTarget);
   const openHandler = typeof onOpenThread === 'function'
     ? onOpenThread
@@ -1175,7 +1063,7 @@ function buildPostContextMenu(doc, rawPost, unified, isOwn, isPinned, {
   };
 
   if (isOwn) {
-    if (onEditPost && (unified.protocol === 'mastodon' || unified.protocol === 'bluesky')) addMenuItem('Edit Post', onEditPost, false, { requiresAuth: true });
+    if (onEditPost && unified.protocol === 'mastodon') addMenuItem('Edit Post', onEditPost, false, { requiresAuth: true });
     if (onTogglePin && unified.protocol === 'mastodon') {
       addMenuItem(isPinned ? 'Unpin from Profile' : 'Pin to Profile', onTogglePin, false, { requiresAuth: true });
     }
@@ -1289,9 +1177,8 @@ export function createPostCard(rawPost, {
   card.dataset.protocol = unified.protocol || 'mastodon';
 
   const mMeta = unified._meta?.mastodon || {};
-  const bMeta = unified._meta?.bluesky || {};
   const isPinned = Boolean(mMeta.pinned);
-  const rebloggedBy = mMeta.rebloggedBy || bMeta.rebloggedBy || rawPost?.rebloggedBy || null;
+  const rebloggedBy = mMeta.rebloggedBy || rawPost?.rebloggedBy || null;
   const boosters = Array.isArray(unified._meta?.boosters) ? unified._meta.boosters : [];
 
   if (isPinned) {
@@ -1413,7 +1300,6 @@ export function createPostCard(rawPost, {
       const p = r?.payload || {};
       if (p.canonicalId && p.canonicalId === unified.id) return true;
       if (mMeta.statusId && p.mastodonStatusId && String(p.mastodonStatusId) === String(mMeta.statusId)) return true;
-      if (p.nativeId && (p.nativeId === linked.threadsPostId || p.nativeId === linked.blueskyUri)) return true;
       return false;
     });
     if (matchedRetry) {
@@ -1834,33 +1720,6 @@ export function createLoopsSlide(rawPost, {
       if (videoUrl) video.dataset.lazySrc = videoUrl;
       if (mimeType) video.dataset.lazyMime = mimeType;
     }
-  }
-
-  if (vidAtt.did && vidAtt.cid) {
-    video.addEventListener(
-      'error',
-      () => {
-        void (async () => {
-          try {
-            const plcRes = await fetch(`https://plc.directory/${encodeURIComponent(vidAtt.did)}`);
-            if (!plcRes.ok) return;
-            const plcDoc = await plcRes.json();
-            const services = Array.isArray(plcDoc?.service) ? plcDoc.service : [];
-            const pds = services.find((s) => s?.id === '#atproto_pds')?.serviceEndpoint || '';
-            if (typeof pds === 'string' && pds.startsWith('https://')) {
-              const directUrl = `${pds.replace(/\/+$/, '')}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(vidAtt.did)}&cid=${encodeURIComponent(vidAtt.cid)}`;
-              if (directUrl !== video.src) {
-                video.src = directUrl;
-                video.setAttribute('src', directUrl);
-              }
-            }
-          } catch {
-            // Ignore PDS lookup failure
-          }
-        })();
-      },
-      { once: true }
-    );
   }
 
   const canLoopPlay = () =>

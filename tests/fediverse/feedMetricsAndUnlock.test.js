@@ -11,40 +11,42 @@ import { authStore, resetAuthStoreForTests } from '#fediverse/state/authStore.js
 import { feedStore, mutatePostAcrossStreams, resetFeedStoreForTests, setStreamItems } from '#fediverse/state/feedStore.js';
 import { resetMemoryStorageForTests } from '#shell/storage/kvStorage.js';
 
-test('deduplicateUnifiedItems preserves per-network metricsBreakdown and sums metrics across linked protocols', () => {
+test('deduplicateUnifiedItems collapses federated Mastodon duplicates and retains max metrics', () => {
   const ts = '2026-11-24T12:00:00.000Z';
-  const masto = {
+  const mastoPrimary = {
     ...toUnifiedItem({
       network: 'fediverse',
       id: 'm100',
       instanceUrl: 'https://mastodon.social',
-      contentHtml: '<p>Crossposted note</p>',
-      text: 'Crossposted note',
+      url: 'https://mastodon.social/@alice/100',
+      uri: 'https://mastodon.social/users/alice/statuses/100',
+      contentHtml: '<p>Federated note</p>',
+      text: 'Federated note',
       createdAt: ts,
-      author: { id: '99', acct: 'alice.bsky.social@bsky.brid.gy', displayName: 'Alice Mirror' },
+      author: { id: '99', acct: 'alice@mastodon.social', displayName: 'Alice' },
     }),
     metrics: { likes: 4, replies: 1, reposts: 2 },
   };
-  const bsky = {
-    id: 'bluesky:at://did:plc:alice/app.bsky.feed.post/100',
-    protocol: 'bluesky',
-    url: 'https://bsky.app/profile/alice.bsky.social/post/100',
-    content_html: '<p>Crossposted note</p>',
-    content_text: 'Crossposted note',
-    date_published: ts,
-    author: { id: 'did:plc:alice', name: 'Alice', handle: 'alice.bsky.social' },
-    attachments: [],
+  const mastoMirror = {
+    ...toUnifiedItem({
+      network: 'fediverse',
+      id: 'm200',
+      instanceUrl: 'https://fosstodon.org',
+      url: 'https://mastodon.social/@alice/100',
+      uri: 'https://mastodon.social/users/alice/statuses/100',
+      contentHtml: '<p>Federated note</p>',
+      text: 'Federated note',
+      createdAt: ts,
+      author: { id: '501', acct: 'alice@mastodon.social', displayName: 'Alice' },
+    }),
     metrics: { likes: 12, replies: 3, reposts: 5 },
-    _meta: { bluesky: { uri: 'at://did:plc:alice/app.bsky.feed.post/100', cid: 'bafy100' } },
   };
 
-  const deduped = deduplicateUnifiedItems([bsky, masto]);
+  const deduped = deduplicateUnifiedItems([mastoMirror, mastoPrimary]);
   assert.equal(deduped.length, 1);
-  assert.equal(deduped[0]._meta.metricsBreakdown.mastodon.likes, 4);
-  assert.equal(deduped[0]._meta.metricsBreakdown.bluesky.likes, 12);
-  assert.equal(deduped[0].metrics.likes, 16);
-  assert.equal(deduped[0].metrics.replies, 4);
-  assert.equal(deduped[0].metrics.reposts, 7);
+  assert.equal(deduped[0].metrics.likes, 12);
+  assert.equal(deduped[0].metrics.replies, 3);
+  assert.equal(deduped[0].metrics.reposts, 5);
 });
 
 test('mutatePostAcrossStreams sums metricsBreakdown instead of adding onto inflated totals', () => {
@@ -62,7 +64,7 @@ test('mutatePostAcrossStreams sums metricsBreakdown instead of adding onto infla
       mastodon: { statusId: 'm200', instanceUrl: 'https://mastodon.social' },
       metricsBreakdown: {
         mastodon: { likes: 4, replies: 0, reposts: 0 },
-        bluesky: { likes: 12, replies: 0, reposts: 0 },
+        federated: { likes: 12, replies: 0, reposts: 0 },
       },
     },
   };
@@ -76,7 +78,7 @@ test('mutatePostAcrossStreams sums metricsBreakdown instead of adding onto infla
   const updated = feedStore.get().streams.feed.items[0];
   assert.equal(updated.metrics.likes, 17);
   assert.equal(updated._meta.metricsBreakdown.mastodon.likes, 5);
-  assert.equal(updated._meta.metricsBreakdown.bluesky.likes, 12);
+  assert.equal(updated._meta.metricsBreakdown.federated.likes, 12);
   resetFeedStoreForTests();
   resetMemoryStorageForTests();
 });
@@ -111,7 +113,7 @@ test('MastodonAdapter.like reads base count from metricsBreakdown.mastodon inste
       mastodon: { statusId: 'm300', instanceUrl: 'https://mastodon.social', favourited: false },
       metricsBreakdown: {
         mastodon: { likes: 4, replies: 0, reposts: 0 },
-        bluesky: { likes: 12, replies: 0, reposts: 0 },
+        federated: { likes: 12, replies: 0, reposts: 0 },
       },
     },
   };

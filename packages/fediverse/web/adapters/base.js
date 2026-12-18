@@ -1,8 +1,8 @@
 /**
- * Symmetric SocialAdapter contract implemented by mastodon, bluesky, and threads adapters.
+ * SocialAdapter contract implemented by Fediverse/ActivityPub adapters.
  */
 export class SocialAdapter {
-  /** @type {'mastodon' | 'bluesky' | 'threads'} */
+  /** @type {'mastodon'} */
   protocol = 'mastodon';
 
   async publish(_draft, _media = [], _options = {}) {

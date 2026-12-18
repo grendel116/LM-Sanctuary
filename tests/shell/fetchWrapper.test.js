@@ -89,33 +89,33 @@ test('fetchWrapper parses HTTP error JSON payloads into FetchError status and bo
   );
 });
 
-test('formatApiErrorMessage and fetchWrapper strip raw OAuth JSON/trace IDs and clarify Threads subcode 5258005', async () => {
-  const raw5258005 =
-    'Threads token refresh failed (400): {"error":{"message":"API access blocked.","code":200,"type":"OAuthException","error_subcode":5258005,"fbtrace_id":"A_V9nKjl9qQa06wFPx_F164"}}';
+test('formatApiErrorMessage and fetchWrapper strip raw OAuth JSON/trace IDs cleanly', async () => {
+  const rawOAuth =
+    'OAuth token refresh failed (400): {"error":{"message":"API access blocked.","code":200,"type":"OAuthException","fbtrace_id":"A_V9nKjl9qQa06wFPx_F164"}}';
   assert.equal(
-    formatApiErrorMessage(raw5258005),
-    'Threads token refresh failed (400): API access blocked. 60-day tokens must be at least 24 hours old before refreshing.'
+    formatApiErrorMessage(rawOAuth),
+    'OAuth token refresh failed (400): API access blocked.'
   );
 
   const truncatedRaw =
-    'Threads publish failed (400): {"error":{"message":"The requested resource does not exist","code":24,"type":"OAuthException","error_subcode":4279009,"is_transient":false,"error_user_msg":"The media with id 17993710425118777 cannot be found.","error_user_title":"Media Not Found","f';
+    'Publish failed (400): {"error":{"message":"The requested resource does not exist","code":24,"type":"OAuthException","is_transient":false,"error_user_msg":"The media with id 17993710425118777 cannot be found.","error_user_title":"Media Not Found","f';
   assert.equal(
     formatApiErrorMessage(truncatedRaw),
-    'Threads publish failed (400): The media with id 17993710425118777 cannot be found.'
+    'Publish failed (400): The media with id 17993710425118777 cannot be found.'
   );
 
   const mockFetch = async () => new Response(
-    JSON.stringify({ error: raw5258005 }),
+    JSON.stringify({ error: rawOAuth }),
     { status: 400, headers: { 'content-type': 'application/json' } }
   );
 
   await assert.rejects(
-    () => fetchWrapper('/api/social/accounts/threads/oauth/refresh', { method: 'POST', fetchImpl: mockFetch }),
+    () => fetchWrapper('/api/social/accounts/oauth/refresh', { method: 'POST', fetchImpl: mockFetch }),
     (err) => {
       assert.ok(err instanceof FetchError);
       assert.equal(
         err.message,
-        'Threads token refresh failed (400): API access blocked. 60-day tokens must be at least 24 hours old before refreshing.'
+        'OAuth token refresh failed (400): API access blocked.'
       );
       assert.equal(err.message.includes('fbtrace_id'), false);
       return true;

@@ -29,7 +29,7 @@ function resetAll() {
   resetMemoryStorageForTests();
 }
 
-test('networkKeysOf extracts mastodon, bluesky, and threads keys', () => {
+test('networkKeysOf extracts mastodon key from metadata and linkedIds', () => {
   resetAll();
   const item = {
     protocol: 'mastodon',
@@ -37,73 +37,65 @@ test('networkKeysOf extracts mastodon, bluesky, and threads keys', () => {
     _meta: {
       mastodon: { statusId: 'm-123' },
       linkedIds: {
-        blueskyUri: 'at://did:plc:abc/app.bsky.feed.post/xyz',
-        threadsPostId: 'th-456',
+        mastodonStatusId: 'm-123',
       },
     },
   };
   assert.deepEqual(networkKeysOf(item), {
     mastodon: 'mastodon:m-123',
-    bluesky: 'bluesky:at://did:plc:abc/app.bsky.feed.post/xyz',
-    threads: 'threads:th-456',
   });
 });
 
-test('recordItemMetrics and applyKnownMetrics prevent single-network count flash on refresh', () => {
+test('recordItemMetrics and applyKnownMetrics prevent count downgrade on refresh', () => {
   resetAll();
   const enriched = {
-    id: 'masto:m-1',
+    id: 'mastodon:m-1',
     protocol: 'mastodon',
     metrics: { likes: 15, replies: 3, reposts: 6 },
     _meta: {
+      mastodon: { statusId: 'm-1' },
       linkedIds: {
         mastodonStatusId: 'm-1',
-        blueskyUri: 'at://did:plc:alice/app.bsky.feed.post/1',
       },
       metricsBreakdown: {
-        mastodon: { likes: 5, replies: 1, reposts: 2 },
-        bluesky: { likes: 10, replies: 2, reposts: 4 },
+        mastodon: { likes: 15, replies: 3, reposts: 6 },
       },
     },
   };
   recordItemMetrics(enriched);
 
-  const freshSingleNetwork = {
-    id: 'masto:m-1',
+  const freshLower = {
+    id: 'mastodon:m-1',
     protocol: 'mastodon',
     metrics: { likes: 5, replies: 1, reposts: 2 },
     _meta: {
+      mastodon: { statusId: 'm-1' },
       linkedIds: {
         mastodonStatusId: 'm-1',
-        blueskyUri: 'at://did:plc:alice/app.bsky.feed.post/1',
       },
     },
   };
 
-  const hydrated = applyKnownMetrics(freshSingleNetwork);
+  const hydrated = applyKnownMetrics(freshLower);
   assert.deepEqual(hydrated.metrics, { likes: 15, replies: 3, reposts: 6 });
-  assert.deepEqual(hydrated._meta.metricsBreakdown, {
-    mastodon: { likes: 5, replies: 1, reposts: 2 },
-    bluesky: { likes: 10, replies: 2, reposts: 4 },
-  });
 });
 
 test('applyKnownMetrics restores non-zero counts when incoming breakdown has zeros', () => {
   resetAll();
-  recordNetworkMetrics('bluesky:at://did:plc:bob/app.bsky.feed.post/9', {
+  recordNetworkMetrics('mastodon:m-9', {
     likes: 20,
     replies: 4,
     reposts: 7,
   });
 
   const zeroed = {
-    id: 'bsky:9',
-    protocol: 'bluesky',
+    id: 'mastodon:m-9',
+    protocol: 'mastodon',
     metrics: { likes: 0, replies: 0, reposts: 0 },
     _meta: {
-      bluesky: { uri: 'at://did:plc:bob/app.bsky.feed.post/9' },
+      mastodon: { statusId: 'm-9' },
       metricsBreakdown: {
-        bluesky: { likes: 0, replies: 0, reposts: 0 },
+        mastodon: { likes: 0, replies: 0, reposts: 0 },
       },
     },
   };
@@ -149,11 +141,9 @@ test('feedStore setStreamItems and reconcileEnrichedStreamItems round-trip metri
       ...base._meta,
       linkedIds: {
         mastodonStatusId: 'm-555',
-        blueskyUri: 'at://did:plc:user/app.bsky.feed.post/555',
       },
       metricsBreakdown: {
-        mastodon: { likes: 2, replies: 0, reposts: 1 },
-        bluesky: { likes: 10, replies: 3, reposts: 4 },
+        mastodon: { likes: 12, replies: 3, reposts: 5 },
       },
     },
   };
@@ -173,7 +163,6 @@ test('feedStore setStreamItems and reconcileEnrichedStreamItems round-trip metri
     ...refreshed._meta,
     linkedIds: {
       mastodonStatusId: 'm-555',
-      blueskyUri: 'at://did:plc:user/app.bsky.feed.post/555',
     },
   };
 
@@ -194,47 +183,39 @@ test('applyKnownMetrics leaves single-network items without breakdown untouched 
   assert.equal(out, item);
 });
 
-test('dropLinkedSiblings removes Bluesky twin even when it precedes Mastodon item', () => {
-  const bskyTwin = {
-    id: 'bluesky:a',
-    protocol: 'bluesky',
-    _meta: {
-      bluesky: { uri: 'at://did:plc:me/app.bsky.feed.post/a' },
-      linkedIds: { mastodonStatusId: '1' },
-    },
-  };
-  const masto = {
-    id: 'mastodon:1',
-    protocol: 'mastodon',
-    _meta: {
-      mastodon: { statusId: '1' },
-      linkedIds: {
-        mastodonStatusId: '1',
-        blueskyUri: 'at://did:plc:me/app.bsky.feed.post/a',
+test('dropLinkedSiblings preserves distinct Mastodon items and returns original array when none are dropped', () => {
+  const items = [
+    {
+      id: 'mastodon:1',
+      protocol: 'mastodon',
+      _meta: {
+        mastodon: { statusId: '1' },
+        linkedIds: { mastodonStatusId: '1' },
       },
     },
-  };
-  const bskyOther = {
-    id: 'bluesky:b',
-    protocol: 'bluesky',
-    _meta: {
-      bluesky: { uri: 'at://did:plc:me/app.bsky.feed.post/b' },
+    {
+      id: 'mastodon:2',
+      protocol: 'mastodon',
+      _meta: {
+        mastodon: { statusId: '2' },
+      },
     },
-  };
-  const out = dropLinkedSiblings([bskyTwin, masto, bskyOther]);
+  ];
+  const out = dropLinkedSiblings(items);
+  assert.equal(out, items);
   assert.deepEqual(
     out.map((it) => it.id),
-    ['mastodon:1', 'bluesky:b']
+    ['mastodon:1', 'mastodon:2']
   );
 });
 
 test('dropLinkedSiblings returns original array reference when no Mastodon items exist', () => {
-  const onlyBsky = [
+  const nonMasto = [
     {
-      id: 'bluesky:a',
-      protocol: 'bluesky',
-      _meta: { bluesky: { uri: 'at://did:plc:me/app.bsky.feed.post/a' } },
+      id: 'rss:a',
+      protocol: 'rss',
+      _meta: {},
     },
   ];
-  assert.equal(dropLinkedSiblings(onlyBsky), onlyBsky);
+  assert.equal(dropLinkedSiblings(nonMasto), nonMasto);
 });

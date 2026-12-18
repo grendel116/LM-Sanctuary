@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import html
 import re
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
-import httpx
 from flask import Blueprint, jsonify, make_response, request
 
 from shell.utils.link_preview import fetch_link_preview
@@ -29,68 +26,10 @@ def score_items_for_concepts(*args, **kwargs):
     return fn(*args, **kwargs) if callable(fn) else {"scores": {}, "available": False}
 
 social_bridge_bp = Blueprint("social_bridge", __name__, url_prefix="/api/social")
-_THREADS_ALLOWED_METHODS = frozenset({"GET", "POST", "DELETE"})
-_THREADS_POST_ID_RE = re.compile(r"^[A-Za-z0-9_:-]{1,64}$")
-_SHARED_THREADS_CLIENT = httpx.Client(
-    timeout=45.0,
-    follow_redirects=False,
-    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-)
-_THREADS_BATCH_POOL = ThreadPoolExecutor(max_workers=6)
 
 
 def _err(exc: Exception, status: int = 400):
     return jsonify({"error": str(exc)}), status
-
-
-def _validate_threads_url(raw_url: str) -> str:
-    text = str(raw_url or "").strip()
-    if not text:
-        raise ValueError("Missing Threads API URL")
-    parsed = urlparse(text)
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if (
-        parsed.scheme != "https"
-        or host != "graph.threads.net"
-        or parsed.port is not None
-        or parsed.username
-        or parsed.password
-    ):
-        raise ValueError("Only direct https://graph.threads.net/ URLs are permitted")
-    return parsed.geturl()
-
-
-def _relay_threads_request(
-    raw_url: str,
-    *,
-    method: str = "GET",
-    body: str = "",
-    http_client: httpx.Client | None = None,
-) -> dict[str, Any]:
-    clean_url = _validate_threads_url(raw_url)
-    clean_method = str(method or "GET").strip().upper()
-    if clean_method not in _THREADS_ALLOWED_METHODS:
-        raise ValueError(f"Unsupported Threads proxy HTTP method: {clean_method}")
-
-    req_headers: dict[str, str] = {}
-    req_content: bytes | None = None
-    if clean_method == "POST" and body:
-        req_headers["Content-Type"] = "application/x-www-form-urlencoded"
-        req_content = str(body).encode("utf-8")
-
-    client = http_client or _SHARED_THREADS_CLIENT
-    res = client.request(
-        clean_method,
-        clean_url,
-        headers=req_headers or None,
-        content=req_content,
-    )
-
-    try:
-        parsed_body: Any = res.json()
-    except ValueError:
-        parsed_body = res.text
-    return {"status": res.status_code, "body": parsed_body}
 
 
 @social_bridge_bp.route("/link-preview", methods=["POST"])
@@ -207,104 +146,3 @@ def social_video_embed():
         "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*;"
     )
     return resp
-
-
-@social_bridge_bp.route("/threads-proxy", methods=["POST"])
-def social_threads_proxy():
-    data = request.get_json(silent=True) or {}
-    raw_url = str(data.get("url") or "").strip()
-    method = str(data.get("method") or "GET").strip().upper()
-    body = str(data.get("body") or "")
-    try:
-        return jsonify(_relay_threads_request(raw_url, method=method, body=body))
-    except ValueError as exc:
-        return _err(exc, 400)
-    except httpx.HTTPError as exc:
-        return _err(exc, 502)
-
-
-@social_bridge_bp.route("/threads-insights-batch", methods=["POST"])
-def social_threads_insights_batch():
-    data = request.get_json(silent=True) or {}
-    token = str(data.get("accessToken") or "").strip()
-    raw_ids = data.get("postIds") if isinstance(data.get("postIds"), list) else []
-    if not token:
-        return jsonify({"error": "accessToken is required"}), 400
-
-    clean_ids: list[str] = []
-    seen: set[str] = set()
-    for raw in raw_ids:
-        pid = re.sub(r"^threads:(?:notif:)?", "", str(raw or "").strip())
-        if not pid or pid in seen or not _THREADS_POST_ID_RE.match(pid):
-            continue
-        seen.add(pid)
-        clean_ids.append(pid)
-        if len(clean_ids) >= 50:
-            break
-
-    if not clean_ids:
-        return jsonify({"results": {}})
-
-    encoded_token = quote(token, safe="")
-
-    def _fetch_one(pid: str) -> tuple[str, dict[str, int] | None]:
-        url = (
-            f"https://graph.threads.net/v1.0/{quote(pid, safe='')}/insights"
-            f"?metric=likes,replies,reposts,quotes&access_token={encoded_token}"
-        )
-        relayed = None
-        for attempt in range(2):
-            try:
-                relayed = _relay_threads_request(url, method="GET", http_client=_SHARED_THREADS_CLIENT)
-            except Exception:
-                relayed = None
-            status = int(relayed.get("status") or 0) if isinstance(relayed, dict) else 0
-            if status == 200:
-                break
-            if attempt == 0 and status == 429:
-                import time
-                time.sleep(0.35)
-                continue
-            return pid, None
-        if not isinstance(relayed, dict) or relayed.get("status") != 200:
-            return pid, None
-        body = relayed.get("body")
-        rows = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), list) else None
-        if rows is None:
-            return pid, None
-        likes = 0
-        replies = 0
-        reposts = 0
-        quotes = 0
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            name = str(row.get("name") or "").lower()
-            total_val = row.get("total_value")
-            values = row.get("values")
-            if isinstance(total_val, dict) and "value" in total_val:
-                raw_val = total_val.get("value")
-            elif isinstance(values, list) and values and isinstance(values[0], dict):
-                raw_val = values[0].get("value")
-            else:
-                raw_val = 0
-            try:
-                val = int(raw_val or 0)
-            except (TypeError, ValueError):
-                val = 0
-            if name == "likes":
-                likes = val
-            elif name == "replies":
-                replies = val
-            elif name == "reposts":
-                reposts = val
-            elif name == "quotes":
-                quotes = val
-        return pid, {"likes": likes, "replies": replies, "reposts": reposts + quotes}
-
-    results_map: dict[str, dict[str, int]] = {}
-    for pid, metrics in _THREADS_BATCH_POOL.map(_fetch_one, clean_ids):
-        if metrics is not None:
-            results_map[pid] = metrics
-
-    return jsonify({"results": results_map})

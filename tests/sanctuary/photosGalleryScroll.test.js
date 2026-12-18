@@ -218,19 +218,25 @@ test('Search screen shows instant preview dropdown on typing', async () => {
   }
 });
 
-test('UserModal resolves kxcStatus instead of hanging on checking message', async () => {
+test('UserModal resolves auth status instead of hanging on locked state', async () => {
   const dom = installMockDom();
   let modal = null;
   globalThis.fetch = async (url) => {
     const u = String(url);
-    if (u.includes('/api/keepassxc/status')) {
+    if (u.includes('/api/auth/status')) {
       return new Response(
         JSON.stringify({
           initialized: true,
-          associated: true,
-          database_unlocked: true,
-          vault_mode: 'keepassxc',
-          vault_filename: 'Keys.kdbx',
+          unlocked: true,
+          signedIn: true,
+          vaultIdHint: 'sanctuary:a1b2-c3d4-e5f6-7890',
+          displayNameHint: 'Davy',
+          identity: {
+            anchored: true,
+            vaultId: 'sanctuary:a1b2-c3d4-e5f6-7890',
+            displayName: 'Davy',
+            email: '',
+          },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
@@ -244,8 +250,8 @@ test('UserModal resolves kxcStatus instead of hanging on checking message', asyn
     connectionStore.set({ mode: 'online', nodeUrl: 'http://127.0.0.1:5000' });
     modal = openUserModal();
     await new Promise((r) => setTimeout(r, 30));
-    assert.equal(modal.dialog.textContent.includes('Checking in-app .kdbx vault status'), false);
-    assert.ok(modal.dialog.textContent.includes('Keys.kdbx'));
+    assert.ok(modal.dialog.textContent.includes('sanctuary:a1b2-c3d4-e5f6-7890'));
+    assert.ok(modal.dialog.textContent.includes('Signed in'));
   } finally {
     modal?.close?.();
     resetConnectionStoreForTests();
