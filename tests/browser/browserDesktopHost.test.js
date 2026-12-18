@@ -1393,11 +1393,11 @@ test('SanctuaryWindowHost curates contentAreaContextMenu, routes Back/Forward/Re
     },
   };
 
-  const firePopupShowing = () => {
+  const firePopupShowing = ({ shiftKey = false } = {}) => {
     const evt = {
       target: contextMenu,
       defaultPrevented: false,
-      shiftKey: false,
+      shiftKey: Boolean(shiftKey),
       preventDefault() { this.defaultPrevented = true; },
     };
     for (const fn of docListeners.get('popupshowing') || []) fn(evt);
@@ -1456,6 +1456,64 @@ test('SanctuaryWindowHost curates contentAreaContextMenu, routes Back/Forward/Re
     doc.getElementById('sanctuary-context-search-selection').dispatchEvent(new Event('command', { bubbles: true }));
     doc.getElementById('sanctuary-context-bookmark-page').dispatchEvent(new Event('command', { bubbles: true }));
     doc.getElementById('sanctuary-context-clip-databank').dispatchEvent(new Event('command', { bubbles: true }));
+
+    // 3b. Right-clicking a Matrix blob: image in the shell hides Google Lens, Inspect, and Firefox's raw Open Image in New Tab,
+    // shows Sanctuary View Image + Open Image in Browser Tab, and works even right after resetPanes (before visiting Browser tab)
+    SanctuaryWindowHost.resetPanes(fakeWin, mockParentActor);
+    const viewImgRaw = doc.createElement('menuitem');
+    viewImgRaw.id = 'context-viewimage';
+    const copyImgLink = doc.createElement('menuitem');
+    copyImgLink.id = 'context-copyimage';
+    const visualSearchItem = doc.createElement('menuitem');
+    visualSearchItem.id = 'context-visual-search';
+    const inspectItem = doc.createElement('menuitem');
+    inspectItem.id = 'context-inspect';
+    contextMenu.append(viewImgRaw, copyImgLink, visualSearchItem, inspectItem);
+    fakeWin.gContextMenu = {
+      browser: shellBrowser,
+      onImage: true,
+      mediaURL: 'blob:http://127.0.0.1:5000/matrix-img-1',
+      isContentSelected: false,
+    };
+    firePopupShowing();
+    assert.equal(viewImgRaw.hidden, true, 'Raw #context-viewimage must be hidden in shell');
+    assert.equal(copyImgLink.hidden, true, 'Raw #context-copyimage hidden for blob: URLs');
+    assert.equal(visualSearchItem.hidden, true, 'Google Lens #context-visual-search must be hidden');
+    assert.equal(inspectItem.hidden, true, '#context-inspect hidden on normal shell right-click');
+    const sanctuaryViewImg = doc.getElementById('sanctuary-context-view-image');
+    const sanctuaryOpenImgTab = doc.getElementById('sanctuary-context-open-image-tab');
+    assert.ok(sanctuaryViewImg);
+    assert.ok(sanctuaryOpenImgTab);
+    assert.equal(sanctuaryViewImg.hidden, false, 'Sanctuary View Image shown for shell images');
+    assert.equal(sanctuaryOpenImgTab.hidden, false, 'Open Image in Browser Tab shown for shell images');
+    sanctuaryViewImg.dispatchEvent(new Event('command', { bubbles: true }));
+    sanctuaryOpenImgTab.dispatchEvent(new Event('command', { bubbles: true }));
+    assert.ok(
+      hostEvents.some((e) => e.type === 'context-action' && e.action === 'view-image' && e.mediaUrl === 'blob:http://127.0.0.1:5000/matrix-img-1'),
+      'Clicking View Image emits view-image context action for in-app lightbox'
+    );
+    assert.ok(
+      hostEvents.some((e) => e.type === 'context-action' && e.action === 'open-image-tab' && e.mediaUrl === 'blob:http://127.0.0.1:5000/matrix-img-1'),
+      'Clicking Open Image in Browser Tab emits open-image-tab context action'
+    );
+    // Shift+Right-click still reveals Inspect for debugging while keeping Google Lens hidden
+    inspectItem.hidden = false;
+    visualSearchItem.hidden = false;
+    firePopupShowing({ shiftKey: true });
+    assert.equal(inspectItem.hidden, false, 'Shift+Right-Click keeps #context-inspect accessible');
+    assert.equal(visualSearchItem.hidden, true, 'Google Lens stays hidden even on Shift+Right-Click');
+    const tabsBeforeBlobOpen = fakeWin.gBrowser.tabs.length;
+    assert.equal(
+      SanctuaryWindowHost.routeLinkOpen(fakeWin, 'blob:http://127.0.0.1:5000/matrix-img-2', 'current', { openerBrowser: shellBrowser }),
+      true,
+      'routeLinkOpen must intercept shell blob: media instead of falling through to navigate shell tab'
+    );
+    assert.equal(fakeWin.gBrowser.tabs.length, tabsBeforeBlobOpen, 'Must not spawn broken cross-process tab for shell blob: media');
+    fakeWin.gContextMenu = {
+      browser: webBrowser,
+      isContentSelected: true,
+      selectionInfo: { fullText: 'sanctuary browser privacy', text: 'sanctuary browser privacy' },
+    };
 
     // 4. Private Window hides Bookmark / Ask Sanctuary / Clip items while keeping Search Web
     windowIsPrivate = true;

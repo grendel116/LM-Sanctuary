@@ -53,8 +53,16 @@ let lastCachedProgramsJson = '';
 
 export function getProgramAvatarVersion(programId = '') {
   const id = String(programId || '').trim();
-  const map = connectionStore.get().avatarVersions || {};
-  return Number((id && map[id]) || map.__default || 0);
+  const snap = connectionStore.get();
+  const map = snap.avatarVersions || {};
+  const explicit = Number((id && map[id]) || map.__default || 0);
+  if (explicit > 0) return explicit;
+  if (id && Array.isArray(snap.programs)) {
+    const match = snap.programs.find((p) => p?.id === id);
+    const mtime = Number(match?.avatar_mtime || 0);
+    if (mtime > 0) return mtime;
+  }
+  return 0;
 }
 
 export function bumpProgramAvatarVersion(programId = '') {
@@ -66,7 +74,7 @@ export function bumpProgramAvatarVersion(programId = '') {
     if (id) nextVersions[id] = stamp;
     else nextVersions.__default = stamp;
     const nextPrograms = Array.isArray(prev.programs)
-      ? prev.programs.map((p) => (id && p?.id === id ? { ...p, has_profile: true } : p))
+      ? prev.programs.map((p) => (id && p?.id === id ? { ...p, has_profile: true, avatar_mtime: stamp } : p))
       : prev.programs;
     if (Array.isArray(nextPrograms) && nextPrograms.length > 0) {
       void cacheProgramsDirectory(nextPrograms);

@@ -209,6 +209,13 @@ const NAV_ITEMS = [
     iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>`,
   },
   {
+    id: 'oasis',
+    moduleId: 'oasis',
+    label: 'Oasis',
+    desktopOnly: true,
+    iconSvg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`,
+  },
+  {
     id: 'profile',
     moduleId: 'fediverse',
     label: 'Profile',
@@ -220,7 +227,6 @@ const NAV_ITEMS = [
 const SEARCH_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
 const USER_SVG = createUserIconSvg({ size: 20, strokeWidth: 2 });
 const BOOK_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>`;
-const OASIS_UTILITY_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon><line x1="12" y1="22" x2="12" y2="15.5"></line><polyline points="22 8.5 12 15.5 2 8.5"></polyline></svg>`;
 const SETTINGS_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`;
 const PLUS_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`;
 
@@ -433,15 +439,6 @@ export function createAppShell(
   railArchiveBtn.innerHTML = BOOK_UTILITY_SVG;
   railArchiveBtn.addEventListener('click', () => navigateToTab('archive'));
 
-  const railOasisBtn = doc.createElement('button');
-  railOasisBtn.type = 'button';
-  railOasisBtn.className = 'rail-utility-btn';
-  railOasisBtn.dataset.tab = 'oasis';
-  railOasisBtn.setAttribute('aria-label', 'Oasis');
-  railOasisBtn.title = 'Oasis';
-  railOasisBtn.innerHTML = OASIS_UTILITY_SVG;
-  railOasisBtn.addEventListener('click', () => navigateToTab('oasis'));
-
   const railSettingsBtn = doc.createElement('button');
   railSettingsBtn.type = 'button';
   railSettingsBtn.className = 'rail-utility-btn';
@@ -450,7 +447,7 @@ export function createAppShell(
   railSettingsBtn.title = 'Settings';
   railSettingsBtn.innerHTML = SETTINGS_SVG;
 
-  railUtilityGroup.append(railUserBtn, railArchiveBtn, railOasisBtn, railSettingsBtn);
+  railUtilityGroup.append(railUserBtn, railArchiveBtn, railSettingsBtn);
   railCenterStack.append(navList, railDivider, railUtilityGroup);
 
   const railComposeFab = doc.createElement('button');
@@ -729,7 +726,7 @@ export function createAppShell(
     return oasisScreenHandle;
   }
 
-  function openExternalInBrowser(rawUrl, { activate = true, inSplit = false } = {}) {
+  function openExternalInBrowser(rawUrl, { activate = true, inSplit = false, title = '' } = {}) {
     const parsedSanctuary = parseSanctuaryUri(rawUrl);
     if (parsedSanctuary && parsedSanctuary.kind !== 'newtab') {
       void openSanctuaryUri(parsedSanctuary.uri);
@@ -739,7 +736,7 @@ export function createAppShell(
     const cleanUrl = useStrip ? stripTrackingParams(rawUrl) : String(rawUrl || '').trim();
     if (!cleanUrl) return;
     ensureBrowserScreenMounted();
-    openBrowserTab(cleanUrl, { activate, inSplit });
+    openBrowserTab(cleanUrl, { activate, inSplit, title });
     if (activate) {
       navigateToTab('browser');
     }
@@ -795,8 +792,14 @@ export function createAppShell(
     onOpenCompose: () => openCompose({}),
     onOpenPrograms: () => openProgramsPage(),
     onOpenSanctuaryUri: (uri) => openSanctuaryUri(uri),
-    onProgramChanged: () => {
-      if (activeTab === 'messages') renderActiveScreen();
+    onProgramChanged: (progId, sessId) => {
+      if (activeTab === 'messages') {
+        if (typeof activeScreenHandle?.syncActiveProgram === 'function') {
+          activeScreenHandle.syncActiveProgram(progId, sessId);
+        } else {
+          renderActiveScreen();
+        }
+      }
     },
     onClientAction: (action) => {
       if (action?.type === 'open_browser_tab' && action.url) {
@@ -989,9 +992,6 @@ export function createAppShell(
 
     const isBrowser = activeTab === 'browser';
     const isOasis = activeTab === 'oasis';
-    railOasisBtn.classList.toggle('is-active', isOasis);
-    if (isOasis) railOasisBtn.setAttribute('aria-current', 'page');
-    else railOasisBtn.removeAttribute('aria-current');
     shell.classList.toggle('is-mobile-sanctuary-active', activeTab === 'sanctuary');
     shell.classList.toggle('is-browser-stage-active', isBrowser);
     shell.classList.toggle('is-oasis-stage-active', isOasis);
@@ -1677,6 +1677,44 @@ export function createAppShell(
   const unsubBrowserHostNav = subscribeBrowserHostEvents((evt) => {
     if (!evt) return;
     if (evt.type === 'context-action') {
+      if (evt.action === 'view-image' && evt.mediaUrl) {
+        const imgTitle = String(evt.title || '').trim() || 'Image';
+        openMediaLightbox(evt.mediaUrl, {
+          isSocial: true,
+          alt: imgTitle,
+          prompt: imgTitle,
+          galleryItems: [{ url: evt.mediaUrl, prompt: imgTitle }],
+        });
+        return;
+      }
+      if (evt.action === 'open-image-tab' && evt.mediaUrl) {
+        const mediaUrl = String(evt.mediaUrl || '').trim();
+        const imgTitle = String(evt.title || '').trim() || 'Image';
+        if (/^blob:/i.test(mediaUrl)) {
+          void (async () => {
+            try {
+              const res = await globalThis.fetch(mediaUrl);
+              const blob = await res.blob();
+              const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new globalThis.FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.onerror = () => reject(reader.error || new Error('Blob read failed'));
+                reader.readAsDataURL(blob);
+              });
+              if (dataUrl && /^data:image\//i.test(dataUrl)) {
+                hostOpenInBrowser(dataUrl, { title: imgTitle });
+                return;
+              }
+            } catch {}
+            openMediaLightbox(mediaUrl, { alt: imgTitle });
+          })();
+        } else if (/^(?:https?:|data:image\/)/i.test(mediaUrl)) {
+          hostOpenInBrowser(mediaUrl, { title: imgTitle });
+        } else {
+          openMediaLightbox(mediaUrl, { alt: imgTitle });
+        }
+        return;
+      }
       if (evt.action === 'search-selection' && evt.text) {
         ensureBrowserScreenMounted();
         browserScreenHandle?.submitSearchOrUrl?.(evt.text);

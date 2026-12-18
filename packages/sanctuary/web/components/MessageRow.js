@@ -2060,6 +2060,9 @@ export function buildMessageRow(msg, ctx = {}) {
     avatar.className = 'avatar program-avatar';
     if (speakerId) avatar.setAttribute('data-sender-id', speakerId);
     if (msg.sender_name) avatar.setAttribute('data-name', msg.sender_name);
+    avatar.decoding = 'async';
+    avatar.fetchPriority = 'high';
+    avatar.setAttribute('fetchpriority', 'high');
     avatar.src = resolveRowAvatarSrc(speakerId, ctx);
     avatar.alt = msg.sender_name || 'Program';
     avatar.title = 'View Recent Media';

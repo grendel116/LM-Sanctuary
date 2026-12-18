@@ -104,7 +104,14 @@ def mobile_health():
             if tdata:
                 accent_color = tdata.get("primary_accent") or tdata.get("main_color") or accent_color
 
-            has_profile = os.path.exists(os.path.join(folder_path, "portraits", "profile.png"))
+            profile_path = os.path.join(folder_path, "portraits", "profile.png")
+            has_profile = os.path.isfile(profile_path)
+            avatar_mtime = 0
+            if has_profile:
+                try:
+                    avatar_mtime = int(os.path.getmtime(profile_path))
+                except OSError:
+                    avatar_mtime = 0
             thought_entry = st._program_idle_thoughts.get(folder)
             idle_thought = thought_entry.get("text") if isinstance(thought_entry, dict) else None
 
@@ -132,6 +139,7 @@ def mobile_health():
                 "personality": str(card.get("personality") or "").strip(),
                 "avatar": f"/programs/{folder}/profile.png" if has_profile else None,
                 "has_profile": has_profile,
+                "avatar_mtime": avatar_mtime,
                 "accent_color": accent_color,
                 "theme": tdata,
                 "active": folder == active_program,

@@ -1295,3 +1295,147 @@ test('Matrix token rotation: backendManaged refresh never clobbers rotated refre
     dom.cleanup?.();
   }
 });
+
+test('Matrix chat images open in the unified image lightbox on click and upgrade to full resolution', async () => {
+  const dom = installMockDom();
+  const prevFetch = globalThis.fetch;
+  const prevCreateObjUrl = URL.createObjectURL;
+  const prevRevokeObjUrl = URL.revokeObjectURL;
+  resetMemoryStorageForTests();
+  resetAuthStoreForTests();
+  resetConnectionStoreForTests();
+  resetMatrixSyncState();
+
+  let blobSeq = 0;
+  URL.createObjectURL = () => `blob:http://127.0.0.1:5000/mx-img-${++blobSeq}`;
+  URL.revokeObjectURL = () => {};
+
+  const mediaRequests = [];
+  await upsertSocialAccount(
+    {
+      id: 'acct_mx_img',
+      platform: 'matrix',
+      instanceUrl: 'https://matrix.inference.coop',
+      serviceUrl: 'https://matrix.inference.coop',
+      userId: '@davy:inference.coop',
+      acct: '@davy:inference.coop',
+      displayName: 'Davy',
+    },
+    { accessToken: 'mdat_img_tok' }
+  );
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/_matrix/client/v3/sync')) {
+      return jsonResponse({
+        next_batch: 's_img_1',
+        rooms: {
+          join: {
+            '!photos:inference.coop': {
+              state: { events: [{ type: 'm.room.name', content: { name: 'Photos' } }] },
+              timeline: {
+                events: [
+                  {
+                    event_id: '$ev_photo_1',
+                    type: 'm.room.message',
+                    sender: '@alice:inference.coop',
+                    origin_server_ts: 1700000200000,
+                    content: {
+                      msgtype: 'm.image',
+                      body: 'sunset.png',
+                      url: 'mxc://inference.coop/sunset123',
+                      info: { mimetype: 'image/png' },
+                    },
+                  },
+                ],
+              },
+              unread_notifications: { notification_count: 0 },
+            },
+          },
+        },
+      });
+    }
+    if (u.includes('/joined_members')) {
+      return jsonResponse({
+        joined: {
+          '@davy:inference.coop': { display_name: 'Davy' },
+          '@alice:inference.coop': { display_name: 'Alice' },
+        },
+      });
+    }
+    if (u.includes('/_matrix/client/v3/rooms/') && u.includes('/messages')) {
+      return jsonResponse({
+        chunk: [
+          {
+            event_id: '$ev_photo_1',
+            type: 'm.room.message',
+            sender: '@alice:inference.coop',
+            origin_server_ts: 1700000200000,
+            content: {
+              msgtype: 'm.image',
+              body: 'sunset.png',
+              url: 'mxc://inference.coop/sunset123',
+              info: { mimetype: 'image/png' },
+            },
+          },
+        ],
+      });
+    }
+    if (u.includes('/_matrix/client/v1/media/thumbnail/') || u.includes('/_matrix/client/v1/media/download/')) {
+      mediaRequests.push(u);
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    }
+    return jsonResponse({});
+  };
+
+  let screen = null;
+  try {
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    screen = mountMessagesScreen(host, { initialTab: 'direct' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    const roomRow = Array.from(host.querySelectorAll('.convo-row--human')).find((r) => r.textContent.includes('Photos'));
+    assert.ok(roomRow, 'Matrix Photos room should render');
+    roomRow.click();
+    await new Promise((r) => setTimeout(r, 80));
+
+    const imgCard = host.querySelector('.dm-message-media.attachment-media-strip .message-image-container');
+    assert.ok(imgCard, 'Matrix image should render inside a program-style message-image-container card');
+    assert.ok(imgCard.querySelector('.image-actions-overlay .dm-image-download-btn'), 'Card includes Save image hover action');
+    assert.ok(imgCard.querySelector('.image-actions-overlay .dm-image-open-tab-btn'), 'Card includes Open in Browser tab hover action');
+    const img = imgCard.querySelector('img.dm-media-img');
+    assert.ok(img, 'Matrix image should render with interactive dm-media-img class');
+    assert.equal(img.getAttribute('role'), 'button');
+    const thumbSrc = img.src;
+    assert.ok(thumbSrc.startsWith('blob:http://127.0.0.1:5000/mx-img-'));
+
+    img.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    const openDialogs = dom.document.querySelectorAll('#media-lightbox-dialog, #sanctuary-lightbox-dialog');
+    assert.equal(openDialogs.length, 1, 'Clicking Matrix image must open exactly ONE lightbox (never dual preview)');
+    const lightbox = openDialogs[0];
+    assert.ok(lightbox, 'Clicking Matrix image must open the image viewer lightbox');
+    const lightboxImg = lightbox.querySelector('img');
+    assert.ok(lightboxImg, 'Lightbox should render the image');
+    assert.ok(
+      mediaRequests.some((u) => u.includes('/media/download/')),
+      'Opening thumbnail Matrix image in lightbox should fetch full-resolution download'
+    );
+    assert.notEqual(lightboxImg.src, thumbSrc, 'Lightbox image upgrades from thumbnail to full-res blob URL');
+  } finally {
+    screen?.destroy?.();
+    globalThis.fetch = prevFetch;
+    URL.createObjectURL = prevCreateObjUrl;
+    URL.revokeObjectURL = prevRevokeObjUrl;
+    resetMatrixSyncState();
+    resetConnectionStoreForTests();
+    resetAuthStoreForTests();
+    resetMemoryStorageForTests();
+    dom.cleanup?.();
+  }
+});

@@ -47,37 +47,48 @@ def _default_avatar_response() -> Response:
     )
 
 
+def _serve_profile_png(path_png: str) -> Response:
+    if not os.path.isfile(path_png):
+        return _default_avatar_response()
+    try:
+        st_info = os.stat(path_png)
+    except OSError:
+        return _default_avatar_response()
+    etag = f"{st_info.st_mtime_ns:x}-{st_info.st_size:x}"
+    has_version = bool((request.args.get('t') or '').strip())
+    max_age = 31536000 if has_version else 300
+    res = make_response(
+        send_file(
+            path_png,
+            mimetype='image/png',
+            download_name='profile.png',
+            conditional=True,
+            etag=etag,
+            last_modified=st_info.st_mtime,
+            max_age=max_age,
+        )
+    )
+    if has_version:
+        res.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
+    else:
+        res.headers['Cache-Control'] = 'private, max-age=300, stale-while-revalidate=86400'
+    return res
+
+
 @media_bp.route('/profile.png')
 def profile_png():
-    import io
     from sebile.runner import get_active_program
     active_program = get_active_program()
     path_png = os.path.join(st.get_program_dir(active_program), 'portraits', 'profile.png')
-    if os.path.exists(path_png):
-        with open(path_png, 'rb') as f:
-            buf = io.BytesIO(f.read())
-        response = send_file(buf, mimetype='image/png', download_name='profile.png')
-        from flask import make_response
-        res = make_response(response)
-        res.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
-        return res
-    return _default_avatar_response()
+    return _serve_profile_png(path_png)
 
 
 @media_bp.route('/programs/<program_id>/profile.png')
 def program_profile_png(program_id):
-    import io
     if not st.PROGRAM_ID_RE.match(program_id):
         return "Invalid program ID", 400
     path_png = os.path.join(st.get_program_dir(program_id), 'portraits', 'profile.png')
-    if os.path.exists(path_png):
-        with open(path_png, 'rb') as f:
-            buf = io.BytesIO(f.read())
-        response = send_file(buf, mimetype='image/png', download_name='profile.png')
-        res = make_response(response)
-        res.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
-        return res
-    return _default_avatar_response()
+    return _serve_profile_png(path_png)
 
 
 @media_bp.route('/api/programs/profile_picture/crop', methods=['POST'])

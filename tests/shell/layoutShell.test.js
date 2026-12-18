@@ -104,7 +104,7 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     const mobileTabs = host.querySelectorAll('.primary-tab-btn:not(.desktop-only-tab)');
     assert.deepEqual(
       Array.from(desktopTabs).map((b) => b.dataset.tab),
-      ['browser', 'home', 'search', 'messages', 'activity']
+      ['browser', 'home', 'search', 'messages', 'activity', 'oasis']
     );
     assert.deepEqual(
       Array.from(mobileTabs).map((b) => b.dataset.tab),
@@ -113,7 +113,7 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     const utilityOrder = Array.from(host.querySelector('.rail-utility-group').children).map(
       (el) => el.dataset.tab || el.dataset.modal
     );
-    assert.deepEqual(utilityOrder, ['user', 'archive', 'oasis', 'settings']);
+    assert.deepEqual(utilityOrder, ['user', 'archive', 'settings']);
     assert.equal(host.querySelector('[data-tab="sanctuary"]'), null);
     assert.equal(desktopTabs[1].getAttribute('aria-current'), 'page');
     assert.equal(doc.title, 'Home');
@@ -251,12 +251,11 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.equal(mobileTabs[0].getAttribute('aria-current'), 'page');
     assert.ok(host.querySelector('.stage-browser-host .browser-screen'));
 
-    // Archive utility button between Profile and Oasis activates full-bleed Archive stage
+    // Archive utility button sits in Sanctuary essentials below the rail divider, while Oasis sits with installed package modules above it
     const archiveRailBtn = host.querySelector('.rail-utility-btn[data-tab="archive"]');
     assert.ok(archiveRailBtn);
-    const oasisRailBtn = host.querySelector('.rail-utility-btn[data-tab="oasis"]');
+    const oasisRailBtn = host.querySelector('.primary-tab-btn[data-tab="oasis"]');
     assert.ok(oasisRailBtn);
-    assert.equal(archiveRailBtn.nextElementSibling, oasisRailBtn);
     archiveRailBtn.click();
     assert.equal(doc.title, 'Archive');
     assert.equal(archiveRailBtn.getAttribute('aria-current'), 'page');
@@ -303,6 +302,11 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     assert.ok(progRow);
     assert.ok(progRow.textContent.includes('Sanctuary Offline • Tap to view cached chat'));
     assert.ok(host.querySelector('.conversations-header'), 'Programs tab holds Program Chats');
+
+    // Selecting a Program or Program Chat keeps the user on the Programs tab (never snaps back to Direct)
+    progRow.querySelector('.convo-row-main')?.click();
+    assert.equal(host.querySelector('[data-messages-tab="programs"]')?.getAttribute('aria-pressed'), 'true');
+    assert.ok(host.querySelector('.conversations-header'));
 
     // Mobile bottom Profile tab and desktop rail User route to center Profile screen
     mobileTabs[4].click();

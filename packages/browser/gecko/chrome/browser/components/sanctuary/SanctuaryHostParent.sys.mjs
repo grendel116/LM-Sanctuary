@@ -274,12 +274,15 @@ export class SanctuaryHostParent extends JSWindowActorParent {
       case "SanctuaryHost:ClearHistory":
         return SanctuaryWindowHost.clearHistory(win);
       case "SanctuaryHost:SetPrivacy":
+        SanctuaryWindowHost.attachShellActor(win, this);
         this.#applyPrivacyPrefs(data.privacy || {});
         return null;
       case "SanctuaryHost:SetTheme":
+        SanctuaryWindowHost.attachShellActor(win, this);
         SanctuaryWindowHost.applyProgramTheme(win, data.tokens || {});
         return null;
       case "SanctuaryHost:SetSearchConfig":
+        SanctuaryWindowHost.attachShellActor(win, this);
         this.#saveSearchConfig(data.searchConfig);
         return null;
       case "SanctuaryHost:OpenPrivateWindow":

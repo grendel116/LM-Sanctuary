@@ -66,6 +66,7 @@ function startSanctuaryModules() {
     "identity.fxaccounts.enabled",
     "extensions.pocket.enabled",
     "browser.tabs.firefox-view",
+    "browser.search.visualSearch.featureGate",
   ]) {
     try {
       Services?.prefs?.setBoolPref?.(prefName, false);
@@ -338,6 +339,10 @@ function applyShellWindowChromeStyle(win) {
     #manage-saved-logins,
     #passwordmgr-items-separator,
     #context-inspect-a11y,
+    #context-visual-search,
+    #context-viewimageinfo,
+    #context-viewimagedesc,
+    #context-viewbgimage,
     #context-video-pictureinpicture,
     #context_HidePictureInPictureToggle,
     #context_MovePictureInPictureToggle {
@@ -454,7 +459,7 @@ function syncShellChromeMode(win, isSanctuaryShell) {
 
 function isShellOriginUrl(rawUrl) {
   const spec = String(rawUrl || "").trim();
-  if (!spec) {
+  if (!spec || /^(?:blob|data):/i.test(spec)) {
     return false;
   }
   try {
@@ -491,6 +496,8 @@ function ensureSanctuaryContextMenuItems(win, state, menu) {
   if (existingSep) {
     return {
       sep: existingSep,
+      viewImage: doc.getElementById("sanctuary-context-view-image"),
+      openImageTab: doc.getElementById("sanctuary-context-open-image-tab"),
       searchSelection: doc.getElementById("sanctuary-context-search-selection"),
       bookmarkPage: doc.getElementById("sanctuary-context-bookmark-page"),
       askSanctuary: doc.getElementById("sanctuary-context-ask-sanctuary"),
@@ -508,10 +515,23 @@ function ensureSanctuaryContextMenuItems(win, state, menu) {
     });
     return item;
   };
+  const viewImage = makeItem("sanctuary-context-view-image", "view-image");
+  viewImage.setAttribute("label", "View Image");
+  const openImageTab = makeItem("sanctuary-context-open-image-tab", "open-image-tab");
+  openImageTab.setAttribute("label", "Open Image in Browser Tab");
   const searchSelection = makeItem("sanctuary-context-search-selection", "search-selection");
   const bookmarkPage = makeItem("sanctuary-context-bookmark-page", "toggle-bookmark");
   const askSanctuary = makeItem("sanctuary-context-ask-sanctuary", "ask-sanctuary");
   const clipDatabank = makeItem("sanctuary-context-clip-databank", "clip-databank");
+
+  const copyImgAnchor = doc.getElementById("context-copyimage-contents") || doc.getElementById("context-saveimage");
+  for (const imgNode of [viewImage, openImageTab]) {
+    if (copyImgAnchor && copyImgAnchor.parentNode === menu) {
+      menu.insertBefore(imgNode, copyImgAnchor);
+    } else {
+      menu.insertBefore(imgNode, menu.firstChild);
+    }
+  }
 
   const anchor = doc.getElementById("inspect-separator");
   const insertTarget = anchor && anchor.parentNode === menu ? anchor : null;
@@ -522,13 +542,14 @@ function ensureSanctuaryContextMenuItems(win, state, menu) {
       menu.appendChild(node);
     }
   }
-  return { sep, searchSelection, bookmarkPage, askSanctuary, clipDatabank };
+  return { sep, viewImage, openImageTab, searchSelection, bookmarkPage, askSanctuary, clipDatabank };
 }
 
 function getState(win) {
   let state = WINDOW_STATES.get(win);
   if (!state) {
     state = {
+      win,
       tabs: new Map(),
       shellTab: null,
       parentActor: null,
@@ -539,18 +560,61 @@ function getState(win) {
       activePanes: [],
       pendingPrivateUrl: "",
       contextBrowser: null,
+      contextMenuEpoch: 0,
       lastContextTarget: null,
       suppressTabOpen: false,
       suppressTabClose: false,
     };
     WINDOW_STATES.set(win, state);
+  } else if (win && !state.win) {
+    state.win = win;
   }
   return state;
 }
 
+function resolveLiveShellActor(state) {
+  if (!state) {
+    return null;
+  }
+  const win = state.win || null;
+  const shellBrowser =
+    state.shellTab?.linkedBrowser ||
+    resolveShellTab(win, state)?.linkedBrowser ||
+    win?.gBrowser?.tabs?.[0]?.linkedBrowser ||
+    null;
+  const wgp = shellBrowser?.browsingContext?.currentWindowGlobal || null;
+  if (wgp && typeof wgp.getActor === "function") {
+    try {
+      const actor = wgp.getActor("SanctuaryHost");
+      if (actor) {
+        state.parentActor = actor;
+        return actor;
+      }
+    } catch {
+      // Actor unavailable during shell teardown
+    }
+  }
+  return null;
+}
+
 function emitEvent(state, payload) {
+  if (!state) {
+    return;
+  }
+  if (state.parentActor) {
+    try {
+      state.parentActor.sendAsyncMessage("SanctuaryHost:Event", payload);
+      return;
+    } catch {
+      state.parentActor = null;
+    }
+  }
+  const actor = resolveLiveShellActor(state);
+  if (!actor) {
+    return;
+  }
   try {
-    state.parentActor?.sendAsyncMessage("SanctuaryHost:Event", payload);
+    actor.sendAsyncMessage("SanctuaryHost:Event", payload);
   } catch {
     // Actor may be destroyed during navigation or shutdown
   }
@@ -1265,9 +1329,31 @@ export const SanctuaryWindowHost = {
       return true;
     }
     const state = getState(win);
-    const opener = params?.targetBrowser || params?.openerBrowser || win.nsContextMenu?.browser || null;
+    const shellTab = resolveShellTab(win, state);
+    const opener = params?.targetBrowser || params?.openerBrowser || win.gContextMenu?.browser || win.nsContextMenu?.browser || null;
+    const openerEntry = findTabEntryByBrowser(state, opener);
+    const isFromShell = Boolean(
+      !openerEntry &&
+        (opener === shellTab?.linkedBrowser ||
+          isShellOriginUrl(opener?.currentURI?.spec) ||
+          state.lastContextTarget?.isShell)
+    );
+
+    // Never navigate the shell tab or spawn a broken cross-process Browser tab for shell blob:/data: media
+    if (isFromShell && (/^(?:blob|data):/i.test(targetUrl) || isShellOriginUrl(targetUrl))) {
+      if (/^(?:blob:|data:image\/)/i.test(targetUrl)) {
+        emitEvent(state, {
+          type: "context-action",
+          action: "view-image",
+          mediaUrl: targetUrl,
+          title: state.lastContextTarget?.title || "",
+          isShell: true,
+        });
+      }
+      return true;
+    }
+
     if (where === "current") {
-      const openerEntry = findTabEntryByBrowser(state, opener);
       if (openerEntry?.[1]?.browser) {
         openerEntry[1].url = targetUrl;
         kickOffManagedLoad(openerEntry[1].browser, targetUrl, params);
@@ -1287,6 +1373,10 @@ export const SanctuaryWindowHost = {
         params?.inBackground !== undefined && params?.inBackground !== null
           ? !params.inBackground
           : where !== "tabshifted";
+      const allowInherit = Boolean(
+        params?.allowInheritPrincipal ||
+          (/^(?:blob|data):/i.test(targetUrl) && params?.triggeringPrincipal)
+      );
       const browser = openManagedNewTab(win, state, {
         url: targetUrl,
         predictedUri: targetUrl,
@@ -1296,7 +1386,7 @@ export const SanctuaryWindowHost = {
         referrerInfo: params?.referrerInfo || null,
         policyContainer: params?.policyContainer || null,
         postData: params?.postData || null,
-        allowInheritPrincipal: Boolean(params?.allowInheritPrincipal),
+        allowInheritPrincipal: allowInherit,
         hasValidUserGestureActivation: params?.hasValidUserGestureActivation ?? true,
         activate,
       });
@@ -1625,6 +1715,19 @@ export const SanctuaryWindowHost = {
           event.stopPropagation();
           targetBrowser.stop?.();
         }
+      } else if (cmdId === "context-viewimage") {
+        const ctx = state.lastContextTarget || {};
+        if (ctx.isShell && ctx.mediaUrl) {
+          event.preventDefault();
+          event.stopPropagation();
+          emitEvent(state, {
+            type: "context-action",
+            action: "view-image",
+            mediaUrl: ctx.mediaUrl,
+            title: ctx.title || "",
+            isShell: true,
+          });
+        }
       } else if (cmdId === "cmd_print") {
         event.preventDefault();
         event.stopPropagation();
@@ -1669,16 +1772,55 @@ export const SanctuaryWindowHost = {
         return;
       }
 
+      state.contextMenuEpoch = (state.contextMenuEpoch || 0) + 1;
+      const mediaUrl = String(cm.mediaURL || cm.imageURL || "").trim();
+      const linkUrl = String(cm.linkURL || "").trim();
+      const isExternalLink = Boolean(cm.onLink && /^https?:\/\//i.test(linkUrl) && !isShellOriginUrl(linkUrl));
+      const isBlobOrDataMedia = /^(?:blob|data):/i.test(mediaUrl);
+
+      for (const alwaysHideId of [
+        "context-visual-search",
+        "context-viewimageinfo",
+        "context-viewimagedesc",
+        "context-viewbgimage",
+      ]) {
+        const el = win.document.getElementById(alwaysHideId);
+        if (el) {
+          el.hidden = true;
+        }
+      }
+
       if (isShellContext) {
-        for (const id of [
+        state.contextBrowser = null;
+        const hideIds = [
           "context-navigation",
           "context-sep-navigation",
           "context-savepage",
           "context-viewsource",
           "context-viewpartialsource-selection",
+          "context-reloadimage",
+          "context-imagetext",
+          "context-viewimage",
+          "context-viewvideo",
+          "context-viewaudio",
           "frame",
           "frame-sep",
-        ]) {
+        ];
+        if (!event.shiftKey) {
+          hideIds.push("inspect-separator", "context-inspect");
+        }
+        if (isBlobOrDataMedia) {
+          hideIds.push("context-copyimage");
+        }
+        if (cm.onLink && !isExternalLink) {
+          hideIds.push(
+            "context-openlinkintab",
+            "context-openlinkprivate",
+            "context-savelink",
+            "context-copylink"
+          );
+        }
+        for (const id of hideIds) {
           const el = win.document.getElementById(id);
           if (el) {
             el.hidden = true;
@@ -1722,8 +1864,18 @@ export const SanctuaryWindowHost = {
         url: targetUrl,
         title: targetTitle,
         text: selectedFullText,
+        mediaUrl,
+        linkUrl,
         isShell: isShellContext,
       };
+
+      const showShellImageItems = Boolean(isShellContext && cm.onImage && mediaUrl);
+      if (items.viewImage) {
+        items.viewImage.hidden = !showShellImageItems;
+      }
+      if (items.openImageTab) {
+        items.openImageTab.hidden = !showShellImageItems;
+      }
 
       const isWebPage = !isShellContext && !cm.onTextInput && /^https?:\/\//i.test(targetUrl);
       if (items.searchSelection) {
@@ -1768,7 +1920,14 @@ export const SanctuaryWindowHost = {
 
     const onPopupHiding = event => {
       if (event.target?.id === "contentAreaContextMenu") {
-        state.contextBrowser = null;
+        // Defer clearing contextBrowser until after menuitem `command` events dispatch
+        const epoch = state.contextMenuEpoch;
+        const schedule = typeof win.setTimeout === "function" ? fn => win.setTimeout(fn, 60) : fn => fn();
+        schedule(() => {
+          if (state.contextMenuEpoch === epoch) {
+            state.contextBrowser = null;
+          }
+        });
       }
     };
 
@@ -1869,11 +2028,26 @@ export const SanctuaryWindowHost = {
     );
   },
 
+  attachShellActor(win, parentActor) {
+    if (!win || !parentActor) {
+      return;
+    }
+    const state = getState(win);
+    const shellTab = resolveShellTab(win, state, parentActor);
+    const actorBrowser = parentActor?.browsingContext?.top?.embedderElement || null;
+    if (!actorBrowser || !shellTab || actorBrowser === shellTab.linkedBrowser) {
+      state.parentActor = parentActor;
+    }
+  },
+
   resetPanes(win, parentActor = null) {
     if (!win) {
       return;
     }
     const state = getState(win);
+    if (parentActor) {
+      state.parentActor = parentActor;
+    }
     const shellTab = resolveShellTab(win, state, parentActor);
     state.suppressTabClose = true;
     try {
@@ -1979,10 +2153,14 @@ export const SanctuaryWindowHost = {
     }
     let title = browser?.contentTitle || "";
     if (!title) {
-      try {
-        title = new URL(url).hostname || url;
-      } catch {
-        title = url;
+      if (/^data:image\//i.test(url)) {
+        title = "Image";
+      } else {
+        try {
+          title = new URL(url).hostname || url;
+        } catch {
+          title = url;
+        }
       }
     }
     const blockedCount = getBlockedCountForBrowser(win, browser);

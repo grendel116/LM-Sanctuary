@@ -57,7 +57,8 @@ import {
   getCachedProgramHistory,
 } from '#shell/storage/kvStorage.js';
 import { getCachedProgramsDirectory } from '#shell/storage/nativeStore.js';
-import { getService, getSlotItems, listModules } from '#shell/kernel/moduleRegistry.js';
+import { openShellMediaLightbox } from '#shell/components/MediaLightbox.js';
+import { canHandleIntent, dispatchIntent, getService, getSlotItems, listModules } from '#shell/kernel/moduleRegistry.js';
 
 const NOOP_SESSION_STORE = { get: () => ({}), set: () => {}, subscribe: () => () => {} };
 
@@ -389,6 +390,152 @@ function formatDmTimestamp(raw) {
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+const DM_IMG_DOWNLOAD_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+const DM_IMG_OPEN_TAB_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+
+function openChatMediaLightbox(url, ctx = {}) {
+  if (!url) return;
+  const viewerCtx = {
+    isSocial: true,
+    alt: ctx.alt || 'Image',
+    prompt: ctx.alt || 'Image',
+    filename: ctx.filename || '',
+    galleryItems: [{ url, prompt: ctx.alt || 'Image' }],
+  };
+  if (canHandleIntent('media.openLightbox')) {
+    void dispatchIntent('media.openLightbox', { url, ctx: viewerCtx });
+    return;
+  }
+  openShellMediaLightbox(url, viewerCtx);
+}
+
+function createChatImageCard(doc, { initialUrl, alt = '', filename = '', fullResLoader = null, allocatedBlobUrls = null, isDestroyed = () => false } = {}) {
+  const container = doc.createElement('div');
+  container.className = 'message-image-container dm-image-container';
+
+  const imgEl = doc.createElement('img');
+  imgEl.src = initialUrl;
+  imgEl.alt = alt || filename || 'Attachment';
+  imgEl.loading = 'lazy';
+  imgEl.className = 'dm-media-img';
+  imgEl.tabIndex = 0;
+  imgEl.setAttribute('role', 'button');
+  imgEl.title = 'Click to view image';
+
+  let currentUrl = initialUrl;
+  let fullResPromise = null;
+
+  const ensureFullResUrl = () => {
+    if (typeof fullResLoader !== 'function') return Promise.resolve(currentUrl);
+    if (!fullResPromise) {
+      fullResPromise = Promise.resolve()
+        .then(() => fullResLoader())
+        .then((fullUrl) => {
+          if (isDestroyed() || !fullUrl) return currentUrl;
+          if (Array.isArray(allocatedBlobUrls)) allocatedBlobUrls.push(fullUrl);
+          const prevUrl = currentUrl;
+          currentUrl = fullUrl;
+          imgEl.src = fullUrl;
+          const activeLightboxImg = doc?.querySelector?.('#sanctuary-lightbox-dialog img, #media-lightbox-dialog img');
+          if (activeLightboxImg && activeLightboxImg.src === prevUrl) {
+            activeLightboxImg.src = fullUrl;
+          }
+          return fullUrl;
+        })
+        .catch(() => {
+          fullResPromise = null;
+          return currentUrl;
+        });
+    }
+    return fullResPromise;
+  };
+
+  const openViewer = () => {
+    openChatMediaLightbox(currentUrl, { alt: alt || filename || 'Image', filename });
+    if (typeof fullResLoader === 'function') {
+      void ensureFullResUrl();
+    }
+  };
+
+  imgEl.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openViewer();
+  });
+  imgEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openViewer();
+    }
+  });
+  container.appendChild(imgEl);
+
+  const actions = doc.createElement('div');
+  actions.className = 'image-actions-overlay';
+
+  const dlBtn = doc.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'image-action-btn dm-image-download-btn';
+  dlBtn.title = 'Save image';
+  dlBtn.setAttribute('aria-label', 'Save image');
+  dlBtn.innerHTML = DM_IMG_DOWNLOAD_SVG;
+  dlBtn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const resolved = await ensureFullResUrl();
+    if (isDestroyed() || !resolved) return;
+    const link = doc.createElement('a');
+    link.href = resolved;
+    link.download = String(filename || alt || 'image').trim() || 'image';
+    link.style.display = 'none';
+    doc.body?.appendChild(link);
+    link.click?.();
+    link.remove?.();
+  });
+  actions.appendChild(dlBtn);
+
+  const openTabBtn = doc.createElement('button');
+  openTabBtn.type = 'button';
+  openTabBtn.className = 'image-action-btn dm-image-open-tab-btn';
+  openTabBtn.title = 'Open image in Browser tab';
+  openTabBtn.setAttribute('aria-label', 'Open image in Browser tab');
+  openTabBtn.innerHTML = DM_IMG_OPEN_TAB_SVG;
+  openTabBtn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const resolved = await ensureFullResUrl();
+    if (isDestroyed() || !resolved) return;
+    const imgTitle = String(filename || alt || 'Image').trim() || 'Image';
+    const openInBrowser = globalThis.__sanctuaryOpenInBrowser;
+    if (typeof openInBrowser === 'function') {
+      if (/^blob:/i.test(resolved)) {
+        try {
+          const res = await globalThis.fetch(resolved);
+          const blob = await res.blob();
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new globalThis.FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(reader.error || new Error('Blob read failed'));
+            reader.readAsDataURL(blob);
+          });
+          if (dataUrl && /^data:image\//i.test(dataUrl)) {
+            openInBrowser(dataUrl, { title: imgTitle });
+            return;
+          }
+        } catch {}
+      } else if (/^(?:https?:|data:image\/)/i.test(resolved)) {
+        openInBrowser(resolved, { title: imgTitle });
+        return;
+      }
+    }
+    openViewer();
+  });
+  actions.appendChild(openTabBtn);
+
+  container.appendChild(actions);
+  return container;
+}
+
 function formatHumanFileSize(bytes) {
   const n = Number(bytes || 0);
   if (!Number.isFinite(n) || n <= 0) return '';
@@ -543,6 +690,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
     emojis = [],
     media = [],
     mxcLoader = null,
+    mxcFullResLoader = null,
     timestamp = '',
     reactions = [],
     reactionOptions = DEFAULT_REACTION_EMOJIS,
@@ -645,15 +793,17 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
     if (Array.isArray(media) && media.length > 0) {
       const mediaWrap = doc.createElement('div');
-      mediaWrap.className = 'dm-message-media';
+      mediaWrap.className = 'dm-message-media attachment-media-strip';
       for (const m of media) {
         const safeSrc = cleanMastodonMediaUrl(m?.url || m?.previewUrl);
         if (!safeSrc) continue;
-        const mImg = doc.createElement('img');
-        mImg.src = safeSrc;
-        mImg.alt = m?.description || 'Attachment';
-        mImg.loading = 'lazy';
-        mediaWrap.appendChild(mImg);
+        mediaWrap.appendChild(
+          createChatImageCard(doc, {
+            initialUrl: safeSrc,
+            alt: m?.description || 'Attachment',
+            isDestroyed: () => threadDestroyed,
+          })
+        );
       }
       if (mediaWrap.childNodes.length > 0) {
         bubble.appendChild(mediaWrap);
@@ -662,7 +812,7 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
 
     if (typeof mxcLoader === 'function') {
       const mediaWrap = doc.createElement('div');
-      mediaWrap.className = 'dm-message-media';
+      mediaWrap.className = 'dm-message-media attachment-media-strip';
       bubble.appendChild(mediaWrap);
       if (mediaKind === 'file') {
         const resolvedName = String(fileName || text || 'attachment').trim() || 'attachment';
@@ -708,17 +858,25 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
             audioEl.src = blobUrl;
             mediaWrap.appendChild(audioEl);
           } else if (mediaKind === 'video') {
+            const vidBox = doc.createElement('div');
+            vidBox.className = 'message-video-container dm-video-container';
             const videoEl = doc.createElement('video');
             videoEl.controls = true;
             videoEl.preload = 'metadata';
             videoEl.src = blobUrl;
-            mediaWrap.appendChild(videoEl);
+            vidBox.appendChild(videoEl);
+            mediaWrap.appendChild(vidBox);
           } else {
-            const mImg = doc.createElement('img');
-            mImg.src = blobUrl;
-            mImg.alt = text || 'Matrix attachment';
-            mImg.loading = 'lazy';
-            mediaWrap.appendChild(mImg);
+            mediaWrap.appendChild(
+              createChatImageCard(doc, {
+                initialUrl: blobUrl,
+                alt: text || fileName || 'Matrix attachment',
+                filename: fileName || '',
+                fullResLoader: mxcFullResLoader,
+                allocatedBlobUrls,
+                isDestroyed: () => threadDestroyed,
+              })
+            );
           }
         }).catch(() => {});
       }
@@ -1043,6 +1201,13 @@ export function mountDirectMessageThread(containerEl, { convo, onBack, onMessage
                     mimeType: m.mimeType || '',
                   })
             )
+          : null,
+        mxcFullResLoader: isMediaMsg && m.msgtype === 'm.image' && !m.encryptedFile
+          ? () => fetchMatrixMediaBlobUrl({
+              ...mxAuth,
+              mxcUri: m.mxcUrl,
+              mimeType: m.mimeType || '',
+            })
           : null,
         timestamp: m.timestamp || '',
         reactions: m.reactions || [],
@@ -3248,6 +3413,22 @@ export function mountMessagesScreen(containerEl, {
   }
 
   return {
+    getActiveTab() {
+      return activeTab;
+    },
+    syncActiveProgram(progId, sessId) {
+      if (destroyed) return;
+      if (progId) {
+        activeProgId = progId;
+        newChatProgId = progId;
+      }
+      if (sessId) {
+        activeSessId = sessId;
+      }
+      if (activeTab === 'programs' && !renamingSessionKey) {
+        renderView();
+      }
+    },
     setTab(tabName) {
       activeTab = tabName === 'programs' ? 'programs' : 'direct';
       destroyInlineDm();

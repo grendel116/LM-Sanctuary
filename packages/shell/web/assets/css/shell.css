@@ -883,6 +883,21 @@ dialog.classic-modal-dialog {
   text-decoration: underline;
 }
 
+img.custom-emoji,
+.message-text img.custom-emoji {
+  display: inline-block;
+  inline-size: 1.25em;
+  block-size: 1.25em;
+  max-inline-size: 1.25em;
+  max-block-size: 1.25em;
+  margin: -0.15em 0.08em 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  vertical-align: middle;
+  object-fit: contain;
+}
+
 .post-body-html .invisible,
 .post-quote-text .invisible,
 .profile-bio-html .invisible,
@@ -2506,9 +2521,85 @@ dialog.classic-modal-dialog .empty-state {
 
 .dm-message-media {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
   margin-block-start: 4px;
+}
+
+.dm-message-media .message-image-container,
+.dm-message-media .message-video-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(18, 18, 24, 0.55);
+  max-inline-size: min(260px, 100%);
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+.dm-message-media .message-image-container img.dm-media-img,
+.dm-message-media .message-video-container video {
+  display: block;
+  inline-size: auto;
+  block-size: auto;
+  max-inline-size: min(260px, 56vw);
+  max-block-size: 200px;
+  object-fit: contain;
+  margin: 0;
+  border-radius: 0;
+}
+
+.dm-message-media .message-image-container img.dm-media-img {
+  cursor: zoom-in;
+  transition: opacity 0.15s ease;
+}
+
+.dm-message-media .message-image-container img.dm-media-img:hover {
+  opacity: 0.94;
+}
+
+.dm-message-media .image-actions-overlay {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  gap: 4px;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.dm-message-media .message-image-container:hover .image-actions-overlay,
+.dm-message-media .message-image-container:focus-within .image-actions-overlay {
+  opacity: 1;
+}
+
+.dm-message-media .image-action-btn {
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border-radius: 6px;
+  background: rgba(18, 18, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--text-muted, #c9c3d8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.dm-message-media .image-action-btn:hover {
+  background: rgba(28, 28, 36, 0.92);
+  color: #ffffff;
+  border-color: var(--accent-border, rgba(255, 255, 255, 0.28));
 }
 
 .human-dm-thread .message-row.user-row {

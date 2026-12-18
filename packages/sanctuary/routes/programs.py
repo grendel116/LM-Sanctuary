@@ -421,7 +421,13 @@ def list_programs():
                         theme_color = tdata.get("primary_accent") or tdata.get("main_color") or theme_color
                             
                     profile_path = os.path.join(folder_path, "portraits", "profile.png")
-                    has_profile = os.path.exists(profile_path)
+                    has_profile = os.path.isfile(profile_path)
+                    avatar_mtime = 0
+                    if has_profile:
+                        try:
+                            avatar_mtime = int(os.path.getmtime(profile_path))
+                        except OSError:
+                            avatar_mtime = 0
                         
                     programs.append({
                         'id': folder,
@@ -430,7 +436,8 @@ def list_programs():
                         'active': folder == active_program,
                         'theme_color': theme_color,
                         'theme': tdata,
-                        'has_profile': has_profile
+                        'has_profile': has_profile,
+                        'avatar_mtime': avatar_mtime,
                     })
         return jsonify({'programs': programs, 'active': active_program})
     except Exception as e:
