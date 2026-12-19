@@ -19,7 +19,7 @@ data:
       - 0.18
       - 0.24
   scripts:
-  - id: core:restore_pool
+  - id: sanctuary:restore_pool
     params:
       pool: health
       magnitude: 35.0

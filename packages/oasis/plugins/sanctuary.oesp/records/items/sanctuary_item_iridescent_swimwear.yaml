@@ -1,0 +1,27 @@
+record_type: Item
+local_id: 265
+editor_id: sanctuary:item_iridescent_swimwear
+data:
+  display_name: Iridescent Sanctuary Swimwear
+  item_class: Armor
+  mesh_archetype: armor
+  apparel_slot: swimwear
+  mesh_path: meshes/armor/iridescent_bikini.glb
+  worn_mesh_path: meshes/armor/iridescent_bikini.glb
+  dimensions_m:
+  - 0.36
+  - 0.48
+  - 0.24
+  parts:
+    fabric:
+      material_mg:
+        Bio: 80000
+        HC: 40000
+      surface_coat_mg:
+        Ex: 8000
+      pigment_rgb:
+      - 0.52
+      - 0.44
+      - 0.96
+      finish_roughness: 0.22
+      diffuse_map: textures/actors/sebile/iridescent_bikini_d.png

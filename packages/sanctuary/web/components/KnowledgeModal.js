@@ -615,7 +615,7 @@ export function openKnowledgeModal({
     if (codingNotes.length === 0) {
       const empty = doc.createElement('div');
       empty.className = 'empty-state';
-      empty.textContent = 'No coding notes saved for this program yet.';
+      empty.textContent = 'No coding notes saved for this chat session yet.';
       notesList.appendChild(empty);
     } else {
       for (const note of codingNotes) {
@@ -640,7 +640,7 @@ export function openKnowledgeModal({
             'Permanently delete this coding note?',
             async () => {
               try {
-                const res = await deleteProgramJournalEntry(note.id, programId);
+                const res = await deleteProgramJournalEntry(note.id, programId, {}, sessionId);
                 if (res?.error) throw new Error(res.error);
                 await loadTab();
               } catch (err) {

@@ -1395,7 +1395,7 @@ class BaseProgramRunner:
         try:
             from sanctuary.tools.journals import get_coding_notes
 
-            notes = get_coding_notes(prog_id) if prog_id else []
+            notes = get_coding_notes(prog_id, session_id=session_id) if prog_id else []
             if notes:
                 note_lines = [
                     f"- ({', '.join(n.get('keyphrases') or ())}): {str(n.get('content') or '').strip()}"
@@ -6012,6 +6012,7 @@ def run_program(
                             compact_coding_whiteboard(
                                 payload.id,
                                 extra_summary=f"Workspace edits: {real_edits_summary}",
+                                session_id=clean_session_id,
                             )
                         except Exception:
                             pass

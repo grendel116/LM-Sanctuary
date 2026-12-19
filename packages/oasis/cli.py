@@ -28,6 +28,8 @@ READONLY_SUBCOMMANDS: frozenset[str] = frozenset({
     "headless_smoke",
     "modeling-status",
     "modeling_status",
+    "render-inspection",
+    "render_inspection",
 })
 
 
@@ -479,6 +481,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("validate")
     sub.add_parser("compile")
+    for name in ("export-schema", "export_schema", "schema"):
+        sub.add_parser(name, help="Export machine-readable Oasis schema JSON from forge-pack")
+    for name in ("init-plugin", "init_plugin", "new-plugin", "new_plugin"):
+        sp = sub.add_parser(name, help="Scaffold a new Oasis plugin directory under data/oasis/plugins/")
+        sp.add_argument("--id", required=True, help="Plugin namespace id (e.g. my_world)")
+        sp.add_argument("--dir", default=None, help="Target plugin directory (defaults to data/oasis/plugins/<id>.oesp)")
+        sp.add_argument("--kind", choices=("plugin", "master"), default="plugin")
+        sp.add_argument("--masters", default="core", help="Comma-separated master plugin IDs")
+        sp.add_argument("--author", default="Oasis Author")
+        sp.add_argument("--description", default="Custom Oasis plugin.")
+        sp.add_argument("--register", action="store_true", help="Register plugin in data/oasis/plugins/loadorder.yaml")
     for name in ("init-assets", "init_assets"):
         sub.add_parser(name)
     for name in ("modeling-status", "modeling_status"):
@@ -561,6 +574,16 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--out", default=None, help="Output .glb path (defaults to overwriting --clothing)")
         sp.add_argument("--transfer-weights", action="store_true", help="Transfer top-4 bone weights from body")
         sp.add_argument("--no-preserve-cloth", action="store_true", help="Do not preserve existing Cloth* bone weights")
+
+    for name in ("render-inspection", "render_inspection"):
+        sp = sub.add_parser(name, help="Render multi-view + wireframe inspection PNGs and run bmesh topology audit")
+        _add_form_arg(sp)
+        sp.add_argument("--glb", default=None, help="Standalone .glb file to inspect before Form import")
+        sp.add_argument("--views", nargs="*", action="extend", default=None, help="Views to render (three_quarter,closeup,wireframe)")
+        sp.add_argument("--pose", default=None, help="Optional animation clip/pose for Actor inspection")
+        sp.add_argument("--out-dir", dest="out_dir", default=None, help="Output directory for PNGs and audit.json")
+        sp.add_argument("--resolution", type=int, default=1024, help="Render resolution in pixels")
+        sp.add_argument("--apparel", nargs="*", action="extend", default=None, help="Extra apparel Item FormIDs/EditorIDs for Actor")
 
     return p
 
@@ -699,6 +722,28 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
         return oasis_routes.validate_plugins()
     if cmd == "compile":
         return oasis_routes.compile_world()
+    if cmd in ("export-schema", "schema"):
+        return oasis_routes._run_cli_json("forge-pack", ["schema", "--json"], timeout=30.0)
+    if cmd in ("init-plugin", "new-plugin"):
+        ext = "oesm" if args.kind == "master" else "oesp"
+        target_dir = Path(args.dir) if args.dir else (oasis_routes.USER_PLUGINS_DIR / f"{args.id}.{ext}")
+        cli_args = [
+            "init-plugin",
+            str(target_dir),
+            "--id",
+            args.id,
+            "--kind",
+            args.kind,
+            "--author",
+            args.author,
+            "--description",
+            args.description,
+        ]
+        if args.masters:
+            cli_args.extend(["--masters", args.masters])
+        if args.register:
+            cli_args.extend(["--loadorder", str(oasis_routes.USER_PLUGINS_DIR / "loadorder.yaml")])
+        return oasis_routes._run_cli_json("forge-pack", cli_args, timeout=30.0)
     if cmd == "init-assets":
         return oasis_routes._run_cli_json("forge-pack", ["init-assets", str(oasis_routes.PLUGINS_DIR)], timeout=60.0)
     if cmd == "simulate":
@@ -839,6 +884,36 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             args.out,
             transfer_weights=bool(args.transfer_weights),
             preserve_cloth_weights=not bool(args.no_preserve_cloth),
+        )
+    if cmd == "render-inspection":
+        from oasis.inspection import VALID_VIEWS, render_form_inspection, render_glb_inspection
+
+        if bool(args.form) == bool(args.glb):
+            raise ValueError("Specify exactly one of --form or --glb for render-inspection")
+        views = (
+            tuple(v.strip() for raw in args.views for v in str(raw).split(",") if v.strip())
+            if args.views is not None
+            else VALID_VIEWS
+        )
+        apparel = tuple(a.strip() for raw in (args.apparel or ()) for a in str(raw).split(",") if a.strip())
+        out_dir: Path | None = None
+        if args.out_dir:
+            cand_out = Path(str(args.out_dir).strip()).expanduser()
+            out_dir = cand_out.resolve() if cand_out.is_absolute() else (ROOT_DIR / cand_out).resolve()
+        if args.glb:
+            return render_glb_inspection(
+                glb_path=_resolve_input_path(args.glb),
+                views=views,
+                out_dir=out_dir,
+                resolution=int(args.resolution),
+            )
+        return render_form_inspection(
+            form_id=str(args.form).strip(),
+            views=views,
+            out_dir=out_dir,
+            pose=args.pose,
+            resolution=int(args.resolution),
+            extra_apparel=apparel,
         )
     raise ValueError(f"Unknown oasis.cli subcommand '{cmd}'")
 

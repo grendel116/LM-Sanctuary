@@ -1,0 +1,15 @@
+record_type: Shader
+override: core:fx_stylized_toon
+data:
+  feature: StylizedToon
+  enabled: true
+  settings:
+    shadow_size: 0.35
+    shadow_blend: 0.08
+    shadow_tint_rgb:
+    - 0.16
+    - 0.2
+    - 0.36
+    rim_strength: 0.42
+    skin_blush_strength: 0.35
+    water_caustic_strength: 0.85

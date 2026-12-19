@@ -15,3 +15,12 @@ bindings:
   quicksave: "F5"
   quickload: "F9"
   pause: "Escape"
+gamepad:
+  activate: "South"
+  jump: "East"
+  sprint: "LeftThumb"
+  sneak: "RightThumb"
+  toggle_pov: "Select"
+  pause: "Start"
+  quicksave: "DPadUp"
+  quickload: "DPadDown"

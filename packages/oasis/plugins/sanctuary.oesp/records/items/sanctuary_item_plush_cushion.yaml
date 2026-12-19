@@ -16,10 +16,11 @@ data:
         HC: 80000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.42
-      - 0.2
-      - 0.58
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.84
+      diffuse_map: textures/furniture/lounge_velvet_d.png
     filling:
       material_mg:
         Bio: 180000

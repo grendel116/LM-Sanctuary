@@ -70,6 +70,9 @@ def social_feed_semantic_score():
     dampen = data.get("dampenConcepts") if isinstance(data.get("dampenConcepts"), list) else []
     pos_ex = data.get("positiveExamples") if isinstance(data.get("positiveExamples"), list) else []
     neg_ex = data.get("negativeExamples") if isinstance(data.get("negativeExamples"), list) else []
+    archived_taste = data.get("archivedTaste") if isinstance(data.get("archivedTaste"), dict) else None
+    evicted_pos = data.get("evictedPositive") if isinstance(data.get("evictedPositive"), list) else []
+    evicted_neg = data.get("evictedNegative") if isinstance(data.get("evictedNegative"), list) else []
     include_axes = bool(data.get("includeAxes", False))
     return jsonify(
         score_items_for_concepts(
@@ -78,6 +81,9 @@ def social_feed_semantic_score():
             dampen,
             positive_examples=pos_ex,
             negative_examples=neg_ex,
+            archived_taste=archived_taste,
+            evicted_positive=evicted_pos,
+            evicted_negative=evicted_neg,
             include_axes=include_axes,
         )
     )

@@ -24,6 +24,7 @@ const POINT_SHADOW_FACE_DIRS: [[f32; 3]; 6] = [
     [0.0, 0.0, -1.0],
 ];
 const MAX_CAPSULES: usize = 64;
+const MAX_INSTANCES: usize = 2048;
 const PARTICLE_INSTANCE_FLOATS: usize = 9;
 const INSTANCE_FLOATS: usize = 40; // 160 bytes
 const LIGHT_FLOATS: usize = 32; // 128 bytes
@@ -383,13 +384,13 @@ impl GameRenderer {
 
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame_uniforms"),
-            size: 160,
+            size: 192,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instance_storage"),
-            size: (256 * INSTANCE_FLOATS * 4) as u64,
+            size: (MAX_INSTANCES * INSTANCE_FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1462,9 +1463,27 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         for ent in &session.world.entities {
             if ent.kind == "Actor" {
                 let extra_wrap = worn_wrap_has_morphs.then_some(WORN_WRAP_PATH);
-                for vpath in ent.body_meshes.values().map(String::as_str).chain(extra_wrap) {
+                let apparel_morphed = ent.equipped_apparel.values().filter_map(|slot| {
+                    (!ent.body_morphs.is_empty()
+                        && session
+                            .assets
+                            .meshes
+                            .get(&slot.mesh_path)
+                            .is_some_and(|m| !m.morph_targets.is_empty()))
+                    .then_some(slot.mesh_path.as_str())
+                });
+                for vpath in ent
+                    .body_meshes
+                    .values()
+                    .map(String::as_str)
+                    .chain(extra_wrap)
+                    .chain(apparel_morphed)
+                {
                     if let Some(mesh) = session.assets.meshes.get(vpath) {
                         let key = format!("{}::{}", ent.ref_id, vpath);
+                        if static_meshes.contains_key(&key) {
+                            continue;
+                        }
                         let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
                         let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label: Some(&key),
@@ -1803,8 +1822,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         let mut actor_slot: usize = 0;
 
         if let Some(wp) = &session.world.cell.water_pool {
+            let wp_surface_y = wp.center[1] + wp.size[1] * 0.5;
             let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-            let m = mat4_model([wp.center[0], 0.01, wp.center[2]], 0.0, [wp.size[0], 0.1, wp.size[2]]);
+            let m = mat4_model([wp.center[0], wp_surface_y + 0.01, wp.center[2]], 0.0, [wp.size[0], 0.1, wp.size[2]]);
             inst_floats.extend_from_slice(&m);
             inst_floats.extend_from_slice(&[0.14, 0.28, 0.42, 0.0]);
             inst_floats.extend_from_slice(&[0.05, 0.1, wp.temp_k, 0.25]);
@@ -1821,6 +1841,68 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 shadow_only: false,
                 world_pos: wp.center,
                 bound_radius: wp.size[0].max(wp.size[2]) * 0.5,
+            });
+        }
+
+        let flora_temp_k = session
+            .world
+            .cell
+            .water_pool
+            .as_ref()
+            .map(|wp| wp.temp_k)
+            .unwrap_or(session.world.cell.ambient_temp_k);
+        for flora in &session.world.floating_flora {
+            if !self.static_meshes.contains_key(&flora.mesh_path) {
+                if let Some(mesh) = session.assets.meshes.get(&flora.mesh_path) {
+                    let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(&flora.mesh_path),
+                        contents: to_bytes(&mesh.vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(&flora.mesh_path),
+                        contents: to_bytes(&mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                    self.static_meshes.insert(
+                        flora.mesh_path.clone(),
+                        GpuMeshBuf {
+                            vbuf,
+                            ibuf,
+                            index_count: mesh.indices.len() as u32,
+                        },
+                    );
+                } else {
+                    continue;
+                }
+            }
+            let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
+            let m = mat4_model(
+                flora.position,
+                flora.yaw_deg,
+                [flora.scale, flora.scale, flora.scale],
+            );
+            inst_floats.extend_from_slice(&m);
+            inst_floats.extend_from_slice(&[
+                flora.pigment_rgb[0],
+                flora.pigment_rgb[1],
+                flora.pigment_rgb[2],
+                0.0,
+            ]);
+            inst_floats.extend_from_slice(&[0.38, 0.45, flora_temp_k, 0.08]);
+            inst_floats.extend_from_slice(&[0.0, 0.35, 0.0, 0.0]);
+            inst_floats.extend_from_slice(&[0.08, 0.0, 0.0, 0.0]);
+            inst_floats.extend_from_slice(&[0.0, -1.0, 0.0, 0.08]);
+            inst_floats.extend_from_slice(&[0.85, 0.0, 0.15, 0.0]);
+            draws.push(DrawItem {
+                mesh_key: Some(flora.mesh_path.clone()),
+                inst_idx: idx,
+                skin_ref_id: None,
+                ref_id: Some(flora.id.clone()),
+                pass_kind: DrawPass::Opaque,
+                shadow_only: false,
+                world_pos: flora.position,
+                bound_radius: 0.35 * flora.scale,
             });
         }
 
@@ -1851,11 +1933,30 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     palette_floats.extend_from_slice(m);
                 }
 
-                // Approximate torso + head capsule in world space for soft capsule shadows
+                // Approximate torso + head + lower-leg capsules in world space for soft shadows & water limb-ripples
                 if capsule_floats.len() / CAPSULE_FLOATS + 2 <= MAX_CAPSULES {
                     if let Some(ai) = session.xpbd.actors.iter().position(|a| a.ref_id == ent.ref_id) {
                         for cap in session.xpbd.actor_shadow_capsules(ai, palette_offset) {
                             capsule_floats.extend_from_slice(&cap);
+                        }
+                        if capsule_floats.len() / CAPSULE_FLOATS + 2 <= MAX_CAPSULES {
+                            let bi = &session.xpbd.actors[ai].body_indices;
+                            if let (Some(&tl), Some(&fl), Some(&tr), Some(&fr)) =
+                                (bi.get(10), bi.get(12), bi.get(13), bi.get(15))
+                            {
+                                let p_tl = session.xpbd.bodies[tl].pos;
+                                let p_fl = session.xpbd.bodies[fl].pos;
+                                let p_tr = session.xpbd.bodies[tr].pos;
+                                let p_fr = session.xpbd.bodies[fr].pos;
+                                capsule_floats.extend_from_slice(&[
+                                    p_fl[0], p_fl[1], p_fl[2], 0.068,
+                                    p_tl[0], p_tl[1], p_tl[2], palette_offset,
+                                ]);
+                                capsule_floats.extend_from_slice(&[
+                                    p_fr[0], p_fr[1], p_fr[2], 0.068,
+                                    p_tr[0], p_tr[1], p_tr[2], palette_offset,
+                                ]);
+                            }
                         }
                     } else {
                         capsule_floats.extend_from_slice(&[
@@ -1883,7 +1984,29 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 for (part_name, vpath) in &ent.body_meshes {
                     let key = format!("{}::{}", ent.ref_id, vpath);
                     if !self.static_meshes.contains_key(&key) {
-                        continue;
+                        if let Some(mesh) = session.assets.meshes.get(vpath) {
+                            let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
+                            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some(&key),
+                                contents: to_bytes(&morphed),
+                                usage: wgpu::BufferUsages::VERTEX,
+                            });
+                            let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some(&key),
+                                contents: to_bytes(&mesh.indices),
+                                usage: wgpu::BufferUsages::INDEX,
+                            });
+                            self.static_meshes.insert(
+                                key.clone(),
+                                GpuMeshBuf {
+                                    vbuf,
+                                    ibuf,
+                                    index_count: mesh.indices.len() as u32,
+                                },
+                            );
+                        } else {
+                            continue;
+                        }
                     }
                     let is_head_part = matches!(
                         part_name.as_str(),
@@ -2085,7 +2208,112 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         bound_radius: 1.8 * ent.scale,
                     });
                 }
-                if is_player && session.player_wearing_wrap {
+                for slot in ent.equipped_apparel.values() {
+                    let resolved_apparel_key = if !ent.body_morphs.is_empty()
+                        && session
+                            .assets
+                            .meshes
+                            .get(&slot.mesh_path)
+                            .is_some_and(|m| !m.morph_targets.is_empty())
+                    {
+                        let morphed_key = format!("{}::{}", ent.ref_id, slot.mesh_path);
+                        if !self.static_meshes.contains_key(&morphed_key) {
+                            if let Some(mesh) = session.assets.meshes.get(&slot.mesh_path) {
+                                let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
+                                let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some(&morphed_key),
+                                    contents: to_bytes(&morphed),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                                let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some(&morphed_key),
+                                    contents: to_bytes(&mesh.indices),
+                                    usage: wgpu::BufferUsages::INDEX,
+                                });
+                                self.static_meshes.insert(
+                                    morphed_key.clone(),
+                                    GpuMeshBuf {
+                                        vbuf,
+                                        ibuf,
+                                        index_count: mesh.indices.len() as u32,
+                                    },
+                                );
+                            }
+                        }
+                        self.static_meshes.contains_key(&morphed_key).then_some(morphed_key)
+                    } else if self.static_meshes.contains_key(&slot.mesh_path) {
+                        Some(slot.mesh_path.clone())
+                    } else if let Some(mesh) = session.assets.meshes.get(&slot.mesh_path) {
+                        let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(&slot.mesh_path),
+                            contents: to_bytes(&mesh.vertices),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                        let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(&slot.mesh_path),
+                            contents: to_bytes(&mesh.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                        self.static_meshes.insert(
+                            slot.mesh_path.clone(),
+                            GpuMeshBuf {
+                                vbuf,
+                                ibuf,
+                                index_count: mesh.indices.len() as u32,
+                            },
+                        );
+                        Some(slot.mesh_path.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(apparel_key) = resolved_apparel_key {
+                        let skin_ref = slot
+                            .diffuse_map
+                            .as_ref()
+                            .filter(|dmap| self.actor_skin_bgs.contains_key(*dmap))
+                            .cloned();
+                        let use_tex = if skin_ref.is_some() { 1.0 } else { 0.0 };
+                        let is_head_apparel = matches!(
+                            slot.slot.as_str(),
+                            "head" | "hat" | "cap" | "helmet" | "hood"
+                        );
+                        let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
+                        inst_floats.extend_from_slice(&model);
+                        inst_floats.extend_from_slice(&[
+                            slot.pigment_rgb[0],
+                            slot.pigment_rgb[1],
+                            slot.pigment_rgb[2],
+                            0.0,
+                        ]);
+                        inst_floats.extend_from_slice(&[
+                            slot.finish_roughness,
+                            0.15,
+                            ent.material.temperature_k,
+                            0.0,
+                        ]);
+                        inst_floats.extend_from_slice(&[0.0, ent.material.wetness_ratio, 0.0, 0.0]);
+                        inst_floats.extend_from_slice(&[slot.thin_film, 0.15, 0.0, 0.0]);
+                        inst_floats.extend_from_slice(&[0.0, palette_offset, use_tex, 0.20]);
+                        inst_floats.extend_from_slice(&[0.0, 0.0, 1.0, 0.0]);
+                        draws.push(DrawItem {
+                            mesh_key: Some(apparel_key),
+                            inst_idx: idx,
+                            skin_ref_id: skin_ref,
+                            ref_id: Some(ent.ref_id.clone()),
+                            pass_kind: DrawPass::Opaque,
+                            shadow_only: hide_player_head && is_head_apparel,
+                            world_pos: ent.position,
+                            bound_radius: 1.8 * ent.scale,
+                        });
+                    }
+                }
+                if is_player
+                    && session.player_wearing_wrap
+                    && !ent
+                        .equipped_apparel
+                        .values()
+                        .any(|s| s.mesh_path == "meshes/armor/silk_sanctuary_wrap.glb")
+                {
                     let wrap_path = "meshes/armor/silk_sanctuary_wrap.glb";
                     let morphed_key = format!("{}::{}", ent.ref_id, wrap_path);
                     let resolved_wrap_key = if self.static_meshes.contains_key(&morphed_key) {
@@ -2360,6 +2588,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             push_arrow(arr.pos, arr.dir);
         }
 
+        let max_inst_floats = MAX_INSTANCES * INSTANCE_FLOATS;
+        if inst_floats.len() > max_inst_floats {
+            inst_floats.truncate(max_inst_floats);
+            draws.retain(|d| (d.inst_idx as usize) < MAX_INSTANCES);
+        }
         let capsule_count = (capsule_floats.len() / CAPSULE_FLOATS) as f32;
         if !inst_floats.is_empty() {
             self.queue.write_buffer(&self.instance_buf, 0, to_bytes(&inst_floats));
@@ -2412,7 +2645,37 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         let fog_density = read_f32("fog_density", 0.014);
         let contrast = read_f32("contrast", 1.06);
 
-        let mut u_buf = [0.0f32; 40];
+        let toon_feat = session
+            .world
+            .shader_features
+            .iter()
+            .find(|sf| sf.feature == "StylizedToon" && sf.enabled);
+        let stylized_toon_on = if toon_feat.is_some() { 1.0 } else { 0.0 };
+        let rim_strength = toon_feat
+            .and_then(|sf| sf.settings.get("rim_strength"))
+            .and_then(|v| v.as_f64())
+            .map(|x| x as f32)
+            .unwrap_or(0.42);
+        let water_caustic_strength = toon_feat
+            .and_then(|sf| sf.settings.get("water_caustic_strength"))
+            .and_then(|v| v.as_f64())
+            .map(|x| x as f32)
+            .unwrap_or(0.85);
+        let (pool_surface_y, pool_bounds_xz) = if let Some(wp) = &session.world.cell.water_pool {
+            (
+                wp.center[1] + wp.size[1] * 0.5 + 0.02,
+                [
+                    wp.center[0] - wp.size[0] * 0.5,
+                    wp.center[2] - wp.size[2] * 0.5,
+                    wp.center[0] + wp.size[0] * 0.5,
+                    wp.center[2] + wp.size[2] * 0.5,
+                ],
+            )
+        } else {
+            (-9999.0, [0.0; 4])
+        };
+
+        let mut u_buf = [0.0f32; 48];
         u_buf[0..16].copy_from_slice(&vp);
         u_buf[16..20].copy_from_slice(&[eye[0], eye[1], eye[2], session.time_s]);
         u_buf[20..24].copy_from_slice(&[top_lux[0], top_lux[1], top_lux[2], exposure]);
@@ -2420,6 +2683,13 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         u_buf[28..32].copy_from_slice(&[accent[0], accent[1], accent[2], 0.0]);
         u_buf[32..36].copy_from_slice(&[0.65, 1.0, 1.0, capsule_count]);
         u_buf[36..40].copy_from_slice(&[0.012, 0.015, 0.032, fog_density]);
+        u_buf[40..44].copy_from_slice(&[
+            stylized_toon_on,
+            pool_surface_y,
+            rim_strength,
+            water_caustic_strength,
+        ]);
+        u_buf[44..48].copy_from_slice(&pool_bounds_xz);
         self.queue.write_buffer(&self.uniform_buf, 0, to_bytes(&u_buf));
 
         let post_u = [

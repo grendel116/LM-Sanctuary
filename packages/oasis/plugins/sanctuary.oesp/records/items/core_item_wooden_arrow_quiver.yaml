@@ -24,19 +24,21 @@ data:
       material_mg:
         Bio: 350000
       pigment_rgb:
-      - 0.38
-      - 0.22
-      - 0.12
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.72
+      diffuse_map: textures/weapons/arrow_quiver_d.png
     arrows:
       material_mg:
         Bio: 500000
         Fe: 200000
       pigment_rgb:
-      - 0.62
-      - 0.48
-      - 0.3
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.55
+      diffuse_map: textures/weapons/arrow_quiver_d.png
   ammo:
     projectile_id: core:proj_wooden_arrow
     count: 20

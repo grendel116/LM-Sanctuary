@@ -18,7 +18,7 @@ data:
       - 0.24
       - 0.78
   scripts:
-  - id: core:teach_spell
+  - id: sanctuary:teach_spell
     params:
       spell_id: sanctuary:sanctuary_mend
   consumable:

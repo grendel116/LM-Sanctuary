@@ -1,6 +1,7 @@
-use forge_pack::{build_opak, compile_plugins, init_audio_assets};
+use forge_pack::{build_opak, compile_plugins, export_schema_json, init_audio_assets, init_plugin};
 use oasis_core::mesh_gen::ensure_core_and_sanctuary_assets;
 use oasis_core::opak::OpakArchive;
+use oasis_core::records::PluginKind;
 use std::env;
 use std::path::Path;
 use std::process;
@@ -71,17 +72,80 @@ fn convert_plugins_to_glb(plugins_dir: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
+fn flag_val(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
+    if args.len() < 2 {
         eprintln!(
-            "Usage:\n  forge-pack validate <loadorder.yaml> [--json]\n  forge-pack build <loadorder.yaml> --out <world.opak> [--json]\n  forge-pack inspect <world.opak> <form_or_editor_id> [--json]\n  forge-pack init-assets <plugins_dir>"
+            "Usage:\n  forge-pack schema [--json]\n  forge-pack init-plugin <plugin_dir> --id <id> [--kind plugin|master] [--masters core,...] [--author <name>] [--description <desc>] [--loadorder <loadorder.yaml>] [--allow-base-edit]\n  forge-pack validate <loadorder.yaml> [--json]\n  forge-pack build <loadorder.yaml> --out <world.opak> [--json]\n  forge-pack inspect <world.opak> <form_or_editor_id> [--json]\n  forge-pack init-assets <plugins_dir>"
         );
         process::exit(2);
     }
 
     let as_json = args.iter().any(|a| a == "--json");
     match args[1].as_str() {
+        "schema" => {
+            println!("{}", serde_json::to_string_pretty(&export_schema_json()).unwrap());
+            return;
+        }
+        "init-plugin" => {
+            let Some(plugin_dir) = args.get(2) else {
+                eprintln!("Missing <plugin_dir>");
+                process::exit(2);
+            };
+            let id = flag_val(&args, "--id").unwrap_or_else(|| {
+                eprintln!("Missing --id <plugin_id>");
+                process::exit(2);
+            });
+            let kind = match flag_val(&args, "--kind").as_deref() {
+                Some("master") => PluginKind::Master,
+                _ => PluginKind::Plugin,
+            };
+            let masters: Vec<String> = flag_val(&args, "--masters")
+                .map(|m| {
+                    m.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    if matches!(kind, PluginKind::Plugin) {
+                        vec!["core".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                });
+            let author = flag_val(&args, "--author");
+            let desc = flag_val(&args, "--description");
+            let lo = flag_val(&args, "--loadorder");
+            let allow_base = args.iter().any(|a| a == "--allow-base-edit");
+            let res = init_plugin(
+                Path::new(plugin_dir),
+                &id,
+                kind,
+                &masters,
+                author.as_deref(),
+                desc.as_deref(),
+                lo.as_deref().map(Path::new),
+                allow_base,
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                process::exit(1);
+            });
+            println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            return;
+        }
+        _ if args.len() < 3 => {
+            eprintln!("Missing required path argument for '{}'", args[1]);
+            process::exit(2);
+        }
         "convert-glb" => {
             let count = convert_plugins_to_glb(Path::new(&args[2])).unwrap_or_else(|e| { eprintln!("{e}"); process::exit(1); });
             println!("{}", serde_json::json!({"ok": true, "converted_animations": count}));

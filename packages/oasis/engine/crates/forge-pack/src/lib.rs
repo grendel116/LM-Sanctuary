@@ -1327,6 +1327,7 @@ pub fn compile_plugins(
         match &rec.data {
             ResolvedRecordData::Item {
                 mesh_path,
+                worn_mesh_path,
                 activators: _,
                 parts,
                 collision_flags,
@@ -1373,6 +1374,9 @@ pub fn compile_plugins(
                 }
                 if let Some(mp) = mesh_path {
                     check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                if let Some(wmp) = worn_mesh_path {
+                    check_vfs_asset(wmp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
                 for (pname, part) in parts {
                     check_part_elements(
@@ -1515,6 +1519,7 @@ pub fn compile_plugins(
                 body_meshes,
                 body_morphs,
                 anim_rules_path,
+                starting_outfit,
                 ..
             } => {
                 for (name, w) in body_morphs {
@@ -1542,6 +1547,15 @@ pub fn compile_plugins(
                 }
                 if let Some(ap) = anim_rules_path {
                     check_vfs_asset(ap, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                }
+                for outfit_item in starting_outfit {
+                    check_typed_ref(
+                        outfit_item,
+                        RecordType::Item,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
                 }
                 for (pname, part) in body_parts {
                     check_part_elements(
@@ -1742,10 +1756,12 @@ pub fn compile_plugins(
             ResolvedRecordData::Cell {
                 weather,
                 location_grade,
+                water_pool,
                 soundscape,
                 placed_refs,
                 world_origin_m,
                 linked_cells,
+                monster_spawns,
                 ..
             } => {
                 if let Some(w) = weather {
@@ -1809,6 +1825,69 @@ pub fn compile_plugins(
                             linked_cells.len()
                         ),
                     );
+                }
+                if let Some(wp) = water_pool {
+                    for flora in &wp.floating_flora {
+                        check_vfs_asset(
+                            &flora.mesh_path,
+                            &rec.winning_plugin,
+                            &rec.editor_id,
+                            &mut errors,
+                        );
+                        if flora.count > 512 {
+                            push_err(
+                                &mut errors,
+                                "E_SCHEMA_INVALID",
+                                &rec.winning_plugin,
+                                Path::new(&rec.editor_id),
+                                format!(
+                                    "Cell '{}' floating_flora '{}' count {} exceeds 512",
+                                    rec.editor_id, flora.id, flora.count
+                                ),
+                            );
+                        }
+                        if !flora.scale_range[0].is_finite()
+                            || !flora.scale_range[1].is_finite()
+                            || flora.scale_range[0] <= 0.0
+                            || flora.scale_range[1] < flora.scale_range[0]
+                        {
+                            push_err(
+                                &mut errors,
+                                "E_SCHEMA_INVALID",
+                                &rec.winning_plugin,
+                                Path::new(&rec.editor_id),
+                                format!(
+                                    "Cell '{}' floating_flora '{}' invalid scale_range {:?}",
+                                    rec.editor_id, flora.id, flora.scale_range
+                                ),
+                            );
+                        }
+                    }
+                }
+                for spawn in monster_spawns {
+                    check_typed_ref(
+                        &spawn.monster_id,
+                        RecordType::Monster,
+                        &rec.winning_plugin,
+                        &rec.editor_id,
+                        &mut errors,
+                    );
+                    if !spawn.interval_range_s[0].is_finite()
+                        || !spawn.interval_range_s[1].is_finite()
+                        || spawn.interval_range_s[0] <= 0.0
+                        || spawn.interval_range_s[1] < spawn.interval_range_s[0]
+                    {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Cell '{}' monster_spawns '{}' invalid interval_range_s {:?}",
+                                rec.editor_id, spawn.monster_id, spawn.interval_range_s
+                            ),
+                        );
+                    }
                 }
             }
             ResolvedRecordData::Weather {
@@ -2377,6 +2456,556 @@ fn bow_twang_samples(sample_rate: u32) -> Vec<f32> {
         .collect()
 }
 
+pub fn record_type_dir_name(rt: RecordType) -> &'static str {
+    match rt {
+        RecordType::Object => "objects",
+        RecordType::Item => "items",
+        RecordType::Actor => "actors",
+        RecordType::Skeleton => "skeletons",
+        RecordType::Physics => "physics",
+        RecordType::Animation => "animations",
+        RecordType::Monster => "monsters",
+        RecordType::Light => "lights",
+        RecordType::Particle => "particles",
+        RecordType::Substance => "substances",
+        RecordType::Soundscape => "soundscapes",
+        RecordType::Sound => "sound_effects",
+        RecordType::Prefab => "prefabs",
+        RecordType::Cell => "cells",
+        RecordType::Weather => "weathers",
+        RecordType::Grade => "grades",
+        RecordType::Wind => "winds",
+        RecordType::Shader => "shaders",
+        RecordType::Article => "articles",
+        RecordType::Map => "maps",
+        RecordType::Board => "boards",
+        RecordType::Quest => "quests",
+        RecordType::Scene => "scenes",
+    }
+}
+
+/// Export the single-source-of-truth machine-readable schema for Oasis plugins,
+/// records, VFS asset roots, interface configs, Rhai host API, and validation codes.
+pub fn export_schema_json() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "record_types": [
+            { "type": "Object", "dir": "objects" },
+            { "type": "Item", "dir": "items" },
+            { "type": "Actor", "dir": "actors" },
+            { "type": "Skeleton", "dir": "skeletons" },
+            { "type": "Physics", "dir": "physics" },
+            { "type": "Animation", "dir": "animations" },
+            { "type": "Monster", "dir": "monsters" },
+            { "type": "Light", "dir": "lights" },
+            { "type": "Particle", "dir": "particles" },
+            { "type": "Substance", "dir": "substances" },
+            { "type": "Soundscape", "dir": "soundscapes" },
+            { "type": "Sound", "dir": "sound_effects" },
+            { "type": "Prefab", "dir": "prefabs" },
+            { "type": "Cell", "dir": "cells" },
+            { "type": "Weather", "dir": "weathers" },
+            { "type": "Grade", "dir": "grades" },
+            { "type": "Wind", "dir": "winds" },
+            { "type": "Shader", "dir": "shaders" },
+            { "type": "Article", "dir": "articles" },
+            { "type": "Map", "dir": "maps" },
+            { "type": "Board", "dir": "boards" },
+            { "type": "Quest", "dir": "quests" },
+            { "type": "Scene", "dir": "scenes" }
+        ],
+        "vfs_asset_roots": [
+            "meshes", "animations", "textures", "shaders", "materials",
+            "light_placer", "scripts", "sound", "interface", "data"
+        ],
+        "interface_configs": {
+            "controls.yaml": { "schema_version": 1, "fields": ["schema_version", "bindings", "gamepad"] },
+            "dialogue_camera.yaml": { "schema_version": 1 },
+            "selection.yaml": { "schema_version": 1 },
+            "audio_mixer.yaml": { "schema_version": 1, "fields": ["schema_version", "master", "sfx", "ambient", "dialogue", "ui"], "gain_range": [0.0, 2.0] },
+            "physics_config.yaml": { "schema_version": 1, "fields": ["schema_version", "tick_hz", "gravity_mps2", "solver_iterations", "sleep_linear_threshold", "sleep_angular_threshold"] }
+        },
+        "authoring_record_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["record_type", "data"],
+            "properties": {
+                "record_type": { "type": "string" },
+                "local_id": { "type": "integer", "minimum": 1 },
+                "editor_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*:[a-z0-9_]+$" },
+                "override": { "type": "string" },
+                "disabled": { "type": "boolean" },
+                "deleted": { "type": "boolean" },
+                "data": { "type": "object" }
+            }
+        },
+        "plugin_manifest_schema": {
+            "type": "object",
+            "required": ["schema_version", "id", "kind", "version", "author", "masters", "description"],
+            "properties": {
+                "schema_version": { "const": 1 },
+                "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                "kind": { "enum": ["master", "plugin"] },
+                "version": { "type": "string" },
+                "author": { "type": "string" },
+                "masters": { "type": "array", "items": { "type": "string" } },
+                "description": { "type": "string" }
+            }
+        },
+        "loadorder_schema": {
+            "type": "object",
+            "required": ["schema_version", "plugins"],
+            "properties": {
+                "schema_version": { "const": 1 },
+                "active_plugin": { "type": "string" },
+                "plugins": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["path", "enabled"],
+                        "properties": {
+                            "path": { "type": "string" },
+                            "enabled": { "type": "boolean" }
+                        }
+                    }
+                }
+            }
+        },
+        "save_delta_schema": {
+            "schema_version": 1,
+            "extension": ".osav",
+            "fields": [
+                "schema_version", "cell_id", "tick", "seed", "player_ref_id",
+                "player_hp", "player_sp", "player_mp", "entity_transforms",
+                "spawned_entities", "despawned_refs", "light_states",
+                "world_flags", "quest_stages", "inventories",
+                "completed_scenes", "visited_topics", "equipped_apparel"
+            ]
+        },
+        "shader_features": [
+            "DetailMaps", "FurShells", "HeatHaze", "ReverseZ",
+            "TruePBR", "WetnessEffects", "CameraFX", "StylizedToon"
+        ],
+        "record_protocols": {
+            "Shader": {
+                "StylizedToon": [
+                    "shadow_size", "shadow_blend", "shadow_tint_rgb",
+                    "rim_strength", "skin_blush_strength", "water_caustic_strength"
+                ]
+            },
+            "Cell": {
+                "water_pool.floating_flora": [
+                    "id", "mesh_path", "count", "scale_range",
+                    "drift_speed_mps", "bob_amplitude_m", "wake_push_radius_m", "pigment_rgb"
+                ],
+                "monster_spawns": [
+                    "monster_id", "interval_range_s", "max_alive", "spawn_zone", "aggro_companions"
+                ]
+            },
+            "Item": ["apparel_slot", "worn_mesh_path"],
+            "Actor": ["starting_outfit"]
+        },
+        "rhai_host_api": [
+            "script_id()", "param(key)", "param(key, default)",
+            "get(field)", "get(field, target)", "set(field, val)", "set(field, target, val)",
+            "add_activator(spec)", "play_sfx(sfx_id)",
+            "spawn_entity(base_editor_id, pos[, rot_deg])", "despawn_entity(ref_id)", "despawn(ref_id)",
+            "teleport(ref_id, pos)", "set_pos(ref_id, pos)", "find_refs(pos, radius_m)",
+            "emit(event_name, payload)",
+            "schedule_timer(timer_id, delay_s, script_id, fn_name[, params])", "cancel_timer(timer_id)",
+            "set_quest_stage(quest_id, stage)", "get_quest_stage(quest_id)",
+            "set_flag(flag, enabled)", "has_flag(flag)",
+            "load_cell(cell_id[, pos, yaw_deg])", "notify(message[, duration_s])",
+            "play_anim(ref_id, clip_name)", "set_light(ref_id, enabled)", "set_weather(weather_id)",
+            "give_item(target_ref, item_id, qty)", "take_item(target_ref, item_id, qty)",
+            "transfer_item(from_ref, to_ref, item_id, qty)", "item_count(target_ref, item_id)",
+            "equip_apparel(actor_ref, item_id)", "unequip_apparel(actor_ref, slot)", "wearing_apparel(actor_ref, slot)"
+        ],
+        "validation_error_codes": [
+            "E_ANIM_CLIP_NAME", "E_ANIM_DURATION", "E_ASSET_MISSING", "E_ASSET_PATH",
+            "E_COLLIDER_DYNAMIC_COUNT", "E_COLLIDER_INVALID", "E_CYCLIC_MASTER",
+            "E_DANGLING_REF", "E_DATA_JSON_INVALID", "E_DUPLICATE_EDITOR_ID",
+            "E_DUPLICATE_LOCAL_ID", "E_DUPLICATE_OVERRIDE", "E_DUPLICATE_PLUGIN",
+            "E_ELEMENTS", "E_ELEMENTS_IO", "E_ELEMENTS_MISSING", "E_ELEMENT_UNKNOWN",
+            "E_FORM_ID", "E_FULL_SLOT_OVERFLOW", "E_GM_ONLY_LEAK",
+            "E_LIGHT_ID_OVERFLOW", "E_LIGHT_PLACER_IO", "E_LIGHT_SLOT_OVERFLOW",
+            "E_LIGHT_TYPE", "E_LOADORDER_IO", "E_MASTER_ORDER", "E_MISSING_MASTER",
+            "E_OVERRIDE_TYPE_MISMATCH", "E_PARSE_ERROR", "E_PARTICLE_INVALID",
+            "E_PBR_BOUNDS", "E_PLUGIN_IO", "E_PLUGIN_MISSING", "E_RECIPE_EMPTY",
+            "E_RECORD_ID_MISSING", "E_RECORD_IO", "E_REF_TYPE_MISMATCH",
+            "E_SCHEMA_INVALID", "E_SCRIPT_HEADER", "E_SCRIPT_IO", "E_SCRIPT_MISSING",
+            "E_SCRIPT_SYNTAX", "E_SUBSTANCE_INVALID", "E_UDR_DELETED_REF", "E_VFS"
+        ]
+    })
+}
+
+fn guard_writable_plugin_dir(plugin_dir: &Path, allow_base_edit: bool) -> Result<(), String> {
+    if allow_base_edit {
+        return Ok(());
+    }
+    let norm = plugin_dir.to_string_lossy().replace('\\', "/");
+    if norm.contains("/packages/") || norm.starts_with("packages/") {
+        return Err(format!(
+            "Refusing to write inside immutable packages/ directory '{}'; target data/oasis/plugins/<plugin>/ or set allow_base_edit=true explicitly",
+            plugin_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn valid_plugin_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else { return false };
+    first.is_ascii_lowercase() && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn form_slug(editor_id: &str) -> String {
+    editor_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect()
+}
+
+/// Scaffold a clean Oasis plugin directory (`plugin.yaml` + standard VFS subdirs).
+/// Fails loud if `plugin.yaml` already exists or `id` is invalid.
+pub fn init_plugin(
+    plugin_dir: &Path,
+    id: &str,
+    kind: PluginKind,
+    masters: &[String],
+    author: Option<&str>,
+    description: Option<&str>,
+    register_loadorder: Option<&Path>,
+    allow_base_edit: bool,
+) -> Result<serde_json::Value, String> {
+    guard_writable_plugin_dir(plugin_dir, allow_base_edit)?;
+    if !valid_plugin_id(id) {
+        return Err(format!(
+            "Invalid plugin id '{id}': must match ^[a-z][a-z0-9_]*$"
+        ));
+    }
+    let manifest_path = plugin_dir.join("plugin.yaml");
+    if manifest_path.exists() {
+        return Err(format!(
+            "Plugin manifest already exists at {}",
+            manifest_path.display()
+        ));
+    }
+    for sub in [
+        "records",
+        "scripts",
+        "meshes",
+        "animations",
+        "textures",
+        "shaders",
+        "sound",
+        "interface",
+    ] {
+        fs::create_dir_all(plugin_dir.join(sub))
+            .map_err(|e| format!("Failed creating {}: {e}", plugin_dir.join(sub).display()))?;
+    }
+    let manifest = PluginManifest {
+        schema_version: 1,
+        id: id.to_string(),
+        kind,
+        version: "0.1.0".to_string(),
+        author: author.unwrap_or("Oasis Author").to_string(),
+        masters: masters.to_vec(),
+        description: description
+            .unwrap_or("Oasis plugin scaffolded via forge-pack.")
+            .to_string(),
+    };
+    let yaml = serde_yaml::to_string(&manifest)
+        .map_err(|e| format!("Failed serializing plugin.yaml: {e}"))?;
+    fs::write(&manifest_path, yaml)
+        .map_err(|e| format!("Failed writing {}: {e}", manifest_path.display()))?;
+
+    let mut registered_in = None;
+    if let Some(lo_path) = register_loadorder {
+        guard_writable_plugin_dir(lo_path, allow_base_edit)?;
+        let plugin_name = plugin_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("Invalid plugin dir name: {}", plugin_dir.display()))?
+            .to_string();
+        let mut lo: LoadOrderFile = if lo_path.is_file() {
+            let raw = fs::read_to_string(lo_path)
+                .map_err(|e| format!("Failed reading {}: {e}", lo_path.display()))?;
+            serde_yaml::from_str(&raw)
+                .map_err(|e| format!("Invalid {}: {e}", lo_path.display()))?
+        } else {
+            LoadOrderFile {
+                schema_version: 1,
+                active_plugin: Some(plugin_name.clone()),
+                plugins: Vec::new(),
+            }
+        };
+        if !lo.plugins.iter().any(|p| p.path == plugin_name) {
+            lo.plugins.push(oasis_core::records::LoadOrderEntry {
+                path: plugin_name.clone(),
+                enabled: true,
+            });
+        }
+        if lo.active_plugin.is_none() {
+            lo.active_plugin = Some(plugin_name);
+        }
+        if let Some(par) = lo_path.parent() {
+            fs::create_dir_all(par)
+                .map_err(|e| format!("Failed creating {}: {e}", par.display()))?;
+        }
+        let lo_yaml = serde_yaml::to_string(&lo)
+            .map_err(|e| format!("Failed serializing loadorder.yaml: {e}"))?;
+        fs::write(lo_path, lo_yaml)
+            .map_err(|e| format!("Failed writing {}: {e}", lo_path.display()))?;
+        registered_in = Some(lo_path.display().to_string());
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "plugin_dir": plugin_dir.display().to_string(),
+        "manifest_path": manifest_path.display().to_string(),
+        "id": manifest.id,
+        "kind": manifest.kind,
+        "masters": manifest.masters,
+        "registered_loadorder": registered_in,
+    }))
+}
+
+fn next_free_local_id(plugin_dir: &Path) -> u32 {
+    let mut max_id = 255u32;
+    let rdir = plugin_dir.join("records");
+    if !rdir.is_dir() {
+        return 256;
+    }
+    let mut stack = vec![rdir];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("yaml") {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(rec) = serde_yaml::from_str::<AuthoringRecord>(&raw) {
+                        if let Some(lid) = rec.local_id {
+                            max_id = max_id.max(lid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    max_id.saturating_add(1)
+}
+
+/// Write or update a YAML record (new definition or override) inside `plugin_dir`.
+pub fn save_form_yaml(
+    plugin_dir: &Path,
+    record_type: RecordType,
+    editor_id: &str,
+    data: serde_json::Value,
+    create: bool,
+    local_id: Option<u32>,
+    disabled: Option<bool>,
+    allow_base_edit: bool,
+) -> Result<serde_json::Value, String> {
+    guard_writable_plugin_dir(plugin_dir, allow_base_edit)?;
+    if !data.is_object() {
+        return Err("Form 'data' must be a JSON object".to_string());
+    }
+    let dir = plugin_dir.join("records").join(record_type_dir_name(record_type));
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
+    let file_path = dir.join(format!("{}.yaml", form_slug(editor_id)));
+
+    let existing = if file_path.is_file() {
+        let raw = fs::read_to_string(&file_path)
+            .map_err(|e| format!("Failed reading {}: {e}", file_path.display()))?;
+        serde_yaml::from_str::<AuthoringRecord>(&raw).ok()
+    } else {
+        None
+    };
+
+    let rec = if create {
+        let lid = local_id
+            .or_else(|| existing.as_ref().and_then(|r| r.local_id))
+            .unwrap_or_else(|| next_free_local_id(plugin_dir));
+        AuthoringRecord {
+            record_type,
+            local_id: Some(lid),
+            editor_id: Some(editor_id.to_string()),
+            override_target: None,
+            disabled,
+            deleted: None,
+            data,
+        }
+    } else {
+        AuthoringRecord {
+            record_type,
+            local_id: None,
+            editor_id: None,
+            override_target: Some(editor_id.to_string()),
+            disabled,
+            deleted: None,
+            data,
+        }
+    };
+
+    let yaml = serde_yaml::to_string(&rec)
+        .map_err(|e| format!("Failed serializing record YAML: {e}"))?;
+    fs::write(&file_path, yaml)
+        .map_err(|e| format!("Failed writing {}: {e}", file_path.display()))?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "file": file_path.display().to_string(),
+        "editor_id": editor_id,
+        "record_type": record_type,
+        "mode": if create { "create" } else { "override" },
+        "local_id": rec.local_id,
+    }))
+}
+
+/// Remove an override YAML record matching `editor_id` from `plugin_dir/records/`.
+pub fn revert_form_yaml(
+    plugin_dir: &Path,
+    editor_id: &str,
+    allow_base_edit: bool,
+) -> Result<serde_json::Value, String> {
+    guard_writable_plugin_dir(plugin_dir, allow_base_edit)?;
+    let rdir = plugin_dir.join("records");
+    if !rdir.is_dir() {
+        return Err(format!("No records directory in {}", plugin_dir.display()));
+    }
+    let mut stack = vec![rdir];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("yaml") {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(rec) = serde_yaml::from_str::<AuthoringRecord>(&raw) {
+                        let matches = rec.override_target.as_deref() == Some(editor_id)
+                            || rec.editor_id.as_deref() == Some(editor_id);
+                        if matches {
+                            fs::remove_file(&p)
+                                .map_err(|e| format!("Failed removing {}: {e}", p.display()))?;
+                            return Ok(serde_json::json!({
+                                "ok": true,
+                                "removed": p.display().to_string(),
+                                "editor_id": editor_id,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err(format!(
+        "No record or override for '{}' found in {}",
+        editor_id,
+        plugin_dir.display()
+    ))
+}
+
+/// Insert or update a `PlacedRef` inside a Cell YAML record in `plugin_dir`.
+pub fn update_cell_ref_yaml(
+    plugin_dir: &Path,
+    cell_id: &str,
+    ref_id: &str,
+    base: Option<&str>,
+    position: Option<[f32; 3]>,
+    rotation_deg: Option<[f32; 3]>,
+    scale: Option<f32>,
+    disabled: Option<bool>,
+    allow_base_edit: bool,
+) -> Result<serde_json::Value, String> {
+    guard_writable_plugin_dir(plugin_dir, allow_base_edit)?;
+    let cells_dir = plugin_dir.join("records/cells");
+    fs::create_dir_all(&cells_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", cells_dir.display()))?;
+    let file_path = cells_dir.join(format!("{}.yaml", form_slug(cell_id)));
+
+    let mut rec = if file_path.is_file() {
+        let raw = fs::read_to_string(&file_path)
+            .map_err(|e| format!("Failed reading {}: {e}", file_path.display()))?;
+        serde_yaml::from_str::<AuthoringRecord>(&raw)
+            .map_err(|e| format!("Invalid cell YAML {}: {e}", file_path.display()))?
+    } else {
+        AuthoringRecord {
+            record_type: RecordType::Cell,
+            local_id: None,
+            editor_id: None,
+            override_target: Some(cell_id.to_string()),
+            disabled: None,
+            deleted: None,
+            data: serde_json::json!({ "placed_refs": [] }),
+        }
+    };
+
+    let data_obj = rec
+        .data
+        .as_object_mut()
+        .ok_or("Cell record data must be an object")?;
+    let refs_val = data_obj
+        .entry("placed_refs".to_string())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let refs = refs_val
+        .as_array_mut()
+        .ok_or("Cell placed_refs must be an array")?;
+
+    if let Some(existing) = refs
+        .iter_mut()
+        .find(|r| r.get("ref_id").and_then(|v| v.as_str()) == Some(ref_id))
+    {
+        let obj = existing.as_object_mut().ok_or("PlacedRef must be an object")?;
+        if let Some(b) = base {
+            obj.insert("base".to_string(), serde_json::json!(b));
+        }
+        if let Some(pos) = position {
+            obj.insert("position".to_string(), serde_json::json!(pos));
+        }
+        if let Some(rot) = rotation_deg {
+            obj.insert("rotation_deg".to_string(), serde_json::json!(rot));
+        }
+        if let Some(sc) = scale {
+            obj.insert("scale".to_string(), serde_json::json!(sc));
+        }
+        if let Some(dis) = disabled {
+            obj.insert("disabled".to_string(), serde_json::json!(dis));
+        }
+    } else {
+        let base_id = base.ok_or_else(|| {
+            format!("Creating new cell ref '{ref_id}' requires 'base' editor_id")
+        })?;
+        let mut entry = serde_json::json!({
+            "ref_id": ref_id,
+            "base": base_id,
+            "position": position.unwrap_or([0.0, 0.0, 0.0]),
+            "rotation_deg": rotation_deg.unwrap_or([0.0, 0.0, 0.0]),
+            "scale": scale.unwrap_or(1.0),
+        });
+        if let Some(dis) = disabled {
+            entry["disabled"] = serde_json::json!(dis);
+        }
+        refs.push(entry);
+    }
+
+    let yaml = serde_yaml::to_string(&rec)
+        .map_err(|e| format!("Failed serializing cell YAML: {e}"))?;
+    fs::write(&file_path, yaml)
+        .map_err(|e| format!("Failed writing {}: {e}", file_path.display()))?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "file": file_path.display().to_string(),
+        "cell_id": cell_id,
+        "ref_id": ref_id,
+    }))
+}
+
 
 #[cfg(test)]
 mod builder_tests {
@@ -2406,6 +3035,317 @@ mod builder_tests {
         let rep = build_opak(&lo, &opak);
         assert!(rep.ok, "synthetic build failed: {:?}", rep.validation.errors);
         assert!(opak.is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn schema_export_plugin_scaffold_and_form_crud_work() {
+        let schema = export_schema_json();
+        assert_eq!(schema["schema_version"], 1);
+        assert!(schema["record_types"].as_array().unwrap().len() >= 23);
+        assert!(schema["rhai_host_api"].as_array().unwrap().iter().any(|v| v == "load_cell(cell_id[, pos, yaw_deg])"));
+
+        // Guard must block writes into immutable packages/ paths
+        let bad = init_plugin(
+            Path::new("packages/oasis/plugins/should_fail.oesp"),
+            "should_fail",
+            PluginKind::Plugin,
+            &[],
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(bad.is_err());
+
+        let root = std::env::temp_dir().join(format!("oasis_scaffold_cap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plug = root.join("mod_alpha.oesm");
+        let lo = root.join("loadorder.yaml");
+        let res = init_plugin(
+            &plug,
+            "mod_alpha",
+            PluginKind::Master,
+            &[],
+            Some("Synth"),
+            Some("Synthetic scaffold"),
+            Some(&lo),
+            false,
+        )
+        .expect("init_plugin");
+        assert_eq!(res["ok"], true);
+        assert!(plug.join("plugin.yaml").is_file());
+        assert!(lo.is_file());
+
+        // Add minimal elements.yaml + Cell + Object via save_form_yaml & update_cell_ref_yaml
+        std::fs::write(
+            plug.join("elements.yaml"),
+            "schema_version: 1\nelements:\n  - symbol: Si\n    name: Silicon\n    index: 0\n    category: metalloid\n    density_kg_m3: 2330.0\n    thermal_conductivity: 149.0\n    base_albedo_rgb: [0.5, 0.5, 0.5]\n    metallic: 0.0\n    roughness: 0.5\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n",
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Object,
+            "mod_alpha:obj_crate",
+            serde_json::json!({
+                "display_name": "Crate",
+                "mesh_archetype": "box",
+                "dimensions_m": [1.0, 1.0, 1.0],
+                "parts": { "body": { "material_mg": { "Si": 100000 } } }
+            }),
+            true,
+            None,
+            None,
+            false,
+        )
+        .expect("save object");
+        save_form_yaml(
+            &plug,
+            RecordType::Cell,
+            "mod_alpha:cell_start",
+            serde_json::json!({
+                "display_name": "Start",
+                "interior": true,
+                "ambient_temp_k": 293.15,
+                "bounds_m": [8.0, 4.0, 8.0],
+                "placed_refs": []
+            }),
+            true,
+            None,
+            None,
+            false,
+        )
+        .expect("save cell");
+        update_cell_ref_yaml(
+            &plug,
+            "mod_alpha:cell_start",
+            "crate_01",
+            Some("mod_alpha:obj_crate"),
+            Some([1.0, 0.0, 2.0]),
+            None,
+            Some(1.0),
+            None,
+            false,
+        )
+        .expect("update cell ref");
+
+        let opak = root.join("mod_alpha.opak");
+        let rep = build_opak(&lo, &opak);
+        assert!(rep.ok, "scaffold build failed: {:?}", rep.validation.errors);
+
+        let rev = revert_form_yaml(&plug, "mod_alpha:obj_crate", false).expect("revert form");
+        assert_eq!(rev["ok"], true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_flora_monster_spawns_apparel_and_stylized_toon_schema() {
+        let schema = export_schema_json();
+        assert!(schema["shader_features"].as_array().unwrap().iter().any(|v| v == "StylizedToon"));
+        assert!(schema["rhai_host_api"].as_array().unwrap().iter().any(|v| v == "equip_apparel(actor_ref, item_id)"));
+        assert!(schema["rhai_host_api"].as_array().unwrap().iter().any(|v| v == "unequip_apparel(actor_ref, slot)"));
+        assert!(schema["rhai_host_api"].as_array().unwrap().iter().any(|v| v == "wearing_apparel(actor_ref, slot)"));
+        assert!(schema["record_protocols"]["Cell"].get("water_pool.floating_flora").is_some());
+        assert!(schema["record_protocols"]["Cell"].get("monster_spawns").is_some());
+        assert!(schema["record_protocols"]["Item"].as_array().unwrap().iter().any(|v| v == "apparel_slot"));
+        assert!(schema["record_protocols"]["Item"].as_array().unwrap().iter().any(|v| v == "worn_mesh_path"));
+        assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "starting_outfit"));
+
+        let root = std::env::temp_dir().join(format!("oasis_proto_lint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plug = root.join("synth_proto.oesm");
+        let lo = root.join("loadorder.yaml");
+        init_plugin(&plug, "synth_proto", PluginKind::Master, &[], None, None, Some(&lo), false)
+            .expect("init_plugin");
+        std::fs::write(
+            plug.join("elements.yaml"),
+            "schema_version: 1\nelements:\n  - symbol: Si\n    name: Silicon\n    index: 0\n    category: metalloid\n    density_kg_m3: 2330.0\n    thermal_conductivity: 149.0\n    base_albedo_rgb: [0.5, 0.5, 0.5]\n    metallic: 0.0\n    roughness: 0.5\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n",
+        ).unwrap();
+        let box_glb = oasis_core::mesh_gen::gen_plush_cushion_glb().to_glb_bytes();
+        std::fs::create_dir_all(plug.join("meshes/props")).unwrap();
+        std::fs::write(plug.join("meshes/props/petal.glb"), &box_glb).unwrap();
+        std::fs::write(plug.join("meshes/props/tunic_worn.glb"), &box_glb).unwrap();
+        std::fs::write(plug.join("meshes/props/slime.glb"), &box_glb).unwrap();
+
+        save_form_yaml(
+            &plug,
+            RecordType::Shader,
+            "synth_proto:fx_stylized_toon",
+            serde_json::json!({
+                "feature": "StylizedToon",
+                "enabled": false,
+                "settings": { "shadow_size": 0.35, "shadow_blend": 0.08 }
+            }),
+            true,
+            Some(3336),
+            None,
+            false,
+        ).unwrap();
+
+        // Invalid worn_mesh_path, starting_outfit non-Item ref, flora count > 512, bad monster_spawns interval
+        save_form_yaml(
+            &plug,
+            RecordType::Object,
+            "synth_proto:obj_not_item",
+            serde_json::json!({
+                "mesh_archetype": "box",
+                "dimensions_m": [0.5, 0.5, 0.5],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } }
+            }),
+            true,
+            None,
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_tunic",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "torso",
+                "worn_mesh_path": "meshes/props/missing_worn.glb"
+            }),
+            true,
+            None,
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Actor,
+            "synth_proto:actor_hero",
+            serde_json::json!({
+                "archetype": "humanoid",
+                "height_m": 1.7,
+                "mind": { "controller": "reflex", "default_posture": "standing", "packages": [] },
+                "body_parts": { "body": { "material_mg": { "Si": 50000 } } },
+                "starting_outfit": ["synth_proto:obj_not_item", "synth_proto:missing_item"]
+            }),
+            true,
+            None,
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Cell,
+            "synth_proto:cell_basin",
+            serde_json::json!({
+                "interior": true,
+                "ambient_temp_k": 295.0,
+                "bounds_m": [10.0, 4.0, 10.0],
+                "water_pool": {
+                    "center": [0.0, -0.4, 0.0],
+                    "size": [6.0, 0.8, 6.0],
+                    "temp_k": 308.0,
+                    "clarity": 0.9,
+                    "floating_flora": [
+                        { "id": "petals", "mesh_path": "meshes/props/missing_petal.glb", "count": 600, "scale_range": [1.5, 0.5] }
+                    ]
+                },
+                "monster_spawns": [
+                    { "monster_id": "synth_proto:obj_not_item", "interval_range_s": [120.0, 60.0] }
+                ]
+            }),
+            true,
+            None,
+            None,
+            false,
+        ).unwrap();
+
+        let (bad_rep, _) = compile_plugins(&lo);
+        let codes: Vec<&str> = bad_rep.errors.iter().map(|e| e.code.as_str()).collect();
+        assert!(codes.contains(&"E_ASSET_MISSING"), "expected E_ASSET_MISSING in {:?}", bad_rep.errors);
+        assert!(codes.contains(&"E_REF_TYPE_MISMATCH"), "expected E_REF_TYPE_MISMATCH in {:?}", bad_rep.errors);
+        assert!(codes.contains(&"E_DANGLING_REF"), "expected E_DANGLING_REF in {:?}", bad_rep.errors);
+        assert!(codes.contains(&"E_SCHEMA_INVALID"), "expected E_SCHEMA_INVALID in {:?}", bad_rep.errors);
+
+        // Fix records and verify clean compile
+        save_form_yaml(
+            &plug,
+            RecordType::Monster,
+            "synth_proto:monster_blob",
+            serde_json::json!({
+                "species_kind": "slime",
+                "mesh_path": "meshes/props/slime.glb",
+                "dimensions_m": [0.5, 0.4, 0.5],
+                "max_hp": 40.0,
+                "attack_damage": 5.0,
+                "move_speed_mps": 2.0,
+                "accent_hex": "#55CCFF",
+                "description": "Synthetic blob",
+                "parts": { "body": { "material_mg": { "Si": 20000 } } }
+            }),
+            true,
+            None,
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_tunic",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "torso",
+                "worn_mesh_path": "meshes/props/tunic_worn.glb"
+            }),
+            true,
+            Some(101),
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Actor,
+            "synth_proto:actor_hero",
+            serde_json::json!({
+                "archetype": "humanoid",
+                "height_m": 1.7,
+                "mind": { "controller": "reflex", "default_posture": "standing", "packages": [] },
+                "body_parts": { "body": { "material_mg": { "Si": 50000 } } },
+                "starting_outfit": ["synth_proto:item_tunic"]
+            }),
+            true,
+            Some(201),
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Cell,
+            "synth_proto:cell_basin",
+            serde_json::json!({
+                "interior": true,
+                "ambient_temp_k": 295.0,
+                "bounds_m": [10.0, 4.0, 10.0],
+                "water_pool": {
+                    "center": [0.0, -0.4, 0.0],
+                    "size": [6.0, 0.8, 6.0],
+                    "temp_k": 308.0,
+                    "clarity": 0.9,
+                    "floating_flora": [
+                        { "id": "petals", "mesh_path": "meshes/props/petal.glb", "count": 12, "scale_range": [0.85, 1.2] }
+                    ]
+                },
+                "monster_spawns": [
+                    { "monster_id": "synth_proto:monster_blob", "interval_range_s": [60.0, 120.0], "max_alive": 2 }
+                ]
+            }),
+            true,
+            Some(401),
+            None,
+            false,
+        ).unwrap();
+
+        let (ok_rep, _) = compile_plugins(&lo);
+        assert!(ok_rep.errors.is_empty(), "expected clean compile, got {:?}", ok_rep.errors);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

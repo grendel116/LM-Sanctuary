@@ -35,16 +35,20 @@ data:
         C: 150000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.46
-      - 0.49
-      - 0.56
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.28
+      diffuse_map: textures/weapons/warhammer_d.png
+      emissive_map: textures/weapons/warhammer_e.png
     haft:
       material_mg:
         Bio: 1400000
         H2O: 150000
       pigment_rgb:
-      - 0.34
-      - 0.22
-      - 0.13
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.68
+      diffuse_map: textures/weapons/warhammer_d.png
+      emissive_map: textures/weapons/warhammer_e.png

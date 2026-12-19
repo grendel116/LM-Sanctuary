@@ -51,6 +51,7 @@ import { openCompose, prefillReply } from '#fediverse/state/composeStore.js';
 import {
   appendStreamItems,
   applyPostInterestFeedback,
+  commitFoldedTasteArchive,
   feedStore,
   hydrateCachedFilters,
   hydrateCachedModeration,
@@ -273,16 +274,27 @@ export function mountFeedScreen(containerEl, {
     if (connectionStore.get().mode !== 'online') return;
     const st = feedStore.get();
     const effectiveTaste = mergeTasteMemoryWithFollowing(st.tasteMemory, st.streams?.following?.items);
+    const pendingPos = Array.isArray(effectiveTaste.archived?.pendingPositive) ? effectiveTaste.archived.pendingPositive : [];
+    const pendingNeg = Array.isArray(effectiveTaste.archived?.pendingNegative) ? effectiveTaste.archived.pendingNegative : [];
     try {
       const res = await fetchSemanticFeedScores({
         items,
         boostConcepts: st.tuning?.discoveryChannels || [],
         positiveExamples: effectiveTaste.positive,
         negativeExamples: effectiveTaste.negative,
+        archivedTaste: effectiveTaste.archived || null,
+        evictedPositive: pendingPos,
+        evictedNegative: pendingNeg,
         includeAxes: false,
-        timeoutMs: 2500,
+        timeoutMs: 3500,
       });
       if (destroyed) return;
+      if (res?.archivedTaste && (pendingPos.length > 0 || pendingNeg.length > 0)) {
+        commitFoldedTasteArchive(res.archivedTaste, {
+          flushedPosIds: pendingPos.map((e) => e.id),
+          flushedNegIds: pendingNeg.map((e) => e.id),
+        });
+      }
       const hasAxes = Object.keys(res?.axisScores || {}).length > 0;
       const hasConcepts = Object.keys(res?.scores || {}).length > 0;
       const hasTaste = Object.keys(res?.tasteScores || {}).length > 0;
@@ -1192,6 +1204,8 @@ export function mountFeedScreen(containerEl, {
       const hasTasteSeed =
         (latestSt.tasteMemory?.positive?.length || 0) > 0
         || (latestSt.tasteMemory?.negative?.length || 0) > 0
+        || (latestSt.tasteMemory?.archived?.posCount || 0) > 0
+        || (latestSt.tasteMemory?.archived?.negCount || 0) > 0
         || (latestSt.streams?.following?.items?.length || 0) > 0
         || (latestSt.tuning?.discoveryChannels?.length || 0) > 0;
       const needPreScore =

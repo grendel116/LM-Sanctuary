@@ -405,9 +405,23 @@ def ensure_detector_models() -> None:
     partial.rename(target)
 
 
+def _web_sources_newer_than(stamp: float) -> bool:
+    """True if any frontend source (packages/*/web/**, vite config, package files) changed after `stamp`."""
+    roots = [ROOT_DIR / "vite.config.js", ROOT_DIR / "package.json", ROOT_DIR / "package-lock.json"]
+    if any(p.is_file() and p.stat().st_mtime > stamp for p in roots):
+        return True
+    for web_dir in (ROOT_DIR / "packages").glob("*/web"):
+        for dirpath, dirnames, filenames in os.walk(web_dir):
+            dirnames[:] = [d for d in dirnames if d != "node_modules"]
+            if any(os.path.getmtime(os.path.join(dirpath, f)) > stamp for f in filenames):
+                return True
+    return False
+
+
 def ensure_web_bundle() -> None:
-    """Builds dist/web/ with Vite when Node.js is available and dist/web/index.html is missing."""
-    if (DIST_WEB_DIR / "index.html").is_file():
+    """Builds dist/web/ with Vite when Node.js is available and the bundle is missing or older than its sources."""
+    index = DIST_WEB_DIR / "index.html"
+    if index.is_file() and not _web_sources_newer_than(index.stat().st_mtime):
         return
     node_exe = shutil.which("node")
     if not node_exe:

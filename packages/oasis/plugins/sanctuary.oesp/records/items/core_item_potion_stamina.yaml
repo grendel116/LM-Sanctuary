@@ -19,7 +19,7 @@ data:
       - 0.84
       - 0.36
   scripts:
-  - id: core:restore_pool
+  - id: sanctuary:restore_pool
     params:
       pool: stamina
       magnitude: 45.0

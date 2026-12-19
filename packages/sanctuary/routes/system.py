@@ -653,6 +653,8 @@ def load_native_llm():
             os.environ["LOCAL_CONTEXT"] = str(int(data.get("n_ctx")))
         if data.get("n_gpu_layers") is not None:
             os.environ["LOCAL_GPU_LAYERS"] = str(int(data.get("n_gpu_layers")))
+        if model_name:
+            local_server.pin_model(model_name)
         success, message = local_server.start_local_server(model_name)
         return jsonify({"success": success, "message": message, "active_model": local_server.get_loaded_model_name()})
     except Exception as e:

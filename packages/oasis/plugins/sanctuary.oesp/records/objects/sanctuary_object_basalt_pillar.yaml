@@ -14,6 +14,11 @@ data:
         AlSi: 45000000
         Si: 15000000
       surface_coat_mg: {}
+      pigment_rgb:
+      - 1.0
+      - 1.0
+      - 1.0
+      diffuse_map: textures/architecture/basalt_pillar_d.png
   activators: []
   lights: []
   particles: []

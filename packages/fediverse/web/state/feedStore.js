@@ -1,4 +1,5 @@
 import {
+  extractTasteTokens,
   normalizeFeedTuning,
   normalizeRankingManifest,
 } from '#fediverse/core/feedRanker.js';
@@ -36,6 +37,106 @@ const STREAM_CACHE_TTL_MS = 24 * 3600_000;
 const ROLLING_DISCOVERY_STREAMS = new Set(['feed', 'photos', 'video', 'visual']);
 let sanctuarySyncBound = false;
 let tasteMutationEpoch = 0;
+
+const MAX_TASTE_POSITIVE = 40;
+const MAX_TASTE_NEGATIVE = 25;
+const MAX_ARCHIVED_TOKENS = 200;
+const ARCHIVE_TOKEN_DECAY = 0.97;
+
+function createEmptyArchivedTaste() {
+  return {
+    posCount: 0,
+    negCount: 0,
+    tokenWeights: {},
+    modelId: '',
+    posVector: null,
+    posWeightSum: 0,
+    negVector: null,
+    negWeightSum: 0,
+    pendingPositive: [],
+    pendingNegative: [],
+  };
+}
+
+function normalizeArchivedTaste(raw) {
+  const base = createEmptyArchivedTaste();
+  if (!raw || typeof raw !== 'object') return base;
+  const cleanTokens = {};
+  if (raw.tokenWeights && typeof raw.tokenWeights === 'object') {
+    for (const [k, v] of Object.entries(raw.tokenWeights)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && Math.abs(n) >= 0.05) {
+        cleanTokens[k] = Number(n.toFixed(4));
+      }
+    }
+  }
+  const cleanPending = (list) => (Array.isArray(list) ? list : [])
+    .filter((e) => e && typeof e === 'object' && e.text)
+    .slice(0, 40)
+    .map((e) => ({
+      id: String(e.id || ''),
+      text: String(e.text || '').slice(0, 420),
+      weight: Math.max(0.1, Math.min(5, Number(e.weight ?? 1) || 1)),
+    }));
+  return {
+    posCount: Math.max(0, Math.round(Number(raw.posCount) || 0)),
+    negCount: Math.max(0, Math.round(Number(raw.negCount) || 0)),
+    tokenWeights: cleanTokens,
+    modelId: String(raw.modelId || ''),
+    posVector: Array.isArray(raw.posVector) && raw.posVector.length > 0 ? raw.posVector : null,
+    posWeightSum: Math.max(0, Number(raw.posWeightSum) || 0),
+    negVector: Array.isArray(raw.negVector) && raw.negVector.length > 0 ? raw.negVector : null,
+    negWeightSum: Math.max(0, Number(raw.negWeightSum) || 0),
+    pendingPositive: cleanPending(raw.pendingPositive),
+    pendingNegative: cleanPending(raw.pendingNegative),
+  };
+}
+
+function normalizeTasteMemory(raw) {
+  return {
+    positive: Array.isArray(raw?.positive) ? raw.positive.slice(0, MAX_TASTE_POSITIVE) : [],
+    negative: Array.isArray(raw?.negative) ? raw.negative.slice(0, MAX_TASTE_NEGATIVE) : [],
+    archived: normalizeArchivedTaste(raw?.archived),
+  };
+}
+
+function foldEvictedEntriesIntoArchive(prevArchive, evictedEntries, polarity) {
+  const next = normalizeArchivedTaste(prevArchive);
+  if (!Array.isArray(evictedEntries) || evictedEntries.length === 0) return next;
+  const sign = polarity === 'positive' ? 1 : -1.15;
+  const weights = { ...next.tokenWeights };
+  const pendingKey = polarity === 'positive' ? 'pendingPositive' : 'pendingNegative';
+  const nextPending = [...next[pendingKey]];
+
+  for (const evicted of evictedEntries) {
+    if (!evicted || typeof evicted !== 'object' || !evicted.text) continue;
+    const w = Math.max(0.1, Math.min(5, Number(evicted.weight ?? 1) || 1));
+    for (const tok of Object.keys(weights)) {
+      weights[tok] = Number((weights[tok] * ARCHIVE_TOKEN_DECAY).toFixed(4));
+      if (Math.abs(weights[tok]) < 0.05) delete weights[tok];
+    }
+    for (const tok of extractTasteTokens(evicted.text)) {
+      weights[tok] = Number(((weights[tok] || 0) + sign * w).toFixed(4));
+    }
+    if (polarity === 'positive') next.posCount += 1;
+    else next.negCount += 1;
+    nextPending.push({
+      id: String(evicted.id || `ev_${Date.now()}_${nextPending.length}`),
+      text: String(evicted.text || '').slice(0, 420),
+      weight: w,
+    });
+  }
+
+  const entries = Object.entries(weights);
+  if (entries.length > MAX_ARCHIVED_TOKENS) {
+    entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+    next.tokenWeights = Object.fromEntries(entries.slice(0, MAX_ARCHIVED_TOKENS));
+  } else {
+    next.tokenWeights = weights;
+  }
+  next[pendingKey] = nextPending.slice(-40);
+  return next;
+}
 
 function createEmptyStreamBucket() {
   return {
@@ -75,7 +176,7 @@ function createInitialFeedState() {
     viewerInteractions: {},
     semanticScores: {},
     tasteScores: {},
-    tasteMemory: { positive: [], negative: [] },
+    tasteMemory: normalizeTasteMemory(null),
     userTuningEpoch: 0,
     loading: false,
     error: null,
@@ -995,9 +1096,10 @@ export function buildFollowingStyleAnchors(followingItems = [], { maxAnchors = 1
   return anchors;
 }
 
-export function mergeTasteMemoryWithFollowing(tasteMemory, followingItems = [], maxPositive = 40) {
-  const basePos = Array.isArray(tasteMemory?.positive) ? tasteMemory.positive : [];
-  const baseNeg = Array.isArray(tasteMemory?.negative) ? tasteMemory.negative : [];
+export function mergeTasteMemoryWithFollowing(tasteMemory, followingItems = [], maxPositive = MAX_TASTE_POSITIVE) {
+  const norm = normalizeTasteMemory(tasteMemory);
+  const basePos = norm.positive;
+  const baseNeg = norm.negative;
   const remainingSlots = Math.max(0, maxPositive - basePos.length);
   const softCap = Math.min(14, Math.max(6, remainingSlots));
   const excludeIds = basePos.map((e) => e?.id).filter(Boolean);
@@ -1005,6 +1107,7 @@ export function mergeTasteMemoryWithFollowing(tasteMemory, followingItems = [], 
   return {
     positive: [...basePos, ...anchors].slice(0, maxPositive),
     negative: baseNeg,
+    archived: norm.archived,
   };
 }
 
@@ -1024,9 +1127,9 @@ export async function recordBehavioralSignal(rawItem, signal = 'like') {
   const snippet = buildTasteSnippet(u);
   const postKey = getPostIdentityKey(u);
   if (cfg.polarity && postKey && snippet.length >= 20) {
-    const curTaste = feedStore.get().tasteMemory || { positive: [], negative: [] };
-    const prevPos = Array.isArray(curTaste.positive) ? curTaste.positive : [];
-    const prevNeg = Array.isArray(curTaste.negative) ? curTaste.negative : [];
+    const curTaste = normalizeTasteMemory(feedStore.get().tasteMemory);
+    const prevPos = curTaste.positive;
+    const prevNeg = curTaste.negative;
     const now = Date.now();
     if (cfg.polarity === 'positive') {
       const existing = prevPos.find((e) => e?.id === postKey);
@@ -1036,9 +1139,12 @@ export async function recordBehavioralSignal(rawItem, signal = 'like') {
         weight: Number(Math.max(Number(existing?.weight || 0), cfg.exemplarWeight).toFixed(2)),
         ts: now,
       };
+      const nextPosAll = [entry, ...prevPos.filter((e) => e?.id !== postKey)];
+      const evictedPos = nextPosAll.slice(MAX_TASTE_POSITIVE);
       saveTaste = {
-        positive: [entry, ...prevPos.filter((e) => e?.id !== postKey)].slice(0, 40),
+        positive: nextPosAll.slice(0, MAX_TASTE_POSITIVE),
         negative: prevNeg.filter((e) => e?.id !== postKey),
+        archived: foldEvictedEntriesIntoArchive(curTaste.archived, evictedPos, 'positive'),
       };
     } else {
       const existing = prevNeg.find((e) => e?.id === postKey);
@@ -1048,9 +1154,12 @@ export async function recordBehavioralSignal(rawItem, signal = 'like') {
         weight: Number(Math.max(Number(existing?.weight || 0), cfg.exemplarWeight).toFixed(2)),
         ts: now,
       };
+      const nextNegAll = [entry, ...prevNeg.filter((e) => e?.id !== postKey)];
+      const evictedNeg = nextNegAll.slice(MAX_TASTE_NEGATIVE);
       saveTaste = {
         positive: prevPos.filter((e) => e?.id !== postKey),
-        negative: [entry, ...prevNeg.filter((e) => e?.id !== postKey)].slice(0, 25),
+        negative: nextNegAll.slice(0, MAX_TASTE_NEGATIVE),
+        archived: foldEvictedEntriesIntoArchive(curTaste.archived, evictedNeg, 'negative'),
       };
     }
     feedStore.set({ tasteMemory: saveTaste });
@@ -1058,9 +1167,33 @@ export async function recordBehavioralSignal(rawItem, signal = 'like') {
   }
 }
 
+export function commitFoldedTasteArchive(foldedArchive, { flushedPosIds = [], flushedNegIds = [] } = {}) {
+  if (!foldedArchive || typeof foldedArchive !== 'object') return;
+  const curTaste = normalizeTasteMemory(feedStore.get().tasteMemory);
+  const posDrop = new Set(Array.isArray(flushedPosIds) ? flushedPosIds.map(String) : []);
+  const negDrop = new Set(Array.isArray(flushedNegIds) ? flushedNegIds.map(String) : []);
+  const nextArchive = {
+    ...curTaste.archived,
+    modelId: String(foldedArchive.modelId || curTaste.archived.modelId || ''),
+    posVector: Array.isArray(foldedArchive.posVector) ? foldedArchive.posVector : curTaste.archived.posVector,
+    posWeightSum: Number.isFinite(Number(foldedArchive.posWeightSum))
+      ? Number(foldedArchive.posWeightSum)
+      : curTaste.archived.posWeightSum,
+    negVector: Array.isArray(foldedArchive.negVector) ? foldedArchive.negVector : curTaste.archived.negVector,
+    negWeightSum: Number.isFinite(Number(foldedArchive.negWeightSum))
+      ? Number(foldedArchive.negWeightSum)
+      : curTaste.archived.negWeightSum,
+    pendingPositive: curTaste.archived.pendingPositive.filter((e) => !posDrop.has(String(e?.id || ''))),
+    pendingNegative: curTaste.archived.pendingNegative.filter((e) => !negDrop.has(String(e?.id || ''))),
+  };
+  const nextTaste = { ...curTaste, archived: nextArchive };
+  feedStore.set({ tasteMemory: nextTaste });
+  void storePut('kv', FEED_TASTE_MEMORY_KV_KEY, nextTaste).catch(() => {});
+}
+
 export async function clearLearnedTasteMemory() {
   tasteMutationEpoch += 1;
-  const emptyTaste = { positive: [], negative: [] };
+  const emptyTaste = normalizeTasteMemory(null);
   feedStore.set({
     tasteScores: {},
     tasteMemory: emptyTaste,
@@ -1320,10 +1453,7 @@ export async function hydrateFeedTuning() {
   }
   if (tasteEpochAtStart === tasteMutationEpoch) {
     if (cachedTaste && typeof cachedTaste === 'object' && !Array.isArray(cachedTaste)) {
-      patch.tasteMemory = {
-        positive: Array.isArray(cachedTaste.positive) ? cachedTaste.positive.slice(0, 40) : [],
-        negative: Array.isArray(cachedTaste.negative) ? cachedTaste.negative.slice(0, 25) : [],
-      };
+      patch.tasteMemory = normalizeTasteMemory(cachedTaste);
     }
   }
   if (Array.isArray(cachedDismissed)) {

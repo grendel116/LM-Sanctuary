@@ -84,16 +84,18 @@ data:
         Bio: 9600000
         HC: 2400000
       pigment_rgb:
-      - 0.36
-      - 0.16
-      - 0.56
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.78
+      diffuse_map: textures/furniture/lounge_velvet_d.png
     frame:
       material_mg:
         Bio: 6500000
         AlSi: 3500000
       pigment_rgb:
-      - 0.24
-      - 0.19
-      - 0.26
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.68
+      diffuse_map: textures/furniture/lounge_velvet_d.png

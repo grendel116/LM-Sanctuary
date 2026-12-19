@@ -184,9 +184,10 @@ class PlanPersistenceTests(unittest.TestCase):
 
             saved_notes = []
 
-            def _fake_add_note(kps, content, program_id=None):
+            def _fake_add_note(kps, content, program_id=None, session_id=None):
                 item = {
                     "id": "n_1",
+                    "session_id": session_id,
                     "keyphrases": [k.strip() for k in kps.split(",") if k.strip()],
                     "content": content,
                 }

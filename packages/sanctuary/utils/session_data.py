@@ -376,6 +376,11 @@ def delete_session_data(path: str | os.PathLike[str]) -> bool:
         except OSError:
             pass
     bucket, prog_id, item_id = _classify_target(path)
+    if bucket == "session":
+        from sanctuary.tools.journals import delete_session_coding_notes
+
+        if delete_session_coding_notes(prog_id, item_id) > 0:
+            removed = True
     if bucket in ("session", "generic"):
         eid = _session_entry_id(prog_id, item_id)
         if vault_store.has_entry(eid):
@@ -442,11 +447,13 @@ def delete_program_archive_data(program_id: str) -> int:
     if not pid:
         return 0
     parent_card = f"archive:program_card:{pid}"
+    session_parent_prefix = f"archive:session:{pid}:"
     matching_ids = [
         h["id"]
         for h in vault_store.list_entry_headers()
         if (
             h.get("parent_id") == parent_card
+            or str(h.get("parent_id") or "").startswith(session_parent_prefix)
             or h["id"] in (parent_card, f"archive:program:{pid}")
             or h["id"].startswith(f"archive:session:{pid}:")
             or h["id"].startswith(f"archive:quest:{pid}:")

@@ -692,6 +692,67 @@ function computePartMaterialHints(parts, fallbackSkin = null) {
   return { elemRatios, pigment, finishRoughness, skinPaths: hasAnyMap ? maps : null };
 }
 
+function collectStartingOutfitDraws(
+  actorRec,
+  byId,
+  {
+    morphs,
+    pos = [0, 0, 0],
+    rotDeg = [0, 0, 0],
+    scale = [1, 1, 1],
+    paletteOffset = -1.0,
+    refId = undefined,
+    editorId = undefined,
+    isGhost = false,
+    isSel = false,
+  } = {}
+) {
+  const outBySlot = new Map();
+  for (const itemId of actorRec?.data?.starting_outfit || []) {
+    const itemRec = byId.get(itemId);
+    if (!itemRec || itemRec.record_type !== 'Item' || itemRec.deleted || itemRec.disabled) continue;
+    const wpath = itemRec.data?.worn_mesh_path || itemRec.data?.mesh_path || null;
+    if (!wpath) continue;
+    const slot = String(itemRec.data?.apparel_slot || 'outfit').trim() || 'outfit';
+    const itemHints = computePartMaterialHints(itemRec.data?.parts);
+    const partsArr = Array.isArray(itemRec.data?.parts)
+      ? itemRec.data.parts
+      : Object.values(itemRec.data?.parts || {});
+    const hasEx = partsArr.some(
+      (p) => Number(p?.material_mg?.Ex || 0) > 0 || Number(p?.surface_coat_mg?.Ex || 0) > 0
+    );
+    outBySlot.set(slot, {
+      ...(refId !== undefined ? { refId } : {}),
+      ...(editorId !== undefined ? { editorId } : {}),
+      meshPath: wpath,
+      morphWeights: morphs,
+      skinPaths: isGhost ? null : itemHints.skinPaths,
+      pos,
+      rotDeg,
+      scale,
+      paletteOffset,
+      albedo: isGhost
+        ? [0.58, 0.86, 1.0]
+        : isSel
+          ? [1.0, 0.9, 0.3]
+          : itemHints.pigment || [0.68, 0.62, 0.72],
+      metallic: 0.0,
+      roughness: itemHints.finishRoughness ?? 0.38,
+      tempK: 309.65,
+      flux: isGhost ? 0.52 : 0.0,
+      thinFilm: isGhost ? 0.7 : hasEx ? 0.85 : 0.0,
+      glint: 0.15,
+      isWater: 0.0,
+      isWing: 0.0,
+      isFaceDecal: false,
+      ...(isGhost ? { isGhost: true } : {}),
+      matClass: 0.0,
+      elemRatios: itemHints.elemRatios[2] > 0 ? itemHints.elemRatios : [0.0, 0.0, 1.0, 0.0],
+    });
+  }
+  return [...outBySlot.values()];
+}
+
 function resolvePostureClipName(posture) {
   switch (String(posture || 'standing')) {
     case 'sitting_poolside':
@@ -919,6 +980,12 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
+      draws.push(
+        ...collectStartingOutfitDraws(rec, byId, {
+          morphs,
+          paletteOffset: actorPaletteOffset,
+        })
+      );
     } else if (rec?.record_type === 'Animation') {
       const ae = state.animEditor || {};
       const actorRec =
@@ -999,6 +1066,12 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
           });
         }
+        draws.push(
+          ...collectStartingOutfitDraws(actorRec, byId, {
+            morphs,
+            paletteOffset,
+          })
+        );
       }
 
       const previewWeapId =
@@ -1396,6 +1469,19 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
         });
       }
+      draws.push(
+        ...collectStartingOutfitDraws(base, byId, {
+          morphs,
+          pos: actorPos,
+          rotDeg,
+          scale: [sc, sc, sc],
+          paletteOffset: actorPaletteOffset,
+          refId: ref.ref_id,
+          editorId: ref.base,
+          isGhost,
+          isSel,
+        })
+      );
     } else if (
       base.record_type === 'Item' ||
       base.record_type === 'Object' ||
@@ -2180,7 +2266,7 @@ export function mountWebGpuViewport(
       uploadMesh('__box__', createBoxFallback());
 
       const MAX_INSTANCES = 1024;
-      const uniformBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const uniformBuf = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const instBuf = device.createBuffer({ size: MAX_INSTANCES * 160, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const lightBuf = device.createBuffer({ size: 256 * 128, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const paletteBuf = device.createBuffer({ size: 16 * 128 * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -2747,8 +2833,28 @@ export function mountWebGpuViewport(
           device.queue.writeBuffer(lightBuf, 0, new Float32Array(lightFloats));
         }
 
+        const toonRec = (st.catalog?.records || []).find(
+          (r) => !r.deleted && !r.disabled && r.record_type === 'Shader' && r.data?.feature === 'StylizedToon' && r.data?.enabled
+        );
+        const activeCellRec =
+          st.previewMode !== 'object'
+            ? (st.catalog?.records || []).find((r) => r.record_type === 'Cell' && r.editor_id === st.activeCellId)
+            : null;
+        const wpSpec = activeCellRec?.data?.water_pool || null;
+        const poolSurfY = wpSpec ? (Number(wpSpec.center?.[1]) || 0) + (Number(wpSpec.size?.[1]) || 0) * 0.5 + 0.02 : -9999.0;
+        const poolBoundsXz = wpSpec
+          ? [
+              (Number(wpSpec.center?.[0]) || 0) - (Number(wpSpec.size?.[0]) || 0) * 0.5,
+              (Number(wpSpec.center?.[2]) || 0) - (Number(wpSpec.size?.[2]) || 0) * 0.5,
+              (Number(wpSpec.center?.[0]) || 0) + (Number(wpSpec.size?.[0]) || 0) * 0.5,
+              (Number(wpSpec.center?.[2]) || 0) + (Number(wpSpec.size?.[2]) || 0) * 0.5,
+            ]
+          : [0, 0, 0, 0];
+        const rimStr = Number(toonRec?.data?.settings?.rim_strength ?? 0.42);
+        const waterCausticStr = Number(toonRec?.data?.settings?.water_caustic_strength ?? 0.85);
+
         const timeS = (performance.now() - tStart) * 0.001;
-        const uBuf = new Float32Array(40);
+        const uBuf = new Float32Array(48);
         uBuf.set(vp, 0);
         uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
         uBuf.set([dialTop[0], dialTop[1], dialTop[2], grade.exposure], 20);
@@ -2756,6 +2862,8 @@ export function mountWebGpuViewport(
         uBuf.set([grade.accentRgb[0], grade.accentRgb[1], grade.accentRgb[2], st.abBypass ? 1.0 : 0.0], 28);
         uBuf.set([0.65, 1.0, 1.0, 0.0], 32);
         uBuf.set([0.012, 0.015, 0.032, grade.fogDensity], 36);
+        uBuf.set([toonRec ? 1.0 : 0.0, poolSurfY, rimStr, waterCausticStr], 40);
+        uBuf.set(poolBoundsXz, 44);
         device.queue.writeBuffer(uniformBuf, 0, uBuf);
 
         device.queue.writeBuffer(

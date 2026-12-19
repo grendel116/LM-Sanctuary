@@ -15,15 +15,28 @@ use oasis_core::particles::{
     emitter_seed, ParticleCollider, ParticleEmitterInstance, ParticleSimulation,
 };
 use oasis_core::records::{
-    resolve_activator_attachments, BehaviorStep, ColliderDef, ColliderShapeDef,
-    CompiledPluginInfo, DialogueTopicRule, DoorWarpSpec, FlickerCurve, FoliagePatchDef,
-    InlineLight, InlineParticle, LightFlag, LightKind, MindController, PackageProcedure,
-    PartComposition, PlacedRef, QuestCondition, QuestObjectiveDef, ResolvedRecordData,
-    SceneAction, SceneActorBinding, ScenePhaseStep, SlmBrainConfig, WaterPoolSpec,
+    resolve_activator_attachments, BehaviorStep, CellMonsterSpawnRule, ColliderDef,
+    ColliderShapeDef, CompiledPluginInfo, DialogueTopicRule, DoorWarpSpec, FlickerCurve,
+    FoliagePatchDef, InlineLight, InlineParticle, LightFlag, LightKind, MindController,
+    PackageProcedure, PartComposition, PlacedRef, QuestCondition, QuestObjectiveDef,
+    ResolvedRecordData, SceneAction, SceneActorBinding, ScenePhaseStep, SlmBrainConfig,
+    WaterPoolSpec,
 };
 use rand_chacha::ChaCha8Rng;
-use rand_core::SeedableRng;
+use rand_core::{RngCore, SeedableRng};
 use serde::{Deserialize, Serialize};
+
+pub(crate) fn rng_f32_01(rng: &mut ChaCha8Rng) -> f32 {
+    (rng.next_u32() as f64 / (u32::MAX as f64)) as f32
+}
+
+pub(crate) fn rng_range_f32(rng: &mut ChaCha8Rng, min: f32, max: f32) -> f32 {
+    if max <= min {
+        min
+    } else {
+        min + (max - min) * rng_f32_01(rng)
+    }
+}
 
 fn spawn_inline_attachments<F>(
     archive: &oasis_core::opak::OpakArchive,
@@ -391,6 +404,57 @@ pub struct ResolvedScriptAttachment {
     pub params: BTreeMap<String, serde_json::Value>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FloatingFloraInstance {
+    pub id: String,
+    pub spec_id: String,
+    pub mesh_path: String,
+    pub position: [f32; 3],
+    pub velocity_xz: [f32; 2],
+    pub yaw_deg: f32,
+    pub scale: f32,
+    pub phase: f32,
+    pub bob_amplitude_m: f32,
+    pub wake_push_radius_m: f32,
+    pub pigment_rgb: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EquippedApparelSlot {
+    pub slot: String,
+    pub item_id: String,
+    pub mesh_path: String,
+    pub pigment_rgb: [f32; 3],
+    pub finish_roughness: f32,
+    pub thin_film: f32,
+    pub diffuse_map: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ApparelCatalogEntry {
+    pub item_id: String,
+    pub slot: String,
+    pub mesh_path: String,
+    pub pigment_rgb: [f32; 3],
+    pub finish_roughness: f32,
+    pub thin_film: f32,
+    pub diffuse_map: Option<String>,
+}
+
+impl ApparelCatalogEntry {
+    pub fn to_equipped_slot(&self) -> EquippedApparelSlot {
+        EquippedApparelSlot {
+            slot: self.slot.clone(),
+            item_id: self.item_id.clone(),
+            mesh_path: self.mesh_path.clone(),
+            pigment_rgb: self.pigment_rgb,
+            finish_roughness: self.finish_roughness,
+            thin_film: self.thin_film,
+            diffuse_map: self.diffuse_map.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimEntity {
     pub entity_id: u32,
@@ -461,6 +525,8 @@ pub struct SimEntity {
     pub composition_mg: BTreeMap<String, u64>,
     #[serde(default)]
     pub actor_parts: BTreeMap<String, PartComposition>,
+    #[serde(default)]
+    pub equipped_apparel: BTreeMap<String, EquippedApparelSlot>,
     /// Multi-plane walk surface (Prefab stairs/ramps/bridges/floors/roof
     /// decks). Consumed by `oasis_game::roof_visibility::sample_surface_height`.
     #[serde(default)]
@@ -660,6 +726,23 @@ impl SimLight {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScheduledTimer {
+    pub timer_id: String,
+    pub remaining_s: f32,
+    pub script_id: String,
+    pub fn_name: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CellTransitionRequest {
+    pub target_cell: String,
+    pub spawn_pos: Option<[f32; 3]>,
+    pub yaw_deg: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveSceneRuntime {
     pub scene_id: String,
@@ -719,9 +802,23 @@ pub struct SimWorld {
     pub visited_topics: std::collections::BTreeSet<(String, String)>,
     pub loaded_cells: BTreeMap<String, ([f32; 3], [f32; 3])>,
     pub quests: BTreeMap<String, Vec<QuestObjectiveDef>>,
+    pub quest_stages: BTreeMap<String, i64>,
+    pub inventories: BTreeMap<String, BTreeMap<String, u32>>,
+    pub scheduled_timers: Vec<ScheduledTimer>,
+    pub pending_cell_transition: Option<CellTransitionRequest>,
+    pub pending_notifications: Vec<(String, f32)>,
+    pub pending_anim_triggers: BTreeMap<String, String>,
+    pub pending_sfx: Vec<String>,
+    pub custom_events: Vec<(String, serde_json::Value)>,
+    pub spawned_records: Vec<oasis_core::save::SavedSpawnedEntity>,
+    pub despawned_refs: std::collections::BTreeSet<String>,
+    pub next_spawn_uid: u32,
     pub scenes: BTreeMap<String, (bool, Vec<SceneActorBinding>, Vec<ScenePhaseStep>)>,
     pub active_scene: Option<ActiveSceneRuntime>,
     pub foliage_patches: Vec<FoliagePatchDef>,
+    pub floating_flora: Vec<FloatingFloraInstance>,
+    pub cell_monster_spawns: Vec<(CellMonsterSpawnRule, f32)>,
+    pub apparel_catalog: BTreeMap<String, ApparelCatalogEntry>,
 }
 
 fn srgb_u8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
@@ -1019,7 +1116,7 @@ impl SimWorld {
             None => return Err(format!("Cell '{cell_id}' not found in .opak archive")),
         };
 
-        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, mut placed_refs, root_linked_cells, root_origin_m, mut foliage_patches) =
+        let (display_name, interior, ambient_temp_k, weather_id, grade_id, bounds_m, water_pool, soundscape, mut placed_refs, root_linked_cells, root_origin_m, mut foliage_patches, cell_monster_spawn_rules) =
             match &cell_rec.data {
                 ResolvedRecordData::Cell {
                     display_name,
@@ -1034,6 +1131,7 @@ impl SimWorld {
                     world_origin_m,
                     linked_cells,
                     foliage_patches,
+                    monster_spawns,
                     ..
                 } => (
                     display_name
@@ -1050,6 +1148,7 @@ impl SimWorld {
                     linked_cells.clone(),
                     *world_origin_m,
                     foliage_patches.clone(),
+                    monster_spawns.clone(),
                 ),
                 _ => return Err(format!("Record '{cell_id}' is not a Cell")),
             };
@@ -1132,6 +1231,20 @@ impl SimWorld {
 
         let mut shader_features = Vec::new();
         let mut record_summaries = Vec::new();
+        let mut referenced_outfit_items = std::collections::HashSet::new();
+        for rec in &archive.payload.records {
+            if !rec.deleted && !rec.disabled {
+                if let ResolvedRecordData::Actor {
+                    starting_outfit, ..
+                } = &rec.data
+                {
+                    for item_id in starting_outfit {
+                        referenced_outfit_items.insert(item_id.clone());
+                    }
+                }
+            }
+        }
+        let mut apparel_catalog = BTreeMap::new();
         for rec in &archive.payload.records {
             if rec.deleted {
                 continue;
@@ -1158,6 +1271,47 @@ impl SimWorld {
                     enabled: *enabled,
                     settings: settings.clone(),
                 });
+            }
+            if !rec.disabled {
+                if let ResolvedRecordData::Item {
+                    mesh_path,
+                    parts,
+                    apparel_slot,
+                    worn_mesh_path,
+                    ..
+                } = &rec.data
+                {
+                    let is_apparel = apparel_slot.is_some()
+                        || worn_mesh_path.is_some()
+                        || referenced_outfit_items.contains(&rec.editor_id);
+                    if is_apparel {
+                        if let Some(resolved_mesh) = worn_mesh_path
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| mesh_path.clone().filter(|s| !s.trim().is_empty()))
+                        {
+                            let slot = apparel_slot
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "outfit".to_string());
+                            let (_, mat, _, _) =
+                                synthesize_material_from_parts(parts, &elements, ambient_temp_k);
+                            let diffuse_map = parts.values().find_map(|p| p.diffuse_map.clone());
+                            apparel_catalog.insert(
+                                rec.editor_id.clone(),
+                                ApparelCatalogEntry {
+                                    item_id: rec.editor_id.clone(),
+                                    slot,
+                                    mesh_path: resolved_mesh,
+                                    pigment_rgb: mat.base_albedo_rgb,
+                                    finish_roughness: mat.roughness,
+                                    thin_film: mat.thin_film_iridescence,
+                                    diffuse_map,
+                                },
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -1485,6 +1639,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
+                        equipped_apparel: BTreeMap::new(),
                         walk_surface: None,
                         material: mat,
                     }
@@ -1634,6 +1789,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
+                        equipped_apparel: BTreeMap::new(),
                         walk_surface: None,
                         material: mat,
                     }
@@ -1729,6 +1885,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: BTreeMap::new(),
+                        equipped_apparel: BTreeMap::new(),
                         walk_surface: walk_surface.clone(),
                         material: mat,
                     }
@@ -1749,6 +1906,7 @@ impl SimWorld {
                     anim_rules_path,
                     wing_span_m,
                     accent_hex,
+                    starting_outfit,
                     scripts: form_scripts,
                     ..
                 } => {
@@ -1769,6 +1927,12 @@ impl SimWorld {
                         .exotic_flux
                         .clamp(0.0, 0.45)
                         .max(if wing_span_m.is_some() { 0.35 } else { 0.0 });
+                    let mut starting_apparel = BTreeMap::new();
+                    for outfit_item_id in starting_outfit {
+                        if let Some(entry) = apparel_catalog.get(outfit_item_id) {
+                            starting_apparel.insert(entry.slot.clone(), entry.to_equipped_slot());
+                        }
+                    }
                     SimEntity {
                         entity_id: (idx as u32) + 1,
                         ref_id: pr.ref_id.clone(),
@@ -1838,6 +2002,7 @@ impl SimWorld {
                         target_exotic_boost: 0.0,
                         composition_mg: comp,
                         actor_parts: body_parts.clone(),
+                        equipped_apparel: starting_apparel,
                         walk_surface: None,
                         material: mat,
                     }
@@ -2009,13 +2174,54 @@ impl SimWorld {
             }
         }
 
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut floating_flora = Vec::new();
+        if let Some(pool) = &cell.water_pool {
+            let surface_y = pool.center[1] + pool.size[1] * 0.5;
+            let hx = (pool.size[0] * 0.5 - 0.35).max(0.05);
+            let hz = (pool.size[2] * 0.5 - 0.35).max(0.05);
+            let (min_x, max_x) = (pool.center[0] - hx, pool.center[0] + hx);
+            let (min_z, max_z) = (pool.center[2] - hz, pool.center[2] + hz);
+            for spec in &pool.floating_flora {
+                let pigment = spec.pigment_rgb.unwrap_or([1.0, 1.0, 1.0]);
+                let drift = spec.drift_speed_mps.max(0.0);
+                for idx in 0..spec.count {
+                    let x = rng_range_f32(&mut rng, min_x, max_x);
+                    let z = rng_range_f32(&mut rng, min_z, max_z);
+                    let angle = rng_range_f32(&mut rng, 0.0, std::f32::consts::TAU);
+                    let yaw_deg = rng_range_f32(&mut rng, 0.0, 360.0);
+                    let scale = rng_range_f32(&mut rng, spec.scale_range[0], spec.scale_range[1]);
+                    let phase = rng_range_f32(&mut rng, 0.0, std::f32::consts::TAU);
+                    let y = surface_y + phase.sin() * spec.bob_amplitude_m;
+                    floating_flora.push(FloatingFloraInstance {
+                        id: format!("{}_{}", spec.id, idx),
+                        spec_id: spec.id.clone(),
+                        mesh_path: spec.mesh_path.clone(),
+                        position: [x, y, z],
+                        velocity_xz: [angle.cos() * drift, angle.sin() * drift],
+                        yaw_deg,
+                        scale,
+                        phase,
+                        bob_amplitude_m: spec.bob_amplitude_m,
+                        wake_push_radius_m: spec.wake_push_radius_m,
+                        pigment_rgb: pigment,
+                    });
+                }
+            }
+        }
+        let mut cell_monster_spawns = Vec::with_capacity(cell_monster_spawn_rules.len());
+        for rule in cell_monster_spawn_rules {
+            let t0 = rng_range_f32(&mut rng, rule.interval_range_s[0], rule.interval_range_s[1]);
+            cell_monster_spawns.push((rule, t0));
+        }
+
         let player_ref_id = entities.iter().find(|e| e.kind == "Actor" && e.controller == Some(oasis_core::records::MindController::Player)).or_else(|| entities.iter().find(|e| e.kind == "Actor" && e.ref_id == "visitor_01")).map(|e| e.ref_id.clone()).unwrap_or_else(|| "visitor_01".to_string());
         let mut world = Self {
             player_ref_id,
             tick: 0,
             playing: true,
             seed,
-            rng: ChaCha8Rng::seed_from_u64(seed),
+            rng,
             elements,
             plugins: archive.payload.plugins.clone(),
             record_summaries,
@@ -2054,9 +2260,23 @@ impl SimWorld {
             visited_topics: std::collections::BTreeSet::new(),
             loaded_cells,
             quests,
+            quest_stages: BTreeMap::new(),
+            inventories: BTreeMap::new(),
+            scheduled_timers: Vec::new(),
+            pending_cell_transition: None,
+            pending_notifications: Vec::new(),
+            pending_anim_triggers: BTreeMap::new(),
+            pending_sfx: Vec::new(),
+            custom_events: Vec::new(),
+            spawned_records: Vec::new(),
+            despawned_refs: std::collections::BTreeSet::new(),
+            next_spawn_uid: 1,
             scenes,
             active_scene: None,
             foliage_patches,
+            floating_flora,
+            cell_monster_spawns,
+            apparel_catalog,
         };
         let mut companions: Vec<MonsterRecipeDef> = world
             .monster_recipes
@@ -2123,6 +2343,7 @@ impl SimWorld {
 
     pub fn step_one_tick(&mut self) {
         self.tick += 1;
+        self.step_scheduled_timers(FIXED_DT);
         let particle_colliders: Vec<ParticleCollider> = self
             .colliders
             .iter()
@@ -2401,6 +2622,98 @@ impl SimWorld {
 
         self.step_monsters_tick(visitor_pos);
         self.separate_bodies();
+        self.step_floating_flora();
+    }
+
+    fn step_floating_flora(&mut self) {
+        if self.floating_flora.is_empty() {
+            return;
+        }
+        let Some(pool) = self.cell.water_pool.clone() else {
+            return;
+        };
+        let surface_y = pool.center[1] + pool.size[1] * 0.5;
+        let pool_hx = pool.size[0] * 0.5;
+        let pool_hz = pool.size[2] * 0.5;
+        let bound_hx = (pool_hx - 0.35).max(0.05);
+        let bound_hz = (pool_hz - 0.35).max(0.05);
+        let (min_x, max_x) = (pool.center[0] - bound_hx, pool.center[0] + bound_hx);
+        let (min_z, max_z) = (pool.center[2] - bound_hz, pool.center[2] + bound_hz);
+
+        let waders: Vec<[f32; 3]> = self
+            .entities
+            .iter()
+            .filter(|e| {
+                (e.kind == "Actor" || e.kind == "Monster")
+                    && (e.position[0] - pool.center[0]).abs() <= pool_hx
+                    && (e.position[2] - pool.center[2]).abs() <= pool_hz
+            })
+            .map(|e| e.position)
+            .collect();
+
+        for flora in &mut self.floating_flora {
+            let drift_speed = pool
+                .floating_flora
+                .iter()
+                .find(|s| s.id == flora.spec_id)
+                .map(|s| s.drift_speed_mps.max(0.0))
+                .unwrap_or(0.05);
+
+            for wp in &waders {
+                let dx = flora.position[0] - wp[0];
+                let dz = flora.position[2] - wp[2];
+                let dist = (dx * dx + dz * dz).sqrt();
+                let r = flora.wake_push_radius_m;
+                if r > 1e-4 && dist < r {
+                    let (nx, nz) = if dist > 1e-4 {
+                        (dx / dist, dz / dist)
+                    } else {
+                        (flora.phase.cos(), flora.phase.sin())
+                    };
+                    let falloff = 1.0 - (dist / r);
+                    let push_accel = 2.6 * falloff;
+                    flora.velocity_xz[0] += nx * push_accel * FIXED_DT;
+                    flora.velocity_xz[1] += nz * push_accel * FIXED_DT;
+                }
+            }
+
+            let speed = (flora.velocity_xz[0].powi(2) + flora.velocity_xz[1].powi(2)).sqrt();
+            let swirl = flora.phase * 0.35;
+            let (target_vx, target_vz) = if speed > 1e-4 {
+                (
+                    (flora.velocity_xz[0] / speed) * drift_speed,
+                    (flora.velocity_xz[1] / speed) * drift_speed,
+                )
+            } else {
+                (swirl.cos() * drift_speed, swirl.sin() * drift_speed)
+            };
+            let drag = (2.4 * FIXED_DT).min(1.0);
+            flora.velocity_xz[0] += (target_vx - flora.velocity_xz[0]) * drag;
+            flora.velocity_xz[1] += (target_vz - flora.velocity_xz[1]) * drag;
+
+            flora.position[0] += flora.velocity_xz[0] * FIXED_DT;
+            flora.position[2] += flora.velocity_xz[1] * FIXED_DT;
+
+            if flora.position[0] < min_x {
+                flora.position[0] = min_x + (min_x - flora.position[0]).min(bound_hx);
+                flora.velocity_xz[0] = flora.velocity_xz[0].abs();
+            } else if flora.position[0] > max_x {
+                flora.position[0] = max_x - (flora.position[0] - max_x).min(bound_hx);
+                flora.velocity_xz[0] = -flora.velocity_xz[0].abs();
+            }
+            if flora.position[2] < min_z {
+                flora.position[2] = min_z + (min_z - flora.position[2]).min(bound_hz);
+                flora.velocity_xz[1] = flora.velocity_xz[1].abs();
+            } else if flora.position[2] > max_z {
+                flora.position[2] = max_z - (flora.position[2] - max_z).min(bound_hz);
+                flora.velocity_xz[1] = -flora.velocity_xz[1].abs();
+            }
+
+            flora.phase = (flora.phase + FIXED_DT * 2.1).rem_euclid(std::f32::consts::TAU);
+            flora.position[1] = surface_y + flora.phase.sin() * flora.bob_amplitude_m;
+            flora.yaw_deg =
+                (flora.yaw_deg + FIXED_DT * 6.0 * (flora.phase * 0.5).cos()).rem_euclid(360.0);
+        }
     }
 
     /// Soft circle-vs-circle collision between standing actors, the player and
@@ -2855,6 +3168,639 @@ impl SimWorld {
         self.active_scene = Some(rt);
     }
 
+    pub fn build_script_snapshot(&self) -> BTreeMap<(String, Option<String>), serde_json::Value> {
+        let mut snap = BTreeMap::new();
+        let refs_json: Vec<serde_json::Value> = self
+            .entities
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "ref_id": e.ref_id,
+                    "base_editor_id": e.base_editor_id,
+                    "kind": e.kind,
+                    "position": e.position,
+                })
+            })
+            .collect();
+        snap.insert(("__refs".to_string(), None), serde_json::Value::Array(refs_json));
+        snap.insert(
+            ("cell_id".to_string(), None),
+            serde_json::json!(self.cell.cell_editor_id),
+        );
+        snap.insert(("tick".to_string(), None), serde_json::json!(self.tick));
+        for (qid, stage) in &self.quest_stages {
+            snap.insert(("quest_stage".to_string(), Some(qid.clone())), serde_json::json!(stage));
+        }
+        for flag in &self.world_flags {
+            snap.insert(("world_flag".to_string(), Some(flag.clone())), serde_json::json!(true));
+        }
+        for (owner, bag) in &self.inventories {
+            for (item_id, qty) in bag {
+                snap.insert(
+                    ("item_count".to_string(), Some(format!("{owner}::{item_id}"))),
+                    serde_json::json!(qty),
+                );
+            }
+        }
+        for l in &self.lights {
+            snap.insert(
+                ("light_enabled".to_string(), Some(l.source_ref_id.clone())),
+                serde_json::json!(l.enabled),
+            );
+        }
+        for ent in &self.entities {
+            for (slot, eq) in &ent.equipped_apparel {
+                snap.insert(
+                    (
+                        "wearing_apparel".to_string(),
+                        Some(format!("{}::{}", ent.ref_id, slot)),
+                    ),
+                    serde_json::json!(eq.item_id),
+                );
+            }
+        }
+        snap
+    }
+
+    pub fn equip_actor_apparel(&mut self, actor_ref: &str, item_id: &str) -> bool {
+        let Some(entry) = self.apparel_catalog.get(item_id).cloned() else {
+            return false;
+        };
+        let Some(ent) = self.entities.iter_mut().find(|e| e.ref_id == actor_ref) else {
+            return false;
+        };
+        ent.equipped_apparel
+            .insert(entry.slot.clone(), entry.to_equipped_slot());
+        true
+    }
+
+    pub fn unequip_actor_apparel(&mut self, actor_ref: &str, slot: &str) -> bool {
+        let Some(ent) = self.entities.iter_mut().find(|e| e.ref_id == actor_ref) else {
+            return false;
+        };
+        ent.equipped_apparel.remove(slot).is_some()
+    }
+
+    pub fn apply_script_writes(&mut self, writes: &[script_vm::ScriptWrite]) {
+        for w in writes {
+            match w.field.as_str() {
+                "spawn_entity" => {
+                    let base = w
+                        .value
+                        .get("base")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if base.is_empty() {
+                        continue;
+                    }
+                    let pos = json_vec3(w.value.get("position"));
+                    let rot = json_vec3(w.value.get("rotation_deg"));
+                    let uid = self.next_spawn_uid;
+                    self.next_spawn_uid = self.next_spawn_uid.saturating_add(1);
+                    let ref_id = format!("spawned_{uid}");
+                    self.spawn_runtime_entity(ref_id, base, pos, rot, 1.0);
+                }
+                "despawn_entity" => {
+                    if let Some(rid) = w.target.as_deref() {
+                        self.entities.retain(|e| e.ref_id != rid);
+                        self.spawned_records.retain(|s| s.ref_id != rid);
+                        self.despawned_refs.insert(rid.to_string());
+                        self.push_event("script_despawn", rid, "Despawned by script");
+                    }
+                }
+                "teleport_entity" => {
+                    if let Some(rid) = w.target.as_deref() {
+                        let pos = json_vec3(Some(&w.value));
+                        if let Some(ent) = self.entities.iter_mut().find(|e| e.ref_id == rid) {
+                            ent.position = pos;
+                            ent.move_target = None;
+                            ent.route_waypoints.clear();
+                            self.push_event(
+                                "script_teleport",
+                                rid,
+                                format!("Teleported to [{:.2}, {:.2}, {:.2}]", pos[0], pos[1], pos[2]),
+                            );
+                        }
+                    }
+                }
+                "emit_event" => {
+                    if let Some(name) = w.target.as_deref() {
+                        self.custom_events.push((name.to_string(), w.value.clone()));
+                        self.push_event("script_event", name, w.value.to_string());
+                    }
+                }
+                "schedule_timer" => {
+                    if let Some(tid) = w.target.as_deref() {
+                        let delay_s = w
+                            .value
+                            .get("delay_s")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0) as f32;
+                        let script_id = w
+                            .value
+                            .get("script_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let fn_name = w
+                            .value
+                            .get("fn_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("on_timer")
+                            .to_string();
+                        let params = w
+                            .value
+                            .get("params")
+                            .and_then(|v| v.as_object())
+                            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                            .unwrap_or_default();
+                        if !script_id.is_empty() {
+                            self.scheduled_timers.retain(|t| t.timer_id != tid);
+                            self.scheduled_timers.push(ScheduledTimer {
+                                timer_id: tid.to_string(),
+                                remaining_s: delay_s.max(0.0),
+                                script_id,
+                                fn_name,
+                                params,
+                            });
+                        }
+                    }
+                }
+                "cancel_timer" => {
+                    if let Some(tid) = w.target.as_deref() {
+                        self.scheduled_timers.retain(|t| t.timer_id != tid);
+                    }
+                }
+                "quest_stage" => {
+                    if let Some(qid) = w.target.as_deref() {
+                        if let Some(stage) = w.value.as_i64() {
+                            self.quest_stages.insert(qid.to_string(), stage);
+                            self.push_event("quest_stage", qid, format!("Stage -> {stage}"));
+                        }
+                    }
+                }
+                "world_flag" => {
+                    if let Some(flag) = w.target.as_deref() {
+                        if w.value.as_bool().unwrap_or(false) {
+                            self.world_flags.insert(flag.to_string());
+                        } else {
+                            self.world_flags.remove(flag);
+                        }
+                    }
+                }
+                "load_cell" => {
+                    if let Some(target_cell) = w.target.as_deref() {
+                        let spawn_pos = w
+                            .value
+                            .get("position")
+                            .and_then(|v| v.as_array())
+                            .filter(|a| a.len() >= 3)
+                            .map(|a| {
+                                [
+                                    a[0].as_f64().unwrap_or(0.0) as f32,
+                                    a[1].as_f64().unwrap_or(0.0) as f32,
+                                    a[2].as_f64().unwrap_or(0.0) as f32,
+                                ]
+                            });
+                        let yaw_deg = w
+                            .value
+                            .get("yaw_deg")
+                            .and_then(|v| v.as_f64())
+                            .map(|v| v as f32);
+                        self.pending_cell_transition = Some(CellTransitionRequest {
+                            target_cell: target_cell.to_string(),
+                            spawn_pos,
+                            yaw_deg,
+                        });
+                    }
+                }
+                "notify" => {
+                    if let Some(msg) = w.value.get("message").and_then(|v| v.as_str()) {
+                        let dur = w
+                            .value
+                            .get("duration_s")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(2.2) as f32;
+                        self.pending_notifications.push((msg.to_string(), dur));
+                    }
+                }
+                "play_anim" => {
+                    if let (Some(rid), Some(clip)) = (w.target.as_deref(), w.value.as_str()) {
+                        self.pending_anim_triggers
+                            .insert(rid.to_string(), clip.to_string());
+                    }
+                }
+                "light_enabled" => {
+                    if let (Some(lid), Some(en)) = (w.target.as_deref(), w.value.as_bool()) {
+                        for l in &mut self.lights {
+                            if l.source_ref_id == lid || l.id == lid {
+                                l.enabled = en;
+                            }
+                        }
+                    }
+                }
+                "set_weather" => {
+                    if let Some(wid) = w.value.as_str() {
+                        self.cell.weather_profile = Some(serde_json::json!({ "editor_id": wid }));
+                        self.push_event("weather_change", wid, "Updated by script");
+                    }
+                }
+                "give_item" => {
+                    if let Some(owner) = w.target.as_deref() {
+                        let item_id = w.value.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let qty = w.value.get("qty").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        if !item_id.is_empty() && qty > 0 {
+                            let entry = self
+                                .inventories
+                                .entry(owner.to_string())
+                                .or_default()
+                                .entry(item_id.to_string())
+                                .or_insert(0);
+                            *entry = entry.saturating_add(qty);
+                        }
+                    }
+                }
+                "take_item" => {
+                    if let Some(owner) = w.target.as_deref() {
+                        let item_id = w.value.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let qty = w.value.get("qty").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        if !item_id.is_empty() && qty > 0 {
+                            if let Some(bag) = self.inventories.get_mut(owner) {
+                                if let Some(cur) = bag.get_mut(item_id) {
+                                    *cur = cur.saturating_sub(qty);
+                                    if *cur == 0 {
+                                        bag.remove(item_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "transfer_item" => {
+                    if let Some(from_ref) = w.target.as_deref() {
+                        let to_ref = w.value.get("to_ref").and_then(|v| v.as_str()).unwrap_or("");
+                        let item_id = w.value.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let req_qty = w.value.get("qty").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        if !to_ref.is_empty() && !item_id.is_empty() && req_qty > 0 {
+                            let moved = if let Some(bag) = self.inventories.get_mut(from_ref) {
+                                let avail = bag.get(item_id).copied().unwrap_or(0);
+                                let m = avail.min(req_qty);
+                                if m > 0 {
+                                    let left = avail - m;
+                                    if left == 0 {
+                                        bag.remove(item_id);
+                                    } else {
+                                        bag.insert(item_id.to_string(), left);
+                                    }
+                                }
+                                m
+                            } else {
+                                0
+                            };
+                            if moved > 0 {
+                                let dst = self
+                                    .inventories
+                                    .entry(to_ref.to_string())
+                                    .or_default()
+                                    .entry(item_id.to_string())
+                                    .or_insert(0);
+                                *dst = dst.saturating_add(moved);
+                            }
+                        }
+                    }
+                }
+                "play_sfx" => {
+                    if let Some(sfx) = w.value.as_str() {
+                        if !sfx.is_empty() {
+                            self.pending_sfx.push(sfx.to_string());
+                        }
+                    }
+                }
+                "equip_apparel" => {
+                    if let Some(actor_ref) = w.target.as_deref() {
+                        let item_id = w
+                            .value
+                            .get("item_id")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| w.value.as_str())
+                            .unwrap_or("");
+                        if !item_id.is_empty() {
+                            self.equip_actor_apparel(actor_ref, item_id);
+                        }
+                    }
+                }
+                "unequip_apparel" => {
+                    if let Some(actor_ref) = w.target.as_deref() {
+                        let slot = w
+                            .value
+                            .get("slot")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| w.value.as_str())
+                            .unwrap_or("");
+                        if !slot.is_empty() {
+                            self.unequip_actor_apparel(actor_ref, slot);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn spawn_runtime_entity(
+        &mut self,
+        ref_id: String,
+        base_editor_id: String,
+        position: [f32; 3],
+        rotation_deg: [f32; 3],
+        scale: f32,
+    ) {
+        let next_eid = self
+            .entities
+            .iter()
+            .map(|e| e.entity_id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let rot_q = oasis_core::skeleton::quat_from_euler_xyz_deg(rotation_deg);
+        let ent = SimEntity {
+            entity_id: next_eid,
+            ref_id: ref_id.clone(),
+            base_editor_id: base_editor_id.clone(),
+            form_id: FormId(0),
+            display_name: base_editor_id.clone(),
+            kind: "Object".to_string(),
+            mesh_archetype: String::new(),
+            mesh_path: None,
+            skeleton_path: None,
+            body_meshes: BTreeMap::new(),
+            anim_rules_path: None,
+            sex: None,
+            body_morphs: BTreeMap::new(),
+            skin_albedo_path: None,
+            skin_normal_path: None,
+            skin_sss_path: None,
+            diffuse_map: None,
+            normal_map: None,
+            pbr_map: None,
+            emissive_map: None,
+            position,
+            rotation_deg,
+            rotation_quat: rot_q,
+            mass_kg: 1.0,
+            volume_m3: 0.1,
+            dimensions_m: [0.5, 0.5, 0.5],
+            activators: Vec::new(),
+            scripts: Vec::new(),
+            collision_flags: 0,
+            plane: 0,
+            state_open: false,
+            scale,
+            posture: String::new(),
+            controller: None,
+            program_id: None,
+            packages: Vec::new(),
+            active_package_id: None,
+            pending_seat: None,
+            accent_hex: None,
+            wing_span_m: None,
+            move_target: None,
+            move_gait: MoveGait::Walk,
+            move_speed_mps: 0.0,
+            route_waypoints: Vec::new(),
+            stuck_ticks: 0,
+            last_progress_pos: position,
+            look_target_id: None,
+            last_speech: None,
+            target_exotic_boost: 0.0,
+            composition_mg: BTreeMap::new(),
+            actor_parts: BTreeMap::new(),
+            equipped_apparel: BTreeMap::new(),
+            walk_surface: None,
+            material: MaterialGpuState {
+                base_albedo_rgb: [0.7, 0.7, 0.7],
+                roughness: 0.6,
+                temperature_k: 293.15,
+                ..MaterialGpuState::default()
+            },
+        };
+        self.entities.push(ent);
+        self.despawned_refs.remove(&ref_id);
+        self.spawned_records.retain(|s| s.ref_id != ref_id);
+        self.spawned_records.push(oasis_core::save::SavedSpawnedEntity {
+            ref_id: ref_id.clone(),
+            base_editor_id,
+            position,
+            rotation_deg,
+            scale,
+        });
+        self.push_event("script_spawn", &ref_id, "Spawned by script");
+    }
+
+    fn step_scheduled_timers(&mut self, dt: f32) {
+        if self.scheduled_timers.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut remaining = Vec::with_capacity(self.scheduled_timers.len());
+        for mut t in std::mem::take(&mut self.scheduled_timers) {
+            t.remaining_s -= dt;
+            if t.remaining_s <= 0.0 {
+                ready.push(t);
+            } else {
+                remaining.push(t);
+            }
+        }
+        self.scheduled_timers = remaining;
+        if ready.is_empty() {
+            return;
+        }
+        let snap = self.build_script_snapshot();
+        let mut all_writes = Vec::new();
+        for t in ready {
+            if !self.script_runtime.has_fn(&t.script_id, &t.fn_name) {
+                continue;
+            }
+            if let Ok(writes) =
+                self.script_runtime
+                    .call_event(&t.script_id, &t.fn_name, t.params, snap.clone())
+            {
+                all_writes.extend(writes);
+            }
+        }
+        if !all_writes.is_empty() {
+            self.apply_script_writes(&all_writes);
+        }
+    }
+
+    pub fn capture_save_delta(&self) -> oasis_core::save::SaveDelta {
+        let mut entity_transforms = BTreeMap::new();
+        for ent in &self.entities {
+            entity_transforms.insert(
+                ent.ref_id.clone(),
+                oasis_core::save::SavedEntityTransform {
+                    position: ent.position,
+                    rotation_deg: ent.rotation_deg,
+                    scale: ent.scale,
+                    posture: ent.posture.clone(),
+                },
+            );
+        }
+        let mut light_states = BTreeMap::new();
+        for l in &self.lights {
+            light_states.insert(l.source_ref_id.clone(), l.enabled);
+        }
+        let mut equipped_apparel = BTreeMap::new();
+        for ent in &self.entities {
+            if ent.kind == "Actor" || !ent.equipped_apparel.is_empty() {
+                let slots: BTreeMap<String, String> = ent
+                    .equipped_apparel
+                    .iter()
+                    .map(|(slot, eq)| (slot.clone(), eq.item_id.clone()))
+                    .collect();
+                equipped_apparel.insert(ent.ref_id.clone(), slots);
+            }
+        }
+        oasis_core::save::SaveDelta {
+            schema_version: oasis_core::save::SAVE_SCHEMA_VERSION,
+            cell_id: self.cell.cell_editor_id.clone(),
+            tick: self.tick,
+            seed: self.seed,
+            player_ref_id: self.player_ref_id.clone(),
+            player_hp: self.player_hp,
+            player_sp: self.player_sp,
+            player_mp: self.player_mp,
+            entity_transforms,
+            spawned_entities: self.spawned_records.clone(),
+            despawned_refs: self.despawned_refs.iter().cloned().collect(),
+            light_states,
+            world_flags: self.world_flags.iter().cloned().collect(),
+            quest_stages: self.quest_stages.clone(),
+            inventories: self.inventories.clone(),
+            completed_scenes: self.completed_scenes.iter().cloned().collect(),
+            visited_topics: self.visited_topics.iter().cloned().collect(),
+            equipped_apparel,
+        }
+    }
+
+    pub fn apply_save_delta(&mut self, delta: &oasis_core::save::SaveDelta) -> Result<(), String> {
+        delta.validate()?;
+        self.tick = delta.tick;
+        self.player_hp = delta.player_hp.clamp(0.0, self.player_max_hp);
+        self.player_sp = delta.player_sp.clamp(0.0, self.player_max_sp);
+        self.player_mp = delta.player_mp.clamp(0.0, self.player_max_mp);
+        self.world_flags = delta.world_flags.iter().cloned().collect();
+        self.quest_stages = delta.quest_stages.clone();
+        self.inventories = delta.inventories.clone();
+        self.completed_scenes = delta.completed_scenes.iter().cloned().collect();
+        self.visited_topics = delta.visited_topics.iter().cloned().collect();
+        self.despawned_refs = delta.despawned_refs.iter().cloned().collect();
+        if !self.despawned_refs.is_empty() {
+            let dead = &self.despawned_refs;
+            self.entities.retain(|e| !dead.contains(&e.ref_id));
+        }
+        for sp in &delta.spawned_entities {
+            if !self.entities.iter().any(|e| e.ref_id == sp.ref_id) {
+                self.spawn_runtime_entity(
+                    sp.ref_id.clone(),
+                    sp.base_editor_id.clone(),
+                    sp.position,
+                    sp.rotation_deg,
+                    sp.scale,
+                );
+            }
+        }
+        for ent in &mut self.entities {
+            if let Some(tr) = delta.entity_transforms.get(&ent.ref_id) {
+                ent.position = tr.position;
+                ent.rotation_deg = tr.rotation_deg;
+                ent.rotation_quat = oasis_core::skeleton::quat_from_euler_xyz_deg(tr.rotation_deg);
+                ent.scale = tr.scale;
+                if !tr.posture.is_empty() {
+                    ent.posture = tr.posture.clone();
+                }
+                ent.move_target = None;
+                ent.route_waypoints.clear();
+            }
+            if let Some(saved_slots) = delta.equipped_apparel.get(&ent.ref_id) {
+                ent.equipped_apparel.clear();
+                for (slot, item_id) in saved_slots {
+                    if let Some(entry) = self.apparel_catalog.get(item_id) {
+                        let mut eq = entry.to_equipped_slot();
+                        eq.slot = slot.clone();
+                        ent.equipped_apparel.insert(slot.clone(), eq);
+                    }
+                }
+            }
+        }
+        for l in &mut self.lights {
+            if let Some(&en) = delta.light_states.get(&l.source_ref_id) {
+                l.enabled = en;
+            }
+        }
+        let cid = self.cell.cell_editor_id.clone();
+        self.push_event("save_loaded", &cid, format!("Restored tick {}", self.tick));
+        Ok(())
+    }
+
+    /// Transition cleanly to another Cell in the compiled `.opak` archive while
+    /// preserving cross-cell state (player vitals, flags, quest stages,
+    /// inventories, completed scenes, visited topics, and simulation tick).
+    pub fn transition_to_cell(
+        &mut self,
+        archive: &OpakArchive,
+        target_cell: &str,
+        spawn_pos: Option<[f32; 3]>,
+        yaw_deg: Option<f32>,
+    ) -> Result<(), String> {
+        let mut next = SimWorld::from_archive(archive, target_cell, self.seed)?;
+        next.tick = self.tick;
+        next.playing = self.playing;
+        next.player_hp = self.player_hp.clamp(0.0, next.player_max_hp);
+        next.player_sp = self.player_sp.clamp(0.0, next.player_max_sp);
+        next.player_mp = self.player_mp.clamp(0.0, next.player_max_mp);
+        next.world_flags = self.world_flags.clone();
+        next.quest_stages = self.quest_stages.clone();
+        next.inventories = self.inventories.clone();
+        next.completed_scenes = self.completed_scenes.clone();
+        next.visited_topics = self.visited_topics.clone();
+        if let Some(prev_player_apparel) = self
+            .entities
+            .iter()
+            .find(|e| e.ref_id == self.player_ref_id)
+            .map(|e| e.equipped_apparel.clone())
+        {
+            if let Some(next_player) = next
+                .entities
+                .iter_mut()
+                .find(|e| e.ref_id == next.player_ref_id)
+            {
+                next_player.equipped_apparel = prev_player_apparel;
+            }
+        }
+        if let Some(pos) = spawn_pos {
+            if let Some(p) = next
+                .entities
+                .iter_mut()
+                .find(|e| e.ref_id == next.player_ref_id)
+            {
+                p.position = pos;
+                if let Some(yaw) = yaw_deg {
+                    p.rotation_deg[1] = yaw;
+                    p.rotation_quat = oasis_core::skeleton::quat_from_euler_xyz_deg(p.rotation_deg);
+                }
+            }
+        }
+        next.push_event(
+            "cell_transition",
+            &next.player_ref_id.clone(),
+            format!("{} -> {}", self.cell.cell_editor_id, target_cell),
+        );
+        *self = next;
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> WorldSnapshot {
         WorldSnapshot {
             tick: self.tick,
@@ -2897,5 +3843,362 @@ pub fn run_headless_sim(
         final_actors,
         player_party: world.player_party.clone(),
     })
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+    use oasis_core::scripts::{derive_script_header, ScriptAsset};
+
+    fn make_synthetic_two_cell_opak(root: &Path) -> std::path::PathBuf {
+        let plug = root.join("synth_proto.oesm");
+        std::fs::create_dir_all(plug.join("records/cells")).unwrap();
+        std::fs::create_dir_all(plug.join("scripts")).unwrap();
+        std::fs::write(
+            plug.join("plugin.yaml"),
+            "schema_version: 1\nid: synth_proto\nkind: master\nversion: 0.1.0\nauthor: Test\ndescription: Synthetic protocol fixture\n",
+        ).unwrap();
+        std::fs::write(
+            plug.join("elements.yaml"),
+            "schema_version: 1\nelements:\n  - symbol: Si\n    name: Silicon\n    index: 0\n    category: metalloid\n    density_kg_m3: 2330.0\n    thermal_conductivity: 149.0\n    base_albedo_rgb: [0.5, 0.5, 0.5]\n    metallic: 0.0\n    roughness: 0.5\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n",
+        ).unwrap();
+        for (lid, eid, name) in [
+            (256u32, "synth_proto:cell_a", "Cell A"),
+            (257u32, "synth_proto:cell_b", "Cell B"),
+        ] {
+            std::fs::write(
+                plug.join(format!("records/cells/{}.yaml", eid.replace(':', "_"))),
+                format!(
+                    "record_type: Cell\nlocal_id: {lid}\neditor_id: {eid}\ndata:\n  display_name: {name}\n  interior: true\n  ambient_temp_k: 293.15\n  bounds_m: [10.0, 4.0, 10.0]\n  placed_refs: []\n"
+                ),
+            )
+            .unwrap();
+        }
+        let lo = root.join("loadorder.yaml");
+        std::fs::write(
+            &lo,
+            "schema_version: 1\nactive_plugin: synth_proto.oesm\nplugins:\n  - path: synth_proto.oesm\n    enabled: true\n",
+        )
+        .unwrap();
+        let opak = root.join("proto.opak");
+        let rep = forge_pack::build_opak(&lo, &opak);
+        assert!(rep.ok, "build failed: {:?}", rep.validation.errors);
+        opak
+    }
+
+    #[test]
+    fn generic_rhai_host_api_save_delta_and_cell_transition_work() {
+        let root = std::env::temp_dir().join(format!("oasis_sim_proto_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let opak = make_synthetic_two_cell_opak(&root);
+        let archive = OpakArchive::open_mmap(&opak).unwrap();
+        let mut world = SimWorld::from_archive(&archive, "synth_proto:cell_a", 7).unwrap();
+
+        let src = r#"
+// Protocol Smoke Script
+fn on_interact(ctx) {
+    ctx.spawn_entity("synth_proto:dummy", [2.0, 0.0, 3.0], [0.0, 45.0, 0.0]);
+    ctx.set_flag("lever_pulled", true);
+    ctx.set_quest_stage("synth_proto:q_main", 10);
+    ctx.give_item("player", "synth_proto:key", 2);
+    ctx.transfer_item("player", "chest_01", "synth_proto:key", 1);
+    ctx.emit("door_signal", #{ power: 1 });
+    ctx.notify("Mechanism engaged", 1.5);
+    ctx.schedule_timer("t_next", 0.05, "synth_proto:proto_test", "on_timer");
+    ctx.load_cell("synth_proto:cell_b", [1.0, 0.0, 1.0], 90.0);
+}
+
+fn on_timer(ctx) {
+    if ctx.has_flag("lever_pulled") && ctx.get_quest_stage("synth_proto:q_main") == 10 {
+        let near = ctx.find_refs([2.0, 0.0, 3.0], 1.0);
+        if near.len() > 0 {
+            ctx.teleport(near[0], [5.0, 0.0, 5.0]);
+        }
+        ctx.set_quest_stage("synth_proto:q_main", 20);
+    }
+}
+"#;
+        let hdr = derive_script_header(
+            "synth_proto",
+            "proto_test",
+            src,
+            vec!["on_interact".into(), "on_timer".into()],
+        )
+        .unwrap();
+        world.script_runtime = script_vm::ScriptRuntime::from_assets(&[ScriptAsset {
+            header: hdr,
+            plugin_id: "synth_proto".to_string(),
+            rel_path: "scripts/proto_test.rhai".to_string(),
+            blake3: oasis_core::scripts::hash_script_source(src),
+            source: src.to_string(),
+        }])
+        .unwrap();
+
+        let snap = world.build_script_snapshot();
+        let writes = world
+            .script_runtime
+            .call_event("synth_proto:proto_test", "on_interact", BTreeMap::new(), snap)
+            .unwrap();
+        world.apply_script_writes(&writes);
+
+        assert!(world.world_flags.contains("lever_pulled"));
+        assert_eq!(world.quest_stages.get("synth_proto:q_main"), Some(&10));
+        assert_eq!(world.inventories["player"]["synth_proto:key"], 1);
+        assert_eq!(world.inventories["chest_01"]["synth_proto:key"], 1);
+        assert_eq!(world.custom_events.len(), 1);
+        assert_eq!(world.pending_notifications.len(), 1);
+        assert!(world.pending_cell_transition.is_some());
+
+        // Advance 10 ticks (~0.16s) so scheduled timer fires and teleports spawned entity
+        world.step_ticks(10);
+        assert_eq!(world.quest_stages.get("synth_proto:q_main"), Some(&20));
+        let spawned = world.entities.iter().find(|e| e.ref_id == "spawned_1").unwrap();
+        assert_eq!(spawned.position, [5.0, 0.0, 5.0]);
+
+        // SaveDelta capture & restore roundtrip
+        let save_file = root.join("slot.osav");
+        let delta = world.capture_save_delta();
+        delta.save_to_path(&save_file).unwrap();
+        let reloaded_delta = oasis_core::save::SaveDelta::load_from_path(&save_file).unwrap();
+        let mut restored = SimWorld::from_archive(&archive, "synth_proto:cell_a", 7).unwrap();
+        restored.apply_save_delta(&reloaded_delta).unwrap();
+        assert_eq!(restored.quest_stages.get("synth_proto:q_main"), Some(&20));
+        assert!(restored.entities.iter().any(|e| e.ref_id == "spawned_1" && e.position == [5.0, 0.0, 5.0]));
+
+        // Cell transition preserves cross-cell state
+        let req = world.pending_cell_transition.take().unwrap();
+        world
+            .transition_to_cell(&archive, &req.target_cell, req.spawn_pos, req.yaw_deg)
+            .unwrap();
+        assert_eq!(world.cell.cell_editor_id, "synth_proto:cell_b");
+        assert!(world.world_flags.contains("lever_pulled"));
+        assert_eq!(world.quest_stages.get("synth_proto:q_main"), Some(&20));
+        assert_eq!(world.inventories["chest_01"]["synth_proto:key"], 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn floating_flora_wake_monster_spawn_rules_and_apparel_protocols_work() {
+        let root = std::env::temp_dir().join(format!("oasis_sim_m234_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plug = root.join("synth_m234.oesm");
+        for sub in [
+            "records/cells",
+            "records/actors",
+            "records/items",
+            "records/monsters",
+            "meshes/props",
+            "scripts",
+        ] {
+            std::fs::create_dir_all(plug.join(sub)).unwrap();
+        }
+        std::fs::write(
+            plug.join("plugin.yaml"),
+            "schema_version: 1\nid: synth_m234\nkind: master\nversion: 0.1.0\nauthor: Test\nmasters: []\ndescription: Synthetic M234 fixture\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("elements.yaml"),
+            "schema_version: 1\nelements:\n  - symbol: Si\n    name: Silicon\n    index: 0\n    category: metalloid\n    density_kg_m3: 2330.0\n    thermal_conductivity: 149.0\n    base_albedo_rgb: [0.5, 0.5, 0.5]\n    metallic: 0.0\n    roughness: 0.5\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n",
+        )
+        .unwrap();
+        let box_glb = oasis_core::mesh_gen::gen_plush_cushion_glb().to_glb_bytes();
+        for name in ["petal.glb", "tunic_worn.glb", "robe_worn.glb", "blob.glb"] {
+            std::fs::write(plug.join("meshes/props").join(name), &box_glb).unwrap();
+        }
+        std::fs::write(
+            plug.join("records/items/tunic.yaml"),
+            "record_type: Item\nlocal_id: 101\neditor_id: synth_m234:item_tunic\ndata:\n  item_class: Armor\n  mesh_archetype: armor\n  dimensions_m: [0.4, 0.6, 0.2]\n  parts:\n    cloth:\n      material_mg: { Si: 12000 }\n      pigment_rgb: [0.2, 0.4, 0.8]\n  apparel_slot: outfit\n  worn_mesh_path: meshes/props/tunic_worn.glb\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/items/robe.yaml"),
+            "record_type: Item\nlocal_id: 102\neditor_id: synth_m234:item_robe\ndata:\n  item_class: Armor\n  mesh_archetype: armor\n  dimensions_m: [0.4, 0.8, 0.2]\n  parts:\n    cloth:\n      material_mg: { Si: 15000 }\n      pigment_rgb: [0.8, 0.2, 0.3]\n  apparel_slot: outfit\n  worn_mesh_path: meshes/props/robe_worn.glb\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/actors/hero.yaml"),
+            "record_type: Actor\nlocal_id: 201\neditor_id: synth_m234:actor_hero\ndata:\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: reflex\n    default_posture: standing\n    packages: []\n  body_parts:\n    body:\n      material_mg: { Si: 50000 }\n  starting_outfit:\n    - synth_m234:item_tunic\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/monsters/blob.yaml"),
+            "record_type: Monster\nlocal_id: 301\neditor_id: synth_m234:monster_blob\ndata:\n  species_kind: slime\n  mesh_path: meshes/props/blob.glb\n  dimensions_m: [0.5, 0.4, 0.5]\n  max_hp: 20.0\n  attack_damage: 4.0\n  move_speed_mps: 2.0\n  accent_hex: \"#44BBFF\"\n  description: Synthetic basin blob\n  parts:\n    body:\n      material_mg: { Si: 20000 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/cells/pool.yaml"),
+            "record_type: Cell\nlocal_id: 401\neditor_id: synth_m234:cell_pool\ndata:\n  interior: true\n  ambient_temp_k: 298.15\n  bounds_m: [14.0, 4.0, 14.0]\n  water_pool:\n    center: [0.0, -0.4, 0.0]\n    size: [8.0, 0.8, 8.0]\n    temp_k: 308.0\n    clarity: 0.9\n    floating_flora:\n      - id: petals\n        mesh_path: meshes/props/petal.glb\n        count: 6\n        drift_speed_mps: 0.0\n        wake_push_radius_m: 1.2\n  monster_spawns:\n    - monster_id: synth_m234:monster_blob\n      interval_range_s: [60.0, 120.0]\n      max_alive: 2\n      spawn_zone: pool\n      aggro_companions: true\n  placed_refs:\n    - ref_id: player_01\n      base: synth_m234:actor_hero\n      position: [0.0, 0.0, 0.0]\n      is_player: true\n    - ref_id: companion_01\n      base: synth_m234:actor_hero\n      position: [4.5, 0.0, 4.5]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/cells/annex.yaml"),
+            "record_type: Cell\nlocal_id: 402\neditor_id: synth_m234:cell_annex\ndata:\n  interior: true\n  ambient_temp_k: 295.0\n  bounds_m: [10.0, 4.0, 10.0]\n  placed_refs:\n    - ref_id: player_01\n      base: synth_m234:actor_hero\n      position: [0.0, 0.0, 0.0]\n      is_player: true\n",
+        )
+        .unwrap();
+
+        let lo = root.join("loadorder.yaml");
+        std::fs::write(
+            &lo,
+            "schema_version: 1\nactive_plugin: synth_m234.oesm\nplugins:\n  - path: synth_m234.oesm\n    enabled: true\n",
+        )
+        .unwrap();
+        let opak = root.join("m234.opak");
+        let rep = forge_pack::build_opak(&lo, &opak);
+        assert!(rep.ok, "build failed: {:?}", rep.validation.errors);
+
+        let archive = OpakArchive::open_mmap(&opak).unwrap();
+        let mut world = SimWorld::from_archive(&archive, "synth_m234:cell_pool", 42).unwrap();
+
+        // 1. FloatingFloraSpec seeded inside pool XZ bounds & wake repulsion pushes outward
+        assert_eq!(world.floating_flora.len(), 6);
+        assert!(world.floating_flora.iter().all(|f| {
+            f.position[0].abs() <= 4.0 - 0.35 + 1e-4 && f.position[2].abs() <= 4.0 - 0.35 + 1e-4
+        }));
+        world.floating_flora[0].position = [0.25, 0.0, 0.0];
+        world.floating_flora[0].velocity_xz = [0.0, 0.0];
+        let d_before = (world.floating_flora[0].position[0].powi(2)
+            + world.floating_flora[0].position[2].powi(2))
+        .sqrt();
+        world.step_ticks(12);
+        let d_after = (world.floating_flora[0].position[0].powi(2)
+            + world.floating_flora[0].position[2].powi(2))
+        .sqrt();
+        assert!(
+            d_after > d_before,
+            "expected radial wake repulsion outward ({d_after} <= {d_before})"
+        );
+
+        // 2. CellMonsterSpawnRule 60-120s timer spawns inside pool, caps at max_alive=2, & aggros companions
+        assert_eq!(world.cell_monster_spawns.len(), 1);
+        assert!((60.0..=120.0).contains(&world.cell_monster_spawns[0].1));
+        assert!(world.monsters.is_empty());
+        assert!(!world.combat_actors.contains("companion_01"));
+
+        // Step past 120s (121 * 60 = 7260 ticks) -> 1st spawn must fire, companion enters combat
+        world.step_ticks(121 * 60);
+        assert!(
+            !world.monsters.is_empty() && world.monsters.len() <= 2,
+            "expected 1..=2 monsters after 121s, got {}",
+            world.monsters.len()
+        );
+        assert!(world.combat_actors.contains("companion_01"));
+        assert!(!world.combat_actors.contains("player_01"));
+
+        // Step another 260s -> hits cap max_alive=2 and never exceeds 2
+        world.step_ticks(260 * 60);
+        assert_eq!(world.monsters.len(), 2);
+
+        // Defeat all spawned monsters -> companion_01 clears from combat_actors
+        let mids: Vec<String> = world.monsters.keys().cloned().collect();
+        for mid in mids {
+            world.apply_damage_to_monster(&mid, 100.0, [0.0, 0.0, 1.0]); // daze
+            world.apply_damage_to_monster(&mid, 100.0, [0.0, 0.0, 1.0]); // defeat
+        }
+        assert!(world.monsters.is_empty());
+        assert!(!world.combat_actors.contains("companion_01"));
+
+        // 3. Actor starting_outfit + Rhai equip_apparel / unequip_apparel / wearing_apparel + SaveDelta + transition
+        let player = world.entities.iter().find(|e| e.ref_id == "player_01").unwrap();
+        assert_eq!(
+            player.equipped_apparel.get("outfit").map(|s| s.item_id.as_str()),
+            Some("synth_m234:item_tunic")
+        );
+
+        let src = r#"
+fn on_wardrobe(ctx) {
+    if ctx.wearing_apparel("player_01", "outfit") == "synth_m234:item_tunic" {
+        ctx.equip_apparel("player_01", "synth_m234:item_robe");
+    }
+    ctx.unequip_apparel("companion_01", "outfit");
+}
+"#;
+        let hdr = derive_script_header(
+            "synth_m234",
+            "wardrobe_test",
+            src,
+            vec!["on_wardrobe".into()],
+        )
+        .unwrap();
+        world.script_runtime = script_vm::ScriptRuntime::from_assets(&[ScriptAsset {
+            header: hdr,
+            plugin_id: "synth_m234".to_string(),
+            rel_path: "scripts/wardrobe_test.rhai".to_string(),
+            blake3: oasis_core::scripts::hash_script_source(src),
+            source: src.to_string(),
+        }])
+        .unwrap();
+
+        let snap = world.build_script_snapshot();
+        let writes = world
+            .script_runtime
+            .call_event("synth_m234:wardrobe_test", "on_wardrobe", BTreeMap::new(), snap)
+            .unwrap();
+        world.apply_script_writes(&writes);
+
+        assert_eq!(
+            world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "player_01")
+                .unwrap()
+                .equipped_apparel
+                .get("outfit")
+                .map(|s| s.item_id.as_str()),
+            Some("synth_m234:item_robe")
+        );
+        assert!(world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "companion_01")
+            .unwrap()
+            .equipped_apparel
+            .is_empty());
+
+        // SaveDelta roundtrip preserves swapped & unequipped apparel
+        let save_path = root.join("wardrobe.osav");
+        let delta = world.capture_save_delta();
+        delta.save_to_path(&save_path).unwrap();
+        let loaded = oasis_core::save::SaveDelta::load_from_path(&save_path).unwrap();
+        let mut restored = SimWorld::from_archive(&archive, "synth_m234:cell_pool", 42).unwrap();
+        restored.apply_save_delta(&loaded).unwrap();
+        assert_eq!(
+            restored
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "player_01")
+                .unwrap()
+                .equipped_apparel
+                .get("outfit")
+                .map(|s| s.item_id.as_str()),
+            Some("synth_m234:item_robe")
+        );
+        assert!(restored
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "companion_01")
+            .unwrap()
+            .equipped_apparel
+            .is_empty());
+
+        // Cell transition preserves player_ref_id apparel
+        world
+            .transition_to_cell(&archive, "synth_m234:cell_annex", None, None)
+            .unwrap();
+        assert_eq!(
+            world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == "player_01")
+                .unwrap()
+                .equipped_apparel
+                .get("outfit")
+                .map(|s| s.item_id.as_str()),
+            Some("synth_m234:item_robe")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 

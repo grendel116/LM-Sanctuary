@@ -14,26 +14,28 @@ data:
         Bio: 3600000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.28
-      - 0.2
-      - 0.15
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.72
+      diffuse_map: textures/architecture/stone_door_d.png
     brackets:
       material_mg:
         Fe: 900000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.46
-      - 0.42
-      - 0.35
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.38
+      diffuse_map: textures/architecture/stone_door_d.png
   activators: []
   lights: []
   particles: []
   collision_flags: 0
   colliders: []
   scripts:
-  - id: core:display_mount
+  - id: sanctuary:display_mount
     params:
       id: display_slot
       offset:

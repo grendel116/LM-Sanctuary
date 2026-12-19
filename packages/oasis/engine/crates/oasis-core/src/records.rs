@@ -621,6 +621,75 @@ pub struct SlmBrainConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct FloatingFloraSpec {
+    pub id: String,
+    pub mesh_path: String,
+    #[serde(default = "default_flora_count")]
+    pub count: u32,
+    #[serde(default = "default_flora_scale_range")]
+    pub scale_range: [f32; 2],
+    #[serde(default = "default_flora_drift")]
+    pub drift_speed_mps: f32,
+    #[serde(default = "default_flora_bob")]
+    pub bob_amplitude_m: f32,
+    #[serde(default = "default_flora_wake")]
+    pub wake_push_radius_m: f32,
+    #[serde(default)]
+    pub pigment_rgb: Option<[f32; 3]>,
+}
+
+fn default_flora_count() -> u32 {
+    12
+}
+
+fn default_flora_scale_range() -> [f32; 2] {
+    [0.85, 1.2]
+}
+
+fn default_flora_drift() -> f32 {
+    0.05
+}
+
+fn default_flora_bob() -> f32 {
+    0.012
+}
+
+fn default_flora_wake() -> f32 {
+    0.95
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CellMonsterSpawnRule {
+    pub monster_id: String,
+    #[serde(default = "default_spawn_interval")]
+    pub interval_range_s: [f32; 2],
+    #[serde(default = "default_max_alive")]
+    pub max_alive: u32,
+    #[serde(default = "default_spawn_zone")]
+    pub spawn_zone: String,
+    #[serde(default = "default_true_bool")]
+    pub aggro_companions: bool,
+}
+
+fn default_spawn_interval() -> [f32; 2] {
+    [60.0, 120.0]
+}
+
+fn default_max_alive() -> u32 {
+    2
+}
+
+fn default_spawn_zone() -> String {
+    "pool".to_string()
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct WaterPoolSpec {
     pub center: [f32; 3],
     pub size: [f32; 3],
@@ -629,6 +698,8 @@ pub struct WaterPoolSpec {
     /// 0.0 = empty, 1.0 = full; fluid emitters fill it from there.
     #[serde(default = "full_pool")]
     pub initial_fill: f32,
+    #[serde(default)]
+    pub floating_flora: Vec<FloatingFloraSpec>,
 }
 
 fn full_pool() -> f32 {
@@ -1250,6 +1321,10 @@ pub enum ResolvedRecordData {
         scripts: Vec<crate::scripts::ScriptAttachment>,
         #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
         archive_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apparel_slot: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worn_mesh_path: Option<String>,
     },
     Prefab {
         #[serde(default)]
@@ -1300,6 +1375,8 @@ pub enum ResolvedRecordData {
         wing_span_m: Option<f32>,
         #[serde(default)]
         accent_hex: Option<String>,
+        #[serde(default)]
+        starting_outfit: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scripts: Vec<crate::scripts::ScriptAttachment>,
         #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
@@ -1448,6 +1525,8 @@ pub enum ResolvedRecordData {
         linked_cells: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         foliage_patches: Vec<FoliagePatchDef>,
+        #[serde(default)]
+        monster_spawns: Vec<CellMonsterSpawnRule>,
         #[serde(default, skip_serializing_if = "Option::is_none", alias = "codex_id")]
         archive_id: Option<String>,
     },
@@ -1575,6 +1654,8 @@ pub fn resolve_activator_attachments(
 pub struct ControlScheme {
     pub schema_version: u32,
     pub bindings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub gamepad: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

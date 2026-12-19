@@ -345,8 +345,31 @@ _WHITEBOARD_SUMMARY_CAP = 600
 _WHITEBOARD_RECENT_MAX = 2
 
 
-def _whiteboard_summary_id(prog_id: str) -> str:
-    return f"wb_summary_{_safe_journal_id(prog_id)}"
+def _safe_session_id(session_id: str | None = None) -> str:
+    cleaned = "".join(c for c in str(session_id or "").strip() if c.isalnum() or c in "-_")
+    return cleaned or "default"
+
+
+def _entry_session_id(raw: dict, prog_id: str) -> str:
+    payload = raw.get("payload") or {}
+    raw_sid = payload.get("session_id")
+    if raw_sid:
+        return _safe_session_id(str(raw_sid))
+    parent = str(raw.get("parent_id") or "")
+    prefix = f"archive:session:{prog_id}:"
+    if parent.startswith(prefix):
+        return _safe_session_id(parent[len(prefix):])
+    return "default"
+
+
+def _entry_belongs_to_coding_session(raw: dict, prog_id: str, session_id: str | None = None) -> bool:
+    if not _entry_belongs_to_program(raw, prog_id):
+        return False
+    return _entry_session_id(raw, prog_id) == _safe_session_id(session_id)
+
+
+def _whiteboard_summary_id(prog_id: str, session_id: str | None = None) -> str:
+    return f"wb_summary_{_safe_journal_id(prog_id)}_{_safe_session_id(session_id)}"
 
 
 def _is_whiteboard_summary(entry: dict, prog_id: str | None = None) -> bool:
@@ -379,13 +402,18 @@ def _merge_whiteboard_summary(existing_summary: str, additions: list[str], cap: 
     return "\n".join(lines)[:cap].rstrip()
 
 
-def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str = "") -> dict | None:
-    """Enforce bounded whiteboard: at most 1 rolled-up summary + 2 most recent notes."""
+def compact_coding_whiteboard(
+    program_id: str | None = None,
+    extra_summary: str = "",
+    session_id: str | None = None,
+) -> dict | None:
+    """Enforce bounded per-session whiteboard: at most 1 rolled-up summary + 2 most recent notes."""
     prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
     with _lock:
         vault_store.require_unlocked()
         rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
-        entries = [_archive_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries = [_archive_entry_to_coding_note(r) for r in rows if _entry_belongs_to_coding_session(r, prog_id, sid)]
         summary_entry = next((e for e in entries if _is_whiteboard_summary(e, prog_id)), None)
         recent_notes = [e for e in entries if not _is_whiteboard_summary(e, prog_id)]
         recent_notes.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
@@ -423,26 +451,29 @@ def compact_coding_whiteboard(program_id: str | None = None, extra_summary: str 
 
         if merged_text:
             wb_entry = {
-                "id": _whiteboard_summary_id(prog_id),
+                "id": _whiteboard_summary_id(prog_id, sid),
+                "session_id": sid,
                 "keyphrases": merged_kps,
                 "content": merged_text,
                 "timestamp": time.time(),
             }
-            vault_store.put_entry(_coding_note_to_archive_entry(prog_id, wb_entry))
+            vault_store.put_entry(_coding_note_to_archive_entry(prog_id, wb_entry, session_id=sid))
             _invalidate_archive_cache()
             return wb_entry
         _invalidate_archive_cache()
         return summary_entry
 
 
-def _coding_note_to_archive_entry(prog_id: str, item: dict) -> dict:
+def _coding_note_to_archive_entry(prog_id: str, item: dict, session_id: str | None = None) -> dict:
     nid = _safe_journal_id(item.get("id"))
+    sid = _safe_session_id(session_id if session_id is not None else item.get("session_id"))
     kps = [str(k).strip().lower() for k in (item.get("keyphrases") or ()) if str(k).strip()]
     content = str(item.get("content") or "").strip()[:_CODING_NOTE_CAP]
     ts = float(item.get("timestamp") if item.get("timestamp") is not None else time.time())
     vis = [f"program:{prog_id}", "gm_only"]
     payload = {
         "program_id": prog_id,
+        "session_id": sid,
         "id": nid,
         "keyphrases": kps,
         "content": content,
@@ -454,16 +485,16 @@ def _coding_note_to_archive_entry(prog_id: str, item: dict) -> dict:
         "id": f"archive:coding_note:{nid}",
         "kind": "coding_note",
         "domain": "sanctuary",
-        "parent_id": f"archive:program_card:{prog_id}",
+        "parent_id": f"archive:session:{prog_id}:{sid}",
         "sort_order": 0,
         "title": (content or nid)[:80],
         "subtitle": ", ".join(kps[:4]),
         "hero_image": "",
-        "tags": [prog_id, "coding_note"],
+        "tags": [prog_id, f"session:{sid}", "coding_note"],
         "keyphrases": kps,
         "properties": {},
         "visibility": vis,
-        "source_ref": {"adapter": "sanctuary_coding_note", "native_id": f"{prog_id}:{nid}"},
+        "source_ref": {"adapter": "sanctuary_coding_note", "native_id": f"{prog_id}:{sid}:{nid}"},
         "payload": payload,
         "blocks": (
             [{"id": "content", "kind": "code", "text": content, "locked": True, "mentions": [], "visibility": []}]
@@ -490,35 +521,39 @@ def _archive_entry_to_coding_note(raw: dict) -> dict:
     ts_raw = payload.get("timestamp")
     ts = float(ts_raw) if ts_raw is not None else (float(raw.get("updated_at") or 0) / 1000.0)
     out = {"id": nid, "keyphrases": kps, "content": content, "timestamp": ts}
+    if payload.get("session_id"):
+        out["session_id"] = _safe_session_id(str(payload["session_id"]))
     if payload.get("vector"):
         out["vector"] = list(payload["vector"])
     return out
 
 
-def get_coding_notes(program_id: str | None = None) -> list:
+def get_coding_notes(program_id: str | None = None, session_id: str | None = None) -> list:
     prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
     with _lock:
         vault_store.require_unlocked()
         rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
-        entries = [_archive_entry_to_coding_note(r) for r in rows if _entry_belongs_to_program(r, prog_id)]
+        entries = [_archive_entry_to_coding_note(r) for r in rows if _entry_belongs_to_coding_session(r, prog_id, sid)]
         entries.sort(key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")))
         return entries
 
 
-def save_coding_notes(entries: list, program_id: str | None = None) -> None:
+def save_coding_notes(entries: list, program_id: str | None = None, session_id: str | None = None) -> None:
     prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
     with _lock:
         vault_store.require_unlocked()
         existing_ids = {
             r["id"]
             for r in vault_store.list_entries(domain="sanctuary", kind="coding_note")
-            if _entry_belongs_to_program(r, prog_id)
+            if _entry_belongs_to_coding_session(r, prog_id, sid)
         }
         kept_ids: set[str] = set()
         for item in entries or ():
             if not isinstance(item, dict):
                 continue
-            archive_entry = _coding_note_to_archive_entry(prog_id, item)
+            archive_entry = _coding_note_to_archive_entry(prog_id, item, session_id=sid)
             kept_ids.add(archive_entry["id"])
             vault_store.put_entry(archive_entry)
         for stale_id in existing_ids - kept_ids:
@@ -526,13 +561,20 @@ def save_coding_notes(entries: list, program_id: str | None = None) -> None:
         _invalidate_archive_cache()
 
 
-def add_coding_note(keyphrases_str: str, content: str, program_id: str | None = None) -> dict:
+def add_coding_note(
+    keyphrases_str: str,
+    content: str,
+    program_id: str | None = None,
+    session_id: str | None = None,
+) -> dict:
     prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
     with _lock:
         vault_store.require_unlocked()
         keyphrases = [k.strip().lower() for k in str(keyphrases_str or "").split(",") if k.strip()]
         entry = {
             "id": str(uuid.uuid4()),
+            "session_id": sid,
             "keyphrases": keyphrases,
             "content": str(content or "").strip()[:_CODING_NOTE_CAP],
             "timestamp": time.time(),
@@ -544,22 +586,47 @@ def add_coding_note(keyphrases_str: str, content: str, program_id: str | None = 
             entry["vector"] = vec.tolist()
         except Exception:
             pass
-        vault_store.put_entry(_coding_note_to_archive_entry(prog_id, entry))
+        vault_store.put_entry(_coding_note_to_archive_entry(prog_id, entry, session_id=sid))
         _invalidate_archive_cache()
-    compact_coding_whiteboard(prog_id)
+    compact_coding_whiteboard(prog_id, session_id=sid)
     return entry
 
 
-def delete_coding_note(entry_id: str, program_id: str | None = None) -> bool:
+def delete_coding_note(
+    entry_id: str,
+    program_id: str | None = None,
+    session_id: str | None = None,
+) -> bool:
     prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
     with _lock:
         vault_store.require_unlocked()
         raw_id = str(entry_id or "").strip()
         archive_id = raw_id if raw_id.startswith("archive:coding_note:") else f"archive:coding_note:{raw_id}"
         existing = vault_store.get_entry(archive_id)
-        if existing is None or not _entry_belongs_to_program(existing, prog_id):
+        if existing is None or not _entry_belongs_to_coding_session(existing, prog_id, sid):
             return False
         deleted = vault_store.delete_entry(archive_id)
+        if deleted:
+            _invalidate_archive_cache()
+        return deleted
+
+
+def delete_session_coding_notes(program_id: str, session_id: str) -> int:
+    """Delete all coding notes localized to (program_id, session_id)."""
+    prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
+    with _lock:
+        headers = vault_store.list_entry_headers(domain="sanctuary", kind="coding_note")
+        if not headers:
+            return 0
+        vault_store.require_unlocked()
+        rows = vault_store.list_entries(domain="sanctuary", kind="coding_note")
+        deleted = 0
+        for row in rows:
+            if _entry_belongs_to_coding_session(row, prog_id, sid):
+                if vault_store.delete_entry(row["id"]):
+                    deleted += 1
         if deleted:
             _invalidate_archive_cache()
         return deleted
@@ -572,10 +639,11 @@ def match_coding_notes(
     *,
     limit: int = 3,
     fallback_recent: bool = False,
+    session_id: str | None = None,
 ) -> list:
-    """Return the bounded whiteboard: 1 rolled-up summary + up to 2 recent notes."""
+    """Return the bounded per-session whiteboard: 1 rolled-up summary + up to 2 recent notes."""
     pid = _resolve_program(program_id)
-    entries = get_coding_notes(pid)
+    entries = get_coding_notes(pid, session_id=session_id)
     if not entries:
         return []
     summary_entries = [e for e in entries if _is_whiteboard_summary(e, pid)]

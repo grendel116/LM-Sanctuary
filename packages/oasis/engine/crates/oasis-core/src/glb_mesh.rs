@@ -289,6 +289,7 @@ pub fn step_vrm_spring_bones(
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GlbSummary {
     pub is_vrm: bool,
     pub vrm_version: Option<String>,

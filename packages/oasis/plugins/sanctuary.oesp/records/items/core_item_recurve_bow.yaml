@@ -35,15 +35,17 @@ data:
         Bio: 1100000
         H2O: 95000
       pigment_rgb:
-      - 0.42
-      - 0.26
-      - 0.14
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.52
+      diffuse_map: textures/weapons/recurve_bow_d.png
     tips:
       material_mg:
         Cu: 240000
       pigment_rgb:
-      - 0.76
-      - 0.58
-      - 0.26
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.3
+      diffuse_map: textures/weapons/recurve_bow_d.png

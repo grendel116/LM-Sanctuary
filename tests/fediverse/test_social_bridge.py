@@ -310,6 +310,30 @@ def test_semantic_scorer() -> None:
     assert axes_res["axisScores"]["ax_science"]["scienceTheory"] > 0.4
     assert axes_res["axisScores"]["ax_news"]["newsPolitics"] > 0.4
 
+    # Persistent archived taste folding: evicted positive & negative exemplars retain scoring even with empty active lists
+    reset_semantic_scorer_cache()
+    folded_res = score_items_for_concepts(
+        [],
+        evicted_positive=[{"text": "Cooperative bylaws and worker assembly", "weight": 1.2}],
+        evicted_negative=[{"text": "Sponsored crypto giveaway pump", "weight": 1.4}],
+        encode_fn=fake_taste_encode,
+    )
+    archived = folded_res.get("archivedTaste")
+    assert archived and archived["posVector"] and archived["negVector"]
+
+    reused_res = score_items_for_concepts(
+        [
+            {"id": "a_coop", "text": "Worker cooperative bakery"},
+            {"id": "a_crypto", "text": "Sponsored crypto drop"},
+            {"id": "a_neutral", "text": "Quiet cloudy afternoon"},
+        ],
+        archived_taste=archived,
+        encode_fn=fake_taste_encode,
+    )
+    assert reused_res["tasteScores"]["a_coop"] > 0.4
+    assert reused_res["tasteScores"]["a_crypto"] < -0.4
+    assert abs(reused_res["tasteScores"]["a_neutral"]) < 0.01
+
 
 def test_llm_translate() -> None:
     def _ok_handler(request: httpx.Request) -> httpx.Response:

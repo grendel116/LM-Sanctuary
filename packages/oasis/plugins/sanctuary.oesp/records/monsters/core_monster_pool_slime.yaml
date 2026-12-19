@@ -21,7 +21,9 @@ data:
       surface_coat_mg:
         Ex: 12000
       pigment_rgb:
-      - 0.22
-      - 0.74
-      - 0.97
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.14
+      diffuse_map: textures/monsters/pool_slime_d.png
+      emissive_map: textures/monsters/pool_slime_e.png

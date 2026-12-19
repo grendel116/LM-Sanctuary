@@ -19,7 +19,7 @@ data:
       - 0.45
       - 0.96
   scripts:
-  - id: core:restore_pool
+  - id: sanctuary:restore_pool
     params:
       pool: magicka
       magnitude: 40.0

@@ -14,14 +14,41 @@ os.environ.setdefault("OMP_NUM_THREADS", "4")
 os.environ.setdefault("MKL_NUM_THREADS", "4")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+FEED_EMBEDDING_MODEL_ID = "BAAI/bge-small-en-v1.5"
+SHARED_EMBEDDING_MODEL_ID = "all-MiniLM-L6-v2"
+
 _CACHE_LOCK = threading.RLock()
 _LOCK = _CACHE_LOCK
 _ENCODE_LOCK = threading.Lock()
 _MODEL: Any = None
 _ADAPTER: Any = None
 _MODEL_UNAVAILABLE = False
+_FEED_MODEL: Any = None
+_FEED_ADAPTER: Any = None
+_FEED_MODEL_ID: str = ""
+_FEED_MODEL_UNAVAILABLE = False
 _VEC_CACHE: OrderedDict[str, Any] = OrderedDict()
 _MAX_CACHE_ENTRIES = 1024
+_ARCHIVE_VECTOR_DECAY = 0.97
+
+_MODEL_SCORE_PROFILES: dict[str, dict[str, float]] = {
+    FEED_EMBEDDING_MODEL_ID: {
+        "concept_floor": 0.56,
+        "concept_span": 0.30,
+        "pos_floor": 0.58,
+        "pos_span": 0.28,
+        "neg_floor": 0.56,
+        "neg_span": 0.26,
+    },
+    SHARED_EMBEDDING_MODEL_ID: {
+        "concept_floor": 0.16,
+        "concept_span": 0.45,
+        "pos_floor": 0.18,
+        "pos_span": 0.42,
+        "neg_floor": 0.20,
+        "neg_span": 0.38,
+    },
+}
 
 POLE_EXEMPLARS: dict[str, tuple[str, ...]] = {
     "everydayChatter": (
@@ -79,8 +106,29 @@ def reset_semantic_scorer_cache() -> None:
         _VEC_CACHE.clear()
 
 
+def _load_sentence_transformer(model_name: str, *, local_files_only: bool) -> Any:
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "8")
+    os.environ.setdefault("OMP_NUM_THREADS", "4")
+    os.environ.setdefault("MKL_NUM_THREADS", "4")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    try:
+        import torch
+        torch.set_num_threads(min(4, os.cpu_count() or 4))
+    except Exception:
+        pass
+    from sentence_transformers import SentenceTransformer
+
+    try:
+        return SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    except Exception:
+        if local_files_only:
+            raise
+        return SentenceTransformer(model_name, device="cpu")
+
+
 def get_shared_embedding_model(*, local_files_only: bool = True) -> _ThreadSafeEmbeddingAdapter | None:
-    """Return the single process-wide thread-safe SentenceTransformer adapter."""
+    """Return the single process-wide thread-safe SentenceTransformer adapter (databank & skills)."""
     global _MODEL, _ADAPTER, _MODEL_UNAVAILABLE
     if _ADAPTER is not None:
         return _ADAPTER
@@ -92,24 +140,7 @@ def get_shared_embedding_model(*, local_files_only: bool = True) -> _ThreadSafeE
         if _MODEL_UNAVAILABLE and local_files_only:
             return None
         try:
-            os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-            os.environ.setdefault("OPENBLAS_NUM_THREADS", "8")
-            os.environ.setdefault("OMP_NUM_THREADS", "4")
-            os.environ.setdefault("MKL_NUM_THREADS", "4")
-            os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-            try:
-                import torch
-                torch.set_num_threads(min(4, os.cpu_count() or 4))
-            except Exception:
-                pass
-            from sentence_transformers import SentenceTransformer
-
-            try:
-                _MODEL = SentenceTransformer("all-MiniLM-L6-v2", device="cpu", local_files_only=True)
-            except Exception:
-                if local_files_only:
-                    raise
-                _MODEL = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+            _MODEL = _load_sentence_transformer(SHARED_EMBEDDING_MODEL_ID, local_files_only=local_files_only)
             _MODEL_UNAVAILABLE = False
             _ADAPTER = _ThreadSafeEmbeddingAdapter(_MODEL)
             return _ADAPTER
@@ -117,6 +148,31 @@ def get_shared_embedding_model(*, local_files_only: bool = True) -> _ThreadSafeE
             if local_files_only:
                 _MODEL_UNAVAILABLE = True
             return None
+
+
+def get_feed_embedding_model(*, local_files_only: bool = True) -> tuple[_ThreadSafeEmbeddingAdapter | None, str]:
+    """Return the feed semantic ranking adapter (prefers BAAI/bge-small-en-v1.5, falls back to MiniLM)."""
+    global _FEED_MODEL, _FEED_ADAPTER, _FEED_MODEL_ID, _FEED_MODEL_UNAVAILABLE
+    if _FEED_ADAPTER is not None:
+        return _FEED_ADAPTER, _FEED_MODEL_ID
+    if _FEED_MODEL_UNAVAILABLE and local_files_only:
+        shared = get_shared_embedding_model(local_files_only=True)
+        return (shared, SHARED_EMBEDDING_MODEL_ID) if shared is not None else (None, "")
+    with _ENCODE_LOCK:
+        if _FEED_ADAPTER is not None:
+            return _FEED_ADAPTER, _FEED_MODEL_ID
+        if not (_FEED_MODEL_UNAVAILABLE and local_files_only):
+            try:
+                _FEED_MODEL = _load_sentence_transformer(FEED_EMBEDDING_MODEL_ID, local_files_only=local_files_only)
+                _FEED_MODEL_UNAVAILABLE = False
+                _FEED_MODEL_ID = FEED_EMBEDDING_MODEL_ID
+                _FEED_ADAPTER = _ThreadSafeEmbeddingAdapter(_FEED_MODEL)
+                return _FEED_ADAPTER, _FEED_MODEL_ID
+            except Exception:
+                if local_files_only:
+                    _FEED_MODEL_UNAVAILABLE = True
+    shared = get_shared_embedding_model(local_files_only=local_files_only)
+    return (shared, SHARED_EMBEDDING_MODEL_ID) if shared is not None else (None, "")
 
 
 def _get_local_embedding_model():
@@ -130,10 +186,30 @@ def encode_texts_threadsafe(texts: list[str], *, normalize_embeddings: bool = Tr
     return adapter.encode(texts, normalize_embeddings=normalize_embeddings, show_progress_bar=False)
 
 
-def _encode_texts(texts: list[str], encode_fn: Callable[[list[str]], Any] | None = None):
+def _encode_feed_texts_threadsafe(texts: list[str], *, normalize_embeddings: bool = True) -> tuple[Any, str]:
+    adapter, model_id = get_feed_embedding_model(local_files_only=True)
+    if adapter is None:
+        return None, ""
+    return adapter.encode(texts, normalize_embeddings=normalize_embeddings, show_progress_bar=False), model_id
+
+
+def _encode_texts(
+    texts: list[str],
+    encode_fn: Callable[[list[str]], Any] | None = None,
+    *,
+    cache_namespace: str = "",
+) -> tuple[list[Any] | None, str]:
     if not texts:
-        return []
+        return [], cache_namespace or _FEED_MODEL_ID or SHARED_EMBEDDING_MODEL_ID
     import numpy as np
+
+    if encode_fn is not None:
+        model_id = cache_namespace or "custom"
+    else:
+        _, active_id = get_feed_embedding_model(local_files_only=True)
+        if not active_id:
+            return None, ""
+        model_id = cache_namespace or active_id
 
     missing_indices: list[int] = []
     missing_texts: list[str] = []
@@ -142,7 +218,7 @@ def _encode_texts(texts: list[str], encode_fn: Callable[[list[str]], Any] | None
     with _LOCK:
         for i, raw_txt in enumerate(texts):
             txt = str(raw_txt or "").encode("utf-8", errors="replace").decode("utf-8")
-            key = hashlib.sha1(txt.encode("utf-8")).hexdigest()
+            key = f"{model_id}:{hashlib.sha1(txt.encode('utf-8')).hexdigest()}"
             cached = _VEC_CACHE.get(key)
             if cached is not None:
                 _VEC_CACHE.move_to_end(key)
@@ -155,9 +231,11 @@ def _encode_texts(texts: list[str], encode_fn: Callable[[list[str]], Any] | None
         if encode_fn is not None:
             vecs = encode_fn(missing_texts)
         else:
-            vecs = encode_texts_threadsafe(missing_texts, normalize_embeddings=True)
+            vecs, resolved_id = _encode_feed_texts_threadsafe(missing_texts, normalize_embeddings=True)
             if vecs is None:
-                return None
+                return None, ""
+            if resolved_id:
+                model_id = resolved_id
 
         with _CACHE_LOCK:
             for idx, txt, raw_vec in zip(missing_indices, missing_texts, vecs):
@@ -165,13 +243,13 @@ def _encode_texts(texts: list[str], encode_fn: Callable[[list[str]], Any] | None
                 norm = float(np.linalg.norm(arr))
                 if norm > 0.0:
                     arr = arr / norm
-                key = hashlib.sha1(txt.encode("utf-8")).hexdigest()
+                key = f"{model_id}:{hashlib.sha1(txt.encode('utf-8')).hexdigest()}"
                 _VEC_CACHE[key] = arr
                 if len(_VEC_CACHE) > _MAX_CACHE_ENTRIES:
                     _VEC_CACHE.popitem(last=False)
                 results[idx] = arr
 
-    return results
+    return results, model_id
 
 
 def _normalize_examples(raw: list[Any] | None, limit: int) -> list[tuple[str, float]]:
@@ -204,6 +282,39 @@ def _weighted_centroid(vecs: list[Any], weights: list[float], np_mod: Any) -> An
     return (centroid / norm) if norm > 0.0 else None
 
 
+def _parse_archived_vec(raw_vec: Any, expected_dim: int, np_mod: Any) -> Any:
+    if not isinstance(raw_vec, list) or len(raw_vec) != expected_dim:
+        return None
+    try:
+        arr = np_mod.asarray(raw_vec, dtype=np_mod.float32)
+    except (TypeError, ValueError):
+        return None
+    if arr.shape != (expected_dim,) or not bool(np_mod.all(np_mod.isfinite(arr))):
+        return None
+    return arr
+
+
+def _fold_weighted_vectors(
+    base_vec: Any,
+    base_weight_sum: float,
+    new_vecs: list[Any],
+    new_weights: list[float],
+    np_mod: Any,
+    *,
+    decay: float = _ARCHIVE_VECTOR_DECAY,
+) -> tuple[Any, float]:
+    acc = base_vec.copy() if base_vec is not None else None
+    w_sum = max(0.0, float(base_weight_sum or 0.0))
+    for vec, w in zip(new_vecs, new_weights):
+        if acc is None:
+            acc = vec * np_mod.float32(w)
+            w_sum = float(w)
+        else:
+            acc = acc * np_mod.float32(decay) + vec * np_mod.float32(w)
+            w_sum = w_sum * decay + float(w)
+    return acc, w_sum
+
+
 def score_items_for_concepts(
     items: list[dict[str, Any]],
     boost_concepts: list[str] | None = None,
@@ -211,25 +322,46 @@ def score_items_for_concepts(
     positive_examples: list[Any] | None = None,
     negative_examples: list[Any] | None = None,
     *,
+    archived_taste: dict[str, Any] | None = None,
+    evicted_positive: list[Any] | None = None,
+    evicted_negative: list[Any] | None = None,
     include_axes: bool = False,
     encode_fn: Callable[[list[str]], Any] | None = None,
 ) -> dict[str, Any]:
     """
     Score post snippets against concept anchors, multi-axis slider prototypes, and personal taste
-    exemplars using cached CPU embeddings.
-    Returns { "available": bool, "scores": { id: float }, "axisScores": { id: dict }, "tasteScores": { id: float } }.
+    exemplars + persistent evicted taste centroids using cached CPU embeddings (BAAI/bge-small-en-v1.5).
     """
     boost = [" ".join(str(c).split())[:80] for c in (boost_concepts or []) if str(c or "").strip()]
     dampen = [" ".join(str(c).split())[:80] for c in (dampen_concepts or []) if str(c or "").strip()]
     pos_ex = _normalize_examples(positive_examples, 40)
     neg_ex = _normalize_examples(negative_examples, 25)
+    evict_pos = _normalize_examples(evicted_positive, 40)
+    evict_neg = _normalize_examples(evicted_negative, 40)
+    arch_in = archived_taste if isinstance(archived_taste, dict) else None
+    has_archived_vecs = bool(
+        arch_in
+        and (
+            (isinstance(arch_in.get("posVector"), list) and len(arch_in.get("posVector")) > 0)
+            or (isinstance(arch_in.get("negVector"), list) and len(arch_in.get("negVector")) > 0)
+        )
+    )
     valid_items = [
         (str(it.get("id") or ""), " ".join(str(it.get("text") or "").split())[:600])
         for it in (items or [])
         if isinstance(it, dict) and it.get("id") and str(it.get("text") or "").strip()
     ]
-    if not valid_items or (not include_axes and not boost and not dampen and not pos_ex and not neg_ex):
-        return {"available": bool(encode_fn or _MODEL), "scores": {}, "axisScores": {}, "tasteScores": {}}
+    has_work = bool(
+        include_axes or boost or dampen or pos_ex or neg_ex or evict_pos or evict_neg or has_archived_vecs
+    )
+    if (not valid_items and not evict_pos and not evict_neg) or not has_work:
+        return {
+            "available": bool(encode_fn or _FEED_MODEL or _MODEL),
+            "modelId": _FEED_MODEL_ID or (SHARED_EMBEDDING_MODEL_ID if _MODEL else ""),
+            "scores": {},
+            "axisScores": {},
+            "tasteScores": {},
+        }
 
     pole_names = list(POLE_EXEMPLARS.keys()) if include_axes else []
     pole_texts: list[str] = []
@@ -245,13 +377,15 @@ def score_items_for_concepts(
         *dampen,
         *(txt for txt, _ in pos_ex),
         *(txt for txt, _ in neg_ex),
+        *(txt for txt, _ in evict_pos),
+        *(txt for txt, _ in evict_neg),
         *pole_texts,
         *counter_texts,
         *(txt for _, txt in valid_items),
     ]
-    vectors = _encode_texts(all_texts, encode_fn=encode_fn)
+    vectors, active_model_id = _encode_texts(all_texts, encode_fn=encode_fn)
     if vectors is None:
-        return {"available": False, "scores": {}, "axisScores": {}, "tasteScores": {}}
+        return {"available": False, "modelId": "", "scores": {}, "axisScores": {}, "tasteScores": {}}
 
     import numpy as np
 
@@ -259,6 +393,8 @@ def score_items_for_concepts(
     d_count = len(dampen)
     p_count = len(pos_ex)
     n_count = len(neg_ex)
+    ep_count = len(evict_pos)
+    en_count = len(evict_neg)
 
     offset = 0
     boost_vecs = np.stack(vectors[offset : offset + b_count]) if b_count else None
@@ -269,6 +405,10 @@ def score_items_for_concepts(
     offset += p_count
     neg_list = vectors[offset : offset + n_count]
     offset += n_count
+    evict_pos_vecs = vectors[offset : offset + ep_count]
+    offset += ep_count
+    evict_neg_vecs = vectors[offset : offset + en_count]
+    offset += en_count
 
     pole_centroids: dict[str, Any] = {}
     for p_name, cnt in zip(pole_names, pole_counts):
@@ -281,7 +421,34 @@ def score_items_for_concepts(
         rage_centroid = _weighted_centroid(vectors[offset : offset + len(counter_texts)], [1.0] * len(counter_texts), np)
         offset += len(counter_texts)
 
-    item_vecs = np.stack(vectors[offset:])
+    item_vecs = np.stack(vectors[offset:]) if valid_items else None
+    embed_dim = int(vectors[0].shape[0]) if vectors else 0
+
+    # Parse & fold persistent evicted taste vectors (guarded by modelId so space never mismatches)
+    arch_model_id = str(arch_in.get("modelId") or "") if arch_in else ""
+    arch_matches_model = bool(arch_in and (not arch_model_id or arch_model_id == active_model_id))
+    arch_pos_vec = _parse_archived_vec(arch_in.get("posVector"), embed_dim, np) if (arch_matches_model and embed_dim) else None
+    arch_pos_w = float(arch_in.get("posWeightSum") or 0.0) if (arch_pos_vec is not None and arch_in) else 0.0
+    arch_neg_vec = _parse_archived_vec(arch_in.get("negVector"), embed_dim, np) if (arch_matches_model and embed_dim) else None
+    arch_neg_w = float(arch_in.get("negWeightSum") or 0.0) if (arch_neg_vec is not None and arch_in) else 0.0
+
+    folded_archive_out: dict[str, Any] | None = None
+    if ep_count > 0 or en_count > 0:
+        if ep_count > 0:
+            arch_pos_vec, arch_pos_w = _fold_weighted_vectors(
+                arch_pos_vec, arch_pos_w, evict_pos_vecs, [w for _, w in evict_pos], np
+            )
+        if en_count > 0:
+            arch_neg_vec, arch_neg_w = _fold_weighted_vectors(
+                arch_neg_vec, arch_neg_w, evict_neg_vecs, [w for _, w in evict_neg], np
+            )
+        folded_archive_out = {
+            "modelId": active_model_id,
+            "posVector": [round(float(x), 5) for x in arch_pos_vec.tolist()] if arch_pos_vec is not None else None,
+            "posWeightSum": round(arch_pos_w, 4),
+            "negVector": [round(float(x), 5) for x in arch_neg_vec.tolist()] if arch_neg_vec is not None else None,
+            "negWeightSum": round(arch_neg_w, 4),
+        }
 
     mean_center = None
     pole_dirs: dict[str, Any] = {}
@@ -308,15 +475,36 @@ def score_items_for_concepts(
         pole_dirs["matureContent"] = _norm_vec(pole_centroids["matureContent"] - mean_center)
 
     pos_mat = np.stack(pos_list) if pos_list else None
-    pos_centroid = _weighted_centroid(pos_list, [w for _, w in pos_ex], np) if pos_list else None
     neg_mat = np.stack(neg_list) if neg_list else None
-    neg_centroid = _weighted_centroid(neg_list, [w for _, w in neg_ex], np) if neg_list else None
+
+    def _combine_centroid(active_vecs: list[Any], active_weights: list[float], arch_vec: Any) -> Any:
+        acc = arch_vec.copy() if arch_vec is not None else None
+        if active_vecs:
+            mat = np.stack(active_vecs)
+            w_arr = np.asarray(active_weights, dtype=np.float32)
+            active_sum = np.sum(mat * w_arr[:, None], axis=0)
+            acc = active_sum if acc is None else (acc + active_sum)
+        if acc is None:
+            return None
+        norm = float(np.linalg.norm(acc))
+        return (acc / norm) if norm > 0.0 else None
+
+    pos_centroid = _combine_centroid(pos_list, [w for _, w in pos_ex], arch_pos_vec)
+    neg_centroid = _combine_centroid(neg_list, [w for _, w in neg_ex], arch_neg_vec)
+
+    profile = _MODEL_SCORE_PROFILES.get(active_model_id, _MODEL_SCORE_PROFILES[SHARED_EMBEDDING_MODEL_ID])
+    concept_floor = profile["concept_floor"]
+    concept_span = profile["concept_span"]
+    pos_floor = profile["pos_floor"]
+    pos_span = profile["pos_span"]
+    neg_floor = profile["neg_floor"]
+    neg_span = profile["neg_span"]
 
     scores: dict[str, float] = {}
     axis_scores: dict[str, dict[str, float]] = {}
     taste_scores: dict[str, float] = {}
     want_concepts = boost_vecs is not None or dampen_vecs is not None
-    want_taste = pos_mat is not None or neg_mat is not None
+    want_taste = pos_mat is not None or neg_mat is not None or pos_centroid is not None or neg_centroid is not None
 
     for row_idx, (item_id, _) in enumerate(valid_items):
         vec = item_vecs[row_idx]
@@ -326,11 +514,11 @@ def score_items_for_concepts(
             if boost_vecs is not None:
                 sims = np.dot(boost_vecs, vec)
                 raw_b = 0.65 * float(np.max(sims)) + 0.35 * float(np.mean(sims))
-                b_score = max(0.0, min(1.0, (raw_b - 0.16) / 0.45))
+                b_score = max(0.0, min(1.0, (raw_b - concept_floor) / concept_span))
             if dampen_vecs is not None:
                 sims = np.dot(dampen_vecs, vec)
                 raw_d = 0.65 * float(np.max(sims)) + 0.35 * float(np.mean(sims))
-                d_score = max(0.0, min(1.0, (raw_d - 0.16) / 0.45))
+                d_score = max(0.0, min(1.0, (raw_d - concept_floor) / concept_span))
             scores[item_id] = round(max(-1.0, min(1.0, b_score - d_score)), 4)
 
         if include_axes and mean_center is not None:
@@ -345,18 +533,41 @@ def score_items_for_concepts(
             neg_part = 0.0
             if pos_mat is not None:
                 sims_pos = np.dot(pos_mat, vec)
+                max_pos = float(np.max(sims_pos))
                 k_pos = min(3, len(pos_list))
                 top_pos = float(np.mean(np.sort(sims_pos)[-k_pos:]))
                 cent_sim = float(np.dot(pos_centroid, vec)) if pos_centroid is not None else top_pos
-                raw_pos = 0.60 * top_pos + 0.40 * cent_sim
-                pos_part = max(0.0, min(1.0, (raw_pos - 0.18) / 0.42))
+                raw_pos = 0.15 * max_pos + 0.55 * top_pos + 0.30 * cent_sim
+                pos_part = max(0.0, min(1.0, (raw_pos - pos_floor) / pos_span))
+            elif pos_centroid is not None:
+                cent_sim = float(np.dot(pos_centroid, vec))
+                pos_part = max(0.0, min(1.0, (cent_sim - pos_floor) / pos_span))
+
             if neg_mat is not None:
                 sims_neg = np.dot(neg_mat, vec)
+                max_neg = float(np.max(sims_neg))
                 k_neg = min(2, len(neg_list))
                 top_neg = float(np.mean(np.sort(sims_neg)[-k_neg:]))
                 cent_neg = float(np.dot(neg_centroid, vec)) if neg_centroid is not None else top_neg
-                raw_neg = 0.65 * top_neg + 0.35 * cent_neg
-                neg_part = max(0.0, min(1.0, (raw_neg - 0.22) / 0.42))
-            taste_scores[item_id] = round(max(-1.0, min(1.0, pos_part - neg_part * 0.9)), 4)
+                raw_neg = 0.45 * max_neg + 0.25 * top_neg + 0.30 * cent_neg
+                neg_part = max(0.0, min(1.0, (raw_neg - neg_floor) / neg_span))
+            elif neg_centroid is not None:
+                cent_neg = float(np.dot(neg_centroid, vec))
+                neg_part = max(0.0, min(1.0, (cent_neg - neg_floor) / neg_span))
 
-    return {"available": True, "scores": scores, "axisScores": axis_scores, "tasteScores": taste_scores}
+            # Aggressive negative filtering: strong "Not Interested" matches dominate unless positive clearly wins
+            net = pos_part - neg_part * 1.35
+            if neg_part >= 0.32 and pos_part < neg_part + 0.25:
+                net = min(net, -max(0.25, neg_part))
+            taste_scores[item_id] = round(max(-1.0, min(1.0, net)), 4)
+
+    result: dict[str, Any] = {
+        "available": True,
+        "modelId": active_model_id,
+        "scores": scores,
+        "axisScores": axis_scores,
+        "tasteScores": taste_scores,
+    }
+    if folded_archive_out is not None:
+        result["archivedTaste"] = folded_archive_out
+    return result

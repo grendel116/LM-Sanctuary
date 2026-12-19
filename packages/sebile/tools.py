@@ -1528,7 +1528,13 @@ def _exec_start_coding(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
         from sanctuary.tools.journals import match_coding_notes
 
-        hits = match_coding_notes(note_query, program_id=ctx.program_id, limit=3, fallback_recent=True)
+        hits = match_coding_notes(
+            note_query,
+            program_id=ctx.program_id,
+            limit=3,
+            fallback_recent=True,
+            session_id=ctx.session_id,
+        )
         for h in hits:
             recalled_notes.append({
                 "id": h.get("id", ""),
@@ -1598,7 +1604,7 @@ def _exec_end_coding(args: dict[str, Any], ctx: ToolContext) -> str:
                 _append_ledger(cs, f"Completed ({ctx.coding_goal or 'coding'}): {summary[:140]}")
                 try:
                     from sanctuary.tools.journals import compact_coding_whiteboard
-                    compact_coding_whiteboard(ctx.program_id, extra_summary=summary)
+                    compact_coding_whiteboard(ctx.program_id, extra_summary=summary, session_id=sess_id)
                 except Exception:
                     pass
                 if hasattr(runner, "_save_session_to_disk"):
@@ -1845,8 +1851,11 @@ def register_sanctuary_tools() -> list[ToolSpec]:
             if additions:
                 merged_kps = f"{raw_kps}, {', '.join(additions)}" if raw_kps.strip() else ", ".join(additions)
 
+        from sanctuary.tools import tools as _tmod
+
+        target_session_id = _tmod.current_session_id.get() or ctx.session_id
         was_trimmed = len(raw_content.strip()) > 400
-        entry = add_coding_note(merged_kps, raw_content, program_id=ctx.program_id)
+        entry = add_coding_note(merged_kps, raw_content, program_id=ctx.program_id, session_id=target_session_id)
         trim_hint = " [trimmed to 400-char whiteboard limit; keep notes <= 400 chars]" if was_trimmed else ""
         return f"Saved whiteboard note '{entry.get('id')}'{trim_hint}: {entry.get('content')}"
 
@@ -1854,7 +1863,11 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         from sanctuary.tools.journals import get_coding_notes, match_coding_notes
 
         q = str(args.get("query") or "").strip()
-        hits = match_coding_notes(q, program_id=ctx.program_id) if q else get_coding_notes(ctx.program_id)
+        hits = (
+            match_coding_notes(q, program_id=ctx.program_id, session_id=ctx.session_id)
+            if q
+            else get_coding_notes(ctx.program_id, session_id=ctx.session_id)
+        )
         if not hits:
             return f"No matching coding notes for program '{ctx.program_id}'."
         lines = [f"- [{h.get('id', '?')}] ({', '.join(h.get('keyphrases') or ())}): {h.get('content', '')}" for h in hits]

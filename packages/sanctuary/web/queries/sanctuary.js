@@ -597,10 +597,14 @@ export function fetchProgramJournals(programId = '', sessionId = 'default', opts
   return requestNode(`/api/programs/journals?${params.toString()}`, opts);
 }
 
-export function deleteProgramJournalEntry(entryId, programId = '', opts = {}) {
+export function deleteProgramJournalEntry(entryId, programId = '', opts = {}, sessionId = '') {
   return requestNode('/api/programs/journals/delete', {
     method: 'POST',
-    json: { id: entryId, ...(programId ? { program_id: programId } : {}) },
+    json: {
+      id: entryId,
+      ...(programId ? { program_id: programId } : {}),
+      ...(sessionId ? { session_id: sessionId } : {}),
+    },
     ...opts,
   });
 }

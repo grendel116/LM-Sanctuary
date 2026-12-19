@@ -201,12 +201,13 @@ def prewarm_caches():
         except Exception as e:
             print(f"Error auto-starting local LLM server: {e}")
 
-    # Pre-warm shared CPU embedding model & skill vectors before ctranslate2/Whisper
+    # Pre-warm shared CPU embedding model, feed BGE scorer & skill vectors before ctranslate2/Whisper
     try:
-        from sanctuary.utils.semantic_scorer import get_shared_embedding_model
+        from sanctuary.utils.semantic_scorer import get_feed_embedding_model, get_shared_embedding_model
         from sebile import skill_retriever
 
         get_shared_embedding_model(local_files_only=True)
+        get_feed_embedding_model(local_files_only=True)
         skill_retriever._get_skill_registry()
     except Exception as e:
         print(f"Error prewarming embedding model: {e}")
@@ -281,7 +282,7 @@ def find_image_sidecar_json(image_filename, active_program, program_id=None):
     for prog in preferred_progs:
         for folder in ('portraits', 'media'):
             png_path = os.path.normpath(
-                os.path.join(vs.vs.PROGRAMS_DIR, prog, folder, image_filename)
+                os.path.join(vs.PROGRAMS_DIR, prog, folder, image_filename)
             )
             json_path = os.path.splitext(png_path)[0] + '.json'
             if os.path.exists(json_path):

@@ -27,7 +27,8 @@ data:
       surface_coat_mg:
         Ex: 80000
       pigment_rgb:
-      - 0.22
-      - 0.2
-      - 0.28
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.45
+      diffuse_map: textures/architecture/stone_door_d.png

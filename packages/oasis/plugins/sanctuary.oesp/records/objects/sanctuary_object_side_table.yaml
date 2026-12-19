@@ -26,7 +26,8 @@ data:
         Bio: 4500000
         HC: 250000
       pigment_rgb:
-      - 0.24
-      - 0.12
-      - 0.065
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.54
+      diffuse_map: textures/furniture/lounge_velvet_d.png

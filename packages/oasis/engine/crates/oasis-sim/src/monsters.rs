@@ -253,6 +253,7 @@ fn spawn_monster_entity(
         target_exotic_boost: 0.0,
         composition_mg: comp_mg,
         actor_parts: BTreeMap::new(),
+        equipped_apparel: BTreeMap::new(),
         walk_surface: None,
         material: recipe.material,
     };
@@ -333,6 +334,7 @@ impl SimWorld {
                 .unwrap_or(([0.0; 3], ref_id.to_string()));
             self.monsters.remove(ref_id);
             self.entities.retain(|e| e.ref_id != ref_id);
+            self.sync_monster_aggro_combat_actors();
             self.particles.spawn_burst(
                 "core:particle_arrow_poof",
                 [hit_pos[0], hit_pos[1] + 0.22, hit_pos[2]],
@@ -649,6 +651,96 @@ impl SimWorld {
         }
     }
 
+    pub fn spawn_wild_monster_for_rule(
+        &mut self,
+        monster_id: &str,
+        spawn_zone: &str,
+    ) -> Result<String, String> {
+        let recipe = self
+            .monster_recipes
+            .get(monster_id)
+            .cloned()
+            .ok_or_else(|| format!("Recipe '{monster_id}' missing"))?;
+        for sym in recipe.cost_mg.keys() {
+            if self.elements.index_of(sym).is_none() {
+                return Err(format!("Unknown element '{sym}'"));
+            }
+        }
+        let pos = if spawn_zone == "pool" {
+            if let Some(wp) = &self.cell.water_pool {
+                let hx = (wp.size[0] * 0.5 - 0.45).max(0.05);
+                let hz = (wp.size[2] * 0.5 - 0.45).max(0.05);
+                let x = crate::rng_range_f32(&mut self.rng, wp.center[0] - hx, wp.center[0] + hx);
+                let z = crate::rng_range_f32(&mut self.rng, wp.center[2] - hz, wp.center[2] + hz);
+                [x, -0.18, z]
+            } else {
+                let hx = (self.cell.bounds_m[0] * 0.5 - 0.8).max(0.1);
+                let hz = (self.cell.bounds_m[2] * 0.5 - 0.8).max(0.1);
+                [
+                    crate::rng_range_f32(&mut self.rng, -hx, hx),
+                    0.0,
+                    crate::rng_range_f32(&mut self.rng, -hz, hz),
+                ]
+            }
+        } else {
+            let hx = (self.cell.bounds_m[0] * 0.5 - 0.8).max(0.1);
+            let hz = (self.cell.bounds_m[2] * 0.5 - 0.8).max(0.1);
+            [
+                crate::rng_range_f32(&mut self.rng, -hx, hx),
+                0.0,
+                crate::rng_range_f32(&mut self.rng, -hz, hz),
+            ]
+        };
+        let yaw = crate::rng_range_f32(&mut self.rng, 0.0, 360.0);
+        self.next_monster_uid += 1;
+        let slug = monster_id
+            .split_once(':')
+            .map(|(_, r)| r)
+            .unwrap_or(monster_id);
+        let ref_id = format!("wild_{slug}_{}", self.next_monster_uid);
+        spawn_monster_entity(
+            self,
+            ref_id.clone(),
+            &recipe,
+            pos,
+            yaw,
+            recipe.max_hp,
+            recipe.cost_mg.clone(),
+        );
+        self.push_event(
+            "wild_monster_spawned",
+            &ref_id,
+            format!("{} spawned in cell", recipe.display_name),
+        );
+        Ok(ref_id)
+    }
+
+    pub fn sync_monster_aggro_combat_actors(&mut self) {
+        if !self.cell_monster_spawns.iter().any(|(r, _)| r.aggro_companions) {
+            return;
+        }
+        let has_hostile = self.monsters.values().any(|m| !m.is_companion);
+        let npc_refs: Vec<String> = self
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == "Actor"
+                    && e.ref_id != self.player_ref_id
+                    && e.controller != Some(oasis_core::records::MindController::Player)
+            })
+            .map(|e| e.ref_id.clone())
+            .collect();
+        for rid in npc_refs {
+            if has_hostile {
+                if !self.combat_actors.contains(&rid) {
+                    self.set_actor_in_combat(&rid, true);
+                }
+            } else if self.combat_actors.contains(&rid) {
+                self.set_actor_in_combat(&rid, false);
+            }
+        }
+    }
+
     pub fn step_monsters_tick(&mut self, visitor_pos: Option<[f32; 3]>) {
         self.player_hit_flash_s = (self.player_hit_flash_s - FIXED_DT).max(0.0);
         if self.player_hit_flash_s <= 0.0 && self.player_hp < self.player_max_hp {
@@ -663,7 +755,37 @@ impl SimWorld {
             self.player_mp = (self.player_mp + 14.0 * FIXED_DT).min(self.player_max_mp);
         }
 
-        if self.cell.water_pool.is_some() && self.tick > 300 && self.monsters.is_empty() {
+        if !self.cell_monster_spawns.is_empty() {
+            let mut due_spawns: Vec<(String, String, u32)> = Vec::new();
+            for idx in 0..self.cell_monster_spawns.len() {
+                self.cell_monster_spawns[idx].1 -= FIXED_DT;
+                if self.cell_monster_spawns[idx].1 <= 0.0 {
+                    let (min_s, max_s) = (
+                        self.cell_monster_spawns[idx].0.interval_range_s[0],
+                        self.cell_monster_spawns[idx].0.interval_range_s[1],
+                    );
+                    let next_t = crate::rng_range_f32(&mut self.rng, min_s, max_s);
+                    self.cell_monster_spawns[idx].1 = next_t;
+                    let rule = &self.cell_monster_spawns[idx].0;
+                    due_spawns.push((
+                        rule.monster_id.clone(),
+                        rule.spawn_zone.clone(),
+                        rule.max_alive,
+                    ));
+                }
+            }
+            for (monster_id, spawn_zone, max_alive) in due_spawns {
+                let alive = self
+                    .monsters
+                    .values()
+                    .filter(|m| !m.is_companion && m.recipe_id == monster_id)
+                    .count() as u32;
+                if alive < max_alive {
+                    let _ = self.spawn_wild_monster_for_rule(&monster_id, &spawn_zone);
+                }
+            }
+            self.sync_monster_aggro_combat_actors();
+        } else if self.cell.water_pool.is_some() && self.tick > 300 && self.monsters.is_empty() {
             self.wild_spawn_timer_s -= FIXED_DT;
             if self.wild_spawn_timer_s <= 0.0 {
                 self.wild_spawn_timer_s = 360.0 + ((self.tick % 180) as f32);

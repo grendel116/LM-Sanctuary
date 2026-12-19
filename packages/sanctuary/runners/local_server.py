@@ -642,7 +642,7 @@ _local_models_list_cache_time = 0.0
 
 def _persist_model_to_env(model_name: str) -> None:
     try:
-        env_path = os.path.join(BASE_DIR, ".env")
+        env_path = os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), ".env")
         if os.path.exists(env_path):
             with open(env_path, "r", encoding="utf-8") as f:
                 lines = f.readlines()
@@ -764,6 +764,18 @@ def resolve_model_path(model_key):
     return None
 
 _current_model = None
+_auto_ctx = None  # LOCAL_CONTEXT value we wrote ourselves; must not pin the next model's context
+_pinned_model = None  # model the user explicitly loaded from the UI; overrides per-request model names
+
+
+def pin_model(model_key: str) -> None:
+    global _pinned_model
+    _pinned_model = model_key or None
+
+
+def effective_model(model_key=None):
+    """User's UI-loaded model wins over stale per-request model names so background calls never swap it out."""
+    return _pinned_model or model_key
 
 def _invalidate_local_model_caches() -> None:
     try:
@@ -783,7 +795,7 @@ def _invalidate_local_model_caches() -> None:
 
 @serialized_gpu_operation
 def start_local_server(model_key=None):
-    global _proc, _current_model, _starting, _starting_model
+    global _proc, _current_model, _starting, _starting_model, _auto_ctx
     
     explicit_selection = bool(model_key and model_key not in ("local-llm", "local-model"))
     if not model_key or model_key in ("local-llm", "local-model"):
@@ -834,7 +846,7 @@ def start_local_server(model_key=None):
                         _current_model = model_key
                         if not os.getenv("LOCAL_CHAT_BUDGET") or os.getenv("LOCAL_CONTEXT", "auto") == "auto":
                             prof = resolve_runtime_profile(model_path, already_loaded=True)
-                            os.environ["LOCAL_CONTEXT"] = prof["context_size"]
+                            os.environ["LOCAL_CONTEXT"] = _auto_ctx = prof["context_size"]
                             os.environ["LOCAL_CHAT_BUDGET"] = prof["chat_budget"]
                         return True, "Online (already running)"
                         
@@ -884,6 +896,8 @@ def start_local_server(model_key=None):
         except Exception:
             pass
 
+    if _auto_ctx is not None and os.environ.get("LOCAL_CONTEXT") == _auto_ctx:
+        os.environ["LOCAL_CONTEXT"] = "auto"
     profile = resolve_runtime_profile(model_path)
     gpu_layers = profile["gpu_layers"]
     batch_size = profile["batch_size"]
@@ -891,7 +905,7 @@ def start_local_server(model_key=None):
     ctk = profile["ctk"]
     ctv = profile["ctv"]
     context_size = profile["context_size"]
-    os.environ["LOCAL_CONTEXT"] = context_size
+    os.environ["LOCAL_CONTEXT"] = _auto_ctx = context_size
     os.environ["LOCAL_CHAT_BUDGET"] = profile["chat_budget"]
 
     flash_attn = os.getenv("LOCAL_FLASH_ATTN", "true").lower() == "true"
@@ -945,12 +959,14 @@ def start_local_server(model_key=None):
         if _on_status_change:
             _on_status_change()
             
+        my_proc = _proc
+
         def _wait_for_server():
             global _current_model, _starting, _starting_model
             try:
                 for _ in range(300):
                     time.sleep(1.0)
-                    if _proc and _proc.poll() is not None:
+                    if _proc is not my_proc or my_proc.poll() is not None:
                         break
                     status = check_local_server_status()
                     if status is True:
@@ -1073,6 +1089,7 @@ def is_model_loaded(model_key=None) -> bool:
 
 def ensure_server_online(model_key=None, timeout=120.0) -> bool:
     """Ensures local LLM server is up, responsive, and serving the requested model."""
+    model_key = effective_model(model_key)
     if not model_key or model_key in ("local-llm", "local-model"):
         model_key = _starting_model or _current_model or os.getenv("LOCAL_MODEL_NAME", "")
 

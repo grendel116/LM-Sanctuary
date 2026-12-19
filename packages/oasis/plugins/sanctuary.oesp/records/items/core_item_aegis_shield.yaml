@@ -44,15 +44,17 @@ data:
         Bio: 1150000
         Cu: 650000
       pigment_rgb:
-      - 0.62
-      - 0.48
-      - 0.28
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.38
+      diffuse_map: textures/weapons/aegis_shield_d.png
     boss:
       material_mg:
         Fe: 820000
       pigment_rgb:
-      - 0.7
-      - 0.72
-      - 0.78
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.26
+      diffuse_map: textures/weapons/aegis_shield_d.png

@@ -2113,6 +2113,9 @@ export async function fetchSemanticFeedScores({
   dampenConcepts = [],
   positiveExamples = [],
   negativeExamples = [],
+  archivedTaste = null,
+  evictedPositive = [],
+  evictedNegative = [],
   includeAxes = false,
   timeoutMs = 4000,
 } = {}) {
@@ -2120,12 +2123,24 @@ export async function fetchSemanticFeedScores({
   const dampen = Array.isArray(dampenConcepts) ? dampenConcepts : [];
   const posEx = Array.isArray(positiveExamples) ? positiveExamples.slice(0, 40) : [];
   const negEx = Array.isArray(negativeExamples) ? negativeExamples.slice(0, 25) : [];
+  const evictPos = Array.isArray(evictedPositive) ? evictedPositive.slice(0, 40) : [];
+  const evictNeg = Array.isArray(evictedNegative) ? evictedNegative.slice(0, 40) : [];
+  const archPayload = archivedTaste && typeof archivedTaste === 'object'
+    ? {
+        modelId: String(archivedTaste.modelId || ''),
+        posVector: Array.isArray(archivedTaste.posVector) ? archivedTaste.posVector : null,
+        posWeightSum: Number(archivedTaste.posWeightSum || 0),
+        negVector: Array.isArray(archivedTaste.negVector) ? archivedTaste.negVector : null,
+        negWeightSum: Number(archivedTaste.negWeightSum || 0),
+      }
+    : null;
+  const hasArchivedVecs = Boolean(archPayload && (archPayload.posVector?.length || archPayload.negVector?.length));
   if (
-    (!includeAxes && boost.length === 0 && dampen.length === 0 && posEx.length === 0 && negEx.length === 0) ||
+    (!includeAxes && boost.length === 0 && dampen.length === 0 && posEx.length === 0 && negEx.length === 0 && evictPos.length === 0 && evictNeg.length === 0 && !hasArchivedVecs) ||
     !Array.isArray(items) ||
-    items.length === 0
+    (items.length === 0 && evictPos.length === 0 && evictNeg.length === 0)
   ) {
-    return { scores: {}, axisScores: {}, tasteScores: {} };
+    return { scores: {}, axisScores: {}, tasteScores: {}, archivedTaste: null, modelId: '' };
   }
   const payloadItems = items
     .filter((it) => it && it.id && (it.content_text || it.text || it._meta?.linkCard?.title || it._meta?.quotePost?.text))
@@ -2144,7 +2159,9 @@ export async function fetchSemanticFeedScores({
         .join(' ')
         .slice(0, 600),
     }));
-  if (payloadItems.length === 0) return { scores: {}, axisScores: {}, tasteScores: {} };
+  if (payloadItems.length === 0 && evictPos.length === 0 && evictNeg.length === 0) {
+    return { scores: {}, axisScores: {}, tasteScores: {}, archivedTaste: null, modelId: '' };
+  }
   const res = await requestSocialBridge(
     '/feed/semantic-score',
     {
@@ -2153,17 +2170,22 @@ export async function fetchSemanticFeedScores({
       dampenConcepts: dampen,
       positiveExamples: posEx,
       negativeExamples: negEx,
+      archivedTaste: archPayload,
+      evictedPositive: evictPos,
+      evictedNegative: evictNeg,
       includeAxes: Boolean(includeAxes),
     },
     { timeoutMs }
   );
   if (!res?.available) {
-    return { scores: {}, axisScores: {}, tasteScores: {} };
+    return { scores: {}, axisScores: {}, tasteScores: {}, archivedTaste: null, modelId: '' };
   }
   return {
     scores: typeof res.scores === 'object' && res.scores ? res.scores : {},
     axisScores: typeof res.axisScores === 'object' && res.axisScores ? res.axisScores : {},
     tasteScores: typeof res.tasteScores === 'object' && res.tasteScores ? res.tasteScores : {},
+    archivedTaste: res.archivedTaste && typeof res.archivedTaste === 'object' ? res.archivedTaste : null,
+    modelId: String(res.modelId || ''),
   };
 }
 

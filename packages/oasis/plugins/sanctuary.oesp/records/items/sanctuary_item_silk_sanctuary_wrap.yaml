@@ -4,13 +4,15 @@ editor_id: sanctuary:item_silk_sanctuary_wrap
 data:
   item_class: Armor
   mesh_archetype: silk_wrap_folded
+  apparel_slot: waist_wrap
   mesh_path: meshes/armor/silk_wrap_folded.glb
+  worn_mesh_path: meshes/armor/silk_sanctuary_wrap.glb
   dimensions_m:
   - 0.42
   - 0.09
   - 0.32
   scripts:
-  - id: core:wear_garment
+  - id: sanctuary:wear_garment
     params:
       id: toggle_silk_wrap
       prompt: Wear Silk Sanctuary Wrap
@@ -24,7 +26,8 @@ data:
         Bio: 120000
         HC: 60000
       pigment_rgb:
-      - 0.68
-      - 0.56
-      - 0.88
-      finish_roughness: 0.32
+      - 0.26
+      - 0.095
+      - 0.52
+      finish_roughness: 0.46
+      diffuse_map: textures/actors/visitor/silk_wrap_d.png

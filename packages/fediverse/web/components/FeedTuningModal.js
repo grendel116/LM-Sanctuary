@@ -575,10 +575,12 @@ export function openFeedTuningModal() {
     if (closed) return;
     const tuning = normalizeFeedTuning(feedStore.get().tuning);
     const st = feedStore.get();
-    const posCount = Array.isArray(st.tasteMemory?.positive) ? st.tasteMemory.positive.length : 0;
-    const negCount = Array.isArray(st.tasteMemory?.negative) ? st.tasteMemory.negative.length : 0;
+    const activePos = Array.isArray(st.tasteMemory?.positive) ? st.tasteMemory.positive.length : 0;
+    const activeNeg = Array.isArray(st.tasteMemory?.negative) ? st.tasteMemory.negative.length : 0;
+    const posCount = activePos + Number(st.tasteMemory?.archived?.posCount || 0);
+    const negCount = activeNeg + Number(st.tasteMemory?.archived?.negCount || 0);
     const authorCount = st.interactedAuthors ? Object.keys(st.interactedAuthors).length : 0;
-    const tasteModeLabel = Object.keys(st.tasteScores || {}).length > 0 ? 'semantic embeddings active' : 'local memory';
+    const tasteModeLabel = Object.keys(st.tasteScores || {}).length > 0 ? 'BGE semantic embeddings active' : 'local memory';
     tasteSummaryEl.textContent = `${posCount} liked / interested · ${negCount} not interested (${tasteModeLabel})`;
     clearTasteBtn.disabled = posCount === 0 && negCount === 0;
     resetBtn.disabled = isDefaultFeedTuning(tuning) && posCount === 0 && negCount === 0 && authorCount === 0;

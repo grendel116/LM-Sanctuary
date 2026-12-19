@@ -249,6 +249,18 @@ impl ApplicationHandler for OasisApp {
                         return;
                     }
                     sess.input.on_key(kc, down);
+                    if down && sess.input.take_pressed(GameAction::Quicksave) {
+                        if let Err(err) = sess.quicksave("quicksave") {
+                            eprintln!("[oasis-save] quicksave failed: {err}");
+                            sess.status_flash = Some((format!("Quicksave failed: {err}"), 2.2));
+                        }
+                    }
+                    if down && sess.input.take_pressed(GameAction::Quickload) {
+                        if let Err(err) = sess.quickload("quicksave") {
+                            eprintln!("[oasis-save] quickload failed: {err}");
+                            sess.status_flash = Some((format!("Quickload failed: {err}"), 2.2));
+                        }
+                    }
                     if down && sess.input.take_pressed(GameAction::Pause) {
                         if sess.input.cursor_locked {
                             sess.input.cursor_locked = false;

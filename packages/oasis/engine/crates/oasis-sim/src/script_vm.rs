@@ -202,6 +202,264 @@ impl ScriptContext {
         self.push_write("action_warm_hands", None, json!(true));
     }
 
+    fn to_vec3(value: &Dynamic) -> Result<[f64; 3], Box<EvalAltResult>> {
+        let j = Self::to_json(value)?;
+        let arr = j.as_array().ok_or_else(|| {
+            Box::new(EvalAltResult::ErrorRuntime(
+                "Expected [x, y, z] array".into(),
+                Position::NONE,
+            ))
+        })?;
+        if arr.len() < 3 {
+            return Err(Box::new(EvalAltResult::ErrorRuntime(
+                "Expected 3-element [x, y, z] array".into(),
+                Position::NONE,
+            )));
+        }
+        Ok([
+            arr[0].as_f64().unwrap_or(0.0),
+            arr[1].as_f64().unwrap_or(0.0),
+            arr[2].as_f64().unwrap_or(0.0),
+        ])
+    }
+
+    fn script_id(&mut self) -> String {
+        self.header.id.clone()
+    }
+
+    fn spawn(&mut self, base_editor_id: &str, pos: Dynamic, rot_deg: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let p = Self::to_vec3(&pos)?;
+        let r = Self::to_vec3(&rot_deg)?;
+        self.push_write(
+            "spawn_entity",
+            None,
+            json!({ "base": base_editor_id, "position": p, "rotation_deg": r }),
+        );
+        Ok(())
+    }
+
+    fn spawn_at(&mut self, base_editor_id: &str, pos: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let p = Self::to_vec3(&pos)?;
+        self.push_write(
+            "spawn_entity",
+            None,
+            json!({ "base": base_editor_id, "position": p, "rotation_deg": [0.0, 0.0, 0.0] }),
+        );
+        Ok(())
+    }
+
+    fn despawn(&mut self, ref_id: &str) {
+        self.push_write("despawn_entity", Some(ref_id.to_string()), json!(true));
+    }
+
+    fn teleport(&mut self, ref_id: &str, pos: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let p = Self::to_vec3(&pos)?;
+        self.push_write("teleport_entity", Some(ref_id.to_string()), json!(p));
+        Ok(())
+    }
+
+    fn find_refs(&mut self, center: Dynamic, radius_m: Dynamic) -> Result<rhai::Array, Box<EvalAltResult>> {
+        let c = Self::to_vec3(&center)?;
+        let r = Self::to_f64(&radius_m)?.max(0.0);
+        let r2 = r * r;
+        let mut hits: Vec<(f64, String)> = Vec::new();
+        if let Some(Value::Array(refs)) = self.snapshot.get(&("__refs".to_string(), None)) {
+            for item in refs {
+                let Some(rid) = item.get("ref_id").and_then(|v| v.as_str()) else { continue };
+                let Some(pos) = item.get("position").and_then(|v| v.as_array()) else { continue };
+                if pos.len() < 3 { continue; }
+                let dx = pos[0].as_f64().unwrap_or(0.0) - c[0];
+                let dy = pos[1].as_f64().unwrap_or(0.0) - c[1];
+                let dz = pos[2].as_f64().unwrap_or(0.0) - c[2];
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 <= r2 {
+                    hits.push((d2, rid.to_string()));
+                }
+            }
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(hits.into_iter().map(|(_, id)| Dynamic::from(id)).collect())
+    }
+
+    fn emit(&mut self, event_name: &str, payload: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let j = Self::to_json(&payload)?;
+        self.push_write("emit_event", Some(event_name.to_string()), j);
+        Ok(())
+    }
+
+    fn schedule_timer_with_params(
+        &mut self,
+        timer_id: &str,
+        delay_s: Dynamic,
+        script_id: &str,
+        fn_name: &str,
+        params: Dynamic,
+    ) -> Result<(), Box<EvalAltResult>> {
+        let delay = Self::to_f64(&delay_s)?.max(0.0);
+        let p = Self::to_json(&params)?;
+        self.push_write(
+            "schedule_timer",
+            Some(timer_id.to_string()),
+            json!({
+                "delay_s": delay,
+                "script_id": script_id,
+                "fn_name": fn_name,
+                "params": p
+            }),
+        );
+        Ok(())
+    }
+
+    fn schedule_timer(
+        &mut self,
+        timer_id: &str,
+        delay_s: Dynamic,
+        script_id: &str,
+        fn_name: &str,
+    ) -> Result<(), Box<EvalAltResult>> {
+        let delay = Self::to_f64(&delay_s)?.max(0.0);
+        self.push_write(
+            "schedule_timer",
+            Some(timer_id.to_string()),
+            json!({
+                "delay_s": delay,
+                "script_id": script_id,
+                "fn_name": fn_name,
+                "params": {}
+            }),
+        );
+        Ok(())
+    }
+
+    fn cancel_timer(&mut self, timer_id: &str) {
+        self.push_write("cancel_timer", Some(timer_id.to_string()), json!(true));
+    }
+
+    fn set_quest_stage(&mut self, quest_id: &str, stage: i64) {
+        self.push_write("quest_stage", Some(quest_id.to_string()), json!(stage));
+    }
+
+    fn get_quest_stage(&mut self, quest_id: &str) -> i64 {
+        self.snapshot
+            .get(&("quest_stage".to_string(), Some(quest_id.to_string())))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+    }
+
+    fn set_flag(&mut self, flag: &str, enabled: bool) {
+        self.push_write("world_flag", Some(flag.to_string()), json!(enabled));
+    }
+
+    fn has_flag(&mut self, flag: &str) -> bool {
+        self.snapshot
+            .get(&("world_flag".to_string(), Some(flag.to_string())))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn load_cell_at(
+        &mut self,
+        cell_id: &str,
+        spawn_pos: Dynamic,
+        yaw_deg: Dynamic,
+    ) -> Result<(), Box<EvalAltResult>> {
+        let p = Self::to_vec3(&spawn_pos)?;
+        let y = Self::to_f64(&yaw_deg)?;
+        self.push_write(
+            "load_cell",
+            Some(cell_id.to_string()),
+            json!({ "position": p, "yaw_deg": y }),
+        );
+        Ok(())
+    }
+
+    fn load_cell(&mut self, cell_id: &str) {
+        self.push_write("load_cell", Some(cell_id.to_string()), json!({}));
+    }
+
+    fn notify_for(&mut self, message: &str, duration_s: Dynamic) -> Result<(), Box<EvalAltResult>> {
+        let dur = Self::to_f64(&duration_s)?.max(0.1);
+        self.push_write("notify", None, json!({ "message": message, "duration_s": dur }));
+        Ok(())
+    }
+
+    fn notify(&mut self, message: &str) {
+        self.push_write("notify", None, json!({ "message": message, "duration_s": 2.2 }));
+    }
+
+    fn play_anim(&mut self, ref_id: &str, clip_name: &str) {
+        self.push_write("play_anim", Some(ref_id.to_string()), json!(clip_name));
+    }
+
+    fn set_light(&mut self, ref_id: &str, enabled: bool) {
+        self.push_write("light_enabled", Some(ref_id.to_string()), json!(enabled));
+    }
+
+    fn set_weather(&mut self, weather_id: &str) {
+        self.push_write("set_weather", None, json!(weather_id));
+    }
+
+    fn give_item(&mut self, target_ref: &str, item_id: &str, qty: i64) {
+        let count = qty.max(0) as u64;
+        self.push_write(
+            "give_item",
+            Some(target_ref.to_string()),
+            json!({ "item_id": item_id, "qty": count }),
+        );
+    }
+
+    fn take_item(&mut self, target_ref: &str, item_id: &str, qty: i64) {
+        let count = qty.max(0) as u64;
+        self.push_write(
+            "take_item",
+            Some(target_ref.to_string()),
+            json!({ "item_id": item_id, "qty": count }),
+        );
+    }
+
+    fn transfer_item(&mut self, from_ref: &str, to_ref: &str, item_id: &str, qty: i64) {
+        let count = qty.max(0) as u64;
+        self.push_write(
+            "transfer_item",
+            Some(from_ref.to_string()),
+            json!({ "to_ref": to_ref, "item_id": item_id, "qty": count }),
+        );
+    }
+
+    fn item_count(&mut self, target_ref: &str, item_id: &str) -> i64 {
+        self.snapshot
+            .get(&("item_count".to_string(), Some(format!("{target_ref}::{item_id}"))))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+    }
+
+    fn equip_apparel(&mut self, actor_ref: &str, item_id: &str) {
+        self.push_write(
+            "equip_apparel",
+            Some(actor_ref.to_string()),
+            json!({ "item_id": item_id }),
+        );
+    }
+
+    fn unequip_apparel(&mut self, actor_ref: &str, slot: &str) {
+        self.push_write(
+            "unequip_apparel",
+            Some(actor_ref.to_string()),
+            json!({ "slot": slot }),
+        );
+    }
+
+    fn wearing_apparel(&mut self, actor_ref: &str, slot: &str) -> String {
+        self.snapshot
+            .get(&(
+                "wearing_apparel".to_string(),
+                Some(format!("{actor_ref}::{slot}")),
+            ))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
     fn play_sfx(&mut self, sfx_id: &str) {
         self.push_write("play_sfx", None, json!(sfx_id));
     }
@@ -254,6 +512,37 @@ fn build_engine() -> Engine {
     engine.register_fn("restore_health", ScriptContext::restore_health);
     engine.register_fn("warm_hands", ScriptContext::warm_hands);
     engine.register_fn("play_sfx", ScriptContext::play_sfx);
+    // General-purpose engine protocol primitives
+    engine.register_fn("script_id", ScriptContext::script_id);
+    engine.register_fn("spawn_entity", ScriptContext::spawn);
+    engine.register_fn("spawn_entity", ScriptContext::spawn_at);
+    engine.register_fn("despawn_entity", ScriptContext::despawn);
+    engine.register_fn("despawn", ScriptContext::despawn);
+    engine.register_fn("teleport", ScriptContext::teleport);
+    engine.register_fn("set_pos", ScriptContext::teleport);
+    engine.register_fn("find_refs", ScriptContext::find_refs);
+    engine.register_fn("emit", ScriptContext::emit);
+    engine.register_fn("schedule_timer", ScriptContext::schedule_timer_with_params);
+    engine.register_fn("schedule_timer", ScriptContext::schedule_timer);
+    engine.register_fn("cancel_timer", ScriptContext::cancel_timer);
+    engine.register_fn("set_quest_stage", ScriptContext::set_quest_stage);
+    engine.register_fn("get_quest_stage", ScriptContext::get_quest_stage);
+    engine.register_fn("set_flag", ScriptContext::set_flag);
+    engine.register_fn("has_flag", ScriptContext::has_flag);
+    engine.register_fn("load_cell", ScriptContext::load_cell_at);
+    engine.register_fn("load_cell", ScriptContext::load_cell);
+    engine.register_fn("notify", ScriptContext::notify_for);
+    engine.register_fn("notify", ScriptContext::notify);
+    engine.register_fn("play_anim", ScriptContext::play_anim);
+    engine.register_fn("set_light", ScriptContext::set_light);
+    engine.register_fn("set_weather", ScriptContext::set_weather);
+    engine.register_fn("give_item", ScriptContext::give_item);
+    engine.register_fn("take_item", ScriptContext::take_item);
+    engine.register_fn("transfer_item", ScriptContext::transfer_item);
+    engine.register_fn("item_count", ScriptContext::item_count);
+    engine.register_fn("equip_apparel", ScriptContext::equip_apparel);
+    engine.register_fn("unequip_apparel", ScriptContext::unequip_apparel);
+    engine.register_fn("wearing_apparel", ScriptContext::wearing_apparel);
     engine
 }
 

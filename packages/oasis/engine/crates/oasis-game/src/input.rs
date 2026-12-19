@@ -29,11 +29,14 @@ pub enum GameAction {
     ToggleAlwaysRun,
     AutoMove,
     Groove,
+    Quicksave,
+    Quickload,
     Pause,
 }
 
 pub struct InputState {
     pub key_to_action: BTreeMap<KeyCode, GameAction>,
+    pub gamepad_bindings: BTreeMap<String, String>,
     pub held_actions: HashSet<GameAction>,
     pub pressed_actions: HashSet<GameAction>,
     pub held_keys: HashSet<KeyCode>,
@@ -83,6 +86,8 @@ fn parse_keycode(name: &str) -> Option<KeyCode> {
         "AltLeft" => Some(KeyCode::AltLeft),
         "ControlLeft" => Some(KeyCode::ControlLeft),
         "CapsLock" => Some(KeyCode::CapsLock),
+        "F5" => Some(KeyCode::F5),
+        "F9" => Some(KeyCode::F9),
         "Escape" => Some(KeyCode::Escape),
         _ => None,
     }
@@ -117,6 +122,8 @@ impl InputState {
             ("toggle_always_run", KeyCode::ControlLeft, GameAction::ToggleAlwaysRun),
             ("auto_move", KeyCode::CapsLock, GameAction::AutoMove),
             ("groove", KeyCode::KeyG, GameAction::Groove),
+            ("quicksave", KeyCode::F5, GameAction::Quicksave),
+            ("quickload", KeyCode::F9, GameAction::Quickload),
             ("pause", KeyCode::Escape, GameAction::Pause),
         ];
 
@@ -130,6 +137,7 @@ impl InputState {
 
         Self {
             key_to_action: map,
+            gamepad_bindings: scheme.map(|s| s.gamepad.clone()).unwrap_or_default(),
             held_actions: HashSet::new(),
             pressed_actions: HashSet::new(),
             held_keys: HashSet::new(),

@@ -69,6 +69,7 @@ def start_llm(model_key: Optional[str] = None, timeout: float = 120.0, _cancelle
         if _cancelled is not None and _cancelled.is_set():
             return False
         from sanctuary.runners import local_server
+        model_key = local_server.effective_model(model_key)
         if _current_mode == "LLM" and local_server.is_model_loaded(model_key):
             return True
 

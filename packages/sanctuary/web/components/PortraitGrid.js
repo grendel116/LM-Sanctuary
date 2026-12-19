@@ -3,6 +3,7 @@ import {
   cropProfilePicture,
   deleteSanctuaryImage,
   fetchGenerations,
+  fetchImagePrompt,
   generatePortraitStream,
   listProgramImages,
   regenerateImage,
@@ -21,7 +22,19 @@ import {
   createClassicModalDialog,
   showAlert,
   showConfirm,
+  showTextareaPrompt,
 } from '#shell/components/SanctuaryDialog.js';
+
+/** Let the user edit the image prompt, then run `regen(prompt)`; cancelling aborts. */
+function promptThenRegenerate(prompt, regen) {
+  showTextareaPrompt('Edit Image Prompt', 'Edit the prompt below before regenerating:', String(prompt || '').trim(), async (edited) => {
+    try {
+      await regen(String(edited ?? '').trim());
+    } catch (err) {
+      showAlert('Regenerate Failed', String(err?.message || err || 'Could not regenerate image.'));
+    }
+  });
+}
 
 export const MAX_IMAGES_PER_ROW = 2;
 
@@ -137,6 +150,17 @@ export function updatePortraitGridToolbar(gridEl, ctx = {}) {
     btn.className = 'portrait-batch-reroll-btn portrait-reroll-missing-btn';
     btn.innerHTML = `${REGEN_SVG}<span>Regenerate</span>`;
     btn.addEventListener('click', async () => {
+      // The prompt lives in the sidecar JSON next to the image file.
+      const card = gridEl.querySelector('.message-image-container');
+      let sidecarPrompt = '';
+      try {
+        const res = await fetchImagePrompt(stripNodeBase(card?.dataset.mediaUrl || ''), card?.dataset.speakerId || '');
+        sidecarPrompt = res?.prompt || '';
+      } catch (err) {
+        showAlert('Prompt Unavailable', String(err?.message || err || 'Could not read the image prompt.'));
+        return;
+      }
+      promptThenRegenerate(sidecarPrompt, async (editedPrompt) => {
       btn.disabled = true;
       btn.classList.add('is-loading');
       btn.setAttribute('aria-busy', 'true');
@@ -144,7 +168,7 @@ export function updatePortraitGridToolbar(gridEl, ctx = {}) {
         await regenerateImage({
           session_id: ctx.sessionId || 'default',
           msg_id: gridEl.dataset.msgId,
-          prompt: gridEl.dataset.prompt || '',
+          prompt: editedPrompt,
         });
         await ctx.onRefreshHistory?.();
       } finally {
@@ -152,6 +176,7 @@ export function updatePortraitGridToolbar(gridEl, ctx = {}) {
         btn.classList.remove('is-loading');
         btn.removeAttribute('aria-busy');
       }
+      });
     });
     toolbar.appendChild(btn);
     gridEl.parentElement?.appendChild(toolbar);

@@ -26,6 +26,18 @@ struct IntentReq {
     intent: ActorIntent,
 }
 
+#[derive(Deserialize)]
+struct SaveSlotReq {
+    slot: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TransitionCellReq {
+    cell_id: String,
+    spawn_pos: Option<[f32; 3]>,
+    yaw_deg: Option<f32>,
+}
+
 fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     let header = Header::from_bytes("Content-Type", "application/json").unwrap();
     Response::from_string(body)
@@ -33,7 +45,7 @@ fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>
         .with_header(header)
 }
 
-fn serve_daemon(opak_path: PathBuf, cell_id: String, _state_dir: PathBuf, port: u16) {
+fn serve_daemon(opak_path: PathBuf, cell_id: String, state_dir: PathBuf, port: u16) {
     let archive = OpakArchive::open_mmap(&opak_path).unwrap_or_else(|e| {
         eprintln!("{e}");
         process::exit(1);
@@ -146,6 +158,76 @@ fn serve_daemon(opak_path: PathBuf, cell_id: String, _state_dir: PathBuf, port: 
                         json_response(200, serde_json::to_string(&snap).unwrap())
                     }
                     Err(e) => json_response(500, serde_json::json!({ "error": e }).to_string()),
+                }
+            }
+            (Method::Post, "/sim/save") => {
+                let slot = serde_json::from_str::<SaveSlotReq>(&body_str)
+                    .ok()
+                    .and_then(|r| r.slot)
+                    .unwrap_or_else(|| "quicksave".to_string());
+                let safe_slot: String = slot
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                let save_path = state_dir.join("saves").join(format!(
+                    "{}.osav",
+                    if safe_slot.is_empty() { "quicksave" } else { &safe_slot }
+                ));
+                let w = shared.lock().unwrap();
+                let delta = w.capture_save_delta();
+                match delta.save_to_path(&save_path) {
+                    Ok(()) => json_response(
+                        200,
+                        serde_json::json!({ "ok": true, "path": save_path.display().to_string(), "tick": delta.tick, "cell_id": delta.cell_id }).to_string(),
+                    ),
+                    Err(e) => json_response(500, serde_json::json!({ "error": e }).to_string()),
+                }
+            }
+            (Method::Post, "/sim/load") => {
+                let slot = serde_json::from_str::<SaveSlotReq>(&body_str)
+                    .ok()
+                    .and_then(|r| r.slot)
+                    .unwrap_or_else(|| "quicksave".to_string());
+                let safe_slot: String = slot
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                let save_path = state_dir.join("saves").join(format!(
+                    "{}.osav",
+                    if safe_slot.is_empty() { "quicksave" } else { &safe_slot }
+                ));
+                match oasis_core::save::SaveDelta::load_from_path(&save_path) {
+                    Ok(delta) => {
+                        let mut w = shared.lock().unwrap();
+                        let res = if w.cell.cell_editor_id != delta.cell_id {
+                            OpakArchive::open_mmap(&opak_path).and_then(|arch| {
+                                w.transition_to_cell(&arch, &delta.cell_id, None, None)?;
+                                w.apply_save_delta(&delta)
+                            })
+                        } else {
+                            w.apply_save_delta(&delta)
+                        };
+                        match res {
+                            Ok(()) => json_response(200, serde_json::to_string(&w.snapshot()).unwrap()),
+                            Err(e) => json_response(500, serde_json::json!({ "error": e }).to_string()),
+                        }
+                    }
+                    Err(e) => json_response(404, serde_json::json!({ "error": e }).to_string()),
+                }
+            }
+            (Method::Post, "/sim/transition_cell") => {
+                match serde_json::from_str::<TransitionCellReq>(&body_str) {
+                    Ok(treq) => match OpakArchive::open_mmap(&opak_path) {
+                        Ok(arch) => {
+                            let mut w = shared.lock().unwrap();
+                            match w.transition_to_cell(&arch, &treq.cell_id, treq.spawn_pos, treq.yaw_deg) {
+                                Ok(()) => json_response(200, serde_json::to_string(&w.snapshot()).unwrap()),
+                                Err(e) => json_response(400, serde_json::json!({ "error": e }).to_string()),
+                            }
+                        }
+                        Err(e) => json_response(500, serde_json::json!({ "error": e }).to_string()),
+                    },
+                    Err(e) => json_response(400, serde_json::json!({ "error": e.to_string() }).to_string()),
                 }
             }
             (Method::Post, "/actor/intent") => {

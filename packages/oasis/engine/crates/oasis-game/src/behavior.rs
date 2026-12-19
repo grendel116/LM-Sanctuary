@@ -2120,7 +2120,10 @@ fn execute_package_procedure(
                                 .iter()
                                 .find(|e| {
                                     e.ref_id == h_ref
-                                        && e.scripts.iter().any(|s| s.id == "core:warm_hands")
+                                        && e.scripts.iter().any(|s| {
+                                            s.params.contains_key("heat_gain_k_per_s")
+                                                || s.id.ends_with(":warm_hands")
+                                        })
                                 })
                                 .map(|e| e.position)
                             {
@@ -2144,7 +2147,10 @@ fn execute_package_procedure(
                             ) {
                                 let is_warm_fixture = world.entities.iter().any(|e| {
                                     e.ref_id == host_ref
-                                        && e.scripts.iter().any(|s| s.id == "core:warm_hands")
+                                        && e.scripts.iter().any(|s| {
+                                            s.params.contains_key("heat_gain_k_per_s")
+                                                || s.id.ends_with(":warm_hands")
+                                        })
                                 }) && find_nearest_heat_light(&world.lights, target, 1.25).is_some();
                                 if is_warm_fixture {
                                     let _ = world.apply_intent(

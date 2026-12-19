@@ -1234,7 +1234,12 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
     assert "locked outside an active coding session" in locked_err
 
     # 2. Encrypted Archive coding note recall when start_coding begins + VaultLockedError enforcement
-    note = journals_mod.add_coding_note("oasis, E_DANGLING_REF", "Check tombstones in sanctuary.oesp/records/deleted/", program_id="sebile")
+    note = journals_mod.add_coding_note(
+        "oasis, E_DANGLING_REF",
+        "Check tombstones in sanctuary.oesp/records/deleted/",
+        program_id="sebile",
+        session_id="sess_coding_gate",
+    )
     assert note["id"]
     out_start = json.loads(execute_tool("start_coding", {"goal": "Fix oasis E_DANGLING_REF compaction"}, ctx, allowed_tools=["*"]))
     assert out_start["ok"] is True
@@ -1274,7 +1279,7 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
         except VaultLockedError:
             pass
 
-    assert journals_mod.delete_coding_note(note["id"], program_id="sebile") is True
+    assert journals_mod.delete_coding_note(note["id"], program_id="sebile", session_id="sess_coding_gate") is True
 
     # 3. end_coding (and exit_coding alias) relocks coding tools
     out_end = json.loads(execute_tool("end_coding", {"summary": "All done"}, ctx, allowed_tools=["*"]))
@@ -1483,8 +1488,9 @@ def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
         for m in seen_reqs[-1]["messages"]:
             assert forbidden not in str(m.get("content") or "")
 
-    notes = journals_mod.get_coding_notes("sebile")
+    notes = journals_mod.get_coding_notes("sebile", session_id="sess_suppress")
     assert any("DIARY_RECORDED_FACT: X = 1" in n["content"] for n in notes)
+    assert journals_mod.get_coding_notes("sebile", session_id="other_session") == []
 
     assert log_path.is_file()
     logged = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]

@@ -15,19 +15,23 @@ data:
         Fe: 12000000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.24
-      - 0.21
-      - 0.2
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.42
+      diffuse_map: textures/furniture/ember_brazier_d.png
+      emissive_map: textures/furniture/ember_brazier_e.png
     embers:
       material_mg:
         C: 3500000
         S: 120000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.92
-      - 0.34
-      - 0.08
+      - 1.0
+      - 1.0
+      - 1.0
+      diffuse_map: textures/furniture/ember_brazier_d.png
+      emissive_map: textures/furniture/ember_brazier_e.png
   activators: []
   lights: []
   particles:
@@ -69,7 +73,7 @@ data:
   collision_flags: 0
   colliders: []
   scripts:
-  - id: core:toggle_brazier
+  - id: sanctuary:toggle_brazier
     params:
       id: brazier_toggle
       offset:
@@ -84,7 +88,7 @@ data:
       - flame_front
       - flame_back
       target_light_ref_id: ""
-  - id: core:warm_hands
+  - id: sanctuary:warm_hands
     params:
       radius_m: 1.25
       heat_gain_k_per_s: 0.35

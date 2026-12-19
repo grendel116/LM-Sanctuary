@@ -4,8 +4,10 @@ struct FrameUniforms {
   ambient_top: vec4<f32>,    // rgb, w = exposure
   ambient_bottom: vec4<f32>, // rgb, w = light_count
   accent_rgb: vec4<f32>,     // rgb, w = ab_bypass
-  fx_flags: vec4<f32>,       // x = detail_str, y = wetness_on, z = heat_haze_on, w = capsule_count
-  fog_params: vec4<f32>,     // rgb = fog_color, w = fog_density
+  fx_flags: vec4<f32>,          // x = detail_str, y = wetness_on, z = heat_haze_on, w = capsule_count
+  fog_params: vec4<f32>,        // rgb = fog_color, w = fog_density
+  toon_water_params: vec4<f32>, // x = stylized_toon_on, y = pool_surface_y, z = rim_strength, w = water_caustic_strength
+  pool_bounds_xz: vec4<f32>,    // x = min_x, y = min_z, z = max_x, w = max_z
 };
 
 struct InstanceData {
@@ -293,9 +295,41 @@ fn water_caustics(xz: vec2<f32>, t: f32) -> f32 {
   return net;
 }
 
+fn voronoi_edge(p: vec2<f32>) -> f32 {
+  let g = floor(p);
+  let f = fract(p);
+  var d1 = 8.0;
+  var d2 = 8.0;
+  for (var j = -1; j <= 1; j = j + 1) {
+    for (var i = -1; i <= 1; i = i + 1) {
+      let off = vec2<f32>(f32(i), f32(j));
+      let cell = g + off;
+      let jitter = vec2<f32>(hash21(cell), hash21(cell + vec2<f32>(19.31, 47.17))) * 0.82 + 0.09;
+      let r = off + jitter - f;
+      let d = dot(r, r);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+  }
+  return clamp(1.0 - (sqrt(d2) - sqrt(d1)) * 1.65, 0.0, 1.0);
+}
+
+fn stylized_water_caustics(xz: vec2<f32>, t: f32) -> f32 {
+  let v1 = voronoi_edge(xz * 1.65 + vec2<f32>(t * 0.21, -t * 0.16));
+  let v2 = voronoi_edge(xz * 2.35 + vec2<f32>(-t * 0.18, t * 0.23));
+  let combined = max(v1, v2 * 0.88);
+  return smoothstep(0.62, 0.70, combined) * 0.62 + smoothstep(0.80, 0.86, combined) * 0.55;
+}
+
 fn fs_shade(in: VsOut) -> vec4<f32> {
+  let n_curv = clamp(length(fwidth(in.world_norm)) * 2.4, 0.0, 1.0);
   let inst = instances[in.inst_idx];
   let bypass = frame.accent_rgb.w > 0.5;
+  let stylized_toon = !bypass && frame.toon_water_params.x > 0.5;
   let time_s = frame.camera_pos.w;
 
   let organic_r = inst.elem_ratios.x;
@@ -462,7 +496,45 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
       spec += vec3<f32>(glint_base * pow(ndoth, 8.0));
     }
 
-    if (!bypass && inst.skin_meta.x > 1.5) {
+    if (stylized_toon) {
+      let base_rad = light.color_intensity.rgb * light.color_intensity.w * atten;
+      let vis = shadow_vis * cap_vis;
+      let lit_raw = ndotl_signed * mix(0.28, 1.0, vis) - (1.0 - vis) * 0.36;
+      let toon_ramp = smoothstep(0.04, 0.24, lit_raw);
+      let shadow_tint = vec3<f32>(0.16, 0.20, 0.36);
+      let ramp_rgb = mix(shadow_tint * 0.65, vec3<f32>(1.05), toon_ramp);
+
+      let spec_thresh = mix(0.97, 0.74, clamp(1.0 - rough_eff, 0.0, 1.0));
+      let spec_band = smoothstep(spec_thresh - 0.045, spec_thresh + 0.045, ndoth) * toon_ramp;
+      var toon_spec = mix(f0, vec3<f32>(1.0), 0.35) * spec_band * mix(0.08, 0.42, 1.0 - rough_eff);
+      if (glint_base > 0.0) {
+        toon_spec += vec3<f32>(glint_base * smoothstep(0.82, 0.94, ndoth) * toon_ramp);
+      }
+
+      if (inst.skin_meta.x > 1.5) {
+        let t_hair = normalize(in.world_tangent.xyz);
+        let th1 = dot(normalize(t_hair + N * -0.09), H);
+        let sin1 = sqrt(max(1.0 - th1 * th1, 0.0));
+        let hair_band = smoothstep(0.88, 0.96, sin1) * toon_ramp * 0.32;
+        let root_tip = mix(0.82, 1.06, clamp(in.uv.x, 0.0, 1.0));
+        direct += ((albedo * root_tip * ramp_rgb) / 3.14159265 + mix(albedo * 1.35, vec3<f32>(1.0), 0.35) * hair_band) * base_rad;
+      } else if (organic_r > 0.1 || subsurface > 0.08) {
+        let sss_str = clamp(max(subsurface, organic_r * 0.75), 0.0, 1.0);
+        let terminator = exp(-pow((lit_raw - 0.08) * 4.0, 2.0));
+        let curv_blush = n_curv * 0.42 * smoothstep(-0.28, 0.35, lit_raw);
+        let blush = vec3<f32>(0.96, 0.34, 0.26) * clamp(terminator * 0.85 + curv_blush, 0.0, 1.0) * sss_str * 0.62;
+        direct += (k_d * (albedo / 3.14159265) * (ramp_rgb + blush) + toon_spec * 0.65) * base_rad;
+      } else if (inst.extra_flags.w > 0.5) {
+        let back_trans = smoothstep(-0.15, 0.45, dot(-N, L)) * vis * 0.55;
+        let pink_vein = mix(vec3<f32>(1.0, 0.42, 0.78), frame.accent_rgb.rgb, 0.38);
+        direct += ((albedo * ramp_rgb + pink_vein * back_trans) / 3.14159265 + toon_spec * 0.5) * base_rad;
+      } else if (fiber_r > 0.35) {
+        let cloth_rim = smoothstep(0.52, 0.84, 1.0 - ndotv) * albedo * 0.22 * fiber_r;
+        direct += (k_d * (albedo / 3.14159265) * ramp_rgb + cloth_rim * toon_ramp + toon_spec * 0.45) * base_rad;
+      } else {
+        direct += (k_d * (albedo / 3.14159265) * ramp_rgb + toon_spec) * base_rad;
+      }
+    } else if (!bypass && inst.skin_meta.x > 1.5) {
       let t_hair = normalize(in.world_tangent.xyz);
       let t1 = normalize(t_hair + N * -0.09);
       let t2 = normalize(t_hair + N * 0.14);
@@ -505,44 +577,112 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
   let dial_ambient = mix(frame.ambient_bottom.rgb, frame.ambient_top.rgb, hemi) * ao;
   var color = albedo * dial_ambient + direct;
 
-  if (!bypass && organic_r > 0.1) {
+  if (stylized_toon) {
+    let rim_fres = smoothstep(0.64, 0.82, 1.0 - ndotv);
+    let rim_light = mix(dial_ambient * 3.2 + vec3<f32>(0.08, 0.14, 0.22), light_sum * 0.38, 0.72);
+    color += mix(rim_light, rim_light * mix(vec3<f32>(1.0), albedo, 0.35), 0.5) * rim_fres * frame.toon_water_params.z * mix(0.65, 1.15, organic_r);
+  } else if (!bypass && organic_r > 0.1) {
     let rim = pow(1.0 - ndotv, 3.5) * 0.18 * organic_r;
     color += light_sum * rim * 0.22;
   }
 
   if (!bypass && (fluid_r > 0.5 || inst.extra_flags.z > 0.5)) {
-    let caustics = water_caustics(in.world_pos.xz, time_s);
-    let edge_d = max(abs(in.local_pos.x), abs(in.local_pos.z));
-    let depth_col = mix(vec3<f32>(0.10, 0.45, 0.92), vec3<f32>(0.04, 0.14, 0.52), clamp(1.0 - edge_d * 1.4, 0.0, 1.0));
-    let rim_ring = smoothstep(0.42, 0.495, edge_d);
-    let fres = pow(1.0 - ndotv, 4.0);
-    var cap_ripple = 0.0;
-    let cap_count = min(u32(frame.fx_flags.w), 64u);
-    for (var ci = 0u; ci < cap_count; ci = ci + 1u) {
-      let cap = capsules[ci];
-      if (cap.p0_r.y < 0.5) {
-        let d_xz = length(in.world_pos.xz - cap.p0_r.xz);
-        let ring = sin(d_xz * 26.0 - time_s * 5.0) * 0.5 + 0.5;
-        cap_ripple = max(cap_ripple, ring * smoothstep(0.75, 0.15, d_xz));
+    if (stylized_toon) {
+      let caustics = stylized_water_caustics(in.world_pos.xz, time_s) * frame.toon_water_params.w;
+      let edge_d = max(abs(in.local_pos.x), abs(in.local_pos.z));
+      let shallow = clamp(edge_d * 1.65, 0.0, 1.0);
+      let depth_col = mix(vec3<f32>(0.03, 0.42, 0.68), vec3<f32>(0.10, 0.74, 0.86), shallow);
+      let rim_ring = smoothstep(0.435, 0.485, edge_d);
+      let fres = smoothstep(0.35, 0.88, 1.0 - ndotv);
+      let surf_y = frame.toon_water_params.y;
+      var cap_ripple = 0.0;
+      let cap_count = min(u32(frame.fx_flags.w), 64u);
+      for (var ci = 0u; ci < cap_count; ci = ci + 1u) {
+        let cap = capsules[ci];
+        let p0 = cap.p0_r.xyz;
+        let p1 = cap.p1_owner.xyz;
+        let cr = cap.p0_r.w;
+        if (min(p0.y, p1.y) - cr <= surf_y && max(p0.y, p1.y) + cr >= surf_y) {
+          let dy = p1.y - p0.y;
+          let t_hit = select(0.5, clamp((surf_y - p0.y) / dy, 0.0, 1.0), abs(dy) > 0.001);
+          let hit_xz = mix(p0.xz, p1.xz, t_hit);
+          let d_xz = length(in.world_pos.xz - hit_xz);
+          let env = smoothstep(1.05, cr * 0.55, d_xz) * smoothstep(cr * 0.25, cr * 0.85, d_xz);
+          let ring = smoothstep(0.28, 0.52, sin((d_xz - cr * 0.5) * 28.0 - time_s * 4.8));
+          let collar = smoothstep(cr * 1.45, cr * 0.75, d_xz);
+          cap_ripple = max(cap_ripple, ring * env * 0.88 + collar * 0.72);
+        }
       }
+      color = color * 0.30 + depth_col * 0.68 + vec3<f32>(0.36, 0.96, 1.0) * (caustics * 0.62 + fres * 0.26) + vec3<f32>(0.76, 0.99, 1.0) * (rim_ring * 0.52 + cap_ripple * 0.72);
+      alpha = clamp(0.64 + fres * 0.20 + rim_ring * 0.22 + cap_ripple * 0.24, 0.0, 0.96);
+    } else {
+      let caustics = water_caustics(in.world_pos.xz, time_s);
+      let edge_d = max(abs(in.local_pos.x), abs(in.local_pos.z));
+      let depth_col = mix(vec3<f32>(0.10, 0.45, 0.92), vec3<f32>(0.04, 0.14, 0.52), clamp(1.0 - edge_d * 1.4, 0.0, 1.0));
+      let rim_ring = smoothstep(0.42, 0.495, edge_d);
+      let fres = pow(1.0 - ndotv, 4.0);
+      var cap_ripple = 0.0;
+      let cap_count = min(u32(frame.fx_flags.w), 64u);
+      for (var ci = 0u; ci < cap_count; ci = ci + 1u) {
+        let cap = capsules[ci];
+        if (cap.p0_r.y < 0.5) {
+          let d_xz = length(in.world_pos.xz - cap.p0_r.xz);
+          let ring = sin(d_xz * 26.0 - time_s * 5.0) * 0.5 + 0.5;
+          cap_ripple = max(cap_ripple, ring * smoothstep(0.75, 0.15, d_xz));
+        }
+      }
+      color = color * 0.45 + depth_col * (0.55 + caustics * 0.85) + vec3<f32>(0.45, 0.78, 1.0) * (rim_ring * 0.45 + cap_ripple * 0.5 + fres * 0.4);
+      alpha = clamp(0.68 + fres * 0.22 + rim_ring * 0.2, 0.0, 0.96);
     }
-    color = color * 0.45 + depth_col * (0.55 + caustics * 0.85) + vec3<f32>(0.45, 0.78, 1.0) * (rim_ring * 0.45 + cap_ripple * 0.5 + fres * 0.4);
-    alpha = clamp(0.68 + fres * 0.22 + rim_ring * 0.2, 0.0, 0.96);
   } else if (!bypass && inst.extra_flags.w > 0.5) {
     let u_wing = clamp(abs(in.local_pos.x) * 1.45, 0.0, 1.0);
     let v_wing = clamp((in.local_pos.y - 0.85) * 1.6, 0.0, 1.0);
     let vein = pow(abs(sin(u_wing * 14.0 + sin(v_wing * 9.0) * 1.5)), 8.0) * 0.55
              + pow(abs(sin(v_wing * 18.0 - u_wing * 6.0)), 10.0) * 0.45;
     let fres = pow(1.0 - ndotv, 2.6);
-    let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.6 + u_wing * 0.7) + vec3<f32>(0.0, 2.1, 4.2));
-    let mem_col = mix(albedo, mix(vec3<f32>(0.76, 0.52, 0.98), film, 0.32), clamp(vein + fres * 0.45, 0.0, 1.0));
-    let glow = clamp(exotic_flux, 0.0, 1.35) * (0.12 + 0.22 * vein + 0.14 * fres);
-    color = color * 0.78 + mem_col * (0.14 + glow + fres * 0.18);
-    alpha = clamp(0.32 + vein * 0.36 + fres * 0.24, 0.0, 0.88);
+    if (stylized_toon) {
+      let pink_accent = mix(vec3<f32>(1.0, 0.42, 0.78), frame.accent_rgb.rgb, 0.42);
+      let vein_cel = smoothstep(0.06, 0.38, vein);
+      let irid = mix(vec3<f32>(0.58, 0.28, 0.96), vec3<f32>(0.20, 0.90, 0.98), clamp(1.0 - ndotv, 0.0, 1.0));
+      let mem_col = mix(mix(albedo, pink_accent, 0.52), mix(pink_accent, irid, 0.35), clamp(vein_cel + fres * 0.5, 0.0, 1.0));
+      let glow = (0.22 + clamp(exotic_flux, 0.0, 1.35)) * (0.18 + 0.36 * vein_cel + 0.24 * fres);
+      color = color * 0.68 + mem_col * (0.22 + glow + fres * 0.24);
+      alpha = clamp(0.36 + vein_cel * 0.40 + fres * 0.24, 0.0, 0.90);
+    } else {
+      let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.6 + u_wing * 0.7) + vec3<f32>(0.0, 2.1, 4.2));
+      let mem_col = mix(albedo, mix(vec3<f32>(0.76, 0.52, 0.98), film, 0.32), clamp(vein + fres * 0.45, 0.0, 1.0));
+      let glow = clamp(exotic_flux, 0.0, 1.35) * (0.12 + 0.22 * vein + 0.14 * fres);
+      color = color * 0.78 + mem_col * (0.14 + glow + fres * 0.18);
+      alpha = clamp(0.32 + vein * 0.36 + fres * 0.24, 0.0, 0.88);
+    }
+  } else if (stylized_toon && inst.extra_flags.x > 0.01) {
+    let tf_fres = pow(1.0 - ndotv, 1.8);
+    let shift = clamp(tf_fres * 1.15 + 0.12 * sin(time_s * 1.1 + in.world_pos.y * 2.2), 0.0, 1.0);
+    let violet_cyan = mix(vec3<f32>(0.56, 0.26, 0.96), vec3<f32>(0.16, 0.90, 0.98), shift);
+    let incident = clamp(dial_ambient * 1.8 + light_sum * 0.50, vec3<f32>(0.08), vec3<f32>(1.35));
+    color += violet_cyan * incident * inst.extra_flags.x * (0.20 + 0.38 * tf_fres);
   } else if (!bypass && inst.extra_flags.x > 0.02) {
     let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.4 + time_s * 0.2) + vec3<f32>(0.0, 2.1, 4.2));
     let incident = clamp(dial_ambient + light_sum * 0.45, vec3<f32>(0.02), vec3<f32>(1.2));
     color += film * incident * inst.extra_flags.x * 0.18 * (1.0 - ndotv);
+  }
+
+  if (stylized_toon && inst.extra_flags.z <= 0.5 && fluid_r <= 0.5) {
+    let pool_surf_y = frame.toon_water_params.y;
+    if (in.world_pos.y < pool_surf_y
+        && in.world_pos.x >= frame.pool_bounds_xz.x && in.world_pos.x <= frame.pool_bounds_xz.z
+        && in.world_pos.z >= frame.pool_bounds_xz.y && in.world_pos.z <= frame.pool_bounds_xz.w) {
+      let depth_sub = clamp((pool_surf_y - in.world_pos.y) * 2.4, 0.0, 1.0);
+      let margin = min(
+        min(in.world_pos.x - frame.pool_bounds_xz.x, frame.pool_bounds_xz.z - in.world_pos.x),
+        min(in.world_pos.z - frame.pool_bounds_xz.y, frame.pool_bounds_xz.w - in.world_pos.z),
+      );
+      let edge_fade = smoothstep(0.0, 0.22, margin);
+      let sub_c = stylized_water_caustics(in.world_pos.xz * 1.1 + N.xz * 0.14, time_s);
+      let up_w = clamp(N.y * 0.45 + 0.65, 0.2, 1.0);
+      color = mix(color, color * vec3<f32>(0.76, 0.94, 1.04), depth_sub * 0.42 * edge_fade);
+      color += vec3<f32>(0.16, 0.82, 0.98) * sub_c * depth_sub * edge_fade * up_w * frame.toon_water_params.w * 0.36;
+    }
   }
 
   if (!bypass) {

@@ -485,7 +485,7 @@ def get_program_journals():
         program_id = request.args.get('program_id') or get_active_program()
         session_id = request.args.get('session_id', 'default')
         entries = get_journal_entries(program_id)
-        coding_notes = get_coding_notes(program_id)
+        coding_notes = get_coding_notes(program_id, session_id=session_id)
         
         # Load memory metadata for the requested program and session
         safe_session_id = "".join(c for c in session_id if c.isalnum() or c in "-_")
@@ -531,11 +531,12 @@ def delete_program_journals():
         data = request.get_json(silent=True) or {}
         entry_id = data.get('id')
         program_id = data.get('program_id') or get_active_program()
+        session_id = data.get('session_id') or 'default'
         
         if not entry_id:
             return jsonify({'error': 'Missing entry id'}), 400
             
-        success = delete_journal_entry(entry_id, program_id) or delete_coding_note(entry_id, program_id)
+        success = delete_journal_entry(entry_id, program_id) or delete_coding_note(entry_id, program_id, session_id=session_id)
         if success:
             return jsonify({'status': 'success'})
         else:

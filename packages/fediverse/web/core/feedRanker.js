@@ -199,8 +199,8 @@ const BOT_HANDLE_LOCAL_RE = /(?:^|[_.-])(?:rss|newsbot|feedbot|autobot|mirrorbot
 const SYNDICATION_NAME_RE = /\b(?:federated\s+reader|rss\s*(?:feed|bot|reader|bridge)|feed\s*(?:bot|reader)|news\s*(?:bot|wire|feed)|auto\s*post(?:er)?|mirror\s*bot|syndicat(?:or|ion))\b/i;
 const NEWS_WIRE_TEXT_RE = /#(?:news|breaking|breakingnews|worldnews|ukrainewar|politics)\b|\b(?:breaking:|wire\s+report)\b/i;
 
-/** Discovery posts whose semantic taste score is at or below this are hidden (strong "Not Interested" match). */
-export const TASTE_HIDE_THRESHOLD = -0.4;
+/** Discovery posts whose semantic/learned taste score is at or below this are aggressively hidden ("Not Interested" match). */
+export const TASTE_HIDE_THRESHOLD = -0.22;
 
 export const DEFAULT_RANKING_MANIFEST = Object.freeze({
   version: 1,
@@ -218,7 +218,7 @@ export const DEFAULT_RANKING_MANIFEST = Object.freeze({
     textOnlyFeedBonus: 1.2,
     maxPositiveAuthorAffinity: 1.35,
     maxNegativeAuthorAffinity: 2.8,
-    tasteScoreWeight: 2.6,
+    tasteScoreWeight: 4.5,
     velocityWeight: 0.45,
     diversityPriorAuthorPenalty: 1.45,
     diversityConsecutivePenalty: 1.25,
@@ -582,22 +582,38 @@ function tokenizeWords(text) {
     .filter((w) => w.length >= 2);
 }
 
+export function extractTasteTokens(text) {
+  const seen = new Set();
+  for (const tok of tokenizeWords(text)) {
+    if (tok.length < 4 || /^\d+$/.test(tok) || TASTE_STOPWORDS.has(tok)) continue;
+    seen.add(tok);
+  }
+  return [...seen];
+}
+
 function buildTasteTokenWeights(tasteMemory) {
   const weights = new Map();
+  const archivedTokens = tasteMemory?.archived?.tokenWeights;
+  if (archivedTokens && typeof archivedTokens === 'object') {
+    for (const [tok, rawVal] of Object.entries(archivedTokens)) {
+      const val = Number(rawVal);
+      if (tok && Number.isFinite(val) && val !== 0) {
+        weights.set(tok, val);
+      }
+    }
+  }
   const addExamples = (examples, sign) => {
     for (const entry of Array.isArray(examples) ? examples : []) {
       const txt = typeof entry === 'string' ? entry : entry?.text || '';
       const rawW = typeof entry === 'object' ? Number(entry?.weight ?? 1) : 1;
       const w = Math.max(0.1, Math.min(5, Number.isFinite(rawW) ? rawW : 1));
-      const seen = new Set(tokenizeWords(txt));
-      for (const tok of seen) {
-        if (tok.length < 4 || /^\d+$/.test(tok) || TASTE_STOPWORDS.has(tok)) continue;
+      for (const tok of extractTasteTokens(txt)) {
         weights.set(tok, (weights.get(tok) || 0) + sign * w);
       }
     }
   };
   addExamples(tasteMemory?.positive, 1);
-  addExamples(tasteMemory?.negative, -0.9);
+  addExamples(tasteMemory?.negative, -1.15);
   return weights;
 }
 
@@ -909,6 +925,15 @@ export function rankFeedItems(items = [], rawProfile = null, context = {}) {
     let tasteSig = lexTaste;
     if (Number.isFinite(vecTaste) && vecTaste !== 0) {
       tasteSig = lexTaste !== 0 ? lexTaste * 0.2 + vecTaste * 0.8 : vecTaste;
+    }
+    if (
+      feedSource !== 'following'
+      && (
+        (Number.isFinite(vecTaste) && vecTaste <= TASTE_HIDE_THRESHOLD)
+        || tasteSig <= TASTE_HIDE_THRESHOLD
+      )
+    ) {
+      continue;
     }
     if (tasteSig !== 0) {
       delta += tasteSig * w.tasteScoreWeight;

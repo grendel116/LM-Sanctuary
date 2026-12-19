@@ -749,6 +749,7 @@ class OsHistoryAdapter:
                             active_prog,
                             query_vector=self.query_vector,
                             limit=3,
+                            session_id=self.session_id,
                         )
                         if matched_notes:
                             self.has_sensitive_context = True

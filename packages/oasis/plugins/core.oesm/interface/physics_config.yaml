@@ -1,0 +1,6 @@
+schema_version: 1
+tick_hz: 60
+gravity_mps2: -9.81
+solver_iterations: 6
+sleep_linear_threshold: 0.02
+sleep_angular_threshold: 0.04

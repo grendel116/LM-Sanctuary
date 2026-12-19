@@ -104,6 +104,8 @@ pub struct LoadedAssets {
     pub controls: Option<ControlScheme>,
     pub selection_cfg: SelectionConfig,
     pub dialogue_cam_cfg: DialogueCameraConfig,
+    pub audio_mixer: oasis_core::config::AudioMixerConfig,
+    pub physics_config: oasis_core::config::PhysicsConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -702,6 +704,11 @@ pub struct GameSession {
     pub left_cast_pulse_s: f32,
     pub right_cast_pulse_s: f32,
     pub time_of_day_h: f32,
+    pub opak_path: std::path::PathBuf,
+    pub loadorder_path: std::path::PathBuf,
+    pub save_dir: std::path::PathBuf,
+    pub opak_mtime: Option<std::time::SystemTime>,
+    pub audio_enabled: bool,
     foot_contact_states: BTreeMap<String, [Option<bool>; 2]>,
     object_open_audio_states: BTreeMap<String, bool>,
 }
@@ -928,6 +935,52 @@ impl LoadedAssets {
             }
         }
 
+        for rec in records.iter().filter(|r| !r.deleted && !r.disabled) {
+            match &rec.data {
+                ResolvedRecordData::Cell {
+                    water_pool: Some(wp),
+                    ..
+                } => {
+                    for flora in &wp.floating_flora {
+                        let mp = flora.mesh_path.trim();
+                        if !mp.is_empty() && !meshes.contains_key(mp) {
+                            let bytes = vfs.read_bytes(mp)?;
+                            meshes.insert(mp.to_string(), GlbMesh::from_glb_bytes(&bytes)?);
+                        }
+                    }
+                }
+                ResolvedRecordData::Item {
+                    worn_mesh_path,
+                    parts,
+                    ..
+                } => {
+                    if let Some(wmp) = worn_mesh_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !meshes.contains_key(wmp) {
+                            let bytes = vfs.read_bytes(wmp)?;
+                            meshes.insert(wmp.to_string(), GlbMesh::from_glb_bytes(&bytes)?);
+                        }
+                    }
+                    for part in parts.values() {
+                        if let Some(dmap) = part.diffuse_map.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            if !textures.contains_key(dmap) {
+                                let bytes = vfs.read_bytes(dmap)?;
+                                let (width, height, rgba) = decode_png_rgba8(&bytes)?;
+                                textures.insert(
+                                    dmap.to_string(),
+                                    SkinTextureImage {
+                                        width,
+                                        height,
+                                        rgba,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let shader_wgsl = vfs.read_to_string("shaders/elemental_pbr.wgsl")?;
         let shadow_wgsl = vfs.read_to_string("shaders/shadow_depth.wgsl")?;
         let post_wgsl = vfs.read_to_string("shaders/post_tonemap.wgsl")?;
@@ -945,6 +998,14 @@ impl LoadedAssets {
             Ok(raw) => serde_yaml::from_str::<DialogueCameraConfig>(&raw)
                 .map_err(|e| format!("Invalid interface/dialogue_camera.yaml: {e}"))?,
             Err(_) => DialogueCameraConfig::default(),
+        };
+        let audio_mixer = match vfs.read_to_string("interface/audio_mixer.yaml") {
+            Ok(raw) => oasis_core::config::AudioMixerConfig::from_yaml_str(&raw)?,
+            Err(_) => oasis_core::config::AudioMixerConfig::default(),
+        };
+        let physics_config = match vfs.read_to_string("interface/physics_config.yaml") {
+            Ok(raw) => oasis_core::config::PhysicsConfig::from_yaml_str(&raw)?,
+            Err(_) => oasis_core::config::PhysicsConfig::default(),
         };
 
         Ok(Self {
@@ -971,6 +1032,8 @@ impl LoadedAssets {
             controls,
             selection_cfg,
             dialogue_cam_cfg,
+            audio_mixer,
+            physics_config,
         })
     }
 
@@ -1460,9 +1523,81 @@ impl GameSession {
             left_cast_pulse_s: 0.0,
             right_cast_pulse_s: 0.0,
             time_of_day_h: 12.0,
+            opak_path: opak_path.to_path_buf(),
+            loadorder_path: loadorder_path.to_path_buf(),
+            save_dir: opak_path
+                .parent()
+                .map(|p| p.join("saves"))
+                .unwrap_or_else(|| std::path::PathBuf::from("data/oasis/saves")),
+            opak_mtime: std::fs::metadata(opak_path).and_then(|m| m.modified()).ok(),
+            audio_enabled: enable_audio,
             foot_contact_states: BTreeMap::new(),
             object_open_audio_states,
         })
+    }
+
+    fn slot_path(&self, slot: &str) -> std::path::PathBuf {
+        let clean: String = slot
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let name = if clean.is_empty() { "quicksave" } else { &clean };
+        self.save_dir.join(format!("{name}.osav"))
+    }
+
+    pub fn quicksave(&mut self, slot: &str) -> Result<std::path::PathBuf, String> {
+        let path = self.slot_path(slot);
+        let delta = self.world.capture_save_delta();
+        delta.save_to_path(&path)?;
+        self.status_flash = Some((format!("Saved ({slot})"), 1.6));
+        Ok(path)
+    }
+
+    pub fn quickload(&mut self, slot: &str) -> Result<(), String> {
+        let path = self.slot_path(slot);
+        let delta = oasis_core::save::SaveDelta::load_from_path(&path)?;
+        if self.world.cell.cell_editor_id != delta.cell_id {
+            self.transition_to_cell(&delta.cell_id, None, None)?;
+        }
+        self.world.apply_save_delta(&delta)?;
+        self.status_flash = Some((format!("Loaded ({slot})"), 1.6));
+        Ok(())
+    }
+
+    pub fn transition_to_cell(
+        &mut self,
+        target_cell: &str,
+        spawn_pos: Option<[f32; 3]>,
+        yaw_deg: Option<f32>,
+    ) -> Result<(), String> {
+        let archive = OpakArchive::open_mmap(&self.opak_path)?;
+        self.world
+            .transition_to_cell(&archive, target_cell, spawn_pos, yaw_deg)?;
+        let _ = self.audio.transition_to(self.world.cell.soundscape.as_deref());
+        self.selection.focused = None;
+        self.grab_latched = false;
+        self.status_flash = Some((format!("Entered {target_cell}"), 2.0));
+        Ok(())
+    }
+
+    pub fn reload_opak(&mut self) -> Result<String, String> {
+        let delta = self.world.capture_save_delta();
+        let archive = OpakArchive::open_mmap(&self.opak_path)?;
+        let vfs = OasisVfs::from_loadorder(&self.loadorder_path)?;
+        let mut assets =
+            LoadedAssets::load_from_vfs(&vfs, &archive.payload.records, &archive.payload.scripts)?;
+        assets.apply_animation_records(&vfs, &archive.payload.records)?;
+        let mut fresh_world =
+            SimWorld::from_archive(&archive, &delta.cell_id, self.world.seed)?;
+        fresh_world.apply_save_delta(&delta)?;
+        self.world = fresh_world;
+        self.assets = assets;
+        self.opak_mtime = std::fs::metadata(&self.opak_path)
+            .and_then(|m| m.modified())
+            .ok();
+        let _ = self.audio.transition_to(self.world.cell.soundscape.as_deref());
+        self.status_flash = Some(("Reloaded world.opak".to_string(), 1.8));
+        Ok(self.world.cell.cell_editor_id.clone())
     }
 
     pub fn add_ammo(&mut self, projectile_id: &str, count: u32) -> u32 {
@@ -1908,21 +2043,80 @@ impl GameSession {
                 continue;
             };
             for w in &writes {
-                self.apply_activator_write(w, warm_anchor);
+                self.apply_activator_write(w, Some(host_ref_id), warm_anchor);
             }
+        }
+    }
+
+    pub(crate) fn wear_or_toggle_world_item(&mut self, ref_id: &str) {
+        let (base_id, label) = self
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == ref_id)
+            .map(|e| (Some(e.base_editor_id.clone()), e.display_name.clone()))
+            .unwrap_or_else(|| (None, ref_id.to_string()));
+        let catalog_entry = base_id
+            .as_deref()
+            .and_then(|bid| self.world.apparel_catalog.get(bid))
+            .cloned();
+        let player_ref = self.world.player_ref_id.clone();
+
+        if let Some(entry) = catalog_entry {
+            let already_worn = self
+                .world
+                .entities
+                .iter()
+                .find(|e| e.ref_id == player_ref)
+                .and_then(|e| e.equipped_apparel.get(&entry.slot))
+                .is_some_and(|s| s.item_id == entry.item_id);
+            if already_worn {
+                self.world.unequip_actor_apparel(&player_ref, &entry.slot);
+                self.picked_up_items.remove(ref_id);
+                self.xpbd.set_prop_active(ref_id, true);
+                if ref_id == "silk_wrap_01" {
+                    self.player_wearing_wrap = false;
+                }
+                self.status_flash = Some((format!("Removed {label}"), 1.4));
+            } else {
+                self.world.equip_actor_apparel(&player_ref, &entry.item_id);
+                self.picked_up_items.insert(ref_id.to_string());
+                self.xpbd.set_prop_active(ref_id, false);
+                if ref_id == "silk_wrap_01" {
+                    self.player_wearing_wrap = true;
+                }
+                let pop_pos = self.last_player_hand_world;
+                self.spawn_pop_burst(pop_pos, true, 0.9);
+                self.status_flash = Some((format!("Wore {label}"), 1.4));
+            }
+        } else {
+            self.picked_up_items.insert(ref_id.to_string());
+            self.xpbd.set_prop_active(ref_id, false);
+            if ref_id == "silk_wrap_01" {
+                self.player_wearing_wrap = true;
+            }
+            let pop_pos = self.last_player_hand_world;
+            self.spawn_pop_burst(pop_pos, true, 0.9);
+            self.status_flash = Some((format!("Picked up {label}"), 1.4));
         }
     }
 
     /// Apply script writes: `emitter_enabled`/`light_enabled` (target ref)
     /// toggles lights + bound ::flame emitters, `action_warm_hands` warms the
-    /// player only when they face the lit heat anchor.
+    /// player only when they face the lit heat anchor, `action_wear` equips/toggles apparel.
     pub(crate) fn apply_activator_write(
         &mut self,
         w: &oasis_sim::script_vm::ScriptWrite,
+        host_ref_id: Option<&str>,
         warm_anchor: Option<[f32; 3]>,
     ) {
         match (w.field.as_str(), w.target.as_deref(), w.value.as_bool()) {
             ("action_warm_hands", _, _) => self.warm_hands_at(warm_anchor),
+            ("action_wear", target_opt, _) => {
+                if let Some(ref_id) = target_opt.or(host_ref_id) {
+                    self.wear_or_toggle_world_item(ref_id);
+                }
+            }
             ("light_enabled" | "emitter_enabled", Some(ref_id), _) => {
                 // Both script fields carry a ref on the same fixture root; the
                 // lone toggle drives light + every ::flame / ::flames emitter.
@@ -1938,7 +2132,22 @@ impl GameSession {
                     eprintln!("[oasis-activator] {error}");
                 }
             }
-            _ => {}
+            _ => {
+                self.world.apply_script_writes(std::slice::from_ref(w));
+                if let Some((msg, dur)) = self.world.pending_notifications.pop() {
+                    self.status_flash = Some((msg, dur));
+                }
+                if let Some(req) = self.world.pending_cell_transition.take() {
+                    if let Err(err) = self.transition_to_cell(
+                        &req.target_cell,
+                        req.spawn_pos,
+                        req.yaw_deg,
+                    ) {
+                        eprintln!("[oasis-cell] transition failed: {err}");
+                        self.status_flash = Some((format!("Cell transition failed: {err}"), 2.2));
+                    }
+                }
+            }
         }
     }
 
@@ -1982,10 +2191,11 @@ impl GameSession {
             if ent.kind == "Actor" || ent.scripts.is_empty() {
                 continue;
             }
-            let has_warm_script = ent.scripts.iter().any(|s| {
-                s.id == "core:warm_hands" && self.world.script_runtime.has_fn(&s.id, "on_tick")
-            });
-            if !has_warm_script {
+            let has_tick_script = ent
+                .scripts
+                .iter()
+                .any(|s| self.world.script_runtime.has_fn(&s.id, "on_tick"));
+            if !has_tick_script {
                 continue;
             }
             let bound_light_lit = ent.scripts.iter().any(|s| {
@@ -2007,7 +2217,7 @@ impl GameSession {
             let mut snap = BTreeMap::new();
             snap.insert(("heat_lit".to_string(), None), serde_json::json!(heat_lit));
             for s in &ent.scripts {
-                if s.id != "core:warm_hands" || !self.world.script_runtime.has_fn(&s.id, "on_tick") {
+                if !self.world.script_runtime.has_fn(&s.id, "on_tick") {
                     continue;
                 }
                 let Ok(writes) = self.world.script_runtime.call_event(
@@ -2936,15 +3146,7 @@ impl GameSession {
                             self.run_activator_scripts(&host_ref_id, warm_anchor);
                         }
                         SelectionAction::PickupWearable(ref_id) => {
-                            self.picked_up_items.insert(ref_id.clone());
-                            self.xpbd.set_prop_active(&ref_id, false);
-                            if ref_id == "silk_wrap_01" {
-                                self.player_wearing_wrap = true;
-                            }
-                            let pop_pos = self.last_player_hand_world;
-                            self.spawn_pop_burst(pop_pos, true, 0.9);
-                            self.status_flash =
-                                Some(("Picked up Silk Sanctuary Wrap".to_string(), 1.4));
+                            self.wear_or_toggle_world_item(&ref_id);
                         }
                         SelectionAction::PickupAmmo {
                             ref_id,
@@ -3022,18 +3224,14 @@ impl GameSession {
                                         && (e.position[0] - player_pos[0]).hypot(e.position[2] - player_pos[2]) <= warp.trigger_radius_m + 1.5
                                 })
                             });
-                            if let Some((_rid, warp)) = near_warp {
-                                if let Some(target_pos) = warp.target_pos {
-                                    if let Some(p) = self.world.entities.iter_mut().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
-                                        p.position = target_pos;
-                                        if let Some(yaw) = warp.target_yaw_deg {
-                                            p.rotation_deg[1] = yaw;
-                                        }
-                                    }
-                                    self.world.cell.cell_editor_id = warp.target_cell.clone();
-                                    self.status_flash = Some((format!("Entered {}", warp.target_cell), 2.0));
-                                } else {
-                                    self.status_flash = Some((format!("Warp Gate -> {}", warp.target_cell), 2.2));
+                            if let Some(warp) = near_warp.map(|(_, w)| w.clone()) {
+                                if let Err(err) = self.transition_to_cell(
+                                    &warp.target_cell,
+                                    warp.target_pos,
+                                    warp.target_yaw_deg,
+                                ) {
+                                    self.status_flash =
+                                        Some((format!("Warp Gate -> {} ({err})", warp.target_cell), 2.2));
                                 }
                             } else {
                                 self.status_flash = Some((
@@ -4973,7 +5171,8 @@ impl GameSession {
                 measured_regions: self.actor_measured_regions.get(&ref_id).copied(),
                 temperature_k: actor_ent.map(|e| e.material.temperature_k).unwrap_or(309.65),
                 wetness_ratio: wetness,
-                wearing_cloth: ref_id == self.world.player_ref_id.as_str() && self.player_wearing_wrap,
+                wearing_cloth: (ref_id == self.world.player_ref_id.as_str() && self.player_wearing_wrap)
+                    || actor_ent.is_some_and(|e| !e.equipped_apparel.is_empty()),
                 seat_y: self.active_seat_y.get(&ref_id).copied(),
                 time_s: self.time_s,
             };
@@ -5431,6 +5630,36 @@ pub fn run_headless_smoke(
         false,
         false,
     );
+    let mut shaders_validated = false;
+    let instance = wgpu::Instance::default();
+    if let Some(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+    {
+        if let Ok((device, _queue)) = pollster::block_on(
+            adapter.request_device(&wgpu::DeviceDescriptor::default(), None),
+        ) {
+            for (label, wgsl) in [
+                ("elemental_pbr", session.assets.shader_wgsl.as_str()),
+                ("shadow_depth", session.assets.shadow_wgsl.as_str()),
+                ("post_tonemap", session.assets.post_wgsl.as_str()),
+                ("hud_overlay", session.assets.hud_wgsl.as_str()),
+            ] {
+                device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let _m = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                });
+                if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+                    return Err(format!("WGSL validation failed for '{label}': {err}"));
+                }
+            }
+            shaders_validated = true;
+        }
+    }
     println!(
         "{}",
         serde_json::json!({
@@ -5439,6 +5668,7 @@ pub fn run_headless_smoke(
             "meshes_loaded": session.assets.meshes.len(),
             "bones": session.assets.skeleton.names.len(),
             "clips_loaded": session.assets.clips.len(),
+            "shaders_validated": shaders_validated,
             "activate_key": "KeyF"
         })
     );
@@ -5484,6 +5714,59 @@ pub fn spawn_ipc_server(shared: Arc<Mutex<GameSession>>, port: u16) {
                             Err(e) => (404, serde_json::json!({ "error": e }).to_string()),
                         }
                     }
+                    (tiny_http::Method::Post, "/world/save") => {
+                        #[derive(serde::Deserialize)]
+                        struct SReq {
+                            slot: Option<String>,
+                        }
+                        let slot = serde_json::from_str::<SReq>(&body_str)
+                            .ok()
+                            .and_then(|r| r.slot)
+                            .unwrap_or_else(|| "quicksave".to_string());
+                        match sess.quicksave(&slot) {
+                            Ok(p) => (
+                                200,
+                                serde_json::json!({ "ok": true, "path": p.display().to_string(), "tick": sess.world.tick }).to_string(),
+                            ),
+                            Err(e) => (500, serde_json::json!({ "error": e }).to_string()),
+                        }
+                    }
+                    (tiny_http::Method::Post, "/world/load") => {
+                        #[derive(serde::Deserialize)]
+                        struct SReq {
+                            slot: Option<String>,
+                        }
+                        let slot = serde_json::from_str::<SReq>(&body_str)
+                            .ok()
+                            .and_then(|r| r.slot)
+                            .unwrap_or_else(|| "quicksave".to_string());
+                        match sess.quickload(&slot) {
+                            Ok(()) => (200, serde_json::to_string(&sess.world.snapshot()).unwrap()),
+                            Err(e) => (404, serde_json::json!({ "error": e }).to_string()),
+                        }
+                    }
+                    (tiny_http::Method::Post, "/world/transition_cell") => {
+                        #[derive(serde::Deserialize)]
+                        struct TReq {
+                            cell_id: String,
+                            spawn_pos: Option<[f32; 3]>,
+                            yaw_deg: Option<f32>,
+                        }
+                        match serde_json::from_str::<TReq>(&body_str) {
+                            Ok(tr) => match sess.transition_to_cell(&tr.cell_id, tr.spawn_pos, tr.yaw_deg) {
+                                Ok(()) => (200, serde_json::to_string(&sess.world.snapshot()).unwrap()),
+                                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+                            },
+                            Err(e) => (400, serde_json::json!({ "error": e.to_string() }).to_string()),
+                        }
+                    }
+                    (tiny_http::Method::Post, "/world/reload") => match sess.reload_opak() {
+                        Ok(cid) => (
+                            200,
+                            serde_json::json!({ "ok": true, "cell_id": cid, "tick": sess.world.tick }).to_string(),
+                        ),
+                        Err(e) => (500, serde_json::json!({ "error": e }).to_string()),
+                    },
                     (tiny_http::Method::Post, "/actor/intent") => {
                         #[derive(serde::Deserialize)]
                         struct IReq {
@@ -5510,5 +5793,171 @@ pub fn spawn_ipc_server(shared: Arc<Mutex<GameSession>>, port: u16) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod m234_tests {
+    use super::*;
+    use oasis_core::skeleton::BoneDef;
+
+    #[test]
+    fn action_wear_equips_and_toggles_apparel_and_loads_flora_and_worn_meshes() {
+        let root = std::env::temp_dir().join(format!("oasis_game_m234_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plug = root.join("synth_gm234.oesm");
+        for sub in [
+            "records/cells",
+            "records/actors",
+            "records/items",
+            "records/physics",
+            "records/shaders",
+            "meshes/actors/humanoid/physics",
+            "meshes/actors/humanoid/animations",
+            "meshes/props",
+            "shaders",
+            "scripts",
+        ] {
+            std::fs::create_dir_all(plug.join(sub)).unwrap();
+        }
+        std::fs::write(
+            plug.join("plugin.yaml"),
+            "schema_version: 1\nid: synth_gm234\nkind: master\nversion: 0.1.0\nauthor: Test\nmasters: []\ndescription: Synthetic Game M234 fixture\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("elements.yaml"),
+            "schema_version: 1\nelements:\n  - symbol: Si\n    name: Silicon\n    index: 0\n    category: metalloid\n    density_kg_m3: 2330.0\n    thermal_conductivity: 149.0\n    base_albedo_rgb: [0.5, 0.5, 0.5]\n    metallic: 0.0\n    roughness: 0.5\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n",
+        )
+        .unwrap();
+        let skel_def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef {
+                    name: "Pelvis".to_string(),
+                    parent: None,
+                    rest_pos: [0.0, 0.9, 0.0],
+                },
+                BoneDef {
+                    name: "Head".to_string(),
+                    parent: Some("Pelvis".to_string()),
+                    rest_pos: [0.0, 0.7, 0.0],
+                },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+        };
+        std::fs::write(
+            plug.join("meshes/actors/humanoid/skeleton.glb"),
+            skel_def.to_glb_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("meshes/actors/humanoid/physics/physics_rig.yaml"),
+            "schema_version: 1\nsubsteps: 4\nthresholds:\n  flinch_impulse_ns: 18.0\n  stumble_impulse_ns: 45.0\n  knockdown_impulse_ns: 115.0\n  auto_recover_delay_s: 0.85\nimpact_spring:\n  stiffness: 140.0\n  damping: 9.0\nbodies:\n  - { name: Pelvis, bone: Pelvis, offset: [0.0, 0.0, 0.0], half_height: 0.07, radius: 0.12, mass_share: 1.0 }\njoints: []\nnon_colliding_pairs: []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("meshes/actors/humanoid/physics/reactions.yaml"),
+            "schema_version: 1\nrows: []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("meshes/actors/humanoid/animations/replacer_rules.yaml"),
+            "schema_version: 1\nrules: []\n",
+        )
+        .unwrap();
+        for sh in [
+            "elemental_pbr.wgsl",
+            "shadow_depth.wgsl",
+            "post_tonemap.wgsl",
+            "hud_overlay.wgsl",
+        ] {
+            std::fs::write(plug.join("shaders").join(sh), "// synth\n").unwrap();
+        }
+        let box_glb = oasis_core::mesh_gen::gen_plush_cushion_glb().to_glb_bytes();
+        for name in ["lotus.glb", "tunic_folded.glb", "tunic_worn.glb"] {
+            std::fs::write(plug.join("meshes/props").join(name), &box_glb).unwrap();
+        }
+        std::fs::write(
+            plug.join("scripts/wear_garment.rhai"),
+            "fn on_init(ctx) { ctx.add_activator(#{ id: \"wear\", kind: \"interact\", prompt: \"Wear\" }); }\nfn on_interact(ctx) { ctx.set(\"action_wear\", #{ prompt: \"Wear\" }); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/physics/phys.yaml"),
+            "record_type: Physics\nlocal_id: 50\neditor_id: synth_gm234:body_physics\ndata:\n  schema_version: 1\n  clothed_multipliers: { amplitude_scale: 0.7, stiffness_scale: 1.2, damping_scale: 1.1 }\n  regions: {}\n  morph_scores: {}\n  anatomy_chain: { spring_stiffness: 10.0, damping: 2.0, gravity_y: -9.8, buoyancy_acc: 4.0 }\n  wings: { spring_stiffness: 10.0, damping: 2.0, gravity_y: -2.0, flutter_hz: 1.0, flutter_amp_m: 0.0 }\n  cloth: { spring_stiffness: 10.0, damping: 2.0, wet_damping: 4.0, gravity_y: -9.8, wet_gravity_y: -12.0, wind_gain: 0.1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/shaders/toon.yaml"),
+            "record_type: Shader\nlocal_id: 60\neditor_id: synth_gm234:fx_toon\ndata:\n  feature: StylizedToon\n  enabled: true\n  settings:\n    rim_strength: 0.42\n    water_caustic_strength: 0.85\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/items/tunic.yaml"),
+            "record_type: Item\nlocal_id: 101\neditor_id: synth_gm234:item_tunic\ndata:\n  display_name: Synth Tunic\n  item_class: Armor\n  mesh_archetype: armor\n  mesh_path: meshes/props/tunic_folded.glb\n  worn_mesh_path: meshes/props/tunic_worn.glb\n  apparel_slot: outfit\n  dimensions_m: [0.4, 0.2, 0.3]\n  scripts:\n    - id: synth_gm234:wear_garment\n  parts:\n    cloth:\n      material_mg: { Si: 12000 }\n      pigment_rgb: [0.2, 0.5, 0.8]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/actors/hero.yaml"),
+            "record_type: Actor\nlocal_id: 201\neditor_id: synth_gm234:actor_hero\ndata:\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: player\n    default_posture: standing\n    packages: []\n  body_parts:\n    body:\n      material_mg: { Si: 50000 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("records/cells/pool.yaml"),
+            "record_type: Cell\nlocal_id: 401\neditor_id: synth_gm234:cell_pool\ndata:\n  interior: true\n  ambient_temp_k: 298.15\n  bounds_m: [12.0, 4.0, 12.0]\n  water_pool:\n    center: [0.0, -0.4, 0.0]\n    size: [6.0, 0.8, 6.0]\n    temp_k: 304.0\n    clarity: 0.9\n    floating_flora:\n      - id: lotus\n        mesh_path: meshes/props/lotus.glb\n        count: 4\n  placed_refs:\n    - ref_id: player_01\n      base: synth_gm234:actor_hero\n      position: [0.0, 0.0, -3.5]\n      is_player: true\n    - ref_id: tunic_prop_01\n      base: synth_gm234:item_tunic\n      position: [0.5, 0.1, -3.2]\n",
+        )
+        .unwrap();
+        let lo = root.join("loadorder.yaml");
+        std::fs::write(
+            &lo,
+            "schema_version: 1\nactive_plugin: synth_gm234.oesm\nplugins:\n  - path: synth_gm234.oesm\n    enabled: true\n",
+        )
+        .unwrap();
+        let opak = root.join("gm234.opak");
+        let rep = forge_pack::build_opak(&lo, &opak);
+        assert!(rep.ok, "build failed: {:?}", rep.validation.errors);
+
+        let mut sess = GameSession::new(
+            &opak,
+            &lo,
+            "synth_gm234:cell_pool",
+            "http://127.0.0.1:5000".to_string(),
+        )
+        .unwrap();
+        assert!(sess.assets.meshes.contains_key("meshes/props/lotus.glb"));
+        assert!(sess.assets.meshes.contains_key("meshes/props/tunic_worn.glb"));
+        assert_eq!(sess.world.floating_flora.len(), 4);
+        assert!(sess
+            .world
+            .shader_features
+            .iter()
+            .any(|sf| sf.feature == "StylizedToon" && sf.enabled));
+
+        sess.run_activator_scripts("tunic_prop_01", None);
+        let player = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "player_01")
+            .unwrap();
+        assert_eq!(
+            player.equipped_apparel.get("outfit").map(|s| s.mesh_path.as_str()),
+            Some("meshes/props/tunic_worn.glb")
+        );
+        assert!(sess.picked_up_items.contains("tunic_prop_01"));
+
+        sess.run_activator_scripts("tunic_prop_01", None);
+        let player_after = sess
+            .world
+            .entities
+            .iter()
+            .find(|e| e.ref_id == "player_01")
+            .unwrap();
+        assert!(player_after.equipped_apparel.get("outfit").is_none());
+        assert!(!sess.picked_up_items.contains("tunic_prop_01"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 

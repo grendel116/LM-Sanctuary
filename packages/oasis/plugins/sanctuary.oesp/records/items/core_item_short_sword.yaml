@@ -34,16 +34,18 @@ data:
         Fe: 1850000
         C: 65000
       pigment_rgb:
-      - 0.68
-      - 0.7
-      - 0.75
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.25
+      diffuse_map: textures/weapons/short_sword_d.png
     hilt:
       material_mg:
         Cu: 320000
         Bio: 180000
       pigment_rgb:
-      - 0.58
-      - 0.42
-      - 0.2
+      - 1.0
+      - 1.0
+      - 1.0
       finish_roughness: 0.55
+      diffuse_map: textures/weapons/short_sword_d.png

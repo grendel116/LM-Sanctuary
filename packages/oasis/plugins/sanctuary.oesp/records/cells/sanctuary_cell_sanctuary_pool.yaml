@@ -22,6 +22,33 @@ data:
     temp_k: 301.15
     clarity: 0.92
     initial_fill: 1.0
+    floating_flora:
+    - id: lotus_blossoms
+      mesh_path: meshes/props/pink_lotus_blossom.glb
+      count: 10
+      scale_range:
+      - 0.85
+      - 1.25
+      drift_speed_mps: 0.045
+      bob_amplitude_m: 0.012
+      wake_push_radius_m: 1.05
+      pigment_rgb:
+      - 0.98
+      - 0.58
+      - 0.78
+    - id: blossom_petals
+      mesh_path: meshes/props/pink_blossom_petals.glb
+      count: 14
+      scale_range:
+      - 0.8
+      - 1.2
+      drift_speed_mps: 0.06
+      bob_amplitude_m: 0.008
+      wake_push_radius_m: 1.1
+      pigment_rgb:
+      - 0.99
+      - 0.68
+      - 0.84
   soundscape: sanctuary:soundscape_sanctuary_pool
   placed_refs:
   - ref_id: floor_01
@@ -220,7 +247,7 @@ data:
     is_roof: false
     state_open: false
     scripts:
-    - id: core:toggle_brazier
+    - id: sanctuary:toggle_brazier
       params:
         target_light_ref_id: brazier_light_nw
   - ref_id: brazier_ne
@@ -239,7 +266,7 @@ data:
     is_roof: false
     state_open: false
     scripts:
-    - id: core:toggle_brazier
+    - id: sanctuary:toggle_brazier
       params:
         target_light_ref_id: brazier_light_ne
   - ref_id: brazier_sw
@@ -258,7 +285,7 @@ data:
     is_roof: false
     state_open: false
     scripts:
-    - id: core:toggle_brazier
+    - id: sanctuary:toggle_brazier
       params:
         target_light_ref_id: brazier_light_sw
   - ref_id: brazier_se
@@ -277,7 +304,7 @@ data:
     is_roof: false
     state_open: false
     scripts:
-    - id: core:toggle_brazier
+    - id: sanctuary:toggle_brazier
       params:
         target_light_ref_id: brazier_light_se
   - ref_id: display_mount_north
@@ -522,3 +549,11 @@ data:
   - 0.0
   - 0.0
   linked_cells: []
+  monster_spawns:
+  - monster_id: core:monster_pool_slime
+    interval_range_s:
+    - 60.0
+    - 120.0
+    max_alive: 2
+    spawn_zone: pool
+    aggro_companions: true
