@@ -586,12 +586,20 @@ test('SanctuaryWindowHost uses real gBrowser tabs with Sanctuary managed panels,
       createElementNS: (_ns, tag) => doc.createElement(tag),
       addEventListener: (type, fn) => docListeners.set(type, fn),
       removeEventListener: () => {},
+      querySelectorAll: (sel) => doc.querySelectorAll(sel),
     };
+    const fullscreenChecks = [];
     const fakeWin = {
       innerWidth: 1400,
       innerHeight: 900,
       document: fakeDoc,
       gBrowser,
+      // Mirrors Firefox's gate: abort unless the requester is gBrowser.selectedBrowser
+      FullScreen: {
+        enterDomFullscreen(aBrowser) {
+          fullscreenChecks.push(gBrowser.selectedBrowser === aBrowser);
+        },
+      },
       browserDOMWindow: {
         QueryInterface: () => ({}),
         createContentWindowInFrame: () => null,
@@ -634,6 +642,18 @@ test('SanctuaryWindowHost uses real gBrowser tabs with Sanctuary managed panels,
     assert.equal(primaryPanel.style.height, '800px');
     assert.equal(primaryBrowser.docShellIsActive, true);
     assert.equal(primaryBrowser.renderLayers, true);
+
+    // DOM fullscreen from a visible managed pane passes Firefox's selectedBrowser gate,
+    // flags the panel to fill the window, and leaves the shell tab selected afterwards
+    fakeWin.FullScreen.enterDomFullscreen(primaryBrowser, {});
+    assert.deepEqual(fullscreenChecks, [true]);
+    assert.equal(primaryPanel.classList.contains('sanctuary-fullscreen-panel'), true);
+    assert.equal(gBrowser.selectedBrowser, shellBrowser);
+    assert.ok(typeof Object.getOwnPropertyDescriptor(gBrowser, 'selectedBrowser').get === 'function');
+    assert.match(
+      doc.getElementById('sanctuary-shell-chrome-style')?.textContent || '',
+      /:root\[inDOMFullscreen\][^{]*\.sanctuary-fullscreen-panel\s*\{[^}]*width:\s*100vw !important/
+    );
 
     // #statuspanel is reparented into #browser above active panels and bounded to active pane
     assert.equal(statusPanel.parentNode, browserRoot);

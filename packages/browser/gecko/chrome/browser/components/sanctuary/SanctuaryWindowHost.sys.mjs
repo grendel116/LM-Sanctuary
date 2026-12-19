@@ -151,6 +151,17 @@ function applyShellWindowChromeStyle(win) {
       border-radius: 0 !important;
       outline: none !important;
     }
+    :root[inDOMFullscreen] #tabbrowser-tabpanels > .sanctuary-active-tab-panel.sanctuary-fullscreen-panel {
+      left: 0 !important;
+      top: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      border-radius: 0 !important;
+      z-index: 2147483647 !important;
+    }
+    :root[inDOMFullscreen] #tabbrowser-tabpanels > .sanctuary-active-tab-panel:not(.sanctuary-fullscreen-panel) {
+      visibility: hidden !important;
+    }
     :root:not([data-sanctuary-browser-active="true"]) #statuspanel {
       display: none !important;
       visibility: hidden !important;
@@ -1102,6 +1113,40 @@ function openManagedNewTab(win, state, options = {}) {
   return rec.browser;
 }
 
+function wrapDomFullscreen(win, state) {
+  const fs = win?.FullScreen;
+  const gb = win?.gBrowser;
+  if (typeof fs?.enterDomFullscreen !== "function" || !gb || fs.isSanctuaryDelegated) {
+    return;
+  }
+  const origEnter = fs.enterDomFullscreen;
+  fs.isSanctuaryDelegated = true;
+  // Firefox aborts DOM fullscreen unless the requester is gBrowser.selectedBrowser, but the
+  // shell tab stays selected while managed panes render as overlays. Present the visible
+  // requesting pane as selected for that check, and flag its panel to fill the window.
+  fs.enterDomFullscreen = function (aBrowser, aActor) {
+    const panel = findTabEntryByBrowser(state, aBrowser)?.[1]?.panel;
+    if (!panel?.classList?.contains?.("sanctuary-active-tab-panel")) {
+      return origEnter.call(this, aBrowser, aActor);
+    }
+    for (const other of win.document.querySelectorAll(".sanctuary-fullscreen-panel")) {
+      other.classList.remove("sanctuary-fullscreen-panel");
+    }
+    panel.classList.add("sanctuary-fullscreen-panel");
+    const ownDesc = Object.getOwnPropertyDescriptor(gb, "selectedBrowser");
+    Object.defineProperty(gb, "selectedBrowser", { configurable: true, get: () => aBrowser });
+    try {
+      return origEnter.call(this, aBrowser, aActor);
+    } finally {
+      if (ownDesc) {
+        Object.defineProperty(gb, "selectedBrowser", ownDesc);
+      } else {
+        delete gb.selectedBrowser;
+      }
+    }
+  };
+}
+
 function wrapFallbackRouting(win) {
   const origBrowserDOMWindow = win?.browserDOMWindow;
   if (origBrowserDOMWindow && !origBrowserDOMWindow.isSanctuaryDelegated) {
@@ -1441,6 +1486,7 @@ export const SanctuaryWindowHost = {
     ensurePopupNotificationsBridge(win, state);
     syncShellChromeMode(win, true);
     wrapFallbackRouting(win);
+    wrapDomFullscreen(win, state);
     if (isPrivateWindow(win)) {
       const shellBrowser = state.shellTab?.linkedBrowser || win.gBrowser?.selectedBrowser;
       const currentSpec = String(shellBrowser?.currentURI?.spec || "");

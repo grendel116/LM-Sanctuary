@@ -174,6 +174,11 @@ test('3-column shell boots synchronously into Home, keeps right Sanctuary dock m
     shellFrame.getBoundingClientRect = () => ({ left: 0, right: 1000, width: 1000, top: 0, bottom: 800, height: 800 });
     splitResizer.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { button: 0, pointerId: 1 }));
     splitResizer.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { clientX: 980, pointerId: 1 }));
+    // Jittering inside the collapse/expand dead band must not flicker back open
+    for (const clientX of [900, 905, 900, 890]) {
+      splitResizer.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { clientX, pointerId: 1 }));
+      assert.equal(shellFrame.classList.contains('is-sanctuary-collapsed'), true);
+    }
     splitResizer.dispatchEvent(Object.assign(new Event('pointerup', { bubbles: true }), { pointerId: 1 }));
     assert.equal(shellFrame.classList.contains('is-sanctuary-collapsed'), true);
     assert.equal(splitResizer.hidden, false);

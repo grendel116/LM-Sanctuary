@@ -78,7 +78,7 @@ function _oasisMount() {
 }
 
 const NEWTAB_URL = 'sanctuary://newtab';
-const MIN_SANCTUARY_SPLIT_PCT = 24;
+const MIN_SANCTUARY_SPLIT_PCT = 12;
 const MAX_SANCTUARY_SPLIT_PCT = 62;
 const stripTrackingParams = (url) => _browserPrivacy()?.stripTrackingParams?.(url) ?? String(url || '');
 const openAuthorSheetModal = (...a) => _fediUi().openAuthorSheetModal?.(...a);
@@ -542,8 +542,9 @@ export function createAppShell(
   splitResizerEl.setAttribute('role', 'separator');
   splitResizerEl.setAttribute('aria-orientation', 'vertical');
   splitResizerEl.setAttribute('aria-label', 'Resize Sanctuary sidebar');
-  const COLLAPSE_SPLIT_THRESHOLD_PCT = 14;
-  const EXPAND_SPLIT_THRESHOLD_PCT = 8;
+  const COLLAPSE_SPLIT_THRESHOLD_PCT = 8;
+  // Must exceed the collapse threshold (hysteresis), else the dock flickers between states mid-drag.
+  const EXPAND_SPLIT_THRESHOLD_PCT = MIN_SANCTUARY_SPLIT_PCT;
   splitResizerEl.setAttribute('aria-valuemin', '0');
   splitResizerEl.setAttribute('aria-valuemax', String(MAX_SANCTUARY_SPLIT_PCT));
   splitResizerEl.setAttribute('aria-valuenow', String(browserStore.get().sanctuarySplitPct));
@@ -612,7 +613,7 @@ export function createAppShell(
     if (isSanctuaryCollapsed) {
       if (rawPct >= EXPAND_SPLIT_THRESHOLD_PCT) {
         isSanctuaryCollapsed = false;
-        applySanctuarySplitWidth(Math.max(MIN_SANCTUARY_SPLIT_PCT, rawPct));
+        applySanctuarySplitWidth(rawPct);
         syncSanctuaryCollapseUi();
         browserScreenHandle?.syncViewport?.();
       }

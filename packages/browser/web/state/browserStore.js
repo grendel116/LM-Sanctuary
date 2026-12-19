@@ -37,7 +37,7 @@ const BOOKMARK_DELETIONS_KV_KEY = 'browser_bookmark_deletions_v1';
 const SPLIT_PCT_KV_KEY = 'sanctuary_split_pct_v1';
 
 export const DEFAULT_SANCTUARY_SPLIT_PCT = 42;
-export const MIN_SANCTUARY_SPLIT_PCT = 28;
+export const MIN_SANCTUARY_SPLIT_PCT = 12;
 export const MAX_SANCTUARY_SPLIT_PCT = 60;
 
 let seqCounter = 0;

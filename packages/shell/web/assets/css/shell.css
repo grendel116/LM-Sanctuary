@@ -266,7 +266,7 @@ dialog.classic-modal-dialog {
 /* Desktop 3-column grid (>= 1024px) */
 @media (min-width: 1024px) {
   .app-shell-frame {
-    grid-template-columns: var(--shell-rail-w) minmax(0, 1fr) auto minmax(360px, var(--sanctuary-dock-w, 46%));
+    grid-template-columns: var(--shell-rail-w) minmax(0, 1fr) auto minmax(220px, var(--sanctuary-dock-w, 46%));
     grid-template-rows: minmax(0, 1fr);
   }
 
