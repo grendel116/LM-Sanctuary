@@ -35,6 +35,11 @@ export const sessionStore = createStore(createInitialSessionState());
 let latestLoadSeq = 0;
 let onlineLoadQueue = Promise.resolve();
 
+/** Drop results of in-flight history loads so they cannot clobber an optimistic local edit. */
+export function invalidatePendingSessionLoads() {
+  latestLoadSeq += 1;
+}
+
 function mergeQueuedOutbox(messages, queuedRecords) {
   const base = Array.isArray(messages) ? [...messages] : [];
   if (!Array.isArray(queuedRecords) || queuedRecords.length === 0) {

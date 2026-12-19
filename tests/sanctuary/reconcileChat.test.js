@@ -391,20 +391,26 @@ test('PortraitGrid renders trash delete icon, concise Regenerate toolbar label, 
 
     let resolveFetch;
     let promptUrl = '';
-    globalThis.fetch = async (url) => {
-      promptUrl = String(url);
-      return new Response(JSON.stringify({ status: 'success', prompt: 'sidecar prompt' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
+    let regenBody = null;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/api/get_image_prompt')) {
+        promptUrl = String(url);
+        return new Response(JSON.stringify({ status: 'success', prompt: 'sidecar prompt' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      regenBody = JSON.parse(init?.body || '{}');
+      return new Promise((resolve) => {
+        resolveFetch = resolve;
       });
     };
+    const dialogsBeforeBatch = doc.querySelectorAll('dialog').length;
     batchBtn.click();
     await new Promise((r) => setTimeout(r, 0));
     assert.match(promptUrl, /\/api\/get_image_prompt\?image_url=%2Fimages%2Fportraits%2Fp1\.png/);
-    globalThis.fetch = () => new Promise((resolve) => {
-      resolveFetch = resolve;
-    });
-    confirmPromptDialog(doc, 'sidecar prompt');
+    assert.equal(doc.querySelectorAll('dialog').length, dialogsBeforeBatch, 'toolbar Regenerate skips prompt editing');
+    assert.equal(regenBody?.prompt, 'sidecar prompt');
     assert.equal(batchBtn.disabled, true);
     assert.equal(batchBtn.classList.contains('is-loading'), true);
     assert.equal(batchBtn.getAttribute('aria-busy'), 'true');
@@ -426,13 +432,26 @@ test('PortraitGrid renders trash delete icon, concise Regenerate toolbar label, 
     assert.ok(regenBtn);
 
     let resolveCardFetch;
-    globalThis.fetch = () => new Promise((resolve) => {
-      resolveCardFetch = resolve;
-    });
+    let cardBody = null;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/api/get_image_prompt')) {
+        return new Response(JSON.stringify({ status: 'success', prompt: 'card sidecar' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      cardBody = JSON.parse(init?.body || '{}');
+      return new Promise((resolve) => {
+        resolveCardFetch = resolve;
+      });
+    };
 
-    const dialogsBefore = doc.querySelectorAll('dialog').length;
     regenBtn.click();
-    assert.equal(doc.querySelectorAll('dialog').length, dialogsBefore, 'per-image Regenerate skips prompt editing');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(card.querySelector('.image-loading-overlay'), null, 'no overlay until prompt confirmed');
+    confirmPromptDialog(doc, 'card sidecar');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(cardBody?.prompt, 'card sidecar');
     const overlay = card.querySelector('.image-loading-overlay');
     assert.ok(overlay);
     const spinner = overlay.querySelector('progress.loading-spinner');

@@ -160,7 +160,6 @@ export function updatePortraitGridToolbar(gridEl, ctx = {}) {
         showAlert('Prompt Unavailable', String(err?.message || err || 'Could not read the image prompt.'));
         return;
       }
-      promptThenRegenerate(sidecarPrompt, async (editedPrompt) => {
       btn.disabled = true;
       btn.classList.add('is-loading');
       btn.setAttribute('aria-busy', 'true');
@@ -168,15 +167,17 @@ export function updatePortraitGridToolbar(gridEl, ctx = {}) {
         await regenerateImage({
           session_id: ctx.sessionId || 'default',
           msg_id: gridEl.dataset.msgId,
-          prompt: editedPrompt,
+          prompt: sidecarPrompt || undefined,
         });
-        await ctx.onRefreshHistory?.();
+      } catch (err) {
+        showAlert('Regenerate Failed', String(err?.message || err || 'Could not regenerate image.'));
+        return;
       } finally {
         btn.disabled = false;
         btn.classList.remove('is-loading');
         btn.removeAttribute('aria-busy');
       }
-      });
+      await ctx.onRefreshHistory?.();
     });
     toolbar.appendChild(btn);
     gridEl.parentElement?.appendChild(toolbar);
@@ -269,19 +270,29 @@ export function createPortraitCardElement(imgUrl, prompt, msgId, role = 'program
   if (isPortrait) {
     actions.appendChild(
       makeMiniBtn('Regenerate image', REGEN_SVG, 'portrait-regen-btn', async () => {
-        showOverlayOnCard(container, '', 'Regenerate image');
+        let editable = prompt || '';
         try {
-          await regenerateImage({
-            session_id: ctx.sessionId || 'default',
-            old_image_url: stripNodeBase(imgUrl),
-            prompt: prompt || undefined,
-            msg_id: msgId,
-            speaker_id: speakerId || undefined,
-          });
-          await ctx.onRefreshHistory?.();
-        } finally {
-          clearOverlayOnCard(container);
+          const res = await fetchImagePrompt(stripNodeBase(imgUrl), speakerId || '');
+          editable = res?.prompt || editable;
+        } catch {
+          // Sidecar missing: fall back to the prompt stored on the message.
         }
+        promptThenRegenerate(editable, async (editedPrompt) => {
+          showOverlayOnCard(container, '', 'Regenerate image');
+          try {
+            await regenerateImage({
+              session_id: ctx.sessionId || 'default',
+              old_image_url: stripNodeBase(imgUrl),
+              prompt: editedPrompt || undefined,
+              msg_id: msgId,
+              speaker_id: speakerId || undefined,
+            });
+          } finally {
+            // Clear before refreshing: a busy row is never rebuilt, leaving stale buttons.
+            clearOverlayOnCard(container);
+          }
+          await ctx.onRefreshHistory?.();
+        });
       })
     );
 
@@ -303,6 +314,7 @@ export function createPortraitCardElement(imgUrl, prompt, msgId, role = 'program
             const job = (gens?.generations || []).find((g) => g.task_id === taskId);
             if (!job) break;
             if (job.status === 'completed') {
+              clearOverlayOnCard(container);
               await ctx.onRefreshHistory?.();
               break;
             }

@@ -49,7 +49,7 @@ import {
   onSanctuaryEvent,
 } from '#sanctuary/state/connection.js';
 import { enqueueTurn, flushOutbox, outboxStore, removeQueuedTurn } from '#sanctuary/state/outboxModel.js';
-import { loadProgramSession, sessionStore } from '#sanctuary/state/sessionModel.js';
+import { invalidatePendingSessionLoads, loadProgramSession, sessionStore } from '#sanctuary/state/sessionModel.js';
 import { dispatchIntent } from '#shell/kernel/moduleRegistry.js';
 
 function syncFeedTuningFromSanctuary() {
@@ -1023,13 +1023,13 @@ export function mountProgramThread(containerEl, {
           if (destroyed) return;
         }
 
+        invalidatePendingSessionLoads();
         const prevMessages = Array.isArray(sessionStore.get().messages) ? sessionStore.get().messages : [];
         const targetIdx = prevMessages.findIndex((m) => m?.id === msg.id);
-        if (targetIdx >= 0) {
-          const keptMessages =
-            msg.role === 'user'
-              ? prevMessages.slice(0, targetIdx + 1)
-              : prevMessages.slice(0, targetIdx);
+        const keptMessages = targetIdx < 0
+          ? null
+          : prevMessages.slice(0, msg.role === 'user' ? targetIdx + 1 : targetIdx);
+        if (keptMessages) {
           sessionStore.set({ messages: keptMessages });
         }
 
@@ -1050,9 +1050,11 @@ export function mountProgramThread(containerEl, {
             if (!signal.aborted) {
               if (res?.message && !res?.cancelled) {
                 const msgObj = res.message;
+                // Server truncated at the same point, so the reply belongs right after the kept prefix.
+                invalidatePendingSessionLoads();
                 sessionStore.set((prev) => ({
                   messages: [
-                    ...(Array.isArray(prev.messages) ? prev.messages : []).filter((m) => m?.id !== msgObj.id),
+                    ...(keptMessages || (Array.isArray(prev.messages) ? prev.messages : [])).filter((m) => m?.id !== msgObj.id),
                     msgObj,
                   ],
                 }));
@@ -1080,6 +1082,7 @@ export function mountProgramThread(containerEl, {
         if (generating) {
           await stopActiveGeneration();
         }
+        invalidatePendingSessionLoads();
         sessionStore.set((prev) => ({
           messages: (Array.isArray(prev.messages) ? prev.messages : []).filter((m) => m?.id !== msg.id),
         }));
@@ -1461,6 +1464,7 @@ export function mountProgramThread(containerEl, {
       ...(sharedPost ? { shared_post: sharedPost, user_note: text } : {}),
     };
 
+    invalidatePendingSessionLoads();
     sessionStore.set((prev) => ({
       messages: [
         ...(Array.isArray(prev.messages) ? prev.messages : []).filter((m) => m?.id !== userMsgId),
