@@ -1,5 +1,5 @@
 use crate::form_id::FormId;
-use crate::xpbd::{AnatomyChainSpec, ClothLatticeSpec, ClothedMultipliers, RegionPresetPair, WingChainSpec};
+use crate::xpbd::{AnatomyChainSpec, ClothLatticeSpec, ClothedMultipliers, HairChainSpec, RegionPresetPair, WingChainSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -101,6 +101,92 @@ fn default_arrow_recovery_chance() -> f32 {
 
 fn default_consumable_max_stack() -> u32 {
     3
+}
+
+fn default_cloth_enabled() -> bool {
+    true
+}
+
+fn default_cloth_pin_mode() -> String {
+    "waistband_y".to_string()
+}
+
+fn default_cloth_pin_threshold() -> f32 {
+    0.955
+}
+
+fn default_cloth_structural_compliance() -> f32 {
+    0.00001
+}
+
+fn default_cloth_shear_compliance() -> f32 {
+    0.0002
+}
+
+fn default_cloth_bend_compliance() -> f32 {
+    0.004
+}
+
+fn default_cloth_damping() -> f32 {
+    0.92
+}
+
+fn default_cloth_thickness_m() -> f32 {
+    0.0022
+}
+
+fn default_cloth_world_velocity_scale() -> f32 {
+    0.22
+}
+
+fn default_cloth_collider_groups() -> Vec<String> {
+    vec![
+        "pelvis".to_string(),
+        "thighs".to_string(),
+        "calves".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ClothSimConfig {
+    #[serde(default = "default_cloth_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_cloth_pin_mode")]
+    pub pin_mode: String,
+    #[serde(default = "default_cloth_pin_threshold")]
+    pub pin_threshold: f32,
+    #[serde(default = "default_cloth_structural_compliance")]
+    pub structural_compliance: f32,
+    #[serde(default = "default_cloth_shear_compliance")]
+    pub shear_compliance: f32,
+    #[serde(default = "default_cloth_bend_compliance")]
+    pub bend_compliance: f32,
+    #[serde(default = "default_cloth_damping")]
+    pub damping: f32,
+    #[serde(default = "default_cloth_thickness_m")]
+    pub thickness_m: f32,
+    #[serde(default = "default_cloth_world_velocity_scale")]
+    pub world_velocity_scale: f32,
+    #[serde(default = "default_cloth_collider_groups")]
+    pub collider_groups: Vec<String>,
+}
+
+impl Default for ClothSimConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_cloth_enabled(),
+            pin_mode: default_cloth_pin_mode(),
+            pin_threshold: default_cloth_pin_threshold(),
+            structural_compliance: default_cloth_structural_compliance(),
+            shear_compliance: default_cloth_shear_compliance(),
+            bend_compliance: default_cloth_bend_compliance(),
+            damping: default_cloth_damping(),
+            thickness_m: default_cloth_thickness_m(),
+            world_velocity_scale: default_cloth_world_velocity_scale(),
+            collider_groups: default_cloth_collider_groups(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +455,43 @@ pub struct PartComposition {
     pub pbr_map: Option<String>,
     #[serde(default)]
     pub emissive_map: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_skin_pigment: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum BodyMeshEntry {
+    Path(String),
+    Spec {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        use_skin_pigment: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloth_sim: Option<ClothSimConfig>,
+    },
+}
+
+impl BodyMeshEntry {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Path(p) | Self::Spec { path: p, .. } => p.as_str(),
+        }
+    }
+
+    pub fn use_skin_pigment(&self) -> Option<bool> {
+        match self {
+            Self::Path(_) => None,
+            Self::Spec { use_skin_pigment, .. } => *use_skin_pigment,
+        }
+    }
+
+    pub fn cloth_sim(&self) -> Option<&ClothSimConfig> {
+        match self {
+            Self::Path(_) => None,
+            Self::Spec { cloth_sim, .. } => cloth_sim.as_ref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1325,6 +1448,10 @@ pub enum ResolvedRecordData {
         apparel_slot: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worn_mesh_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hide_slots: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloth_sim: Option<ClothSimConfig>,
     },
     Prefab {
         #[serde(default)]
@@ -1353,12 +1480,18 @@ pub enum ResolvedRecordData {
         display_name: Option<String>,
         archetype: String,
         height_m: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
         mind: MindConfig,
         body_parts: BTreeMap<String, PartComposition>,
         #[serde(default)]
         sex: Option<String>,
         #[serde(default)]
         body_morphs: BTreeMap<String, f32>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        studio_body_sliders: BTreeMap<String, f32>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        studio_face_sliders: BTreeMap<String, f32>,
         #[serde(default)]
         skin_albedo_path: Option<String>,
         #[serde(default)]
@@ -1368,7 +1501,7 @@ pub enum ResolvedRecordData {
         #[serde(default)]
         skeleton_path: Option<String>,
         #[serde(default)]
-        body_meshes: BTreeMap<String, String>,
+        body_meshes: BTreeMap<String, BodyMeshEntry>,
         #[serde(default)]
         anim_rules_path: Option<String>,
         #[serde(default)]
@@ -1397,6 +1530,8 @@ pub enum ResolvedRecordData {
         anatomy_chain: AnatomyChainSpec,
         wings: WingChainSpec,
         cloth: ClothLatticeSpec,
+        #[serde(default)]
+        hair: HairChainSpec,
     },
     Animation {
         #[serde(default, skip_serializing_if = "Option::is_none")]

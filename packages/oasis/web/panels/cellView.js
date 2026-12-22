@@ -4,7 +4,6 @@ export function renderCellView(
   hostEl,
   {
     records = [],
-    bodyMorphs = {},
     activeCellId = 'sanctuary:cell_sanctuary_pool',
     selectedRefId = null,
     liveRefTransform = null,
@@ -21,7 +20,6 @@ export function renderCellView(
     onSendRefToProgram,
     onCenterRef,
     onPreviewMorphs,
-    onImportActorMesh,
     onSetRefFilter,
   }
 ) {
@@ -169,22 +167,13 @@ export function renderCellView(
     disLbl.append(disChk, disSpan);
     grid.appendChild(disLbl);
 
-    let morphInputs = [];
-    let slotSel = null;
-    const currentMorphs = () => Object.fromEntries(
-      morphInputs.map(({ name, input }) => [name, Number(input.value)])
-    );
-    const buildCurrentPatch = () => {
-      const payload = {
-        ref_id: selectedRef.ref_id,
-        position: [Number(px.value) || 0, Number(py.value) || 0, Number(pz.value) || 0],
-        rotation_deg: [Number(rx.value) || 0, Number(ry.value) || 0, Number(rz.value) || 0],
-        scale: Number(scale.value) || 1.0,
-        disabled: disChk.checked,
-      };
-      if (morphInputs.length) payload.body_morphs = currentMorphs();
-      return payload;
-    };
+    const buildCurrentPatch = () => ({
+      ref_id: selectedRef.ref_id,
+      position: [Number(px.value) || 0, Number(py.value) || 0, Number(pz.value) || 0],
+      rotation_deg: [Number(rx.value) || 0, Number(ry.value) || 0, Number(rz.value) || 0],
+      scale: Number(scale.value) || 1.0,
+      disabled: disChk.checked,
+    });
     const emitStagePatch = () => {
       onPreviewMorphs?.(buildCurrentPatch());
     };
@@ -193,101 +182,6 @@ export function renderCellView(
       numInput.addEventListener('change', emitStagePatch);
     }
     disChk.addEventListener('change', emitStagePatch);
-    if (selBase?.record_type === 'Actor') {
-      const bodyMesh = selBase.data?.body_meshes?.body;
-      const slots = Object.keys(selBase.data?.body_meshes || {});
-      const names = bodyMorphs[bodyMesh] || [];
-      const initial = { ...(selBase.data?.body_morphs || {}), ...(selectedRef.body_morphs || {}) };
-      if (pendingCellRefEdits?.[selectedRef.ref_id]?.body_morphs) {
-        Object.assign(initial, pendingCellRefEdits[selectedRef.ref_id].body_morphs);
-      }
-      if (liveRefTransform?.ref_id === selectedRef.ref_id && liveRefTransform.body_morphs) {
-        Object.assign(initial, liveRefTransform.body_morphs);
-      }
-
-      const slotLbl = doc.createElement('label');
-      slotLbl.className = 'oasis-ref-field';
-      const slotSpan = doc.createElement('span');
-      slotSpan.textContent = 'Import Slot';
-      slotSel = doc.createElement('select');
-      slotSel.className = 'glass-select glass-select--sm oasis-shader-input';
-      slotSel.setAttribute('aria-label', 'Actor Import Slot');
-      for (const slot of slots) {
-        const opt = doc.createElement('option');
-        opt.value = slot;
-        opt.textContent = slot;
-        slotSel.appendChild(opt);
-      }
-      slotSel.value = slots.includes('body') ? 'body' : slots[0] || '';
-      slotLbl.append(slotSpan, slotSel);
-      grid.appendChild(slotLbl);
-
-      const morphPanel = doc.createElement('div');
-      morphPanel.className = 'oasis-ref-morphs';
-      const morphTitle = doc.createElement('strong');
-      morphTitle.textContent = 'Bodyslide';
-      morphPanel.appendChild(morphTitle);
-      if (names.length === 0) {
-        const empty = doc.createElement('span');
-        empty.className = 'oasis-muted';
-        empty.textContent = `No shape keys in ${bodyMesh || '(no body mesh)'}.`;
-        morphPanel.appendChild(empty);
-      }
-      const previewMorphs = () => {
-        onPreviewMorphs?.({
-          ref_id: selectedRef.ref_id,
-          body_morphs: currentMorphs(),
-        });
-      };
-      for (const name of names) {
-        const lbl = doc.createElement('label');
-        lbl.className = 'oasis-ref-field';
-        const span = doc.createElement('span');
-        span.textContent = name;
-        const input = doc.createElement('input');
-        input.type = 'range';
-        input.min = '0';
-        input.max = '1';
-        input.step = '0.01';
-        input.className = 'oasis-shader-input';
-        input.setAttribute('aria-label', `Morph ${name}`);
-        input.value = String(Math.max(0, Math.min(1, Number(initial[name] ?? 0))));
-        const value = doc.createElement('output');
-        value.value = Number(input.value).toFixed(2);
-        input.addEventListener('input', () => {
-          value.value = Number(input.value).toFixed(2);
-          previewMorphs();
-        });
-        lbl.append(span, input, value);
-        morphPanel.appendChild(lbl);
-        morphInputs.push({ name, input });
-      }
-      grid.appendChild(morphPanel);
-
-      const meshFileInput = doc.createElement('input');
-      meshFileInput.type = 'file';
-      meshFileInput.accept = '.glb,model/gltf-binary';
-      meshFileInput.hidden = true;
-      meshFileInput.addEventListener('change', () => {
-        const file = meshFileInput.files?.[0];
-        if (file) {
-          onImportActorMesh?.({
-            editor_id: selBase.editor_id,
-            slot: slotSel.value,
-            file,
-          });
-        }
-        meshFileInput.value = '';
-      });
-      const importMeshBtn = doc.createElement('button');
-      importMeshBtn.type = 'button';
-      importMeshBtn.className = 'oasis-btn-xs';
-      importMeshBtn.dataset.ckAction = 'import-actor-mesh';
-      importMeshBtn.textContent = 'Import Edited GLB';
-      importMeshBtn.title = 'Import an exported Blender GLB into this Actor slot in the Active Plugin';
-      importMeshBtn.addEventListener('click', () => meshFileInput.click());
-      grid.append(meshFileInput, importMeshBtn);
-    }
 
     editor.append(grid);
     wrap.appendChild(editor);

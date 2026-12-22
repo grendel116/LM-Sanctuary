@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+
+id = "oasis_studio"
+version = "1.0.0"
+name = "Oasis Studio"
+tagline = "Standalone zero-MPFB2 BodySlide, Head/Parts, Outfit Studio, and Animation add-on for Oasis Engine"
+maintainer = "LM-Sanctuary"
+type = "add-on"
+license = ["SPDX:MIT"]
+blender_version_min = "4.2.0"

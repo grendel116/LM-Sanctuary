@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1842
+editor_id: core:anim_slide_loop
+data:
+  clip_name: slide_loop
+  category: Traversal
+  duration_s: 2.0000
+  looping: true
+  full_body: true
+  clip_path: animations/slide_loop.glb

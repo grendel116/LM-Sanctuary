@@ -165,8 +165,65 @@ const CHUNK_BIN = 0x004e4942;
 const VERTEX_STRIDE = 72;
 
 const meshCache = new Map();
+const failedMeshPaths = new Set();
 const textureCache = new Map();
+const pendingTexturePromises = new Map();
 let assetCacheGeneration = 0;
+
+function mat4Identity() {
+  return [
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  ];
+}
+
+function mat4Mul(a, b) {
+  const out = new Array(16).fill(0);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let sum = 0;
+      for (let k = 0; k < 4; k++) {
+        sum += a[k * 4 + row] * b[col * 4 + k];
+      }
+      out[col * 4 + row] = sum;
+    }
+  }
+  return out;
+}
+
+function mat4FromTrs(pos, rot, scale) {
+  const [qx, qy, qz, qw] = rot || [0, 0, 0, 1];
+  const n = Math.hypot(qx, qy, qz, qw) || 1;
+  const x = qx / n, y = qy / n, z = qz / n, w = qw / n;
+  const [sx, sy, sz] = scale || [1, 1, 1];
+  const [px, py, pz] = pos || [0, 0, 0];
+  return [
+    (1 - 2 * (y * y + z * z)) * sx, (2 * (x * y + z * w)) * sx, (2 * (x * z - y * w)) * sx, 0,
+    (2 * (x * y - z * w)) * sy, (1 - 2 * (x * x + z * z)) * sy, (2 * (y * z + x * w)) * sy, 0,
+    (2 * (x * z + y * w)) * sz, (2 * (y * z - x * w)) * sz, (1 - 2 * (x * x + y * y)) * sz, 0,
+    px, py, pz, 1,
+  ];
+}
+
+function transformPointMat4(m, p, off = 0) {
+  const x = p[off], y = p[off + 1], z = p[off + 2];
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ];
+}
+
+function transformDirMat4(m, d, off = 0) {
+  const x = d[off], y = d[off + 1], z = d[off + 2];
+  return [
+    m[0] * x + m[4] * y + m[8] * z,
+    m[1] * x + m[5] * y + m[9] * z,
+    m[2] * x + m[6] * y + m[10] * z,
+  ];
+}
 
 function readAccessor(gltf, binBytes, accessorIdx) {
   if (accessorIdx === undefined || accessorIdx === null) return null;
@@ -350,8 +407,119 @@ export function parseGlb(arrayBuffer) {
   if (Array.isArray(firstPart.prim.targets) && parts.length === 1) {
     for (let t = 0; t < firstPart.prim.targets.length; t++) {
       const posDeltas = readAccessor(gltf, binBytes, firstPart.prim.targets[t].POSITION);
+      const normDeltas = firstPart.prim.targets[t].NORMAL !== undefined
+        ? readAccessor(gltf, binBytes, firstPart.prim.targets[t].NORMAL)
+        : null;
       if (posDeltas) {
-        morphTargets.push({ name: String(targetNames[t] || `target_${t}`), posDeltas });
+        morphTargets.push({ name: String(targetNames[t] || `target_${t}`), posDeltas, normDeltas });
+      }
+    }
+  }
+
+  let skinJoints = [];
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const skins = Array.isArray(gltf.skins) ? gltf.skins : [];
+  const skinNode = nodes.find((n) => n?.mesh === 0 && n.skin !== undefined && n.skin !== null);
+  const skinIdx = skinNode ? skinNode.skin : (skins.length > 0 ? 0 : null);
+  if (skinIdx !== null && skins[skinIdx]) {
+    const skin = skins[skinIdx];
+    const parentOf = new Map();
+    for (let pi = 0; pi < nodes.length; pi++) {
+      for (const ci of (nodes[pi]?.children || [])) parentOf.set(ci, pi);
+    }
+    const worldCache = new Map();
+    const nodeLocalMat = (n) => (
+      Array.isArray(n?.matrix) && n.matrix.length === 16
+        ? n.matrix
+        : mat4FromTrs(n?.translation, n?.rotation, n?.scale)
+    );
+    const nodeWorldMat = (ni) => {
+      if (worldCache.has(ni)) return worldCache.get(ni);
+      const chain = [];
+      let cur = ni;
+      let guard = 0;
+      while (cur !== undefined && !worldCache.has(cur) && guard <= nodes.length) {
+        chain.push(cur);
+        cur = parentOf.get(cur);
+        guard += 1;
+      }
+      let acc = cur !== undefined && worldCache.has(cur) ? worldCache.get(cur) : mat4Identity();
+      for (let k = chain.length - 1; k >= 0; k--) {
+        const idx = chain[k];
+        acc = mat4Mul(acc, nodeLocalMat(nodes[idx]));
+        worldCache.set(idx, acc);
+      }
+      return acc;
+    };
+    const ibmsRaw = skin.inverseBindMatrices !== undefined && skin.inverseBindMatrices !== null
+      ? readAccessor(gltf, binBytes, skin.inverseBindMatrices)
+      : null;
+    const jointNodeIndices = Array.isArray(skin.joints) ? skin.joints : [];
+    skinJoints = jointNodeIndices.map((ni, ji) => {
+      const name = String(nodes[ni]?.name || '');
+      const ancestorNames = [];
+      let cur = parentOf.get(ni);
+      let guard = 0;
+      while (cur !== undefined && guard <= nodes.length) {
+        const pname = String(nodes[cur]?.name || '');
+        if (pname) ancestorNames.push(pname);
+        cur = parentOf.get(cur);
+        guard += 1;
+      }
+      const restWorldMatrix = nodeWorldMat(ni);
+      const inverseBindMatrix = ibmsRaw && ibmsRaw.length >= (ji + 1) * 16
+        ? Array.from(ibmsRaw.subarray(ji * 16, ji * 16 + 16))
+        : null;
+      return { name, ancestorNames, restWorldMatrix, inverseBindMatrix };
+    });
+  }
+
+  const attMeta = gltf.extras?.oasis_attachment || null;
+  const attachSocket =
+    (attMeta?.attach_socket ? String(attMeta.attach_socket).trim() : '') ||
+    (gltf.extras?.attach_socket ? String(gltf.extras.attach_socket).trim() : '') ||
+    null;
+  const physicsMode =
+    (attMeta?.physics_mode ? String(attMeta.physics_mode).trim() : '') ||
+    (gltf.extras?.physics_mode ? String(gltf.extras.physics_mode).trim() : '') ||
+    null;
+  const firstPrim = parts[0]?.prim || null;
+  const firstMeshDef = parts[0]?.meshDef || gltf.meshes?.[0] || null;
+  const matIdx = firstPrim?.material;
+  const matDef =
+    (typeof matIdx === 'number' ? gltf.materials?.[matIdx] : gltf.materials?.[0]) || null;
+  const rawSkinFlag =
+    attMeta?.use_skin_pigment ??
+    gltf.extras?.use_skin_pigment ??
+    firstMeshDef?.extras?.use_skin_pigment ??
+    matDef?.extras?.use_skin_pigment ??
+    null;
+  const useSkinPigment = typeof rawSkinFlag === 'boolean' ? rawSkinFlag : null;
+  const pbr = matDef?.pbrMetallicRoughness || null;
+  const materialPbr = pbr
+    ? {
+        baseColorFactor: Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor.slice(0, 4) : null,
+        metallicFactor: typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : null,
+        roughnessFactor: typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : null,
+      }
+    : null;
+  const rawClothSim = gltf.extras?.cloth_sim || attMeta?.cloth_sim || null;
+  const clothSim = rawClothSim && typeof rawClothSim === 'object' ? rawClothSim : null;
+  let clothPinMask = null;
+  const rawPinB64 = typeof gltf.extras?.cloth_pin_mask_b64 === 'string' ? gltf.extras.cloth_pin_mask_b64.trim() : '';
+  if (rawPinB64) {
+    let bytes = null;
+    if (typeof globalThis.atob === 'function') {
+      const binStr = globalThis.atob(rawPinB64);
+      bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
+    } else if (typeof globalThis.Buffer === 'function') {
+      bytes = new Uint8Array(globalThis.Buffer.from(rawPinB64, 'base64'));
+    }
+    if (bytes && bytes.length >= Math.ceil(vertexCount / 8)) {
+      clothPinMask = new Uint8Array(vertexCount);
+      for (let i = 0; i < vertexCount; i += 1) {
+        clothPinMask[i] = (bytes[i >> 3] >> (i & 7)) & 1;
       }
     }
   }
@@ -366,19 +534,243 @@ export function parseGlb(arrayBuffer) {
     weights,
     indices,
     morphTargets,
+    skinJoints,
+    skinRemapped: false,
+    attachSocket,
+    physicsMode,
+    useSkinPigment,
+    materialPbr,
+    clothSim,
+    clothPinMask,
     vrmMeta: extractVrmMetadataFromGltf(gltf),
   };
+}
+
+export function remapGlbSkinToSkeleton(parsed, skeletonDef) {
+  if (!parsed || parsed.skinRemapped || !parsed.skinJoints?.length || !skeletonDef?.bones?.length) {
+    return parsed;
+  }
+  if (parsed.attachSocket) {
+    parsed.skinRemapped = true;
+    return parsed;
+  }
+  const boneIndex = new Map();
+  for (let i = 0; i < skeletonDef.bones.length; i++) {
+    boneIndex.set(skeletonDef.bones[i].name, i);
+  }
+  const aliases = skeletonDef.retarget_aliases || null;
+  const resolveBone = (name) => {
+    if (!name) return undefined;
+    if (boneIndex.has(name)) return boneIndex.get(name);
+    if (aliases && aliases[name] && boneIndex.has(aliases[name])) return boneIndex.get(aliases[name]);
+    return undefined;
+  };
+
+  const id = mat4Identity();
+  const oldToNew = [];
+  const alignMats = [];
+  let needsBindAlign = false;
+  for (const j of parsed.skinJoints) {
+    let mapped = resolveBone(j.name);
+    if (mapped === undefined && Array.isArray(j.ancestorNames)) {
+      for (const a of j.ancestorNames) {
+        mapped = resolveBone(a);
+        if (mapped !== undefined) break;
+      }
+    }
+    oldToNew.push(mapped ?? 0);
+    const align = j.inverseBindMatrix ? mat4Mul(j.restWorldMatrix || id, j.inverseBindMatrix) : id;
+    if (!needsBindAlign) {
+      for (let k = 0; k < 16; k++) {
+        if (Math.abs(align[k] - id[k]) > 1e-4) {
+          needsBindAlign = true;
+          break;
+        }
+      }
+    }
+    alignMats.push(align);
+  }
+
+  const n = parsed.vertexCount;
+  const positions = new Float32Array(parsed.positions);
+  const normals = new Float32Array(parsed.normals);
+  const tangents = new Float32Array(parsed.tangents);
+  const joints = new Uint16Array(parsed.joints);
+  const weights = new Float32Array(parsed.weights);
+  let morphTargets = parsed.morphTargets;
+
+  if (needsBindAlign) {
+    const vMats = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const mBind = new Array(16).fill(0);
+      let wSum = 0;
+      for (let slot = 0; slot < 4; slot++) {
+        const w = weights[i * 4 + slot];
+        const ji = joints[i * 4 + slot];
+        if (w > 0 && ji < alignMats.length) {
+          wSum += w;
+          const am = alignMats[ji];
+          for (let k = 0; k < 16; k++) mBind[k] += am[k] * w;
+        }
+      }
+      if (wSum <= 1e-6) {
+        for (let k = 0; k < 16; k++) mBind[k] = id[k];
+      } else if (Math.abs(wSum - 1.0) > 1e-4) {
+        for (let k = 0; k < 16; k++) mBind[k] /= wSum;
+      }
+      const p = transformPointMat4(mBind, positions, i * 3);
+      positions[i * 3] = p[0]; positions[i * 3 + 1] = p[1]; positions[i * 3 + 2] = p[2];
+      const nm = transformDirMat4(mBind, normals, i * 3);
+      const nl = Math.hypot(nm[0], nm[1], nm[2]);
+      if (nl > 1e-6) {
+        normals[i * 3] = nm[0] / nl; normals[i * 3 + 1] = nm[1] / nl; normals[i * 3 + 2] = nm[2] / nl;
+      }
+      const t3 = transformDirMat4(mBind, tangents, i * 4);
+      const tl = Math.hypot(t3[0], t3[1], t3[2]);
+      if (tl > 1e-6) {
+        tangents[i * 4] = t3[0] / tl; tangents[i * 4 + 1] = t3[1] / tl; tangents[i * 4 + 2] = t3[2] / tl;
+      }
+      vMats[i] = mBind;
+    }
+    if (morphTargets?.length) {
+      morphTargets = morphTargets.map((mt) => {
+        const pd = new Float32Array(mt.posDeltas.length);
+        const nd = mt.normDeltas ? new Float32Array(mt.normDeltas.length) : null;
+        for (let i = 0; i < n; i++) {
+          const d = transformDirMat4(vMats[i], mt.posDeltas, i * 3);
+          pd[i * 3] = d[0]; pd[i * 3 + 1] = d[1]; pd[i * 3 + 2] = d[2];
+          if (nd) {
+            const dn = transformDirMat4(vMats[i], mt.normDeltas, i * 3);
+            nd[i * 3] = dn[0]; nd[i * 3 + 1] = dn[1]; nd[i * 3 + 2] = dn[2];
+          }
+        }
+        return { name: mt.name, posDeltas: pd, normDeltas: nd };
+      });
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    const accum = new Map();
+    for (let slot = 0; slot < 4; slot++) {
+      const w = weights[i * 4 + slot];
+      if (w <= 0) continue;
+      const nj = oldToNew[joints[i * 4 + slot]] ?? 0;
+      accum.set(nj, (accum.get(nj) || 0) + w);
+    }
+    const entries = Array.from(accum.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const total = entries.reduce((acc, e) => acc + e[1], 0);
+    if (total <= 1e-6) {
+      joints[i * 4] = 0; joints[i * 4 + 1] = 0; joints[i * 4 + 2] = 0; joints[i * 4 + 3] = 0;
+      weights[i * 4] = 1; weights[i * 4 + 1] = 0; weights[i * 4 + 2] = 0; weights[i * 4 + 3] = 0;
+    } else {
+      for (let slot = 0; slot < 4; slot++) {
+        if (slot < entries.length) {
+          joints[i * 4 + slot] = entries[slot][0];
+          weights[i * 4 + slot] = entries[slot][1] / total;
+        } else {
+          joints[i * 4 + slot] = 0;
+          weights[i * 4 + slot] = 0;
+        }
+      }
+    }
+  }
+
+  return {
+    ...parsed,
+    positions,
+    normals,
+    tangents,
+    joints,
+    weights,
+    morphTargets,
+    skinRemapped: true,
+  };
+}
+
+export function resolveEffectiveMorphWeights(morphTargets, morphWeights) {
+  const out = {};
+  if (!morphWeights || !Array.isArray(morphTargets) || !morphTargets.length) return out;
+  const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  const targetSet = new Set(morphTargets.map((t) => t.name));
+  const wFemale = clamp01(morphWeights.female);
+  const pairs = [
+    ['slim', 'female_slim'],
+    ['muscular', 'female_muscular'],
+    ['large', 'female_large'],
+  ];
+  const handled = new Set();
+  for (const [baseK, femK] of pairs) {
+    if (targetSet.has(femK)) {
+      const wBase = clamp01(morphWeights[baseK]);
+      const wDirectFem = clamp01(morphWeights[femK]);
+      out[baseK] = (1 - wFemale) * wBase;
+      out[femK] = clamp01(wFemale * wBase + wDirectFem);
+      handled.add(baseK);
+      handled.add(femK);
+    }
+  }
+  for (const t of morphTargets) {
+    if (handled.has(t.name)) continue;
+    out[t.name] = clamp01(morphWeights[t.name]);
+  }
+  return out;
 }
 
 export function evaluateMorphedGlb(parsed, morphWeights = null) {
   const n = parsed.vertexCount;
 
   const pos = new Float32Array(parsed.positions);
+  const norm = parsed.normals ? new Float32Array(parsed.normals) : null;
+  const tan = parsed.tangents ? new Float32Array(parsed.tangents) : null;
+  let anyApplied = false;
+  let missingNormDelta = false;
   if (morphWeights && parsed.morphTargets?.length) {
+    const eff = resolveEffectiveMorphWeights(parsed.morphTargets, morphWeights);
     for (const target of parsed.morphTargets) {
-      const targetWeight = Math.max(0, Math.min(1, Number(morphWeights[target.name] ?? 0)));
+      const targetWeight = eff[target.name] || 0;
       if (targetWeight === 0) continue;
+      anyApplied = true;
       for (let i = 0; i < pos.length; i++) pos[i] += target.posDeltas[i] * targetWeight;
+      if (norm && target.normDeltas) {
+        for (let i = 0; i < norm.length; i++) norm[i] += target.normDeltas[i] * targetWeight;
+      } else {
+        missingNormDelta = true;
+      }
+    }
+  }
+  if (anyApplied && norm) {
+    if (missingNormDelta && parsed.indices?.length) {
+      norm.fill(0);
+      const idx = parsed.indices;
+      for (let t = 0; t + 2 < idx.length; t += 3) {
+        const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+        const e1x = pos[i1] - pos[i0], e1y = pos[i1 + 1] - pos[i0 + 1], e1z = pos[i1 + 2] - pos[i0 + 2];
+        const e2x = pos[i2] - pos[i0], e2y = pos[i2 + 1] - pos[i0 + 1], e2z = pos[i2 + 2] - pos[i0 + 2];
+        const fx = e1y * e2z - e1z * e2y;
+        const fy = e1z * e2x - e1x * e2z;
+        const fz = e1x * e2y - e1y * e2x;
+        norm[i0] += fx; norm[i0 + 1] += fy; norm[i0 + 2] += fz;
+        norm[i1] += fx; norm[i1 + 1] += fy; norm[i1 + 2] += fz;
+        norm[i2] += fx; norm[i2 + 1] += fy; norm[i2 + 2] += fz;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const j = i * 3;
+      const len = Math.hypot(norm[j], norm[j + 1], norm[j + 2]);
+      if (len > 1e-6) {
+        norm[j] /= len; norm[j + 1] /= len; norm[j + 2] /= len;
+      }
+      if (tan) {
+        const ti = i * 4;
+        const ndott = norm[j] * tan[ti] + norm[j + 1] * tan[ti + 1] + norm[j + 2] * tan[ti + 2];
+        const ox = tan[ti] - norm[j] * ndott;
+        const oy = tan[ti + 1] - norm[j + 1] * ndott;
+        const oz = tan[ti + 2] - norm[j + 2] * ndott;
+        const tl = Math.hypot(ox, oy, oz);
+        if (tl > 1e-6) {
+          tan[ti] = ox / tl; tan[ti + 1] = oy / tl; tan[ti + 2] = oz / tl;
+        }
+      }
     }
   }
 
@@ -405,14 +797,14 @@ export function evaluateMorphedGlb(parsed, morphWeights = null) {
     f32[fb + 1] = y;
     f32[fb + 2] = z;
 
-    f32[fb + 3] = parsed.normals ? parsed.normals[i * 3] : 0;
-    f32[fb + 4] = parsed.normals ? parsed.normals[i * 3 + 1] : 1;
-    f32[fb + 5] = parsed.normals ? parsed.normals[i * 3 + 2] : 0;
+    f32[fb + 3] = norm ? norm[i * 3] : 0;
+    f32[fb + 4] = norm ? norm[i * 3 + 1] : 1;
+    f32[fb + 5] = norm ? norm[i * 3 + 2] : 0;
 
-    f32[fb + 6] = parsed.tangents ? parsed.tangents[i * 4] : 1;
-    f32[fb + 7] = parsed.tangents ? parsed.tangents[i * 4 + 1] : 0;
-    f32[fb + 8] = parsed.tangents ? parsed.tangents[i * 4 + 2] : 0;
-    f32[fb + 9] = parsed.tangents ? parsed.tangents[i * 4 + 3] : 1;
+    f32[fb + 6] = tan ? tan[i * 4] : 1;
+    f32[fb + 7] = tan ? tan[i * 4 + 1] : 0;
+    f32[fb + 8] = tan ? tan[i * 4 + 2] : 0;
+    f32[fb + 9] = tan ? tan[i * 4 + 3] : 1;
 
     f32[fb + 10] = parsed.uvs ? parsed.uvs[i * 2] : 0;
     f32[fb + 11] = parsed.uvs ? parsed.uvs[i * 2 + 1] : 0;
@@ -442,25 +834,102 @@ export function evaluateMorphedGlb(parsed, morphWeights = null) {
   };
 }
 
-export function getCachedParsedGlb(virtualPath) {
-  return virtualPath ? (meshCache.get(virtualPath) || null) : null;
+const MAX_CACHED_GLBS = 64;
+const MAX_CACHED_TEXTURES = 32;
+let _scratchTexCanvas = null;
+
+function _touchLru(map, key, val) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
 }
 
-export async function fetchGlbMesh(virtualPath) {
+function _decodeBitmapToRgba(bmp, maxDim = 1024) {
+  const srcW = Math.max(1, Number(bmp?.width) || 1);
+  const srcH = Math.max(1, Number(bmp?.height) || 1);
+  const scale = maxDim > 0 && Math.max(srcW, srcH) > maxDim ? maxDim / Math.max(srcW, srcH) : 1;
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+  try {
+    if (!_scratchTexCanvas) {
+      if (typeof globalThis.OffscreenCanvas === 'function') {
+        _scratchTexCanvas = new globalThis.OffscreenCanvas(w, h);
+      } else if (typeof globalThis.document?.createElement === 'function') {
+        _scratchTexCanvas = globalThis.document.createElement('canvas');
+      }
+    }
+    if (_scratchTexCanvas) {
+      if (_scratchTexCanvas.width !== w) _scratchTexCanvas.width = w;
+      if (_scratchTexCanvas.height !== h) _scratchTexCanvas.height = h;
+      const ctx2d = _scratchTexCanvas.getContext?.('2d', { willReadFrequently: true });
+      if (ctx2d && typeof ctx2d.drawImage === 'function' && typeof ctx2d.getImageData === 'function') {
+        ctx2d.clearRect(0, 0, w, h);
+        ctx2d.drawImage(bmp, 0, 0, w, h);
+        const imgData = ctx2d.getImageData(0, 0, w, h);
+        if (imgData?.data) {
+          return { width: w, height: h, data: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) };
+        }
+      }
+    }
+  } catch {
+    // Fall back to copyExternalImageToTexture when 2D canvas pixel readback is unavailable.
+  }
+  return null;
+}
+
+export function getCachedParsedGlb(virtualPath) {
   if (!virtualPath) return null;
-  if (meshCache.has(virtualPath)) return meshCache.get(virtualPath);
+  const hit = meshCache.get(virtualPath);
+  if (!hit) return null;
+  _touchLru(meshCache, virtualPath, hit);
+  return hit;
+}
+
+export async function fetchGlbMesh(virtualPath, assetRev = 0) {
+  if (!virtualPath) return null;
+  const rev = Number(assetRev) || 0;
+  const requestPath =
+    rev && !String(virtualPath).includes('rev=')
+      ? `${virtualPath}${String(virtualPath).includes('?') ? '&' : '?'}rev=${encodeURIComponent(rev)}`
+      : virtualPath;
+  if (meshCache.has(requestPath)) {
+    const hit = meshCache.get(requestPath);
+    _touchLru(meshCache, requestPath, hit);
+    return hit;
+  }
+  if (failedMeshPaths.has(requestPath)) return null;
   const generation = assetCacheGeneration;
-  const res = await fetch(`/api/oasis/vfs/${virtualPath}`);
-  if (!res.ok) return null;
-  const buf = await res.arrayBuffer();
-  const parsed = parseGlb(buf);
-  if (generation === assetCacheGeneration) meshCache.set(virtualPath, parsed);
-  return parsed;
+  try {
+    const res = await fetch(`/api/oasis/vfs/${requestPath}`, { cache: 'no-store' });
+    if (!res.ok) {
+      if (generation === assetCacheGeneration) failedMeshPaths.add(requestPath);
+      return null;
+    }
+    const buf = await res.arrayBuffer();
+    const parsed = parseGlb(buf);
+    if (!parsed) {
+      if (generation === assetCacheGeneration) failedMeshPaths.add(requestPath);
+      return null;
+    }
+    if (generation === assetCacheGeneration) {
+      _touchLru(meshCache, requestPath, parsed);
+      while (meshCache.size > MAX_CACHED_GLBS) {
+        const oldestKey = meshCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        meshCache.delete(oldestKey);
+      }
+    }
+    return parsed;
+  } catch {
+    if (generation === assetCacheGeneration) failedMeshPaths.add(requestPath);
+    return null;
+  }
 }
 
 export function clearAssetCaches() {
   assetCacheGeneration += 1;
   meshCache.clear();
+  failedMeshPaths.clear();
+  pendingTexturePromises.clear();
   for (const { texture } of textureCache.values()) {
     try {
       texture?.destroy?.();
@@ -471,13 +940,18 @@ export function clearAssetCaches() {
   textureCache.clear();
 }
 
-export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0) {
+export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0, options = null) {
   if (!virtualPath) return null;
+  const isAlive = typeof options?.isAlive === 'function' ? options.isAlive : null;
+  const maxDim = Number(options?.maxDim) > 0 ? Number(options.maxDim) : 1024;
   const requestPath = assetRev
     ? `${virtualPath}${virtualPath.includes('?') ? '&' : '?'}rev=${encodeURIComponent(assetRev)}`
     : virtualPath;
   const cached = textureCache.get(requestPath);
-  if (cached && cached.device === device) return cached.view;
+  if (cached && cached.device === device) {
+    _touchLru(textureCache, requestPath, cached);
+    return cached.view;
+  }
   if (cached && cached.device !== device) {
     try {
       cached.texture?.destroy?.();
@@ -486,35 +960,88 @@ export async function loadRgbaTextureFromUrl(device, virtualPath, assetRev = 0) 
     }
     textureCache.delete(requestPath);
   }
+  const existingPromise = pendingTexturePromises.get(requestPath);
+  if (existingPromise) return existingPromise;
   const generation = assetCacheGeneration;
-  const res = await fetch(`/api/oasis/vfs/${requestPath}`);
-  if (!res.ok) return null;
-  const blob = await res.blob();
-  let bmp;
-  try {
-    bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
-  } catch {
-    bmp = await createImageBitmap(blob);
-  }
-  if (generation !== assetCacheGeneration) {
+  const loadPromise = (async () => {
+    const res = await fetch(`/api/oasis/vfs/${requestPath}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    if (generation !== assetCacheGeneration || (isAlive && !isAlive())) return null;
+    const blob = await res.blob();
+    if (generation !== assetCacheGeneration || (isAlive && !isAlive())) return null;
+    let bmp;
+    try {
+      bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
+    } catch {
+      bmp = await createImageBitmap(blob);
+    }
+    if (generation !== assetCacheGeneration || (isAlive && !isAlive())) {
+      bmp.close?.();
+      return null;
+    }
+    const decoded = _decodeBitmapToRgba(bmp, maxDim);
+    let tex;
+    if (decoded && typeof device.queue?.writeTexture === 'function') {
+      tex = device.createTexture({
+        size: [decoded.width, decoded.height, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture(
+        { texture: tex },
+        decoded.data,
+        { bytesPerRow: decoded.width * 4, rowsPerImage: decoded.height },
+        [decoded.width, decoded.height, 1]
+      );
+    } else {
+      tex = device.createTexture({
+        size: [bmp.width, bmp.height, 1],
+        format: 'rgba8unorm',
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      device.queue.copyExternalImageToTexture(
+        { source: bmp },
+        { texture: tex },
+        [bmp.width, bmp.height]
+      );
+    }
+    const view = tex.createView();
     bmp.close?.();
-    return null;
-  }
-  const tex = device.createTexture({
-    size: [bmp.width, bmp.height, 1],
-    format: 'rgba8unorm',
-    usage:
-      GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.COPY_DST |
-      GPUTextureUsage.RENDER_ATTACHMENT,
+    if (generation !== assetCacheGeneration || (isAlive && !isAlive())) {
+      try {
+        tex.destroy?.();
+      } catch {
+        // Ignore already-destroyed GPU texture
+      }
+      return null;
+    }
+    const prev = textureCache.get(requestPath);
+    if (prev && prev.texture !== tex) {
+      try {
+        prev.texture?.destroy?.();
+      } catch {
+        // Ignore already-destroyed GPU texture
+      }
+    }
+    _touchLru(textureCache, requestPath, { device, texture: tex, view });
+    while (textureCache.size > MAX_CACHED_TEXTURES) {
+      const oldestKey = textureCache.keys().next().value;
+      if (oldestKey === undefined || oldestKey === requestPath) break;
+      const victim = textureCache.get(oldestKey);
+      textureCache.delete(oldestKey);
+      try {
+        victim?.texture?.destroy?.();
+      } catch {
+        // Ignore already-destroyed GPU texture
+      }
+    }
+    return view;
+  })().finally(() => {
+    pendingTexturePromises.delete(requestPath);
   });
-  device.queue.copyExternalImageToTexture(
-    { source: bmp },
-    { texture: tex },
-    [bmp.width, bmp.height]
-  );
-  const view = tex.createView();
-  bmp.close?.();
-  textureCache.set(requestPath, { device, texture: tex, view });
-  return view;
+  pendingTexturePromises.set(requestPath, loadPromise);
+  return loadPromise;
 }

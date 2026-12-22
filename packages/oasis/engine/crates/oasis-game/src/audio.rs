@@ -337,6 +337,57 @@ fn audio_worker(receiver: mpsc::Receiver<AudioCommand>, catalog: Arc<AudioCatalo
     }
 }
 
+#[derive(Clone)]
+struct SharedBytes(Arc<[u8]>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+struct LoopingClipSource {
+    bytes: SharedBytes,
+    decoder: Decoder<Cursor<SharedBytes>>,
+}
+
+impl LoopingClipSource {
+    fn new(bytes: SharedBytes) -> Result<Self, rodio::decoder::DecoderError> {
+        let decoder = Decoder::new(Cursor::new(bytes.clone()))?;
+        Ok(Self { bytes, decoder })
+    }
+}
+
+impl Iterator for LoopingClipSource {
+    type Item = i16;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(sample) = self.decoder.next() {
+            return Some(sample);
+        }
+        self.decoder = Decoder::new(Cursor::new(self.bytes.clone())).ok()?;
+        self.decoder.next()
+    }
+}
+
+impl Source for LoopingClipSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.decoder.current_frame_len()
+    }
+
+    fn channels(&self) -> u16 {
+        self.decoder.channels()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.decoder.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 impl AudioPlayback {
     fn transition_to(&mut self, soundscape_id: Option<&str>) {
         let target = soundscape_id.and_then(|id| self.catalog.soundscapes.get(id));
@@ -359,7 +410,7 @@ impl AudioPlayback {
                 continue;
             };
             let bytes = match std::fs::read(path) {
-                Ok(bytes) => bytes,
+                Ok(bytes) => SharedBytes(Arc::from(bytes)),
                 Err(error) => {
                     eprintln!(
                         "[oasis-audio] failed reading soundscape clip '{}': {error}",
@@ -368,8 +419,8 @@ impl AudioPlayback {
                     return;
                 }
             };
-            let decoder = match Decoder::new(Cursor::new(bytes)) {
-                Ok(decoder) => decoder,
+            let source = match LoopingClipSource::new(bytes) {
+                Ok(source) => source,
                 Err(error) => {
                     eprintln!(
                         "[oasis-audio] failed decoding soundscape clip '{}': {error}",
@@ -388,7 +439,7 @@ impl AudioPlayback {
             let target_volume = soundscape.volume * volume_scale;
             let start_volume = if fade_s > 0.0 { 0.0 } else { target_volume };
             sink.set_volume(start_volume);
-            sink.append(decoder.buffered().repeat_infinite());
+            sink.append(source);
             new_sinks.push(FadingSink {
                 sink,
                 start_volume,

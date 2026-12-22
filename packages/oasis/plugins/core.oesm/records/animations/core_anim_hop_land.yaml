@@ -4,7 +4,7 @@ editor_id: core:anim_hop_land
 data:
   clip_name: hop_land
   category: Locomotion
-  duration_s: 0.4848
+  duration_s: 1.2667
   looping: false
-  full_body: false
+  full_body: true
   clip_path: animations/hop_land.glb

@@ -316,6 +316,17 @@ impl GlbBuilder {
                     index_count,
                 })
                 .collect(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
         };
         mesh.compute_smooth_normals_and_tangents();
         mesh

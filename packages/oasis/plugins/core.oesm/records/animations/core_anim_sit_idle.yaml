@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1831
+editor_id: core:anim_sit_idle
+data:
+  clip_name: sit_idle
+  category: Sitting
+  duration_s: 1.6667
+  looping: true
+  full_body: true
+  clip_path: animations/sit_idle.glb

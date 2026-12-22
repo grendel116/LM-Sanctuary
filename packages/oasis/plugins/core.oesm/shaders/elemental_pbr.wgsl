@@ -110,6 +110,32 @@ fn eval_skin_matrix(palette_offset: f32, joints: vec4<u32>, weights: vec4<f32>) 
        + joint_palettes[base + min(joints.w, 127u)] * w.w;
 }
 
+fn eval_body_shader_jiggle(rest_pos: vec3<f32>, base: u32) -> vec3<f32> {
+  let jm = joint_palettes[base + 126u];
+  let chest_off = jm[0].xyz;
+  let chest_amp = jm[0].w;
+  let pelv_off = jm[1].xyz;
+  let pelv_amp = jm[1].w;
+  let chest_c = jm[2].xyz;
+  let pelv_c = jm[3].xyz;
+
+  // Smooth anatomical body-space masks for chest/pectorals/breasts & glutes/hips
+  let dc = rest_pos - chest_c;
+  let chest_r = length(vec3<f32>(dc.x * 0.85, dc.y * 1.10, dc.z * 0.90));
+  let chest_w = smoothstep(0.24, 0.06, chest_r) * smoothstep(-0.02, 0.08, dc.z + 0.06);
+
+  let dp = rest_pos - pelv_c;
+  let pelv_r = length(vec3<f32>(dp.x * 0.80, dp.y * 1.05, dp.z * 0.90));
+  let pelv_w = smoothstep(0.26, 0.07, pelv_r) * (1.0 - smoothstep(0.18, 0.30, abs(dp.y)));
+
+  // Pin neck seam and distal limbs cleanly to zero
+  let limb_pin = 1.0 - smoothstep(0.24, 0.34, abs(rest_pos.x));
+  let neck_pin = smoothstep(1.52, 1.44, rest_pos.y);
+  let pin = limb_pin * neck_pin;
+
+  return (chest_off * (chest_w * chest_amp) + pelv_off * (pelv_w * pelv_amp)) * pin;
+}
+
 @vertex
 fn vs_main(
   @location(0) pos: vec3<f32>,
@@ -124,7 +150,11 @@ fn vs_main(
   let model = mat4x4<f32>(inst.model_col0, inst.model_col1, inst.model_col2, inst.model_col3);
   let skin = eval_skin_matrix(inst.skin_meta.y, joints, weights);
 
-  var local_pos = (skin * vec4<f32>(pos, 1.0)).xyz;
+  var rest_p = pos;
+  if (inst.skin_meta.y >= 0.0 && inst.skin_meta.w < 0.0) {
+    rest_p += eval_body_shader_jiggle(pos, u32(inst.skin_meta.y));
+  }
+  var local_pos = (skin * vec4<f32>(rest_p, 1.0)).xyz;
   let local_norm = normalize((skin * vec4<f32>(norm, 0.0)).xyz);
   let local_tan = normalize((skin * vec4<f32>(tangent.xyz, 0.0)).xyz);
 
@@ -134,7 +164,7 @@ fn vs_main(
     let w2 = sin((local_pos.x + local_pos.z) * 26.0 - t * 2.9);
     local_pos.y += (w1 * 0.010 + w2 * 0.005);
   } else if (inst.extra_flags.w > 0.5) {
-    let flutter = sin(frame.camera_pos.w * 5.2 + abs(local_pos.x) * 4.5) * 0.075 * abs(local_pos.x);
+    let flutter = sin(frame.camera_pos.w * 5.2 + abs(local_pos.x) * 4.5) * 0.025 * abs(local_pos.x);
     local_pos.z += flutter;
   }
 
@@ -339,7 +369,7 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
 
   var albedo = inst.albedo_metallic.rgb;
   var metallic = inst.albedo_metallic.a;
-  var roughness = max(inst.pbr_state.x, inst.skin_meta.w);
+  var roughness = max(inst.pbr_state.x, abs(inst.skin_meta.w));
   var subsurface = inst.pbr_state.y;
   let temp_k = inst.pbr_state.z;
   let exotic_flux = inst.pbr_state.w;
@@ -370,7 +400,7 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     let norm_scale = select(0.45, 0.16, inst.skin_meta.x > 0.5);
     N = normalize(T * (tex_norm.x * norm_scale) + B * (tex_norm.y * norm_scale) + N * max(tex_norm.z, 0.2));
     subsurface = clamp(subsurface * (0.65 + tex_pbr.r * 0.55), 0.0, 1.0);
-    roughness = max(mix(roughness, tex_pbr.g, 0.45), inst.skin_meta.w);
+    roughness = max(mix(roughness, tex_pbr.g, 0.45), abs(inst.skin_meta.w));
     ao = mix(0.75, 1.0, tex_pbr.b);
     custom_emissive = tex_emit;
   }
@@ -710,8 +740,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cutout(in: VsOut) -> @location(0) vec4<f32> {
   let out = fs_shade(in);
-  if (out.a < 0.05) {
+  if (out.a < 0.5) {
     discard;
   }
-  return out;
+  return vec4<f32>(out.rgb, 1.0);
 }

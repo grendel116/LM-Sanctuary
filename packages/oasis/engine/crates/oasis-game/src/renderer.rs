@@ -37,10 +37,48 @@ fn to_bytes<T: Sized>(slice: &[T]) -> &[u8] {
     }
 }
 
+fn morph_cache_key(ref_id: &str, vpath: &str, body_morphs: &BTreeMap<String, f32>) -> String {
+    let mut key = format!("{ref_id}::{vpath}::m");
+    let mut any = false;
+    for (name, w) in body_morphs {
+        let q = (w.clamp(0.0, 1.0) * 1000.0).round() as i32;
+        if q > 0 {
+            use std::fmt::Write;
+            let _ = write!(&mut key, "|{name}={q}");
+            any = true;
+        }
+    }
+    if !any {
+        key.push('0');
+    }
+    key
+}
+
 struct GpuMeshBuf {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
+}
+
+struct DynamicClothBuf {
+    mesh: GpuMeshBuf,
+    last_used_frame: u64,
+}
+
+#[inline]
+pub(crate) fn needs_cloth_buffer_realloc(
+    cached_index_count: u32,
+    cached_vbuf_size: u64,
+    next_index_count: u32,
+    next_vbytes_len: u64,
+) -> bool {
+    cached_index_count != next_index_count || cached_vbuf_size != next_vbytes_len
+}
+
+/// Convert horizontal FOV (degrees) and viewport aspect ratio (`width / height`) to vertical FOV (radians).
+pub(crate) fn horizontal_fov_to_vertical_rad(fov_x_deg: f32, aspect: f32) -> f32 {
+    let half_x = fov_x_deg.clamp(20.0, 140.0).to_radians() * 0.5;
+    2.0 * (half_x.tan() / aspect.max(0.25)).atan()
 }
 
 #[cfg(test)]
@@ -136,14 +174,14 @@ fn mat4_model(pos: [f32; 3], yaw_deg: f32, scale: [f32; 3]) -> [f32; 16] {
     ]
 }
 
-fn create_rgba_texture_view(
+fn create_rgba_texture_and_view(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     label: &str,
     width: u32,
     height: u32,
     rgba: &[u8],
-) -> wgpu::TextureView {
+) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -177,14 +215,15 @@ fn create_rgba_texture_view(
             depth_or_array_layers: 1,
         },
     );
-    tex.create_view(&wgpu::TextureViewDescriptor::default())
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
 }
 
 fn create_hdr_and_depth(
     device: &wgpu::Device,
     width: u32,
     height: u32,
-) -> (wgpu::TextureView, wgpu::TextureView) {
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
     let size = wgpu::Extent3d {
         width: width.max(1),
         height: height.max(1),
@@ -210,10 +249,9 @@ fn create_hdr_and_depth(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    (
-        depth_tex.create_view(&wgpu::TextureViewDescriptor::default()),
-        hdr_tex.create_view(&wgpu::TextureViewDescriptor::default()),
-    )
+    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (depth_tex, depth_view, hdr_tex, hdr_view)
 }
 
 pub struct GameRenderer {
@@ -222,8 +260,11 @@ pub struct GameRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    depth_tex: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    hdr_tex: wgpu::Texture,
     hdr_view: wgpu::TextureView,
+    _shadow_atlas_tex: wgpu::Texture,
     shadow_atlas_view: wgpu::TextureView,
     scene_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
@@ -251,14 +292,367 @@ pub struct GameRenderer {
     particle_bg: wgpu::BindGroup,
     hud_bg: wgpu::BindGroup,
     hdr_sampler: wgpu::Sampler,
+    skin_bgl: wgpu::BindGroupLayout,
+    tex_sampler: wgpu::Sampler,
+    _neutral_textures: Vec<wgpu::Texture>,
+    neutral_albedo: wgpu::TextureView,
+    neutral_norm: wgpu::TextureView,
+    neutral_sss: wgpu::TextureView,
+    neutral_emissive: wgpu::TextureView,
     default_skin_bg: wgpu::BindGroup,
+    uploaded_textures: Vec<wgpu::Texture>,
     actor_skin_bgs: BTreeMap<String, wgpu::BindGroup>,
     static_meshes: BTreeMap<String, GpuMeshBuf>,
+    dynamic_cloth_meshes: BTreeMap<String, DynamicClothBuf>,
     unit_box: GpuMeshBuf,
+    last_assets_generation: u64,
+    frame_index: u64,
+    frame_light_floats: Vec<f32>,
+    frame_inst_floats: Vec<f32>,
+    frame_palette_floats: Vec<f32>,
+    frame_capsule_floats: Vec<f32>,
+    frame_shadow_staging: Vec<u8>,
+    frame_particle_instances: Vec<[f32; PARTICLE_INSTANCE_FLOATS]>,
+    frame_hud_verts: Vec<HudVertex>,
+    frame_cloth_key_buf: String,
+    prev_submission: Option<wgpu::SubmissionIndex>,
+    pub dynamic_cloth_alloc_count: u64,
+}
+
+fn build_skin_resources(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    skin_bgl: &wgpu::BindGroupLayout,
+    tex_sampler: &wgpu::Sampler,
+    neutral_albedo: &wgpu::TextureView,
+    neutral_norm: &wgpu::TextureView,
+    neutral_sss: &wgpu::TextureView,
+    neutral_emissive: &wgpu::TextureView,
+    session: &mut GameSession,
+) -> (Vec<wgpu::Texture>, BTreeMap<String, wgpu::BindGroup>) {
+    let mut referenced_textures: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for ent in &session.world.entities {
+        for p in [
+            ent.skin_albedo_path.as_deref(),
+            ent.skin_normal_path.as_deref(),
+            ent.skin_sss_path.as_deref(),
+            ent.diffuse_map.as_deref(),
+            ent.normal_map.as_deref(),
+            ent.pbr_map.as_deref(),
+            ent.emissive_map.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            referenced_textures.insert(p);
+        }
+        for part in ent.actor_parts.values() {
+            for p in [
+                part.diffuse_map.as_deref(),
+                part.normal_map.as_deref(),
+                part.pbr_map.as_deref(),
+                part.emissive_map.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                referenced_textures.insert(p);
+            }
+        }
+        for slot in ent.equipped_apparel.values() {
+            if let Some(p) = slot.diffuse_map.as_deref() {
+                referenced_textures.insert(p);
+            }
+        }
+    }
+    let mut uploaded_textures = Vec::new();
+    let mut uploaded_views: BTreeMap<String, wgpu::TextureView> = BTreeMap::new();
+    for (vpath, img) in &session.assets.textures {
+        if !referenced_textures.is_empty() && !referenced_textures.contains(vpath.as_str()) {
+            continue;
+        }
+        let (tex, view) = create_rgba_texture_and_view(
+            device,
+            queue,
+            vpath,
+            img.width,
+            img.height,
+            &img.rgba,
+        );
+        uploaded_textures.push(tex);
+        uploaded_views.insert(vpath.clone(), view);
+    }
+    // Reclaim decoded CPU RGBA8 RAM once active textures are staged to VRAM.
+    session.assets.textures.clear();
+
+    let mut actor_skin_bgs = BTreeMap::new();
+    for (vpath, tview) in &uploaded_views {
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(vpath),
+            layout: skin_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(tview),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(neutral_norm),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(neutral_sss),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(neutral_emissive),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(tex_sampler),
+                },
+            ],
+        });
+        actor_skin_bgs.insert(vpath.clone(), bg);
+    }
+    for ent in &session.world.entities {
+        let has_maps = ent.kind == "Actor"
+            || ent.diffuse_map.is_some()
+            || ent.normal_map.is_some()
+            || ent.pbr_map.is_some()
+            || ent.emissive_map.is_some();
+        if has_maps {
+            let a_view = ent
+                .skin_albedo_path
+                .as_ref()
+                .or(ent.diffuse_map.as_ref())
+                .and_then(|p| uploaded_views.get(p))
+                .unwrap_or(neutral_albedo);
+            let n_view = ent
+                .skin_normal_path
+                .as_ref()
+                .or(ent.normal_map.as_ref())
+                .and_then(|p| uploaded_views.get(p))
+                .unwrap_or(neutral_norm);
+            let s_view = ent
+                .skin_sss_path
+                .as_ref()
+                .or(ent.pbr_map.as_ref())
+                .and_then(|p| uploaded_views.get(p))
+                .unwrap_or(neutral_sss);
+            let e_view = ent
+                .emissive_map
+                .as_ref()
+                .and_then(|p| uploaded_views.get(p))
+                .unwrap_or(neutral_emissive);
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&ent.ref_id),
+                layout: skin_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(a_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(n_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(s_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(e_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(tex_sampler),
+                    },
+                ],
+            });
+            actor_skin_bgs.insert(ent.ref_id.clone(), bg);
+        }
+        if ent.kind == "Actor" {
+            for (part_name, part) in &ent.actor_parts {
+                if part.diffuse_map.is_none()
+                    && part.normal_map.is_none()
+                    && part.pbr_map.is_none()
+                    && part.emissive_map.is_none()
+                {
+                    continue;
+                }
+                let a_view = part
+                    .diffuse_map
+                    .as_ref()
+                    .and_then(|p| uploaded_views.get(p))
+                    .unwrap_or(neutral_albedo);
+                let n_view = part
+                    .normal_map
+                    .as_ref()
+                    .and_then(|p| uploaded_views.get(p))
+                    .unwrap_or(neutral_norm);
+                let s_view = part
+                    .pbr_map
+                    .as_ref()
+                    .and_then(|p| uploaded_views.get(p))
+                    .unwrap_or(neutral_sss);
+                let e_view = part
+                    .emissive_map
+                    .as_ref()
+                    .and_then(|p| uploaded_views.get(p))
+                    .unwrap_or(neutral_emissive);
+                let key = format!("{}::{}", ent.ref_id, part_name);
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&key),
+                    layout: skin_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(a_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(n_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(s_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(e_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(tex_sampler),
+                        },
+                    ],
+                });
+                actor_skin_bgs.insert(key, bg);
+            }
+        }
+    }
+    (uploaded_textures, actor_skin_bgs)
+}
+
+fn build_static_mesh_cache(
+    device: &wgpu::Device,
+    session: &GameSession,
+) -> BTreeMap<String, GpuMeshBuf> {
+    let mut referenced_meshes: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for ent in &session.world.entities {
+        if let Some(mp) = ent.mesh_path.as_deref() {
+            referenced_meshes.insert(mp);
+        }
+        for mp in ent.body_meshes.values() {
+            referenced_meshes.insert(mp.as_str());
+        }
+        for slot in ent.equipped_apparel.values() {
+            referenced_meshes.insert(slot.mesh_path.as_str());
+        }
+    }
+    for flora in &session.world.floating_flora {
+        referenced_meshes.insert(flora.mesh_path.as_str());
+    }
+    for weap in &session.inventory_weapons {
+        referenced_meshes.insert(weap.mesh_path.as_str());
+    }
+    let mut static_meshes = BTreeMap::new();
+    for (vpath, mesh) in &session.assets.meshes {
+        if !referenced_meshes.is_empty() && !referenced_meshes.contains(vpath.as_str()) {
+            continue;
+        }
+        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(vpath),
+            contents: to_bytes(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(vpath),
+            contents: to_bytes(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        static_meshes.insert(
+            vpath.clone(),
+            GpuMeshBuf {
+                vbuf,
+                ibuf,
+                index_count: mesh.indices.len() as u32,
+            },
+        );
+    }
+
+    for ent in &session.world.entities {
+        if ent.kind == "Actor" {
+            let apparel_morphed = ent.equipped_apparel.values().filter_map(|slot| {
+                (!ent.body_morphs.is_empty()
+                    && session
+                        .assets
+                        .meshes
+                        .get(&slot.mesh_path)
+                        .is_some_and(|m| !m.morph_targets.is_empty()))
+                .then_some(slot.mesh_path.as_str())
+            });
+            for vpath in ent
+                .body_meshes
+                .values()
+                .map(String::as_str)
+                .chain(apparel_morphed)
+            {
+                if let Some(mesh) = session.assets.meshes.get(vpath) {
+                    let key = morph_cache_key(&ent.ref_id, vpath, &ent.body_morphs);
+                    if static_meshes.contains_key(&key) {
+                        continue;
+                    }
+                    let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
+                    let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(&key),
+                        contents: to_bytes(&morphed),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(&key),
+                        contents: to_bytes(&mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                    static_meshes.insert(
+                        key,
+                        GpuMeshBuf {
+                            vbuf,
+                            ibuf,
+                            index_count: mesh.indices.len() as u32,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let orb_mesh = oasis_core::mesh_gen::gen_force_pulse_orb_glb();
+    let orb_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("__spell_force_pulse_orb"),
+        contents: to_bytes(&orb_mesh.vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let orb_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("__spell_force_pulse_orb_idx"),
+        contents: to_bytes(&orb_mesh.indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    static_meshes.insert(
+        "__spell_force_pulse_orb".to_string(),
+        GpuMeshBuf {
+            vbuf: orb_vbuf,
+            ibuf: orb_ibuf,
+            index_count: orb_mesh.indices.len() as u32,
+        },
+    );
+    static_meshes
 }
 
 impl GameRenderer {
-    pub fn new(window: Arc<Window>, session: &GameSession) -> Result<Self, String> {
+    pub fn new(window: Arc<Window>, session: &mut GameSession) -> Result<Self, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
         let surface = instance
@@ -304,7 +698,8 @@ impl GameRenderer {
         .map_err(|e| format!("Failed to create wgpu device: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
-        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+        let uncapped = std::env::var("OASIS_UNCAPPED_FPS").ok().as_deref() == Some("1");
+        let present_mode = if uncapped && caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else {
             wgpu::PresentMode::Fifo
@@ -339,7 +734,8 @@ impl GameRenderer {
         };
         surface.configure(&device, &config);
 
-        let (depth_view, hdr_view) = create_hdr_and_depth(&device, config.width, config.height);
+        let (depth_tex, depth_view, hdr_tex, hdr_view) =
+            create_hdr_and_depth(&device, config.width, config.height);
 
         let shadow_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("oasis_shadow_atlas"),
@@ -402,7 +798,7 @@ impl GameRenderer {
         });
         let palette_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("joint_palette_storage"),
-            size: (16 * MAX_BONES * 16 * 4) as u64,
+            size: (32 * MAX_BONES * 16 * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -592,14 +988,15 @@ impl GameRenderer {
             address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
-        let neutral_albedo =
-            create_rgba_texture_view(&device, &queue, "neutral_albedo", 1, 1, &[255, 255, 255, 255]);
-        let neutral_norm =
-            create_rgba_texture_view(&device, &queue, "neutral_norm", 1, 1, &[128, 128, 255, 255]);
-        let neutral_sss =
-            create_rgba_texture_view(&device, &queue, "neutral_sss", 1, 1, &[128, 128, 255, 255]);
-        let neutral_emissive =
-            create_rgba_texture_view(&device, &queue, "neutral_emissive", 1, 1, &[0, 0, 0, 255]);
+        let (na_tex, neutral_albedo) =
+            create_rgba_texture_and_view(&device, &queue, "neutral_albedo", 1, 1, &[255, 255, 255, 255]);
+        let (nn_tex, neutral_norm) =
+            create_rgba_texture_and_view(&device, &queue, "neutral_norm", 1, 1, &[128, 128, 255, 255]);
+        let (ns_tex, neutral_sss) =
+            create_rgba_texture_and_view(&device, &queue, "neutral_sss", 1, 1, &[128, 128, 255, 255]);
+        let (ne_tex, neutral_emissive) =
+            create_rgba_texture_and_view(&device, &queue, "neutral_emissive", 1, 1, &[0, 0, 0, 255]);
+        let mut _neutral_textures = vec![na_tex, nn_tex, ns_tex, ne_tex];
 
         let default_skin_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("default_skin_bg"),
@@ -628,162 +1025,17 @@ impl GameRenderer {
             ],
         });
 
-        let mut uploaded_views: BTreeMap<String, wgpu::TextureView> = BTreeMap::new();
-        for (vpath, img) in &session.assets.textures {
-            uploaded_views.insert(
-                vpath.clone(),
-                create_rgba_texture_view(&device, &queue, vpath, img.width, img.height, &img.rgba),
-            );
-        }
-
-        let mut actor_skin_bgs = BTreeMap::new();
-        for (vpath, tview) in &uploaded_views {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(vpath),
-                layout: &skin_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(tview),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&neutral_norm),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&neutral_sss),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&neutral_emissive),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&tex_sampler),
-                    },
-                ],
-            });
-            actor_skin_bgs.insert(vpath.clone(), bg);
-        }
-        for ent in &session.world.entities {
-            let has_maps = ent.kind == "Actor"
-                || ent.diffuse_map.is_some()
-                || ent.normal_map.is_some()
-                || ent.pbr_map.is_some()
-                || ent.emissive_map.is_some();
-            if has_maps {
-                let a_view = ent
-                    .skin_albedo_path
-                    .as_ref()
-                    .or(ent.diffuse_map.as_ref())
-                    .and_then(|p| uploaded_views.get(p))
-                    .unwrap_or(&neutral_albedo);
-                let n_view = ent
-                    .skin_normal_path
-                    .as_ref()
-                    .or(ent.normal_map.as_ref())
-                    .and_then(|p| uploaded_views.get(p))
-                    .unwrap_or(&neutral_norm);
-                let s_view = ent
-                    .skin_sss_path
-                    .as_ref()
-                    .or(ent.pbr_map.as_ref())
-                    .and_then(|p| uploaded_views.get(p))
-                    .unwrap_or(&neutral_sss);
-                let e_view = ent
-                    .emissive_map
-                    .as_ref()
-                    .and_then(|p| uploaded_views.get(p))
-                    .unwrap_or(&neutral_emissive);
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(&ent.ref_id),
-                    layout: &skin_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(a_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(n_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(s_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(e_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::Sampler(&tex_sampler),
-                        },
-                    ],
-                });
-                actor_skin_bgs.insert(ent.ref_id.clone(), bg);
-            }
-            if ent.kind == "Actor" {
-                for (part_name, part) in &ent.actor_parts {
-                    if part.diffuse_map.is_none()
-                        && part.normal_map.is_none()
-                        && part.pbr_map.is_none()
-                        && part.emissive_map.is_none()
-                    {
-                        continue;
-                    }
-                    let a_view = part
-                        .diffuse_map
-                        .as_ref()
-                        .and_then(|p| uploaded_views.get(p))
-                        .unwrap_or(&neutral_albedo);
-                    let n_view = part
-                        .normal_map
-                        .as_ref()
-                        .and_then(|p| uploaded_views.get(p))
-                        .unwrap_or(&neutral_norm);
-                    let s_view = part
-                        .pbr_map
-                        .as_ref()
-                        .and_then(|p| uploaded_views.get(p))
-                        .unwrap_or(&neutral_sss);
-                    let e_view = part
-                        .emissive_map
-                        .as_ref()
-                        .and_then(|p| uploaded_views.get(p))
-                        .unwrap_or(&neutral_emissive);
-                    let key = format!("{}::{}", ent.ref_id, part_name);
-                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some(&key),
-                        layout: &skin_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(a_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(n_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::TextureView(s_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: wgpu::BindingResource::TextureView(e_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 4,
-                                resource: wgpu::BindingResource::Sampler(&tex_sampler),
-                            },
-                        ],
-                    });
-                    actor_skin_bgs.insert(key, bg);
-                }
-            }
-        }
+        let (uploaded_textures, actor_skin_bgs) = build_skin_resources(
+            &device,
+            &queue,
+            &skin_bgl,
+            &tex_sampler,
+            &neutral_albedo,
+            &neutral_norm,
+            &neutral_sss,
+            &neutral_emissive,
+            session,
+        );
 
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GlbVertex>() as wgpu::BufferAddress,
@@ -1291,7 +1543,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
         // HUD Overlay pipeline (Pass 4)
         let hud_atlas_rgba = build_font_atlas_rgba8();
-        let hud_atlas_view = create_rgba_texture_view(
+        let (hud_atlas_tex, hud_atlas_view) = create_rgba_texture_and_view(
             &device,
             &queue,
             "hud_font_atlas",
@@ -1299,6 +1551,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             ATLAS_H,
             &hud_atlas_rgba,
         );
+        _neutral_textures.push(hud_atlas_tex);
         let hud_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("hud_font_sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -1431,103 +1684,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             cache: None,
         });
 
-        let mut static_meshes = BTreeMap::new();
-        for (vpath, mesh) in &session.assets.meshes {
-            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(vpath),
-                contents: to_bytes(&mesh.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(vpath),
-                contents: to_bytes(&mesh.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            static_meshes.insert(
-                vpath.clone(),
-                GpuMeshBuf {
-                    vbuf,
-                    ibuf,
-                    index_count: mesh.indices.len() as u32,
-                },
-            );
-        }
-
-        // Pre-bake morphed actor body meshes (and conformed worn clothing) for each placed actor's physique preset & weight
-        const WORN_WRAP_PATH: &str = "meshes/armor/silk_sanctuary_wrap.glb";
-        let worn_wrap_has_morphs = session
-            .assets
-            .meshes
-            .get(WORN_WRAP_PATH)
-            .is_some_and(|m| !m.morph_targets.is_empty());
-        for ent in &session.world.entities {
-            if ent.kind == "Actor" {
-                let extra_wrap = worn_wrap_has_morphs.then_some(WORN_WRAP_PATH);
-                let apparel_morphed = ent.equipped_apparel.values().filter_map(|slot| {
-                    (!ent.body_morphs.is_empty()
-                        && session
-                            .assets
-                            .meshes
-                            .get(&slot.mesh_path)
-                            .is_some_and(|m| !m.morph_targets.is_empty()))
-                    .then_some(slot.mesh_path.as_str())
-                });
-                for vpath in ent
-                    .body_meshes
-                    .values()
-                    .map(String::as_str)
-                    .chain(extra_wrap)
-                    .chain(apparel_morphed)
-                {
-                    if let Some(mesh) = session.assets.meshes.get(vpath) {
-                        let key = format!("{}::{}", ent.ref_id, vpath);
-                        if static_meshes.contains_key(&key) {
-                            continue;
-                        }
-                        let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
-                        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(&key),
-                            contents: to_bytes(&morphed),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        });
-                        let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(&key),
-                            contents: to_bytes(&mesh.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                        static_meshes.insert(
-                            key,
-                            GpuMeshBuf {
-                                vbuf,
-                                ibuf,
-                                index_count: mesh.indices.len() as u32,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-
-        // Procedural 3D crystalline energy orb for Force Pulse spell
-        let orb_mesh = oasis_core::mesh_gen::gen_force_pulse_orb_glb();
-        let orb_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("__spell_force_pulse_orb"),
-            contents: to_bytes(&orb_mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let orb_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("__spell_force_pulse_orb_idx"),
-            contents: to_bytes(&orb_mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        static_meshes.insert(
-            "__spell_force_pulse_orb".to_string(),
-            GpuMeshBuf {
-                vbuf: orb_vbuf,
-                ibuf: orb_ibuf,
-                index_count: orb_mesh.indices.len() as u32,
-            },
-        );
+        let static_meshes = build_static_mesh_cache(&device, session);
 
         // Unit box for water pool surface
         let box_verts = [
@@ -1557,8 +1714,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             device,
             queue,
             config,
+            depth_tex,
             depth_view,
+            hdr_tex,
             hdr_view,
+            _shadow_atlas_tex: shadow_atlas_tex,
             shadow_atlas_view,
             scene_pipeline,
             cutout_pipeline,
@@ -1586,11 +1746,47 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             particle_bg,
             hud_bg,
             hdr_sampler,
+            skin_bgl,
+            tex_sampler,
+            _neutral_textures,
+            neutral_albedo,
+            neutral_norm,
+            neutral_sss,
+            neutral_emissive,
             default_skin_bg,
+            uploaded_textures,
             actor_skin_bgs,
             static_meshes,
+            dynamic_cloth_meshes: BTreeMap::new(),
             unit_box,
+            last_assets_generation: session.assets_generation,
+            frame_index: 0,
+            frame_light_floats: Vec::with_capacity(MAX_LIGHTS * 32),
+            frame_inst_floats: Vec::with_capacity(2048 * INSTANCE_FLOATS),
+            frame_palette_floats: Vec::with_capacity(32 * MAX_BONES * 16),
+            frame_capsule_floats: Vec::with_capacity(MAX_CAPSULES * CAPSULE_FLOATS),
+            frame_shadow_staging: Vec::with_capacity(MAX_SHADOW_TILES * 256),
+            frame_particle_instances: Vec::with_capacity(256),
+            frame_hud_verts: Vec::with_capacity(2048),
+            frame_cloth_key_buf: String::with_capacity(64),
+            prev_submission: None,
+            dynamic_cloth_alloc_count: 0,
         })
+    }
+
+    fn evict_static_meshes_with_prefix(&mut self, prefix: &str) {
+        let keys: Vec<String> = self
+            .static_meshes
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(gm) = self.static_meshes.remove(&key) {
+                gm.vbuf.destroy();
+                gm.ibuf.destroy();
+            }
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1600,8 +1796,13 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        let (depth_view, hdr_view) = create_hdr_and_depth(&self.device, width, height);
+        self.depth_tex.destroy();
+        self.hdr_tex.destroy();
+        let (depth_tex, depth_view, hdr_tex, hdr_view) =
+            create_hdr_and_depth(&self.device, width, height);
+        self.depth_tex = depth_tex;
         self.depth_view = depth_view;
+        self.hdr_tex = hdr_tex;
         self.hdr_view = hdr_view;
         self.post_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("oasis_post_bg"),
@@ -1624,6 +1825,43 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     }
 
     pub fn render(&mut self, session: &mut GameSession) -> Result<(), wgpu::SurfaceError> {
+        // Wait for the previous frame's GPU submission fence before issuing new queue.write_buffer
+        // uploads so wgpu 24 recycles PendingWrites Vulkan staging chunks (prevents cloth_sim RSS growth).
+        if let Some(prev_sub) = self.prev_submission.take() {
+            let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(prev_sub));
+        }
+        if session.assets_generation != self.last_assets_generation {
+            for (_, gm) in std::mem::take(&mut self.static_meshes) {
+                gm.vbuf.destroy();
+                gm.ibuf.destroy();
+            }
+            for (_, gm) in std::mem::take(&mut self.dynamic_cloth_meshes) {
+                gm.mesh.vbuf.destroy();
+                gm.mesh.ibuf.destroy();
+            }
+            if !session.assets.textures.is_empty() {
+                for tex in std::mem::take(&mut self.uploaded_textures) {
+                    tex.destroy();
+                }
+                let (uploaded_textures, actor_skin_bgs) = build_skin_resources(
+                    &self.device,
+                    &self.queue,
+                    &self.skin_bgl,
+                    &self.tex_sampler,
+                    &self.neutral_albedo,
+                    &self.neutral_norm,
+                    &self.neutral_sss,
+                    &self.neutral_emissive,
+                    session,
+                );
+                self.uploaded_textures = uploaded_textures;
+                self.actor_skin_bgs = actor_skin_bgs;
+            }
+            self.static_meshes = build_static_mesh_cache(&self.device, session);
+            self.last_assets_generation = session.assets_generation;
+        }
+        self.frame_index = self.frame_index.wrapping_add(1);
+        let cur_frame = self.frame_index;
         let output = self.surface.get_current_texture()?;
         let swap_view = output
             .texture
@@ -1634,9 +1872,10 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         let (eye, target) = session
             .camera
             .compute_eye_and_target_in_bounds(cam_head_pos, session.world.cell.bounds_m);
+        let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
         let proj = mat4_reverse_z_perspective(
-            session.camera.fov_deg.to_radians(),
-            self.config.width as f32 / self.config.height.max(1) as f32,
+            horizontal_fov_to_vertical_rad(session.camera.fov_deg, aspect),
+            aspect,
             0.04,
             120.0,
         );
@@ -1680,22 +1919,21 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         self.queue
             .write_buffer(&self.particle_frame_buf, 0, to_bytes(&particle_frame));
         let particle_instances = session.world.particles.render_instances();
-        let particle_instance_data = particle_instances
-            .iter()
-            .map(|particle| {
-                [
-                    particle.position[0],
-                    particle.position[1],
-                    particle.position[2],
-                    particle.size_m,
-                    particle.color_rgba[0],
-                    particle.color_rgba[1],
-                    particle.color_rgba[2],
-                    particle.color_rgba[3],
-                    particle.emissive,
-                ]
-            })
-            .collect::<Vec<_>>();
+        let mut particle_instance_data = std::mem::take(&mut self.frame_particle_instances);
+        particle_instance_data.clear();
+        particle_instance_data.extend(particle_instances.iter().map(|particle| {
+            [
+                particle.position[0],
+                particle.position[1],
+                particle.position[2],
+                particle.size_m,
+                particle.color_rgba[0],
+                particle.color_rgba[1],
+                particle.color_rgba[2],
+                particle.color_rgba[3],
+                particle.emissive,
+            ]
+        }));
         if !particle_instance_data.is_empty() {
             self.queue.write_buffer(
                 &self.particle_instance_buf,
@@ -1713,7 +1951,8 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             light_radius: f32,
             face_dir: [f32; 3],
         }
-        let mut light_floats: Vec<f32> = Vec::new();
+        let mut light_floats = std::mem::take(&mut self.frame_light_floats);
+        light_floats.clear();
         let mut shadow_casters: Vec<ShadowCasterTile> = Vec::new();
         let light_count = session
             .world
@@ -1797,6 +2036,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         if !light_floats.is_empty() {
             self.queue.write_buffer(&self.light_buf, 0, to_bytes(&light_floats));
         }
+        self.frame_light_floats = light_floats;
 
         // Build actor joint palettes & bone capsules + draw list
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1815,11 +2055,15 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             world_pos: [f32; 3],
             bound_radius: f32,
         }
-        let mut inst_floats: Vec<f32> = Vec::new();
-        let mut palette_floats: Vec<f32> = Vec::new();
-        let mut capsule_floats: Vec<f32> = Vec::new();
+        let mut inst_floats = std::mem::take(&mut self.frame_inst_floats);
+        inst_floats.clear();
+        let mut palette_floats = std::mem::take(&mut self.frame_palette_floats);
+        palette_floats.clear();
+        let mut capsule_floats = std::mem::take(&mut self.frame_capsule_floats);
+        capsule_floats.clear();
         let mut draws: Vec<DrawItem> = Vec::new();
-        let mut actor_slot: usize = 0;
+        let mut palette_cursor: usize = 0;
+        let max_palette_mats: usize = 32 * MAX_BONES;
 
         if let Some(wp) = &session.world.cell.water_pool {
             let wp_surface_y = wp.center[1] + wp.size[1] * 0.5;
@@ -1927,11 +2171,16 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             ent.material.wetness_ratio > 0.3,
                         )
                     });
-                let palette_offset = (actor_slot * MAX_BONES) as f32;
-                actor_slot += 1;
-                for m in &palette {
-                    palette_floats.extend_from_slice(m);
-                }
+                let palette_offset = if palette_cursor + MAX_BONES <= max_palette_mats {
+                    let off = palette_cursor as f32;
+                    for m in &palette {
+                        palette_floats.extend_from_slice(m);
+                    }
+                    palette_cursor += MAX_BONES;
+                    off
+                } else {
+                    -1.0
+                };
 
                 // Approximate torso + head + lower-leg capsules in world space for soft shadows & water limb-ripples
                 if capsule_floats.len() / CAPSULE_FLOATS + 2 <= MAX_CAPSULES {
@@ -1971,52 +2220,154 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 }
 
                 let hide_player_head = is_player && session.camera.is_first_person_view();
-                let is_sebile =
-                    ent.program_id.as_deref() == Some("sebile") || ent.ref_id == "sebile_01";
+                let vis_s = crate::game_state::actor_visual_scale(ent);
                 let model =
-                    mat4_model(ent.position, ent.rotation_deg[1], [ent.scale, ent.scale, ent.scale]);
+                    mat4_model(ent.position, ent.rotation_deg[1], [vis_s, vis_s, vis_s]);
 
                 let wing_amp = (ent.target_exotic_boost / 2.6).clamp(0.0, 1.0);
                 let wing_glow_wave = 0.5 + 0.5 * (session.time_s * std::f32::consts::TAU * 1.6).sin();
                 let wing_pulse = wing_amp * (0.35 + 0.65 * wing_glow_wave);
-                let wing_model = model;
+                let _wing_model = model;
+                let hidden_slots = oasis_sim::hidden_body_mesh_slots(&ent.equipped_apparel);
+
+                let actor_phys_opt = session
+                    .xpbd
+                    .actors
+                    .iter()
+                    .find(|a| a.ref_id == ent.ref_id);
+                let cloth_actor_surfaces = actor_phys_opt.map(|a| &a.cloth_surfaces);
 
                 for (part_name, vpath) in &ent.body_meshes {
-                    let key = format!("{}::{}", ent.ref_id, vpath);
-                    if !self.static_meshes.contains_key(&key) {
-                        if let Some(mesh) = session.assets.meshes.get(vpath) {
-                            let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
-                            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some(&key),
-                                contents: to_bytes(&morphed),
-                                usage: wgpu::BufferUsages::VERTEX,
-                            });
-                            let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some(&key),
-                                contents: to_bytes(&mesh.indices),
-                                usage: wgpu::BufferUsages::INDEX,
-                            });
-                            self.static_meshes.insert(
-                                key.clone(),
-                                GpuMeshBuf {
-                                    vbuf,
-                                    ibuf,
-                                    index_count: mesh.indices.len() as u32,
+                    if hidden_slots.contains(part_name.as_str()) {
+                        continue;
+                    }
+                    let body_cloth_key = format!("body::{part_name}");
+                    let mut used_dynamic_body_cloth = false;
+                    let key = if let Some(surface) = cloth_actor_surfaces.and_then(|m| m.get(body_cloth_key.as_str())) {
+                        use std::fmt::Write;
+                        self.frame_cloth_key_buf.clear();
+                        let _ = write!(&mut self.frame_cloth_key_buf, "cloth::{}::body::{part_name}", ent.ref_id);
+                        let vbytes = to_bytes(&surface.cpu_vertices);
+                        let idx_len = surface.indices.len() as u32;
+                        let vlen = vbytes.len() as u64;
+                        let hit = if let Some(gm) = self.dynamic_cloth_meshes.get_mut(&self.frame_cloth_key_buf) {
+                            if !needs_cloth_buffer_realloc(gm.mesh.index_count, gm.mesh.vbuf.size(), idx_len, vlen) {
+                                self.queue.write_buffer(&gm.mesh.vbuf, 0, vbytes);
+                                gm.last_used_frame = cur_frame;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !hit {
+                            if let Some(old_gm) = self.dynamic_cloth_meshes.remove(&self.frame_cloth_key_buf) {
+                                old_gm.mesh.vbuf.destroy();
+                                old_gm.mesh.ibuf.destroy();
+                            }
+                            let vbuf = self.device.create_buffer_init(
+                                &wgpu::util::BufferInitDescriptor {
+                                    label: Some(&self.frame_cloth_key_buf),
+                                    contents: vbytes,
+                                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                                 },
                             );
-                        } else {
-                            continue;
+                            let ibuf = self.device.create_buffer_init(
+                                &wgpu::util::BufferInitDescriptor {
+                                    label: Some(&self.frame_cloth_key_buf),
+                                    contents: to_bytes(&surface.indices),
+                                    usage: wgpu::BufferUsages::INDEX,
+                                },
+                            );
+                            self.dynamic_cloth_meshes.insert(
+                                self.frame_cloth_key_buf.clone(),
+                                DynamicClothBuf {
+                                    mesh: GpuMeshBuf {
+                                        vbuf,
+                                        ibuf,
+                                        index_count: idx_len,
+                                    },
+                                    last_used_frame: cur_frame,
+                                },
+                            );
+                            self.dynamic_cloth_alloc_count = self.dynamic_cloth_alloc_count.wrapping_add(1);
                         }
-                    }
+                        used_dynamic_body_cloth = true;
+                        self.frame_cloth_key_buf.clone()
+                    } else {
+                        let static_key = morph_cache_key(&ent.ref_id, vpath, &ent.body_morphs);
+                        if !self.static_meshes.contains_key(&static_key) {
+                            if let Some(mesh) = session.assets.meshes.get(vpath) {
+                                let prefix = format!("{}::{}::m", ent.ref_id, vpath);
+                                self.evict_static_meshes_with_prefix(&prefix);
+                                let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
+                                let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some(&static_key),
+                                    contents: to_bytes(&morphed),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                                let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some(&static_key),
+                                    contents: to_bytes(&mesh.indices),
+                                    usage: wgpu::BufferUsages::INDEX,
+                                });
+                                self.static_meshes.insert(
+                                    static_key.clone(),
+                                    GpuMeshBuf {
+                                        vbuf,
+                                        ibuf,
+                                        index_count: mesh.indices.len() as u32,
+                                    },
+                                );
+                            } else {
+                                continue;
+                            }
+                        }
+                        static_key
+                    };
                     let is_head_part = matches!(
                         part_name.as_str(),
-                        "head" | "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair" | "ears" | "cap" | "hat"
+                        "head"
+                            | "head_mount"
+                            | "eyes"
+                            | "lashes"
+                            | "brows"
+                            | "eyebrows"
+                            | "mouth"
+                            | "hair"
+                            | "facial_hair"
+                            | "ears"
+                            | "cap"
+                            | "hat"
                     );
                     let part_spec = ent.actor_parts.get(part_name).or_else(|| {
-                        if is_head_part
+                        if part_name == "brows" {
+                            ent.actor_parts.get("eyebrows")
+                        } else if part_name == "eyebrows" {
+                            ent.actor_parts.get("brows")
+                        } else if part_name == "back" {
+                            ent.actor_parts.get("wings")
+                        } else if part_name == "wings" {
+                            ent.actor_parts.get("back")
+                        } else if matches!(part_name.as_str(), "pelvis" | "pelvis_attachment" | "genital") {
+                            ent.actor_parts
+                                .get("pelvis")
+                                .or_else(|| ent.actor_parts.get("pelvis_attachment"))
+                                .or_else(|| ent.actor_parts.get("genital"))
+                        } else if is_head_part
                             && !matches!(
                                 part_name.as_str(),
-                                "eyes" | "lashes" | "brows" | "mouth" | "hair" | "facial_hair" | "cap" | "hat"
+                                "eyes"
+                                    | "lashes"
+                                    | "brows"
+                                    | "eyebrows"
+                                    | "mouth"
+                                    | "hair"
+                                    | "facial_hair"
+                                    | "head_mount"
+                                    | "cap"
+                                    | "hat"
                             )
                         {
                             ent.actor_parts.get("body")
@@ -2024,39 +2375,61 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             None
                         }
                     });
-                    let p_mat = part_spec.map(|spec| {
+                    let att_mesh_opt = session.assets.meshes.get(vpath);
+                    let yaml_skin_override = ent
+                        .body_mesh_skin_overrides
+                        .get(part_name)
+                        .copied()
+                        .or_else(|| part_spec.and_then(|s| s.use_skin_pigment));
+                    let gltf_skin_flag = att_mesh_opt.and_then(|m| m.use_skin_pigment);
+                    let is_core_skin_slot =
+                        matches!(part_name.as_str(), "body" | "head" | "ears")
+                            || part_name.starts_with("seam_");
+                    let uses_skin = yaml_skin_override
+                        .or(gltf_skin_flag)
+                        .unwrap_or(is_core_skin_slot);
+                    let eff_spec = if uses_skin {
+                        part_spec.or_else(|| ent.actor_parts.get("body"))
+                    } else {
+                        part_spec
+                    };
+                    let p_mat = eff_spec.map(|spec| {
                         oasis_sim::synthesize_part_material(
                             spec,
                             &session.world.elements,
                             ent.material.temperature_k,
                         )
                     });
-                    let has_ex = part_spec.is_some_and(|spec| {
+                    let has_ex = eff_spec.is_some_and(|spec| {
                         spec.material_mg.contains_key("Ex") || spec.surface_coat_mg.contains_key("Ex")
                     });
-                    let has_sulfur = part_spec.is_some_and(|spec| {
+                    let has_sulfur = eff_spec.is_some_and(|spec| {
                         spec.material_mg.contains_key("S") || spec.surface_coat_mg.contains_key("S")
                     });
-                    let has_h2o = part_spec.is_some_and(|spec| {
+                    let has_h2o = eff_spec.is_some_and(|spec| {
                         spec.material_mg.contains_key("H2O") || spec.surface_coat_mg.contains_key("H2O")
                     });
                     let part_skin_key = format!("{}::{}", ent.ref_id, part_name);
                     let has_part_maps = self.actor_skin_bgs.contains_key(&part_skin_key);
-                    let is_wing_part = has_ex || part_name == "wings";
+                    let is_wing_part = has_ex
+                        || part_name == "wings"
+                        || att_mesh_opt
+                            .and_then(|m| m.physics_mode.as_deref())
+                            == Some("wings");
                     let is_face_decal = has_part_maps
-                        && matches!(part_name.as_str(), "eyes" | "brows" | "lashes" | "mouth");
-                    let is_hair_part = (!has_h2o && has_sulfur)
+                        && matches!(part_name.as_str(), "eyes" | "brows" | "eyebrows" | "lashes" | "mouth");
+                    let is_hair_part = (!has_h2o && has_sulfur && !uses_skin)
                         || matches!(part_name.as_str(), "hair" | "facial_hair")
-                        || (part_name == "brows" && !is_face_decal);
+                        || (matches!(part_name.as_str(), "brows" | "eyebrows") && !is_face_decal);
                     let is_eye_part = part_name == "eyes";
                     let is_lash_part = part_name == "lashes";
                     let (albedo, metallic, rough, subsurf, flux, thin_film, is_wing, mat_class, use_tex, p_glint, p_elem_ratios) =
                         if is_wing_part {
                             let m = p_mat.unwrap_or(ent.material);
                             (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or(m.base_albedo_rgb),
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or(m.base_albedo_rgb),
                                 m.metallic.max(0.18),
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.min(0.22)),
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.min(0.22)),
                                 m.subsurface.max(0.32),
                                 (m.exotic_flux.max(ent.material.exotic_flux) + wing_pulse * 0.75).min(1.35),
                                 m.thin_film_iridescence.max(0.85),
@@ -2068,11 +2441,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             )
                         } else if is_eye_part {
                             (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
                                 0.0,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.05),
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(0.05),
                                 0.05,
-                                if part_spec.and_then(|p| p.emissive_map.as_ref()).is_some() { 0.32 } else { 0.0 },
+                                if eff_spec.and_then(|p| p.emissive_map.as_ref()).is_some() { 0.32 } else { 0.0 },
                                 0.0,
                                 0.0,
                                 0.0,
@@ -2083,9 +2456,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         } else if is_lash_part {
                             let m = p_mat.unwrap_or_default();
                             (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.020, 0.014, 0.035] } else { [0.015, 0.010, 0.008] }),
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or([0.015, 0.010, 0.008]),
                                 0.0,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.40),
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(0.40),
                                 0.0,
                                 0.0,
                                 0.0,
@@ -2097,9 +2470,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             )
                         } else if is_face_decal {
                             (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or([1.0, 1.0, 1.0]),
                                 0.0,
-                                part_spec
+                                eff_spec
                                     .and_then(|p| p.finish_roughness)
                                     .unwrap_or(if part_name == "mouth" { 0.32 } else { 0.40 }),
                                 if part_name == "mouth" { 0.25 } else { 0.05 },
@@ -2113,10 +2486,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             )
                         } else if is_hair_part {
                             let m = p_mat.unwrap_or(ent.material);
+                            let gltf_rgb = att_mesh_opt
+                                .and_then(|am| am.base_color_factor)
+                                .map(|c| [c[0], c[1], c[2]])
+                                .unwrap_or([0.18, 0.14, 0.11]);
+                            let gltf_met = att_mesh_opt.and_then(|am| am.metallic_factor).unwrap_or(0.0);
+                            let gltf_rgh = att_mesh_opt
+                                .and_then(|am| am.roughness_factor)
+                                .unwrap_or_else(|| m.roughness.clamp(0.28, 0.48));
                             (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.74, 0.80, 0.94] } else { [0.055, 0.025, 0.012] }),
-                                0.0,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.28, 0.48)),
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or(gltf_rgb),
+                                gltf_met,
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(gltf_rgh),
                                 m.subsurface.max(0.22),
                                 0.0,
                                 0.0,
@@ -2129,9 +2510,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         } else if part_name == "mouth" {
                             let m = p_mat.unwrap_or(ent.material);
                             (
-                                part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.54, 0.16, 0.22] } else { [0.38, 0.16, 0.14] }),
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or([0.44, 0.16, 0.16]),
                                 0.0,
-                                part_spec.and_then(|p| p.finish_roughness).unwrap_or(0.32),
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(0.32),
                                 0.45,
                                 0.0,
                                 0.0,
@@ -2141,45 +2522,90 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 0.0,
                                 [m.organic_ratio.max(0.8), 0.0, 0.0, 0.0],
                             )
-                        } else {
+                        } else if uses_skin {
                             let m = p_mat.unwrap_or(ent.material);
-                            let is_skin_part = matches!(
-                                part_name.as_str(),
-                                "body" | "head" | "ears" | "genital" | "genitals"
-                            ) || part_name.starts_with("seam_");
-                            if is_skin_part {
-                                (
-                                    part_spec.and_then(|p| p.pigment_rgb).unwrap_or(if is_sebile { [0.98, 0.88, 0.86] } else { [0.94, 0.82, 0.76] }),
-                                    m.metallic,
-                                    part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.32, 0.52)),
-                                    m.subsurface.max(0.58),
-                                    0.0,
-                                    0.0,
-                                    0.0,
-                                    1.0,
-                                    if has_part_maps || ent.skin_albedo_path.is_some() { 1.0 } else { 0.0 },
-                                    m.glint_density,
-                                    [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
-                                )
-                            } else {
-                                (
-                                    part_spec.and_then(|p| p.pigment_rgb).unwrap_or(m.base_albedo_rgb),
-                                    m.metallic,
-                                    part_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness),
-                                    m.subsurface,
-                                    0.0,
-                                    0.0,
-                                    0.0,
-                                    0.0,
-                                    if has_part_maps { 1.0 } else { 0.0 },
-                                    m.glint_density,
-                                    [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
-                                )
-                            }
+                            (
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or([0.95, 0.84, 0.80]),
+                                m.metallic,
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness.clamp(0.32, 0.52)),
+                                m.subsurface.max(0.58),
+                                0.0,
+                                0.0,
+                                0.0,
+                                1.0,
+                                if has_part_maps || ent.skin_albedo_path.is_some() { 1.0 } else { 0.0 },
+                                m.glint_density,
+                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                            )
+                        } else if let Some(m) = p_mat {
+                            (
+                                eff_spec.and_then(|p| p.pigment_rgb).unwrap_or(m.base_albedo_rgb),
+                                m.metallic,
+                                eff_spec.and_then(|p| p.finish_roughness).unwrap_or(m.roughness),
+                                m.subsurface,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                if has_part_maps { 1.0 } else { 0.0 },
+                                m.glint_density,
+                                [m.organic_ratio, m.mineral_ratio, m.fiber_ratio, m.fluid_ratio],
+                            )
+                        } else {
+                            let gltf_rgb = att_mesh_opt
+                                .and_then(|m| m.base_color_factor)
+                                .map(|c| [c[0], c[1], c[2]])
+                                .unwrap_or([0.85, 0.85, 0.85]);
+                            (
+                                gltf_rgb,
+                                att_mesh_opt.and_then(|m| m.metallic_factor).unwrap_or(0.0),
+                                att_mesh_opt.and_then(|m| m.roughness_factor).unwrap_or(0.5),
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                if has_part_maps { 1.0 } else { 0.0 },
+                                0.0,
+                                [0.0, 0.0, 0.0, 0.0],
+                            )
                         };
 
+                    let mut draw_model = model;
+                    let mut draw_pal_off = palette_offset;
+                    let is_socket_att = att_mesh_opt.is_some_and(|m| m.attach_socket.is_some());
+                    if used_dynamic_body_cloth {
+                        // Per-vertex XPBD cloth outputs vertices in actor-local space with actor transform via `model` only
+                        draw_pal_off = -1.0;
+                    } else if let Some(sock) = att_mesh_opt.and_then(|m| m.attach_socket.as_deref()) {
+                        let att_state = actor_phys_opt.and_then(|a| a.attachment_states.get(part_name.as_str()));
+                        let mount_m = att_state
+                            .map(|s| s.mount_actor_mat)
+                            .or_else(|| session.assets.skeleton.rest_socket_world_matrix(sock))
+                            .unwrap_or_else(oasis_core::skeleton::mat4_identity);
+                        draw_model = mat4_mul(&model, &mount_m);
+                        if let Some(s) = att_state.filter(|s| !s.palette.is_empty()) {
+                            if palette_cursor + s.palette.len() <= max_palette_mats {
+                                draw_pal_off = palette_cursor as f32;
+                                for m in &s.palette {
+                                    palette_floats.extend_from_slice(m);
+                                }
+                                palette_cursor += s.palette.len();
+                            } else {
+                                draw_pal_off = -1.0;
+                            }
+                        } else {
+                            draw_pal_off = -1.0;
+                        }
+                    }
+                    let rough_floor_packed = if !is_socket_att && part_name == "body" {
+                        -0.24
+                    } else {
+                        0.24
+                    };
+
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                    inst_floats.extend_from_slice(if is_wing_part { &wing_model } else { &model });
+                    inst_floats.extend_from_slice(&draw_model);
                     inst_floats.extend_from_slice(&[albedo[0], albedo[1], albedo[2], metallic]);
                     inst_floats.extend_from_slice(&[rough, subsurf, ent.material.temperature_k, flux]);
                     inst_floats.extend_from_slice(&[
@@ -2189,12 +2615,26 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         ent.material.char_ratio,
                     ]);
                     inst_floats.extend_from_slice(&[thin_film, p_glint, 0.0, is_wing]);
-                    inst_floats.extend_from_slice(&[mat_class, palette_offset, use_tex, 0.24]);
+                    inst_floats.extend_from_slice(&[mat_class, draw_pal_off, use_tex, rough_floor_packed]);
                     inst_floats.extend_from_slice(&p_elem_ratios);
+                    let has_entity_maps = ent.skin_albedo_path.is_some()
+                        || ent.skin_normal_path.is_some()
+                        || ent.skin_sss_path.is_some()
+                        || ent.diffuse_map.is_some()
+                        || ent.normal_map.is_some()
+                        || ent.pbr_map.is_some()
+                        || ent.emissive_map.is_some();
+                    let resolved_skin_ref = if has_part_maps {
+                        Some(part_skin_key)
+                    } else if uses_skin && has_entity_maps {
+                        Some(ent.ref_id.clone())
+                    } else {
+                        None
+                    };
                     draws.push(DrawItem {
                         mesh_key: Some(key),
                         inst_idx: idx,
-                        skin_ref_id: Some(if has_part_maps { part_skin_key } else { ent.ref_id.clone() }),
+                        skin_ref_id: resolved_skin_ref,
                         ref_id: Some(ent.ref_id.clone()),
                         pass_kind: if is_wing_part {
                             DrawPass::Transparent
@@ -2209,16 +2649,75 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     });
                 }
                 for slot in ent.equipped_apparel.values() {
-                    let resolved_apparel_key = if !ent.body_morphs.is_empty()
+                    let mut used_dynamic_cloth = false;
+                    let resolved_apparel_key = if slot.cloth_sim.as_ref().is_some_and(|c| c.enabled) {
+                        if let Some(surface) = cloth_actor_surfaces.and_then(|m| m.get(&slot.slot)) {
+                            use std::fmt::Write;
+                            self.frame_cloth_key_buf.clear();
+                            let _ = write!(&mut self.frame_cloth_key_buf, "cloth::{}::{}", ent.ref_id, slot.slot);
+                            let vbytes = to_bytes(&surface.cpu_vertices);
+                            let idx_len = surface.indices.len() as u32;
+                            let vlen = vbytes.len() as u64;
+                            let hit = if let Some(gm) = self.dynamic_cloth_meshes.get_mut(&self.frame_cloth_key_buf) {
+                                if !needs_cloth_buffer_realloc(gm.mesh.index_count, gm.mesh.vbuf.size(), idx_len, vlen) {
+                                    self.queue.write_buffer(&gm.mesh.vbuf, 0, vbytes);
+                                    gm.last_used_frame = cur_frame;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if !hit {
+                                if let Some(old_gm) = self.dynamic_cloth_meshes.remove(&self.frame_cloth_key_buf) {
+                                    old_gm.mesh.vbuf.destroy();
+                                    old_gm.mesh.ibuf.destroy();
+                                }
+                                let vbuf = self.device.create_buffer_init(
+                                    &wgpu::util::BufferInitDescriptor {
+                                        label: Some(&self.frame_cloth_key_buf),
+                                        contents: vbytes,
+                                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                                    },
+                                );
+                                let ibuf = self.device.create_buffer_init(
+                                    &wgpu::util::BufferInitDescriptor {
+                                        label: Some(&self.frame_cloth_key_buf),
+                                        contents: to_bytes(&surface.indices),
+                                        usage: wgpu::BufferUsages::INDEX,
+                                    },
+                                );
+                                self.dynamic_cloth_meshes.insert(
+                                    self.frame_cloth_key_buf.clone(),
+                                    DynamicClothBuf {
+                                        mesh: GpuMeshBuf {
+                                            vbuf,
+                                            ibuf,
+                                            index_count: idx_len,
+                                        },
+                                        last_used_frame: cur_frame,
+                                    },
+                                );
+                                self.dynamic_cloth_alloc_count = self.dynamic_cloth_alloc_count.wrapping_add(1);
+                            }
+                            used_dynamic_cloth = true;
+                            Some(self.frame_cloth_key_buf.clone())
+                        } else {
+                            None
+                        }
+                    } else if !ent.body_morphs.is_empty()
                         && session
                             .assets
                             .meshes
                             .get(&slot.mesh_path)
                             .is_some_and(|m| !m.morph_targets.is_empty())
                     {
-                        let morphed_key = format!("{}::{}", ent.ref_id, slot.mesh_path);
+                        let morphed_key = morph_cache_key(&ent.ref_id, &slot.mesh_path, &ent.body_morphs);
                         if !self.static_meshes.contains_key(&morphed_key) {
                             if let Some(mesh) = session.assets.meshes.get(&slot.mesh_path) {
+                                let prefix = format!("{}::{}::m", ent.ref_id, slot.mesh_path);
+                                self.evict_static_meshes_with_prefix(&prefix);
                                 let morphed = mesh.evaluate_morph_weights(&ent.body_morphs);
                                 let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                     label: Some(&morphed_key),
@@ -2273,74 +2772,77 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             .filter(|dmap| self.actor_skin_bgs.contains_key(*dmap))
                             .cloned();
                         let use_tex = if skin_ref.is_some() { 1.0 } else { 0.0 };
+                        let att_mesh_opt = session.assets.meshes.get(&slot.mesh_path);
+                        let mut apparel_model = model;
+                        let mut apparel_palette_offset = if used_dynamic_cloth { -1.0 } else { palette_offset };
+                        let mut is_socket_apparel = false;
+                        if !used_dynamic_cloth {
+                            if let Some(sock) = att_mesh_opt.and_then(|m| m.attach_socket.as_deref()) {
+                                is_socket_apparel = true;
+                                let att_state = actor_phys_opt.and_then(|a| a.attachment_states.get(slot.slot.as_str()));
+                                let mount_m = att_state
+                                    .map(|s| s.mount_actor_mat)
+                                    .or_else(|| session.assets.skeleton.rest_socket_world_matrix(sock))
+                                    .unwrap_or_else(oasis_core::skeleton::mat4_identity);
+                                apparel_model = mat4_mul(&model, &mount_m);
+                                if let Some(s) = att_state.filter(|s| !s.palette.is_empty()) {
+                                    if palette_cursor + s.palette.len() <= max_palette_mats {
+                                        apparel_palette_offset = palette_cursor as f32;
+                                        for m in &s.palette {
+                                            palette_floats.extend_from_slice(m);
+                                        }
+                                        palette_cursor += s.palette.len();
+                                    } else {
+                                        apparel_palette_offset = -1.0;
+                                    }
+                                } else {
+                                    apparel_palette_offset = -1.0;
+                                }
+                            }
+                        }
                         let is_head_apparel = matches!(
                             slot.slot.as_str(),
                             "head" | "hat" | "cap" | "helmet" | "hood"
                         );
+                        let enable_jiggle = !used_dynamic_cloth
+                            && !is_socket_apparel
+                            && matches!(
+                                slot.slot.as_str(),
+                                "upper_body" | "lower_body" | "outfit" | "swimwear" | "torso" | "waist_wrap"
+                            );
+                        let rough_floor_packed = if enable_jiggle { -0.20 } else { 0.20 };
                         let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                        inst_floats.extend_from_slice(&model);
+                        inst_floats.extend_from_slice(&apparel_model);
                         inst_floats.extend_from_slice(&[
                             slot.pigment_rgb[0],
                             slot.pigment_rgb[1],
                             slot.pigment_rgb[2],
-                            0.0,
+                            slot.metallic,
                         ]);
                         inst_floats.extend_from_slice(&[
                             slot.finish_roughness,
                             0.15,
                             ent.material.temperature_k,
-                            0.0,
+                            slot.emissive,
                         ]);
                         inst_floats.extend_from_slice(&[0.0, ent.material.wetness_ratio, 0.0, 0.0]);
                         inst_floats.extend_from_slice(&[slot.thin_film, 0.15, 0.0, 0.0]);
-                        inst_floats.extend_from_slice(&[0.0, palette_offset, use_tex, 0.20]);
+                        inst_floats.extend_from_slice(&[0.0, apparel_palette_offset, use_tex, rough_floor_packed]);
                         inst_floats.extend_from_slice(&[0.0, 0.0, 1.0, 0.0]);
+                        let has_skin_tex = skin_ref.is_some();
                         draws.push(DrawItem {
                             mesh_key: Some(apparel_key),
                             inst_idx: idx,
                             skin_ref_id: skin_ref,
                             ref_id: Some(ent.ref_id.clone()),
-                            pass_kind: DrawPass::Opaque,
+                            pass_kind: if has_skin_tex {
+                                DrawPass::Cutout
+                            } else {
+                                DrawPass::Opaque
+                            },
                             shadow_only: hide_player_head && is_head_apparel,
                             world_pos: ent.position,
-                            bound_radius: 1.8 * ent.scale,
-                        });
-                    }
-                }
-                if is_player
-                    && session.player_wearing_wrap
-                    && !ent
-                        .equipped_apparel
-                        .values()
-                        .any(|s| s.mesh_path == "meshes/armor/silk_sanctuary_wrap.glb")
-                {
-                    let wrap_path = "meshes/armor/silk_sanctuary_wrap.glb";
-                    let morphed_key = format!("{}::{}", ent.ref_id, wrap_path);
-                    let resolved_wrap_key = if self.static_meshes.contains_key(&morphed_key) {
-                        Some(morphed_key)
-                    } else if self.static_meshes.contains_key(wrap_path) {
-                        Some(wrap_path.to_string())
-                    } else {
-                        None
-                    };
-                    if let Some(wrap_key) = resolved_wrap_key {
-                        let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
-                        inst_floats.extend_from_slice(&model);
-                        inst_floats.extend_from_slice(&[0.68, 0.56, 0.88, 0.0]);
-                        inst_floats.extend_from_slice(&[0.32, 0.15, ent.material.temperature_k, 0.04]);
-                        inst_floats.extend_from_slice(&[0.0, ent.material.wetness_ratio, 0.0, 0.0]);
-                        inst_floats.extend_from_slice(&[0.55, 0.3, 0.0, 0.0]);
-                        inst_floats.extend_from_slice(&[0.0, palette_offset, 0.0, 0.24]);
-                        inst_floats.extend_from_slice(&[0.0, 0.0, 1.0, 0.0]);
-                        draws.push(DrawItem {
-                            mesh_key: Some(wrap_key),
-                            inst_idx: idx,
-                            skin_ref_id: None,
-                            ref_id: Some("worn_silk_wrap".to_string()),
-                            pass_kind: DrawPass::Opaque,
-                            shadow_only: false,
-                            world_pos: ent.position,
-                            bound_radius: 1.2 * ent.scale,
+                            bound_radius: 1.8 * vis_s,
                         });
                     }
                 }
@@ -2411,6 +2913,28 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             }
 
             if let Some(mpath) = &ent.mesh_path {
+                if !self.static_meshes.contains_key(mpath) {
+                    if let Some(mesh) = session.assets.meshes.get(mpath) {
+                        let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(mpath),
+                            contents: to_bytes(&mesh.vertices),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                        let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some(mpath),
+                            contents: to_bytes(&mesh.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                        self.static_meshes.insert(
+                            mpath.clone(),
+                            GpuMeshBuf {
+                                vbuf,
+                                ibuf,
+                                index_count: mesh.indices.len() as u32,
+                            },
+                        );
+                    }
+                }
                 if self.static_meshes.contains_key(mpath) {
                     let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
                     let mut draw_pos = ent.position;
@@ -2588,6 +3112,20 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             push_arrow(arr.pos, arr.dir);
         }
 
+        if self.dynamic_cloth_meshes.values().any(|gm| gm.last_used_frame != cur_frame) {
+            let stale_cloth: Vec<String> = self
+                .dynamic_cloth_meshes
+                .iter()
+                .filter_map(|(k, gm)| (gm.last_used_frame != cur_frame).then(|| k.clone()))
+                .collect();
+            for key in stale_cloth {
+                if let Some(gm) = self.dynamic_cloth_meshes.remove(&key) {
+                    gm.mesh.vbuf.destroy();
+                    gm.mesh.ibuf.destroy();
+                }
+            }
+        }
+
         let max_inst_floats = MAX_INSTANCES * INSTANCE_FLOATS;
         if inst_floats.len() > max_inst_floats {
             inst_floats.truncate(max_inst_floats);
@@ -2603,6 +3141,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         if !capsule_floats.is_empty() {
             self.queue.write_buffer(&self.capsule_buf, 0, to_bytes(&capsule_floats));
         }
+        self.frame_inst_floats = inst_floats;
+        self.frame_palette_floats = palette_floats;
+        self.frame_capsule_floats = capsule_floats;
 
         let grade = &session.world.cell.location_grade;
         let read_vec3 = |key: &str, def: [f32; 3]| -> [f32; 3] {
@@ -2712,13 +3253,17 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
         // 1. Single-pass Shadow Atlas pass with per-light radius + face-hemisphere culling
         if !shadow_casters.is_empty() {
-            let mut shadow_staging = vec![0u8; shadow_casters.len() * 256];
+            let needed = shadow_casters.len() * 256;
+            let mut shadow_staging = std::mem::take(&mut self.frame_shadow_staging);
+            shadow_staging.clear();
+            shadow_staging.resize(needed, 0u8);
             for caster in &shadow_casters {
                 let off = caster.tile * 256;
                 shadow_staging[off..off + 64].copy_from_slice(to_bytes(&caster.lvp));
             }
             self.queue
                 .write_buffer(&self.shadow_uniform_buf, 0, &shadow_staging);
+            self.frame_shadow_staging = shadow_staging;
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("oasis_shadow_atlas_pass"),
                 color_attachments: &[],
@@ -2764,7 +3309,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         continue;
                     }
                     if let Some(k) = &d.mesh_key {
-                        if let Some(gm) = self.static_meshes.get(k) {
+                        if let Some(gm) = self.static_meshes.get(k).or_else(|| self.dynamic_cloth_meshes.get(k).map(|dc| &dc.mesh)) {
                             spass.set_vertex_buffer(0, gm.vbuf.slice(..));
                             spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                             spass.draw_indexed(0..gm.index_count, 0, d.inst_idx..(d.inst_idx + 1));
@@ -2811,7 +3356,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     .unwrap_or(&self.default_skin_bg);
                 pass.set_bind_group(1, skin_bg, &[]);
                 if let Some(k) = &d.mesh_key {
-                    if let Some(gm) = self.static_meshes.get(k) {
+                    if let Some(gm) = self.static_meshes.get(k).or_else(|| self.dynamic_cloth_meshes.get(k).map(|dc| &dc.mesh)) {
                         pass.set_vertex_buffer(0, gm.vbuf.slice(..));
                         pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..gm.index_count, 0, d.inst_idx..(d.inst_idx + 1));
@@ -2865,6 +3410,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             }
             pass.set_bind_group(0, &self.scene_bg, &[]);
         }
+        self.frame_particle_instances = particle_instance_data;
 
         // 3. Post Tonemap + Bloom pass
         {
@@ -2888,7 +3434,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         }
 
         // 4. GPU 3D World-Space Selection Widget & Reticle pass
-        let mut hud_verts = build_hud_vertices(
+        let mut hud_verts = std::mem::take(&mut self.frame_hud_verts);
+        hud_verts.clear();
+        hud_verts.extend(build_hud_vertices(
             &session.selection,
             &session.assets.selection_cfg,
             &session.camera,
@@ -2899,7 +3447,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             &vp,
             self.config.width,
             self.config.height,
-        );
+        ));
         crate::tween_ui::append_sandbox_hud(
             &mut hud_verts,
             session,
@@ -2935,10 +3483,33 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             hpass.set_vertex_buffer(0, self.hud_vbuf.slice(..));
             hpass.draw(0..(hud_verts.len() as u32), 0..1);
         }
+        self.frame_hud_verts = hud_verts;
 
-        self.queue.submit(std::iter::once(encoder.finish()));
+        let sub_idx = self.queue.submit(std::iter::once(encoder.finish()));
         self.window.pre_present_notify();
         output.present();
+        let _ = self.device.poll(wgpu::Maintain::Poll);
+        self.prev_submission = Some(sub_idx);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{horizontal_fov_to_vertical_rad, needs_cloth_buffer_realloc};
+
+    #[test]
+    fn horizontal_fov_converts_cleanly_to_vertical_fov() {
+        let fovy_16_9 = horizontal_fov_to_vertical_rad(80.0, 16.0 / 9.0).to_degrees();
+        assert!((fovy_16_9 - 50.534).abs() < 0.1, "got {fovy_16_9}");
+        let fovy_square = horizontal_fov_to_vertical_rad(80.0, 1.0).to_degrees();
+        assert!((fovy_square - 80.0).abs() < 0.01, "got {fovy_square}");
+    }
+
+    #[test]
+    fn dynamic_cloth_steady_state_never_reallocates() {
+        assert!(!needs_cloth_buffer_realloc(3360, 1224 * 64, 3360, 1224 * 64));
+        assert!(needs_cloth_buffer_realloc(3360, 1224 * 64, 3400, 1224 * 64));
+        assert!(needs_cloth_buffer_realloc(3360, 1224 * 64, 3360, 1240 * 64));
     }
 }

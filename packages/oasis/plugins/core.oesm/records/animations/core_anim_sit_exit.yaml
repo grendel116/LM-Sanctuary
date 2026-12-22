@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1833
+editor_id: core:anim_sit_exit
+data:
+  clip_name: sit_exit
+  category: Sitting
+  duration_s: 1.0333
+  looping: false
+  full_body: true
+  clip_path: animations/sit_exit.glb

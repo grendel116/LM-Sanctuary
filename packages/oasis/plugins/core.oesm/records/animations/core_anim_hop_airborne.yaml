@@ -4,7 +4,7 @@ editor_id: core:anim_hop_airborne
 data:
   clip_name: hop_airborne
   category: Locomotion
-  duration_s: 2.0833
+  duration_s: 2.5000
   looping: true
   full_body: true
   clip_path: animations/hop_airborne.glb

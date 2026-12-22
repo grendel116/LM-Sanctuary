@@ -4,7 +4,7 @@ editor_id: core:anim_rise_front
 data:
   clip_name: rise_front
   category: Locomotion
-  duration_s: 1.0
+  duration_s: 1.5333
   looping: false
   full_body: true
   clip_path: animations/rise_front.glb

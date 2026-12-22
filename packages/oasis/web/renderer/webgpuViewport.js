@@ -41,6 +41,7 @@ import {
   fetchGlbMesh,
   getCachedParsedGlb,
   loadRgbaTextureFromUrl,
+  remapGlbSkinToSkeleton,
 } from './glbLoader.js';
 
 const SKIN_ACTOR_SLOTS = new Set([
@@ -56,13 +57,33 @@ const SKIN_ACTOR_SLOTS = new Set([
   'hand_r',
   'foot_l',
   'foot_r',
-  'genital',
   'seam_cover',
 ]);
 
 function isSkinActorSlot(slot) {
   const name = String(slot || '').toLowerCase();
   return SKIN_ACTOR_SLOTS.has(name) || name.startsWith('seam_');
+}
+
+export function parseBodyMeshEntry(raw) {
+  if (typeof raw === 'string') {
+    return { path: raw, useSkinPigment: null, clothSim: null };
+  }
+  if (raw && typeof raw === 'object' && typeof raw.path === 'string') {
+    return {
+      path: raw.path,
+      useSkinPigment: typeof raw.use_skin_pigment === 'boolean' ? raw.use_skin_pigment : null,
+      clothSim: raw.cloth_sim && typeof raw.cloth_sim === 'object' ? raw.cloth_sim : null,
+    };
+  }
+  return { path: '', useSkinPigment: null, clothSim: null };
+}
+
+export function resolveSlotUsesSkinPigment(slot, yamlOverride, partSpec, parsedGlb) {
+  if (typeof yamlOverride === 'boolean') return yamlOverride;
+  if (typeof partSpec?.use_skin_pigment === 'boolean') return partSpec.use_skin_pigment;
+  if (typeof parsedGlb?.useSkinPigment === 'boolean') return parsedGlb.useSkinPigment;
+  return isSkinActorSlot(slot);
 }
 
 function quatNormalize(q) {
@@ -261,26 +282,647 @@ function resolveBoneIdx(nameToIdx, aliases, name) {
   return undefined;
 }
 
-function resolveSocketWorldMat(animEval, skeletonDef, socketName) {
-  const sock = skeletonDef?.sockets?.[socketName];
-  if (!sock || !animEval?.worldMats) return null;
-  const bi = resolveBoneIdx(animEval.nameToIdx, skeletonDef?.retarget_aliases, sock.parent_bone);
-  if (bi === undefined || !animEval.worldMats[bi]) return null;
+const SOCKET_NAME_ALIASES = {
+  'WeaponHand.L': 'left_hand',
+  'EquipNode.L': 'left_hand',
+  'HandMount.L': 'left_hand',
+  'WeaponHand.R': 'right_hand',
+  'EquipNode.R': 'right_hand',
+  'HandMount.R': 'right_hand',
+  'ShieldNode.L': 'left_shield',
+  'ShieldMount.L': 'left_shield',
+  'ShieldNode.R': 'right_shield',
+  'ShieldMount.R': 'right_shield',
+  HeadMount: 'head_mount',
+  BackMount: 'back_mount',
+  TailMount: 'tail_mount',
+  PelvisMount: 'pelvis_mount',
+  'HipEquip.L': 'hip_sheath_l',
+  'HipEquip.R': 'hip_sheath_r',
+};
+
+function computeRestWorldMats(skeletonDef) {
+  const bones = skeletonDef?.bones || [];
+  const nameToIdx = new Map(bones.map((b, i) => [b.name, i]));
+  const worldMats = new Array(bones.length);
+  for (let i = 0; i < bones.length; i += 1) {
+    const b = bones[i];
+    const pIdx = b.parent ? nameToIdx.get(b.parent) : undefined;
+    const localM = mat4FromQuatPos(b.rest_rot || [0, 0, 0, 1], b.rest_pos || [0, 0, 0]);
+    worldMats[i] = pIdx !== undefined ? mat4Mul(worldMats[pIdx], localM) : localM;
+  }
+  return { nameToIdx, worldMats };
+}
+
+export function resolveSocketWorldMat(animEval, skeletonDef, socketName) {
+  if (!socketName || !skeletonDef?.sockets) return null;
+  const canonKey = SOCKET_NAME_ALIASES[String(socketName).trim()] || String(socketName).trim();
+  const sock = skeletonDef.sockets[canonKey] || skeletonDef.sockets[socketName];
+  if (!sock) return null;
+  let worldMats = animEval?.worldMats;
+  let nameToIdx = animEval?.nameToIdx;
+  if (!worldMats || !nameToIdx) {
+    const rest = computeRestWorldMats(skeletonDef);
+    worldMats = rest.worldMats;
+    nameToIdx = rest.nameToIdx;
+  }
+  const bi = resolveBoneIdx(nameToIdx, skeletonDef?.retarget_aliases, sock.parent_bone);
+  if (bi === undefined || !worldMats[bi]) return null;
   const localM = mat4FromQuatPos(
     quatFromEulerXyzDeg(sock.local_euler_deg || [0, 0, 0]),
     sock.local_pos || [0, 0, 0]
   );
-  return mat4Mul(animEval.worldMats[bi], localM);
+  return mat4Mul(worldMats[bi], localM);
 }
 
-export function evaluateAnimationPalette(skeletonDef, tracks, timeS = 0) {
+export function computeAttachmentSubRigPalette(parsed, timeS = 0, outTarget = null) {
+  const joints = parsed?.skinJoints || [];
+  const n = joints.length;
+  if (n === 0) return null;
+  const out = outTarget || new Float32Array(n * 16);
+  const id = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  for (let i = 0; i < n; i += 1) {
+    out.set(id, i * 16);
+  }
+  if (parsed?.physicsMode === 'wings') {
+    const beat = Math.sin(timeS * 1.6 * Math.PI * 2.0) * 0.09;
+    const tipBeat = Math.sin(timeS * 1.6 * Math.PI * 2.0 - 0.45) * 0.14;
+    for (let i = 0; i < n; i += 1) {
+      const j = joints[i];
+      const nm = String(j?.name || '');
+      let angY = 0;
+      if (nm.includes('WingMid.L')) angY = beat;
+      else if (nm.includes('WingMid.R')) angY = -beat;
+      else if (nm.includes('WingTip.L')) angY = tipBeat;
+      else if (nm.includes('WingTip.R')) angY = -tipBeat;
+      if (Math.abs(angY) > 1e-6) {
+        const wm = j.restWorldMatrix || id;
+        const px = wm[12], py = wm[13], pz = wm[14];
+        const s = Math.sin(angY * 0.5), c = Math.cos(angY * 0.5);
+        const rot = mat4FromQuatPos([0, s, 0, c], [px, py, pz]);
+        const ibm = j.inverseBindMatrix
+          ? j.inverseBindMatrix
+          : new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -px, -py, -pz, 1]);
+        out.set(mat4Mul(rot, ibm), i * 16);
+      }
+    }
+  }
+  return out;
+}
+
+function quatFromMat4Upper3(m) {
+  const m00 = m[0], m01 = m[4], m02 = m[8];
+  const m10 = m[1], m11 = m[5], m12 = m[9];
+  const m20 = m[2], m21 = m[6], m22 = m[10];
+  const tr = m00 + m11 + m22;
+  let qx, qy, qz, qw;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1.0) * 2.0;
+    qw = 0.25 * s; qx = (m21 - m12) / s; qy = (m02 - m20) / s; qz = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1.0 + m00 - m11 - m22) * 2.0;
+    qw = (m21 - m12) / s; qx = 0.25 * s; qy = (m01 + m10) / s; qz = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1.0 + m11 - m00 - m22) * 2.0;
+    qw = (m02 - m20) / s; qx = (m01 + m10) / s; qy = 0.25 * s; qz = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(1.0 + m22 - m00 - m11) * 2.0;
+    qw = (m10 - m01) / s; qx = (m02 + m20) / s; qy = (m12 + m21) / s; qz = 0.25 * s;
+  }
+  return quatNormalize([qx, qy, qz, qw]);
+}
+
+function rotateVecQuat(q, x, y, z) {
+  const [qx, qy, qz, qw] = q;
+  const tx = 2 * (qy * z - qz * y);
+  const ty = 2 * (qz * x - qx * z);
+  const tz = 2 * (qx * y - qy * x);
+  return [
+    x + qw * tx + (qy * tz - qz * ty),
+    y + qw * ty + (qz * tx - qx * tz),
+    z + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+
+export function createSocketClothState(parsedGlb, clothSimConfig) {
+  const origVertCount = parsedGlb?.vertexCount || 0;
+  const rawPos = parsedGlb?.positions || new Float32Array(0);
+  const rawIndices = parsedGlb?.indices || new Uint32Array(0);
+  const simMap = new Map();
+  const origToSim = new Uint32Array(origVertCount);
+  const simRestArr = [];
+
+  for (let i = 0; i < origVertCount; i += 1) {
+    const x = rawPos[i * 3], y = rawPos[i * 3 + 1], z = rawPos[i * 3 + 2];
+    const key = `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
+    let si = simMap.get(key);
+    if (si === undefined) {
+      si = simRestArr.length / 3;
+      simMap.set(key, si);
+      simRestArr.push(x, y, z);
+    }
+    origToSim[i] = si;
+  }
+
+  const simCount = simRestArr.length / 3;
+  const simRestPos = new Float32Array(simRestArr);
+  const simPos = new Float32Array(simRestPos);
+  const simPrev = new Float32Array(simRestPos);
+  const simInvMass = new Float32Array(simCount);
+  const simNormals = new Float32Array(simCount * 3);
+  const simAdjNorm = new Float32Array(simCount * 3);
+
+  const pinMode = String(clothSimConfig?.pin_mode || 'socket_y');
+  const pinThresh = Number(clothSimConfig?.pin_threshold ?? -0.08);
+  let maxY = -Infinity;
+  for (let i = 0; i < simCount; i += 1) {
+    if (simRestPos[i * 3 + 1] > maxY) maxY = simRestPos[i * 3 + 1];
+  }
+  const pinMask = parsedGlb?.clothPinMask;
+  if (pinMask && pinMask.length === origVertCount) {
+    simInvMass.fill(1.0);
+    for (let oi = 0; oi < origVertCount; oi += 1) {
+      if (pinMask[oi]) simInvMass[origToSim[oi]] = 0.0;
+    }
+  } else {
+    for (let i = 0; i < simCount; i += 1) {
+      const y = simRestPos[i * 3 + 1];
+      const pinned = pinMode === 'top_ring' ? y >= maxY - Math.max(0.012, pinThresh) : y >= pinThresh;
+      simInvMass[i] = pinned ? 0.0 : 1.0;
+    }
+  }
+
+  const anchorIdx = new Int32Array(simCount);
+  const anchorRestDist = new Float32Array(simCount);
+  for (let i = 0; i < simCount; i += 1) {
+    if (simInvMass[i] <= 0) {
+      anchorIdx[i] = i;
+      anchorRestDist[i] = 0;
+      continue;
+    }
+    let bestA = -1;
+    let bestD = Infinity;
+    const ix = simRestPos[i * 3], iy = simRestPos[i * 3 + 1], iz = simRestPos[i * 3 + 2];
+    for (let j = 0; j < simCount; j += 1) {
+      if (simInvMass[j] > 0) continue;
+      const dx = ix - simRestPos[j * 3], dy = iy - simRestPos[j * 3 + 1], dz = iz - simRestPos[j * 3 + 2];
+      const d = Math.hypot(dx, dy, dz);
+      if (d < bestD) { bestD = d; bestA = j; }
+    }
+    anchorIdx[i] = bestA;
+    anchorRestDist[i] = bestA >= 0 ? bestD : 0;
+  }
+
+  const simTrisArr = [];
+  const edgeOpps = new Map();
+  for (let t = 0; t + 2 < rawIndices.length; t += 3) {
+    const s0 = origToSim[rawIndices[t]];
+    const s1 = origToSim[rawIndices[t + 1]];
+    const s2 = origToSim[rawIndices[t + 2]];
+    if (s0 === s1 || s1 === s2 || s2 === s0) continue;
+    simTrisArr.push(s0, s1, s2);
+    for (const [sa, sb, sc] of [[s0, s1, s2], [s1, s2, s0], [s2, s0, s1]]) {
+      const a = Math.min(sa, sb), b = Math.max(sa, sb);
+      const ek = `${a},${b}`;
+      let arr = edgeOpps.get(ek);
+      if (!arr) { arr = []; edgeOpps.set(ek, arr); }
+      arr.push(sc);
+    }
+  }
+  const simTris = new Uint32Array(simTrisArr);
+
+  const existingEdges = new Set();
+  const structList = [];
+  const bendList = [];
+  const edgeDist = (a, b) => Math.hypot(
+    simRestPos[a * 3] - simRestPos[b * 3],
+    simRestPos[a * 3 + 1] - simRestPos[b * 3 + 1],
+    simRestPos[a * 3 + 2] - simRestPos[b * 3 + 2]
+  );
+
+  for (const [ek] of edgeOpps) {
+    const [aS, bS] = ek.split(',');
+    const a = Number(aS), b = Number(bS);
+    const d = edgeDist(a, b);
+    if (d <= 1e-5) continue;
+    existingEdges.add(ek);
+    structList.push(a, b, d);
+  }
+  for (const [, opps] of edgeOpps) {
+    if (opps.length !== 2 || opps[0] === opps[1]) continue;
+    const a = Math.min(opps[0], opps[1]), b = Math.max(opps[0], opps[1]);
+    const bk = `${a},${b}`;
+    if (existingEdges.has(bk)) continue;
+    const d = edgeDist(a, b);
+    if (d <= 1e-5) continue;
+    existingEdges.add(bk);
+    bendList.push(a, b, d);
+  }
+
+  // Opposing-normal thickness cross-ties within 1 cm for solidified hair ribbons
+  const thickM = Number(clothSimConfig?.thickness_m ?? 0.0);
+  if (thickM <= 1e-5 && simTris.length > 0) {
+    simAdjNorm.fill(0);
+    for (let t = 0; t < simTris.length; t += 3) {
+      const i0 = simTris[t] * 3, i1 = simTris[t + 1] * 3, i2 = simTris[t + 2] * 3;
+      const e1x = simRestPos[i1] - simRestPos[i0], e1y = simRestPos[i1 + 1] - simRestPos[i0 + 1], e1z = simRestPos[i1 + 2] - simRestPos[i0 + 2];
+      const e2x = simRestPos[i2] - simRestPos[i0], e2y = simRestPos[i2 + 1] - simRestPos[i0 + 1], e2z = simRestPos[i2 + 2] - simRestPos[i0 + 2];
+      const fx = e1y * e2z - e1z * e2y, fy = e1z * e2x - e1x * e2z, fz = e1x * e2y - e1y * e2x;
+      simAdjNorm[i0] += fx; simAdjNorm[i0 + 1] += fy; simAdjNorm[i0 + 2] += fz;
+      simAdjNorm[i1] += fx; simAdjNorm[i1 + 1] += fy; simAdjNorm[i1 + 2] += fz;
+      simAdjNorm[i2] += fx; simAdjNorm[i2 + 1] += fy; simAdjNorm[i2 + 2] += fz;
+    }
+    for (let i = 0; i < simCount; i += 1) {
+      const o = i * 3, l = Math.hypot(simAdjNorm[o], simAdjNorm[o + 1], simAdjNorm[o + 2]) || 1;
+      simAdjNorm[o] /= l; simAdjNorm[o + 1] /= l; simAdjNorm[o + 2] /= l;
+    }
+    for (let i = 0; i < simCount; i += 1) {
+      let bestJ = -1, bestD = 0.010;
+      const ni = i * 3;
+      for (let j = 0; j < simCount; j += 1) {
+        if (i === j) continue;
+        const nj = j * 3;
+        const dotN = simAdjNorm[ni] * simAdjNorm[nj] + simAdjNorm[ni + 1] * simAdjNorm[nj + 1] + simAdjNorm[ni + 2] * simAdjNorm[nj + 2];
+        if (dotN >= -0.5) continue;
+        const d = edgeDist(i, j);
+        if (d > 1e-4 && d < bestD) { bestD = d; bestJ = j; }
+      }
+      if (bestJ >= 0) {
+        const a = Math.min(i, bestJ), b = Math.max(i, bestJ);
+        const ek = `${a},${b}`;
+        if (!existingEdges.has(ek)) {
+          existingEdges.add(ek);
+          structList.push(a, b, bestD);
+        }
+      }
+    }
+  }
+
+  const structCount = structList.length / 3;
+  const bendCount = bendList.length / 3;
+  const structEdgePairs = new Uint32Array(structCount * 2);
+  const structEdgeLens = new Float32Array(structCount);
+  for (let k = 0; k < structCount; k += 1) {
+    structEdgePairs[k * 2] = structList[k * 3];
+    structEdgePairs[k * 2 + 1] = structList[k * 3 + 1];
+    structEdgeLens[k] = structList[k * 3 + 2];
+  }
+  const bendEdgePairs = new Uint32Array(bendCount * 2);
+  const bendEdgeLens = new Float32Array(bendCount);
+  for (let k = 0; k < bendCount; k += 1) {
+    bendEdgePairs[k * 2] = bendList[k * 3];
+    bendEdgePairs[k * 2 + 1] = bendList[k * 3 + 1];
+    bendEdgeLens[k] = bendList[k * 3 + 2];
+  }
+
+  const vertexBuffer = new ArrayBuffer(origVertCount * 72);
+  const f32 = new Float32Array(vertexBuffer);
+  const u16 = new Uint16Array(vertexBuffer);
+  const positions = new Float32Array(origVertCount * 3);
+  for (let i = 0; i < origVertCount; i += 1) {
+    const fb = i * 18;
+    const ub = i * 36 + 24;
+    f32[fb + 0] = rawPos[i * 3];
+    f32[fb + 1] = rawPos[i * 3 + 1];
+    f32[fb + 2] = rawPos[i * 3 + 2];
+    f32[fb + 3] = parsedGlb.normals ? parsedGlb.normals[i * 3] : 0;
+    f32[fb + 4] = parsedGlb.normals ? parsedGlb.normals[i * 3 + 1] : 1;
+    f32[fb + 5] = parsedGlb.normals ? parsedGlb.normals[i * 3 + 2] : 0;
+    f32[fb + 6] = parsedGlb.tangents ? parsedGlb.tangents[i * 4] : 1;
+    f32[fb + 7] = parsedGlb.tangents ? parsedGlb.tangents[i * 4 + 1] : 0;
+    f32[fb + 8] = parsedGlb.tangents ? parsedGlb.tangents[i * 4 + 2] : 0;
+    f32[fb + 9] = parsedGlb.tangents ? parsedGlb.tangents[i * 4 + 3] : 1;
+    f32[fb + 10] = parsedGlb.uvs ? parsedGlb.uvs[i * 2] : 0;
+    f32[fb + 11] = parsedGlb.uvs ? parsedGlb.uvs[i * 2 + 1] : 0;
+    u16[ub + 0] = parsedGlb.joints ? parsedGlb.joints[i * 4] : 0;
+    u16[ub + 1] = parsedGlb.joints ? parsedGlb.joints[i * 4 + 1] : 0;
+    u16[ub + 2] = parsedGlb.joints ? parsedGlb.joints[i * 4 + 2] : 0;
+    u16[ub + 3] = parsedGlb.joints ? parsedGlb.joints[i * 4 + 3] : 0;
+    f32[fb + 14] = parsedGlb.weights ? parsedGlb.weights[i * 4] : 1;
+    f32[fb + 15] = parsedGlb.weights ? parsedGlb.weights[i * 4 + 1] : 0;
+    f32[fb + 16] = parsedGlb.weights ? parsedGlb.weights[i * 4 + 2] : 0;
+    f32[fb + 17] = parsedGlb.weights ? parsedGlb.weights[i * 4 + 3] : 0;
+  }
+
+  return {
+    attachSocket: parsedGlb?.attachSocket || 'head_mount',
+    config: clothSimConfig || {},
+    origVertCount,
+    simCount,
+    origToSim,
+    simRestPos,
+    simPos,
+    simPrev,
+    simInvMass,
+    anchorIdx,
+    anchorRestDist,
+    simTris,
+    structEdgeCount: structCount,
+    structEdgePairs,
+    structEdgeLens,
+    bendEdgeCount: bendCount,
+    bendEdgePairs,
+    bendEdgeLens,
+    simNormals,
+    simAdjNorm,
+    vertexBuffer,
+    f32,
+    positions,
+    indices: rawIndices,
+    bounds: { min: [0, 0, 0], max: [0, 0, 0] },
+    initialized: false,
+  };
+}
+
+const _SOCK_IDENT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) {
+  const sc = state.simCount;
+  if (sc === 0) {
+    return { vertexBuffer: state.vertexBuffer, positions: state.positions, indices: state.indices, bounds: state.bounds };
+  }
+  const dtClamped = Math.max(0.001, Math.min(0.035, Number(dt) || 1 / 60));
+  const mountMat = resolveSocketWorldMat(animEval || null, skeletonDef || null, state.attachSocket) || _SOCK_IDENT;
+
+  let worldMats = animEval?.worldMats;
+  let nameToIdx = animEval?.nameToIdx;
+  if (!worldMats || !nameToIdx) {
+    const rest = computeRestWorldMats(skeletonDef);
+    worldMats = rest.worldMats;
+    nameToIdx = rest.nameToIdx;
+  }
+  const aliases = skeletonDef?.retarget_aliases || null;
+  const bonePt = (bname, ox, oy, oz) => {
+    const bi = resolveBoneIdx(nameToIdx, aliases, bname);
+    const m = bi !== undefined ? worldMats[bi] : null;
+    if (!m) return null;
+    return [
+      m[0] * ox + m[4] * oy + m[8] * oz + m[12],
+      m[1] * ox + m[5] * oy + m[9] * oz + m[13],
+      m[2] * ox + m[6] * oy + m[10] * oz + m[14],
+    ];
+  };
+  const boneRot = (bname) => {
+    const bi = resolveBoneIdx(nameToIdx, aliases, bname);
+    const m = bi !== undefined ? worldMats[bi] : null;
+    if (!m) return [0, 0, 0, 1];
+    return quatFromMat4Upper3(m);
+  };
+
+  if (!state.initialized) {
+    for (let i = 0; i < sc; i += 1) {
+      const o = i * 3;
+      const rx = state.simRestPos[o], ry = state.simRestPos[o + 1], rz = state.simRestPos[o + 2];
+      const wx = mountMat[0] * rx + mountMat[4] * ry + mountMat[8] * rz + mountMat[12];
+      const wy = mountMat[1] * rx + mountMat[5] * ry + mountMat[9] * rz + mountMat[13];
+      const wz = mountMat[2] * rx + mountMat[6] * ry + mountMat[10] * rz + mountMat[14];
+      state.simPos[o] = wx; state.simPos[o + 1] = wy; state.simPos[o + 2] = wz;
+      state.simPrev[o] = wx; state.simPrev[o + 1] = wy; state.simPrev[o + 2] = wz;
+    }
+    state.initialized = true;
+  }
+
+  const groups = Array.isArray(state.config?.collider_groups) ? state.config.collider_groups : ['head', 'neck', 'chest', 'arms'];
+  const useHead = groups.includes('head');
+  const useNeck = groups.includes('neck');
+  const useChest = groups.includes('chest');
+  const useArms = groups.includes('arms');
+
+  const headCenter = useHead ? bonePt('Head', 0, 0.068, 0.006) : null;
+  const headRot = useHead ? boneRot('Head') : [0, 0, 0, 1];
+  const headInvRot = [-headRot[0], -headRot[1], -headRot[2], headRot[3]];
+  const jawA = useHead ? bonePt('Head', 0, 0.025, 0.025) : null;
+  const jawB = useHead ? bonePt('Head', 0, -0.042, 0.048) : null;
+  const neckA = useNeck ? bonePt('Neck', 0, -0.015, 0) : null;
+  const neckB = useNeck ? bonePt('Head', 0, 0.008, 0.004) : null;
+  const chestCenter = useChest ? bonePt('Chest', 0, 0.145, 0.008) : null;
+  const chestRot = useChest ? boneRot('Chest') : [0, 0, 0, 1];
+  const chestInvRot = [-chestRot[0], -chestRot[1], -chestRot[2], chestRot[3]];
+  const clavLA = useChest ? bonePt('Neck', 0.030, -0.045, 0) : null;
+  const clavLB = useChest ? bonePt('UpperArm.L', 0, 0.005, 0) : null;
+  const clavRA = useChest ? bonePt('Neck', -0.030, -0.045, 0) : null;
+  const clavRB = useChest ? bonePt('UpperArm.R', 0, 0.005, 0) : null;
+  const armLA = useArms ? bonePt('UpperArm.L', 0, 0, 0) : null;
+  const armLB = useArms ? bonePt('Forearm.L', 0, 0, 0) : null;
+  const armRA = useArms ? bonePt('UpperArm.R', 0, 0, 0) : null;
+  const armRB = useArms ? bonePt('Forearm.R', 0, 0, 0) : null;
+
+  const substeps = 4;
+  const subDt = dtClamped / substeps;
+  const subDt2 = subDt * subDt;
+  const invDt2 = 1.0 / subDt2;
+  const alphaS = Math.max(0, Number(state.config?.structural_compliance ?? 0.00001)) * invDt2;
+  const alphaB = Math.max(0, Number(state.config?.bend_compliance ?? 0.0018)) * invDt2;
+  const dampSub = Math.pow(Math.max(0.55, Math.min(0.99, Number(state.config?.damping ?? 0.91))), 1.0 / substeps);
+  const gravY = -9.81 * subDt2;
+
+  const pushCap = (pArr, o, a, b, ra, rb) => {
+    const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+    const ab2 = abx * abx + aby * aby + abz * abz;
+    const t = ab2 > 1e-6 ? Math.max(0, Math.min(1, ((pArr[o] - a[0]) * abx + (pArr[o + 1] - a[1]) * aby + (pArr[o + 2] - a[2]) * abz) / ab2)) : 0;
+    const cx = a[0] + abx * t, cy = a[1] + aby * t, cz = a[2] + abz * t;
+    const rad = ra + (rb - ra) * t;
+    const dx = pArr[o] - cx, dy = pArr[o + 1] - cy, dz = pArr[o + 2] - cz;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < rad) {
+      const inv = d > 1e-5 ? 1.0 / d : 0;
+      const nx = d > 1e-5 ? dx * inv : 0, ny = d > 1e-5 ? dy * inv : 0, nz = d > 1e-5 ? dz * inv : 1;
+      pArr[o] = cx + nx * rad; pArr[o + 1] = cy + ny * rad; pArr[o + 2] = cz + nz * rad;
+    }
+  };
+  const pushEllip = (pArr, o, center, invRot, rot, ax, ay, az) => {
+    const lx = pArr[o] - center[0], ly = pArr[o + 1] - center[1], lz = pArr[o + 2] - center[2];
+    const loc = rotateVecQuat(invRot, lx, ly, lz);
+    const qx = loc[0] / ax, qy = loc[1] / ay, qz = loc[2] / az;
+    const q2 = qx * qx + qy * qy + qz * qz;
+    if (q2 < 1.0 && q2 > 1e-8) {
+      const q = Math.sqrt(q2);
+      const w = rotateVecQuat(rot, loc[0] / q, loc[1] / q, loc[2] / q);
+      pArr[o] = center[0] + w[0]; pArr[o + 1] = center[1] + w[1]; pArr[o + 2] = center[2] + w[2];
+    }
+  };
+
+  for (let sub = 0; sub < substeps; sub += 1) {
+    for (let i = 0; i < sc; i += 1) {
+      const o = i * 3;
+      if (state.simInvMass[i] <= 0) {
+        const rx = state.simRestPos[o], ry = state.simRestPos[o + 1], rz = state.simRestPos[o + 2];
+        const tx = mountMat[0] * rx + mountMat[4] * ry + mountMat[8] * rz + mountMat[12];
+        const ty = mountMat[1] * rx + mountMat[5] * ry + mountMat[9] * rz + mountMat[13];
+        const tz = mountMat[2] * rx + mountMat[6] * ry + mountMat[10] * rz + mountMat[14];
+        const rem = 1.0 / (substeps - sub);
+        const px = state.simPos[o], py = state.simPos[o + 1], pz = state.simPos[o + 2];
+        const nx = px + (tx - px) * rem, ny = py + (ty - py) * rem, nz = pz + (tz - pz) * rem;
+        state.simPos[o] = nx; state.simPos[o + 1] = ny; state.simPos[o + 2] = nz;
+        state.simPrev[o] = nx; state.simPrev[o + 1] = ny; state.simPrev[o + 2] = nz;
+        continue;
+      }
+      const px = state.simPos[o], py = state.simPos[o + 1], pz = state.simPos[o + 2];
+      let vx = (px - state.simPrev[o]) * dampSub;
+      let vy = (py - state.simPrev[o + 1]) * dampSub + gravY;
+      let vz = (pz - state.simPrev[o + 2]) * dampSub;
+      const vl = Math.hypot(vx, vy, vz);
+      if (vl > 0.015) {
+        const s = 0.015 / vl;
+        vx *= s; vy *= s; vz *= s;
+      }
+      state.simPrev[o] = px; state.simPrev[o + 1] = py; state.simPrev[o + 2] = pz;
+      state.simPos[o] = px + vx; state.simPos[o + 1] = py + vy; state.simPos[o + 2] = pz + vz;
+    }
+
+    for (let iter = 0; iter < 2; iter += 1) {
+      for (let k = 0; k < state.structEdgeCount; k += 1) {
+        const a = state.structEdgePairs[k * 2], b = state.structEdgePairs[k * 2 + 1];
+        const wa = state.simInvMass[a], wb = state.simInvMass[b], wSum = wa + wb;
+        if (wSum <= 1e-6) continue;
+        const ao = a * 3, bo = b * 3;
+        const dx = state.simPos[ao] - state.simPos[bo], dy = state.simPos[ao + 1] - state.simPos[bo + 1], dz = state.simPos[ao + 2] - state.simPos[bo + 2];
+        const d = Math.hypot(dx, dy, dz);
+        if (d <= 1e-6) continue;
+        const lam = (d - state.structEdgeLens[k]) / (d * (wSum + alphaS));
+        if (wa > 0) { state.simPos[ao] -= dx * wa * lam; state.simPos[ao + 1] -= dy * wa * lam; state.simPos[ao + 2] -= dz * wa * lam; }
+        if (wb > 0) { state.simPos[bo] += dx * wb * lam; state.simPos[bo + 1] += dy * wb * lam; state.simPos[bo + 2] += dz * wb * lam; }
+      }
+      for (let k = 0; k < state.bendEdgeCount; k += 1) {
+        const a = state.bendEdgePairs[k * 2], b = state.bendEdgePairs[k * 2 + 1];
+        const wa = state.simInvMass[a], wb = state.simInvMass[b], wSum = wa + wb;
+        if (wSum <= 1e-6) continue;
+        const ao = a * 3, bo = b * 3;
+        const dx = state.simPos[ao] - state.simPos[bo], dy = state.simPos[ao + 1] - state.simPos[bo + 1], dz = state.simPos[ao + 2] - state.simPos[bo + 2];
+        const d = Math.hypot(dx, dy, dz);
+        if (d <= 1e-6) continue;
+        const lam = (d - state.bendEdgeLens[k]) / (d * (wSum + alphaB));
+        if (wa > 0) { state.simPos[ao] -= dx * wa * lam; state.simPos[ao + 1] -= dy * wa * lam; state.simPos[ao + 2] -= dz * wa * lam; }
+        if (wb > 0) { state.simPos[bo] += dx * wb * lam; state.simPos[bo + 1] += dy * wb * lam; state.simPos[bo + 2] += dz * wb * lam; }
+      }
+    }
+
+    for (let i = 0; i < sc; i += 1) {
+      if (state.simInvMass[i] <= 0) continue;
+      const o = i * 3;
+      const ai = state.anchorIdx[i];
+      if (ai >= 0) {
+        const ao = ai * 3, maxD = Math.max(0.02, state.anchorRestDist[i] * 1.12);
+        const dx = state.simPos[o] - state.simPos[ao], dy = state.simPos[o + 1] - state.simPos[ao + 1], dz = state.simPos[o + 2] - state.simPos[ao + 2];
+        const d = Math.hypot(dx, dy, dz);
+        if (d > maxD && d > 1e-6) {
+          const s = maxD / d;
+          state.simPos[o] = state.simPos[ao] + dx * s;
+          state.simPos[o + 1] = state.simPos[ao + 1] + dy * s;
+          state.simPos[o + 2] = state.simPos[ao + 2] + dz * s;
+        }
+      }
+      if (headCenter) pushEllip(state.simPos, o, headCenter, headInvRot, headRot, 0.078, 0.094, 0.100);
+      if (jawA && jawB) pushCap(state.simPos, o, jawA, jawB, 0.064, 0.052);
+      if (neckA && neckB) pushCap(state.simPos, o, neckA, neckB, 0.055, 0.050);
+      if (chestCenter) pushEllip(state.simPos, o, chestCenter, chestInvRot, chestRot, 0.152, 0.145, 0.108);
+      if (clavLA && clavLB) pushCap(state.simPos, o, clavLA, clavLB, 0.054, 0.058);
+      if (clavRA && clavRB) pushCap(state.simPos, o, clavRA, clavRB, 0.054, 0.058);
+      if (armLA && armLB) pushCap(state.simPos, o, armLA, armLB, 0.054, 0.042);
+      if (armRA && armRB) pushCap(state.simPos, o, armRA, armRB, 0.054, 0.042);
+    }
+  }
+
+  state.simAdjNorm.fill(0);
+  for (let t = 0; t < state.simTris.length; t += 3) {
+    const i0 = state.simTris[t] * 3, i1 = state.simTris[t + 1] * 3, i2 = state.simTris[t + 2] * 3;
+    const e1x = state.simPos[i1] - state.simPos[i0], e1y = state.simPos[i1 + 1] - state.simPos[i0 + 1], e1z = state.simPos[i1 + 2] - state.simPos[i0 + 2];
+    const e2x = state.simPos[i2] - state.simPos[i0], e2y = state.simPos[i2 + 1] - state.simPos[i0 + 1], e2z = state.simPos[i2 + 2] - state.simPos[i0 + 2];
+    const fx = e1y * e2z - e1z * e2y, fy = e1z * e2x - e1x * e2z, fz = e1x * e2y - e1y * e2x;
+    state.simAdjNorm[i0] += fx; state.simAdjNorm[i0 + 1] += fy; state.simAdjNorm[i0 + 2] += fz;
+    state.simAdjNorm[i1] += fx; state.simAdjNorm[i1 + 1] += fy; state.simAdjNorm[i1 + 2] += fz;
+    state.simAdjNorm[i2] += fx; state.simAdjNorm[i2 + 1] += fy; state.simAdjNorm[i2 + 2] += fz;
+  }
+  for (let i = 0; i < sc; i += 1) {
+    const o = i * 3, l = Math.hypot(state.simAdjNorm[o], state.simAdjNorm[o + 1], state.simAdjNorm[o + 2]) || 1;
+    state.simNormals[o] = state.simAdjNorm[o] / l;
+    state.simNormals[o + 1] = state.simAdjNorm[o + 1] / l;
+    state.simNormals[o + 2] = state.simAdjNorm[o + 2] / l;
+  }
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const f32 = state.f32;
+  for (let oi = 0; oi < state.origVertCount; oi += 1) {
+    const si = state.origToSim[oi] * 3;
+    const x = state.simPos[si], y = state.simPos[si + 1], z = state.simPos[si + 2];
+    if (x < minX) minX = x; if (y < minY) minY = y; if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z;
+    state.positions[oi * 3] = x; state.positions[oi * 3 + 1] = y; state.positions[oi * 3 + 2] = z;
+    const fb = oi * 18;
+    f32[fb + 0] = x; f32[fb + 1] = y; f32[fb + 2] = z;
+    f32[fb + 3] = state.simNormals[si]; f32[fb + 4] = state.simNormals[si + 1]; f32[fb + 5] = state.simNormals[si + 2];
+  }
+  state.bounds.min[0] = minX === Infinity ? 0 : minX;
+  state.bounds.min[1] = minY === Infinity ? 0 : minY;
+  state.bounds.min[2] = minZ === Infinity ? 0 : minZ;
+  state.bounds.max[0] = maxX === -Infinity ? 0 : maxX;
+  state.bounds.max[1] = maxY === -Infinity ? 0 : maxY;
+  state.bounds.max[2] = maxZ === -Infinity ? 0 : maxZ;
+
+  return {
+    vertexBuffer: state.vertexBuffer,
+    positions: state.positions,
+    indices: state.indices,
+    bounds: state.bounds,
+  };
+}
+
+const _morphedSkeletonCache = new WeakMap();
+
+export function morphSkeletonDef(skeletonDef, bodyMorphs) {
+  const deltas = skeletonDef?.morph_bone_deltas;
+  if (!skeletonDef?.bones?.length || !deltas || !bodyMorphs || typeof bodyMorphs !== 'object') {
+    return skeletonDef;
+  }
+  const active = [];
+  for (const [k, raw] of Object.entries(bodyMorphs)) {
+    const w = Number(raw);
+    if (Number.isFinite(w) && Math.abs(w) > 1e-4 && deltas[k]) {
+      active.push([k, w]);
+    }
+  }
+  if (active.length === 0) return skeletonDef;
+  active.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const sig = active.map(([k, w]) => `${k}=${Math.round(w * 1000)}`).join('|');
+  let bySig = _morphedSkeletonCache.get(skeletonDef);
+  if (!bySig) {
+    bySig = new Map();
+    _morphedSkeletonCache.set(skeletonDef, bySig);
+  }
+  const hit = bySig.get(sig);
+  if (hit) return hit;
+  if (bySig.size >= 64) bySig.clear();
+  const bones = skeletonDef.bones.map((b) => {
+    const rp = b.rest_pos || [0, 0, 0];
+    let x = rp[0];
+    let y = rp[1];
+    let z = rp[2];
+    for (const [k, w] of active) {
+      const d = deltas[k]?.[b.name];
+      if (d && d.length >= 3) {
+        x += w * Number(d[0]);
+        y += w * Number(d[1]);
+        z += w * Number(d[2]);
+      }
+    }
+    return { ...b, rest_pos: [x, y, z] };
+  });
+  const morphed = { ...skeletonDef, bones };
+  bySig.set(sig, morphed);
+  return morphed;
+}
+
+export function evaluateAnimationPalette(skeletonDef, tracks, timeS = 0, outPalette = null) {
   const bones = skeletonDef?.bones || [];
   if (bones.length === 0) return null;
   const aliases = skeletonDef?.retarget_aliases || null;
   const nameToIdx = new Map(bones.map((b, i) => [b.name, i]));
   const worldRest = new Array(bones.length);
   const worldMats = new Array(bones.length);
-  const paletteFloats = new Float32Array(Math.max(128, bones.length) * 16);
+  const needLen = Math.max(128, bones.length) * 16;
+  const paletteFloats = outPalette && outPalette.length >= needLen ? outPalette : new Float32Array(needLen);
+  if (outPalette) paletteFloats.fill(0, 0, needLen);
 
   for (let i = 0; i < bones.length; i += 1) {
     const b = bones[i];
@@ -578,6 +1220,21 @@ function buildGridAndPlacementWireframe(state, placementEditorId, placementRecor
     verts.push(ax, ay, az, color[0], color[1], color[2], bx, by, bz, color[0], color[1], color[2]);
   };
 
+  if (state.previewMode === 'object') {
+    const segs = 48;
+    const innerC = [0.26, 0.42, 0.56];
+    const outerC = [0.18, 0.28, 0.38];
+    for (let i = 0; i < segs; i += 1) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      pushSeg(Math.cos(a0) * 0.72, 0.002, Math.sin(a0) * 0.72, Math.cos(a1) * 0.72, 0.002, Math.sin(a1) * 0.72, innerC);
+      pushSeg(Math.cos(a0) * 1.25, 0.002, Math.sin(a0) * 1.25, Math.cos(a1) * 1.25, 0.002, Math.sin(a1) * 1.25, outerC);
+    }
+    pushSeg(-1.25, 0.002, 0, 1.25, 0.002, 0, outerC);
+    pushSeg(0, 0.002, -1.25, 0, 0.002, 1.25, outerC);
+    return new Float32Array(verts);
+  }
+
   if (state.snapGrid) {
     const step = Number(state.gridStep) || 0.25;
     const y = (Number(state.activePlane) || 0) * 3.0;
@@ -638,26 +1295,59 @@ function resolveEffectiveRefs(cell, liveRefTransform, pendingCellRefEdits = null
   });
 }
 
+const NON_SKIN_ACTOR_PART_KEYS = new Set([
+  'eyes',
+  'lashes',
+  'brows',
+  'eyebrows',
+  'hair',
+  'facial_hair',
+  'head_mount',
+  'back',
+  'tail',
+  'wings',
+  'mouth',
+]);
+
+export function resolveActorSkinPaths(actorRec) {
+  const bodyParts =
+    actorRec?.data?.body_parts && !Array.isArray(actorRec.data.body_parts)
+      ? actorRec.data.body_parts
+      : {};
+  const bodySpec = bodyParts.body || null;
+  const albedo = bodySpec?.diffuse_map || actorRec?.data?.skin_albedo_path || null;
+  const normal = bodySpec?.normal_map || actorRec?.data?.skin_normal_path || null;
+  const sss = bodySpec?.pbr_map || actorRec?.data?.skin_sss_path || null;
+  if (!albedo && !normal && !sss) return null;
+  return { albedo, normal, sss, emissive: null };
+}
+
 function computePartMaterialHints(parts, fallbackSkin = null) {
-  const arr = Array.isArray(parts)
-    ? parts
+  const entries = Array.isArray(parts)
+    ? parts.map((p, idx) => [String(idx), p])
     : parts && typeof parts === 'object'
-      ? Object.values(parts)
+      ? Object.entries(parts)
       : [];
+  const isActorBodyParts = Boolean(parts && !Array.isArray(parts) && fallbackSkin !== null);
   let bio = 0;
   let min = 0;
   let hc = 0;
   let h2o = 0;
+  let metal = 0;
   let total = 0;
   let pigment = null;
   let finishRoughness = null;
+  let explicitMetallic = null;
+  let explicitThinFilm = null;
+  let hasEx = false;
   const maps = {
     albedo: fallbackSkin?.albedo || null,
     normal: fallbackSkin?.normal || null,
     sss: fallbackSkin?.sss || null,
     emissive: null,
   };
-  for (const p of arr) {
+  for (const [partKey, p] of entries) {
+    const allowActorSkinInherit = !isActorBodyParts || !NON_SKIN_ACTOR_PART_KEYS.has(partKey);
     const mat = p?.material_mg || {};
     for (const [el, rawMg] of Object.entries(mat)) {
       const mg = Number(rawMg) || 0;
@@ -667,29 +1357,355 @@ function computePartMaterialHints(parts, fallbackSkin = null) {
       else if (el === 'HC') hc += mg;
       else if (el === 'H2O') h2o += mg;
       else if (el === 'AlSi' || el === 'Si' || el === 'Ca') min += mg;
+      else if (el === 'Fe' || el === 'Cu' || el === 'Au' || el === 'Ag' || el === 'Ti' || el === 'Al') metal += mg;
+      else if (el === 'Ex') hasEx = true;
     }
-    if (!pigment && Array.isArray(p?.pigment_rgb) && p.pigment_rgb.length >= 3) {
-      pigment = p.pigment_rgb;
+    if (Number(p?.surface_coat_mg?.Ex || 0) > 0) hasEx = true;
+    if (allowActorSkinInherit) {
+      if (!pigment && Array.isArray(p?.pigment_rgb) && p.pigment_rgb.length >= 3) {
+        pigment = p.pigment_rgb;
+      }
+      if (finishRoughness == null && typeof p?.finish_roughness === 'number') {
+        finishRoughness = p.finish_roughness;
+      }
+      if (explicitMetallic == null && typeof p?.metallic === 'number') {
+        explicitMetallic = p.metallic;
+      }
+      if (explicitThinFilm == null && typeof p?.thin_film === 'number') {
+        explicitThinFilm = p.thin_film;
+      }
+      if (!maps.albedo && p?.diffuse_map) maps.albedo = p.diffuse_map;
+      if (!maps.normal && p?.normal_map) maps.normal = p.normal_map;
+      if (!maps.sss && p?.pbr_map) maps.sss = p.pbr_map;
+      if (!fallbackSkin && !maps.emissive && p?.emissive_map) maps.emissive = p.emissive_map;
     }
-    if (finishRoughness == null && typeof p?.finish_roughness === 'number') {
-      finishRoughness = p.finish_roughness;
-    }
-    if (!maps.albedo && p?.diffuse_map) maps.albedo = p.diffuse_map;
-    if (!maps.normal && p?.normal_map) maps.normal = p.normal_map;
-    if (!maps.sss && p?.pbr_map) maps.sss = p.pbr_map;
-    if (!fallbackSkin && !maps.emissive && p?.emissive_map) maps.emissive = p.emissive_map;
   }
   const denom = Math.max(total, 1e-6);
   const bioR = Math.min(1, Math.max(0, bio / denom));
   const h2oR = Math.min(1, Math.max(0, h2o / denom));
   const minR = Math.min(1, Math.max(0, min / denom));
   const hcR = Math.min(1, Math.max(0, hc / denom));
+  const metalR = Math.min(1, Math.max(0, metal / denom));
   const organicRatio = bioR > 0.1 && h2oR > 0.05 ? Math.min(1, bioR + h2oR) : 0;
   const fiberRatio = bioR > 0.1 && h2oR <= 0.05 ? Math.min(1, bioR + hcR) : 0;
   const fluidRatio = h2oR > 0.6 && bioR < 0.05 ? h2oR : 0;
   const elemRatios = total > 0 ? [organicRatio, minR, fiberRatio, fluidRatio] : [0, 0, 0, 0];
   const hasAnyMap = Boolean(maps.albedo || maps.normal || maps.sss || maps.emissive);
-  return { elemRatios, pigment, finishRoughness, skinPaths: hasAnyMap ? maps : null };
+  const metallic = explicitMetallic != null ? explicitMetallic : total > 0 ? (metalR > 0.35 ? metalR : 0.0) : null;
+  const thinFilm = explicitThinFilm != null ? explicitThinFilm : hasEx ? 0.85 : 0.0;
+  return { elemRatios, pigment, finishRoughness, metallic, thinFilm, hasEx, skinPaths: hasAnyMap ? maps : null };
+}
+
+function addSlotWithAlias(hidden, rawKey) {
+  const k = String(rawKey || '').trim();
+  if (!k) return;
+  hidden.add(k);
+  if (k === 'brows' || k === 'eyebrows') {
+    hidden.add('brows');
+    hidden.add('eyebrows');
+  } else if (k === 'back' || k === 'wings') {
+    hidden.add('back');
+    hidden.add('wings');
+  } else if (k === 'pelvis' || k === 'pelvis_attachment' || k === 'genital') {
+    hidden.add('pelvis');
+    hidden.add('pelvis_attachment');
+    hidden.add('genital');
+  }
+}
+
+export function computeHiddenBodySlots(actorRec, byId) {
+  const hidden = new Set();
+  for (const itemId of actorRec?.data?.starting_outfit || []) {
+    const itemRec = byId.get(itemId);
+    if (!itemRec || itemRec.record_type !== 'Item' || itemRec.deleted || itemRec.disabled) continue;
+    for (const hs of itemRec.data?.hide_slots || []) {
+      addSlotWithAlias(hidden, hs);
+    }
+    const slot = String(itemRec.data?.apparel_slot || '').trim();
+    if (slot === 'lower_body' || slot === 'outfit' || slot === 'swimwear') {
+      addSlotWithAlias(hidden, 'pelvis');
+    }
+    if (slot && slot !== 'body') {
+      addSlotWithAlias(hidden, slot);
+    }
+  }
+  return hidden;
+}
+
+export function resolveActorVisualScale(actorRec, morphs, overrideScale = null, refScale = 1.0) {
+  const baseSc = Number(refScale) || 1.0;
+  if (overrideScale != null && Number.isFinite(Number(overrideScale))) {
+    const s = baseSc * Math.max(0.5, Math.min(1.5, Number(overrideScale)));
+    return [s, s, s];
+  }
+  const explicitScale = Number(actorRec?.data?.scale);
+  if (Number.isFinite(explicitScale) && explicitScale > 0.0) {
+    const s = baseSc * Math.max(0.5, Math.min(1.5, explicitScale));
+    return [s, s, s];
+  }
+  const h = Number(actorRec?.data?.height_m) || 0;
+  const usesHumanoidBody = Object.values(actorRec?.data?.body_meshes || {}).some((entry) =>
+    String(parseBodyMeshEntry(entry).path || '').includes('actors/humanoid/body_base.glb')
+  );
+  if (h > 0.4 && usesHumanoidBody) {
+    const fem = Math.max(0, Math.min(1, Number(morphs?.female || 0)));
+    const baseH = 1.837 - 0.032 * fem;
+    const s = baseSc * Math.max(0.5, Math.min(1.5, h / baseH));
+    return [s, s, s];
+  }
+  return [baseSc, baseSc, baseSc];
+}
+
+export function resolveActorEffectiveMorphs(actorRec, matchingRef = null) {
+  const baseMorphs = actorRec?.data?.body_morphs;
+  const refMorphs = matchingRef?.body_morphs;
+  if (!baseMorphs && !refMorphs) return null;
+  return { ...(baseMorphs || {}), ...(refMorphs || {}) };
+}
+
+function resolveDirectPartSpec(bodyPartsObj, part) {
+  if (!bodyPartsObj || typeof bodyPartsObj !== 'object') return null;
+  if (bodyPartsObj[part]) return bodyPartsObj[part];
+  if (part === 'brows' && bodyPartsObj.eyebrows) return bodyPartsObj.eyebrows;
+  if (part === 'eyebrows' && bodyPartsObj.brows) return bodyPartsObj.brows;
+  if (part === 'back' && bodyPartsObj.wings) return bodyPartsObj.wings;
+  if (part === 'wings' && bodyPartsObj.back) return bodyPartsObj.back;
+  if (part === 'pelvis' || part === 'pelvis_attachment' || part === 'genital') {
+    return bodyPartsObj.pelvis || bodyPartsObj.pelvis_attachment || bodyPartsObj.genital || null;
+  }
+  return null;
+}
+
+export function resolveActorPartSpec(bodyPartsObj, part) {
+  const direct = resolveDirectPartSpec(bodyPartsObj, part);
+  if (direct) return direct;
+  if (isSkinActorSlot(part) && bodyPartsObj?.body) return bodyPartsObj.body;
+  return null;
+}
+
+function isWingAttachmentSlot(part, pSpec, mpath) {
+  if (part === 'wings') return true;
+  if (part === 'back') {
+    return Boolean(
+      pSpec?.surface_coat_mg?.Ex ||
+        pSpec?.material_mg?.Ex ||
+        String(mpath || '').toLowerCase().includes('wing')
+    );
+  }
+  return false;
+}
+
+function buildActorBodyMeshDraw({
+  part,
+  mpath,
+  yamlUseSkinPigment,
+  yamlClothSim = null,
+  bodyPartsObj,
+  actorSkinPaths,
+  hints,
+  morphs,
+  pos = [0, 0, 0],
+  rotDeg = [0, 0, 0],
+  scale = [1, 1, 1],
+  paletteOffset = -1.0,
+  animEval = null,
+  skeletonDef = null,
+  jiggleKey = '',
+  refId = undefined,
+  editorId = undefined,
+  isGhost = false,
+  isSel = false,
+  defaultSkinAlbedo = [0.88, 0.76, 0.70],
+  defaultSkinRoughness = 0.42,
+}) {
+  const directSpec = resolveDirectPartSpec(bodyPartsObj, part);
+  const bodySpec = bodyPartsObj?.body || null;
+  const isCoreSkin = isSkinActorSlot(part);
+  const skinSpec = directSpec || (isCoreSkin ? bodySpec : null);
+  const pMaps =
+    directSpec &&
+    (directSpec.diffuse_map || directSpec.normal_map || directSpec.pbr_map || directSpec.emissive_map)
+      ? {
+          albedo: directSpec.diffuse_map || null,
+          normal: directSpec.normal_map || null,
+          sss: directSpec.pbr_map || null,
+          emissive: directSpec.emissive_map || null,
+        }
+      : null;
+  const isFaceDecal = Boolean(
+    pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+  );
+  const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
+  const isWing = isWingAttachmentSlot(part, directSpec, mpath);
+  const skipSkinOverride =
+    isGhost || isSel || isWing || part === 'eyes' || part === 'lashes' || isFaceDecal || isHair || part === 'mouth';
+  const skinFallback = {
+    albedo: (directSpec?.pigment_rgb || bodySpec?.pigment_rgb || defaultSkinAlbedo).slice(0, 3),
+    metallic: 0.0,
+    roughness: directSpec?.finish_roughness ?? bodySpec?.finish_roughness ?? defaultSkinRoughness,
+    elemRatios: hints.elemRatios,
+    skinPaths: pMaps || actorSkinPaths || null,
+  };
+  const useSkinNow = resolveSlotUsesSkinPigment(part, yamlUseSkinPigment, directSpec, null);
+
+  return {
+    ...(refId !== undefined ? { refId } : {}),
+    ...(editorId !== undefined ? { editorId } : {}),
+    ...(isGhost ? { isGhost } : {}),
+    meshPath: mpath,
+    slotName: part,
+    yamlUseSkinPigment,
+    yamlClothSim,
+    directPartSpec: directSpec,
+    directMaps: pMaps,
+    actorSkinFallback: skinFallback,
+    skipSkinPigmentOverride: skipSkinOverride,
+    morphWeights: morphs,
+    skinPaths: isGhost
+      ? null
+      : pMaps || (useSkinNow ? actorSkinPaths : null),
+    pos,
+    rotDeg,
+    scale,
+    paletteOffset,
+    animEval,
+    skeletonDef,
+    jiggleMeta:
+      part === 'body' && jiggleKey
+        ? { key: jiggleKey, morphs, animEval, skel: skeletonDef }
+        : null,
+    enableBodyJiggle: part === 'body',
+    albedo: isGhost
+      ? [0.58, 0.86, 1.0]
+      : isSel
+        ? [1.0, 0.9, 0.3]
+        : (skinSpec?.pigment_rgb ||
+            (part === 'eyes'
+              ? [1.0, 1.0, 1.0]
+              : part === 'lashes'
+                ? [0.018, 0.012, 0.016]
+                : isHair
+                  ? [0.22, 0.16, 0.13]
+                  : part === 'mouth'
+                    ? [0.52, 0.24, 0.24]
+                    : isWing
+                      ? [0.72, 0.42, 0.98]
+                      : useSkinNow
+                        ? skinFallback.albedo
+                        : [0.85, 0.85, 0.85])),
+    metallic: isWing ? 0.2 : 0.0,
+    roughness:
+      skinSpec?.finish_roughness ??
+      (part === 'eyes'
+        ? 0.05
+        : part === 'lashes'
+          ? 0.45
+          : isHair
+            ? 0.36
+            : part === 'mouth'
+              ? 0.32
+              : isWing
+                ? 0.14
+                : useSkinNow
+                  ? skinFallback.roughness
+                  : 0.5),
+    tempK: 309.65,
+    flux: isGhost ? 0.52 : isWing ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
+    thinFilm: isGhost ? 0.7 : isWing ? 0.95 : 0.0,
+    glint: 0.0,
+    isWater: 0.0,
+    isWing: isWing ? 1.0 : 0.0,
+    isFaceDecal,
+    matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : useSkinNow || part === 'mouth' ? 1.0 : 0.0,
+    elemRatios: isWing ? [0, 0, 0, 0] : useSkinNow ? hints.elemRatios : [0, 0, 0, 0],
+  };
+}
+
+export function resolveDrawInstanceVisuals(draw, resolvedParsed, skeletonDef, timeS = 0, paletteOut = null) {
+  let modelMatrix = draw.customModelMat || mat4ModelEuler(draw.pos, draw.rotDeg, draw.scale);
+  let paletteOffset = draw.paletteOffset !== undefined ? draw.paletteOffset : -1.0;
+  let useBodyJiggle = Boolean(draw.enableBodyJiggle && paletteOffset >= 0.0);
+  let attachmentPalette = null;
+
+  if (resolvedParsed?.attachSocket && !draw._isDynamicCloth) {
+    useBodyJiggle = false;
+    const sockMat = resolveSocketWorldMat(
+      draw.animEval || null,
+      draw.skeletonDef || skeletonDef || null,
+      resolvedParsed.attachSocket
+    );
+    if (sockMat) {
+      modelMatrix = mat4Mul(modelMatrix, sockMat);
+    }
+    const nj = resolvedParsed.skinJoints?.length || 0;
+    if (nj > 0) {
+      attachmentPalette = computeAttachmentSubRigPalette(resolvedParsed, timeS, paletteOut);
+    }
+  } else if (draw._isDynamicCloth) {
+    useBodyJiggle = false;
+    paletteOffset = -1.0;
+  }
+
+  let albedo = draw.albedo;
+  let metallic = draw.metallic ?? 0.0;
+  let roughness = draw.roughness ?? 0.5;
+  let matClass = draw.matClass || 0.0;
+  let elemRatios = draw.elemRatios || [0, 0, 0, 0];
+  let skinPaths = draw.skinPaths || null;
+
+  if (draw.slotName !== undefined && !draw.skipSkinPigmentOverride) {
+    const usesSkin = resolveSlotUsesSkinPigment(
+      draw.slotName,
+      draw.yamlUseSkinPigment,
+      draw.directPartSpec,
+      resolvedParsed
+    );
+    if (usesSkin && draw.actorSkinFallback) {
+      albedo = draw.actorSkinFallback.albedo;
+      metallic = draw.actorSkinFallback.metallic ?? 0.0;
+      roughness = draw.actorSkinFallback.roughness ?? 0.48;
+      matClass = 1.0;
+      elemRatios = draw.actorSkinFallback.elemRatios || [0, 0, 0, 0];
+      skinPaths = draw.directMaps || draw.actorSkinFallback.skinPaths || null;
+    } else if (!usesSkin) {
+      if (draw.directPartSpec) {
+        albedo = draw.directPartSpec.pigment_rgb || draw.albedo;
+        metallic = draw.metallic ?? 0.0;
+        roughness = draw.directPartSpec.finish_roughness ?? draw.roughness ?? 0.5;
+      } else {
+        const pbr = resolvedParsed?.materialPbr;
+        albedo = Array.isArray(pbr?.baseColorFactor) ? pbr.baseColorFactor.slice(0, 3) : [0.85, 0.85, 0.85];
+        metallic = typeof pbr?.metallicFactor === 'number' ? pbr.metallicFactor : 0.0;
+        roughness = typeof pbr?.roughnessFactor === 'number' ? pbr.roughnessFactor : 0.5;
+      }
+      matClass = (draw.slotName === 'hair' || draw.slotName === 'facial_hair') ? 2.0 : 0.0;
+      elemRatios = [0, 0, 0, 0];
+      skinPaths = draw.directMaps || null;
+    }
+  } else if (
+    (draw.slotName === 'hair' || draw.slotName === 'facial_hair') &&
+    !draw.directPartSpec &&
+    resolvedParsed?.materialPbr
+  ) {
+    const pbr = resolvedParsed.materialPbr;
+    if (Array.isArray(pbr.baseColorFactor)) albedo = pbr.baseColorFactor.slice(0, 3);
+    if (typeof pbr.metallicFactor === 'number') metallic = pbr.metallicFactor;
+    if (typeof pbr.roughnessFactor === 'number') roughness = pbr.roughnessFactor;
+    matClass = 2.0;
+  }
+
+  return {
+    modelMatrix,
+    paletteOffset,
+    useBodyJiggle,
+    attachmentPalette,
+    albedo,
+    metallic,
+    roughness,
+    matClass,
+    elemRatios,
+    skinPaths,
+  };
 }
 
 function collectStartingOutfitDraws(
@@ -701,6 +1717,7 @@ function collectStartingOutfitDraws(
     rotDeg = [0, 0, 0],
     scale = [1, 1, 1],
     paletteOffset = -1.0,
+    skeletonDef = null,
     refId = undefined,
     editorId = undefined,
     isGhost = false,
@@ -721,6 +1738,7 @@ function collectStartingOutfitDraws(
     const hasEx = partsArr.some(
       (p) => Number(p?.material_mg?.Ex || 0) > 0 || Number(p?.surface_coat_mg?.Ex || 0) > 0
     );
+    const itemClothEnabled = Boolean(itemRec.data?.cloth_sim?.enabled);
     outBySlot.set(slot, {
       ...(refId !== undefined ? { refId } : {}),
       ...(editorId !== undefined ? { editorId } : {}),
@@ -731,20 +1749,25 @@ function collectStartingOutfitDraws(
       rotDeg,
       scale,
       paletteOffset,
+      skeletonDef,
+      enableBodyJiggle: !itemClothEnabled && (
+        slot === 'upper_body' || slot === 'lower_body' || slot === 'outfit' || slot === 'swimwear' || slot === 'torso' || slot === 'waist_wrap'
+      ),
       albedo: isGhost
         ? [0.58, 0.86, 1.0]
         : isSel
           ? [1.0, 0.9, 0.3]
           : itemHints.pigment || [0.68, 0.62, 0.72],
-      metallic: 0.0,
+      metallic: itemHints.metallic ?? 0.0,
       roughness: itemHints.finishRoughness ?? 0.38,
       tempK: 309.65,
       flux: isGhost ? 0.52 : 0.0,
-      thinFilm: isGhost ? 0.7 : hasEx ? 0.85 : 0.0,
+      thinFilm: isGhost ? 0.7 : itemHints.thinFilm ?? (hasEx ? 0.85 : 0.0),
       glint: 0.15,
       isWater: 0.0,
       isWing: 0.0,
       isFaceDecal: false,
+      isApparel: true,
       ...(isGhost ? { isGhost: true } : {}),
       matClass: 0.0,
       elemRatios: itemHints.elemRatios[2] > 0 ? itemHints.elemRatios : [0.0, 0.0, 1.0, 0.0],
@@ -772,19 +1795,80 @@ function resolvePostureClipName(posture) {
   }
 }
 
-function evaluateActorPosturePalette(catalog, records, actorRec, ref = null) {
+function resolveAnimRecordTracks(animRec, animTracksCache) {
+  if (!animRec) return null;
+  if (animRec.data?.tracks && Object.keys(animRec.data.tracks).length > 0) return animRec.data.tracks;
+  const cached = animTracksCache?.[animRec.editor_id];
+  if (cached && Object.keys(cached).length > 0) return cached;
+  return null;
+}
+
+function evaluateActorPosturePalette(
+  catalog,
+  records,
+  actorRec,
+  ref = null,
+  outPalette = null,
+  { animTracksCache = null, clipEditorId = '', timeS = 0, onNeedAnimTracks = null, overrideMorphs = null } = {}
+) {
   const skelPath = actorRec?.data?.skeleton_path;
-  const skel = (skelPath && catalog?.skeletons?.[skelPath]) || catalog?.skeleton;
-  if (!skel?.bones?.length) return null;
+  const baseSkel = (skelPath && catalog?.skeletons?.[skelPath]) || catalog?.skeleton;
+  if (!baseSkel?.bones?.length) return null;
+  const morphs = overrideMorphs ?? resolveActorEffectiveMorphs(actorRec, ref);
+  const skel = morphSkeletonDef(baseSkel, morphs);
+  if (clipEditorId === '__tpose__') {
+    const animEval = evaluateAnimationPalette(skel, {}, 0, outPalette);
+    return animEval ? { animEval, posture: 'tpose', skel } : null;
+  }
   const posture = ref?.posture || actorRec?.data?.mind?.default_posture || 'standing';
   const clipName = resolvePostureClipName(posture);
   const animRec =
-    records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === clipName && r.data?.tracks) ||
-    records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe' && r.data?.tracks) ||
+    (clipEditorId && records.find((r) => r.record_type === 'Animation' && r.editor_id === clipEditorId)) ||
+    records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === clipName) ||
+    records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe') ||
     null;
   if (!animRec) return null;
-  const animEval = evaluateAnimationPalette(skel, animRec.data.tracks, 0);
+  const tracks = resolveAnimRecordTracks(animRec, animTracksCache);
+  if (!tracks) {
+    onNeedAnimTracks?.(animRec.editor_id);
+    return null;
+  }
+  const dur = Math.max(0.05, Number(animRec.data?.duration_s) || 1.0);
+  const evalT = timeS > 0 ? (animRec.data?.looping !== false ? timeS % dur : Math.min(dur, timeS)) : 0;
+  const animEval = evaluateAnimationPalette(skel, tracks, evalT, outPalette);
   return animEval ? { animEval, posture, skel } : null;
+}
+
+function pushNeutralMannequinDraws(draws, { morphs = null, paletteOffset = -1.0, skeletonDef = null } = {}) {
+  const parts = [
+    ['body', 'meshes/actors/humanoid/body_base.glb', [0.54, 0.56, 0.60], 0.56, 1.0],
+    ['head', 'meshes/actors/humanoid/heads/head_default.glb', [0.54, 0.56, 0.60], 0.56, 1.0],
+    ['eyes', 'meshes/actors/humanoid/eyes/eyes_default.glb', [0.82, 0.84, 0.88], 0.12, 0.0],
+  ];
+  for (const [, meshPath, albedo, roughness, matClass] of parts) {
+    draws.push({
+      meshPath,
+      morphWeights: morphs,
+      skinPaths: null,
+      pos: [0, 0, 0],
+      rotDeg: [0, 0, 0],
+      scale: [1, 1, 1],
+      paletteOffset,
+      skeletonDef,
+      albedo,
+      metallic: 0.0,
+      roughness,
+      tempK: 298.15,
+      flux: 0.0,
+      thinFilm: 0.0,
+      glint: 0.0,
+      isWater: 0.0,
+      isWing: 0.0,
+      isFaceDecal: false,
+      matClass,
+      elemRatios: [0, 0, 0, 0],
+    });
+  }
 }
 
 export function collectPreviewDraws(state, animTimeOverride = null) {
@@ -825,12 +1909,6 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     }
     return effectiveRefsRaw.find((r) => r.base === actorRec.editor_id) || null;
   };
-  const resolveActorEffectiveMorphs = (actorRec, matchingRef) => {
-    const baseMorphs = actorRec?.data?.body_morphs;
-    const refMorphs = matchingRef?.body_morphs;
-    if (!baseMorphs && !refMorphs) return null;
-    return { ...(baseMorphs || {}), ...(refMorphs || {}) };
-  };
 
   if (previewMode === 'object' && selectedObjectId) {
     const rec = byId.get(selectedObjectId);
@@ -842,24 +1920,73 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       rec?.record_type === 'Monster'
     ) {
       const hints = computePartMaterialHints(rec.data?.parts);
-      draws.push({
-        meshPath: rec.data?.mesh_path || null,
-        skinPaths: hints.skinPaths,
-        pos: [0, 0, 0],
-        rotDeg: [0, 0, 0],
-        scale: [1, 1, 1],
-        albedo: hints.pigment || [0.65, 0.63, 0.60],
-        metallic:
-          rec.data?.item_class === 'Weapon' || rec.data?.item_class === 'Armor' ? 0.8 : 0.12,
-        roughness: hints.finishRoughness ?? 0.4,
-        tempK: 294.15,
-        flux: 0.25,
-        thinFilm: 0.0,
-        isWater: 0.0,
-        isWing: 0.0,
-        matClass: 0.0,
-        elemRatios: hints.elemRatios,
-      });
+      const wornPath = rec.record_type === 'Item' ? rec.data?.worn_mesh_path || null : null;
+      const worldPath = rec.data?.mesh_path || null;
+      const ip = state.itemPreview?.editorId === rec.editor_id ? state.itemPreview : null;
+      const isApparelItem = rec.record_type === 'Item' && Boolean(wornPath || rec.data?.apparel_slot);
+      const useWorn = Boolean(wornPath) && (ip?.viewMode !== 'world' || !worldPath);
+
+      if (useWorn) {
+        const manMorphs = ip?.female ? { female: 1.0 } : null;
+        const manSkel = morphSkeletonDef(catalog?.skeleton || null, manMorphs);
+        const idleRec = records.find((r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe') || null;
+        const idleTracks = resolveAnimRecordTracks(idleRec, state.animTracksCache);
+        if (idleRec && !idleTracks) state.onNeedAnimTracks?.(idleRec.editor_id);
+        const animEval =
+          manSkel && idleTracks ? evaluateAnimationPalette(manSkel, idleTracks, 0, state.paletteScratch || null) : null;
+        isolatedActorPaletteFloats = animEval?.paletteFloats || null;
+        const palOff = animEval ? 0.0 : -1.0;
+
+        if (ip?.showMannequin !== false) {
+          pushNeutralMannequinDraws(draws, {
+            morphs: manMorphs,
+            paletteOffset: palOff,
+            skeletonDef: manSkel || catalog?.skeleton || null,
+          });
+        }
+        draws.push({
+          meshPath: wornPath,
+          morphWeights: manMorphs,
+          skinPaths: hints.skinPaths,
+          pos: [0, 0, 0],
+          rotDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          paletteOffset: palOff,
+          skeletonDef: manSkel || catalog?.skeleton || null,
+          albedo: hints.pigment || [0.72, 0.70, 0.74],
+          metallic: hints.metallic ?? 0.0,
+          roughness: hints.finishRoughness ?? 0.42,
+          tempK: 309.65,
+          flux: 0.0,
+          thinFilm: hints.thinFilm ?? 0.0,
+          glint: 0.15,
+          isWater: 0.0,
+          isWing: 0.0,
+          isFaceDecal: false,
+          isApparel: true,
+          matClass: 0.0,
+          elemRatios: hints.elemRatios[2] > 0 ? hints.elemRatios : [0, 0, 1, 0],
+        });
+      } else {
+        draws.push({
+          meshPath: worldPath || wornPath || null,
+          skinPaths: hints.skinPaths,
+          pos: [0, 0, 0],
+          rotDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          albedo: hints.pigment || [0.65, 0.63, 0.60],
+          metallic: hints.metallic ?? (rec.data?.item_class === 'Weapon' ? 0.8 : 0.08),
+          roughness: hints.finishRoughness ?? 0.4,
+          tempK: 294.15,
+          flux: 0.25,
+          thinFilm: hints.thinFilm ?? 0.0,
+          isWater: 0.0,
+          isWing: 0.0,
+          isApparel: Boolean(isApparelItem && !worldPath),
+          matClass: 0.0,
+          elemRatios: hints.elemRatios,
+        });
+      }
       if (rec.record_type === 'Object' && rec.data?.light) {
         const lightRecord = byId.get(rec.data.light);
         if (lightRecord?.record_type === 'Light') {
@@ -908,170 +2035,137 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         }
       }
     } else if (rec?.record_type === 'Actor') {
-      const isSebile = rec.editor_id.includes('sebile');
       const matchingRef = findMatchingActorRef(rec);
-      const postureEval = evaluateActorPosturePalette(catalog, records, rec, matchingRef);
+      const ap = state.actorPreview?.editorId === rec.editor_id ? state.actorPreview : null;
+      const baseMorphs = resolveActorEffectiveMorphs(rec, matchingRef);
+      const morphs = ap?.morphs ? { ...(baseMorphs || {}), ...ap.morphs } : baseMorphs;
+      const fem = Math.max(0, Math.min(1, Number(morphs?.female || 0)));
+      const baseH = 1.837 - 0.032 * fem;
+      const overrideSc =
+        ap?.actorScale != null
+          ? Number(ap.actorScale)
+          : ap?.heightM != null
+            ? Number(ap.heightM) / baseH
+            : null;
+      const actorScale = resolveActorVisualScale(rec, morphs, overrideSc, 1.0);
+      const actorAnimT = animTimeOverride != null ? animTimeOverride : Number(ap?.timeS || 0);
+      const postureEval = evaluateActorPosturePalette(catalog, records, rec, matchingRef, state.paletteScratch || null, {
+        animTracksCache: state.animTracksCache,
+        clipEditorId: ap?.clipId || '',
+        timeS: actorAnimT,
+        onNeedAnimTracks: state.onNeedAnimTracks,
+        overrideMorphs: morphs,
+      });
       isolatedActorPaletteFloats = postureEval?.animEval?.paletteFloats || null;
       const actorPaletteOffset = postureEval ? 0.0 : -1.0;
-      const skinPaths = {
-        albedo: rec.data?.skin_albedo_path || null,
-        normal: rec.data?.skin_normal_path || null,
-        sss: rec.data?.skin_sss_path || null,
-      };
+      const actorSkinPaths = resolveActorSkinPaths(rec);
       const bodyPartsObj = rec.data?.body_parts && !Array.isArray(rec.data.body_parts) ? rec.data.body_parts : {};
-      const hints = computePartMaterialHints(rec.data?.body_parts, skinPaths);
-      const morphs = resolveActorEffectiveMorphs(rec, matchingRef);
-      for (const [part, mpath] of Object.entries(rec.data?.body_meshes || {})) {
-        const pSpec = bodyPartsObj[part] || null;
-        const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
-          ? {
-              albedo: pSpec.diffuse_map || null,
-              normal: pSpec.normal_map || null,
-              sss: pSpec.pbr_map || null,
-              emissive: pSpec.emissive_map || null,
-            }
-          : null;
-        const isSkin = isSkinActorSlot(part);
-        const isFaceDecal = Boolean(
-          pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+      const hints = computePartMaterialHints(rec.data?.body_parts, actorSkinPaths || {});
+      const hiddenSlots = computeHiddenBodySlots(rec, byId);
+      for (const [part, rawEntry] of Object.entries(rec.data?.body_meshes || {})) {
+        if (hiddenSlots.has(part)) continue;
+        const { path: mpath, useSkinPigment, clothSim } = parseBodyMeshEntry(rawEntry);
+        if (!mpath) continue;
+        draws.push(
+          buildActorBodyMeshDraw({
+            part,
+            mpath,
+            yamlUseSkinPigment: useSkinPigment,
+            yamlClothSim: clothSim,
+            bodyPartsObj,
+            actorSkinPaths,
+            hints,
+            morphs,
+            scale: actorScale,
+            paletteOffset: actorPaletteOffset,
+            animEval: postureEval?.animEval || null,
+            skeletonDef: postureEval?.skel || catalog?.skeleton || null,
+            jiggleKey: `iso::${rec.editor_id}`,
+          })
         );
-        const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
-        draws.push({
-          meshPath: mpath,
-          morphWeights: morphs,
-          skinPaths: pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
-          pos: [0, 0, 0],
-          rotDeg: [0, 0, 0],
-          scale: [1, 1, 1],
-          paletteOffset: actorPaletteOffset,
-          albedo:
-            pSpec?.pigment_rgb ||
-            (part === 'eyes'
-              ? [1.0, 1.0, 1.0]
-              : part === 'lashes'
-                ? [0.05, 0.04, 0.07]
-                : isHair
-                  ? (isSebile ? [0.84, 0.88, 0.95] : [0.32, 0.21, 0.14])
-                  : part === 'mouth'
-                    ? (isSebile ? [0.86, 0.48, 0.50] : [0.64, 0.42, 0.38])
-                    : part === 'wings'
-                      ? [0.72, 0.42, 0.98]
-                      : isSebile
-                        ? [0.95, 0.82, 0.78]
-                        : [0.84, 0.70, 0.63]),
-          metallic: part === 'wings' ? 0.2 : 0.0,
-          roughness:
-            pSpec?.finish_roughness ??
-            (part === 'eyes' ? 0.05
-              : part === 'lashes' ? 0.45
-              : isHair ? 0.36
-              : part === 'mouth' ? 0.32
-              : part === 'wings' ? 0.14
-              : isSkin ? 0.42
-              : 0.48),
-          tempK: 309.65,
-          flux: part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
-          thinFilm: part === 'wings' ? 0.95 : 0.0,
-          glint: 0.0,
-          isWater: 0.0,
-          isWing: part === 'wings' ? 1.0 : 0.0,
-          isFaceDecal,
-          matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
-          elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
-        });
       }
       draws.push(
         ...collectStartingOutfitDraws(rec, byId, {
           morphs,
+          scale: actorScale,
           paletteOffset: actorPaletteOffset,
+          skeletonDef: postureEval?.skel || catalog?.skeleton || null,
         })
       );
     } else if (rec?.record_type === 'Animation') {
       const ae = state.animEditor || {};
       const actorRec =
-        (ae.previewActor && byId.get(ae.previewActor)) ||
-        byId.get('sanctuary:actor_sebile') ||
-        records.find((r) => r.record_type === 'Actor' && r.data?.sex === 'female') ||
-        byId.get('core:actor_visitor_template') ||
-        records.find((r) => r.record_type === 'Actor') ||
-        null;
+        ae.previewActor === '__mannequin__'
+          ? null
+          : (ae.previewActor && byId.get(ae.previewActor)) ||
+            records.find((r) => r.record_type === 'Actor' && Object.keys(r.data?.body_meshes || {}).length > 0) ||
+            records.find((r) => r.record_type === 'Actor') ||
+            null;
       const activeTracks =
-        ae.editorId === rec.editor_id && ae.tracks
-          ? ae.tracks
-          : rec.data?.tracks || {};
-      const animSkel =
+        (ae.editorId === rec.editor_id && ae.tracks && Object.keys(ae.tracks).length > 0 ? ae.tracks : null) ||
+        resolveAnimRecordTracks(rec, state.animTracksCache) ||
+        {};
+      if (Object.keys(activeTracks).length === 0) {
+        state.onNeedAnimTracks?.(rec.editor_id);
+      }
+      const baseAnimSkel =
         (actorRec?.data?.skeleton_path && catalog?.skeletons?.[actorRec.data.skeleton_path]) ||
         catalog.skeleton;
+      const animActorMorphs = actorRec
+        ? resolveActorEffectiveMorphs(actorRec, findMatchingActorRef(actorRec))
+        : null;
+      const animSkel = morphSkeletonDef(baseAnimSkel, animActorMorphs);
       const evalT = animTimeOverride != null ? animTimeOverride : Number(ae.timeS || 0);
-      const animEval = evaluateAnimationPalette(animSkel, activeTracks, evalT);
+      const animEval = evaluateAnimationPalette(animSkel, activeTracks, evalT, state.paletteScratch || null);
       const paletteOffset = animEval ? 0.0 : -1.0;
 
       if (actorRec) {
-        const skinPaths = {
-          albedo: actorRec.data?.skin_albedo_path || null,
-          normal: actorRec.data?.skin_normal_path || null,
-          sss: actorRec.data?.skin_sss_path || null,
-        };
+        const actorSkinPaths = resolveActorSkinPaths(actorRec);
         const bodyPartsObj =
           actorRec.data?.body_parts && !Array.isArray(actorRec.data.body_parts)
             ? actorRec.data.body_parts
             : {};
-        const hints = computePartMaterialHints(actorRec.data?.body_parts, skinPaths);
+        const hints = computePartMaterialHints(actorRec.data?.body_parts, actorSkinPaths || {});
         const matchingRef = findMatchingActorRef(actorRec);
         const morphs = resolveActorEffectiveMorphs(actorRec, matchingRef);
-        for (const [part, mpath] of Object.entries(actorRec.data?.body_meshes || {})) {
-          const pSpec = bodyPartsObj[part] || null;
-          const pMaps =
-            pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
-              ? {
-                  albedo: pSpec.diffuse_map || null,
-                  normal: pSpec.normal_map || null,
-                  sss: pSpec.pbr_map || null,
-                  emissive: pSpec.emissive_map || null,
-                }
-              : null;
-          const isSkin = isSkinActorSlot(part);
-          const isFaceDecal = Boolean(
-            pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+        const actorScale = resolveActorVisualScale(actorRec, morphs, null, 1.0);
+        const hiddenSlots = computeHiddenBodySlots(actorRec, byId);
+        for (const [part, rawEntry] of Object.entries(actorRec.data?.body_meshes || {})) {
+          if (hiddenSlots.has(part)) continue;
+          const { path: mpath, useSkinPigment, clothSim } = parseBodyMeshEntry(rawEntry);
+          if (!mpath) continue;
+          draws.push(
+            buildActorBodyMeshDraw({
+              part,
+              mpath,
+              yamlUseSkinPigment: useSkinPigment,
+              yamlClothSim: clothSim,
+              bodyPartsObj,
+              actorSkinPaths,
+              hints,
+              morphs,
+              scale: actorScale,
+              paletteOffset,
+              animEval: animEval || null,
+              skeletonDef: animSkel || catalog?.skeleton || null,
+              jiggleKey: `anim::${actorRec.editor_id}`,
+            })
           );
-          const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
-          draws.push({
-            meshPath: mpath,
-            morphWeights: morphs,
-            skinPaths: pMaps || (isSkin ? hints.skinPaths || skinPaths : null),
-            pos: [0, 0, 0],
-            rotDeg: [0, 0, 0],
-            scale: [1, 1, 1],
-            paletteOffset,
-            albedo:
-              pSpec?.pigment_rgb ||
-              (part === 'eyes'
-                ? [1.0, 1.0, 1.0]
-                : part === 'lashes'
-                  ? [0.05, 0.04, 0.07]
-                  : isHair
-                    ? [0.32, 0.21, 0.14]
-                    : part === 'mouth'
-                      ? [0.64, 0.42, 0.38]
-                      : [0.84, 0.70, 0.63]),
-            metallic: 0.0,
-            roughness: isSkin ? 0.42 : 0.46,
-            tempK: 309.65,
-            flux: part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
-            thinFilm: 0.0,
-            isWater: 0.0,
-            isWing: 0.0,
-            isFaceDecal,
-            matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
-            elemRatios: isSkin ? hints.elemRatios : [0, 0, 0, 0],
-          });
         }
         draws.push(
           ...collectStartingOutfitDraws(actorRec, byId, {
             morphs,
+            scale: actorScale,
             paletteOffset,
+            skeletonDef: animSkel || catalog?.skeleton || null,
           })
         );
+      } else {
+        pushNeutralMannequinDraws(draws, {
+          morphs: null,
+          paletteOffset,
+          skeletonDef: animSkel || catalog?.skeleton || null,
+        });
       }
 
       const previewWeapId =
@@ -1374,20 +2468,29 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         });
       }
     } else if (base.record_type === 'Actor') {
-      const isSebile = base.editor_id.includes('sebile');
       let actorPaletteOffset = -1.0;
       let actorPos = pos;
-      const postureEval = evaluateActorPosturePalette(catalog, records, base, ref);
-      if (postureEval && cellPaletteChunks.length < 16) {
+      const morphs = { ...(base.data?.body_morphs || {}), ...(ref.body_morphs || {}) };
+      const actorScale = resolveActorVisualScale(base, morphs, null, sc);
+      const effSc = actorScale[1];
+      const postureSlotScratch =
+        state.cellPalettePool && cellPaletteChunks.length < state.cellPalettePool.length
+          ? state.cellPalettePool[cellPaletteChunks.length]
+          : null;
+      const postureEval = evaluateActorPosturePalette(catalog, records, base, ref, postureSlotScratch, {
+        animTracksCache: state.animTracksCache,
+        onNeedAnimTracks: state.onNeedAnimTracks,
+      });
+      if (postureEval && cellPaletteChunks.length < 24) {
         const slotIdx = cellPaletteChunks.length;
         const { animEval, posture } = postureEval;
         if (!isGhost && String(posture).startsWith('sitting')) {
           const seatY = posture === 'sitting_lounge' ? 0.49 : 0.19;
           const pelvIdx = resolveBoneIdx(animEval.nameToIdx, postureEval.skel?.retarget_aliases, 'Pelvis');
           if (pelvIdx !== undefined && animEval.worldMats?.[pelvIdx]) {
-            const targetPelvisActorY = (seatY - pos[1]) / Math.max(0.05, sc) + 0.085;
+            const targetPelvisActorY = (seatY - pos[1]) / Math.max(0.05, effSc) + 0.085;
             const currentPelvisActorY = animEval.worldMats[pelvIdx][13];
-            const deltaWorldY = (targetPelvisActorY - currentPelvisActorY) * sc;
+            const deltaWorldY = (targetPelvisActorY - currentPelvisActorY) * effSc;
             if (Number.isFinite(deltaWorldY)) {
               actorPos = [pos[0], pos[1] + deltaWorldY, pos[2]];
             }
@@ -1396,86 +2499,48 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
         cellPaletteChunks.push(animEval.paletteFloats);
         actorPaletteOffset = slotIdx * 128;
       }
-      const skinPaths = {
-        albedo: base.data?.skin_albedo_path || null,
-        normal: base.data?.skin_normal_path || null,
-        sss: base.data?.skin_sss_path || null,
-      };
+      const actorSkinPaths = resolveActorSkinPaths(base);
       const bodyPartsObj = base.data?.body_parts && !Array.isArray(base.data.body_parts) ? base.data.body_parts : {};
-      const hints = computePartMaterialHints(base.data?.body_parts, skinPaths);
-      const morphs = { ...(base.data?.body_morphs || {}), ...(ref.body_morphs || {}) };
-      for (const [part, mpath] of Object.entries(base.data?.body_meshes || {})) {
-        const pSpec = bodyPartsObj[part] || null;
-        const pMaps = pSpec && (pSpec.diffuse_map || pSpec.normal_map || pSpec.pbr_map || pSpec.emissive_map)
-          ? {
-              albedo: pSpec.diffuse_map || null,
-              normal: pSpec.normal_map || null,
-              sss: pSpec.pbr_map || null,
-              emissive: pSpec.emissive_map || null,
-            }
-          : null;
-        const isSkin = isSkinActorSlot(part);
-        const isFaceDecal = Boolean(
-          pMaps?.albedo && (part === 'eyes' || part === 'brows' || part === 'lashes' || part === 'mouth')
+      const hints = computePartMaterialHints(base.data?.body_parts, actorSkinPaths || {});
+      const hiddenSlots = computeHiddenBodySlots(base, byId);
+      for (const [part, rawEntry] of Object.entries(base.data?.body_meshes || {})) {
+        if (hiddenSlots.has(part)) continue;
+        const { path: mpath, useSkinPigment, clothSim } = parseBodyMeshEntry(rawEntry);
+        if (!mpath) continue;
+        draws.push(
+          buildActorBodyMeshDraw({
+            part,
+            mpath,
+            yamlUseSkinPigment: useSkinPigment,
+            yamlClothSim: clothSim,
+            bodyPartsObj,
+            actorSkinPaths,
+            hints,
+            morphs,
+            pos: actorPos,
+            rotDeg,
+            scale: actorScale,
+            paletteOffset: actorPaletteOffset,
+            animEval: postureEval?.animEval || null,
+            skeletonDef: postureEval?.skel || catalog?.skeleton || null,
+            jiggleKey: `cell::${ref.ref_id}`,
+            refId: ref.ref_id,
+            editorId: ref.base,
+            isGhost,
+            isSel,
+            defaultSkinAlbedo: [0.94, 0.84, 0.78],
+            defaultSkinRoughness: 0.5,
+          })
         );
-        const isHair = part === 'hair' || part === 'facial_hair' || (part === 'brows' && !isFaceDecal);
-        draws.push({
-          refId: ref.ref_id,
-          editorId: ref.base,
-          meshPath: mpath,
-          morphWeights: morphs,
-          skinPaths: isGhost ? null : pMaps || (isSkin ? (hints.skinPaths || skinPaths) : null),
-          pos: actorPos,
-          rotDeg,
-          scale: [sc, sc, sc],
-          paletteOffset: actorPaletteOffset,
-          albedo: isGhost
-            ? [0.58, 0.86, 1.0]
-            : isSel
-              ? [1.0, 0.9, 0.3]
-              : pSpec?.pigment_rgb ||
-                (part === 'eyes'
-                  ? [1.0, 1.0, 1.0]
-                  : part === 'lashes'
-                    ? (isSebile ? [0.020, 0.014, 0.035] : [0.015, 0.010, 0.008])
-                    : isHair
-                      ? (isSebile ? [0.74, 0.80, 0.94] : [0.055, 0.025, 0.012])
-                      : part === 'mouth'
-                        ? (isSebile ? [0.54, 0.16, 0.22] : [0.38, 0.16, 0.14])
-                        : part === 'wings'
-                          ? [0.72, 0.42, 0.98]
-                          : isSebile
-                            ? [0.98, 0.88, 0.86]
-                            : [0.94, 0.82, 0.76]),
-          metallic: part === 'wings' ? 0.2 : 0.0,
-          roughness:
-            pSpec?.finish_roughness ??
-            (part === 'eyes' ? 0.05
-              : part === 'lashes' ? 0.45
-              : isHair ? 0.36
-              : part === 'mouth' ? 0.32
-              : part === 'wings' ? 0.14
-              : isSkin ? 0.42
-              : 0.5),
-          tempK: 309.65,
-          flux: isGhost ? 0.52 : part === 'wings' ? 0.55 : part === 'eyes' && pMaps?.emissive ? 0.32 : 0.0,
-          thinFilm: isGhost ? 0.7 : part === 'wings' ? 0.95 : 0.0,
-          glint: 0.0,
-          isWater: 0.0,
-          isWing: part === 'wings' ? 1.0 : 0.0,
-          isFaceDecal,
-          isGhost,
-          matClass: isFaceDecal ? 0.0 : isHair ? 2.0 : isSkin || part === 'mouth' ? 1.0 : 0.0,
-          elemRatios: part === 'wings' ? [0, 0, 0, 0] : isSkin ? hints.elemRatios : [0, 0, 0, 0],
-        });
       }
       draws.push(
         ...collectStartingOutfitDraws(base, byId, {
           morphs,
           pos: actorPos,
           rotDeg,
-          scale: [sc, sc, sc],
+          scale: actorScale,
           paletteOffset: actorPaletteOffset,
+          skeletonDef: postureEval?.skel || catalog?.skeleton || null,
           refId: ref.ref_id,
           editorId: ref.base,
           isGhost,
@@ -1737,7 +2802,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
 
 export function mountWebGpuViewport(
   hostEl,
-  { getState, onSelectRef, onPreviewTransform, onCommitTransform, onDropCreateRef, onPreviewEmitOffset, onCommitEmitOffset }
+  { getState, onSelectRef, onPreviewTransform, onCommitTransform, onDropCreateRef, onPreviewEmitOffset, onCommitEmitOffset, onNeedAnimTracks }
 ) {
   const doc = globalThis.document;
   hostEl.replaceChildren();
@@ -1922,16 +2987,38 @@ export function mountWebGpuViewport(
   let startRefSnapshot = null;
   let latestLivePatch = null;
   let lastAssetRev = null;
+  const remappedParsedCache = new WeakMap();
+  const getSkinnedParsed = (parsed, skeletonDef) => {
+    if (!parsed || !skeletonDef || !parsed.skinJoints?.length) return parsed;
+    let bySkel = remappedParsedCache.get(parsed);
+    if (!bySkel) {
+      bySkel = new WeakMap();
+      remappedParsedCache.set(parsed, bySkel);
+    }
+    let remapped = bySkel.get(skeletonDef);
+    if (!remapped) {
+      remapped = remapGlbSkinToSkeleton(parsed, skeletonDef);
+      bySkel.set(skeletonDef, remapped);
+    }
+    return remapped;
+  };
   const gpuMeshes = new Map();
+  const dynamicClothStates = new Map();
+  let frameCounter = 0;
+  const morphSignature = (morphWeights) => {
+    if (!morphWeights) return '';
+    return Object.entries(morphWeights)
+      .filter(([, value]) => Math.abs(Number(value) || 0) > 1e-4)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, value]) => `${name}:${Number(value).toFixed(3)}`)
+      .join(',');
+  };
   const drawMeshKey = (d) => {
     if (!d.meshPath) return null;
-    const weights = d.morphWeights
-      ? Object.entries(d.morphWeights)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([name, value]) => `${name}:${Number(value).toFixed(3)}`)
-          .join(',')
-      : '';
-    return `${d.meshPath}::${weights}`;
+    const sig = morphSignature(d.morphWeights);
+    if (!sig) return `${d.meshPath}::`;
+    const owner = d.refId || d.editorId || 'preview';
+    return `dynMorph::${owner}::${d.meshPath}`;
   };
 
   const getViewportCssSize = () => {
@@ -2231,32 +3318,56 @@ export function mountWebGpuViewport(
       ctx.configure({ device, format, alphaMode: 'opaque' });
 
       const pendingMeshes = new Set();
-      const uploadMesh = (key, evaluated) => {
-        const vbuf = device.createBuffer({
-          size: evaluated.vertexBuffer.byteLength,
-          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
-        device.queue.writeBuffer(vbuf, 0, evaluated.vertexBuffer);
-        const ibuf = device.createBuffer({
-          size: evaluated.indices.byteLength,
-          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        });
-        device.queue.writeBuffer(ibuf, 0, evaluated.indices);
+      const uploadMesh = (key, evaluated, morphSig = '') => {
         const prev = gpuMeshes.get(key);
-        if (prev) {
-          try { prev.vbuf.destroy?.(); } catch {}
-          try { prev.ibuf.destroy?.(); } catch {}
+        const vByteLen = evaluated.vertexBuffer.byteLength;
+        const iByteLen = evaluated.indices.byteLength;
+        if (
+          prev &&
+          prev.vByteLen === vByteLen &&
+          prev.iByteLen === iByteLen &&
+          prev.count === evaluated.indices.length
+        ) {
+          device.queue.writeBuffer(prev.vbuf, 0, evaluated.vertexBuffer);
+          prev.morphSig = morphSig;
+          prev.bounds = evaluated.bounds;
+          prev.positions = evaluated.positions;
+          prev.indices = evaluated.indices;
+          prev.lastUsedFrame = frameCounter;
+        } else {
+          const vbuf = device.createBuffer({
+            size: vByteLen,
+            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+          });
+          device.queue.writeBuffer(vbuf, 0, evaluated.vertexBuffer);
+          const ibuf = device.createBuffer({
+            size: iByteLen,
+            usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+          });
+          device.queue.writeBuffer(ibuf, 0, evaluated.indices);
+          if (prev) {
+            try { prev.vbuf.destroy?.(); } catch {}
+            try { prev.ibuf.destroy?.(); } catch {}
+          }
+          gpuMeshes.set(key, {
+            vbuf,
+            ibuf,
+            vByteLen,
+            iByteLen,
+            morphSig,
+            lastUsedFrame: frameCounter,
+            count: evaluated.indices.length,
+            bounds: evaluated.bounds,
+            positions: evaluated.positions,
+            indices: evaluated.indices,
+          });
         }
-        gpuMeshes.set(key, {
-          vbuf,
-          ibuf,
-          count: evaluated.indices.length,
-          bounds: evaluated.bounds,
-          positions: evaluated.positions,
-          indices: evaluated.indices,
-        });
         if (key !== '__box__' && evaluated?.bounds) {
-          const mpKey = String(key).split('::')[0].replace(/\\/g, '/').replace(/^\/+/, '');
+          const mpKey = String(key)
+            .replace(/^dynMorph::[^:]+::/, '')
+            .split('::')[0]
+            .replace(/\\/g, '/')
+            .replace(/^\/+/, '');
           if (mpKey) {
             globalThis.__oasisMeshBounds = globalThis.__oasisMeshBounds || {};
             globalThis.__oasisMeshBounds[mpKey] = evaluated.bounds;
@@ -2269,7 +3380,75 @@ export function mountWebGpuViewport(
       const uniformBuf = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const instBuf = device.createBuffer({ size: MAX_INSTANCES * 160, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const lightBuf = device.createBuffer({ size: 256 * 128, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      const paletteBuf = device.createBuffer({ size: 16 * 128 * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const MAX_PALETTE_MATS = 32 * 128;
+      const paletteBuf = device.createBuffer({ size: MAX_PALETTE_MATS * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const paletteStaging = new Float32Array(MAX_PALETTE_MATS * 16);
+      const previewJiggleMap = new Map();
+      const stepPreviewActorJiggle = (meta, baseOffset, dtSec) => {
+        if (!meta || baseOffset < 0 || baseOffset + 127 > MAX_PALETTE_MATS) return;
+        const skel = meta.skel;
+        const bones = skel?.bones || [];
+        let chestIdx = meta.animEval?.nameToIdx?.get('Chest');
+        let pelvIdx = meta.animEval?.nameToIdx?.get('Pelvis');
+        let chestP = [0, 1.32, 0.05];
+        let pelvP = [0, 0.96, 0.01];
+        if (meta.animEval?.worldMats && chestIdx !== undefined && meta.animEval.worldMats[chestIdx]) {
+          const cm = meta.animEval.worldMats[chestIdx];
+          chestP = [cm[12], cm[13] + 0.12, cm[14] + 0.10];
+        } else {
+          const cBone = bones.find((b) => b.name === 'Chest');
+          if (cBone) chestP = [0, 1.34, 0.08];
+        }
+        if (meta.animEval?.worldMats && pelvIdx !== undefined && meta.animEval.worldMats[pelvIdx]) {
+          const pm = meta.animEval.worldMats[pelvIdx];
+          pelvP = [pm[12], pm[13], pm[14]];
+        }
+        let stJ = previewJiggleMap.get(meta.key);
+        const dt = Math.min(0.04, Math.max(0.001, dtSec || 1 / 60));
+        if (!stJ) {
+          stJ = {
+            pc: chestP, vc: [0, 0, 0], oc: [0, 0, 0], vlc: [0, 0, 0],
+            pp: pelvP, vp: [0, 0, 0], op: [0, 0, 0], vlp: [0, 0, 0],
+          };
+          previewJiggleMap.set(meta.key, stJ);
+        } else {
+          const stepSpring = (prev, pv, off, vl, cur, omega, zeta, maxXz, maxY) => {
+            const vx = (cur[0] - prev[0]) / dt, vy = (cur[1] - prev[1]) / dt, vz = (cur[2] - prev[2]) / dt;
+            let ax = (vx - pv[0]) / dt, ay = (vy - pv[1]) / dt, az = (vz - pv[2]) / dt;
+            prev[0] = cur[0]; prev[1] = cur[1]; prev[2] = cur[2];
+            pv[0] = vx; pv[1] = vy; pv[2] = vz;
+            const al = Math.hypot(ax, ay, az);
+            if (!Number.isFinite(al)) { ax = 0; ay = 0; az = 0; }
+            else if (al > 18.0) { const k = 18.0 / al; ax *= k; ay *= k; az *= k; }
+            const kS = omega * omega, kD = 2.0 * zeta * omega;
+            const h = dt * 0.5;
+            const acc = [ax, ay, az];
+            for (let s = 0; s < 2; s += 1) {
+              for (let a = 0; a < 3; a += 1) {
+                const f = -kS * off[a] - kD * vl[a] - acc[a] * 0.22;
+                vl[a] += f * h;
+                off[a] += vl[a] * h;
+                if (!Number.isFinite(off[a]) || !Number.isFinite(vl[a])) { off[a] = 0; vl[a] = 0; }
+              }
+            }
+            off[0] = Math.max(-maxXz, Math.min(maxXz, off[0]));
+            off[1] = Math.max(-maxY, Math.min(maxY, off[1]));
+            off[2] = Math.max(-maxXz, Math.min(maxXz, off[2]));
+          };
+          stepSpring(stJ.pc, stJ.vc, stJ.oc, stJ.vlc, chestP, 16.5, 0.45, 0.014, 0.018);
+          stepSpring(stJ.pp, stJ.vp, stJ.op, stJ.vlp, pelvP, 14.5, 0.52, 0.012, 0.014);
+        }
+        const wf = Math.max(0, Math.min(1, Number(meta.morphs?.female || 0)));
+        const wl = Math.max(0, Math.min(1, Number(meta.morphs?.large || 0)));
+        const wm = Math.max(0, Math.min(1, Number(meta.morphs?.muscular || 0)));
+        const cAmp = Math.min(1.25, 0.16 + 0.84 * wf + 0.32 * wl + 0.14 * wm);
+        const pAmp = Math.min(1.20, 0.22 + 0.52 * wf + 0.42 * wl);
+        const o = (baseOffset + 126) * 16;
+        paletteStaging[o + 0] = stJ.oc[0]; paletteStaging[o + 1] = stJ.oc[1]; paletteStaging[o + 2] = stJ.oc[2]; paletteStaging[o + 3] = cAmp;
+        paletteStaging[o + 4] = stJ.op[0]; paletteStaging[o + 5] = stJ.op[1]; paletteStaging[o + 6] = stJ.op[2]; paletteStaging[o + 7] = pAmp;
+        paletteStaging[o + 8] = chestP[0]; paletteStaging[o + 9] = chestP[1]; paletteStaging[o + 10] = chestP[2]; paletteStaging[o + 11] = 1.0;
+        paletteStaging[o + 12] = pelvP[0]; paletteStaging[o + 13] = pelvP[1]; paletteStaging[o + 14] = pelvP[2]; paletteStaging[o + 15] = 1.0;
+      };
       const capsuleBuf = device.createBuffer({ size: 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const postUniformBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
@@ -2282,12 +3461,14 @@ export function mountWebGpuViewport(
       const texSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
       const hdrSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
+      const neutralTextures = [];
       const make1x1 = (rgba) => {
         const t = device.createTexture({
           size: [1, 1, 1],
           format: 'rgba8unorm',
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         });
+        neutralTextures.push(t);
         device.queue.writeTexture({ texture: t }, new Uint8Array(rgba), { bytesPerRow: 4 }, [1, 1, 1]);
         return t.createView();
       };
@@ -2349,14 +3530,15 @@ export function mountWebGpuViewport(
         if (skinBgCache.has(key)) return skinBgCache.get(key);
         if (!pendingSkins.has(key)) {
           pendingSkins.add(key);
+          const texOpts = { isAlive: () => !destroyed && !deviceLost, maxDim: 1024 };
           void Promise.all([
-            loadRgbaTextureFromUrl(device, skinPaths.albedo, assetRev),
-            loadRgbaTextureFromUrl(device, skinPaths.normal, assetRev),
-            loadRgbaTextureFromUrl(device, skinPaths.sss, assetRev),
-            loadRgbaTextureFromUrl(device, skinPaths.emissive, assetRev),
+            loadRgbaTextureFromUrl(device, skinPaths.albedo, assetRev, texOpts),
+            loadRgbaTextureFromUrl(device, skinPaths.normal, assetRev, texOpts),
+            loadRgbaTextureFromUrl(device, skinPaths.sss, assetRev, texOpts),
+            loadRgbaTextureFromUrl(device, skinPaths.emissive, assetRev, texOpts),
           ]).then(([a, n, s, e]) => {
             pendingSkins.delete(key);
-            if (!destroyed && (Number(getState().assetRev) || 0) === assetRev) {
+            if (!destroyed && !deviceLost && (Number(getState().assetRev) || 0) === assetRev) {
               skinBgCache.set(
                 key,
                 device.createBindGroup({
@@ -2530,23 +3712,41 @@ export function mountWebGpuViewport(
       }
 
       let depthTex = null;
+      let depthView = null;
       let hdrTex = null;
+      let hdrView = null;
       let postBg = null;
       let depthW = 0;
       let depthH = 0;
+      const uBuf = new Float32Array(48);
+      const postUBuf = new Float32Array(8);
+      const instStaging = new Float32Array(MAX_INSTANCES * 40);
+      const lightStaging = new Float32Array(256 * 32);
+      const paletteScratch = new Float32Array(128 * 16);
+      const cellPalettePool = Array.from({ length: 16 }, () => new Float32Array(128 * 16));
       const maxTexDim = Math.min(4096, device.limits?.maxTextureDimension2D || 4096);
       const tStart = performance.now();
       let lastFrameNow = tStart;
       let animPlayClockS = 0.0;
 
       gpuCleanup = () => {
-        for (const [key, mesh] of gpuMeshes) {
+        for (const [, mesh] of gpuMeshes) {
           try {
             mesh.vbuf?.destroy?.();
             mesh.ibuf?.destroy?.();
           } catch {}
         }
         gpuMeshes.clear();
+        dynamicClothStates.clear();
+        skinBgCache.clear();
+        pendingSkins.clear();
+        pendingMeshes.clear();
+        clearAssetCaches();
+        for (const nt of neutralTextures) {
+          try {
+            nt?.destroy?.();
+          } catch {}
+        }
         for (const res of [
           depthTex,
           hdrTex,
@@ -2558,7 +3758,6 @@ export function mountWebGpuViewport(
           capsuleBuf,
           postUniformBuf,
           wireBuf,
-          postBg,
         ]) {
           try {
             res?.destroy?.();
@@ -2566,6 +3765,9 @@ export function mountWebGpuViewport(
         }
         try {
           ctx?.unconfigure?.();
+        } catch {}
+        try {
+          device?.destroy?.();
         } catch {}
       };
 
@@ -2601,17 +3803,18 @@ export function mountWebGpuViewport(
             format: 'depth32float',
             usage: GPUTextureUsage.RENDER_ATTACHMENT,
           });
+          depthView = depthTex.createView();
           hdrTex = device.createTexture({
             size: [w, h],
             format: 'rgba16float',
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
           });
-          postBg?.destroy?.();
+          hdrView = hdrTex.createView();
           postBg = device.createBindGroup({
             layout: postPipeline.getBindGroupLayout(0),
             entries: [
               { binding: 0, resource: { buffer: postUniformBuf } },
-              { binding: 1, resource: hdrTex.createView() },
+              { binding: 1, resource: hdrView },
               { binding: 2, resource: hdrSampler },
             ],
           });
@@ -2630,6 +3833,7 @@ export function mountWebGpuViewport(
             }
           }
           gpuMeshes.clear();
+          dynamicClothStates.clear();
           if (fallbackMesh) gpuMeshes.set('__box__', fallbackMesh);
           pendingMeshes.clear();
           skinBgCache.clear();
@@ -2638,14 +3842,20 @@ export function mountWebGpuViewport(
           lastAssetRev = assetRev;
         }
         let evalAnimT = null;
-        if (st.previewMode === 'object' && st.animEditor) {
-          const dur = Math.max(0.05, Number(st.animEditor.durationS) || 0.6);
-          if (st.animEditor.playing) {
-            const cycleSpan = st.animEditor.looping ? dur : dur + 0.18;
-            animPlayClockS = (animPlayClockS + frameDt * (Number(st.animEditor.speed) || 1.0)) % cycleSpan;
-            evalAnimT = Math.min(dur, animPlayClockS);
-          } else {
-            animPlayClockS = Number(st.animEditor.timeS || 0);
+        if (st.previewMode === 'object') {
+          const isoSel = (st.catalog?.records || []).find((r) => r.editor_id === st.selectedObjectId);
+          if (isoSel?.record_type === 'Animation' && st.animEditor) {
+            const dur = Math.max(0.05, Number(st.animEditor.durationS) || 0.6);
+            if (st.animEditor.playing) {
+              const cycleSpan = st.animEditor.looping ? dur : dur + 0.18;
+              animPlayClockS = (animPlayClockS + frameDt * (Number(st.animEditor.speed) || 1.0)) % cycleSpan;
+              evalAnimT = Math.min(dur, animPlayClockS);
+            } else {
+              animPlayClockS = Number(st.animEditor.timeS || 0);
+              evalAnimT = animPlayClockS;
+            }
+          } else if (isoSel?.record_type === 'Actor' && st.actorPreview?.playing !== false) {
+            animPlayClockS = (animPlayClockS + frameDt) % 60.0;
             evalAnimT = animPlayClockS;
           }
         }
@@ -2655,24 +3865,26 @@ export function mountWebGpuViewport(
             ? {
                 ...st,
                 nowMs,
+                paletteScratch,
+                cellPalettePool,
+                onNeedAnimTracks,
                 placementGhost: {
                   editorId: activeDragId,
                   pos: placementPointerPos,
                   rotDeg: [0, placementYawDeg, 0],
                 },
               }
-            : { ...st, nowMs };
+            : { ...st, nowMs, paletteScratch, cellPalettePool, onNeedAnimTracks };
         const { draws, lights, selectedRef, dialTop, dialBottom, grade, animPaletteFloats } = collectPreviewDraws(
           previewState,
           evalAnimT
         );
-        if (animPaletteFloats) {
-          const maxPalFloats = Math.floor(paletteBuf.size / 4);
-          const palSlice =
-            animPaletteFloats.length > maxPalFloats
-              ? animPaletteFloats.subarray(0, maxPalFloats)
-              : animPaletteFloats;
-          device.queue.writeBuffer(paletteBuf, 0, palSlice);
+        const timeS = (nowMs - tStart) * 0.001;
+        let paletteCursor = 0;
+        if (animPaletteFloats && animPaletteFloats.length > 0) {
+          const copyLen = Math.min(animPaletteFloats.length, paletteStaging.length);
+          paletteStaging.set(animPaletteFloats.subarray(0, copyLen), 0);
+          paletteCursor = Math.ceil(copyLen / 16);
         }
 
         const fitBounds = computeDrawsWorldBounds(draws, gpuMeshes, drawMeshKey);
@@ -2742,56 +3954,117 @@ export function mountWebGpuViewport(
           }
         }
 
-        const instFloats = [];
+        let instCount = 0;
+        const pushInstanceFloats = (
+          m,
+          a0, a1, a2, met,
+          rgh, sss, tmp, flx,
+          sr0, sr1, sr2, sr3,
+          tf, gl, iw, iwg,
+          mc, po, hm, rfl,
+          e0, e1, e2, e3
+        ) => {
+          if (instCount >= MAX_INSTANCES) return;
+          const b = instCount * 40;
+          instStaging.set(m, b);
+          instStaging[b + 16] = a0; instStaging[b + 17] = a1; instStaging[b + 18] = a2; instStaging[b + 19] = met;
+          instStaging[b + 20] = rgh; instStaging[b + 21] = sss; instStaging[b + 22] = tmp; instStaging[b + 23] = flx;
+          instStaging[b + 24] = sr0; instStaging[b + 25] = sr1; instStaging[b + 26] = sr2; instStaging[b + 27] = sr3;
+          instStaging[b + 28] = tf; instStaging[b + 29] = gl; instStaging[b + 30] = iw; instStaging[b + 31] = iwg;
+          instStaging[b + 32] = mc; instStaging[b + 33] = po; instStaging[b + 34] = hm; instStaging[b + 35] = rfl;
+          instStaging[b + 36] = e0; instStaging[b + 37] = e1; instStaging[b + 38] = e2; instStaging[b + 39] = e3;
+          instCount += 1;
+        };
+        frameCounter += 1;
         const usedMeshKeys = new Set(['__box__']);
         const renderDraws = draws.slice(0, MAX_INSTANCES);
         for (const d of renderDraws) {
           const meshKey = drawMeshKey(d);
+          const mSig = morphSignature(d.morphWeights);
           d._meshKey = meshKey;
+          let resolvedParsed = null;
           if (d.meshPath) {
             const requestPath = `${d.meshPath}?rev=${assetRev}`;
-            const baseMeshKey = `${d.meshPath}::`;
             usedMeshKeys.add(meshKey);
-            usedMeshKeys.add(baseMeshKey);
-            if (!gpuMeshes.has(meshKey)) {
-              const cachedParsed = getCachedParsedGlb(requestPath);
-              if (cachedParsed) {
-                if (!gpuMeshes.has(baseMeshKey)) {
-                  uploadMesh(baseMeshKey, evaluateMorphedGlb(cachedParsed, null));
-                }
-                if (meshKey !== baseMeshKey) {
-                  uploadMesh(meshKey, evaluateMorphedGlb(cachedParsed, d.morphWeights));
-                }
+            const cachedParsed = getCachedParsedGlb(requestPath);
+            if (cachedParsed) {
+              resolvedParsed = getSkinnedParsed(cachedParsed, d.skeletonDef || st.catalog?.skeleton);
+            }
+            const activeClothSim = d.yamlClothSim || resolvedParsed?.clothSim;
+            if (resolvedParsed && activeClothSim?.enabled && resolvedParsed.attachSocket) {
+              const clothKey = `dynCloth::${d.refId || st.selectedObjectId || 'iso'}::${d.slotName || 'part'}::${d.meshPath}`;
+              let cState = dynamicClothStates.get(clothKey);
+              if (!cState) {
+                cState = createSocketClothState(resolvedParsed, activeClothSim);
+                dynamicClothStates.set(clothKey, cState);
+              } else {
+                cState.config = activeClothSim;
+              }
+              const clothEvaluated = stepSocketClothState(cState, d.skeletonDef || st.catalog?.skeleton, d.animEval || null, frameDt);
+              uploadMesh(clothKey, clothEvaluated, 'cloth');
+              d._meshKey = clothKey;
+              d._isDynamicCloth = true;
+              usedMeshKeys.add(clothKey);
+            } else {
+              const existingGpu = gpuMeshes.get(meshKey);
+              if (existingGpu && existingGpu.morphSig === mSig) {
+                existingGpu.lastUsedFrame = frameCounter;
+              } else if (resolvedParsed) {
+                uploadMesh(meshKey, evaluateMorphedGlb(resolvedParsed, mSig ? d.morphWeights : null), mSig);
               } else {
                 const pendingKey = `${assetRev}:${d.meshPath}`;
                 if (!pendingMeshes.has(pendingKey)) {
                   pendingMeshes.add(pendingKey);
                   void fetchGlbMesh(requestPath).then((parsed) => {
                     pendingMeshes.delete(pendingKey);
-                    if (parsed && !destroyed && (Number(getState().assetRev) || 0) === assetRev) {
-                      if (!gpuMeshes.has(baseMeshKey)) {
-                        uploadMesh(baseMeshKey, evaluateMorphedGlb(parsed, null));
-                      }
-                      if (meshKey !== baseMeshKey && !gpuMeshes.has(meshKey)) {
-                        uploadMesh(meshKey, evaluateMorphedGlb(parsed, d.morphWeights));
-                      }
+                    if (parsed && !destroyed && !deviceLost && (Number(getState().assetRev) || 0) === assetRev) {
+                      const skinParsed = getSkinnedParsed(parsed, d.skeletonDef || getState().catalog?.skeleton);
+                      const clCfg = d.yamlClothSim || skinParsed?.clothSim;
+                      if (clCfg?.enabled && skinParsed?.attachSocket) return;
+                      uploadMesh(meshKey, evaluateMorphedGlb(skinParsed, mSig ? d.morphWeights : null), mSig);
                     }
                   });
                 }
               }
             }
           }
-          const m = d.customModelMat || mat4ModelEuler(d.pos, d.rotDeg, d.scale);
-          const er = d.elemRatios || [0, 0, 0, 0];
-          const hasMaps = Boolean(d.skinPaths && (d.skinPaths.albedo || d.skinPaths.normal || d.skinPaths.sss || d.skinPaths.emissive));
-          const palOff = d.paletteOffset !== undefined ? d.paletteOffset : -1.0;
-          instFloats.push(
-            ...m,
-            d.albedo[0], d.albedo[1], d.albedo[2], d.metallic,
-            d.roughness, d.matClass === 1.0 ? 0.65 : 0.25, d.tempK, d.flux,
+          if (d.jiggleMeta && d.paletteOffset >= 0) {
+            stepPreviewActorJiggle(d.jiggleMeta, d.paletteOffset, frameDt);
+          }
+          const nj = resolvedParsed?.skinJoints?.length || 0;
+          const palSlice =
+            nj > 0 && paletteCursor + nj <= MAX_PALETTE_MATS
+              ? paletteStaging.subarray(paletteCursor * 16, (paletteCursor + nj) * 16)
+              : null;
+          const vis = resolveDrawInstanceVisuals(
+            d,
+            resolvedParsed,
+            st.catalog?.skeleton,
+            timeS,
+            palSlice
+          );
+          let palOff = vis.paletteOffset;
+          if (vis.attachmentPalette && palSlice) {
+            palOff = paletteCursor;
+            paletteCursor += nj;
+          } else if (resolvedParsed?.attachSocket) {
+            palOff = -1.0;
+          }
+          const m = vis.modelMatrix;
+          const useBodyJiggle = vis.useBodyJiggle;
+          const er = vis.elemRatios || [0, 0, 0, 0];
+          const sp = vis.skinPaths;
+          const hasMaps = Boolean(sp && (sp.albedo || sp.normal || sp.sss || sp.emissive));
+          d.skinPaths = sp;
+          const rFloorBase = vis.matClass === 1.0 ? 0.24 : 0.04;
+          const rFloorSigned = useBodyJiggle ? -rFloorBase : rFloorBase;
+          pushInstanceFloats(
+            m,
+            vis.albedo[0], vis.albedo[1], vis.albedo[2], vis.metallic,
+            vis.roughness, vis.matClass === 1.0 ? 0.65 : 0.25, d.tempK, d.flux,
             0.0, 0.0, 0.0, 0.0,
             d.thinFilm, d.glint ?? 0.0, d.isWater, d.isWing,
-            d.matClass || 0.0, palOff, hasMaps ? 1.0 : 0.0, d.matClass === 1.0 ? 0.24 : 0.04,
+            vis.matClass || 0.0, palOff, hasMaps ? 1.0 : 0.0, rFloorSigned,
             er[0], er[1], er[2], er[3]
           );
         }
@@ -2799,8 +4072,8 @@ export function mountWebGpuViewport(
         const gizmoBudget = Math.max(0, MAX_INSTANCES - renderDraws.length);
         const renderGizmoDraws = gizmoDraws.slice(0, gizmoBudget);
         for (const g of renderGizmoDraws) {
-          instFloats.push(
-            ...g.model,
+          pushInstanceFloats(
+            g.model,
             g.color[0], g.color[1], g.color[2], 0.0,
             1.0, 0.0, 1500.0, 2.0,
             0.0, 0.0, 1.0, 0.0,
@@ -2810,27 +4083,28 @@ export function mountWebGpuViewport(
           );
         }
 
-        if (instFloats.length > 0) {
-          const maxInstFloats = MAX_INSTANCES * 40;
-          const bounded =
-            instFloats.length > maxInstFloats
-              ? new Float32Array(instFloats.slice(0, maxInstFloats))
-              : new Float32Array(instFloats);
-          device.queue.writeBuffer(instBuf, 0, bounded);
+        if (instCount > 0) {
+          device.queue.writeBuffer(instBuf, 0, instStaging.subarray(0, instCount * 40));
+        }
+        if (paletteCursor > 0) {
+          device.queue.writeBuffer(paletteBuf, 0, paletteStaging.subarray(0, paletteCursor * 16));
         }
 
-        const lightFloats = [];
-        for (const l of lights.slice(0, 256)) {
-          lightFloats.push(
-            l.position[0], l.position[1], l.position[2], l.radiusM,
-            l.colorLinear[0], l.colorLinear[1], l.colorLinear[2], l.lumenFade,
-            l.direction[0], l.direction[1], l.direction[2], l.innerCos,
-            l.isSpot ? 1.0 : 0.0, l.outerCos, -1.0, l.sourceRadiusM,
-            1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
-          );
+        const lightSlice = lights.slice(0, 256);
+        for (let li = 0; li < lightSlice.length; li += 1) {
+          const l = lightSlice[li];
+          const b = li * 32;
+          lightStaging[b + 0] = l.position[0]; lightStaging[b + 1] = l.position[1]; lightStaging[b + 2] = l.position[2]; lightStaging[b + 3] = l.radiusM;
+          lightStaging[b + 4] = l.colorLinear[0]; lightStaging[b + 5] = l.colorLinear[1]; lightStaging[b + 6] = l.colorLinear[2]; lightStaging[b + 7] = l.lumenFade;
+          lightStaging[b + 8] = l.direction[0]; lightStaging[b + 9] = l.direction[1]; lightStaging[b + 10] = l.direction[2]; lightStaging[b + 11] = l.innerCos;
+          lightStaging[b + 12] = l.isSpot ? 1.0 : 0.0; lightStaging[b + 13] = l.outerCos; lightStaging[b + 14] = -1.0; lightStaging[b + 15] = l.sourceRadiusM;
+          lightStaging[b + 16] = 1; lightStaging[b + 17] = 0; lightStaging[b + 18] = 0; lightStaging[b + 19] = 0;
+          lightStaging[b + 20] = 0; lightStaging[b + 21] = 1; lightStaging[b + 22] = 0; lightStaging[b + 23] = 0;
+          lightStaging[b + 24] = 0; lightStaging[b + 25] = 0; lightStaging[b + 26] = 1; lightStaging[b + 27] = 0;
+          lightStaging[b + 28] = 0; lightStaging[b + 29] = 0; lightStaging[b + 30] = 0; lightStaging[b + 31] = 1;
         }
-        if (lightFloats.length > 0) {
-          device.queue.writeBuffer(lightBuf, 0, new Float32Array(lightFloats));
+        if (lightSlice.length > 0) {
+          device.queue.writeBuffer(lightBuf, 0, lightStaging.subarray(0, lightSlice.length * 32));
         }
 
         const toonRec = (st.catalog?.records || []).find(
@@ -2853,8 +4127,6 @@ export function mountWebGpuViewport(
         const rimStr = Number(toonRec?.data?.settings?.rim_strength ?? 0.42);
         const waterCausticStr = Number(toonRec?.data?.settings?.water_caustic_strength ?? 0.85);
 
-        const timeS = (performance.now() - tStart) * 0.001;
-        const uBuf = new Float32Array(48);
         uBuf.set(vp, 0);
         uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
         uBuf.set([dialTop[0], dialTop[1], dialTop[2], grade.exposure], 20);
@@ -2866,20 +4138,15 @@ export function mountWebGpuViewport(
         uBuf.set(poolBoundsXz, 44);
         device.queue.writeBuffer(uniformBuf, 0, uBuf);
 
-        device.queue.writeBuffer(
-          postUniformBuf,
-          0,
-          new Float32Array([
-            grade.exposure,
-            grade.bloomIntensity,
-            grade.bloomThreshold,
-            format.endsWith('-srgb') ? 1.0 : 0.0,
-            grade.contrast,
-            0.22,
-            0.0,
-            0.0,
-          ])
-        );
+        postUBuf[0] = grade.exposure;
+        postUBuf[1] = grade.bloomIntensity;
+        postUBuf[2] = grade.bloomThreshold;
+        postUBuf[3] = format.endsWith('-srgb') ? 1.0 : 0.0;
+        postUBuf[4] = grade.contrast;
+        postUBuf[5] = 0.22;
+        postUBuf[6] = 0.0;
+        postUBuf[7] = 0.0;
+        device.queue.writeBuffer(postUniformBuf, 0, postUBuf);
 
         let wireVertCount = 0;
         const wireArrays = [];
@@ -2916,14 +4183,14 @@ export function mountWebGpuViewport(
         const pass = enc.beginRenderPass({
           colorAttachments: [
             {
-              view: hdrTex.createView(),
+              view: hdrView,
               clearValue: { r: 0.008, g: 0.006, b: 0.015, a: 1.0 },
               loadOp: 'clear',
               storeOp: 'store',
             },
           ],
           depthStencilAttachment: {
-            view: depthTex.createView(),
+            view: depthView,
             depthClearValue: 0.0,
             depthLoadOp: 'clear',
             depthStoreOp: 'store',
@@ -2941,7 +4208,7 @@ export function mountWebGpuViewport(
           pass.drawIndexed(gm.count, 1, 0, 0, idx);
         };
         const isTransparentDraw = (d) => d.isWater > 0.5 || d.isWing > 0.5;
-        const isCutoutDraw = (d) => !isTransparentDraw(d) && Boolean(d.isFaceDecal);
+        const isCutoutDraw = (d) => !isTransparentDraw(d) && Boolean(d.isFaceDecal || (d.isApparel && d.skinPaths?.albedo));
 
         pass.setPipeline(pipeline);
         renderDraws.forEach((d, idx) => {
@@ -3009,7 +4276,9 @@ export function mountWebGpuViewport(
 
         device.queue.submit([enc.finish()]);
         for (const [key, entry] of gpuMeshes) {
-          if (key !== '__box__' && !key.endsWith('::') && !usedMeshKeys.has(key)) {
+          if (key === '__box__' || usedMeshKeys.has(key)) continue;
+          const idleFrames = frameCounter - (entry.lastUsedFrame || 0);
+          if (idleFrames > 180 || gpuMeshes.size > 96) {
             entry.vbuf.destroy();
             entry.ibuf.destroy();
             gpuMeshes.delete(key);

@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1854
+editor_id: core:anim_idle_no
+data:
+  clip_name: idle_no
+  category: Emote
+  duration_s: 2.5000
+  looping: true
+  full_body: true
+  clip_path: animations/idle_no.glb

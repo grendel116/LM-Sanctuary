@@ -44,7 +44,7 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
     & (Join-Path $McpVenv "Scripts\pip.exe") install -e $McpSubdir
 }
 
-# Install sanctuary_oasis_tools + blender_mcp_addon as Blender 5.x user extensions (extensions\user_default)
+# Install oasis_studio + blender_mcp_addon as Blender 5.x user extensions (extensions\user_default)
 $BlenderUserScripts = Get-ChildItem (Join-Path $env:APPDATA "Blender Foundation\Blender") -Directory -ErrorAction SilentlyContinue |
     Sort-Object Name -Descending | Select-Object -First 1
 if ($BlenderUserScripts) {
@@ -52,13 +52,13 @@ if ($BlenderUserScripts) {
     New-Item -ItemType Directory -Force -Path $ExtDir | Out-Null
     $LegacyAddonsDir = Join-Path $BlenderUserScripts.FullName "scripts\addons"
 
-    $SanctuarySrc = Join-Path $PSScriptRoot "sanctuary_oasis_tools"
-    $SanctuaryDst = Join-Path $ExtDir "sanctuary_oasis_tools"
-    if (Test-Path $SanctuaryDst) { Remove-Item $SanctuaryDst -Recurse -Force }
-    Copy-Item $SanctuarySrc $SanctuaryDst -Recurse -Force
+    $OasisStudioSrc = Join-Path $PSScriptRoot "oasis_studio"
+    $OasisStudioDst = Join-Path $ExtDir "oasis_studio"
+    if (Test-Path $OasisStudioDst) { Remove-Item $OasisStudioDst -Recurse -Force }
+    Copy-Item $OasisStudioSrc $OasisStudioDst -Recurse -Force
     $LegacySanctuary = Join-Path $LegacyAddonsDir "sanctuary_oasis_tools"
     if (Test-Path $LegacySanctuary) { Remove-Item $LegacySanctuary -Recurse -Force }
-    Write-Host "[oasis-modeling] Installed sanctuary_oasis_tools -> $SanctuaryDst"
+    Write-Host "[oasis-modeling] Installed oasis_studio -> $OasisStudioDst"
 
     $BlenderMcpAddonSrc = Join-Path $BlenderMcpDir "addon\blender_mcp_addon"
     if (Test-Path $BlenderMcpAddonSrc) {

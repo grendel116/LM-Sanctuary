@@ -26,8 +26,8 @@ data:
         Bio: 120000
         HC: 60000
       pigment_rgb:
-      - 0.26
-      - 0.095
-      - 0.52
-      finish_roughness: 0.46
+      - 0.88
+      - 0.82
+      - 0.98
+      finish_roughness: 0.72
       diffuse_map: textures/actors/visitor/silk_wrap_d.png

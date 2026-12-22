@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1856
+editor_id: core:anim_idle_rail
+data:
+  clip_name: idle_rail
+  category: Posture & Idle
+  duration_s: 2.5000
+  looping: true
+  full_body: true
+  clip_path: animations/idle_rail.glb

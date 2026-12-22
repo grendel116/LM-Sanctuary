@@ -30,5 +30,6 @@ data:
       - 1.0
       - 1.0
       - 1.0
-      finish_roughness: 0.45
+      finish_roughness: 0.88
       diffuse_map: textures/architecture/stone_door_d.png
+      normal_map: textures/architecture/stone_door_n.png

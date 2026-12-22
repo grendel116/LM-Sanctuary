@@ -4,7 +4,7 @@ editor_id: core:anim_halt_settle
 data:
   clip_name: halt_settle
   category: Locomotion
-  duration_s: 0.55
+  duration_s: 1.1014
   looping: false
   full_body: true
   clip_path: animations/halt_settle.glb

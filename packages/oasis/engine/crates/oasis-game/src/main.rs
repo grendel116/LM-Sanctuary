@@ -17,7 +17,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -30,6 +30,10 @@ struct OasisApp {
     window: Option<Arc<Window>>,
     renderer: Option<GameRenderer>,
     last_frame: Instant,
+    next_redraw_at: Instant,
+    window_focused: bool,
+    uncapped_fps: bool,
+    fast_frame_streak: u32,
     was_cursor_locked_before_dialogue: bool,
     last_window_title: String,
 }
@@ -50,7 +54,7 @@ impl ApplicationHandler for OasisApp {
             let mut sess = self.session.lock().unwrap();
             let sz = win.inner_size();
             sess.viewport_size = [sz.width.max(1), sz.height.max(1)];
-            GameRenderer::new(Arc::clone(&win), &sess).expect("GameRenderer::new")
+            GameRenderer::new(Arc::clone(&win), &mut sess).expect("GameRenderer::new")
         };
         win.request_redraw();
         self.window = Some(win);
@@ -81,6 +85,16 @@ impl ApplicationHandler for OasisApp {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
+                if focused {
+                    self.fast_frame_streak = 0;
+                    self.next_redraw_at = Instant::now();
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Resized(sz) => {
                 self.session.lock().unwrap().viewport_size = [sz.width.max(1), sz.height.max(1)];
                 if let Some(r) = &mut self.renderer {
@@ -328,11 +342,41 @@ impl ApplicationHandler for OasisApp {
                         Err(_) => {}
                     }
                 }
-                if let Some(win) = &self.window {
-                    win.request_redraw();
+                if !self.uncapped_fps && dt < 0.0025 {
+                    self.fast_frame_streak = self.fast_frame_streak.saturating_add(1);
+                } else {
+                    self.fast_frame_streak = 0;
+                }
+                let pace_ms: u64 = if !self.window_focused {
+                    33
+                } else if !self.uncapped_fps && self.fast_frame_streak >= 3 {
+                    16
+                } else {
+                    0
+                };
+                if pace_ms > 0 {
+                    self.next_redraw_at = Instant::now() + Duration::from_millis(pace_ms);
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_redraw_at));
+                } else {
+                    self.next_redraw_at = Instant::now();
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
                 }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(win) = &self.window {
+            let now = Instant::now();
+            if now >= self.next_redraw_at {
+                win.request_redraw();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_redraw_at));
+            }
         }
     }
 }
@@ -434,11 +478,16 @@ fn main() {
 
     let event_loop = EventLoop::new().expect("EventLoop::new");
     event_loop.set_control_flow(ControlFlow::Wait);
+    let now = Instant::now();
     let mut app = OasisApp {
         session: shared,
         window: None,
         renderer: None,
-        last_frame: Instant::now(),
+        last_frame: now,
+        next_redraw_at: now,
+        window_focused: true,
+        uncapped_fps: env::var("OASIS_UNCAPPED_FPS").ok().as_deref() == Some("1"),
+        fast_frame_streak: 0,
         was_cursor_locked_before_dialogue: false,
         last_window_title: String::new(),
     };

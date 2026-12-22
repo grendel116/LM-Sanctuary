@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1845
+editor_id: core:anim_lay_to_idle
+data:
+  clip_name: lay_to_idle
+  category: Posture & Idle
+  duration_s: 1.5333
+  looping: false
+  full_body: true
+  clip_path: animations/lay_to_idle.glb

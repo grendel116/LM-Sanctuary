@@ -16,7 +16,7 @@ from shell.paths import PACKAGES_DIR, ROOT_DIR, SCRATCH_DIR
 
 VALID_VIEWS: tuple[str, ...] = ("three_quarter", "closeup", "wireframe")
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
-_SKIN_SLOTS = frozenset({"body", "head", "ears", "genital"})
+_SKIN_SLOTS = frozenset({"body", "head", "ears", "pelvis", "pelvis_attachment", "genital"})
 
 _BLENDER_RUNNER_PY = r'''import json
 import math
@@ -37,7 +37,10 @@ blender_pkg_dir = job["blender_pkg_dir"]
 if blender_pkg_dir not in sys.path:
     sys.path.insert(0, blender_pkg_dir)
 
-from sanctuary_oasis_tools import rig_ops
+try:
+    from oasis_studio import rig_ops
+except ImportError:
+    rig_ops = None
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -92,9 +95,22 @@ def _make_pbr_mat(name, spec):
     rough = float(spec.get("roughness", 0.45))
     bsdf.inputs["Base Color"].default_value = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
     bsdf.inputs["Roughness"].default_value = max(0.02, min(1.0, rough))
+    if rough >= 0.80 and "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.22
     bsdf.inputs["Alpha"].default_value = alpha
     if alpha < 0.999 and hasattr(mat, "surface_render_method"):
         mat.surface_render_method = "BLENDED"
+    elif not spec.get("double_sided"):
+        # Replicate wgpu::Face::Back culling on opaque meshes so inverted triangles show as holes!
+        geom = nt.nodes.new("ShaderNodeNewGeometry")
+        transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+        mix_bf = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(geom.outputs["Backfacing"], mix_bf.inputs["Fac"])
+        nt.links.new(bsdf.outputs["BSDF"], mix_bf.inputs[1])
+        nt.links.new(transp.outputs["BSDF"], mix_bf.inputs[2])
+        nt.links.new(mix_bf.outputs["Shader"], out.inputs["Surface"])
+        if hasattr(mat, "use_backface_culling"):
+            mat.use_backface_culling = True
 
     trans = float(spec.get("transmission", 0.0))
     if trans > 0.0 and "Transmission Weight" in bsdf.inputs:
@@ -120,6 +136,19 @@ def _make_pbr_mat(name, spec):
         nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
         if hasattr(mat, "surface_render_method"):
             mat.surface_render_method = "BLENDED"
+
+    norm_img = _load_img(spec.get("normal_path"))
+    if norm_img is not None and "Normal" in bsdf.inputs:
+        try:
+            norm_img.colorspace_settings.name = "Non-Color"
+        except Exception:
+            pass
+        ntex = nt.nodes.new("ShaderNodeTexImage")
+        ntex.image = norm_img
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.inputs["Strength"].default_value = float(spec.get("normal_strength", 1.0))
+        nt.links.new(ntex.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
     em_img = _load_img(spec.get("emissive_path"))
     if em_img is not None and "Emission Color" in bsdf.inputs:
@@ -209,13 +238,14 @@ def _apply_parts_materials(meshes, glb_path, parts_list):
 
 
 def _apply_morphs(meshes, morphs):
-    if not morphs:
-        return
+    morph_map = morphs if isinstance(morphs, dict) else {}
     for o in meshes:
         sk = getattr(o.data, "shape_keys", None)
         if sk is None or not sk.key_blocks:
             continue
-        for kname, kval in morphs.items():
+        for kb in sk.key_blocks[1:]:
+            kb.value = 0.0
+        for kname, kval in morph_map.items():
             kb = sk.key_blocks.get(kname)
             if kb is not None:
                 fv = float(kval)
@@ -262,6 +292,8 @@ def _build_actor(actor_spec, parent_empty=None):
         if pname:
             eb.parent = edit_bones[pname]
         edit_bones[bone["name"]] = eb
+    if rig_ops is None:
+        raise RuntimeError("Actor rig inspection unavailable: oasis_studio extension is not installed")
     rig_ops.apply_edit_bones_ik_layout(arm_data.edit_bones)
     bpy.ops.object.mode_set(mode="OBJECT")
 
@@ -348,7 +380,7 @@ elif kind == "cell":
     for lspec in cell.get("placed_lights", []):
         ld = bpy.data.lights.new(name=f"Light_{lspec['ref_id']}", type="POINT")
         ld.color = tuple(float(c) for c in lspec["color_rgb"])
-        ld.energy = float(lspec["energy_w"])
+        ld.energy = float(lspec["energy_w"]) * 3.2
         ld.shadow_soft_size = float(lspec["radius_m"])
         lo = bpy.data.objects.new(name=f"Light_{lspec['ref_id']}", object_data=ld)
         lo.location = _oa_to_bl_pos(lspec["position"])
@@ -370,14 +402,26 @@ elif kind == "cell":
             "OasisWaterTurquoise",
             {
                 "pigment_rgb": [0.10, 0.72, 0.78],
-                "roughness": 0.08,
+                "roughness": 0.14,
                 "alpha": 0.55,
                 "transmission": 0.45,
                 "ior": 1.333,
                 "emission_rgb": [0.06, 0.42, 0.52],
-                "emission_strength": 0.35,
+                "emission_strength": 0.38,
             },
         )
+        wnt = wmat.node_tree
+        wbsdf = next((n for n in wnt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if wbsdf is not None and "Normal" in wbsdf.inputs:
+            wnoise = wnt.nodes.new("ShaderNodeTexNoise")
+            wnoise.inputs["Scale"].default_value = 6.5
+            wnoise.inputs["Detail"].default_value = 4.0
+            wnoise.inputs["Roughness"].default_value = 0.55
+            wbump = wnt.nodes.new("ShaderNodeBump")
+            wbump.inputs["Strength"].default_value = 0.12
+            wbump.inputs["Distance"].default_value = 0.025
+            wnt.links.new(wnoise.outputs["Fac"], wbump.inputs["Height"])
+            wnt.links.new(wbump.outputs["Normal"], wbsdf.inputs["Normal"])
         wo.data.materials.append(wmat)
         scene.collection.objects.link(wo)
         for fl in wp.get("flora_props", []):
@@ -478,11 +522,28 @@ mat_names = sorted(RAW_MATERIAL_NAMES) if kind == "glb" else sorted(
     RAW_MATERIAL_NAMES | {m.name for o in real_meshes for m in o.data.materials if m is not None and m.name}
 )
 
+# Compute Skyrim-style cross-slot welded open boundary edges (body + head welded at 1e-4 m)
+unmatched_open = int(open_boundary)
+body_head_objs = [o for o in real_meshes if str(o.get("oasis_actor_slot", "")) in ("body", "head")]
+if len(body_head_objs) >= 2:
+    bm_seam = bmesh.new()
+    deps_s = bpy.context.evaluated_depsgraph_get()
+    for o in body_head_objs:
+        ev = o.evaluated_get(deps_s)
+        tmp = ev.to_mesh()
+        tmp.transform(o.matrix_world)
+        bm_seam.from_mesh(tmp)
+        ev.to_mesh_clear()
+    bmesh.ops.remove_doubles(bm_seam, verts=bm_seam.verts[:], dist=1e-4)
+    unmatched_open = sum(1 for e in bm_seam.edges if e.is_boundary)
+    bm_seam.free()
+
 audit = {
     "vertex_count": int(total_verts),
     "triangle_count": int(total_tris),
     "mesh_count": int(len(real_meshes)),
     "open_boundary_edges": int(open_boundary),
+    "unmatched_open_boundary_edges": int(unmatched_open),
     "non_manifold_edges": int(non_manifold),
     "disconnected_islands": int(islands),
     "degenerate_faces": int(degen_faces),
@@ -580,17 +641,24 @@ def _add_area(name, color, energy, loc, target_pt, size_m):
     lo.location = Vector(loc)
     lo.rotation_mode = "QUATERNION"
     lo.rotation_quaternion = (Vector(target_pt) - Vector(loc)).normalized().to_track_quat("-Z", "Y")
+    if hasattr(lo, "visible_glossy"):
+        lo.visible_glossy = False
+    if hasattr(lo, "visible_transmission"):
+        lo.visible_transmission = False
     scene.collection.objects.link(lo)
 
 
 # Warm golden key/rim + cool cyan fill lighting
 is_interior_cell = kind == "cell" and bool((job.get("cell") or {}).get("interior", True))
 if is_interior_cell:
+    bg.inputs["Color"].default_value = (0.11, 0.11, 0.16, 1.0)
+    bg.inputs["Strength"].default_value = 1.15
     bm_oa = (job["cell"].get("bounds_m") or [14.0, 6.0, 14.0])
     bx, by, bz = float(bm_oa[0]), float(bm_oa[1]), float(bm_oa[2])
     _add_area("OasisKeyGolden", (1.0, 0.90, 0.74), max(120.0, bx * bz * 1.4), (0.30 * bx, -0.25 * bz, 0.78 * by), (0.0, 0.15 * bz, 0.6), 2.5)
     _add_area("OasisFillCyan", (0.56, 0.85, 1.0), max(85.0, bx * bz * 1.0), (-0.32 * bx, -0.15 * bz, 0.72 * by), (0.0, 0.10 * bz, 0.5), 2.8)
     _add_area("OasisRimGolden", (1.0, 0.82, 0.56), max(70.0, bx * bz * 0.7), (0.0, 0.36 * bz, 0.74 * by), (0.0, 0.0, 0.5), 2.2)
+    _add_area("OasisWarmBounce", (1.0, 0.78, 0.54), max(55.0, bx * bz * 0.45), (0.0, 0.0, 0.35 * by), (0.0, 0.0, 0.95 * by), 5.0)
 else:
     _add_sun("OasisKeyGolden", (1.0, 0.90, 0.74), 3.4, (-0.55, 0.65, -0.52))
     _add_sun("OasisFillCyan", (0.56, 0.85, 1.0), 1.45, (0.68, 0.58, -0.35))
@@ -836,6 +904,8 @@ def _extract_parts_specs(parts_map: Any, resolve_vfs_fn, stage_dir: Path) -> lis
             continue
         diff_vp = pcfg.get("diffuse_map")
         diff_disk = resolve_vfs_fn(diff_vp) if isinstance(diff_vp, str) and diff_vp else None
+        norm_vp = pcfg.get("normal_map")
+        norm_disk = resolve_vfs_fn(norm_vp) if isinstance(norm_vp, str) and norm_vp else None
         em_vp = pcfg.get("emissive_map")
         em_disk = resolve_vfs_fn(em_vp) if isinstance(em_vp, str) and em_vp else None
         rgb = pcfg.get("pigment_rgb")
@@ -844,6 +914,7 @@ def _extract_parts_specs(parts_map: Any, resolve_vfs_fn, stage_dir: Path) -> lis
             "pigment_rgb": [float(c) for c in rgb[:3]] if isinstance(rgb, list) and len(rgb) >= 3 else [0.76, 0.78, 0.82],
             "roughness": _f(pcfg.get("finish_roughness"), 0.48),
             "diffuse_path": _stage_for_snap(diff_disk, stage_dir) if diff_disk and diff_disk.is_file() else None,
+            "normal_path": _stage_for_snap(norm_disk, stage_dir) if norm_disk and norm_disk.is_file() else None,
             "emissive_path": _stage_for_snap(em_disk, stage_dir) if em_disk and em_disk.is_file() else None,
             "tint_diffuse": True,
         })
@@ -962,10 +1033,6 @@ def _resolve_apparel_worn_vpath(item_rec: dict[str, Any], resolve_vfs_fn) -> str
     worn_vp = idata.get("worn_mesh_path")
     if isinstance(worn_vp, str) and worn_vp.strip():
         return worn_vp.strip()
-    if eid == "sanctuary:item_silk_sanctuary_wrap":
-        cand = "meshes/armor/silk_sanctuary_wrap.glb"
-        if resolve_vfs_fn(cand) is not None:
-            return cand
     mesh_vp = str(idata.get("mesh_path") or "").strip()
     if mesh_vp.endswith("_folded.glb"):
         unfolded = mesh_vp[: -len("_folded.glb")] + ".glb"
@@ -1004,6 +1071,9 @@ def _build_actor_spec(
     skin_vp = adata.get("skin_albedo_path")
     skin_disk = oasis_routes._resolve_vfs_file(skin_vp) if isinstance(skin_vp, str) and skin_vp else None
     staged_skin = _stage_for_snap(skin_disk, stage_dir) if skin_disk and skin_disk.is_file() else None
+    skin_norm_vp = adata.get("skin_normal_path")
+    skin_norm_disk = oasis_routes._resolve_vfs_file(skin_norm_vp) if isinstance(skin_norm_vp, str) and skin_norm_vp else None
+    staged_skin_norm = _stage_for_snap(skin_norm_disk, stage_dir) if skin_norm_disk and skin_norm_disk.is_file() else None
 
     slots: list[dict[str, Any]] = []
     for slot_name, mesh_vp in sorted(body_meshes.items()):
@@ -1014,21 +1084,40 @@ def _build_actor_spec(
             raise FileNotFoundError(f"Actor '{eid}' slot '{slot_name}' VFS mesh missing: {mesh_vp}")
 
         pcfg = body_parts.get(slot_name) if isinstance(body_parts.get(slot_name), dict) else {}
-        if slot_name == "wings":
+        diff_vp = pcfg.get("diffuse_map")
+        diff_disk = oasis_routes._resolve_vfs_file(diff_vp) if isinstance(diff_vp, str) and diff_vp else None
+        norm_vp = pcfg.get("normal_map")
+        norm_disk = oasis_routes._resolve_vfs_file(norm_vp) if isinstance(norm_vp, str) and norm_vp else None
+        em_vp = pcfg.get("emissive_map")
+        em_disk = oasis_routes._resolve_vfs_file(em_vp) if isinstance(em_vp, str) and em_vp else None
+        is_wing_part = (
+            slot_name == "wings"
+            or (
+                slot_name == "back"
+                and (
+                    "Ex" in (pcfg.get("material_mg") or {})
+                    or "Ex" in (pcfg.get("surface_coat_mg") or {})
+                    or "wing" in mesh_vp.lower()
+                )
+            )
+        )
+        if is_wing_part:
+            raw_rgb = pcfg.get("pigment_rgb") or [1.0, 0.86, 0.96]
             part_spec = {
-                "name": "wings",
-                "pigment_rgb": [1.0, 0.62, 0.86],
-                "roughness": 0.18,
-                "alpha": 0.52,
-                "transmission": 0.45,
-                "emission_rgb": [1.0, 0.45, 0.82],
-                "emission_strength": 1.6,
+                "name": slot_name,
+                "pigment_rgb": [float(c) for c in raw_rgb[:3]],
+                "roughness": _f(pcfg.get("finish_roughness"), 0.28),
+                "alpha": 0.42,
+                "transmission": 0.35,
+                "double_sided": True,
+                "diffuse_path": _stage_for_snap(diff_disk, stage_dir) if diff_disk and diff_disk.is_file() else None,
+                "normal_path": _stage_for_snap(norm_disk, stage_dir) if norm_disk and norm_disk.is_file() else None,
+                "emissive_path": _stage_for_snap(em_disk, stage_dir) if em_disk and em_disk.is_file() else None,
+                "emission_rgb": [1.0, 0.55, 0.86],
+                "emission_strength": 1.15,
+                "tint_diffuse": True,
             }
         else:
-            diff_vp = pcfg.get("diffuse_map")
-            diff_disk = oasis_routes._resolve_vfs_file(diff_vp) if isinstance(diff_vp, str) and diff_vp else None
-            em_vp = pcfg.get("emissive_map")
-            em_disk = oasis_routes._resolve_vfs_file(em_vp) if isinstance(em_vp, str) and em_vp else None
             use_skin = diff_disk is None and (slot_name in _SKIN_SLOTS or slot_name not in body_parts)
             raw_rgb = pcfg.get("pigment_rgb") or (body_default.get("pigment_rgb") if use_skin else None) or [0.88, 0.84, 0.82]
             rough = _f(pcfg.get("finish_roughness"), _f(body_default.get("finish_roughness"), 0.42))
@@ -1040,6 +1129,11 @@ def _build_actor_spec(
                     _stage_for_snap(diff_disk, stage_dir)
                     if diff_disk and diff_disk.is_file()
                     else (staged_skin if use_skin else None)
+                ),
+                "normal_path": (
+                    _stage_for_snap(norm_disk, stage_dir)
+                    if norm_disk and norm_disk.is_file()
+                    else (staged_skin_norm if use_skin else None)
                 ),
                 "emissive_path": _stage_for_snap(em_disk, stage_dir) if em_disk and em_disk.is_file() else None,
                 "tint_diffuse": True,
@@ -1064,7 +1158,8 @@ def _build_actor_spec(
             "parts": app_parts,
         })
 
-    raw_morphs = morphs_override if morphs_override is not None else (adata.get("body_morphs") or {})
+    base_morphs = adata.get("body_morphs") if isinstance(adata.get("body_morphs"), dict) else {}
+    raw_morphs = {**base_morphs, **morphs_override} if isinstance(morphs_override, dict) else base_morphs
     morphs = {str(k): float(v) for k, v in raw_morphs.items()} if isinstance(raw_morphs, dict) else {}
     pose_frame0 = _resolve_pose_frame0(pose, skel_def, oasis_routes, records_by_id, strict=pose_strict)
 
@@ -1421,6 +1516,84 @@ def render_form_inspection(
     else:
         raise ValueError(f"Record '{eid}' ({rtype}) has no inspectable 3D mesh geometry")
 
+    return _execute_blender_inspection(
+        target_label=eid,
+        job_payload=job_payload,
+        views=norm_views,
+        out_dir=target_out,
+        resolution=res_px,
+        run_dir=run_dir,
+    )
+
+
+def render_scratch_actor_inspection(
+    actor_rec: dict[str, Any],
+    vfs_overrides: dict[str, Path | str],
+    *,
+    pose: str | None = None,
+    morphs_override: dict[str, float] | None = None,
+    extra_apparel_recs: Sequence[dict[str, Any]] = (),
+    views: Sequence[str] = VALID_VIEWS,
+    out_dir: Path | None = None,
+    resolution: int = 768,
+) -> dict[str, Any]:
+    """Render an in-memory Actor record using scratch VFS overrides without mutating plugins."""
+    from oasis.routes import oasis as oasis_routes
+
+    norm_views = _normalize_views(views)
+    res_px = _validate_resolution(resolution)
+    eid = str(actor_rec.get("editor_id") or "scratch_actor")
+    target_out = Path(out_dir) if out_dir is not None else (SCRATCH_DIR / "inspection" / _slugify(eid))
+    run_dir = SCRATCH_DIR / "inspection" / f"_run_{uuid.uuid4().hex[:10]}"
+    stage_dir = run_dir / "stage"
+
+    norm_overrides: dict[str, Path] = {
+        str(k).replace("\\", "/").lstrip("/"): Path(v)
+        for k, v in (vfs_overrides or {}).items()
+    }
+
+    class _OverrideRoutes:
+        def _resolve_vfs_file(self, vpath: str | None) -> Path | None:
+            if not vpath:
+                return None
+            key = str(vpath).replace("\\", "/").lstrip("/")
+            if key in norm_overrides:
+                return norm_overrides[key]
+            return oasis_routes._resolve_vfs_file(vpath)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(oasis_routes, name)
+
+    payload = oasis_routes._read_opak_payload()
+    records_by_id = {
+        str(r.get("editor_id")): r
+        for r in (payload.get("records") or [])
+        if isinstance(r, dict) and r.get("editor_id") and not r.get("deleted")
+    }
+    records_by_id[eid] = actor_rec
+
+    extra_apparel_ids: list[str] = []
+    for app_rec in extra_apparel_recs or ():
+        if isinstance(app_rec, dict) and app_rec.get("editor_id"):
+            aeid = str(app_rec["editor_id"])
+            records_by_id[aeid] = app_rec
+            extra_apparel_ids.append(aeid)
+        elif isinstance(app_rec, str) and app_rec.strip():
+            extra_apparel_ids.append(app_rec.strip())
+
+    job_payload: dict[str, Any] = {
+        "kind": "actor",
+        "actor": _build_actor_spec(
+            actor_rec,
+            _OverrideRoutes(),
+            records_by_id,
+            stage_dir,
+            pose=pose,
+            pose_strict=bool(pose and str(pose).strip()),
+            extra_apparel=extra_apparel_ids,
+            morphs_override=morphs_override,
+        ),
+    }
     return _execute_blender_inspection(
         target_label=eid,
         job_payload=job_payload,

@@ -129,9 +129,9 @@ data:
   - ref_id: cushion_north
     base: sanctuary:item_plush_cushion
     position:
-    - -1.5
+    - -1.65
     - 0.12
-    - -3.55
+    - -3.95
     rotation_deg:
     - 0.0
     - 24.0
@@ -477,17 +477,15 @@ data:
     position:
     - 0.0
     - 0.0
-    - -3.65
+    - -3.82
     rotation_deg:
     - 0.0
     - 0.0
     - 0.0
-    scale: 0.95
+    scale: 1.0
     posture: standing
-    body_morphs:
-      Luscious: 0.42
-      Regular: 1.0
-    disabled: false
+    body_morphs: {}
+    disabled: true
     plane: 0
     is_roof: false
     state_open: false
@@ -503,14 +501,8 @@ data:
     - 0.0
     scale: 1.0
     posture: standing
-    body_morphs:
-      Heroic: 0.3
-      Large: 0.0
-      Muscular: 0.0
-      Regular: 0.0
-      Small: 1.0
-      Toned: 0.0
-    disabled: false
+    body_morphs: {}
+    disabled: true
     plane: 0
     is_roof: false
     state_open: false

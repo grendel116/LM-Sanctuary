@@ -1,11 +1,13 @@
-use crate::records::WaterPoolSpec;
+use crate::glb_mesh::{GlbMesh, GlbVertex};
+use crate::records::{ClothSimConfig, WaterPoolSpec};
 use crate::skeleton::{
-    mat4_from_quat_pos, mat4_mul, mat4_translation, quat_between_vectors, quat_conj,
-    quat_from_axis_angle, quat_from_mat4, quat_mul, quat_normalize, quat_rotate_vec3,
-    CompiledSkeleton, Mat4, Quat, SkeletonPose, MAX_BONES,
+    mat4_from_quat_pos, mat4_identity, mat4_inverse, mat4_mul, mat4_translation,
+    quat_between_vectors, quat_conj, quat_from_axis_angle, quat_from_mat4, quat_identity,
+    quat_mul, quat_normalize, quat_rotate_vec3, quat_slerp, CompiledSkeleton, Mat4, Quat,
+    SkeletonPose, MAX_BONES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const MAX_LIFT_MASS_KG: f32 = 22.0;
 
@@ -237,6 +239,10 @@ pub struct MeasuredActorRegions {
     pub glute_depth_to_width: f32,
     pub belly_score: f32,
     pub thigh_score: f32,
+    pub hip_half_width_m: f32,
+    pub hip_depth_front_m: f32,
+    pub hip_depth_back_m: f32,
+    pub thigh_radius_m: f32,
 }
 
 pub fn measure_morphed_actor_regions(
@@ -260,14 +266,26 @@ pub fn measure_morphed_actor_regions(
         (width, max_z.max(0.0), (-min_z).max(0.0) + depth * 0.0)
     };
     let (cw, c_front, c_back) = measure_band(1.19, 1.32, 0.165);
-    let (gw, g_front, g_back) = measure_band(0.83, 0.94, 0.195);
+    let (gw, g_front, g_back) = measure_band(0.76, 0.94, 0.21);
     let (_, b_front, _) = measure_band(0.95, 1.07, 0.16);
     let mut thigh_span = 0.0f32;
+    let mut thigh_l_min_x = f32::INFINITY;
+    let mut thigh_l_max_x = f32::NEG_INFINITY;
     for v in verts {
-        if v.pos[1] >= 0.68 && v.pos[1] <= 0.80 && v.pos[0] > 0.0 {
-            thigh_span = thigh_span.max((v.pos[0] - 0.095).abs());
+        if v.pos[1] >= 0.55 && v.pos[1] <= 0.78 && v.pos[0] > 0.005 && v.pos[0] < 0.24 {
+            thigh_span = thigh_span.max((v.pos[0] - 0.105).abs());
+            thigh_l_min_x = thigh_l_min_x.min(v.pos[0]);
+            thigh_l_max_x = thigh_l_max_x.max(v.pos[0]);
         }
     }
+    let hip_half_width_m = (gw * 0.5).clamp(0.145, 0.24);
+    let hip_depth_front_m = g_front.clamp(0.095, 0.22);
+    let hip_depth_back_m = g_back.clamp(0.080, 0.22);
+    let thigh_radius_m = if thigh_l_max_x > thigh_l_min_x {
+        ((thigh_l_max_x - thigh_l_min_x) * 0.5).clamp(0.075, 0.15)
+    } else {
+        thigh_span.clamp(0.075, 0.15)
+    };
     let chest_dtw = (c_front + c_back).max(0.02) / cw;
     let glute_dtw = (g_front + g_back).max(0.02) / gw;
     let chest_min = if female { 0.122 } else { 0.112 };
@@ -283,6 +301,10 @@ pub fn measure_morphed_actor_regions(
         glute_depth_to_width: glute_dtw,
         belly_score,
         thigh_score,
+        hip_half_width_m,
+        hip_depth_front_m,
+        hip_depth_back_m,
+        thigh_radius_m,
     }
 }
 
@@ -321,6 +343,44 @@ pub struct ClothLatticeSpec {
     pub gravity_y: f32,
     pub wet_gravity_y: f32,
     pub wind_gain: f32,
+    #[serde(default = "default_cloth_weft_compliance")]
+    pub weft_compliance: [f32; 3],
+    #[serde(default = "default_cloth_substeps")]
+    pub substeps: u32,
+}
+
+fn default_cloth_weft_compliance() -> [f32; 3] {
+    [0.25, 0.45, 0.70]
+}
+
+fn default_cloth_substeps() -> u32 {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HairChainSpec {
+    pub spring_stiffness: f32,
+    pub damping: f32,
+    pub wet_damping: f32,
+    pub gravity_y: f32,
+    pub wet_gravity_y: f32,
+    pub buoyancy_acc: f32,
+    pub wind_gain: f32,
+}
+
+impl Default for HairChainSpec {
+    fn default() -> Self {
+        Self {
+            spring_stiffness: 18.0,
+            damping: 0.91,
+            wet_damping: 0.80,
+            gravity_y: -9.2,
+            wet_gravity_y: -12.5,
+            buoyancy_acc: 10.5,
+            wind_gain: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -333,6 +393,8 @@ pub struct SoftbodyPresetsDef {
     pub anatomy_chain: AnatomyChainSpec,
     pub wings: WingChainSpec,
     pub cloth: ClothLatticeSpec,
+    #[serde(default)]
+    pub hair: HairChainSpec,
 }
 
 impl SoftbodyPresetsDef {
@@ -424,6 +486,31 @@ struct XpbdHairChain {
     prev_pos: Vec<[f32; 3]>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AttachmentSubRigState {
+    pub attach_socket: String,
+    pub mount_actor_mat: Mat4,
+    pub palette: Vec<Mat4>,
+    chains: Vec<XpbdHairChain>,
+    soft_nodes: BTreeMap<usize, SoftbodyNodeState>,
+    initialized: bool,
+    prev_mount_world: Mat4,
+    has_prev_mount: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ShaderJiggleState {
+    prev_chest_world: [f32; 3],
+    prev_chest_vel: [f32; 3],
+    chest_off_local: [f32; 3],
+    chest_vel_local: [f32; 3],
+    prev_pelvis_world: [f32; 3],
+    prev_pelvis_vel: [f32; 3],
+    pelvis_off_local: [f32; 3],
+    pelvis_vel_local: [f32; 3],
+    initialized: bool,
+}
+
 const HAIR_CHAIN_BONES: [&[&str]; 5] = [
     &["HairFront.L.1", "HairFront.L.2", "HairFront.L.3"],
     &["HairFront.R.1", "HairFront.R.2", "HairFront.R.3"],
@@ -436,12 +523,6 @@ const ANATOMY_CHAIN_BONES: [&str; 3] = ["Anatomy.1", "Anatomy.2", "Anatomy.3"];
 const WING_CHAIN_BONES: [(&str, [&str; 2]); 2] = [
     ("WingRoot.L", ["WingMid.L", "WingTip.L"]),
     ("WingRoot.R", ["WingMid.R", "WingTip.R"]),
-];
-const CLOTH_QUAD_BONES: [[&str; 3]; 4] = [
-    ["ClothFront.L.1", "ClothFront.L.2", "ClothFront.L.3"],
-    ["ClothFront.R.1", "ClothFront.R.2", "ClothFront.R.3"],
-    ["ClothBack.R.1", "ClothBack.R.2", "ClothBack.R.3"],
-    ["ClothBack.L.1", "ClothBack.L.2", "ClothBack.L.3"],
 ];
 
 #[derive(Debug, Clone)]
@@ -467,9 +548,899 @@ pub struct ActorPhysicsInstance {
     anatomy_initialized: bool,
     wing_chains: [XpbdHairChain; 2],
     wing_initialized: bool,
-    cloth_grid: [[[f32; 3]; 4]; 4],
-    cloth_prev: [[[f32; 3]; 4]; 4],
-    cloth_initialized: bool,
+    pub cloth_surfaces: BTreeMap<String, XpbdClothSurface>,
+    pub attachment_states: BTreeMap<String, AttachmentSubRigState>,
+    shader_jiggle: ShaderJiggleState,
+    pub shader_jiggle_debug: ([f32; 3], [f32; 3]),
+}
+
+#[derive(Debug, Clone)]
+pub struct XpbdClothSurface {
+    pub morph_key: String,
+    attach_socket: Option<String>,
+    sim_count: usize,
+    orig_vert_count: usize,
+    sim_pos: Vec<[f32; 3]>,
+    sim_prev: Vec<[f32; 3]>,
+    sim_rest_pos: Vec<[f32; 3]>,
+    sim_inv_mass: Vec<f32>,
+    anchor_idx: Vec<usize>,
+    anchor_rest_dist: Vec<f32>,
+    sim_joints: Vec<[u16; 4]>,
+    sim_weights: Vec<[f32; 4]>,
+    sim_normals: Vec<[f32; 3]>,
+    orig_to_sim: Vec<usize>,
+    sim_tris: Vec<[usize; 3]>,
+    rim_edges: Vec<[usize; 2]>,
+    structural_edges: Vec<(usize, usize, f32)>,
+    shear_edges: Vec<(usize, usize, f32)>,
+    bend_edges: Vec<(usize, usize, f32)>,
+    sim_adj_norm: Vec<[f32; 3]>,
+    config: ClothSimConfig,
+    prev_actor_pos: [f32; 3],
+    prev_actor_yaw_deg: f32,
+    prev_actor_vel: [f32; 3],
+    initialized: bool,
+    pub cpu_vertices: Vec<GlbVertex>,
+    pub indices: Vec<u32>,
+}
+
+impl XpbdClothSurface {
+    pub fn new(
+        morphed_mesh: &GlbMesh,
+        skel: &CompiledSkeleton,
+        config: &ClothSimConfig,
+        morph_key: String,
+    ) -> Self {
+        let orig_vert_count = morphed_mesh.vertices.len();
+        let mut sim_map: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(orig_vert_count);
+        let mut orig_to_sim = Vec::with_capacity(orig_vert_count);
+        let mut sim_rest_pos = Vec::new();
+        let mut sim_joints = Vec::new();
+        let mut sim_weights = Vec::new();
+
+        for v in &morphed_mesh.vertices {
+            let key = (
+                (v.pos[0] * 10000.0).round() as i32,
+                (v.pos[1] * 10000.0).round() as i32,
+                (v.pos[2] * 10000.0).round() as i32,
+            );
+            let si = match sim_map.get(&key).copied() {
+                Some(idx) => idx,
+                None => {
+                    let idx = sim_rest_pos.len();
+                    sim_map.insert(key, idx);
+                    sim_rest_pos.push(v.pos);
+                    sim_joints.push(v.joints);
+                    sim_weights.push(v.weights);
+                    idx
+                }
+            };
+            orig_to_sim.push(si);
+        }
+        let sim_count = sim_rest_pos.len();
+        let max_y = sim_rest_pos
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        let anchor_bones: [Option<usize>; 4] = [
+            skel.bone_index("Pelvis"),
+            skel.bone_index("Spine0"),
+            skel.bone_index("Spine1"),
+            skel.bone_index("Chest"),
+        ];
+        let mut sim_inv_mass = vec![1.0f32; sim_count];
+        if let Some(mask) = morphed_mesh.cloth_pin_mask.as_ref().filter(|m| m.len() == orig_vert_count) {
+            for (oi, &is_pinned) in mask.iter().enumerate() {
+                if is_pinned {
+                    sim_inv_mass[orig_to_sim[oi]] = 0.0;
+                }
+            }
+        } else {
+            for i in 0..sim_count {
+                let y = sim_rest_pos[i][1];
+                let pinned = match config.pin_mode.as_str() {
+                    "bone_weight" => {
+                        let mut anchor_w = 0.0f32;
+                        for k in 0..4 {
+                            let ji = sim_joints[i][k] as usize;
+                            if anchor_bones.iter().any(|b| *b == Some(ji)) {
+                                anchor_w += sim_weights[i][k];
+                            }
+                        }
+                        anchor_w >= config.pin_threshold
+                    }
+                    "top_ring" => y >= max_y - config.pin_threshold.max(0.012),
+                    _ => y >= config.pin_threshold,
+                };
+                if pinned {
+                    sim_inv_mass[i] = 0.0;
+                }
+            }
+        }
+
+        // Nearest pinned waist anchor + rest distance per sim vertex (prevents rubbery taffy-stretching)
+        let mut anchor_idx = Vec::with_capacity(sim_count);
+        let mut anchor_rest_dist = Vec::with_capacity(sim_count);
+        for i in 0..sim_count {
+            if sim_inv_mass[i] <= 0.0 {
+                anchor_idx.push(i);
+                anchor_rest_dist.push(0.0);
+                continue;
+            }
+            let mut best_a = i;
+            let mut best_d = f32::INFINITY;
+            for j in 0..sim_count {
+                if sim_inv_mass[j] <= 0.0 {
+                    let d = len3(sub3(sim_rest_pos[i], sim_rest_pos[j]));
+                    if d < best_d {
+                        best_d = d;
+                        best_a = j;
+                    }
+                }
+            }
+            anchor_idx.push(best_a);
+            anchor_rest_dist.push(if best_d.is_finite() { best_d } else { 0.0 });
+        }
+
+        // Collect unique triangles in simulation-vertex space + track original-vertex boundary half-edges
+        let mut sim_tris = Vec::with_capacity(morphed_mesh.indices.len() / 3);
+        let mut tri_edge_map: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        let mut orig_edge_pairs: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
+
+        for tri in morphed_mesh.indices.chunks_exact(3) {
+            let i0 = tri[0] as usize;
+            let i1 = tri[1] as usize;
+            let i2 = tri[2] as usize;
+            if i0 >= orig_vert_count || i1 >= orig_vert_count || i2 >= orig_vert_count {
+                continue;
+            }
+            let s0 = orig_to_sim[i0];
+            let s1 = orig_to_sim[i1];
+            let s2 = orig_to_sim[i2];
+            if s0 == s1 || s1 == s2 || s2 == s0 {
+                continue;
+            }
+            sim_tris.push([s0, s1, s2]);
+            for &(sa, sb, sc, oa, ob) in &[
+                (s0, s1, s2, i0, i1),
+                (s1, s2, s0, i1, i2),
+                (s2, s0, s1, i2, i0),
+            ] {
+                let ek = (sa.min(sb), sa.max(sb));
+                tri_edge_map.entry(ek).or_default().push(sc);
+                orig_edge_pairs.entry(ek).or_default().push((oa, ob));
+            }
+        }
+
+        let mut structural_edges = Vec::new();
+        let mut shear_edges = Vec::new();
+        let mut bend_edges = Vec::new();
+        let mut existing_edges: HashSet<(usize, usize)> = HashSet::new();
+        let mut rim_edges = Vec::new();
+
+        for (&(a, b), opps) in &tri_edge_map {
+            let d = len3(sub3(sim_rest_pos[a], sim_rest_pos[b]));
+            if d <= 1e-5 {
+                continue;
+            }
+            existing_edges.insert((a, b));
+            if opps.len() == 1 {
+                if let Some(pairs) = orig_edge_pairs.get(&(a, b)) {
+                    for &(oa, ob) in pairs {
+                        rim_edges.push([oa, ob]);
+                    }
+                }
+            }
+            // Detect quad-split diagonal shear edges via right-angle check at opposite vertices
+            let is_shear = opps.len() == 2 && {
+                let c = opps[0];
+                let d_v = opps[1];
+                let dot_c = dot3(
+                    norm3(sub3(sim_rest_pos[a], sim_rest_pos[c])),
+                    norm3(sub3(sim_rest_pos[b], sim_rest_pos[c])),
+                )
+                .abs();
+                let dot_d = dot3(
+                    norm3(sub3(sim_rest_pos[a], sim_rest_pos[d_v])),
+                    norm3(sub3(sim_rest_pos[b], sim_rest_pos[d_v])),
+                )
+                .abs();
+                dot_c < 0.35 && dot_d < 0.35
+            };
+            if is_shear {
+                shear_edges.push((a, b, d));
+            } else {
+                structural_edges.push((a, b, d));
+            }
+        }
+
+        for (&(a, b), opps) in &tri_edge_map {
+            if opps.len() == 2 {
+                let c = opps[0];
+                let d_v = opps[1];
+                if c != d_v {
+                    let bk = (c.min(d_v), c.max(d_v));
+                    if !existing_edges.contains(&bk) {
+                        let d = len3(sub3(sim_rest_pos[bk.0], sim_rest_pos[bk.1]));
+                        if d > 1e-5 {
+                            existing_edges.insert(bk);
+                            let dot_ab_cd = dot3(
+                                norm3(sub3(sim_rest_pos[b], sim_rest_pos[a])),
+                                norm3(sub3(sim_rest_pos[d_v], sim_rest_pos[c])),
+                            )
+                            .abs();
+                            if dot_ab_cd < 0.45 && shear_edges.iter().any(|&(sa, sb, _)| sa == a && sb == b) {
+                                shear_edges.push((bk.0, bk.1, d));
+                            } else {
+                                bend_edges.push((bk.0, bk.1, d));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Thick pre-solidified ribbons (thickness_m <= 1e-5): add opposing-normal cross-ties
+        // within 1.0 cm so front/back ribbon walls maintain crisp thickness without separation.
+        if config.thickness_m <= 1e-5 && !sim_tris.is_empty() {
+            let mut rest_n = vec![[0.0f32; 3]; sim_count];
+            for &[s0, s1, s2] in &sim_tris {
+                let fn_raw = cross3(
+                    sub3(sim_rest_pos[s1], sim_rest_pos[s0]),
+                    sub3(sim_rest_pos[s2], sim_rest_pos[s0]),
+                );
+                rest_n[s0] = add3(rest_n[s0], fn_raw);
+                rest_n[s1] = add3(rest_n[s1], fn_raw);
+                rest_n[s2] = add3(rest_n[s2], fn_raw);
+            }
+            for n in &mut rest_n {
+                *n = norm3(*n);
+            }
+            for i in 0..sim_count {
+                let mut best_j = None;
+                let mut best_d = 0.010f32;
+                for j in 0..sim_count {
+                    if i == j {
+                        continue;
+                    }
+                    if dot3(rest_n[i], rest_n[j]) >= -0.5 {
+                        continue;
+                    }
+                    let d = len3(sub3(sim_rest_pos[i], sim_rest_pos[j]));
+                    if d > 1e-4 && d < best_d {
+                        best_d = d;
+                        best_j = Some(j);
+                    }
+                }
+                if let Some(j) = best_j {
+                    let ek = (i.min(j), i.max(j));
+                    if existing_edges.insert(ek) {
+                        structural_edges.push((ek.0, ek.1, best_d));
+                    }
+                }
+            }
+        }
+
+        // Pre-allocate outer/inner + perimeter rim buffers for zero-alloc simulation updates
+        let two_sided = config.thickness_m > 1e-5 && !morphed_mesh.indices.is_empty();
+        let total_verts = if two_sided {
+            orig_vert_count * 2 + rim_edges.len() * 4
+        } else {
+            orig_vert_count
+        };
+        let mut cpu_vertices = Vec::with_capacity(total_verts);
+        cpu_vertices.extend_from_slice(&morphed_mesh.vertices);
+        let mut indices = morphed_mesh.indices.clone();
+
+        if two_sided {
+            for v in &morphed_mesh.vertices {
+                let mut inner = *v;
+                inner.norm = [-v.norm[0], -v.norm[1], -v.norm[2]];
+                inner.tangent[3] = -v.tangent[3];
+                cpu_vertices.push(inner);
+            }
+            for tri in morphed_mesh.indices.chunks_exact(3) {
+                let o = orig_vert_count as u32;
+                indices.extend_from_slice(&[tri[0] + o, tri[2] + o, tri[1] + o]);
+            }
+            for &[oa, ob] in &rim_edges {
+                let base = cpu_vertices.len() as u32;
+                let va = morphed_mesh.vertices[oa];
+                let vb = morphed_mesh.vertices[ob];
+                cpu_vertices.push(va);
+                cpu_vertices.push(vb);
+                cpu_vertices.push(vb);
+                cpu_vertices.push(va);
+                indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+            }
+        }
+
+        Self {
+            morph_key,
+            attach_socket: morphed_mesh.attach_socket.clone(),
+            sim_count,
+            orig_vert_count,
+            sim_pos: sim_rest_pos.clone(),
+            sim_prev: sim_rest_pos.clone(),
+            sim_rest_pos,
+            sim_inv_mass,
+            anchor_idx,
+            anchor_rest_dist,
+            sim_joints,
+            sim_weights,
+            sim_normals: vec![[0.0, 0.0, 1.0]; sim_count],
+            orig_to_sim,
+            sim_tris,
+            rim_edges,
+            structural_edges,
+            shear_edges,
+            bend_edges,
+            sim_adj_norm: vec![[0.0; 3]; sim_count],
+            config: config.clone(),
+            prev_actor_pos: [0.0; 3],
+            prev_actor_yaw_deg: 0.0,
+            prev_actor_vel: [0.0; 3],
+            initialized: false,
+            cpu_vertices,
+            indices,
+        }
+    }
+
+    pub fn pinned_and_free_counts(&self) -> (usize, usize) {
+        let pinned = self.sim_inv_mass.iter().filter(|&&w| w <= 0.0).count();
+        (pinned, self.sim_count.saturating_sub(pinned))
+    }
+
+    #[inline]
+    fn skin_point(rest_pos: [f32; 3], joints: [u16; 4], weights: [f32; 4], palette: &[Mat4; MAX_BONES]) -> [f32; 3] {
+        let mut out = [0.0f32; 3];
+        let mut w_sum = 0.0f32;
+        for k in 0..4 {
+            let w = weights[k];
+            if w <= 1e-6 {
+                continue;
+            }
+            let ji = joints[k] as usize;
+            if ji < MAX_BONES {
+                let tp = transform_point(&palette[ji], rest_pos);
+                out[0] += tp[0] * w;
+                out[1] += tp[1] * w;
+                out[2] += tp[2] * w;
+                w_sum += w;
+            }
+        }
+        if w_sum > 1e-4 && (w_sum - 1.0).abs() > 1e-3 {
+            let inv = 1.0 / w_sum;
+            out[0] *= inv;
+            out[1] *= inv;
+            out[2] *= inv;
+        } else if w_sum <= 1e-4 {
+            return rest_pos;
+        }
+        out
+    }
+
+    pub fn step(
+        &mut self,
+        skel: &CompiledSkeleton,
+        world_mats: &[Mat4; MAX_BONES],
+        palette: &[Mat4; MAX_BONES],
+        measured: Option<MeasuredActorRegions>,
+        actor_pos: [f32; 3],
+        actor_yaw_deg: f32,
+        actor_scale: f32,
+        wind_world: [f32; 3],
+        seat_y: Option<f32>,
+        wetness: f32,
+        in_water: bool,
+        dt: f32,
+    ) {
+        if self.sim_count == 0 {
+            return;
+        }
+        let dt_clamped = dt.clamp(0.001, 0.035);
+        let scale = actor_scale.max(0.05);
+
+        let delta_pos = sub3(actor_pos, self.prev_actor_pos);
+        let mut delta_yaw_deg = (actor_yaw_deg - self.prev_actor_yaw_deg) % 360.0;
+        if delta_yaw_deg > 180.0 {
+            delta_yaw_deg -= 360.0;
+        } else if delta_yaw_deg < -180.0 {
+            delta_yaw_deg += 360.0;
+        }
+        let d_world = len3(delta_pos);
+        let d_yaw = delta_yaw_deg.abs();
+        let wvs = self.config.world_velocity_scale.clamp(0.0, 1.0);
+        let socket_mat_actor = self
+            .attach_socket
+            .as_deref()
+            .and_then(|sock| skel.socket_world_matrix(world_mats, sock));
+        let eval_rest_actor = |i: usize| -> [f32; 3] {
+            if let Some(sm) = socket_mat_actor.as_ref() {
+                transform_point(sm, self.sim_rest_pos[i])
+            } else {
+                Self::skin_point(self.sim_rest_pos[i], self.sim_joints[i], self.sim_weights[i], palette)
+            }
+        };
+        let snapped = !self.initialized || d_world > 0.5 || d_yaw > 45.0;
+        let (cur_vel, inertial_acc) = if snapped {
+            for i in 0..self.sim_count {
+                let p_actor = eval_rest_actor(i);
+                let p_world = actor_to_world(actor_pos, actor_yaw_deg, scale, p_actor);
+                self.sim_pos[i] = p_world;
+                self.sim_prev[i] = p_world;
+            }
+            self.initialized = true;
+            self.prev_actor_vel = [0.0; 3];
+            ([0.0; 3], [0.0; 3])
+        } else {
+            let cv = mul3(delta_pos, 1.0 / dt_clamped);
+            let mut acc = mul3(sub3(cv, self.prev_actor_vel), -wvs / dt_clamped);
+            let alen = len3(acc);
+            if alen > 25.0 {
+                acc = mul3(acc, 25.0 / alen);
+            }
+            self.prev_actor_vel = cv;
+            (cv, acc)
+        };
+        let frame_pivot = self.prev_actor_pos;
+        self.prev_actor_pos = actor_pos;
+        self.prev_actor_yaw_deg = actor_yaw_deg;
+
+        // Build morphed analytical colliders directly in WORLD SPACE
+        let bone_world = |name: &str, off: [f32; 3]| -> Option<[f32; 3]> {
+            let bi = skel.bone_index(name)?;
+            Some(actor_to_world(
+                actor_pos,
+                actor_yaw_deg,
+                scale,
+                transform_point(&world_mats[bi], off),
+            ))
+        };
+
+        let use_pelvis = self.config.collider_groups.iter().any(|g| g == "pelvis");
+        let use_thighs = self.config.collider_groups.iter().any(|g| g == "thighs");
+        let use_calves = self.config.collider_groups.iter().any(|g| g == "calves");
+        let use_torso = self.config.collider_groups.iter().any(|g| g == "torso");
+        let use_head = self.config.collider_groups.iter().any(|g| g == "head");
+        let use_neck = self.config.collider_groups.iter().any(|g| g == "neck");
+        let use_chest = self.config.collider_groups.iter().any(|g| g == "chest");
+        let use_arms = self.config.collider_groups.iter().any(|g| g == "arms");
+
+        let hip_hw = measured.map(|m| m.hip_half_width_m).filter(|v| *v > 0.05).unwrap_or(0.1614);
+        let hip_front = measured.map(|m| m.hip_depth_front_m).filter(|v| *v > 0.04).unwrap_or(0.1226);
+        let hip_back = measured.map(|m| m.hip_depth_back_m).filter(|v| *v > 0.04).unwrap_or(0.080);
+        let th_r = measured.map(|m| m.thigh_radius_m).filter(|v| *v > 0.04).unwrap_or(0.0705);
+
+        let actor_yaw_q = quat_from_axis_angle([0.0, 1.0, 0.0], actor_yaw_deg.to_radians());
+        let orient_world = |bone_name: &str| -> ([f32; 4], [f32; 4]) {
+            let rw = skel
+                .bone_index(bone_name)
+                .map(|bi| quat_normalize(quat_mul(actor_yaw_q, quat_normalize(quat_from_mat4(&world_mats[bi])))))
+                .unwrap_or(actor_yaw_q);
+            (rw, quat_conj(rw))
+        };
+
+        // Pelvis ellipsoid axes & world-oriented center
+        let pelv_center = bone_world("Pelvis", [0.0, -0.005, (hip_front - hip_back) * 0.5])
+            .unwrap_or([actor_pos[0], actor_pos[1] + 0.93 * scale, actor_pos[2] + 0.02 * scale]);
+        let (pelv_rot_world, pelv_inv_rot_world) = orient_world("Pelvis");
+        let pelv_axes = [
+            (hip_hw + 0.011) * scale,
+            0.120 * scale,
+            ((hip_front + hip_back) * 0.5 + 0.013).max(0.100) * scale,
+        ];
+
+        // Flesh-centered left/right glute-hip + thigh capsules in world space (accounting for quad Z bulge + cloth thickness)
+        let thigh_ra = (th_r.max(0.070) + 0.016) * scale;
+        let thigh_rb = ((th_r * 0.80).max(0.056) + 0.012) * scale;
+        let th_l_a = bone_world("Thigh.L", [-0.012, -0.02, 0.036]);
+        let th_l_b = bone_world("Calf.L", [-0.008, 0.02, 0.022]);
+        let th_r_a = bone_world("Thigh.R", [0.012, -0.02, 0.036]);
+        let th_r_b = bone_world("Calf.R", [0.008, 0.02, 0.022]);
+        let glute_l = bone_world("Pelvis", [hip_hw * 0.52, -0.055, -0.020]);
+        let glute_r = bone_world("Pelvis", [-hip_hw * 0.52, -0.055, -0.020]);
+        let glute_r_rad = (th_r * 0.88).max(0.066) * scale;
+
+        let calf_l_a = bone_world("Calf.L", [0.0, -0.02, -0.004]);
+        let calf_l_b = bone_world("Foot.L", [0.0, 0.04, 0.0]);
+        let calf_r_a = bone_world("Calf.R", [0.0, -0.02, -0.004]);
+        let calf_r_b = bone_world("Foot.R", [0.0, 0.04, 0.0]);
+
+        let spine_a = bone_world("Pelvis", [0.0, 0.05, 0.0]);
+        let spine_b = bone_world("Chest", [0.0, 0.06, -0.01]);
+
+        let head_center = bone_world("Head", [0.0, 0.068, 0.006]);
+        let (head_rot_world, head_inv_rot_world) = orient_world("Head");
+        let head_axes = [0.078 * scale, 0.094 * scale, 0.100 * scale];
+        let jaw_a = bone_world("Head", [0.0, 0.025, 0.025]);
+        let jaw_b = bone_world("Head", [0.0, -0.042, 0.048]);
+        let neck_a = bone_world("Neck", [0.0, -0.015, 0.0]);
+        let neck_b = bone_world("Head", [0.0, 0.008, 0.004]);
+        let chest_center = bone_world("Chest", [0.0, 0.145, 0.008]);
+        let (chest_rot_world, chest_inv_rot_world) = orient_world("Chest");
+        let chest_axes = [0.152 * scale, 0.145 * scale, 0.108 * scale];
+        let clav_l_a = bone_world("Neck", [0.030, -0.045, 0.0]);
+        let clav_l_b = bone_world("UpperArm.L", [0.0, 0.005, 0.0]);
+        let clav_r_a = bone_world("Neck", [-0.030, -0.045, 0.0]);
+        let clav_r_b = bone_world("UpperArm.R", [0.0, 0.005, 0.0]);
+        let arm_l_a = bone_world("UpperArm.L", [0.0, 0.0, 0.0]);
+        let arm_l_b = bone_world("Forearm.L", [0.0, 0.0, 0.0]);
+        let arm_r_a = bone_world("UpperArm.R", [0.0, 0.0, 0.0]);
+        let arm_r_b = bone_world("Forearm.R", [0.0, 0.0, 0.0]);
+
+        let grav_scale = if in_water { 0.08 } else { 1.0 + wetness.clamp(0.0, 1.0) * 0.35 };
+        let grav_world = [0.0, -9.81 * grav_scale, 0.0];
+        let drag = (if in_water { 0.78 } else { self.config.damping }).clamp(0.55, 0.99);
+
+        let substeps: usize = 7;
+        let sub_dt = dt_clamped / substeps as f32;
+        let sub_dt2 = sub_dt * sub_dt;
+        let inv_dt2 = 1.0 / sub_dt2;
+        let alpha_struct = self.config.structural_compliance.max(0.0) * inv_dt2;
+        let alpha_shear = self.config.shear_compliance.max(0.0) * inv_dt2;
+        let alpha_bend = self.config.bend_compliance.max(0.0) * inv_dt2;
+        let seat_world_min = seat_y.map(|sy_w| sy_w + 0.006 * scale);
+        let floor_world_min = actor_pos[1] + 0.006 * scale;
+        let step_t = if snapped { [0.0; 3] } else { mul3(delta_pos, 1.0 / substeps as f32) };
+        let step_yaw_rad = if snapped { 0.0 } else { delta_yaw_deg.to_radians() / substeps as f32 };
+        let (sy_s, cy_s) = step_yaw_rad.sin_cos();
+
+        let push_capsule = |p: &mut [f32; 3], a: [f32; 3], b: [f32; 3], ra: f32, rb: f32| {
+            let ab = sub3(b, a);
+            let ab2 = dot3(ab, ab);
+            let t = if ab2 > 1e-6 {
+                (dot3(sub3(*p, a), ab) / ab2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let closest = add3(a, mul3(ab, t));
+            let rad = ra + (rb - ra) * t;
+            let dvec = sub3(*p, closest);
+            let d = len3(dvec);
+            if d < rad {
+                let n = if d > 1e-5 { [dvec[0] / d, dvec[1] / d, dvec[2] / d] } else { [0.0, 0.0, 1.0] };
+                *p = add3(closest, mul3(n, rad));
+            }
+        };
+
+        let push_ellipsoid = |p: &mut [f32; 3], center: [f32; 3], inv_rot: [f32; 4], rot: [f32; 4], axes: [f32; 3]| -> bool {
+            let loc = quat_rotate_vec3(inv_rot, sub3(*p, center));
+            let qx = loc[0] / axes[0].max(1e-4);
+            let qy = loc[1] / axes[1].max(1e-4);
+            let qz = loc[2] / axes[2].max(1e-4);
+            let q2 = qx * qx + qy * qy + qz * qz;
+            if q2 < 1.0 && q2 > 1e-8 {
+                let q = q2.sqrt();
+                let surf_loc = [loc[0] / q, loc[1] / q, loc[2] / q];
+                *p = add3(center, quat_rotate_vec3(rot, surf_loc));
+                return true;
+            }
+            false
+        };
+
+        for sub in 0..substeps {
+            // Advance actor-carried frame smoothly per substep so pinned anchors and free particles
+            // move cleanly together without crack-the-whip spikes, while world_velocity_scale drives
+            // inertial lag and gentle running air drag.
+            let sub_pivot = add3(frame_pivot, mul3(step_t, sub as f32));
+            let carry_step = |pt: [f32; 3]| -> [f32; 3] {
+                let rx = pt[0] - sub_pivot[0];
+                let ry = pt[1] - sub_pivot[1];
+                let rz = pt[2] - sub_pivot[2];
+                let rot_x = rx * cy_s + rz * sy_s;
+                let rot_z = -rx * sy_s + rz * cy_s;
+                [sub_pivot[0] + rot_x + step_t[0], sub_pivot[1] + ry + step_t[1], sub_pivot[2] + rot_z + step_t[2]]
+            };
+            let sub_frac = (sub + 1) as f32 / substeps as f32;
+
+            // 1. Pinned anchors interpolated per substep + Verlet integration for free vertices
+            for i in 0..self.sim_count {
+                if self.sim_inv_mass[i] <= 0.0 {
+                    let p_actor = eval_rest_actor(i);
+                    let p_target = actor_to_world(actor_pos, actor_yaw_deg, scale, p_actor);
+                    let p_carried = carry_step(self.sim_pos[i]);
+                    let rem = 1.0 / ((substeps - sub) as f32).max(1.0);
+                    let p_world = if snapped {
+                        p_target
+                    } else {
+                        let _ = sub_frac;
+                        add3(p_carried, mul3(sub3(p_target, p_carried), rem))
+                    };
+                    self.sim_pos[i] = p_world;
+                    self.sim_prev[i] = p_world;
+                    continue;
+                }
+                if !snapped {
+                    self.sim_pos[i] = carry_step(self.sim_pos[i]);
+                    self.sim_prev[i] = carry_step(self.sim_prev[i]);
+                }
+                let p = self.sim_pos[i];
+                let mut v = sub3(p, self.sim_prev[i]);
+                let vel_mps = mul3(v, 1.0 / sub_dt);
+                let rel_vel = add3(vel_mps, mul3(cur_vel, wvs));
+                let aero = mul3(sub3(wind_world, rel_vel), 1.15 * sub_dt2);
+                let ext = add3(mul3(add3(grav_world, inertial_acc), sub_dt2), aero);
+                v = add3(mul3(v, drag.powf(1.0 / substeps as f32)), ext);
+                let max_step = 0.015 * scale;
+                let vl = len3(v);
+                if vl > max_step {
+                    v = mul3(v, max_step / vl);
+                }
+                self.sim_prev[i] = p;
+                self.sim_pos[i] = add3(p, v);
+            }
+
+            // 2. XPBD distance constraints (3 Gauss-Seidel passes)
+            for _iter in 0..3 {
+                for &(a, b, rest_len) in &self.structural_edges {
+                    let wa = self.sim_inv_mass[a];
+                    let wb = self.sim_inv_mass[b];
+                    let w_sum = wa + wb;
+                    if w_sum <= 1e-6 {
+                        continue;
+                    }
+                    let diff = sub3(self.sim_pos[a], self.sim_pos[b]);
+                    let d = len3(diff);
+                    if d <= 1e-6 {
+                        continue;
+                    }
+                    let lambda = (d - rest_len * scale) / (d * (w_sum + alpha_struct));
+                    if wa > 0.0 {
+                        self.sim_pos[a] = sub3(self.sim_pos[a], mul3(diff, wa * lambda));
+                    }
+                    if wb > 0.0 {
+                        self.sim_pos[b] = add3(self.sim_pos[b], mul3(diff, wb * lambda));
+                    }
+                }
+                for &(a, b, rest_len) in &self.shear_edges {
+                    let wa = self.sim_inv_mass[a];
+                    let wb = self.sim_inv_mass[b];
+                    let w_sum = wa + wb;
+                    if w_sum <= 1e-6 {
+                        continue;
+                    }
+                    let diff = sub3(self.sim_pos[a], self.sim_pos[b]);
+                    let d = len3(diff);
+                    if d <= 1e-6 {
+                        continue;
+                    }
+                    let lambda = (d - rest_len * scale) / (d * (w_sum + alpha_shear));
+                    if wa > 0.0 {
+                        self.sim_pos[a] = sub3(self.sim_pos[a], mul3(diff, wa * lambda));
+                    }
+                    if wb > 0.0 {
+                        self.sim_pos[b] = add3(self.sim_pos[b], mul3(diff, wb * lambda));
+                    }
+                }
+                for &(a, b, rest_len) in &self.bend_edges {
+                    let wa = self.sim_inv_mass[a];
+                    let wb = self.sim_inv_mass[b];
+                    let w_sum = wa + wb;
+                    if w_sum <= 1e-6 {
+                        continue;
+                    }
+                    let diff = sub3(self.sim_pos[a], self.sim_pos[b]);
+                    let d = len3(diff);
+                    if d <= 1e-6 {
+                        continue;
+                    }
+                    let lambda = (d - rest_len * scale) / (d * (w_sum + alpha_bend));
+                    if wa > 0.0 {
+                        self.sim_pos[a] = sub3(self.sim_pos[a], mul3(diff, wa * lambda));
+                    }
+                    if wb > 0.0 {
+                        self.sim_pos[b] = add3(self.sim_pos[b], mul3(diff, wb * lambda));
+                    }
+                }
+            }
+
+            // Soft tether clamp (<= 1.12x rest distance from nearest pinned waist anchor) without velocity spike
+            for i in 0..self.sim_count {
+                if self.sim_inv_mass[i] <= 0.0 {
+                    continue;
+                }
+                let ai = self.anchor_idx[i];
+                if ai < self.sim_count {
+                    let max_d = (self.anchor_rest_dist[i] * scale * 1.12).max(0.02 * scale);
+                    let diff = sub3(self.sim_pos[i], self.sim_pos[ai]);
+                    let d = len3(diff);
+                    if d > max_d && d > 1e-6 {
+                        self.sim_pos[i] = add3(self.sim_pos[ai], mul3(diff, max_d / d));
+                    }
+                }
+            }
+
+            // 3. Final analytical world-space body collision projection + zero normal bounce & post-substep velocity cap
+            let max_post_disp = 1.8 * scale * sub_dt;
+            for i in 0..self.sim_count {
+                if self.sim_inv_mass[i] <= 0.0 {
+                    continue;
+                }
+                let p_pre_col = self.sim_pos[i];
+                let mut p = p_pre_col;
+                let prev = self.sim_prev[i];
+                let mut collided = false;
+
+                if use_thighs {
+                    if let (Some(a), Some(b)) = (th_l_a, th_l_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, thigh_ra, thigh_rb);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                    if let (Some(a), Some(b)) = (th_r_a, th_r_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, thigh_ra, thigh_rb);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                }
+                if use_pelvis {
+                    if let (Some(gl), Some(ta)) = (glute_l, th_l_a) {
+                        let before = p;
+                        push_capsule(&mut p, gl, ta, glute_r_rad, thigh_ra);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                    if let (Some(gr), Some(ta)) = (glute_r, th_r_a) {
+                        let before = p;
+                        push_capsule(&mut p, gr, ta, glute_r_rad, thigh_ra);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                    if push_ellipsoid(&mut p, pelv_center, pelv_inv_rot_world, pelv_rot_world, pelv_axes) {
+                        collided = true;
+                    }
+                }
+                if use_calves {
+                    if let (Some(a), Some(b)) = (calf_l_a, calf_l_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, 0.056 * scale, 0.040 * scale);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                    if let (Some(a), Some(b)) = (calf_r_a, calf_r_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, 0.056 * scale, 0.040 * scale);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                }
+                if use_torso {
+                    if let (Some(a), Some(b)) = (spine_a, spine_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, 0.145 * scale, 0.165 * scale);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                }
+                if use_head {
+                    if let Some(hc) = head_center {
+                        if push_ellipsoid(&mut p, hc, head_inv_rot_world, head_rot_world, head_axes) {
+                            collided = true;
+                        }
+                    }
+                    if let (Some(a), Some(b)) = (jaw_a, jaw_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, 0.064 * scale, 0.052 * scale);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                }
+                if use_neck {
+                    if let (Some(a), Some(b)) = (neck_a, neck_b) {
+                        let before = p;
+                        push_capsule(&mut p, a, b, 0.055 * scale, 0.050 * scale);
+                        if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                    }
+                }
+                if use_chest {
+                    if let Some(cc) = chest_center {
+                        if push_ellipsoid(&mut p, cc, chest_inv_rot_world, chest_rot_world, chest_axes) {
+                            collided = true;
+                        }
+                    }
+                    for (ca, cb) in [(clav_l_a, clav_l_b), (clav_r_a, clav_r_b)] {
+                        if let (Some(a), Some(b)) = (ca, cb) {
+                            let before = p;
+                            push_capsule(&mut p, a, b, 0.054 * scale, 0.058 * scale);
+                            if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                        }
+                    }
+                }
+                if use_arms {
+                    for (aa, ab) in [(arm_l_a, arm_l_b), (arm_r_a, arm_r_b)] {
+                        if let (Some(a), Some(b)) = (aa, ab) {
+                            let before = p;
+                            push_capsule(&mut p, a, b, 0.054 * scale, 0.042 * scale);
+                            if len3(sub3(p, before)) > 1e-5 { collided = true; }
+                        }
+                    }
+                }
+                if let Some(sy_w) = seat_world_min {
+                    if p[1] < sy_w {
+                        p[1] = sy_w;
+                        collided = true;
+                    }
+                }
+                if p[1] < floor_world_min {
+                    p[1] = floor_world_min;
+                    collided = true;
+                }
+                if collided {
+                    let push = sub3(p, p_pre_col);
+                    let push_len = len3(push);
+                    let v_rem = sub3(p_pre_col, prev);
+                    if push_len > 1e-6 {
+                        let n = mul3(push, 1.0 / push_len);
+                        let vn = dot3(v_rem, n);
+                        let v_tan = sub3(v_rem, mul3(n, vn));
+                        self.sim_prev[i] = sub3(p, mul3(v_tan, 0.50));
+                    } else {
+                        self.sim_prev[i] = sub3(p, mul3(v_rem, 0.50));
+                    }
+                }
+                self.sim_pos[i] = p;
+                let v_post = sub3(self.sim_pos[i], self.sim_prev[i]);
+                let vl = len3(v_post);
+                if vl > max_post_disp {
+                    self.sim_prev[i] = sub3(self.sim_pos[i], mul3(v_post, max_post_disp / vl));
+                }
+            }
+        }
+
+        // Recompute smooth vertex normals in world space, then transform back to ACTOR-LOCAL space
+        // so renderer's model_matrix draw with palette_offset = -1.0 applies actor transform ONCE.
+        for n in &mut self.sim_adj_norm {
+            *n = [0.0; 3];
+        }
+        for &[s0, s1, s2] in &self.sim_tris {
+            let e1 = sub3(self.sim_pos[s1], self.sim_pos[s0]);
+            let e2 = sub3(self.sim_pos[s2], self.sim_pos[s0]);
+            let fn_raw = cross3(e1, e2);
+            self.sim_adj_norm[s0] = add3(self.sim_adj_norm[s0], fn_raw);
+            self.sim_adj_norm[s1] = add3(self.sim_adj_norm[s1], fn_raw);
+            self.sim_adj_norm[s2] = add3(self.sim_adj_norm[s2], fn_raw);
+        }
+        let (sy, cy) = actor_yaw_deg.to_radians().sin_cos();
+        for i in 0..self.sim_count {
+            let nw = norm3(self.sim_adj_norm[i]);
+            self.sim_normals[i] = [nw[0] * cy - nw[2] * sy, nw[1], nw[0] * sy + nw[2] * cy];
+        }
+
+        let two_sided = self.config.thickness_m > 1e-5 && self.cpu_vertices.len() > self.orig_vert_count;
+        let half_t = if two_sided { 0.5 * self.config.thickness_m } else { 0.0 };
+
+        for oi in 0..self.orig_vert_count {
+            let si = self.orig_to_sim[oi];
+            let p_local = world_to_actor(actor_pos, actor_yaw_deg, scale, self.sim_pos[si]);
+            let n = self.sim_normals[si];
+            let outer_p = if two_sided { add3(p_local, mul3(n, half_t)) } else { p_local };
+            self.cpu_vertices[oi].pos = outer_p;
+            self.cpu_vertices[oi].norm = n;
+            if two_sided {
+                let ii = self.orig_vert_count + oi;
+                self.cpu_vertices[ii].pos = sub3(p_local, mul3(n, half_t));
+                self.cpu_vertices[ii].norm = [-n[0], -n[1], -n[2]];
+            }
+        }
+        if two_sided {
+            let rim_start = self.orig_vert_count * 2;
+            for (ri, &[oa, ob]) in self.rim_edges.iter().enumerate() {
+                let base = rim_start + ri * 4;
+                if base + 3 >= self.cpu_vertices.len() {
+                    break;
+                }
+                let p_oa_out = self.cpu_vertices[oa].pos;
+                let p_ob_out = self.cpu_vertices[ob].pos;
+                let p_ob_in = self.cpu_vertices[self.orig_vert_count + ob].pos;
+                let p_oa_in = self.cpu_vertices[self.orig_vert_count + oa].pos;
+                let rim_n = norm3(cross3(sub3(p_ob_out, p_oa_out), sub3(p_oa_in, p_oa_out)));
+                self.cpu_vertices[base].pos = p_oa_out;
+                self.cpu_vertices[base + 1].pos = p_ob_out;
+                self.cpu_vertices[base + 2].pos = p_ob_in;
+                self.cpu_vertices[base + 3].pos = p_oa_in;
+                for k in 0..4 {
+                    self.cpu_vertices[base + k].norm = rim_n;
+                }
+            }
+        }
+    }
 }
 
 impl ActorPhysicsInstance {
@@ -507,6 +1478,15 @@ fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 #[inline]
 fn mul3(a: [f32; 3], s: f32) -> [f32; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 #[inline]
@@ -723,6 +1703,16 @@ fn push_out_sphere(p: &mut [f32; 3], center: [f32; 3], radius: f32) {
         };
         *p = add3(center, mul3(n, radius));
     }
+}
+
+#[allow(dead_code)]
+fn push_out_tapered_capsule(p: &mut [f32; 3], a: [f32; 3], b: [f32; 3], ra: f32, rb: f32) {
+    let ab = sub3(b, a);
+    let ab2 = dot3(ab, ab).max(1e-8);
+    let t = (dot3(sub3(*p, a), ab) / ab2).clamp(0.0, 1.0);
+    let closest = add3(a, mul3(ab, t));
+    let r = ra + (rb - ra) * t;
+    push_out_sphere(p, closest, r);
 }
 
 /// Push a 2D circle `(x, z, r)` smoothly out of an axis-aligned solid wall/pilaster box
@@ -1375,9 +2365,10 @@ impl XpbdWorld {
             anatomy_initialized: false,
             wing_chains: std::array::from_fn(|_| XpbdHairChain::default()),
             wing_initialized: false,
-            cloth_grid: [[[0.0; 3]; 4]; 4],
-            cloth_prev: [[[0.0; 3]; 4]; 4],
-            cloth_initialized: false,
+            cloth_surfaces: BTreeMap::new(),
+            attachment_states: BTreeMap::new(),
+            shader_jiggle: ShaderJiggleState::default(),
+            shader_jiggle_debug: ([0.0; 3], [0.0; 3]),
         });
         actor_idx
     }
@@ -2197,8 +3188,20 @@ impl XpbdWorld {
             y_cur,
             0.04,
         );
-        let sx = ((fx1 - fx0) / (2.0 * eps)).clamp(-0.55, 0.55);
-        let sz = ((fz1 - fz0) / (2.0 * eps)).clamp(-0.55, 0.55);
+        // Reject vertical step/coping cliff edges (>3.5cm over 12cm span) so flat floor seams
+        // never synthesize a 29-degree slope normal that snaps the ankle.
+        let dx_h = fx1 - fx0;
+        let dz_h = fz1 - fz0;
+        let sx = if dx_h.abs() > 0.035 {
+            0.0
+        } else {
+            (dx_h / (2.0 * eps)).clamp(-0.55, 0.55)
+        };
+        let sz = if dz_h.abs() > 0.035 {
+            0.0
+        } else {
+            (dz_h / (2.0 * eps)).clamp(-0.55, 0.55)
+        };
         (fy, norm3([-sx, 1.0, -sz]))
     }
 
@@ -2681,11 +3684,13 @@ impl XpbdWorld {
         let col_clav_r = bone_world("Clavicle.R", [-0.06, -0.01, 0.0]).unwrap_or(col_chest);
         let col_pelv = bone_world("Pelvis", [0.0, 0.0, 0.0]).unwrap_or(actor_snap.actor_pos);
         let col_th_l_top = bone_world("Thigh.L", [0.0, -0.10, 0.0]).unwrap_or(col_pelv);
-        let col_th_l_mid = bone_world("Thigh.L", [0.0, -0.26, 0.0]).unwrap_or(col_th_l_top);
+        let _col_th_l_mid = bone_world("Thigh.L", [0.0, -0.26, 0.0]).unwrap_or(col_th_l_top);
         let col_th_r_top = bone_world("Thigh.R", [0.0, -0.10, 0.0]).unwrap_or(col_pelv);
-        let col_th_r_mid = bone_world("Thigh.R", [0.0, -0.26, 0.0]).unwrap_or(col_th_r_top);
-        let col_hand_l = bone_world("Hand.L", [0.0, -0.03, 0.0]).unwrap_or(col_chest);
-        let col_hand_r = bone_world("Hand.R", [0.0, -0.03, 0.0]).unwrap_or(col_chest);
+        let _col_th_r_mid = bone_world("Thigh.R", [0.0, -0.26, 0.0]).unwrap_or(col_th_r_top);
+        let hand_dir_l = skel.limb_rest_dir("Forearm.L", "Hand.L", [1.0, 0.0, 0.0]);
+        let hand_dir_r = skel.limb_rest_dir("Forearm.R", "Hand.R", [-1.0, 0.0, 0.0]);
+        let col_hand_l = bone_world("Hand.L", [hand_dir_l[0] * 0.03, hand_dir_l[1] * 0.03, hand_dir_l[2] * 0.03]).unwrap_or(col_chest);
+        let col_hand_r = bone_world("Hand.R", [hand_dir_r[0] * 0.03, hand_dir_r[1] * 0.03, hand_dir_r[2] * 0.03]).unwrap_or(col_chest);
 
         let is_female = ctx.sex == Some("female");
         let mut scores = presets.region_scores(ctx.body_morphs);
@@ -3106,14 +4111,20 @@ impl XpbdWorld {
         }
         actor.wing_initialized = true;
 
-        // D. Upgraded 5-Strand Hair Chains (self-colliders + hands + dynamic props + pool surface float)
-        let Some(head_idx) = skel.bone_index("Head") else {
-            return;
-        };
+        // D. Legacy humanoid hair chains (if present on skeleton)
+        if let Some(head_idx) = skel.bone_index("Head") {
         let head_mat = world_mats[head_idx];
         let dt2 = dt_clamped * dt_clamped;
-        let h_damping = if ctx.wetness_ratio > 0.25 { 0.80 } else { 0.91 };
-        let h_grav_y = if ctx.wetness_ratio > 0.25 { -12.5 } else { -9.2 };
+        let h_damping = if ctx.wetness_ratio > 0.25 {
+            presets.hair.wet_damping
+        } else {
+            presets.hair.damping
+        };
+        let h_grav_y = if ctx.wetness_ratio > 0.25 {
+            presets.hair.wet_gravity_y
+        } else {
+            presets.hair.gravity_y
+        };
 
         for (ci, chain_names) in HAIR_CHAIN_BONES.iter().enumerate() {
             let mut b_indices = Vec::with_capacity(chain_names.len());
@@ -3165,12 +4176,16 @@ impl XpbdWorld {
             for i in 1..n_nodes {
                 let vel = mul3(sub3(chain.pos[i], chain.prev_pos[i]), h_damping);
                 chain.prev_pos[i] = chain.pos[i];
-                let buoy = if in_water && chain.pos[i][1] < 0.04 { 10.5 } else { 0.0 };
-                let spring_pull = mul3(sub3(target_world[i], chain.pos[i]), 18.0);
+                let buoy = if in_water && chain.pos[i][1] < 0.04 {
+                    presets.hair.buoyancy_acc
+                } else {
+                    0.0
+                };
+                let spring_pull = mul3(sub3(target_world[i], chain.pos[i]), presets.hair.spring_stiffness);
                 let acc = [
-                    wind_world[0] + spring_pull[0],
-                    h_grav_y + buoy + wind_world[1] + spring_pull[1],
-                    wind_world[2] + spring_pull[2],
+                    wind_world[0] * presets.hair.wind_gain + spring_pull[0],
+                    h_grav_y + buoy + wind_world[1] * presets.hair.wind_gain + spring_pull[1],
+                    wind_world[2] * presets.hair.wind_gain + spring_pull[2],
                 ];
                 chain.pos[i] = add3(add3(chain.pos[i], vel), mul3(acc, dt2));
             }
@@ -3223,166 +4238,751 @@ impl XpbdWorld {
             }
         }
         actor.hair_initialized = true;
+        }
 
-        // E. 2D Weft-Linked Cloth Lattice (Silk Sanctuary Wrap: 4 quadrants x 3 rows + tip row)
-        if ctx.wearing_cloth {
-            if let Some(pelv_bi) = skel.bone_index("Pelvis") {
-                let pelv_mat = world_mats[pelv_bi];
-                let mut c_indices = [[0usize; 3]; 4];
-                let mut ok = true;
-                for q in 0..4 {
-                    for r in 0..3 {
-                        if let Some(bi) = skel.bone_index(CLOTH_QUAD_BONES[q][r]) {
-                            c_indices[q][r] = bi;
-                        } else {
-                            ok = false;
-                        }
-                    }
-                }
-                if ok {
-                    let mut target_grid = [[[0.0f32; 3]; 4]; 4];
-                    let mut warp_lens = [[0.14f32; 3]; 4];
-                    let mut weft_lens = [[0.16f32; 4]; 4];
-                    for q in 0..4 {
-                        for r in 0..3 {
-                            let rel = sub3(skel.rest_world_pos[c_indices[q][r]], skel.rest_world_pos[pelv_bi]);
-                            target_grid[q][r] = actor_to_world(
-                                actor.actor_pos,
-                                actor.actor_yaw_deg,
-                                actor.actor_scale,
-                                transform_point(&pelv_mat, rel),
-                            );
-                        }
-                        let last_bi = c_indices[q][2];
-                        let tip_rel = add3(
-                            sub3(skel.rest_world_pos[last_bi], skel.rest_world_pos[pelv_bi]),
-                            mul3(norm3(skel.rest_local_pos[last_bi]), 0.14),
-                        );
-                        target_grid[q][3] = actor_to_world(
-                            actor.actor_pos,
-                            actor.actor_yaw_deg,
-                            actor.actor_scale,
-                            transform_point(&pelv_mat, tip_rel),
-                        );
-                        for r in 0..3 {
-                            warp_lens[q][r] = len3(sub3(target_grid[q][r + 1], target_grid[q][r])).max(0.05);
-                        }
-                    }
-                    for r in 0..4 {
-                        for q in 0..4 {
-                            let q_next = (q + 1) % 4;
-                            weft_lens[r][q] = len3(sub3(target_grid[q_next][r], target_grid[q][r])).max(0.08);
-                        }
-                    }
-                    if !actor.cloth_initialized {
-                        actor.cloth_grid = target_grid;
-                        actor.cloth_prev = target_grid;
-                        actor.cloth_initialized = true;
-                    }
-                    let c_damp = if ctx.wetness_ratio > 0.25 {
-                        presets.cloth.wet_damping
-                    } else {
-                        presets.cloth.damping
-                    };
-                    let c_grav = if ctx.wetness_ratio > 0.25 {
-                        presets.cloth.wet_gravity_y
-                    } else {
-                        presets.cloth.gravity_y
-                    };
-                    for q in 0..4 {
-                        actor.cloth_grid[q][0] = target_grid[q][0];
-                        actor.cloth_prev[q][0] = target_grid[q][0];
-                        for r in 1..4 {
-                            let vel = mul3(sub3(actor.cloth_grid[q][r], actor.cloth_prev[q][r]), c_damp);
-                            actor.cloth_prev[q][r] = actor.cloth_grid[q][r];
-                            let buoy = if in_water && actor.cloth_grid[q][r][1] < 0.04 { 11.2 } else { 0.0 };
-                            let sp = mul3(sub3(target_grid[q][r], actor.cloth_grid[q][r]), presets.cloth.spring_stiffness);
-                            let acc = [
-                                wind_world[0] * presets.cloth.wind_gain + sp[0],
-                                c_grav + buoy + wind_world[1] + sp[1],
-                                wind_world[2] * presets.cloth.wind_gain + sp[2],
-                            ];
-                            actor.cloth_grid[q][r] = add3(add3(actor.cloth_grid[q][r], vel), mul3(acc, dt2));
-                        }
-                    }
-                    for _ in 0..4 {
-                        for q in 0..4 {
-                            actor.cloth_grid[q][0] = target_grid[q][0];
-                            // Vertical warp constraints
-                            for r in 0..3 {
-                                let p0 = actor.cloth_grid[q][r];
-                                let p1 = actor.cloth_grid[q][r + 1];
-                                let delta = sub3(p1, p0);
-                                let dist = len3(delta).max(1e-5);
-                                let corr = mul3(delta, (dist - warp_lens[q][r]) / dist);
-                                if r == 0 {
-                                    actor.cloth_grid[q][r + 1] = sub3(p1, corr);
-                                } else {
-                                    actor.cloth_grid[q][r] = add3(p0, mul3(corr, 0.35));
-                                    actor.cloth_grid[q][r + 1] = sub3(p1, mul3(corr, 0.65));
-                                }
-                            }
-                        }
-                        // Horizontal weft constraints around the 4-quadrant skirt ring
-                        for r in 1..4 {
-                            for q in 0..4 {
-                                let q_next = (q + 1) % 4;
-                                let p0 = actor.cloth_grid[q][r];
-                                let p1 = actor.cloth_grid[q_next][r];
-                                let delta = sub3(p1, p0);
-                                let dist = len3(delta).max(1e-5);
-                                let corr = mul3(delta, (dist - weft_lens[r][q]) / dist * 0.45);
-                                actor.cloth_grid[q][r] = add3(p0, corr);
-                                actor.cloth_grid[q_next][r] = sub3(p1, corr);
-                            }
-                        }
-                        // Collision against pelvis, thighs, hands & dynamic props
-                        for q in 0..4 {
-                            for r in 1..4 {
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_pelv, 0.14 * actor.actor_scale);
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_th_l_top, 0.10 * actor.actor_scale);
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_th_l_mid, 0.085 * actor.actor_scale);
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_th_r_top, 0.10 * actor.actor_scale);
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_th_r_mid, 0.085 * actor.actor_scale);
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_hand_l, 0.06 * actor.actor_scale);
-                                push_out_sphere(&mut actor.cloth_grid[q][r], col_hand_r, 0.06 * actor.actor_scale);
-                                for body in &ext_bodies {
-                                    push_soft_sphere_out_of_shape(
-                                        &mut actor.cloth_grid[q][r],
-                                        0.02,
-                                        body,
-                                    );
-                                }
-                                if let Some(sy) = ctx.seat_y {
-                                    if actor.cloth_grid[q][r][1] < sy + 0.01 {
-                                        actor.cloth_grid[q][r][1] = sy + 0.01;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for q in 0..4 {
-                        for r in 0..3 {
-                            let bi = c_indices[q][r];
-                            let p_c = world_to_actor(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, actor.cloth_grid[q][r]);
-                            let p_n = world_to_actor(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, actor.cloth_grid[q][r + 1]);
-                            let seg_dir = norm3(sub3(p_n, p_c));
-                            let rest_dir = if r + 1 < 3 {
-                                norm3(skel.rest_local_pos[c_indices[q][r + 1]])
-                            } else {
-                                norm3(skel.rest_local_pos[bi])
-                            };
-                            let mut bwm = mat4_from_quat_pos(quat_between_vectors(rest_dir, seg_dir), p_c);
-                            bwm[12] = p_c[0];
-                            bwm[13] = p_c[1];
-                            bwm[14] = p_c[2];
-                            world_mats[bi] = bwm;
-                            let rw = skel.rest_world_pos[bi];
-                            palette[bi] = mat4_mul(&bwm, &mat4_translation([-rw[0], -rw[1], -rw[2]]));
-                        }
+        // E. Bone-Free Cartoony Shader Spring Jiggle packed into joint_palettes[base + 126]
+        let chest_bi = skel.bone_index("Chest");
+        let pelv_bi = skel.bone_index("Pelvis");
+        let chest_w = chest_bi
+            .map(|i| {
+                actor_to_world(
+                    actor.actor_pos,
+                    actor.actor_yaw_deg,
+                    actor.actor_scale,
+                    [world_mats[i][12], world_mats[i][13], world_mats[i][14]],
+                )
+            })
+            .unwrap_or(col_chest);
+        let pelv_w = pelv_bi
+            .map(|i| {
+                actor_to_world(
+                    actor.actor_pos,
+                    actor.actor_yaw_deg,
+                    actor.actor_scale,
+                    [world_mats[i][12], world_mats[i][13], world_mats[i][14]],
+                )
+            })
+            .unwrap_or(col_pelv);
+
+        let inv_yaw_q = quat_conj(quat_from_axis_angle(
+            [0.0, 1.0, 0.0],
+            actor.actor_yaw_deg.to_radians(),
+        ));
+        let step_spring_jiggle = |prev_p: &mut [f32; 3],
+                                  prev_v: &mut [f32; 3],
+                                  off_loc: &mut [f32; 3],
+                                  vel_loc: &mut [f32; 3],
+                                  cur_p: [f32; 3],
+                                  omega: f32,
+                                  zeta: f32,
+                                  max_xz: f32,
+                                  max_y: f32,
+                                  reset: bool| {
+            if reset {
+                *prev_p = cur_p;
+                *prev_v = [0.0; 3];
+                *off_loc = [0.0; 3];
+                *vel_loc = [0.0; 3];
+                return;
+            }
+            let raw_vel = mul3(sub3(cur_p, *prev_p), 1.0 / dt_clamped);
+            let acc_w = mul3(sub3(raw_vel, *prev_v), 1.0 / dt_clamped);
+            *prev_p = cur_p;
+            *prev_v = raw_vel;
+            let mut acc_l = quat_rotate_vec3(inv_yaw_q, acc_w);
+            let alen = len3(acc_l);
+            if !alen.is_finite() {
+                acc_l = [0.0; 3];
+            } else if alen > 18.0 {
+                acc_l = mul3(acc_l, 18.0 / alen);
+            }
+            let sub_n = 4usize;
+            let h = dt_clamped / sub_n as f32;
+            let k_s = omega * omega;
+            let k_d = 2.0 * zeta * omega;
+            for _ in 0..sub_n {
+                for a in 0..3 {
+                    let f = -k_s * off_loc[a] - k_d * vel_loc[a] - acc_l[a] * 0.22;
+                    vel_loc[a] += f * h;
+                    off_loc[a] += vel_loc[a] * h;
+                    if !vel_loc[a].is_finite() || !off_loc[a].is_finite() {
+                        vel_loc[a] = 0.0;
+                        off_loc[a] = 0.0;
                     }
                 }
             }
+            off_loc[0] = off_loc[0].clamp(-max_xz, max_xz);
+            off_loc[1] = off_loc[1].clamp(-max_y, max_y);
+            off_loc[2] = off_loc[2].clamp(-max_xz, max_xz);
+        };
+
+        let jump_chest = !actor.shader_jiggle.initialized
+            || len3(sub3(chest_w, actor.shader_jiggle.prev_chest_world)) > 0.50;
+        let jump_pelvis = !actor.shader_jiggle.initialized
+            || len3(sub3(pelv_w, actor.shader_jiggle.prev_pelvis_world)) > 0.50;
+        let jiggle = &mut actor.shader_jiggle;
+        let (mut prev_cw, mut prev_cv, mut c_off, mut c_vel) = (
+            jiggle.prev_chest_world,
+            jiggle.prev_chest_vel,
+            jiggle.chest_off_local,
+            jiggle.chest_vel_local,
+        );
+        step_spring_jiggle(
+            &mut prev_cw,
+            &mut prev_cv,
+            &mut c_off,
+            &mut c_vel,
+            chest_w,
+            16.5,
+            0.45,
+            0.014,
+            0.018,
+            jump_chest,
+        );
+        let (mut prev_pw, mut prev_pv, mut p_off, mut p_vel) = (
+            jiggle.prev_pelvis_world,
+            jiggle.prev_pelvis_vel,
+            jiggle.pelvis_off_local,
+            jiggle.pelvis_vel_local,
+        );
+        step_spring_jiggle(
+            &mut prev_pw,
+            &mut prev_pv,
+            &mut p_off,
+            &mut p_vel,
+            pelv_w,
+            14.5,
+            0.52,
+            0.012,
+            0.014,
+            jump_pelvis,
+        );
+        jiggle.prev_chest_world = prev_cw;
+        jiggle.prev_chest_vel = prev_cv;
+        jiggle.chest_off_local = c_off;
+        jiggle.chest_vel_local = c_vel;
+        jiggle.prev_pelvis_world = prev_pw;
+        jiggle.prev_pelvis_vel = prev_pv;
+        jiggle.pelvis_off_local = p_off;
+        jiggle.pelvis_vel_local = p_vel;
+        jiggle.initialized = true;
+        actor.shader_jiggle_debug = (c_off, p_off);
+
+        let w_f = ctx
+            .body_morphs
+            .get("female")
+            .copied()
+            .unwrap_or(if is_female { 1.0 } else { 0.0 })
+            .clamp(0.0, 1.0);
+        let w_l = ctx.body_morphs.get("large").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let w_m = ctx.body_morphs.get("muscular").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let cloth_mult = if ctx.wearing_cloth { 0.58 } else { 1.0 };
+        let chest_amp = (0.16 + 0.84 * w_f + 0.32 * w_l + 0.14 * w_m).clamp(0.0, 1.25) * cloth_mult;
+        let pelv_amp = (0.22 + 0.52 * w_f + 0.42 * w_l).clamp(0.0, 1.20) * cloth_mult;
+
+        let chest_center = chest_bi
+            .map(|i| [skel.rest_world_pos[i][0], skel.rest_world_pos[i][1] + 0.13, skel.rest_world_pos[i][2] + 0.12])
+            .unwrap_or([0.0, 1.36, 0.10]);
+        let pelv_center = pelv_bi
+            .map(|i| skel.rest_world_pos[i])
+            .unwrap_or([0.0, 0.97, 0.01]);
+        if MAX_BONES > 126 {
+            palette[126] = [
+                c_off[0], c_off[1], c_off[2], chest_amp,
+                p_off[0], p_off[1], p_off[2], pelv_amp,
+                chest_center[0], chest_center[1], chest_center[2], 1.0,
+                pelv_center[0], pelv_center[1], pelv_center[2], 1.0,
+            ];
+        }
+    }
+
+    pub fn set_static_socket_attachment(
+        &mut self,
+        actor_idx: usize,
+        slot_key: &str,
+        attach_socket: &str,
+        actor_skel: &CompiledSkeleton,
+        wm: &[Mat4; MAX_BONES],
+    ) {
+        let Some(actor) = self.actors.get_mut(actor_idx) else {
+            return;
+        };
+        let mount_actor_mat = actor_skel
+            .socket_world_matrix(wm, attach_socket)
+            .unwrap_or_else(mat4_identity);
+        let state = actor.attachment_states.entry(slot_key.to_string()).or_default();
+        state.attach_socket = attach_socket.to_string();
+        state.mount_actor_mat = mount_actor_mat;
+        state.palette.clear();
+        state.initialized = true;
+    }
+
+    pub fn step_actor_attachment_subrig(
+        &mut self,
+        actor_idx: usize,
+        slot_key: &str,
+        attach_socket: &str,
+        physics_mode: Option<&str>,
+        actor_skel: &CompiledSkeleton,
+        sub_skel: &CompiledSkeleton,
+        presets: &SoftbodyPresetsDef,
+        ctx: &ActorSoftbodyCtx<'_>,
+        wind_world: [f32; 3],
+        dt: f32,
+        wm: &[Mat4; MAX_BONES],
+    ) {
+        let Some(actor_snap) = self.actors.get(actor_idx).cloned() else {
+            return;
+        };
+        let dt_clamped = dt.clamp(0.001, 0.04);
+        let mount_actor_mat = actor_skel
+            .socket_world_matrix(wm, attach_socket)
+            .unwrap_or_else(mat4_identity);
+        let yaw_q = quat_from_axis_angle([0.0, 1.0, 0.0], actor_snap.actor_yaw_deg.to_radians());
+        let mut actor_world_mat = mat4_from_quat_pos(yaw_q, actor_snap.actor_pos);
+        for k in 0..12 {
+            actor_world_mat[k] *= actor_snap.actor_scale;
+        }
+        let mount_world = mat4_mul(&actor_world_mat, &mount_actor_mat);
+        let mount_world_inv = mat4_inverse(&mount_world).unwrap_or_else(mat4_identity);
+
+        let nb = sub_skel.names.len();
+        let mut sub_local_wm = vec![mat4_identity(); nb];
+        for i in 0..nb {
+            let lm = mat4_from_quat_pos(sub_skel.rest_local_rot[i], sub_skel.rest_local_pos[i]);
+            sub_local_wm[i] = match sub_skel.parent_indices[i] {
+                Some(pi) => mat4_mul(&sub_local_wm[pi], &lm),
+                None => lm,
+            };
+        }
+
+        let bone_world_actor = |name: &str, local_off: [f32; 3]| -> Option<[f32; 3]> {
+            let bi = actor_skel.bone_index(name)?;
+            Some(actor_to_world(
+                actor_snap.actor_pos,
+                actor_snap.actor_yaw_deg,
+                actor_snap.actor_scale,
+                transform_point(&wm[bi], local_off),
+            ))
+        };
+        let col_head = bone_world_actor("Head", [0.0, 0.01, -0.005]).unwrap_or(actor_snap.actor_pos);
+        let col_head_top = bone_world_actor("Head", [0.0, 0.04, 0.015]).unwrap_or(col_head);
+        let col_neck = bone_world_actor("Neck", [0.0, 0.02, 0.005]).unwrap_or(col_head);
+        let col_chest = bone_world_actor("Chest", [0.0, 0.04, -0.02]).unwrap_or(col_head);
+        let col_chest_hi = bone_world_actor("Chest", [0.0, 0.08, 0.025]).unwrap_or(col_chest);
+        let col_chest_lo = bone_world_actor("Spine1", [0.0, 0.0, 0.02])
+            .or_else(|| bone_world_actor("Chest", [0.0, -0.04, 0.02]))
+            .unwrap_or(col_chest);
+        let col_sh_l = bone_world_actor("UpperArm.L", [0.0, 0.0, 0.0]);
+        let col_sh_r = bone_world_actor("UpperArm.R", [0.0, 0.0, 0.0]);
+        let col_pelv = bone_world_actor("Pelvis", [0.0, 0.0, 0.0]).unwrap_or(actor_snap.actor_pos);
+        let col_th_l_top = bone_world_actor("Thigh.L", [0.0, -0.10, 0.0]).unwrap_or(col_pelv);
+        let col_th_r_top = bone_world_actor("Thigh.R", [0.0, -0.10, 0.0]).unwrap_or(col_pelv);
+        let in_water = self.water_pool.as_ref().is_some_and(|wp| {
+            (actor_snap.actor_pos[0] - wp.center[0]).abs() <= wp.size[0] * 0.5
+                && (actor_snap.actor_pos[2] - wp.center[2]).abs() <= wp.size[2] * 0.5
+        });
+
+        let has_hair_bones = sub_skel.names.iter().any(|n| n.starts_with("Hair"));
+        let eff_mode = physics_mode.unwrap_or_else(|| {
+            if sub_skel.bone_index("WingRoot.L").is_some() {
+                "wings"
+            } else if sub_skel.bone_index("Anatomy.1").is_some() || sub_skel.bone_index("Scrotum").is_some() {
+                "pelvis_pendulum"
+            } else if (attach_socket == "head_mount" || has_hair_bones) && nb > 1 {
+                "hair_chain"
+            } else if nb > 1 {
+                "chain"
+            } else {
+                "static"
+            }
+        });
+        let is_hair_chain = eff_mode == "hair_chain" || ((attach_socket == "head_mount" || has_hair_bones) && eff_mode == "chain");
+
+        let rest_sub_wm = sub_local_wm.clone();
+        let rest_world_rot: Vec<Quat> = rest_sub_wm
+            .iter()
+            .map(|m| quat_normalize(quat_from_mat4(m)))
+            .collect();
+
+        let scores = presets.region_scores(ctx.body_morphs);
+        let is_female = ctx.sex == Some("female");
+        let actor = &mut self.actors[actor_idx];
+        let state = actor.attachment_states.entry(slot_key.to_string()).or_default();
+        state.attach_socket = attach_socket.to_string();
+        state.mount_actor_mat = mount_actor_mat;
+        if state.palette.len() != nb {
+            state.palette.resize(nb, mat4_identity());
+        }
+        let (snap_reset, mount_delta) = if !state.has_prev_mount {
+            (true, mat4_identity())
+        } else {
+            let prev_t = [
+                state.prev_mount_world[12],
+                state.prev_mount_world[13],
+                state.prev_mount_world[14],
+            ];
+            let cur_t = [mount_world[12], mount_world[13], mount_world[14]];
+            if len3(sub3(cur_t, prev_t)) > 0.35 {
+                (true, mat4_identity())
+            } else {
+                let prev_inv = mat4_inverse(&state.prev_mount_world).unwrap_or_else(mat4_identity);
+                (false, mat4_mul(&mount_world, &prev_inv))
+            }
+        };
+
+        let dt2 = dt_clamped * dt_clamped;
+        if eff_mode == "wings" {
+            if state.chains.len() != 2 {
+                state.chains = vec![XpbdHairChain::default(); 2];
+                state.initialized = false;
+            }
+            for (wi, (root_name, child_names)) in WING_CHAIN_BONES.iter().enumerate() {
+                let Some(root_bi) = sub_skel.bone_index(root_name) else {
+                    continue;
+                };
+                let mut w_indices = Vec::with_capacity(2);
+                for cn in child_names {
+                    if let Some(bi) = sub_skel.bone_index(cn) {
+                        w_indices.push(bi);
+                    }
+                }
+                if w_indices.is_empty() {
+                    continue;
+                }
+                let n_nodes = w_indices.len() + 2; // root + WingMid + WingTip + virtual tip
+                let mut target_w = Vec::with_capacity(n_nodes);
+                target_w.push(transform_point(&mount_world, sub_skel.rest_world_pos[root_bi]));
+                for &bi in &w_indices {
+                    target_w.push(transform_point(&mount_world, sub_skel.rest_world_pos[bi]));
+                }
+                let last_bi = *w_indices.last().unwrap();
+                let tip_sock = add3(
+                    sub_skel.rest_world_pos[last_bi],
+                    mul3(norm3(sub_skel.rest_local_pos[last_bi]), 0.16),
+                );
+                target_w.push(transform_point(&mount_world, tip_sock));
+
+                let mut seg_lens = Vec::with_capacity(n_nodes - 1);
+                for i in 0..(n_nodes - 1) {
+                    seg_lens.push(len3(sub3(target_w[i + 1], target_w[i])).max(0.05));
+                }
+                let wchain = &mut state.chains[wi];
+                if !state.initialized || wchain.pos.len() != n_nodes {
+                    wchain.pos = target_w.clone();
+                    wchain.prev_pos = target_w.clone();
+                }
+                wchain.pos[0] = target_w[0];
+                wchain.prev_pos[0] = target_w[0];
+                let w_damp = if ctx.wetness_ratio > 0.25 {
+                    presets.wings.damping * 0.90
+                } else {
+                    presets.wings.damping
+                };
+                let flutter = (ctx.time_s * presets.wings.flutter_hz * std::f32::consts::TAU
+                    + wi as f32 * 0.6)
+                    .sin()
+                    * presets.wings.flutter_amp_m.max(0.015);
+                for i in 1..n_nodes {
+                    let vel = mul3(sub3(wchain.pos[i], wchain.prev_pos[i]), w_damp);
+                    wchain.prev_pos[i] = wchain.pos[i];
+                    let t_flut = [
+                        target_w[i][0],
+                        target_w[i][1] + flutter * i as f32,
+                        target_w[i][2] - flutter * 0.6 * i as f32,
+                    ];
+                    let sp = mul3(sub3(t_flut, wchain.pos[i]), presets.wings.spring_stiffness);
+                    let acc = [
+                        wind_world[0] * 1.2 + sp[0],
+                        presets.wings.gravity_y + wind_world[1] + sp[1],
+                        wind_world[2] * 1.2 + sp[2],
+                    ];
+                    wchain.pos[i] = add3(add3(wchain.pos[i], vel), mul3(acc, dt2));
+                }
+                for _ in 0..3 {
+                    wchain.pos[0] = target_w[0];
+                    for i in 0..(n_nodes - 1) {
+                        let p0 = wchain.pos[i];
+                        let p1 = wchain.pos[i + 1];
+                        let delta = sub3(p1, p0);
+                        let dist = len3(delta).max(1e-5);
+                        let corr = mul3(delta, (dist - seg_lens[i]) / dist);
+                        if i == 0 {
+                            wchain.pos[i + 1] = sub3(p1, corr);
+                        } else {
+                            wchain.pos[i] = add3(p0, mul3(corr, 0.35));
+                            wchain.pos[i + 1] = sub3(p1, mul3(corr, 0.65));
+                        }
+                    }
+                }
+                let mut chain_bis = vec![root_bi];
+                chain_bis.extend_from_slice(&w_indices);
+                for (k, &bi) in chain_bis.iter().enumerate() {
+                    let p_c = transform_point(&mount_world_inv, wchain.pos[k]);
+                    let p_n = transform_point(&mount_world_inv, wchain.pos[k + 1]);
+                    let seg_dir = norm3(sub3(p_n, p_c));
+                    let rest_dir = if k + 1 < chain_bis.len() {
+                        norm3(sub_skel.rest_local_pos[chain_bis[k + 1]])
+                    } else {
+                        norm3(sub_skel.rest_local_pos[bi])
+                    };
+                    let mut bwm = mat4_from_quat_pos(quat_between_vectors(rest_dir, seg_dir), p_c);
+                    bwm[12] = p_c[0];
+                    bwm[13] = p_c[1];
+                    bwm[14] = p_c[2];
+                    sub_local_wm[bi] = bwm;
+                }
+            }
+            state.initialized = true;
+        } else if eff_mode == "pelvis_pendulum" {
+            const LOCAL_CARRY: f32 = 0.55;
+            let scale = actor_snap.actor_scale.max(0.05);
+
+            if let Some(sc_bi) = sub_skel.bone_index("Scrotum") {
+                if !is_female {
+                    let spec = presets.interpolate_region("scrotum", scores[1], ctx.wearing_cloth);
+                    let target_w = transform_point(&mount_world, sub_skel.rest_world_pos[sc_bi]);
+                    let snode = state.soft_nodes.entry(sc_bi).or_default();
+                    if !snode.initialized || snap_reset {
+                        snode.pos_world = target_w;
+                        snode.vel_world = [0.0; 3];
+                        snode.initialized = true;
+                    } else {
+                        let carried = transform_point(&mount_delta, snode.pos_world);
+                        snode.pos_world = lerp3(snode.pos_world, carried, LOCAL_CARRY);
+                    }
+                    let inv_m_q = quat_conj(quat_normalize(quat_from_mat4(&mount_world)));
+                    let m_q = quat_normalize(quat_from_mat4(&mount_world));
+                    let h_sub = dt_clamped / 2.0;
+                    for _ in 0..2 {
+                        let d_loc = quat_rotate_vec3(inv_m_q, sub3(snode.pos_world, target_w));
+                        let a_loc = [
+                            -(spec.stiffness_lin[0] * d_loc[0] + spec.stiffness_quad[0] * d_loc[0] * d_loc[0].abs()),
+                            -(spec.stiffness_lin[1] * d_loc[1] + spec.stiffness_quad[1] * d_loc[1] * d_loc[1].abs()),
+                            -(spec.stiffness_lin[2] * d_loc[2] + spec.stiffness_quad[2] * d_loc[2] * d_loc[2].abs()),
+                        ];
+                        let mut acc_w = quat_rotate_vec3(m_q, a_loc);
+                        acc_w[1] -= 9.81 * spec.gravity_sag;
+                        snode.vel_world = mul3(add3(snode.vel_world, mul3(acc_w, h_sub)), (1.0f32 - spec.damping * h_sub).max(0.25f32));
+                        snode.pos_world = add3(snode.pos_world, mul3(snode.vel_world, h_sub));
+                        push_out_sphere(&mut snode.pos_world, col_th_l_top, 0.088 * scale);
+                        push_out_sphere(&mut snode.pos_world, col_th_r_top, 0.088 * scale);
+                    }
+                    let max_x = 0.013 * scale;
+                    let max_dn = 0.015 * scale;
+                    let max_up = 0.010 * scale;
+                    let max_z = 0.013 * scale;
+                    let d_loc = quat_rotate_vec3(inv_m_q, sub3(snode.pos_world, target_w));
+                    let d_clamped = [
+                        d_loc[0].clamp(-max_x, max_x),
+                        d_loc[1].clamp(-max_dn, max_up),
+                        d_loc[2].clamp(-max_z, max_z),
+                    ];
+                    if len3(sub3(d_loc, d_clamped)) > 1e-6 {
+                        snode.pos_world = add3(target_w, quat_rotate_vec3(m_q, d_clamped));
+                        snode.vel_world = mul3(snode.vel_world, 0.5);
+                    }
+                    let p_sock = transform_point(&mount_world_inv, snode.pos_world);
+                    let rest_dir = norm3(sub_skel.rest_local_pos[sc_bi]);
+                    let cur_dir = norm3(p_sock);
+                    let raw_q = if len3(sub3(cur_dir, rest_dir)) > 1e-4 {
+                        quat_between_vectors(rest_dir, cur_dir)
+                    } else {
+                        quat_identity()
+                    };
+                    let theta = 2.0 * raw_q[3].clamp(-1.0, 1.0).abs().acos();
+                    let max_sc_rad = 15.0_f32.to_radians();
+                    let q_sc = if theta > max_sc_rad && theta > 1e-5 {
+                        quat_slerp(quat_identity(), raw_q, max_sc_rad / theta)
+                    } else {
+                        raw_q
+                    };
+                    let mut bwm = mat4_from_quat_pos(q_sc, p_sock);
+                    bwm[12] = p_sock[0];
+                    bwm[13] = p_sock[1];
+                    bwm[14] = p_sock[2];
+                    sub_local_wm[sc_bi] = bwm;
+                }
+            }
+            let mut a_indices = Vec::new();
+            for name in ANATOMY_CHAIN_BONES {
+                if let Some(bi) = sub_skel.bone_index(name) {
+                    a_indices.push(bi);
+                }
+            }
+            if !a_indices.is_empty() && !is_female {
+                if state.chains.is_empty() {
+                    state.chains.push(XpbdHairChain::default());
+                }
+                let n_nodes = a_indices.len() + 1;
+                let mut target_w = Vec::with_capacity(n_nodes);
+                for &bi in &a_indices {
+                    target_w.push(transform_point(&mount_world, sub_skel.rest_world_pos[bi]));
+                }
+                let last_bi = *a_indices.last().unwrap();
+                let tip_sock = add3(
+                    sub_skel.rest_world_pos[last_bi],
+                    mul3(norm3(sub_skel.rest_local_pos[last_bi]), 0.03),
+                );
+                target_w.push(transform_point(&mount_world, tip_sock));
+                let mut seg_lens = Vec::with_capacity(a_indices.len());
+                for i in 0..a_indices.len() {
+                    seg_lens.push(len3(sub3(target_w[i + 1], target_w[i])).max(0.02));
+                }
+                let achain = &mut state.chains[0];
+                if !state.initialized || snap_reset || achain.pos.len() != n_nodes {
+                    achain.pos = target_w.clone();
+                    achain.prev_pos = target_w.clone();
+                } else {
+                    for i in 1..n_nodes {
+                        let carried_p = transform_point(&mount_delta, achain.pos[i]);
+                        let carried_pp = transform_point(&mount_delta, achain.prev_pos[i]);
+                        achain.pos[i] = lerp3(achain.pos[i], carried_p, LOCAL_CARRY);
+                        achain.prev_pos[i] = lerp3(achain.prev_pos[i], carried_pp, LOCAL_CARRY);
+                    }
+                }
+                achain.pos[0] = target_w[0];
+                achain.prev_pos[0] = target_w[0];
+                let max_step_v = 0.018 * scale;
+                for i in 1..n_nodes {
+                    let mut vel = mul3(sub3(achain.pos[i], achain.prev_pos[i]), presets.anatomy_chain.damping);
+                    let v_len = len3(vel);
+                    if v_len > max_step_v {
+                        vel = mul3(vel, max_step_v / v_len);
+                    }
+                    achain.prev_pos[i] = achain.pos[i];
+                    let buoy = if in_water && achain.pos[i][1] < 0.04 {
+                        presets.anatomy_chain.buoyancy_acc
+                    } else {
+                        0.0
+                    };
+                    let sp = mul3(sub3(target_w[i], achain.pos[i]), presets.anatomy_chain.spring_stiffness);
+                    let acc = [sp[0], presets.anatomy_chain.gravity_y + buoy + sp[1], sp[2]];
+                    achain.pos[i] = add3(add3(achain.pos[i], vel), mul3(acc, dt2));
+                }
+                for _ in 0..4 {
+                    achain.pos[0] = target_w[0];
+                    for i in 0..a_indices.len() {
+                        let p0 = achain.pos[i];
+                        let p1 = achain.pos[i + 1];
+                        let delta = sub3(p1, p0);
+                        let dist = len3(delta).max(1e-5);
+                        let corr = mul3(delta, (dist - seg_lens[i]) / dist);
+                        if i == 0 {
+                            achain.pos[i + 1] = sub3(p1, corr);
+                        } else {
+                            achain.pos[i] = add3(p0, mul3(corr, 0.35));
+                            achain.pos[i + 1] = sub3(p1, mul3(corr, 0.65));
+                        }
+                    }
+                    for i in 1..n_nodes {
+                        push_out_sphere(&mut achain.pos[i], col_th_l_top, 0.088 * scale);
+                        push_out_sphere(&mut achain.pos[i], col_th_r_top, 0.088 * scale);
+                    }
+                }
+                // Strict per-segment angular cone clamp around rest direction
+                let max_cone_rad = [16.0_f32.to_radians(), 20.0_f32.to_radians(), 24.0_f32.to_radians()];
+                for i in 0..a_indices.len() {
+                    let p_c = transform_point(&mount_world_inv, achain.pos[i]);
+                    let p_n = transform_point(&mount_world_inv, achain.pos[i + 1]);
+                    let seg_dir = norm3(sub3(p_n, p_c));
+                    let rest_dir = if i + 1 < a_indices.len() {
+                        norm3(sub3(
+                            sub_skel.rest_world_pos[a_indices[i + 1]],
+                            sub_skel.rest_world_pos[a_indices[i]],
+                        ))
+                    } else {
+                        norm3(sub_skel.rest_local_pos[a_indices[i]])
+                    };
+                    let ang = dot3(seg_dir, rest_dir).clamp(-1.0, 1.0).acos();
+                    let limit = max_cone_rad[i.min(2)];
+                    if ang > limit && ang > 1e-5 {
+                        let q_full = quat_between_vectors(rest_dir, seg_dir);
+                        let q_lim = quat_slerp(quat_identity(), q_full, limit / ang);
+                        let clamped_dir = norm3(quat_rotate_vec3(q_lim, rest_dir));
+                        let p_n_clamped = add3(p_c, mul3(clamped_dir, seg_lens[i]));
+                        achain.pos[i + 1] = transform_point(&mount_world, p_n_clamped);
+                        achain.prev_pos[i + 1] = lerp3(achain.prev_pos[i + 1], achain.pos[i + 1], 0.35);
+                    }
+                }
+                for (k, &bi) in a_indices.iter().enumerate() {
+                    let p_c = transform_point(&mount_world_inv, achain.pos[k]);
+                    let p_n = transform_point(&mount_world_inv, achain.pos[k + 1]);
+                    let seg_dir = norm3(sub3(p_n, p_c));
+                    let rest_dir = if k + 1 < a_indices.len() {
+                        norm3(sub_skel.rest_local_pos[a_indices[k + 1]])
+                    } else {
+                        norm3(sub_skel.rest_local_pos[bi])
+                    };
+                    let mut bwm = mat4_from_quat_pos(quat_between_vectors(rest_dir, seg_dir), p_c);
+                    bwm[12] = p_c[0];
+                    bwm[13] = p_c[1];
+                    bwm[14] = p_c[2];
+                    sub_local_wm[bi] = bwm;
+                }
+            }
+            state.initialized = true;
+        } else if (eff_mode == "chain" || eff_mode == "hair_chain") && nb > 1 {
+            // Sub-rig chain discovery (hair_chain locks, tails, ponytails, capes) branching from root bone(s)
+            let mut chains_bis: Vec<Vec<usize>> = Vec::new();
+            let mut children_of = vec![Vec::<usize>::new(); nb];
+            let mut root_bis: Vec<usize> = Vec::new();
+            for (bi, pi) in sub_skel.parent_indices.iter().enumerate() {
+                match pi {
+                    Some(p) => children_of[*p].push(bi),
+                    None => root_bis.push(bi),
+                }
+            }
+            for r_bi in root_bis {
+                for &start_bi in &children_of[r_bi] {
+                    let mut ch = vec![start_bi];
+                    let mut cur = start_bi;
+                    while let Some(&nxt) = children_of[cur].first() {
+                        ch.push(nxt);
+                        cur = nxt;
+                    }
+                    chains_bis.push(ch);
+                }
+            }
+            if state.chains.len() != chains_bis.len() {
+                state.chains = vec![XpbdHairChain::default(); chains_bis.len()];
+                state.initialized = false;
+            }
+            let scale = actor_snap.actor_scale.max(0.05);
+            let hair_damp = if in_water {
+                (presets.hair.damping * 0.88).clamp(0.70, 0.96)
+            } else {
+                presets.hair.damping
+            };
+            let grav_y = if in_water { presets.hair.gravity_y * 0.15 } else { presets.hair.gravity_y };
+            const HAIR_LOCAL_CARRY: f32 = 0.50;
+            let max_cone_rad = [22.0_f32.to_radians(), 28.0_f32.to_radians(), 34.0_f32.to_radians()];
+
+            for (ci, b_indices) in chains_bis.iter().enumerate() {
+                let n_nodes = b_indices.len() + 1;
+                let mut target_w = Vec::with_capacity(n_nodes);
+                for &bi in b_indices {
+                    target_w.push(transform_point(&mount_world, sub_skel.rest_world_pos[bi]));
+                }
+                let last_bi = *b_indices.last().unwrap();
+                let prev_sock_pos = if b_indices.len() >= 2 {
+                    sub_skel.rest_world_pos[b_indices[b_indices.len() - 2]]
+                } else if let Some(pi) = sub_skel.parent_indices[last_bi] {
+                    sub_skel.rest_world_pos[pi]
+                } else {
+                    [0.0; 3]
+                };
+                let tip_dir_raw = sub3(sub_skel.rest_world_pos[last_bi], prev_sock_pos);
+                let tip_dir = if len3(tip_dir_raw) > 1e-5 {
+                    norm3(tip_dir_raw)
+                } else {
+                    [0.0, -1.0, 0.0]
+                };
+                let tip_sock = add3(sub_skel.rest_world_pos[last_bi], mul3(tip_dir, 0.10));
+                target_w.push(transform_point(&mount_world, tip_sock));
+
+                let mut seg_lens = Vec::with_capacity(b_indices.len());
+                for i in 0..b_indices.len() {
+                    seg_lens.push(len3(sub3(target_w[i + 1], target_w[i])).max(0.03));
+                }
+                let chain = &mut state.chains[ci];
+                if !state.initialized || snap_reset || chain.pos.len() != n_nodes {
+                    chain.pos = target_w.clone();
+                    chain.prev_pos = target_w.clone();
+                } else {
+                    for i in 1..n_nodes {
+                        let carried = transform_point(&mount_delta, chain.pos[i]);
+                        chain.pos[i] = lerp3(chain.pos[i], carried, HAIR_LOCAL_CARRY);
+                        let carried_prev = transform_point(&mount_delta, chain.prev_pos[i]);
+                        chain.prev_pos[i] = lerp3(chain.prev_pos[i], carried_prev, HAIR_LOCAL_CARRY);
+                    }
+                }
+                chain.pos[0] = target_w[0];
+                chain.prev_pos[0] = target_w[0];
+                for i in 1..n_nodes {
+                    let vel = mul3(sub3(chain.pos[i], chain.prev_pos[i]), hair_damp);
+                    chain.prev_pos[i] = chain.pos[i];
+                    let sp = mul3(sub3(target_w[i], chain.pos[i]), presets.hair.spring_stiffness);
+                    let acc = [
+                        wind_world[0] * presets.hair.wind_gain + sp[0],
+                        grav_y + wind_world[1] * presets.hair.wind_gain + sp[1],
+                        wind_world[2] * presets.hair.wind_gain + sp[2],
+                    ];
+                    chain.pos[i] = add3(add3(chain.pos[i], vel), mul3(acc, dt2));
+                }
+                for _ in 0..3 {
+                    chain.pos[0] = target_w[0];
+                    for i in 0..b_indices.len() {
+                        let p0 = chain.pos[i];
+                        let p1 = chain.pos[i + 1];
+                        let delta = sub3(p1, p0);
+                        let dist = len3(delta).max(1e-5);
+                        let corr = mul3(delta, (dist - seg_lens[i]) / dist);
+                        if i == 0 {
+                            chain.pos[i + 1] = sub3(p1, corr);
+                        } else {
+                            chain.pos[i] = add3(p0, mul3(corr, 0.35));
+                            chain.pos[i + 1] = sub3(p1, mul3(corr, 0.65));
+                        }
+                    }
+                    for i in 1..n_nodes {
+                        if is_hair_chain {
+                            push_out_sphere(&mut chain.pos[i], col_head_top, 0.095 * scale);
+                            push_out_sphere(&mut chain.pos[i], col_neck, 0.058 * scale);
+                            push_out_sphere(&mut chain.pos[i], col_chest_hi, 0.110 * scale);
+                            push_out_sphere(&mut chain.pos[i], col_chest_lo, 0.105 * scale);
+                            if let Some(sh_l) = col_sh_l {
+                                push_out_sphere(&mut chain.pos[i], sh_l, 0.070 * scale);
+                            }
+                            if let Some(sh_r) = col_sh_r {
+                                push_out_sphere(&mut chain.pos[i], sh_r, 0.070 * scale);
+                            }
+                        } else {
+                            push_out_sphere(&mut chain.pos[i], col_chest, 0.145 * scale);
+                            push_out_sphere(&mut chain.pos[i], col_th_l_top, 0.088 * scale);
+                            push_out_sphere(&mut chain.pos[i], col_th_r_top, 0.088 * scale);
+                        }
+                    }
+                }
+                for (k, &bi) in b_indices.iter().enumerate() {
+                    let p_c = transform_point(&mount_world_inv, chain.pos[k]);
+                    let p_n = transform_point(&mount_world_inv, chain.pos[k + 1]);
+                    let mut seg_dir = norm3(sub3(p_n, p_c));
+                    let rest_dir = if k + 1 < b_indices.len() {
+                        let d = sub3(sub_skel.rest_world_pos[b_indices[k + 1]], sub_skel.rest_world_pos[bi]);
+                        if len3(d) > 1e-5 { norm3(d) } else { tip_dir }
+                    } else {
+                        tip_dir
+                    };
+                    if is_hair_chain {
+                        let ang = dot3(seg_dir, rest_dir).clamp(-1.0, 1.0).acos();
+                        let limit = max_cone_rad[k.min(max_cone_rad.len() - 1)];
+                        if ang > limit && ang > 1e-5 {
+                            let q_full = quat_between_vectors(rest_dir, seg_dir);
+                            let q_lim = quat_slerp(quat_identity(), q_full, limit / ang);
+                            seg_dir = norm3(quat_rotate_vec3(q_lim, rest_dir));
+                            let p_n_clamped = add3(p_c, mul3(seg_dir, seg_lens[k]));
+                            chain.pos[k + 1] = transform_point(&mount_world, p_n_clamped);
+                            chain.prev_pos[k + 1] = lerp3(chain.prev_pos[k + 1], chain.pos[k + 1], 0.35);
+                        }
+                    }
+                    let q_rot = quat_normalize(quat_mul(quat_between_vectors(rest_dir, seg_dir), rest_world_rot[bi]));
+                    let mut bwm = mat4_from_quat_pos(q_rot, p_c);
+                    bwm[12] = p_c[0];
+                    bwm[13] = p_c[1];
+                    bwm[14] = p_c[2];
+                    sub_local_wm[bi] = bwm;
+                }
+            }
+            state.initialized = true;
+        } else {
+            state.initialized = true;
+        }
+        state.prev_mount_world = mount_world;
+        state.has_prev_mount = true;
+
+        for bi in 0..nb {
+            state.palette[bi] = mat4_mul(&sub_local_wm[bi], &sub_skel.inv_bind_mats[bi]);
         }
     }
 
@@ -3416,5 +5016,1163 @@ impl XpbdWorld {
 #[allow(dead_code)]
 fn _unused_quat_from_mat4(m: &Mat4) -> Quat {
     quat_from_mat4(m)
+}
+
+#[cfg(test)]
+mod cloth_tests {
+    use super::*;
+    use crate::skeleton::{BoneDef, SkeletonDef};
+
+    fn make_cloth_test_skeleton() -> CompiledSkeleton {
+        CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.935, 0.0] },
+                BoneDef { name: "Spine0".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.12, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine0".into()), rest_pos: [0.0, 0.27, 0.0] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.109, 0.0, -0.003] },
+                BoneDef { name: "Calf.L".into(), parent: Some("Thigh.L".into()), rest_pos: [-0.011, -0.428, 0.029] },
+                BoneDef { name: "Foot.L".into(), parent: Some("Calf.L".into()), rest_pos: [-0.014, -0.436, -0.012] },
+                BoneDef { name: "Thigh.R".into(), parent: Some("Pelvis".into()), rest_pos: [-0.109, 0.0, -0.003] },
+                BoneDef { name: "Calf.R".into(), parent: Some("Thigh.R".into()), rest_pos: [0.011, -0.428, 0.029] },
+                BoneDef { name: "Foot.R".into(), parent: Some("Calf.R".into()), rest_pos: [0.014, -0.436, -0.012] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap()
+    }
+
+    fn make_synthetic_wrap_mesh(skel: &CompiledSkeleton) -> GlbMesh {
+        let cols = 16usize;
+        let rows = 8usize;
+        let pelv_bi = skel.bone_index("Pelvis").unwrap() as u16;
+        let mut verts = Vec::new();
+        for r in 0..rows {
+            let fy = r as f32 / (rows - 1) as f32;
+            let y = 0.99 - fy * 0.38;
+            for c in 0..cols {
+                let theta = (c as f32 / cols as f32) * std::f32::consts::TAU;
+                let rx = 0.172;
+                let rz = if theta.cos() >= 0.0 { 0.132 } else { 0.090 };
+                let x = theta.sin() * rx;
+                let z = theta.cos() * rz + 0.015;
+                verts.push(GlbVertex {
+                    pos: [x, y, z],
+                    norm: norm3([x, 0.0, z]),
+                    uv: [c as f32 / cols as f32, fy],
+                    joints: [pelv_bi, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::new();
+        for r in 0..(rows - 1) {
+            for c in 0..cols {
+                let c_next = (c + 1) % cols;
+                let a = (r * cols + c) as u32;
+                let b = (r * cols + c_next) as u32;
+                let d = ((r + 1) * cols + c) as u32;
+                let e = ((r + 1) * cols + c_next) as u32;
+                indices.extend_from_slice(&[a, d, b, b, d, e]);
+            }
+        }
+        GlbMesh {
+            vertices: verts,
+            indices,
+            morph_targets: Vec::new(),
+            skin_joints: Vec::new(),
+            parts: Vec::new(),
+            skin_remapped: true,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        }
+    }
+
+    fn make_synthetic_slit_wrap_mesh(skel: &CompiledSkeleton) -> GlbMesh {
+        let cols = 16usize;
+        let rows = 8usize;
+        let pelv_bi = skel.bone_index("Pelvis").unwrap() as u16;
+        let mut verts = Vec::new();
+        for r in 0..rows {
+            let fy = r as f32 / (rows - 1) as f32;
+            let y = 0.99 - fy * 0.41;
+            for c in 0..cols {
+                let u = c as f32 / (cols - 1) as f32;
+                let theta = 0.14 + u * (std::f32::consts::TAU - 0.28);
+                let rx = 0.185;
+                let rz = if theta.cos() >= 0.0 { 0.145 } else { 0.115 };
+                let x = theta.sin() * rx;
+                let z = theta.cos() * rz + 0.015;
+                verts.push(GlbVertex {
+                    pos: [x, y, z],
+                    norm: norm3([x, 0.0, z]),
+                    uv: [u, fy],
+                    joints: [pelv_bi, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::new();
+        for r in 0..(rows - 1) {
+            for c in 0..(cols - 1) {
+                let a = (r * cols + c) as u32;
+                let b = (r * cols + c + 1) as u32;
+                let d = ((r + 1) * cols + c) as u32;
+                let e = ((r + 1) * cols + c + 1) as u32;
+                indices.extend_from_slice(&[a, d, b, b, d, e]);
+            }
+        }
+        GlbMesh {
+            vertices: verts,
+            indices,
+            morph_targets: Vec::new(),
+            skin_joints: Vec::new(),
+            parts: Vec::new(),
+            skin_remapped: true,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        }
+    }
+
+    #[test]
+    fn off_origin_walking_actor_cloth_stays_bound_and_clears_hips() {
+        let skel = make_cloth_test_skeleton();
+        let mesh = make_synthetic_wrap_mesh(&skel);
+        let cfg = ClothSimConfig {
+            enabled: true,
+            pin_mode: "waistband_y".to_string(),
+            pin_threshold: 0.968,
+            structural_compliance: 0.00001,
+            shear_compliance: 0.0002,
+            bend_compliance: 0.004,
+            damping: 0.92,
+            thickness_m: 0.0022,
+            world_velocity_scale: 0.22,
+            collider_groups: vec!["pelvis".into(), "thighs".into(), "calves".into()],
+        };
+        let mut surface = XpbdClothSurface::new(&mesh, &skel, &cfg, "base".to_string());
+        let measured = MeasuredActorRegions {
+            hip_half_width_m: 0.1614,
+            hip_depth_front_m: 0.1226,
+            hip_depth_back_m: 0.0797,
+            thigh_radius_m: 0.0705,
+            ..Default::default()
+        };
+
+        let thigh_l = skel.bone_index("Thigh.L").unwrap();
+        let thigh_r = skel.bone_index("Thigh.R").unwrap();
+        let pelv_bi = skel.bone_index("Pelvis").unwrap();
+        let mut actor_pos = [6.0f32, 0.0, -8.0];
+        let yaw_deg = 90.0f32;
+
+        for tick in 0..120 {
+            actor_pos[0] += 0.025;
+            let phase = (tick as f32) * 0.12;
+            let mut pose = SkeletonPose::from_rest(&skel);
+            pose.local_rot[thigh_l] = quat_from_axis_angle([1.0, 0.0, 0.0], (phase.sin() * 35.0).to_radians());
+            pose.local_rot[thigh_r] = quat_from_axis_angle([1.0, 0.0, 0.0], (-phase.sin() * 35.0).to_radians());
+            let step = skel.pose_to_world_and_palette(&pose);
+            surface.step(
+                &skel,
+                &step.0,
+                &step.2,
+                Some(measured),
+                actor_pos,
+                yaw_deg,
+                1.0,
+                [0.0, 0.0, 2.0],
+                None,
+                0.0,
+                false,
+                1.0 / 60.0,
+            );
+        }
+
+        let phase = 119.0f32 * 0.12;
+        let mut pose = SkeletonPose::from_rest(&skel);
+        pose.local_rot[thigh_l] = quat_from_axis_angle([1.0, 0.0, 0.0], (phase.sin() * 35.0).to_radians());
+        pose.local_rot[thigh_r] = quat_from_axis_angle([1.0, 0.0, 0.0], (-phase.sin() * 35.0).to_radians());
+        let step = skel.pose_to_world_and_palette(&pose);
+        let pelv_local = transform_point(&step.0[pelv_bi], [0.0; 3]);
+        let pelv_world = actor_to_world(actor_pos, yaw_deg, 1.0, pelv_local);
+
+        for v in &surface.cpu_vertices {
+            assert!(v.pos.iter().all(|c| c.is_finite()), "non-finite actor-local cloth pos");
+            let d_local = len3(sub3(v.pos, pelv_local));
+            assert!(d_local < 0.55, "actor-local vertex stretched past 0.55m: d_local={d_local}");
+            let pw = actor_to_world(actor_pos, yaw_deg, 1.0, v.pos);
+            let d_world = len3(sub3(pw, pelv_world));
+            assert!(d_world < 0.55, "world vertex drifted past 0.55m: d_world={d_world}");
+        }
+        for i in 0..surface.sim_count {
+            if surface.sim_inv_mass[i] > 0.0 {
+                let d_anchor = len3(sub3(surface.sim_pos[i], surface.sim_pos[surface.anchor_idx[i]]));
+                let max_allowed = (surface.anchor_rest_dist[i] * 1.22).max(0.03);
+                assert!(d_anchor <= max_allowed, "particle {i} stretched {d_anchor} > {max_allowed}");
+            }
+        }
+        // Assert zero pelvis ellipsoid penetration in actor-local output
+        let pelv_center = transform_point(&step.0[pelv_bi], [0.0, -0.005, (0.1226 - 0.0797) * 0.5]);
+        for v in &surface.cpu_vertices[..mesh.vertices.len()] {
+            let dp = sub3(v.pos, pelv_center);
+            let q = ((dp[0] / (0.1614 + 0.007)).powi(2) + (dp[1] / 0.120).powi(2) + (dp[2] / ((0.1226 + 0.0797) * 0.5 + 0.008)).powi(2)).sqrt();
+            assert!(q >= 0.99, "cloth penetrated pelvis ellipsoid: q={q}");
+        }
+    }
+
+    #[test]
+    fn per_vertex_xpbd_cloth_drapes_snugly_and_clears_moving_thigh() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.935, 0.0] },
+                BoneDef { name: "Spine0".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.12, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine0".into()), rest_pos: [0.0, 0.27, 0.0] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.109, 0.0, -0.003] },
+                BoneDef { name: "Calf.L".into(), parent: Some("Thigh.L".into()), rest_pos: [-0.011, -0.428, 0.029] },
+                BoneDef { name: "Foot.L".into(), parent: Some("Calf.L".into()), rest_pos: [-0.014, -0.436, -0.012] },
+                BoneDef { name: "Thigh.R".into(), parent: Some("Pelvis".into()), rest_pos: [-0.109, 0.0, -0.003] },
+                BoneDef { name: "Calf.R".into(), parent: Some("Thigh.R".into()), rest_pos: [0.011, -0.428, 0.029] },
+                BoneDef { name: "Foot.R".into(), parent: Some("Calf.R".into()), rest_pos: [0.014, -0.436, -0.012] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        // Synthetic waist wrap: 16 cols around cylinder (radius 0.168 front/side, 0.105 back), 8 rows from y=0.98 down to y=0.63
+        let cols = 16usize;
+        let rows = 8usize;
+        let pelv_bi = skel.bone_index("Pelvis").unwrap() as u16;
+        let mut verts = Vec::new();
+        for r in 0..rows {
+            let fy = r as f32 / (rows - 1) as f32;
+            let y = 0.98 - fy * 0.35;
+            for c in 0..cols {
+                let theta = (c as f32 / cols as f32) * std::f32::consts::TAU;
+                let rx = 0.172;
+                let rz = if theta.cos() >= 0.0 { 0.132 } else { 0.090 };
+                let x = theta.sin() * rx;
+                let z = theta.cos() * rz + 0.015;
+                verts.push(GlbVertex {
+                    pos: [x, y, z],
+                    norm: norm3([x, 0.0, z]),
+                    uv: [c as f32 / cols as f32, fy],
+                    joints: [pelv_bi, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::new();
+        for r in 0..(rows - 1) {
+            for c in 0..cols {
+                let c_next = (c + 1) % cols;
+                let a = (r * cols + c) as u32;
+                let b = (r * cols + c_next) as u32;
+                let d = ((r + 1) * cols + c) as u32;
+                let e = ((r + 1) * cols + c_next) as u32;
+                indices.extend_from_slice(&[a, d, b, b, d, e]);
+            }
+        }
+        let mesh = GlbMesh {
+            vertices: verts,
+            indices,
+            morph_targets: Vec::new(),
+            skin_joints: Vec::new(),
+            parts: Vec::new(),
+            skin_remapped: true,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        let cfg = ClothSimConfig {
+            enabled: true,
+            pin_mode: "waistband_y".to_string(),
+            pin_threshold: 0.955,
+            structural_compliance: 0.00001,
+            shear_compliance: 0.0002,
+            bend_compliance: 0.004,
+            damping: 0.92,
+            thickness_m: 0.0022,
+            world_velocity_scale: 0.22,
+            collider_groups: vec!["pelvis".into(), "thighs".into(), "calves".into()],
+        };
+        let mut surface = XpbdClothSurface::new(&mesh, &skel, &cfg, "base".to_string());
+        let measured = MeasuredActorRegions {
+            hip_half_width_m: 0.1614,
+            hip_depth_front_m: 0.1226,
+            hip_depth_back_m: 0.0797,
+            thigh_radius_m: 0.0705,
+            ..Default::default()
+        };
+
+        let mut pose = SkeletonPose::from_rest(&skel);
+        let thigh_r = skel.bone_index("Thigh.R").unwrap();
+        pose.local_rot[thigh_r] = quat_from_axis_angle([1.0, 0.0, 0.0], -70.0_f32.to_radians());
+
+        for _ in 0..120 {
+            let step = skel.pose_to_world_and_palette(&pose);
+            surface.step(
+                &skel,
+                &step.0,
+                &step.2,
+                Some(measured),
+                [0.0; 3],
+                0.0,
+                1.0,
+                [0.0; 3],
+                None,
+                0.0,
+                false,
+                1.0 / 60.0,
+            );
+        }
+
+        // Verify vertices stay finite, outer vertices are pushed clear of raised right thigh, and two-sided thickness created
+        assert!(surface.cpu_vertices.len() > mesh.vertices.len(), "expected two-sided extruded shell + rim");
+        assert!(surface.cpu_vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+        let step = skel.pose_to_world_and_palette(&pose);
+        let a = transform_point(&step.0[thigh_r], [0.015, -0.02, 0.030]);
+        let calf_r = skel.bone_index("Calf.R").unwrap();
+        let b = transform_point(&step.0[calf_r], [0.010, 0.02, 0.016]);
+        let ab = sub3(b, a);
+        let ab2 = dot3(ab, ab);
+        let mut min_clearance = f32::INFINITY;
+        for v in &surface.cpu_vertices[..mesh.vertices.len()] {
+            if v.pos[1] < 0.94 && v.pos[0] < 0.0 {
+                let t = (dot3(sub3(v.pos, a), ab) / ab2).clamp(0.0, 1.0);
+                let cp = add3(a, mul3(ab, t));
+                let rad = (0.0705 + 0.009) + ((0.0705 * 0.78 + 0.007) - (0.0705 + 0.009)) * t;
+                min_clearance = min_clearance.min(len3(sub3(v.pos, cp)) - rad);
+            }
+        }
+        assert!(min_clearance > -0.003, "cloth penetrated raised right thigh: {min_clearance}");
+    }
+
+    #[test]
+    fn sprint_cloth_2400_ticks_zero_rss_growth_and_no_tutu_jitter() {
+        fn read_vm_rss_kb() -> Option<usize> {
+            use std::io::Read;
+            let mut file = std::fs::File::open("/proc/self/status").ok()?;
+            let mut buf = [0u8; 4096];
+            let n = file.read(&mut buf).ok()?;
+            let status = std::str::from_utf8(&buf[..n]).ok()?;
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    return rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|num| num.parse::<usize>().ok());
+                }
+            }
+            None
+        }
+        let _ = read_vm_rss_kb();
+
+        let skel = make_cloth_test_skeleton();
+        let mesh = make_synthetic_slit_wrap_mesh(&skel);
+        let orig_n = mesh.vertices.len();
+        let min_rest_y = mesh.vertices.iter().map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+        let max_rest_y = mesh.vertices.iter().map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
+        let hem_cutoff = min_rest_y + (max_rest_y - min_rest_y) * 0.25;
+        let hem_indices: Vec<usize> = mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| (v.pos[1] <= hem_cutoff).then_some(i))
+            .collect();
+        let free_indices: Vec<usize> = mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| (v.pos[1] < 0.96).then_some(i))
+            .collect();
+
+        let cfg = ClothSimConfig {
+            enabled: true,
+            pin_mode: "waistband_y".to_string(),
+            pin_threshold: 0.968,
+            structural_compliance: 0.000002,
+            shear_compliance: 0.00006,
+            bend_compliance: 0.00045,
+            damping: 0.84,
+            thickness_m: 0.0022,
+            world_velocity_scale: 0.20,
+            collider_groups: vec!["pelvis".into(), "thighs".into(), "calves".into()],
+        };
+        let mut surface = XpbdClothSurface::new(&mesh, &skel, &cfg, "base".to_string());
+        let measured = MeasuredActorRegions {
+            hip_half_width_m: 0.1614,
+            hip_depth_front_m: 0.1226,
+            hip_depth_back_m: 0.0797,
+            thigh_radius_m: 0.0705,
+            ..Default::default()
+        };
+
+        let thigh_l = skel.bone_index("Thigh.L").unwrap();
+        let thigh_r = skel.bone_index("Thigh.R").unwrap();
+        let pelv_bi = skel.bone_index("Pelvis").unwrap();
+        let dt = 1.0f32 / 60.0f32;
+        let mut actor_pos = [0.0f32, 0.0, 0.0];
+
+        let mut prev_pos: Vec<[f32; 3]> = vec![[0.0; 3]; orig_n];
+        let mut prev_vel: Vec<[f32; 3]> = vec![[0.0; 3]; orig_n];
+        let mut rss_300_kb = None;
+        let mut caps_300 = (0usize, 0usize, 0usize);
+        let mut max_hem_pelv_diff = f32::NEG_INFINITY;
+        let mut dv_sum = 0.0f64;
+        let mut dv_count = 0usize;
+        let mut max_dv = 0.0f32;
+        let mut max_pelv_dist = 0.0f32;
+
+        for tick in 0..2400usize {
+            let yaw_deg = ((tick as f32) * 0.35) % 360.0;
+            let (sy, cy) = yaw_deg.to_radians().sin_cos();
+            let speed = 5.2f32;
+            actor_pos[0] += sy * speed * dt;
+            actor_pos[2] += cy * speed * dt;
+
+            let phase = (tick as f32) * 0.11;
+            let mut pose = SkeletonPose::from_rest(&skel);
+            pose.local_rot[thigh_l] = quat_from_axis_angle([1.0, 0.0, 0.0], (phase.sin() * 38.0).to_radians());
+            pose.local_rot[thigh_r] = quat_from_axis_angle([1.0, 0.0, 0.0], (-phase.sin() * 38.0).to_radians());
+            let step = skel.pose_to_world_and_palette(&pose);
+            surface.step(
+                &skel,
+                &step.0,
+                &step.2,
+                Some(measured),
+                actor_pos,
+                yaw_deg,
+                1.0,
+                [0.0; 3],
+                None,
+                0.0,
+                false,
+                dt,
+            );
+
+            assert!(surface.cpu_vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+            if tick == 300 {
+                rss_300_kb = read_vm_rss_kb();
+                caps_300 = (
+                    surface.sim_pos.capacity(),
+                    surface.cpu_vertices.capacity(),
+                    surface.indices.capacity(),
+                );
+            }
+            if tick > 300 {
+                let pelv_local = [step.0[pelv_bi][12], step.0[pelv_bi][13], step.0[pelv_bi][14]];
+                for &hi in &hem_indices {
+                    max_hem_pelv_diff = max_hem_pelv_diff.max(surface.cpu_vertices[hi].pos[1] - pelv_local[1]);
+                }
+                for &fi in &free_indices {
+                    let p = surface.cpu_vertices[fi].pos;
+                    max_pelv_dist = max_pelv_dist.max(len3(sub3(p, pelv_local)));
+                    let v = mul3(sub3(p, prev_pos[fi]), 1.0 / dt);
+                    if tick > 302 {
+                        let dv = len3(sub3(v, prev_vel[fi]));
+                        dv_sum += dv as f64;
+                        dv_count += 1;
+                        max_dv = max_dv.max(dv);
+                    }
+                    prev_vel[fi] = v;
+                }
+            }
+            for i in 0..orig_n {
+                prev_pos[i] = surface.cpu_vertices[i].pos;
+            }
+        }
+
+        let caps_2400 = (
+            surface.sim_pos.capacity(),
+            surface.cpu_vertices.capacity(),
+            surface.indices.capacity(),
+        );
+        assert_eq!(caps_2400, caps_300, "cloth capacities grew during sprint loop");
+        if let (Some(r300), Some(r2400)) = (rss_300_kb, read_vm_rss_kb()) {
+            assert!(
+                r2400 <= r300,
+                "RSS grew during 2400-tick sprint cloth test: tick300={r300}kB tick2400={r2400}kB"
+            );
+        }
+        assert!(
+            max_hem_pelv_diff <= -0.12,
+            "tutu blowout: hem rose to Pelvis_Y + {max_hem_pelv_diff:.3}m (must stay <= -0.12m)"
+        );
+        let mean_dv = (dv_sum / dv_count.max(1) as f64) as f32;
+        assert!(mean_dv < 0.45, "excessive cloth velocity jitter: mean_dv={mean_dv:.3} m/s");
+        assert!(max_dv < 2.5, "excessive single-frame snap: max_dv={max_dv:.3} m/s");
+        assert!(max_pelv_dist < 0.55, "cloth stretched away from Pelvis: {max_pelv_dist:.3}m");
+    }
+
+    #[test]
+    fn subrig_attachments_flutter_pendulum_and_shader_jiggle_stay_bounded() {
+        use crate::skeleton::BoneSocket;
+        let actor_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.96, 0.0] },
+                BoneDef { name: "Spine0".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.12, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine0".into()), rest_pos: [0.0, 0.25, 0.0] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.10, -0.02, 0.0] },
+                BoneDef { name: "Thigh.R".into(), parent: Some("Pelvis".into()), rest_pos: [-0.10, -0.02, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::from([
+                ("back_mount".into(), BoneSocket { name: "back_mount".into(), parent_bone: "Chest".into(), local_pos: [0.0, 0.17, -0.125], local_euler_deg: [0.0, 0.0, 0.0] }),
+                ("pelvis_mount".into(), BoneSocket { name: "pelvis_mount".into(), parent_bone: "Pelvis".into(), local_pos: [0.0, -0.062, 0.082], local_euler_deg: [0.0, 0.0, 0.0] }),
+            ]),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let wing_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "WingMount".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "WingRoot.L".into(), parent: Some("WingMount".into()), rest_pos: [0.09, 0.0, 0.0] },
+                BoneDef { name: "WingMid.L".into(), parent: Some("WingRoot.L".into()), rest_pos: [0.30, 0.12, -0.08] },
+                BoneDef { name: "WingTip.L".into(), parent: Some("WingMid.L".into()), rest_pos: [0.38, 0.18, -0.04] },
+                BoneDef { name: "WingRoot.R".into(), parent: Some("WingMount".into()), rest_pos: [-0.09, 0.0, 0.0] },
+                BoneDef { name: "WingMid.R".into(), parent: Some("WingRoot.R".into()), rest_pos: [-0.30, 0.12, -0.08] },
+                BoneDef { name: "WingTip.R".into(), parent: Some("WingMid.R".into()), rest_pos: [-0.38, 0.18, -0.04] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let pelvis_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "PelvisRoot".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Scrotum".into(), parent: Some("PelvisRoot".into()), rest_pos: [0.0, -0.026, 0.004] },
+                BoneDef { name: "Anatomy.1".into(), parent: Some("PelvisRoot".into()), rest_pos: [0.0, -0.008, 0.020] },
+                BoneDef { name: "Anatomy.2".into(), parent: Some("Anatomy.1".into()), rest_pos: [0.0, -0.020, 0.015] },
+                BoneDef { name: "Anatomy.3".into(), parent: Some("Anatomy.2".into()), rest_pos: [0.0, -0.020, 0.012] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let rig = PhysicsRigDef {
+            schema_version: 1,
+            substeps: 2,
+            thresholds: RigThresholds {
+                flinch_impulse_ns: 10.0,
+                stumble_impulse_ns: 20.0,
+                knockdown_impulse_ns: 40.0,
+                auto_recover_delay_s: 2.0,
+            },
+            impact_spring: ImpactSpringDef::default(),
+            bodies: Vec::new(),
+            joints: Vec::new(),
+            non_colliding_pairs: Vec::new(),
+        };
+        let mut world = XpbdWorld::new([16.0, 8.0, 16.0], None, &rig);
+        let ai = world.add_actor_rig("synth_actor", [0.0, 0.0, 0.0], 0.0, 1.0, false, 70.0, &actor_skel, &rig);
+        let presets = SoftbodyPresetsDef {
+            schema_version: 1,
+            clothed_multipliers: ClothedMultipliers {
+                amplitude_scale: 0.56,
+                stiffness_scale: 1.52,
+                damping_scale: 1.24,
+            },
+            regions: BTreeMap::new(),
+            morph_scores: BTreeMap::new(),
+            anatomy_chain: AnatomyChainSpec {
+                spring_stiffness: 28.0,
+                damping: 0.89,
+                gravity_y: -9.6,
+                buoyancy_acc: 11.5,
+            },
+            wings: WingChainSpec {
+                spring_stiffness: 44.0,
+                damping: 0.88,
+                gravity_y: -1.6,
+                flutter_hz: 1.6,
+                flutter_amp_m: 0.018,
+            },
+            cloth: ClothLatticeSpec {
+                spring_stiffness: 22.0,
+                damping: 0.88,
+                wet_damping: 0.78,
+                gravity_y: -9.4,
+                wet_gravity_y: -13.2,
+                wind_gain: 1.35,
+                weft_compliance: [0.25, 0.45, 0.70],
+                substeps: 2,
+            },
+            hair: HairChainSpec::default(),
+        };
+        let morphs = BTreeMap::from([("female".into(), 1.0)]);
+        let pose = SkeletonPose::from_rest(&actor_skel);
+        let (mut wm, _, mut pal) = actor_skel.pose_to_world_and_palette(&pose);
+
+        for tick in 0..90 {
+            let t = tick as f32 / 60.0;
+            world.actors[ai].actor_pos = [0.0, (t * 8.0).sin() * 0.04, t * 2.5];
+            let ctx = ActorSoftbodyCtx {
+                sex: Some("female"),
+                body_morphs: &morphs,
+                measured_regions: None,
+                temperature_k: 309.65,
+                wetness_ratio: 0.0,
+                wearing_cloth: false,
+                seat_y: None,
+                time_s: t,
+            };
+            world.step_actor_softbody_and_cloth(ai, &actor_skel, &presets, &ctx, [0.4, 0.0, 0.0], 1.0 / 60.0, &mut wm, &mut pal);
+            world.step_actor_attachment_subrig(ai, "back", "back_mount", Some("wings"), &actor_skel, &wing_skel, &presets, &ctx, [0.4, 0.0, 0.0], 1.0 / 60.0, &wm);
+            let m_ctx = ActorSoftbodyCtx { sex: Some("male"), body_morphs: &BTreeMap::new(), ..ctx };
+            world.step_actor_attachment_subrig(ai, "pelvis", "pelvis_mount", Some("pelvis_pendulum"), &actor_skel, &pelvis_skel, &presets, &m_ctx, [0.0; 3], 1.0 / 60.0, &wm);
+        }
+
+        let (c_j, p_j) = world.actors[ai].shader_jiggle_debug;
+        assert!(c_j.iter().all(|v| v.is_finite()) && len3(c_j) > 1e-4 && len3(c_j) <= 0.03);
+        assert!(p_j.iter().all(|v| v.is_finite()) && len3(p_j) > 1e-4 && len3(p_j) <= 0.03);
+        assert!(pal[126][3] > 0.8 && pal[126][7] > 0.5);
+
+        let w_att = &world.actors[ai].attachment_states["back"];
+        assert_eq!(w_att.palette.len(), 7);
+        assert!(w_att.palette[2].iter().all(|v| v.is_finite()));
+        assert!((w_att.palette[2][13]).abs() > 1e-4, "expected active wing flutter");
+
+        let p_att = &world.actors[ai].attachment_states["pelvis"];
+        assert_eq!(p_att.palette.len(), 5);
+        assert!(p_att.palette[2].iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn pelvis_pendulum_motion_is_subtle_and_bounded_during_sprint_and_turns() {
+        let actor_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.97, 0.02] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.095, -0.01, -0.01] },
+                BoneDef { name: "Thigh.R".into(), parent: Some("Pelvis".into()), rest_pos: [-0.095, -0.01, -0.01] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::from([(
+                "pelvis_mount".into(),
+                crate::skeleton::BoneSocket {
+                    name: "pelvis_mount".into(),
+                    parent_bone: "Pelvis".into(),
+                    local_pos: [0.0, -0.062, 0.082],
+                    local_euler_deg: [0.0, 0.0, 0.0],
+                },
+            )]),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let pelvis_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "PelvisRoot".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Scrotum".into(), parent: Some("PelvisRoot".into()), rest_pos: [0.0, -0.026, 0.004] },
+                BoneDef { name: "Anatomy.1".into(), parent: Some("PelvisRoot".into()), rest_pos: [0.0, -0.008, 0.020] },
+                BoneDef { name: "Anatomy.2".into(), parent: Some("Anatomy.1".into()), rest_pos: [0.0, -0.020, 0.015] },
+                BoneDef { name: "Anatomy.3".into(), parent: Some("Anatomy.2".into()), rest_pos: [0.0, -0.020, 0.012] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let rig = PhysicsRigDef {
+            schema_version: 1,
+            substeps: 2,
+            thresholds: RigThresholds {
+                flinch_impulse_ns: 10.0,
+                stumble_impulse_ns: 20.0,
+                knockdown_impulse_ns: 40.0,
+                auto_recover_delay_s: 2.0,
+            },
+            impact_spring: ImpactSpringDef::default(),
+            bodies: Vec::new(),
+            joints: Vec::new(),
+            non_colliding_pairs: Vec::new(),
+        };
+        let mut world = XpbdWorld::new([32.0, 8.0, 32.0], None, &rig);
+        let ai = world.add_actor_rig("synth_male", [0.0, 0.0, 0.0], 0.0, 1.0, false, 75.0, &actor_skel, &rig);
+        let presets = SoftbodyPresetsDef {
+            schema_version: 1,
+            clothed_multipliers: ClothedMultipliers {
+                amplitude_scale: 0.56,
+                stiffness_scale: 1.52,
+                damping_scale: 1.24,
+            },
+            regions: BTreeMap::from([(
+                "scrotum".into(),
+                RegionPresetPair {
+                    small: RegionSpringSpec {
+                        stiffness_lin: [115.0, 95.0, 115.0],
+                        stiffness_quad: [2050.0, 1850.0, 2050.0],
+                        damping: 6.2,
+                        gravity_sag: 0.14,
+                        min_offset_m: Some([0.012, 0.014, 0.012]),
+                        max_offset_m: [0.012, 0.012, 0.012],
+                        collider_radius_m: 0.045,
+                        squish_gain: 2.6,
+                    },
+                    large: RegionSpringSpec {
+                        stiffness_lin: [85.0, 70.0, 85.0],
+                        stiffness_quad: [1750.0, 1600.0, 1750.0],
+                        damping: 5.4,
+                        gravity_sag: 0.18,
+                        min_offset_m: Some([0.015, 0.018, 0.015]),
+                        max_offset_m: [0.015, 0.015, 0.015],
+                        collider_radius_m: 0.052,
+                        squish_gain: 3.2,
+                    },
+                },
+            )]),
+            morph_scores: BTreeMap::new(),
+            anatomy_chain: AnatomyChainSpec {
+                spring_stiffness: 75.0,
+                damping: 0.91,
+                gravity_y: -0.95,
+                buoyancy_acc: 3.5,
+            },
+            wings: WingChainSpec {
+                spring_stiffness: 44.0,
+                damping: 0.88,
+                gravity_y: -1.6,
+                flutter_hz: 1.6,
+                flutter_amp_m: 0.018,
+            },
+            cloth: ClothLatticeSpec {
+                spring_stiffness: 22.0,
+                damping: 0.88,
+                wet_damping: 0.78,
+                gravity_y: -9.4,
+                wet_gravity_y: -13.2,
+                wind_gain: 1.35,
+                weft_compliance: [0.25, 0.45, 0.70],
+                substeps: 2,
+            },
+            hair: HairChainSpec::default(),
+        };
+
+        let morphs = BTreeMap::new();
+        let pose = SkeletonPose::from_rest(&actor_skel);
+        let (wm, _, _) = actor_skel.pose_to_world_and_palette(&pose);
+        let ident = mat4_identity();
+        let max_pal_delta = |pal: &[Mat4]| -> f32 {
+            pal.iter()
+                .flat_map(|m| m.iter().zip(ident.iter()))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max)
+        };
+
+        // Phase A: standing still for 60 ticks settles gently (0.02 < delta < 0.24)
+        for tick in 0..60 {
+            let ctx = ActorSoftbodyCtx {
+                sex: Some("male"),
+                body_morphs: &morphs,
+                measured_regions: None,
+                temperature_k: 309.65,
+                wetness_ratio: 0.0,
+                wearing_cloth: false,
+                seat_y: None,
+                time_s: tick as f32 / 60.0,
+            };
+            world.step_actor_attachment_subrig(ai, "pelvis", "pelvis_mount", Some("pelvis_pendulum"), &actor_skel, &pelvis_skel, &presets, &ctx, [0.0; 3], 1.0 / 60.0, &wm);
+        }
+        let rest_delta = max_pal_delta(&world.actors[ai].attachment_states["pelvis"].palette);
+        assert!(rest_delta > 0.02 && rest_delta < 0.24, "rest pelvis_pendulum outside gentle range: {rest_delta}");
+
+        // Phase B: violent 4.5 m/s sprint + 180 deg rapid yaw turns stays lively and bounded (0.08 < delta < 0.46)
+        let mut peak_sprint_delta = 0.0f32;
+        for tick in 0..120 {
+            let t = tick as f32 / 60.0;
+            world.actors[ai].actor_pos[2] += 4.5 / 60.0;
+            world.actors[ai].actor_pos[1] = (t * 14.0).sin() * 0.045;
+            world.actors[ai].actor_yaw_deg = if (tick / 20) % 2 == 1 { 180.0 } else { 0.0 };
+            let ctx = ActorSoftbodyCtx {
+                sex: Some("male"),
+                body_morphs: &morphs,
+                measured_regions: None,
+                temperature_k: 309.65,
+                wetness_ratio: 0.0,
+                wearing_cloth: false,
+                seat_y: None,
+                time_s: 1.0 + t,
+            };
+            world.step_actor_attachment_subrig(ai, "pelvis", "pelvis_mount", Some("pelvis_pendulum"), &actor_skel, &pelvis_skel, &presets, &ctx, [0.0; 3], 1.0 / 60.0, &wm);
+            let p_att = &world.actors[ai].attachment_states["pelvis"];
+            assert!(p_att.palette.iter().flatten().all(|v| v.is_finite()), "non-finite pelvis palette");
+            peak_sprint_delta = peak_sprint_delta.max(max_pal_delta(&p_att.palette));
+        }
+        assert!(peak_sprint_delta > 0.08, "pelvis_pendulum too stiff: {peak_sprint_delta}");
+        assert!(peak_sprint_delta < 0.46, "pelvis_pendulum flung wildly: {peak_sprint_delta}");
+    }
+
+    #[test]
+    fn test_socket_pinned_hair_cloth_head_mount() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.93, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.29, 0.0] },
+                BoneDef { name: "Neck".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.32, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Neck".into()), rest_pos: [0.0, 0.11, 0.01] },
+                BoneDef { name: "UpperArm.L".into(), parent: Some("Chest".into()), rest_pos: [0.13, 0.23, -0.05] },
+                BoneDef { name: "Forearm.L".into(), parent: Some("UpperArm.L".into()), rest_pos: [0.28, 0.0, 0.0] },
+                BoneDef { name: "UpperArm.R".into(), parent: Some("Chest".into()), rest_pos: [-0.13, 0.23, -0.05] },
+                BoneDef { name: "Forearm.R".into(), parent: Some("UpperArm.R".into()), rest_pos: [-0.28, 0.0, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::from([(
+                "head_mount".to_string(),
+                crate::skeleton::BoneSocket {
+                    name: "head_mount".to_string(),
+                    parent_bone: "Head".to_string(),
+                    local_pos: [0.0, 0.08, 0.0],
+                    local_euler_deg: [0.0, 0.0, 0.0],
+                },
+            )]),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+        let neck_bi = skel.bone_index("Neck").expect("Neck");
+        let head_bi = skel.bone_index("Head").expect("Head");
+
+        // Build synthetic two-zone head_mount hair mesh:
+        // rows 0..2 (y in [-0.07, +0.06]): pinned crown cap; rows 3..7 (y down to -0.38): draping back curtain & locks
+        let cols = 7usize;
+        let rows = 8usize;
+        let mut verts = Vec::new();
+        for r in 0..rows {
+            let fy = r as f32 / (rows - 1) as f32;
+            let y = 0.06 - fy * 0.44;
+            let z_rad = if r <= 2 { -0.105 } else { -0.125 - (fy - 0.3) * 0.04 };
+            for c in 0..cols {
+                let u = (c as f32 / (cols - 1) as f32) * 2.0 - 1.0;
+                let x = u * 0.10;
+                verts.push(GlbVertex {
+                    pos: [x, y, z_rad],
+                    norm: [0.0, 0.0, -1.0],
+                    uv: [u * 0.5 + 0.5, fy],
+                    joints: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                });
+            }
+        }
+        let mut indices = Vec::new();
+        for r in 0..(rows - 1) {
+            for c in 0..(cols - 1) {
+                let a = (r * cols + c) as u32;
+                let b = (r * cols + c + 1) as u32;
+                let d = ((r + 1) * cols + c) as u32;
+                let e = ((r + 1) * cols + c + 1) as u32;
+                indices.extend_from_slice(&[a, d, b, b, d, e]);
+            }
+        }
+        let cfg = ClothSimConfig {
+            enabled: true,
+            pin_mode: "socket_y".to_string(),
+            pin_threshold: -0.080,
+            structural_compliance: 0.00001,
+            shear_compliance: 0.00008,
+            bend_compliance: 0.0018,
+            damping: 0.91,
+            thickness_m: 0.0,
+            world_velocity_scale: 0.25,
+            collider_groups: vec!["head".into(), "neck".into(), "chest".into(), "arms".into()],
+        };
+        let mesh = GlbMesh {
+            vertices: verts.clone(),
+            indices,
+            morph_targets: Vec::new(),
+            parts: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: Some("head_mount".into()),
+            physics_mode: None,
+            use_skin_pigment: Some(false),
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: Some(cfg.clone()),
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        let mut cloth = XpbdClothSurface::new(&mesh, &skel, &cfg, "hair_test".to_string());
+        let (n_pin, n_free) = cloth.pinned_and_free_counts();
+        assert!(n_pin >= cols * 2 && n_free >= cols * 4, "pin={n_pin} free={n_free}");
+
+        // Also verify per-vertex cloth_pin_mask overrides Y-threshold when present
+        let mut custom_mask = vec![false; verts.len()];
+        custom_mask[verts.len() - 1] = true; // explicitly pin lowest bottom-right tip!
+        let mut masked_mesh = mesh.clone();
+        masked_mesh.cloth_pin_mask = Some(custom_mask);
+        let masked_cloth = XpbdClothSurface::new(&masked_mesh, &skel, &cfg, "hair_masked".to_string());
+        assert_eq!(masked_cloth.pinned_and_free_counts(), (1, verts.len() - 1));
+
+        let mut pose = SkeletonPose::from_rest(&skel);
+        let actor_pos = [2.0, 0.0, -1.5];
+        let mut max_pin_err = 0.0f32;
+        let mut min_free_sway = 0.0f32;
+        for tick in 0..180 {
+            let t = tick as f32 / 60.0;
+            let yaw = (t * 4.5).sin() * 0.61; // +-35 deg head turn
+            let pitch = (t * 2.2).cos() * 0.26; // +-15 deg nod
+            pose.local_rot[head_bi] = quat_normalize(quat_mul(
+                quat_from_axis_angle([0.0, 1.0, 0.0], yaw),
+                quat_from_axis_angle([1.0, 0.0, 0.0], pitch),
+            ));
+            let (wm, _, pal) = skel.pose_to_world_and_palette(&pose);
+            cloth.step(
+                &skel,
+                &wm,
+                &pal,
+                None,
+                actor_pos,
+                15.0,
+                1.0,
+                [0.2, 0.0, 0.3],
+                None,
+                0.0,
+                false,
+                1.0 / 60.0,
+            );
+            let sock_m = skel.socket_world_matrix(&wm, "head_mount").expect("head_mount");
+            let neck_p = transform_point(&wm[neck_bi], [0.0; 3]);
+            for (vi, v) in verts.iter().enumerate() {
+                let p_out = cloth.cpu_vertices[vi].pos;
+                assert!(p_out.iter().all(|c| c.is_finite()), "non-finite vert {vi} tick {tick}");
+                let p_att = transform_point(&sock_m, v.pos);
+                let dist = len3(sub3(p_out, p_att));
+                if v.pos[1] >= -0.080 {
+                    max_pin_err = max_pin_err.max(dist);
+                } else {
+                    if tick > 15 {
+                        min_free_sway = min_free_sway.max(dist);
+                        assert!(dist < 0.60, "free tip exploded: {dist}");
+                    }
+                    let d_neck = len3(sub3(p_out, neck_p));
+                    assert!(d_neck >= 0.045, "penetrated neck capsule: {d_neck}");
+                }
+            }
+        }
+        assert!(max_pin_err < 1e-4, "pinned crown drifted: {max_pin_err}");
+        assert!(min_free_sway > 0.005, "free hair tips barely moved: {min_free_sway}");
+    }
+
+    #[test]
+    fn test_head_mount_hair_subrig_rest_identity_and_collision() {
+        let actor_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.93, 0.0] },
+                BoneDef { name: "Spine1".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.22, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine1".into()), rest_pos: [0.0, 0.14, 0.0] },
+                BoneDef { name: "Neck".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.22, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Neck".into()), rest_pos: [0.0, 0.11, 0.01] },
+                BoneDef { name: "UpperArm.L".into(), parent: Some("Chest".into()), rest_pos: [0.18, 0.16, 0.0] },
+                BoneDef { name: "UpperArm.R".into(), parent: Some("Chest".into()), rest_pos: [-0.18, 0.16, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::from([(
+                "head_mount".to_string(),
+                crate::skeleton::BoneSocket {
+                    name: "head_mount".to_string(),
+                    parent_bone: "Head".to_string(),
+                    local_pos: [0.0, 0.08, 0.0],
+                    local_euler_deg: [0.0, 0.0, 0.0],
+                },
+            )]),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        // Blender-style rotated sub-rig bones: child translations point along local +Y
+        // while rest_rotations aim the chains downward (-Y in socket space)
+        let rot_down = quat_normalize(quat_from_axis_angle([1.0, 0.0, 0.0], std::f32::consts::PI));
+        let hair_sub_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "HairRoot".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "HairFront.L.1".into(), parent: Some("HairRoot".into()), rest_pos: [0.08, -0.09, 0.08] },
+                BoneDef { name: "HairFront.L.2".into(), parent: Some("HairFront.L.1".into()), rest_pos: [0.0, 0.16, 0.0] },
+                BoneDef { name: "HairFront.R.1".into(), parent: Some("HairRoot".into()), rest_pos: [-0.08, -0.09, 0.08] },
+                BoneDef { name: "HairFront.R.2".into(), parent: Some("HairFront.R.1".into()), rest_pos: [0.0, 0.16, 0.0] },
+                BoneDef { name: "HairBack.1".into(), parent: Some("HairRoot".into()), rest_pos: [0.0, -0.08, -0.10] },
+                BoneDef { name: "HairBack.2".into(), parent: Some("HairBack.1".into()), rest_pos: [0.0, 0.16, 0.0] },
+                BoneDef { name: "HairBack.3".into(), parent: Some("HairBack.2".into()), rest_pos: [0.0, 0.18, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::from([
+                ("HairFront.L.1".into(), rot_down),
+                ("HairFront.R.1".into(), rot_down),
+                ("HairBack.1".into(), rot_down),
+            ]),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let rig = PhysicsRigDef {
+            schema_version: 1,
+            substeps: 2,
+            thresholds: RigThresholds {
+                flinch_impulse_ns: 10.0,
+                stumble_impulse_ns: 20.0,
+                knockdown_impulse_ns: 40.0,
+                auto_recover_delay_s: 2.0,
+            },
+            impact_spring: ImpactSpringDef::default(),
+            bodies: Vec::new(),
+            joints: Vec::new(),
+            non_colliding_pairs: Vec::new(),
+        };
+        let mut world = XpbdWorld::new([16.0, 8.0, 16.0], None, &rig);
+        let ai = world.add_actor_rig("hair_test", [0.0, 0.0, 0.0], 0.0, 1.0, false, 70.0, &actor_skel, &rig);
+        let presets = SoftbodyPresetsDef {
+            schema_version: 1,
+            clothed_multipliers: ClothedMultipliers {
+                amplitude_scale: 0.56,
+                stiffness_scale: 1.52,
+                damping_scale: 1.24,
+            },
+            regions: BTreeMap::new(),
+            morph_scores: BTreeMap::new(),
+            anatomy_chain: AnatomyChainSpec {
+                spring_stiffness: 28.0,
+                damping: 0.89,
+                gravity_y: -9.6,
+                buoyancy_acc: 11.5,
+            },
+            wings: WingChainSpec {
+                spring_stiffness: 44.0,
+                damping: 0.88,
+                gravity_y: -1.6,
+                flutter_hz: 1.6,
+                flutter_amp_m: 0.018,
+            },
+            cloth: ClothLatticeSpec {
+                spring_stiffness: 22.0,
+                damping: 0.88,
+                wet_damping: 0.78,
+                gravity_y: -9.4,
+                wet_gravity_y: -13.2,
+                wind_gain: 1.35,
+                weft_compliance: [0.25, 0.45, 0.70],
+                substeps: 2,
+            },
+            hair: HairChainSpec::default(),
+        };
+        let morphs = BTreeMap::from([("female".to_string(), 1.0)]);
+        let mut pose = SkeletonPose::from_rest(&actor_skel);
+        let head_bi = actor_skel.bone_index("Head").unwrap();
+        let (wm_rest, _, _) = actor_skel.pose_to_world_and_palette(&pose);
+
+        // Step 1 frame at rest with 0 wind -> palette must stay near identity (zero 180-deg flip)
+        let ctx0 = ActorSoftbodyCtx {
+            sex: Some("female"),
+            body_morphs: &morphs,
+            measured_regions: None,
+            temperature_k: 309.65,
+            wetness_ratio: 0.0,
+            wearing_cloth: false,
+            seat_y: None,
+            time_s: 0.0,
+        };
+        world.step_actor_attachment_subrig(
+            ai, "hair", "head_mount", Some("hair_chain"),
+            &actor_skel, &hair_sub_skel, &presets, &ctx0, [0.0; 3], 1.0 / 60.0, &wm_rest,
+        );
+        let ident = mat4_identity();
+        let max_mat_err = |mats: &[Mat4]| -> f32 {
+            mats.iter().flat_map(|m| m.iter().zip(ident.iter()).map(|(a, b)| (a - b).abs())).fold(0.0f32, f32::max)
+        };
+        let att0 = &world.actors[ai].attachment_states["hair"];
+        let rest_err = max_mat_err(&att0.palette);
+        assert!(rest_err < 0.08, "Blender-rotated subrig flipped at rest: rest_err={rest_err}");
+        let root_err = max_mat_err(&att0.palette[0..1]);
+        assert!(root_err < 1e-5, "HairRoot did not stay locked at identity: {root_err}");
+
+        // Step 120 frames with head yaw + strong forward wind blowing hair back against head/neck/chest colliders
+        let chest_col_center = transform_point(&wm_rest[actor_skel.bone_index("Chest").unwrap()], [0.0, 0.08, 0.025]);
+        let neck_col_center = transform_point(&wm_rest[actor_skel.bone_index("Neck").unwrap()], [0.0, 0.02, 0.005]);
+        for tick in 0..120 {
+            let t = (tick + 1) as f32 / 60.0;
+            pose.local_rot[head_bi] = quat_from_axis_angle([0.0, 1.0, 0.0], (t * 4.0).sin() * 0.25);
+            let (wm, _, _) = actor_skel.pose_to_world_and_palette(&pose);
+            let ctx = ActorSoftbodyCtx { time_s: t, ..ctx0 };
+            world.step_actor_attachment_subrig(
+                ai, "hair", "head_mount", Some("hair_chain"),
+                &actor_skel, &hair_sub_skel, &presets, &ctx, [0.4, 0.0, 1.8], 1.0 / 60.0, &wm,
+            );
+            let att = &world.actors[ai].attachment_states["hair"];
+            assert!(att.palette.iter().flatten().all(|v| v.is_finite()), "non-finite hair subrig palette");
+            assert!(max_mat_err(&att.palette[0..1]) < 1e-5, "HairRoot unlocked during motion");
+        }
+        // Back chain nodes (index 2) must stay outside neck & chest collision spheres despite forward wind
+        let back_chain = &world.actors[ai].attachment_states["hair"].chains[2];
+        for &p in &back_chain.pos[1..] {
+            assert!(len3(sub3(p, neck_col_center)) >= 0.055, "HairBack penetrated Neck sphere");
+            assert!(len3(sub3(p, chest_col_center)) >= 0.106, "HairBack penetrated Chest sphere");
+        }
+    }
 }
 

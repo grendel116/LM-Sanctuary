@@ -50,6 +50,17 @@ impl SculptBuf {
             vertices: self.vertices,
             indices: self.indices,
             morph_targets: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
         };
         mesh.compute_smooth_normals_and_tangents();
         mesh
@@ -775,16 +786,13 @@ fn build_physique_morph_delta(
             let ax = x.abs();
             let sx = if x >= 0.0 { 1.0f32 } else { -1.0f32 };
 
-            // 1. Arms (`torso_end..arms_end`): radial scaling around arm bone axis + chest-width shoulder tracking
+            // 1. Arms (`torso_end..arms_end`): radial scaling around horizontal 0° T-pose arm axis + chest-width shoulder tracking
             if idx >= torso_end && idx < arms_end {
-                let wrist_fade = SculptBuf::smoothstep(0.83, 0.93, y);
-                let sh_fade = SculptBuf::smoothstep(sh_x - 0.020, sh_x + 0.018, ax)
-                    * (1.0 - SculptBuf::smoothstep(1.33, 1.37, y));
+                let wrist_fade = 1.0 - SculptBuf::smoothstep(0.62, 0.70, ax);
+                let sh_fade = SculptBuf::smoothstep(sh_x - 0.020, sh_x + 0.025, ax);
                 let k = (p.arm_rad - 1.0) * wrist_fade * sh_fade;
-                let arm_cx = sx * (sh_x + 0.030);
-                let arm_cz = 0.008;
-                let lat_shift = sx * ax.min(sh_x + 0.028) * (p.chest_w - 1.0) * SculptBuf::smoothstep(0.88, 1.18, y);
-                return [(x - arm_cx) * k + lat_shift, 0.0, (z - arm_cz) * k];
+                let lat_shift = sx * ax.min(sh_x + 0.028) * (p.chest_w - 1.0);
+                return [lat_shift, (y - 1.34) * k, z * k];
             }
 
             // 2. Legs (`arms_end..`): radial scaling around leg axis; feet locked, tucked top rings damped
@@ -886,28 +894,16 @@ fn build_physique_morph_delta(
 fn female_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams)] {
     &[
         (
-            "Petite",
-            PhysiqueMorphParams { hip_w: 0.91, glute_proj: -0.25, waist_w: 0.89, belly_proj: -0.15, chest_w: 0.92, bust_proj: -0.35, bust_sag: 0.0, thigh_rad: 0.90, arm_rad: 0.90 },
+            "Slim",
+            PhysiqueMorphParams { hip_w: 0.90, glute_proj: -0.28, waist_w: 0.88, belly_proj: -0.18, chest_w: 0.91, bust_proj: -0.35, bust_sag: 0.0, thigh_rad: 0.89, arm_rad: 0.89 },
         ),
         (
-            "Regular",
-            PhysiqueMorphParams { hip_w: 0.98, glute_proj: 0.20, waist_w: 0.94, belly_proj: -0.02, chest_w: 1.01, bust_proj: 0.175, bust_sag: 0.085, thigh_rad: 0.995, arm_rad: 0.98 },
+            "Large",
+            PhysiqueMorphParams { hip_w: 1.18, glute_proj: 1.10, waist_w: 1.16, belly_proj: 1.05, chest_w: 1.15, bust_proj: 1.15, bust_sag: 0.78, thigh_rad: 1.20, arm_rad: 1.16 },
         ),
         (
-            "Athletic",
-            PhysiqueMorphParams { hip_w: 1.06, glute_proj: 0.58, waist_w: 0.98, belly_proj: 0.04, chest_w: 1.08, bust_proj: 0.52, bust_sag: 0.28, thigh_rad: 1.10, arm_rad: 1.07 },
-        ),
-        (
-            "Chubby",
-            PhysiqueMorphParams { hip_w: 1.18, glute_proj: 1.05, waist_w: 1.18, belly_proj: 1.10, chest_w: 1.15, bust_proj: 1.05, bust_sag: 0.78, thigh_rad: 1.22, arm_rad: 1.18 },
-        ),
-        (
-            "Lusty",
-            PhysiqueMorphParams { hip_w: 1.04, glute_proj: 0.55, waist_w: 0.93, belly_proj: 0.05, chest_w: 1.04, bust_proj: 0.62, bust_sag: 0.32, thigh_rad: 1.05, arm_rad: 0.98 },
-        ),
-        (
-            "Luscious",
-            PhysiqueMorphParams { hip_w: 1.17, glute_proj: 1.25, waist_w: 0.95, belly_proj: 0.22, chest_w: 1.14, bust_proj: 1.35, bust_sag: 0.92, thigh_rad: 1.18, arm_rad: 1.05 },
+            "Muscular",
+            PhysiqueMorphParams { hip_w: 1.05, glute_proj: 0.60, waist_w: 0.95, belly_proj: -0.04, chest_w: 1.10, bust_proj: 0.40, bust_sag: 0.14, thigh_rad: 1.12, arm_rad: 1.12 },
         ),
     ]
 }
@@ -915,28 +911,16 @@ fn female_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams
 fn male_physique_morph_specs() -> &'static [(&'static str, PhysiqueMorphParams)] {
     &[
         (
-            "Small",
-            PhysiqueMorphParams { hip_w: 0.93, glute_proj: -0.15, waist_w: 0.91, belly_proj: -0.10, chest_w: 0.93, bust_proj: -0.15, bust_sag: 0.0, thigh_rad: 0.91, arm_rad: 0.90 },
-        ),
-        (
-            "Regular",
-            PhysiqueMorphParams { hip_w: 0.995, glute_proj: 0.225, waist_w: 0.96, belly_proj: -0.01, chest_w: 1.045, bust_proj: 0.335, bust_sag: 0.045, thigh_rad: 1.025, arm_rad: 1.03 },
-        ),
-        (
-            "Muscular",
-            PhysiqueMorphParams { hip_w: 1.05, glute_proj: 0.62, waist_w: 1.00, belly_proj: 0.0, chest_w: 1.18, bust_proj: 0.92, bust_sag: 0.14, thigh_rad: 1.18, arm_rad: 1.20 },
+            "Slim",
+            PhysiqueMorphParams { hip_w: 0.91, glute_proj: -0.20, waist_w: 0.89, belly_proj: -0.14, chest_w: 0.91, bust_proj: -0.18, bust_sag: 0.0, thigh_rad: 0.90, arm_rad: 0.89 },
         ),
         (
             "Large",
-            PhysiqueMorphParams { hip_w: 1.14, glute_proj: 0.82, waist_w: 1.18, belly_proj: 1.15, chest_w: 1.19, bust_proj: 0.85, bust_sag: 0.42, thigh_rad: 1.20, arm_rad: 1.18 },
+            PhysiqueMorphParams { hip_w: 1.15, glute_proj: 0.85, waist_w: 1.18, belly_proj: 1.15, chest_w: 1.19, bust_proj: 0.85, bust_sag: 0.42, thigh_rad: 1.20, arm_rad: 1.18 },
         ),
         (
-            "Toned",
-            PhysiqueMorphParams { hip_w: 1.02, glute_proj: 0.42, waist_w: 0.95, belly_proj: -0.05, chest_w: 1.10, bust_proj: 0.55, bust_sag: 0.08, thigh_rad: 1.08, arm_rad: 1.08 },
-        ),
-        (
-            "Heroic",
-            PhysiqueMorphParams { hip_w: 1.09, glute_proj: 0.88, waist_w: 0.98, belly_proj: 0.08, chest_w: 1.24, bust_proj: 1.15, bust_sag: 0.20, thigh_rad: 1.22, arm_rad: 1.24 },
+            "Muscular",
+            PhysiqueMorphParams { hip_w: 1.06, glute_proj: 0.65, waist_w: 0.98, belly_proj: -0.02, chest_w: 1.20, bust_proj: 0.98, bust_sag: 0.14, thigh_rad: 1.20, arm_rad: 1.22 },
         ),
     ]
 }
@@ -1007,29 +991,29 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
 
         b.add_skinned_strand(
             &[
-                ([sx * (sh_x - 0.068), 1.316, -0.004], 0.044 * r_arm, 0.044 * r_arm, j_chest, j_clav, 0.20),
-                ([sx * (sh_x - 0.032), 1.324, -0.002], 0.045 * r_arm, 0.045 * r_arm, j_chest, j_clav, 0.50),
-                ([sx * (sh_x - 0.002), 1.318, -0.001], 0.045 * r_arm, 0.044 * r_arm, j_clav, j_ua, 0.45),
-                ([sx * (sh_x + 0.020), 1.298, 0.0], 0.044 * r_arm, 0.043 * r_arm, j_clav, j_ua, 0.78),
-                ([sx * (sh_x + 0.031), 1.268, 0.0], 0.041 * r_arm, 0.041 * r_arm, j_ua, j_ua, 0.0),
-                ([sx * (sh_x + 0.032), 1.230, 0.0], 0.039 * r_arm, 0.039 * r_arm, j_ua, j_ua, 0.0),
-                ([sx * (sh_x + 0.032), 1.175, 0.0], 0.037 * r_arm, 0.038 * r_arm, j_ua, j_ua, 0.0),
-                ([sx * (sh_x + 0.032), 1.095, 0.003], 0.035 * r_arm, 0.035 * r_arm, j_ua, j_fa, 0.35),
-                ([sx * (sh_x + 0.033), 1.040, 0.008], 0.035 * r_arm, 0.035 * r_arm, j_ua, j_fa, 0.65),
-                ([sx * (sh_x + 0.034), 0.960, 0.014], 0.033 * r_arm, 0.033 * r_arm, j_fa, j_fa, 0.0),
-                ([sx * (sh_x + 0.035), 0.890, 0.019], 0.028 * r_arm, 0.027 * r_arm, j_fa, j_hd, 0.25),
-                ([sx * (sh_x + 0.035), 0.840, 0.022], 0.023 * r_arm, 0.022 * r_arm, j_fa, j_hd, 0.58),
-                ([sx * (sh_x + 0.035), 0.795, 0.025], 0.022 * r_arm, 0.031 * r_arm, j_hd, j_hd, 0.0),
-                ([sx * (sh_x + 0.034), 0.755, 0.027], 0.019 * r_arm, 0.029 * r_arm, j_hd, j_hd, 0.0),
-                ([sx * (sh_x + 0.032), 0.720, 0.028], 0.013 * r_arm, 0.023 * r_arm, j_hd, j_hd, 0.0),
+                ([sx * (sh_x - 0.068), 1.336, -0.004], 0.044 * r_arm, 0.044 * r_arm, j_chest, j_clav, 0.20),
+                ([sx * (sh_x - 0.028), 1.340, -0.002], 0.045 * r_arm, 0.045 * r_arm, j_chest, j_clav, 0.50),
+                ([sx * 0.150, 1.340, -0.001], 0.045 * r_arm, 0.044 * r_arm, j_clav, j_ua, 0.45),
+                ([sx * 0.175, 1.340, 0.0], 0.044 * r_arm, 0.043 * r_arm, j_clav, j_ua, 0.78),
+                ([sx * 0.230, 1.340, 0.0], 0.041 * r_arm, 0.041 * r_arm, j_ua, j_ua, 0.0),
+                ([sx * 0.295, 1.340, 0.0], 0.039 * r_arm, 0.039 * r_arm, j_ua, j_ua, 0.0),
+                ([sx * 0.355, 1.340, 0.0], 0.037 * r_arm, 0.038 * r_arm, j_ua, j_ua, 0.0),
+                ([sx * 0.388, 1.340, 0.0], 0.035 * r_arm, 0.035 * r_arm, j_ua, j_fa, 0.35),
+                ([sx * 0.405, 1.340, 0.0], 0.035 * r_arm, 0.035 * r_arm, j_ua, j_fa, 0.65),
+                ([sx * 0.480, 1.340, 0.0], 0.033 * r_arm, 0.033 * r_arm, j_fa, j_fa, 0.0),
+                ([sx * 0.555, 1.340, 0.0], 0.028 * r_arm, 0.027 * r_arm, j_fa, j_hd, 0.25),
+                ([sx * 0.600, 1.340, 0.0], 0.023 * r_arm, 0.022 * r_arm, j_fa, j_hd, 0.58),
+                ([sx * 0.625, 1.340, 0.0], 0.022 * r_arm, 0.031 * r_arm, j_hd, j_hd, 0.0),
+                ([sx * 0.685, 1.340, 0.0], 0.019 * r_arm, 0.029 * r_arm, j_hd, j_hd, 0.0),
+                ([sx * 0.745, 1.340, 0.0], 0.013 * r_arm, 0.023 * r_arm, j_hd, j_hd, 0.0),
             ],
             20,
         );
         b.add_skinned_strand(
             &[
-                ([sx * (sh_x + 0.026), 0.785, 0.044], 0.011, 0.011, j_hd, j_hd, 0.0),
-                ([sx * (sh_x + 0.018), 0.755, 0.058], 0.009, 0.009, j_hd, j_hd, 0.0),
-                ([sx * (sh_x + 0.014), 0.738, 0.064], 0.005, 0.005, j_hd, j_hd, 0.0),
+                ([sx * 0.635, 1.325, 0.035], 0.011, 0.011, j_hd, j_hd, 0.0),
+                ([sx * 0.665, 1.325, 0.048], 0.009, 0.009, j_hd, j_hd, 0.0),
+                ([sx * 0.685, 1.325, 0.058], 0.005, 0.005, j_hd, j_hd, 0.0),
             ],
             12,
         );
@@ -1098,6 +1082,7 @@ pub fn gen_stylized_humanoid_body_glb(female: bool, skel: Option<&CompiledSkelet
         mesh.morph_targets.push(MorphTarget {
             name: name.to_string(),
             pos_deltas: build_physique_morph_delta(&mesh.vertices, female, params, torso_end, arms_end),
+            norm_deltas: None,
         });
     }
     mesh
@@ -1130,6 +1115,7 @@ pub fn gen_stylized_humanoid_genitals_glb(skel: Option<&CompiledSkeleton>) -> Gl
                 .iter()
                 .map(|v| [v.pos[0] * (p.hip_w - 1.0), 0.0, v.pos[2] * (p.hip_w - 1.0) * 0.65])
                 .collect(),
+            norm_deltas: None,
         });
     }
     mesh
@@ -1594,17 +1580,10 @@ pub fn gen_visitor_chevron_goatee_glb(skel: Option<&CompiledSkeleton>) -> GlbMes
     b.build()
 }
 
-/// Double-sided closed-shell Sanctuary Silk Pareo (`y = 0.54..0.92`) skinned across `Pelvis`
-/// and the 4x3 `Cloth*` 2D XPBD lattice chains.
+/// Procedural Sanctuary Silk Pareo (`y = 0.54..0.92`) skinned to `Pelvis` for per-vertex XPBD cloth simulation.
 pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMesh {
     let mut b = SculptBuf::new();
     let j_pelv = jidx(skel, "Pelvis");
-    let c_chains = [
-        [jidx(skel, "ClothFront.L.1"), jidx(skel, "ClothFront.L.2"), jidx(skel, "ClothFront.L.3")],
-        [jidx(skel, "ClothFront.R.1"), jidx(skel, "ClothFront.R.2"), jidx(skel, "ClothFront.R.3")],
-        [jidx(skel, "ClothBack.R.1"), jidx(skel, "ClothBack.R.2"), jidx(skel, "ClothBack.R.3")],
-        [jidx(skel, "ClothBack.L.1"), jidx(skel, "ClothBack.L.2"), jidx(skel, "ClothBack.L.3")],
-    ];
 
     let rows = 9usize;
     let slices = 24usize;
@@ -1613,46 +1592,8 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
     let rx_base = if female { 0.178 } else { 0.168 };
     let rz_base = if female { 0.132 } else { 0.126 };
 
-    let skin_wrap = |frac_y: f32, ca: f32, sa: f32| -> ([u16; 4], [f32; 4]) {
-        if frac_y <= 0.10 {
-            return ([j_pelv, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
-        }
-        let u_y = ((frac_y - 0.10) / 0.90).clamp(0.0, 1.0);
-        let row_idx = if u_y < 0.35 {
-            0usize
-        } else if u_y < 0.72 {
-            1usize
-        } else {
-            2usize
-        };
-        let wx_l = (ca + 1.0) * 0.5;
-        let wx_r = (1.0 - ca) * 0.5;
-        let wz_f = (sa + 1.0) * 0.5;
-        let wz_b = (1.0 - sa) * 0.5;
-        let q_weights = [
-            wx_l * wz_f, // Front.L
-            wx_r * wz_f, // Front.R
-            wx_r * wz_b, // Back.R
-            wx_l * wz_b, // Back.L
-        ];
-        // Pick top two quadrants so every seam smoothly bridges across the lattice
-        let mut pairs = [
-            (c_chains[0][row_idx], q_weights[0]),
-            (c_chains[1][row_idx], q_weights[1]),
-            (c_chains[2][row_idx], q_weights[2]),
-            (c_chains[3][row_idx], q_weights[3]),
-        ];
-        pairs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let w_sum = (pairs[0].1 + pairs[1].1).max(1e-4);
-        let wa = pairs[0].1 / w_sum;
-        let wb = pairs[1].1 / w_sum;
-        if row_idx == 0 && u_y < 0.22 {
-            let pelv_w = 1.0 - (u_y / 0.22);
-            let rem = 1.0 - pelv_w;
-            ([j_pelv, pairs[0].0, pairs[1].0, 0], [pelv_w, wa * rem, wb * rem, 0.0])
-        } else {
-            ([pairs[0].0, pairs[1].0, 0, 0], [wa, wb, 0.0, 0.0])
-        }
+    let skin_wrap = |_frac_y: f32, _ca: f32, _sa: f32| -> ([u16; 4], [f32; 4]) {
+        ([j_pelv, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
     };
 
     let outer_base = b.vertices.len() as u32;
@@ -1740,10 +1681,7 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
     }
 
     let mut mesh = b.build();
-    for &(name, p) in male_physique_morph_specs()
-        .iter()
-        .chain(female_physique_morph_specs().iter().filter(|(n, _)| *n != "Regular"))
-    {
+    for &(name, p) in male_physique_morph_specs().iter() {
         let pos_deltas = mesh
             .vertices
             .iter()
@@ -1770,6 +1708,7 @@ pub fn gen_silk_wrap_glb(female: bool, skel: Option<&CompiledSkeleton>) -> GlbMe
         mesh.morph_targets.push(MorphTarget {
             name: name.to_string(),
             pos_deltas,
+            norm_deltas: None,
         });
     }
     mesh

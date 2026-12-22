@@ -425,9 +425,19 @@ pub struct EquippedApparelSlot {
     pub item_id: String,
     pub mesh_path: String,
     pub pigment_rgb: [f32; 3],
+    #[serde(default)]
+    pub metallic: f32,
     pub finish_roughness: f32,
     pub thin_film: f32,
+    #[serde(default)]
+    pub emissive: f32,
     pub diffuse_map: Option<String>,
+    #[serde(default)]
+    pub emissive_map: Option<String>,
+    #[serde(default)]
+    pub hide_slots: Vec<String>,
+    #[serde(default)]
+    pub cloth_sim: Option<oasis_core::records::ClothSimConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -436,9 +446,19 @@ pub struct ApparelCatalogEntry {
     pub slot: String,
     pub mesh_path: String,
     pub pigment_rgb: [f32; 3],
+    #[serde(default)]
+    pub metallic: f32,
     pub finish_roughness: f32,
     pub thin_film: f32,
+    #[serde(default)]
+    pub emissive: f32,
     pub diffuse_map: Option<String>,
+    #[serde(default)]
+    pub emissive_map: Option<String>,
+    #[serde(default)]
+    pub hide_slots: Vec<String>,
+    #[serde(default)]
+    pub cloth_sim: Option<oasis_core::records::ClothSimConfig>,
 }
 
 impl ApparelCatalogEntry {
@@ -448,11 +468,60 @@ impl ApparelCatalogEntry {
             item_id: self.item_id.clone(),
             mesh_path: self.mesh_path.clone(),
             pigment_rgb: self.pigment_rgb,
+            metallic: self.metallic,
             finish_roughness: self.finish_roughness,
             thin_film: self.thin_film,
+            emissive: self.emissive,
             diffuse_map: self.diffuse_map.clone(),
+            emissive_map: self.emissive_map.clone(),
+            hide_slots: self.hide_slots.clone(),
+            cloth_sim: self.cloth_sim.clone(),
         }
     }
+}
+
+/// Computes the set of `Actor.body_meshes` slot names masked by currently equipped apparel.
+pub fn hidden_body_mesh_slots(
+    equipped: &BTreeMap<String, EquippedApparelSlot>,
+) -> std::collections::BTreeSet<String> {
+    fn insert_slot_with_alias(set: &mut std::collections::BTreeSet<String>, raw: &str) {
+        let s = raw.trim();
+        if s.is_empty() {
+            return;
+        }
+        set.insert(s.to_string());
+        match s {
+            "brows" | "eyebrows" => {
+                set.insert("brows".to_string());
+                set.insert("eyebrows".to_string());
+            }
+            "back" | "wings" => {
+                set.insert("back".to_string());
+                set.insert("wings".to_string());
+            }
+            "pelvis" | "pelvis_attachment" | "genital" => {
+                set.insert("pelvis".to_string());
+                set.insert("pelvis_attachment".to_string());
+                set.insert("genital".to_string());
+            }
+            _ => {}
+        }
+    }
+
+    let mut hidden = std::collections::BTreeSet::new();
+    for eq in equipped.values() {
+        insert_slot_with_alias(&mut hidden, &eq.slot);
+        if matches!(
+            eq.slot.as_str(),
+            "lower_body" | "outfit" | "swimwear"
+        ) {
+            insert_slot_with_alias(&mut hidden, "pelvis");
+        }
+        for hs in &eq.hide_slots {
+            insert_slot_with_alias(&mut hidden, hs);
+        }
+    }
+    hidden
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +536,10 @@ pub struct SimEntity {
     pub mesh_path: Option<String>,
     pub skeleton_path: Option<String>,
     pub body_meshes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_mesh_skin_overrides: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub body_mesh_cloth_overrides: BTreeMap<String, oasis_core::records::ClothSimConfig>,
     pub anim_rules_path: Option<String>,
     pub sex: Option<String>,
     pub body_morphs: BTreeMap<String, f32>,
@@ -486,6 +559,8 @@ pub struct SimEntity {
     #[serde(default = "default_vol_m3")]
     pub volume_m3: f32,
     pub dimensions_m: [f32; 3],
+    #[serde(default)]
+    pub actor_scale: Option<f32>,
     #[serde(default)]
     pub activators: Vec<oasis_core::records::ObjectActivator>,
     #[serde(default)]
@@ -1278,6 +1353,8 @@ impl SimWorld {
                     parts,
                     apparel_slot,
                     worn_mesh_path,
+                    hide_slots,
+                    cloth_sim,
                     ..
                 } = &rec.data
                 {
@@ -1297,6 +1374,10 @@ impl SimWorld {
                             let (_, mat, _, _) =
                                 synthesize_material_from_parts(parts, &elements, ambient_temp_k);
                             let diffuse_map = parts.values().find_map(|p| p.diffuse_map.clone());
+                            let emissive_map = parts.values().find_map(|p| p.emissive_map.clone());
+                            let emissive = mat
+                                .exotic_flux
+                                .max(if emissive_map.is_some() { 0.35 } else { 0.0 });
                             apparel_catalog.insert(
                                 rec.editor_id.clone(),
                                 ApparelCatalogEntry {
@@ -1304,9 +1385,14 @@ impl SimWorld {
                                     slot,
                                     mesh_path: resolved_mesh,
                                     pigment_rgb: mat.base_albedo_rgb,
+                                    metallic: mat.metallic,
                                     finish_roughness: mat.roughness,
                                     thin_film: mat.thin_film_iridescence,
+                                    emissive,
                                     diffuse_map,
+                                    emissive_map,
+                                    hide_slots: hide_slots.clone(),
+                                    cloth_sim: cloth_sim.clone(),
                                 },
                             );
                         }
@@ -1595,6 +1681,8 @@ impl SimWorld {
                         mesh_path: mesh_path.clone(),
                         skeleton_path: None,
                         body_meshes: BTreeMap::new(),
+                        body_mesh_skin_overrides: BTreeMap::new(),
+body_mesh_cloth_overrides: BTreeMap::new(),
                         anim_rules_path: None,
                         sex: None,
                         body_morphs: BTreeMap::new(),
@@ -1611,6 +1699,7 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
+                        actor_scale: None,
                         activators,
                         scripts,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
@@ -1745,6 +1834,8 @@ impl SimWorld {
                         mesh_path: mesh_path.clone(),
                         skeleton_path: None,
                         body_meshes: BTreeMap::new(),
+                        body_mesh_skin_overrides: BTreeMap::new(),
+body_mesh_cloth_overrides: BTreeMap::new(),
                         anim_rules_path: None,
                         sex: None,
                         body_morphs: BTreeMap::new(),
@@ -1761,6 +1852,7 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
+                        actor_scale: None,
                         activators: item_activators,
                         scripts: item_scripts,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
@@ -1841,6 +1933,8 @@ impl SimWorld {
                         mesh_path: mesh_path.clone(),
                         skeleton_path: None,
                         body_meshes: BTreeMap::new(),
+                        body_mesh_skin_overrides: BTreeMap::new(),
+body_mesh_cloth_overrides: BTreeMap::new(),
                         anim_rules_path: None,
                         sex: None,
                         body_morphs: BTreeMap::new(),
@@ -1857,6 +1951,7 @@ impl SimWorld {
                         mass_kg,
                         volume_m3,
                         dimensions_m: *dimensions_m,
+                        actor_scale: None,
                         activators: bp_activators,
                         scripts: bp_scripts,
                         collision_flags: oasis_core::records::collision::rotate_yaw_deg(
@@ -1894,6 +1989,7 @@ impl SimWorld {
                     display_name,
                     archetype,
                     height_m,
+                    scale: base_actor_scale,
                     mind,
                     body_parts,
                     sex,
@@ -1945,7 +2041,18 @@ impl SimWorld {
                         mesh_archetype: archetype.clone(),
                         mesh_path: None,
                         skeleton_path: skeleton_path.clone(),
-                        body_meshes: body_meshes.clone(),
+                        body_meshes: body_meshes
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.path().to_string()))
+                            .collect(),
+                        body_mesh_skin_overrides: body_meshes
+                            .iter()
+                            .filter_map(|(k, v)| v.use_skin_pigment().map(|u| (k.clone(), u)))
+                            .collect(),
+                        body_mesh_cloth_overrides: body_meshes
+                            .iter()
+                            .filter_map(|(k, v)| v.cloth_sim().cloned().map(|c| (k.clone(), c)))
+                            .collect(),
                         anim_rules_path: anim_rules_path.clone(),
                         sex: sex.clone(),
                         body_morphs: body_morphs
@@ -1977,6 +2084,7 @@ impl SimWorld {
                         mass_kg: mass_kg.max(45.0),
                         volume_m3: volume_m3.max(0.055),
                         dimensions_m: [0.55, *height_m, 0.45],
+                        actor_scale: *base_actor_scale,
                         activators: Vec::new(),
                         scripts: actor_scripts,
                         collision_flags: 0,
@@ -3286,6 +3394,9 @@ impl SimWorld {
                 }
                 "emit_event" => {
                     if let Some(name) = w.target.as_deref() {
+                        if self.custom_events.len() >= 128 {
+                            self.custom_events.remove(0);
+                        }
                         self.custom_events.push((name.to_string(), w.value.clone()));
                         self.push_event("script_event", name, w.value.to_string());
                     }
@@ -3382,6 +3493,9 @@ impl SimWorld {
                             .get("duration_s")
                             .and_then(|v| v.as_f64())
                             .unwrap_or(2.2) as f32;
+                        if self.pending_notifications.len() >= 32 {
+                            self.pending_notifications.remove(0);
+                        }
                         self.pending_notifications.push((msg.to_string(), dur));
                     }
                 }
@@ -3473,6 +3587,9 @@ impl SimWorld {
                 "play_sfx" => {
                     if let Some(sfx) = w.value.as_str() {
                         if !sfx.is_empty() {
+                            if self.pending_sfx.len() >= 64 {
+                                self.pending_sfx.remove(0);
+                            }
                             self.pending_sfx.push(sfx.to_string());
                         }
                     }
@@ -3535,6 +3652,8 @@ impl SimWorld {
             mesh_path: None,
             skeleton_path: None,
             body_meshes: BTreeMap::new(),
+            body_mesh_skin_overrides: BTreeMap::new(),
+body_mesh_cloth_overrides: BTreeMap::new(),
             anim_rules_path: None,
             sex: None,
             body_morphs: BTreeMap::new(),
@@ -3551,6 +3670,7 @@ impl SimWorld {
             mass_kg: 1.0,
             volume_m3: 0.1,
             dimensions_m: [0.5, 0.5, 0.5],
+            actor_scale: None,
             activators: Vec::new(),
             scripts: Vec::new(),
             collision_flags: 0,
@@ -4199,6 +4319,87 @@ fn on_wardrobe(ctx) {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hidden_body_mesh_slots_and_material_plumbing_work_deterministically() {
+        let mut equipped = BTreeMap::new();
+        assert!(hidden_body_mesh_slots(&equipped).is_empty());
+
+        equipped.insert(
+            "lower_body".to_string(),
+            EquippedApparelSlot {
+                slot: "lower_body".to_string(),
+                item_id: "synth:item_wrap".to_string(),
+                mesh_path: "meshes/props/wrap_worn.glb".to_string(),
+                pigment_rgb: [0.2, 0.8, 0.9],
+                metallic: 0.72,
+                finish_roughness: 0.18,
+                thin_film: 0.85,
+                emissive: 0.25,
+                diffuse_map: None,
+                emissive_map: None,
+                hide_slots: vec!["footwear".to_string()],
+                cloth_sim: None,
+            },
+        );
+        let hidden = hidden_body_mesh_slots(&equipped);
+        assert!(hidden.contains("lower_body"));
+        assert!(hidden.contains("pelvis"));
+        assert!(hidden.contains("pelvis_attachment"));
+        assert!(hidden.contains("genital"));
+        assert!(hidden.contains("footwear"));
+        assert!(!hidden.contains("head"));
+
+        // Brows/eyebrows alias masking + same-slot collision masking
+        let mut head_eq = BTreeMap::new();
+        head_eq.insert(
+            "eyebrows".to_string(),
+            EquippedApparelSlot {
+                slot: "eyebrows".to_string(),
+                item_id: "synth:item_brows".to_string(),
+                mesh_path: "meshes/props/brows.glb".to_string(),
+                pigment_rgb: [0.9, 0.9, 0.9],
+                metallic: 0.0,
+                finish_roughness: 0.4,
+                thin_film: 0.0,
+                emissive: 0.0,
+                diffuse_map: None,
+                emissive_map: None,
+                hide_slots: vec![],
+                cloth_sim: None,
+            },
+        );
+        let hidden_head = hidden_body_mesh_slots(&head_eq);
+        assert!(hidden_head.contains("eyebrows"));
+        assert!(hidden_head.contains("brows"));
+        assert!(!hidden_head.contains("pelvis"));
+        assert!(!hidden_head.contains("pelvis_attachment"));
+
+        // Loose waist_wrap without explicit hide_slots keeps pelvis visible underneath
+        let mut wrap_eq = BTreeMap::new();
+        wrap_eq.insert(
+            "waist_wrap".to_string(),
+            EquippedApparelSlot {
+                slot: "waist_wrap".to_string(),
+                item_id: "synth:item_waist_wrap".to_string(),
+                mesh_path: "meshes/props/wrap_worn.glb".to_string(),
+                pigment_rgb: [0.95, 0.95, 0.92],
+                metallic: 0.0,
+                finish_roughness: 0.75,
+                thin_film: 0.0,
+                emissive: 0.0,
+                diffuse_map: None,
+                emissive_map: None,
+                hide_slots: vec![],
+                cloth_sim: None,
+            },
+        );
+        let hidden_wrap = hidden_body_mesh_slots(&wrap_eq);
+        assert!(hidden_wrap.contains("waist_wrap"));
+        assert!(!hidden_wrap.contains("pelvis"));
+        assert!(!hidden_wrap.contains("pelvis_attachment"));
+        assert!(!hidden_wrap.contains("genital"));
     }
 }
 

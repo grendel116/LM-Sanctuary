@@ -4,7 +4,7 @@ editor_id: core:anim_idle_breathe
 data:
   clip_name: idle_breathe
   category: Posture & Idle
-  duration_s: 2.7778
+  duration_s: 2.5000
   looping: true
   full_body: true
   clip_path: animations/idle_breathe.glb

@@ -8,6 +8,7 @@ const ASSET_ROOTS: &[&str] = &[
     "meshes",
     "animations",
     "textures",
+    "morphs",
     "shaders",
     "materials",
     "light_placer",

@@ -1,28 +1,17 @@
-# Sanctuary Oasis Tools (Blender 5.3 Extension)
+# Oasis Studio (Blender 4.2+/5.x Add-on)
 
-Native Blender 5.3 add-on for authoring LM-Sanctuary animations, character `.glb` meshes/textures, and recompiling `world.opak`.
+Standalone, zero-MPFB2 Blender 4.2+/5.x add-on (`packages/oasis/blender/oasis_studio/`) for authoring Oasis characters, modular heads/parts, outfits (`body_shell.glb` 2D cutouts, conformed 3D garments, XPBD `cloth_sim`), and canonical 53-bone animations.
 
-## Install
-Run from PowerShell:
-```powershell
-.\packages\oasis\blender\install_blender_extension.ps1
-```
-Then in **Blender 5.3**: **Edit → Preferences → Add-ons** → enable **Sanctuary Oasis Tools**, and press `N` in the 3D Viewport to open the **Sanctuary** sidebar tab.
+## Quick Launch (Recommended)
+Click **`Open in Blender (Oasis Studio)`** on any `Actor`, `Item`, or `Animation` inside Oasis Web Builder. Blender opens directly into the matching tab (`BodySlide`, `Head & Parts`, `Outfit Studio`, or `Animation`) with live HTTP sync back to Oasis Builder via **`Export & Sync to Oasis`**.
 
-## Asset libraries
-Reference animation and sound assets are in `data/oasis/libraries/` in the repository, for example `C:\LLM\LM-Sanctuary\data\oasis\libraries`. The `Animations` and `Sounds` folders contain source assets and their accompanying documentation.
+## Manual Install (Optional)
+1. Copy or symlink `packages/oasis/blender/oasis_studio` into your Blender `extensions/user_default/oasis_studio` folder (or run `packages/oasis/blender/setup_modeling_stack.ps1` on Windows).
+2. In Blender: **Edit → Preferences → Add-ons** → enable **Oasis Studio**.
+3. Press `N` in the 3D Viewport and select the **Oasis Studio** tab.
 
-## Plugin content
-- `core.oesm`: shared engine assets, humanoid rigs, animations, weapons, and Visitor.
-- `sanctuary.oesp`: Sebile, the Sanctuary room, its furnishings, and its atmosphere.
-- `staging.oesl`: local edits and overrides.
-
-The plugin move changes the editor IDs and compiled Form IDs of the moved records. Existing external references and saves using the old IDs may need updating. Restart Sanctuary and reopen affected Blender files after the move.
-
-Rebuild `world.opak` after changing plugin content; separate record files do not make compilation automatic or incremental. Packing re-exports a staged `.blend` animation only if its YAML is missing or older than the `.blend`.
-
-## Workflow
-1. **Repo & Rig**: Click **Import Oasis Humanoid Rig** (builds `OasisHumanoid` with 1:1 Oasis local bone frames; secondary physics/hair/cloth bones are grouped in the `Physics / Secondary` bone collection), then **Import Meshes** (`Female (Sebile)` or `Male (Visitor)`).
-2. **Animations (YAML)**: Pick any clip (`jog_left`, `stroll_fwd`, `idle_breathe`, etc.), click **Import Clip**, edit in Blender's Action/Graph Editor, and click **Export Override** to write `packages/oasis/plugins/staging.oesl/records/animations/<clip_name>.yaml` with gimbal-lock-free `rot_quat` + `rot_deg`.
-3. **Character Models & Textures**: Edit meshes/materials/textures, set the relative path under `staging.oesl/`, select the mesh(es), and click **Export Selected to GLB** (`+Y up`, tangents, shape keys/morphs, skinning, textures).
-4. **Build & Test**: Click **Pack `world.opak`** to run `forge-pack.exe build` right from Blender.
+## 4 Focused Tabs
+1. **BodySlide:** Live core sliders (`Female`, `Scale`, `Slim`, `Muscular`, `Large`), regional bipolar `-1..+1` sliders from `morphs/actors/humanoid/core_bodyslide.{yaml,npz}` (+ `.oesp` extensions), **Body Parts** (`Back`, `Tail`, `Pelvis` from `back/`, `tail/`, `pelvis/`), and **Sculpt Body (Lock Seam)** (`0.000000 m` seam lock).
+2. **Head & Parts:** Focused Face sliders (`Head & Jaw`, `Ears` including `elf_ears`, `Eyes & Brows` synchronously moving `eyes_default.glb` via `eyes_deltas`, `Nose`, `Mouth`) and **Head Parts** (`Head`, `Eyes`, `Hair`, `Facial Hair`, `Brows`, `Head Attachment` from `heads/`, `eyes/`, `hair/`, `facial_hair/`, `brows/`, `head_mount/`).
+3. **Outfit Studio:** Reference humanoid mannequin + live fit test sliders, 1-click **Conform & Batch-Build Morphs**, `body_shell.glb` + `body_uv_guide.png` 2D cutout workflow, Weight Paint toggle, and `cloth_sim` pin preview.
+4. **Animation:** Canonical 53-bone `OasisHumanoid` timeline loader + non-destructive **Additive Posture Tuner** (`Pelvis Height`, `Pelvis Pitch`, `Spine/Chest Pitch`, `Neck/Head Pitch`, `Arm Abduction`) with seamless loop closure export.

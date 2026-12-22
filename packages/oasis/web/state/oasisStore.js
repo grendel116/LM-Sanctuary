@@ -103,6 +103,22 @@ function createInitialState() {
     scenePreviewPlaying: false,
     scenePreviewTimeS: 0,
     foliageBrushActive: false,
+    serverAssetRev: 0,
+    animTracksCache: {},
+    actorPreview: {
+      editorId: null,
+      morphs: null,
+      actorScale: 1.0,
+      clipId: '',
+      playing: true,
+      timeS: 0,
+    },
+    itemPreview: {
+      editorId: null,
+      showMannequin: true,
+      female: false,
+      viewMode: 'worn',
+    },
     catalog: null,
     validation: null,
     compileProgress: { active: false, pct: 0, label: '' },
@@ -172,7 +188,14 @@ export function stageCellRefPatch(patch) {
   if (!patch?.ref_id) return;
   oasisStore.set((prev) => {
     const prevRefPatch = prev.pendingCellRefEdits?.[patch.ref_id] || {};
-    const merged = { ...prevRefPatch, ...patch };
+    const mergedBodyMorphs = patch.body_morphs
+      ? { ...(prevRefPatch.body_morphs || {}), ...patch.body_morphs }
+      : prevRefPatch.body_morphs;
+    const merged = {
+      ...prevRefPatch,
+      ...patch,
+      ...(mergedBodyMorphs !== undefined ? { body_morphs: mergedBodyMorphs } : {}),
+    };
     return {
       pendingCellRefEdits: { ...(prev.pendingCellRefEdits || {}), [patch.ref_id]: merged },
       liveRefTransform: {
@@ -644,6 +667,7 @@ export async function apiJson(url, opts = {}) {
   let res;
   try {
     res = await fetch(url, {
+      cache: fetchOpts.cache ?? 'no-store',
       headers: {
         ...(!isFormData ? { 'content-type': 'application/json' } : {}),
         ...(fetchOpts.headers || {}),
@@ -681,13 +705,26 @@ export async function refreshCkCatalog(cellId = oasisStore.get().activeCellId) {
   try {
     const catalog = await apiJson(`/api/oasis/ck/catalog?cell=${encodeURIComponent(cellId)}`);
     const nextCellId = getActiveCellRecord({ ...oasisStore.get(), catalog, activeCellId: cellId })?.editor_id || cellId;
-    oasisStore.set({
+    const prevServerRev = Number(oasisStore.get().serverAssetRev || 0);
+    const nextServerRev = Number(catalog.server_asset_rev || prevServerRev || 0);
+    const serverChanged = nextServerRev > prevServerRev;
+    if (serverChanged) {
+      inFlightAnimTrackFetches.clear();
+    }
+    oasisStore.set((prev) => ({
       status: 'ready',
       error: null,
       catalog,
       activeCellId: nextCellId,
+      serverAssetRev: nextServerRev,
       gameStatus: catalog.game || { running: false, pid: null },
-    });
+      ...(serverChanged
+        ? {
+            animTracksCache: {},
+            assetRev: (prev.assetRev || 0) + 1,
+          }
+        : {}),
+    }));
     return catalog;
   } catch (err) {
     oasisStore.set({ status: 'error', error: err.message });
@@ -738,12 +775,23 @@ export async function validateAndCompileOasis({ reloadAssets = false } = {}) {
       },
     });
     await refreshCkCatalog();
+    inFlightAnimTrackFetches.clear();
     oasisStore.set((prev) => ({
       compileProgress: { active: false, pct: 100, label: '' },
-      ...(reloadAssets
-        ? { assetRev: (prev.assetRev || 0) + 1, liveRefTransform: null }
-        : {}),
+      animTracksCache: {},
+      assetRev: (prev.assetRev || 0) + 1,
+      ...(reloadAssets ? { liveRefTransform: null } : {}),
     }));
+    const afterSt = oasisStore.get();
+    if (afterSt.animEditor?.editorId) {
+      void loadAnimationForPreview(afterSt.animEditor.editorId);
+    } else if (afterSt.actorPreview?.editorId) {
+      const idleId =
+        afterSt.actorPreview.clipId && afterSt.actorPreview.clipId !== '__tpose__'
+          ? afterSt.actorPreview.clipId
+          : (afterSt.catalog?.records || []).find((r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe')?.editor_id;
+      if (idleId) void ensureAnimationTracksLoaded(idleId);
+    }
     const recCount = oasisStore.get().catalog?.records?.length ?? 0;
     const recordLabel = recCount === 1 ? 'record' : 'records';
     const msTag = compiled?.compile_ms != null ? ` (${compiled.compile_ms} ms)` : '';
@@ -950,6 +998,44 @@ export async function stopOasisGame() {
   }
 }
 
+export async function pollExternalAssetRev() {
+  try {
+    const res = await apiJson('/api/oasis/ck/asset_rev');
+    const nextRev = Number(res?.server_asset_rev || 0);
+    const st = oasisStore.get();
+    if (!nextRev) return false;
+    if (!st.serverAssetRev) {
+      oasisStore.set({ serverAssetRev: nextRev });
+      return false;
+    }
+    if (nextRev > st.serverAssetRev) {
+      const catalog = await apiJson(`/api/oasis/ck/catalog?cell=${encodeURIComponent(st.activeCellId || '')}`);
+      inFlightAnimTrackFetches.clear();
+      oasisStore.set((prev) => ({
+        catalog,
+        serverAssetRev: nextRev,
+        animTracksCache: {},
+        assetRev: (prev.assetRev || 0) + 1,
+      }));
+      const curSt = oasisStore.get();
+      if (curSt.animEditor?.editorId) {
+        void loadAnimationForPreview(curSt.animEditor.editorId);
+      } else if (curSt.actorPreview?.editorId) {
+        const idleId =
+          curSt.actorPreview.clipId && curSt.actorPreview.clipId !== '__tpose__'
+            ? curSt.actorPreview.clipId
+            : (curSt.catalog?.records || []).find((r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe')?.editor_id;
+        if (idleId) void ensureAnimationTracksLoaded(idleId);
+      }
+      notifyCkFeedback('ok', 'Synced live changes from Blender (Oasis Studio)');
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function refreshGameStatus() {
   const res = await apiJson('/api/oasis/game/status', { timeoutMs: 3500 });
   oasisStore.set((prev) => ({
@@ -1148,6 +1234,119 @@ export async function refreshForge3dStatus() {
   }
 }
 
+const inFlightAnimTrackFetches = new Map();
+
+export function clearAnimationTracksCache() {
+  inFlightAnimTrackFetches.clear();
+  oasisStore.set({ animTracksCache: {} });
+}
+
+export async function ensureAnimationTracksLoaded(editorId) {
+  if (!editorId) return null;
+  const st = oasisStore.get();
+  if (st.animTracksCache?.[editorId]) return st.animTracksCache[editorId];
+  const rec = (st.catalog?.records || []).find((r) => r.editor_id === editorId);
+  if (rec?.data?.tracks && Object.keys(rec.data.tracks).length > 0) {
+    oasisStore.set((prev) => ({
+      animTracksCache: { ...(prev.animTracksCache || {}), [editorId]: rec.data.tracks },
+    }));
+    return rec.data.tracks;
+  }
+  if (inFlightAnimTrackFetches.has(editorId)) {
+    return inFlightAnimTrackFetches.get(editorId);
+  }
+  const rev = Number(st.assetRev || st.serverAssetRev || 0);
+  const p = apiJson(`/api/oasis/ck/animation/tracks?editor_id=${encodeURIComponent(editorId)}&rev=${encodeURIComponent(rev)}`)
+    .then((res) => {
+      const tracks = res?.tracks || {};
+      oasisStore.set((prev) => ({
+        animTracksCache: { ...(prev.animTracksCache || {}), [editorId]: tracks },
+      }));
+      return tracks;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inFlightAnimTrackFetches.delete(editorId);
+    });
+  inFlightAnimTrackFetches.set(editorId, p);
+  return p;
+}
+
+export function setActorPreviewPatch(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  oasisStore.set((prev) => {
+    const prevAp = prev.actorPreview || {};
+    const targetId = patch.editorId ?? prevAp.editorId ?? null;
+    const sameActor = Boolean(targetId && prevAp.editorId === targetId);
+    let baseMorphs;
+    if (sameActor) {
+      baseMorphs = prevAp.morphs || {};
+    } else {
+      const rec = (prev.catalog?.records || []).find(
+        (r) => r.editor_id === targetId && r.record_type === 'Actor'
+      );
+      baseMorphs = rec?.data?.body_morphs || {};
+    }
+    const { replaceMorphs, togglePlaying, morphs: patchMorphs, ...rest } = patch;
+    const nextMorphs = replaceMorphs
+      ? { ...(patchMorphs || {}) }
+      : { ...baseMorphs, ...(patchMorphs || {}) };
+    const prevPlaying = sameActor ? prevAp.playing : true;
+    const nextPlaying =
+      togglePlaying === true ? prevPlaying === false : rest.playing ?? prevPlaying;
+    return {
+      actorPreview: {
+        ...(sameActor ? prevAp : {}),
+        ...rest,
+        ...(nextPlaying !== undefined ? { playing: nextPlaying } : {}),
+        editorId: targetId,
+        morphs: nextMorphs,
+      },
+    };
+  });
+}
+
+export function setItemPreviewPatch(patch) {
+  oasisStore.set((prev) => ({
+    itemPreview: {
+      ...(prev.itemPreview || {}),
+      ...patch,
+    },
+  }));
+}
+
+export async function saveActorPreviewToForm(editorId) {
+  const st = oasisStore.get();
+  const targetId = editorId || st.actorPreview?.editorId || st.selectedObjectId;
+  if (!targetId) return null;
+  const rec = (st.catalog?.records || []).find((r) => r.editor_id === targetId && r.record_type === 'Actor');
+  if (!rec) return null;
+  const ap = st.actorPreview?.editorId === targetId ? st.actorPreview : {};
+  const rawMorphs = { ...(rec.data?.body_morphs || {}), ...(ap.morphs || {}) };
+  const cleanMorphs = {};
+  for (const [k, v] of Object.entries(rawMorphs)) {
+    const n = Math.max(0, Math.min(1, Number(v) || 0));
+    if (n > 0.001) cleanMorphs[k] = Number(n.toFixed(3));
+  }
+  const fem = Number(cleanMorphs.female || 0);
+  const defaultH = fem >= 0.5 ? 1.805 : 1.837;
+  const fallbackScale = rec.data?.height_m ? Number(rec.data.height_m) / defaultH : 1.0;
+  const actorScale = Math.max(
+    0.5,
+    Math.min(1.5, Number(ap.actorScale ?? rec.data?.scale ?? fallbackScale) || 1.0)
+  );
+  const nextData = {
+    ...(rec.data || {}),
+    sex: fem >= 0.5 ? 'female' : 'male',
+    scale: Number(actorScale.toFixed(3)),
+    height_m: Number((defaultH * actorScale).toFixed(3)),
+    body_morphs: cleanMorphs,
+  };
+  const res = await saveBaseFormOverride({ editor_id: targetId, data: nextData, disabled: Boolean(rec.disabled) });
+  notifyCkFeedback('ok', `Saved Actor · ${stripPluginPrefix(targetId)}`);
+  return res;
+}
+
 export async function isolateObjectForForge(editorId, tab = null) {
   if (!editorId) return;
   const st = oasisStore.get();
@@ -1159,18 +1358,52 @@ export async function isolateObjectForForge(editorId, tab = null) {
   }
   const forgeable = Boolean(
     rec &&
-      (rec.record_type === 'Item' ||
+      (rec.record_type === 'Actor' ||
+        rec.record_type === 'Item' ||
         rec.record_type === 'Object' ||
         rec.record_type === 'Prefab' ||
         rec.record_type === 'Light')
   );
   const defaultTab = rec?.record_type === 'Light' ? 'emitter' : 'import';
   const matchRefId = resolveMatchingRefIdForObject(st, editorId);
+  const nextActorPreview =
+    rec?.record_type === 'Actor'
+      ? (() => {
+          const fem = Number(rec.data?.body_morphs?.female || 0) >= 0.5 || rec.data?.sex === 'female';
+          const defaultH = fem ? 1.805 : 1.837;
+          const rawSc =
+            rec.data?.scale != null && Number(rec.data.scale) > 0
+              ? Number(rec.data.scale)
+              : rec.data?.height_m
+                ? Number(rec.data.height_m) / defaultH
+                : 1.0;
+          return {
+            editorId,
+            morphs: { ...(rec.data?.body_morphs || {}) },
+            actorScale: Number(Math.max(0.5, Math.min(1.5, rawSc)).toFixed(3)),
+            clipId: '',
+            playing: true,
+            timeS: 0,
+          };
+        })()
+      : st.actorPreview;
+  const nextItemPreview =
+    rec?.record_type === 'Item'
+      ? {
+          editorId,
+          showMannequin: st.itemPreview?.showMannequin ?? true,
+          female: Boolean(st.itemPreview?.female),
+          viewMode: rec.data?.worn_mesh_path ? 'worn' : 'world',
+        }
+      : st.itemPreview;
+
   oasisStore.set({
     selectedObjectId: editorId,
     ...(matchRefId ? { selectedRefId: matchRefId } : {}),
     previewMode: 'object',
     objectForgeOpen: forgeable,
+    actorPreview: nextActorPreview,
+    itemPreview: nextItemPreview,
     liveEmitOffset: null,
     openMenuId: null,
     contextMenu: null,
@@ -1181,6 +1414,12 @@ export async function isolateObjectForForge(editorId, tab = null) {
       info: null,
     },
   });
+  if (rec?.record_type === 'Actor' || (rec?.record_type === 'Item' && rec.data?.worn_mesh_path)) {
+    const idleAnim = (st.catalog?.records || []).find(
+      (r) => r.record_type === 'Animation' && r.data?.clip_name === 'idle_breathe'
+    );
+    if (idleAnim) void ensureAnimationTracksLoaded(idleAnim.editor_id);
+  }
   if (forgeable) {
     await refreshForge3dStatus();
   }
@@ -1418,7 +1657,13 @@ export async function loadAnimationForPreview(editorId) {
   if (!editorId) return null;
   const st = oasisStore.get();
   const rec = (st.catalog?.records || []).find((r) => r.editor_id === editorId) || null;
-  const inlineTracks = rec?.data?.tracks && Object.keys(rec.data.tracks).length > 0 ? structuredClone(rec.data.tracks) : null;
+  const cachedTracks = st.animTracksCache?.[editorId];
+  const inlineTracks =
+    rec?.data?.tracks && Object.keys(rec.data.tracks).length > 0
+      ? structuredClone(rec.data.tracks)
+      : cachedTracks && Object.keys(cachedTracks).length > 0
+        ? structuredClone(cachedTracks)
+        : null;
 
   oasisStore.set({
     selectedObjectId: editorId,
@@ -1449,25 +1694,29 @@ export async function loadAnimationForPreview(editorId) {
   void refreshForge3dStatus();
 
   try {
-    const res = await apiJson(`/api/oasis/ck/animation/tracks?editor_id=${encodeURIComponent(editorId)}`);
-    if (oasisStore.get().animEditor?.editorId === editorId) {
-      const tracks = res.tracks || inlineTracks || {};
-      oasisStore.set((prev) => ({
-        animEditor: {
-          ...prev.animEditor,
-          loading: false,
-          selectedBone: pickInitialAnimBone(tracks),
-          clipName: res.clip_name || prev.animEditor.clipName,
-          category: res.category || prev.animEditor.category,
-          durationS: Number(res.duration_s) || prev.animEditor.durationS,
-          looping: Boolean(res.looping),
-          fullBody: Boolean(res.full_body),
-          previewWeapon: res.preview_weapon || prev.animEditor.previewWeapon || '',
-          tracks,
-          dirty: false,
-        },
-      }));
-    }
+    const rev = Number(st.assetRev || st.serverAssetRev || 0);
+    const res = await apiJson(`/api/oasis/ck/animation/tracks?editor_id=${encodeURIComponent(editorId)}&rev=${encodeURIComponent(rev)}`);
+    const tracks = res.tracks || inlineTracks || {};
+    oasisStore.set((prev) => ({
+      animTracksCache: { ...(prev.animTracksCache || {}), [editorId]: tracks },
+      ...(prev.animEditor?.editorId === editorId
+        ? {
+            animEditor: {
+              ...prev.animEditor,
+              loading: false,
+              selectedBone: pickInitialAnimBone(tracks),
+              clipName: res.clip_name || prev.animEditor.clipName,
+              category: res.category || prev.animEditor.category,
+              durationS: Number(res.duration_s) || prev.animEditor.durationS,
+              looping: Boolean(res.looping),
+              fullBody: Boolean(res.full_body),
+              previewWeapon: res.preview_weapon || prev.animEditor.previewWeapon || '',
+              tracks,
+              dirty: false,
+            },
+          }
+        : {}),
+    }));
     return res;
   } catch (err) {
     oasisStore.set((prev) => ({
@@ -1479,12 +1728,19 @@ export async function loadAnimationForPreview(editorId) {
 }
 
 export function setAnimEditorPatch(patch) {
-  oasisStore.set((prev) => ({
-    animEditor: {
-      ...prev.animEditor,
-      ...patch,
-    },
-  }));
+  if (!patch || typeof patch !== 'object') return;
+  oasisStore.set((prev) => {
+    const { togglePlaying, ...rest } = patch;
+    const nextPlaying =
+      togglePlaying === true ? !prev.animEditor?.playing : rest.playing ?? prev.animEditor?.playing;
+    return {
+      animEditor: {
+        ...prev.animEditor,
+        ...rest,
+        playing: nextPlaying,
+      },
+    };
+  });
 }
 
 export function upsertAnimKeyframe(bone, timeS, rotDeg, posOffset = null) {

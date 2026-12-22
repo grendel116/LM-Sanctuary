@@ -4,7 +4,7 @@ editor_id: core:anim_jog_bwd
 data:
   clip_name: jog_bwd
   category: Locomotion
-  duration_s: 0.8889
+  duration_s: 0.9333
   looping: true
   full_body: true
   clip_path: animations/jog_bwd.glb

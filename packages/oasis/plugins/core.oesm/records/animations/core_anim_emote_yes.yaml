@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1858
+editor_id: core:anim_emote_yes
+data:
+  clip_name: emote_yes
+  category: Emote
+  duration_s: 2.5000
+  looping: false
+  full_body: true
+  clip_path: animations/emote_yes.glb

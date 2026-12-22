@@ -217,6 +217,57 @@ pub fn mat4_from_trs(pos: [f32; 3], q: Quat, scale: [f32; 3]) -> Mat4 {
     ]
 }
 
+pub fn mat4_inverse(m: &Mat4) -> Option<Mat4> {
+    let mut a = [0.0f64; 16];
+    let mut inv = [0.0f64; 16];
+    for i in 0..16 {
+        a[i] = m[i] as f64;
+    }
+    inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15]
+        + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+    inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15]
+        - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+    inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15]
+        + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+    inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14]
+        - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+    inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15]
+        - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+    inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15]
+        + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+    inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15]
+        - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+    inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14]
+        + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+    inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15]
+        + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+    inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15]
+        - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+    inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15]
+        + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+    inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14]
+        - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+    inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11]
+        - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+    inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11]
+        + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+    inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11]
+        - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+    inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10]
+        + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+
+    let det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+    if det.abs() < 1e-10 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let mut out = [0.0f32; 16];
+    for i in 0..16 {
+        out[i] = (inv[i] * inv_det) as f32;
+    }
+    Some(out)
+}
+
 pub fn quat_from_mat4(m: &Mat4) -> Quat {
     let m00 = m[0];
     let m10 = m[1];
@@ -273,6 +324,12 @@ pub struct SkeletonDef {
     pub retarget_aliases: BTreeMap<String, String>,
     #[serde(default)]
     pub sockets: BTreeMap<String, BoneSocket>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rest_rotations: BTreeMap<String, Quat>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inverse_bind_matrices: BTreeMap<String, Mat4>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub morph_bone_deltas: BTreeMap<String, BTreeMap<String, [f32; 3]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -280,10 +337,13 @@ pub struct CompiledSkeleton {
     pub names: Vec<String>,
     pub parent_indices: Vec<Option<usize>>,
     pub rest_local_pos: Vec<[f32; 3]>,
+    pub rest_local_rot: Vec<Quat>,
     pub rest_world_pos: Vec<[f32; 3]>,
+    pub inv_bind_mats: Vec<Mat4>,
     pub name_to_idx: BTreeMap<String, usize>,
     pub retarget_aliases: BTreeMap<String, String>,
     pub sockets: BTreeMap<String, BoneSocket>,
+    pub morph_bone_deltas: BTreeMap<String, Vec<[f32; 3]>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,9 +364,12 @@ pub struct SkeletonPose {
 impl SkeletonPose {
     pub fn from_rest(skel: &CompiledSkeleton) -> Self {
         let mut local_pos = [[0.0f32; 3]; MAX_BONES];
-        let local_rot = [quat_identity(); MAX_BONES];
+        let mut local_rot = [quat_identity(); MAX_BONES];
         for (i, p) in skel.rest_local_pos.iter().enumerate() {
             local_pos[i] = *p;
+        }
+        for (i, r) in skel.rest_local_rot.iter().enumerate() {
+            local_rot[i] = *r;
         }
         Self {
             local_pos,
@@ -335,11 +398,16 @@ impl SkeletonDef {
         for (i, b) in self.bones.iter().enumerate() {
             name_to_idx.insert(b.name.clone(), i);
         }
-        let mut nodes: Vec<AnimGltfNode> = self.bones.iter().map(|b| AnimGltfNode {
-            name: Some(b.name.clone()),
-            children: Vec::new(),
-            translation: Some(b.rest_pos),
-        }).collect();
+        let mut nodes: Vec<AnimGltfNode> = self
+            .bones
+            .iter()
+            .map(|b| AnimGltfNode {
+                name: Some(b.name.clone()),
+                children: Vec::new(),
+                translation: Some(b.rest_pos),
+                rotation: self.rest_rotations.get(&b.name).copied(),
+            })
+            .collect();
         let mut roots = Vec::new();
         for (i, b) in self.bones.iter().enumerate() {
             if let Some(p_name) = &b.parent {
@@ -351,28 +419,88 @@ impl SkeletonDef {
             roots.push(i);
         }
         let joints: Vec<usize> = (0..self.bones.len()).collect();
+
+        let mut bin = Vec::new();
+        let mut buffers = Vec::new();
+        let mut buffer_views = Vec::new();
+        let mut accessors = Vec::new();
+        let mut ibm_acc: Option<usize> = None;
+
+        if !self.inverse_bind_matrices.is_empty() {
+            let compiled_fallback = CompiledSkeleton::from_def(&SkeletonDef {
+                schema_version: self.schema_version,
+                bones: self.bones.clone(),
+                retarget_aliases: self.retarget_aliases.clone(),
+                sockets: self.sockets.clone(),
+                rest_rotations: self.rest_rotations.clone(),
+                inverse_bind_matrices: BTreeMap::new(),
+                morph_bone_deltas: BTreeMap::new(),
+            })
+            .ok();
+            for (bi, b) in self.bones.iter().enumerate() {
+                let mat = self
+                    .inverse_bind_matrices
+                    .get(&b.name)
+                    .copied()
+                    .or_else(|| compiled_fallback.as_ref().and_then(|s| s.inv_bind_mats.get(bi).copied()))
+                    .unwrap_or_else(mat4_identity);
+                for v in mat {
+                    bin.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            buffers.push(AnimGltfBuffer {
+                byte_length: bin.len(),
+            });
+            buffer_views.push(AnimGltfBufferView {
+                buffer: 0,
+                byte_offset: 0,
+                byte_length: self.bones.len() * 64,
+                byte_stride: None,
+            });
+            accessors.push(AnimGltfAccessor {
+                buffer_view: 0,
+                byte_offset: 0,
+                component_type: 5126,
+                count: self.bones.len(),
+                acc_type: "MAT4".to_string(),
+            });
+            ibm_acc = Some(0);
+        }
+
         let doc = AnimGltfDoc {
             asset: AnimGltfAsset { version: "2.0".to_string(), generator: Some("oasis-core-skel".to_string()) },
             scene: Some(0),
             scenes: vec![AnimGltfScene { nodes: roots }],
             nodes,
-            skins: vec![AnimGltfSkin { name: Some("OasisHumanoid".to_string()), joints }],
+            skins: vec![AnimGltfSkin {
+                name: Some("OasisHumanoid".to_string()),
+                joints,
+                inverse_bind_matrices: ibm_acc,
+            }],
             animations: Vec::new(),
-            buffers: Vec::new(),
-            buffer_views: Vec::new(),
-            accessors: Vec::new(),
-            extras: if self.retarget_aliases.is_empty() && self.sockets.is_empty() {
+            buffers,
+            buffer_views,
+            accessors,
+            extras: if self.retarget_aliases.is_empty()
+                && self.sockets.is_empty()
+                && self.morph_bone_deltas.is_empty()
+            {
                 None
             } else {
                 Some(AnimGltfDocExtras {
                     retarget_aliases: self.retarget_aliases.clone(),
                     sockets: self.sockets.clone(),
+                    morph_bone_deltas: self.morph_bone_deltas.clone(),
                 })
             },
         };
         let mut json_bytes = serde_json::to_vec(&doc).unwrap_or_default();
         while json_bytes.len() % 4 != 0 { json_bytes.push(0x20); }
-        let total_len = 12 + 8 + json_bytes.len();
+        let bin_chunk_size = if bin.is_empty() { 0 } else { 8 + bin.len() };
+        let total_len = 12 + 8 + json_bytes.len() + bin_chunk_size;
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
         out.extend_from_slice(&GLB_VERSION.to_le_bytes());
@@ -380,6 +508,11 @@ impl SkeletonDef {
         out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
         out.extend_from_slice(&json_bytes);
+        if !bin.is_empty() {
+            out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+            out.extend_from_slice(&bin);
+        }
         out
     }
 
@@ -389,12 +522,14 @@ impl SkeletonDef {
         if magic != GLB_MAGIC { return Err("Invalid Skeleton GLB magic".to_string()); }
         let mut pos = 12usize;
         let mut json_slice = None;
+        let mut bin_slice = None;
         while pos + 8 <= bytes.len() {
             let chunk_len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
             let chunk_type = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap());
             pos += 8;
             if pos + chunk_len > bytes.len() { return Err("Skeleton GLB chunk OOB".to_string()); }
-            if chunk_type == CHUNK_JSON { json_slice = Some(&bytes[pos..pos + chunk_len]); break; }
+            if chunk_type == CHUNK_JSON { json_slice = Some(&bytes[pos..pos + chunk_len]); }
+            else if chunk_type == CHUNK_BIN { bin_slice = Some(&bytes[pos..pos + chunk_len]); }
             pos += chunk_len;
         }
         let doc: AnimGltfDoc = serde_json::from_slice(json_slice.ok_or("Skeleton GLB missing JSON")?)
@@ -408,19 +543,81 @@ impl SkeletonDef {
         } else {
             (0..doc.nodes.len()).collect()
         };
+        let joint_set: std::collections::BTreeSet<usize> = joint_indices.iter().copied().collect();
+
+        let mut ibm_list: Option<Vec<Mat4>> = None;
+        if let (Some(skin), Some(bin)) = (doc.skins.first(), bin_slice) {
+            if let Some(ibm_acc_idx) = skin.inverse_bind_matrices {
+                let acc = doc.accessors.get(ibm_acc_idx).ok_or("Skeleton IBM accessor OOB")?;
+                if acc.component_type != 5126 || acc.acc_type != "MAT4" {
+                    return Err(format!("Unsupported Skeleton IBM accessor type {}/{}", acc.component_type, acc.acc_type));
+                }
+                let bv = doc.buffer_views.get(acc.buffer_view).ok_or("Skeleton IBM BV OOB")?;
+                let stride = bv.byte_stride.unwrap_or(64);
+                if stride < 64 {
+                    return Err("Invalid byteStride for Skeleton IBM MAT4".to_string());
+                }
+                let start = bv.byte_offset.checked_add(acc.byte_offset).ok_or("Skeleton IBM offset overflow")?;
+                let end = bv.byte_offset.checked_add(bv.byte_length).ok_or("Skeleton IBM length overflow")?;
+                if end > bin.len() || start > end {
+                    return Err("Skeleton IBM slice OOB".to_string());
+                }
+                if acc.count > 0 {
+                    let needed = (acc.count - 1).checked_mul(stride).and_then(|v| v.checked_add(64)).ok_or("Skeleton IBM size overflow")?;
+                    if start + needed > end {
+                        return Err("Skeleton IBM accessor OOB".to_string());
+                    }
+                }
+                let mut mats = Vec::with_capacity(acc.count);
+                for k in 0..acc.count {
+                    let off = start + k * stride;
+                    let mut m = [0.0f32; 16];
+                    for j in 0..16 {
+                        m[j] = f32::from_le_bytes(bin[off + j * 4..off + j * 4 + 4].try_into().unwrap());
+                    }
+                    mats.push(m);
+                }
+                ibm_list = Some(mats);
+            }
+        }
+
         let mut bones = Vec::with_capacity(joint_indices.len());
-        for &ni in &joint_indices {
+        let mut rest_rotations = BTreeMap::new();
+        let mut inverse_bind_matrices = BTreeMap::new();
+        for (ji, &ni) in joint_indices.iter().enumerate() {
             let Some(node) = doc.nodes.get(ni) else { continue; };
             let Some(name) = node.name.clone().filter(|n| !n.is_empty()) else { continue; };
-            let parent = parent_of.get(&ni).and_then(|&pi| doc.nodes.get(pi)).and_then(|pn| pn.name.clone()).filter(|n| !n.is_empty());
+            let parent = parent_of
+                .get(&ni)
+                .copied()
+                .filter(|pi| joint_set.contains(pi))
+                .and_then(|pi| doc.nodes.get(pi))
+                .and_then(|pn| pn.name.clone())
+                .filter(|n| !n.is_empty());
             let rest_pos = node.translation.unwrap_or([0.0, 0.0, 0.0]);
+            if let Some(q) = node.rotation {
+                rest_rotations.insert(name.clone(), quat_normalize(q));
+            }
+            if let Some(mats) = &ibm_list {
+                if let Some(&m) = mats.get(ji) {
+                    inverse_bind_matrices.insert(name.clone(), m);
+                }
+            }
             bones.push(BoneDef { name, parent, rest_pos });
         }
-        let (retarget_aliases, sockets) = match doc.extras {
-            Some(e) => (e.retarget_aliases, e.sockets),
-            None => (BTreeMap::new(), BTreeMap::new()),
+        let (retarget_aliases, sockets, morph_bone_deltas) = match doc.extras {
+            Some(e) => (e.retarget_aliases, e.sockets, e.morph_bone_deltas),
+            None => (BTreeMap::new(), BTreeMap::new(), BTreeMap::new()),
         };
-        Ok(Self { schema_version: 1, bones, retarget_aliases, sockets })
+        Ok(Self {
+            schema_version: 1,
+            bones,
+            retarget_aliases,
+            sockets,
+            rest_rotations,
+            inverse_bind_matrices,
+            morph_bone_deltas,
+        })
     }
 }
 
@@ -440,7 +637,10 @@ impl CompiledSkeleton {
         }
         let mut parent_indices = Vec::with_capacity(def.bones.len());
         let mut rest_local_pos = Vec::with_capacity(def.bones.len());
+        let mut rest_local_rot = Vec::with_capacity(def.bones.len());
         let mut rest_world_pos = vec![[0.0f32; 3]; def.bones.len()];
+        let mut rest_world_mats = vec![mat4_identity(); def.bones.len()];
+        let mut inv_bind_mats = Vec::with_capacity(def.bones.len());
         let mut names = Vec::with_capacity(def.bones.len());
 
         for (i, b) in def.bones.iter().enumerate() {
@@ -459,18 +659,30 @@ impl CompiledSkeleton {
                 }
                 None => None,
             };
-            let wp = match p_idx {
-                Some(pi) => [
-                    rest_world_pos[pi][0] + b.rest_pos[0],
-                    rest_world_pos[pi][1] + b.rest_pos[1],
-                    rest_world_pos[pi][2] + b.rest_pos[2],
-                ],
-                None => b.rest_pos,
+            let r_rot = def
+                .rest_rotations
+                .get(&b.name)
+                .copied()
+                .map(quat_normalize)
+                .unwrap_or_else(quat_identity);
+            let local_m = mat4_from_quat_pos(r_rot, b.rest_pos);
+            let wm = match p_idx {
+                Some(pi) => mat4_mul(&rest_world_mats[pi], &local_m),
+                None => local_m,
             };
+            let wp = [wm[12], wm[13], wm[14]];
+            let ibm = def
+                .inverse_bind_matrices
+                .get(&b.name)
+                .copied()
+                .unwrap_or_else(|| mat4_inverse(&wm).unwrap_or_else(|| mat4_translation([-wp[0], -wp[1], -wp[2]])));
             names.push(b.name.clone());
             parent_indices.push(p_idx);
             rest_local_pos.push(b.rest_pos);
+            rest_local_rot.push(r_rot);
             rest_world_pos[i] = wp;
+            rest_world_mats[i] = wm;
+            inv_bind_mats.push(ibm);
         }
 
         let mut sockets = def.sockets.clone();
@@ -496,15 +708,91 @@ impl CompiledSkeleton {
             }
         }
 
+        let mut morph_bone_deltas = BTreeMap::new();
+        for (morph_name, bone_map) in &def.morph_bone_deltas {
+            let mut per_bone = vec![[0.0f32; 3]; names.len()];
+            let mut any_nz = false;
+            for (bname, delta) in bone_map {
+                if let Some(&bi) = name_to_idx.get(bname) {
+                    if delta[0].abs() > 1e-6 || delta[1].abs() > 1e-6 || delta[2].abs() > 1e-6 {
+                        per_bone[bi] = *delta;
+                        any_nz = true;
+                    }
+                }
+            }
+            if any_nz {
+                morph_bone_deltas.insert(morph_name.clone(), per_bone);
+            }
+        }
+
         Ok(Self {
             names,
             parent_indices,
             rest_local_pos,
+            rest_local_rot,
             rest_world_pos,
+            inv_bind_mats,
             name_to_idx,
             retarget_aliases: def.retarget_aliases.clone(),
             sockets,
+            morph_bone_deltas,
         })
+    }
+
+    pub fn has_active_morph_deltas(&self, body_morphs: &BTreeMap<String, f32>) -> bool {
+        if self.morph_bone_deltas.is_empty() || body_morphs.is_empty() {
+            return false;
+        }
+        body_morphs
+            .iter()
+            .any(|(k, &w)| w.abs() > 1e-4 && self.morph_bone_deltas.contains_key(k))
+    }
+
+    pub fn with_morphs(&self, body_morphs: &BTreeMap<String, f32>) -> Self {
+        if !self.has_active_morph_deltas(body_morphs) {
+            return self.clone();
+        }
+        let n = self.names.len();
+        let mut rest_local_pos = self.rest_local_pos.clone();
+        for (morph_name, &w) in body_morphs {
+            if w.abs() <= 1e-4 {
+                continue;
+            }
+            if let Some(deltas) = self.morph_bone_deltas.get(morph_name) {
+                for i in 0..n.min(deltas.len()) {
+                    rest_local_pos[i][0] += w * deltas[i][0];
+                    rest_local_pos[i][1] += w * deltas[i][1];
+                    rest_local_pos[i][2] += w * deltas[i][2];
+                }
+            }
+        }
+        let mut rest_world_pos = vec![[0.0f32; 3]; n];
+        let mut rest_world_mats = vec![mat4_identity(); n];
+        let mut inv_bind_mats = Vec::with_capacity(n);
+        for i in 0..n {
+            let local_m = mat4_from_quat_pos(self.rest_local_rot[i], rest_local_pos[i]);
+            let wm = match self.parent_indices[i] {
+                Some(pi) => mat4_mul(&rest_world_mats[pi], &local_m),
+                None => local_m,
+            };
+            let wp = [wm[12], wm[13], wm[14]];
+            let ibm = mat4_inverse(&wm).unwrap_or_else(|| mat4_translation([-wp[0], -wp[1], -wp[2]]));
+            rest_world_pos[i] = wp;
+            rest_world_mats[i] = wm;
+            inv_bind_mats.push(ibm);
+        }
+        Self {
+            names: self.names.clone(),
+            parent_indices: self.parent_indices.clone(),
+            rest_local_pos,
+            rest_local_rot: self.rest_local_rot.clone(),
+            rest_world_pos,
+            inv_bind_mats,
+            name_to_idx: self.name_to_idx.clone(),
+            retarget_aliases: self.retarget_aliases.clone(),
+            sockets: self.sockets.clone(),
+            morph_bone_deltas: self.morph_bone_deltas.clone(),
+        }
     }
 
     pub fn bone_index(&self, name: &str) -> Option<usize> {
@@ -512,18 +800,48 @@ impl CompiledSkeleton {
             .and_then(|canonical| self.name_to_idx.get(canonical).copied())
     }
 
+    pub fn resolve_socket_key<'a>(&self, raw: &'a str) -> &'a str {
+        match raw.trim() {
+            "WeaponHand.L" | "EquipNode.L" | "HandMount.L" => "left_hand",
+            "WeaponHand.R" | "EquipNode.R" | "HandMount.R" => "right_hand",
+            "ShieldNode.L" | "ShieldMount.L" => "left_shield",
+            "ShieldNode.R" | "ShieldMount.R" => "right_shield",
+            "HeadMount" => "head_mount",
+            "BackMount" => "back_mount",
+            "TailMount" => "tail_mount",
+            "PelvisMount" => "pelvis_mount",
+            "HipEquip.L" => "hip_sheath_l",
+            "HipEquip.R" => "hip_sheath_r",
+            other => other,
+        }
+    }
+
     pub fn socket_world_matrix(
         &self,
         world_mats: &[Mat4; MAX_BONES],
         socket_name: &str,
     ) -> Option<Mat4> {
-        let sock = self.sockets.get(socket_name)?;
+        let key = self.resolve_socket_key(socket_name);
+        let sock = self.sockets.get(key)?;
         let bi = self.bone_index(&sock.parent_bone)?;
         let local_m = mat4_from_quat_pos(
             quat_from_euler_xyz_deg(sock.local_euler_deg),
             sock.local_pos,
         );
         Some(mat4_mul(&world_mats[bi], &local_m))
+    }
+
+    pub fn rest_socket_world_matrix(&self, socket_name: &str) -> Option<Mat4> {
+        let mut world_mats = [mat4_identity(); MAX_BONES];
+        let n = self.names.len().min(MAX_BONES);
+        for i in 0..n {
+            let local_m = mat4_from_quat_pos(self.rest_local_rot[i], self.rest_local_pos[i]);
+            world_mats[i] = match self.parent_indices[i] {
+                Some(pi) => mat4_mul(&world_mats[pi], &local_m),
+                None => local_m,
+            };
+        }
+        self.socket_world_matrix(&world_mats, socket_name)
     }
 
     pub fn limb_rest_dir(&self, from: &str, to: &str, fallback: [f32; 3]) -> [f32; 3] {
@@ -631,18 +949,36 @@ impl CompiledSkeleton {
             &["hair_back_2", "HairBack.2"],
             &["hair_back_3", "HairBack.3"],
             &["hair_back_4", "HairBack.4"],
-            &["cloth_front_l_1", "ClothFront.L.1"],
-            &["cloth_front_l_2", "ClothFront.L.2"],
-            &["cloth_front_l_3", "ClothFront.L.3"],
-            &["cloth_front_r_1", "ClothFront.R.1"],
-            &["cloth_front_r_2", "ClothFront.R.2"],
-            &["cloth_front_r_3", "ClothFront.R.3"],
-            &["cloth_back_l_1", "ClothBack.L.1"],
-            &["cloth_back_l_2", "ClothBack.L.2"],
-            &["cloth_back_l_3", "ClothBack.L.3"],
-            &["cloth_back_r_1", "ClothBack.R.1"],
-            &["cloth_back_r_2", "ClothBack.R.2"],
-            &["cloth_back_r_3", "ClothBack.R.3"],
+            &["thumb_01_l", "Thumb1.L", "finger1-1.L", "leftHandThumb1"],
+            &["thumb_02_l", "Thumb2.L", "finger1-2.L", "leftHandThumb2"],
+            &["thumb_03_l", "Thumb3.L", "finger1-3.L", "leftHandThumb3"],
+            &["index_01_l", "Index1.L", "finger2-1.L", "leftHandIndex1"],
+            &["index_02_l", "Index2.L", "finger2-2.L", "leftHandIndex2"],
+            &["index_03_l", "Index3.L", "finger2-3.L", "leftHandIndex3"],
+            &["middle_01_l", "Middle1.L", "finger3-1.L", "leftHandMiddle1"],
+            &["middle_02_l", "Middle2.L", "finger3-2.L", "leftHandMiddle2"],
+            &["middle_03_l", "Middle3.L", "finger3-3.L", "leftHandMiddle3"],
+            &["ring_01_l", "Ring1.L", "finger4-1.L", "leftHandRing1"],
+            &["ring_02_l", "Ring2.L", "finger4-2.L", "leftHandRing2"],
+            &["ring_03_l", "Ring3.L", "finger4-3.L", "leftHandRing3"],
+            &["pinky_01_l", "Pinky1.L", "finger5-1.L", "leftHandPinky1"],
+            &["pinky_02_l", "Pinky2.L", "finger5-2.L", "leftHandPinky2"],
+            &["pinky_03_l", "Pinky3.L", "finger5-3.L", "leftHandPinky3"],
+            &["thumb_01_r", "Thumb1.R", "finger1-1.R", "rightHandThumb1"],
+            &["thumb_02_r", "Thumb2.R", "finger1-2.R", "rightHandThumb2"],
+            &["thumb_03_r", "Thumb3.R", "finger1-3.R", "rightHandThumb3"],
+            &["index_01_r", "Index1.R", "finger2-1.R", "rightHandIndex1"],
+            &["index_02_r", "Index2.R", "finger2-2.R", "rightHandIndex2"],
+            &["index_03_r", "Index3.R", "finger2-3.R", "rightHandIndex3"],
+            &["middle_01_r", "Middle1.R", "finger3-1.R", "rightHandMiddle1"],
+            &["middle_02_r", "Middle2.R", "finger3-2.R", "rightHandMiddle2"],
+            &["middle_03_r", "Middle3.R", "finger3-3.R", "rightHandMiddle3"],
+            &["ring_01_r", "Ring1.R", "finger4-1.R", "rightHandRing1"],
+            &["ring_02_r", "Ring2.R", "finger4-2.R", "rightHandRing2"],
+            &["ring_03_r", "Ring3.R", "finger4-3.R", "rightHandRing3"],
+            &["pinky_01_r", "Pinky1.R", "finger5-1.R", "rightHandPinky1"],
+            &["pinky_02_r", "Pinky2.R", "finger5-2.R", "rightHandPinky2"],
+            &["pinky_03_r", "Pinky3.R", "finger5-3.R", "rightHandPinky3"],
         ];
         for group in EQUIV_GROUPS {
             if group.iter().any(|&alias| alias.eq_ignore_ascii_case(&lower)) {
@@ -710,11 +1046,22 @@ impl CompiledSkeleton {
             };
             world_mats[i] = world_m;
             world_rots[i] = world_q;
-            let rw = self.rest_world_pos[i];
-            let inv_bind = mat4_translation([-rw[0], -rw[1], -rw[2]]);
-            palette[i] = mat4_mul(&world_m, &inv_bind);
+            palette[i] = mat4_mul(&world_m, &self.inv_bind_mats[i]);
         }
         (world_mats, world_rots, palette)
+    }
+
+    pub fn palette_with_mesh_ibms(
+        &self,
+        world_mats: &[Mat4; MAX_BONES],
+        mesh_ibms: &BTreeMap<usize, Mat4>,
+    ) -> [Mat4; MAX_BONES] {
+        let mut palette = [mat4_identity(); MAX_BONES];
+        for i in 0..self.names.len() {
+            let ibm = mesh_ibms.get(&i).unwrap_or(&self.inv_bind_mats[i]);
+            palette[i] = mat4_mul(&world_mats[i], ibm);
+        }
+        palette
     }
 
     /// Evaluate both actor-space world bone matrices and skinning palette `[Mat4; MAX_BONES]`.
@@ -835,6 +1182,8 @@ struct AnimGltfNode {
     children: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     translation: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotation: Option<[f32; 4]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -842,6 +1191,8 @@ struct AnimGltfSkin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     joints: Vec<usize>,
+    #[serde(rename = "inverseBindMatrices", default, skip_serializing_if = "Option::is_none")]
+    inverse_bind_matrices: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -855,6 +1206,8 @@ struct AnimGltfDocExtras {
     retarget_aliases: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sockets: BTreeMap<String, BoneSocket>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    morph_bone_deltas: BTreeMap<String, BTreeMap<String, [f32; 3]>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -870,6 +1223,8 @@ struct AnimGltfBufferView {
     byte_offset: usize,
     #[serde(rename = "byteLength")]
     byte_length: usize,
+    #[serde(rename = "byteStride", default, skip_serializing_if = "Option::is_none")]
+    byte_stride: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -973,7 +1328,14 @@ impl AnimationClip {
     }
 
     pub fn to_glb_bytes(&self, skel: &CompiledSkeleton) -> Vec<u8> {
-        let mut nodes: Vec<AnimGltfNode> = (0..skel.names.len()).map(|i| AnimGltfNode { name: Some(skel.names[i].clone()), children: Vec::new(), translation: Some(skel.rest_local_pos[i]) }).collect();
+        let mut nodes: Vec<AnimGltfNode> = (0..skel.names.len())
+            .map(|i| AnimGltfNode {
+                name: Some(skel.names[i].clone()),
+                children: Vec::new(),
+                translation: Some(skel.rest_local_pos[i]),
+                rotation: None,
+            })
+            .collect();
         let mut root_nodes = Vec::new();
         for (i, p_opt) in skel.parent_indices.iter().enumerate() { if let Some(pi) = p_opt { nodes[*pi].children.push(i); } else { root_nodes.push(i); } }
 
@@ -1002,6 +1364,7 @@ impl AnimationClip {
                 buffer: 0,
                 byte_offset: t_off,
                 byte_length: keys.len() * 4,
+                byte_stride: None,
             });
             let t_acc = accessors.len();
             accessors.push(AnimGltfAccessor {
@@ -1025,6 +1388,7 @@ impl AnimationClip {
                 buffer: 0,
                 byte_offset: r_off,
                 byte_length: keys.len() * 16,
+                byte_stride: None,
             });
             let r_acc = accessors.len();
             accessors.push(AnimGltfAccessor {
@@ -1061,6 +1425,7 @@ impl AnimationClip {
                     buffer: 0,
                     byte_offset: p_off,
                     byte_length: keys.len() * 12,
+                    byte_stride: None,
                 });
                 let p_acc = accessors.len();
                 accessors.push(AnimGltfAccessor {
@@ -1098,7 +1463,11 @@ impl AnimationClip {
             scene: Some(0),
             scenes: vec![AnimGltfScene { nodes: root_nodes }],
             nodes,
-            skins: vec![AnimGltfSkin { name: Some("OasisHumanoid".to_string()), joints }],
+            skins: vec![AnimGltfSkin {
+                name: Some("OasisHumanoid".to_string()),
+                joints,
+                inverse_bind_matrices: None,
+            }],
             animations: vec![AnimGltfAnim {
                 name: Some(self.name.clone()),
                 channels,
@@ -1323,6 +1692,8 @@ pub struct AnimGraphPlayer {
     pub hit_stop_s: f32,
     pub pelvis_ik_y: f32,
     pub foot_lock_world_xz: [Option<[f32; 2]>; 2],
+    pub foot_lock_blend: f32,
+    pub foot_normal_smooth: [[f32; 3]; 2],
     pub foot_step_from_xz: [[f32; 2]; 2],
     pub foot_step_t: [f32; 2],
 }
@@ -1350,6 +1721,8 @@ impl Default for AnimGraphPlayer {
             hit_stop_s: 0.0,
             pelvis_ik_y: 0.0,
             foot_lock_world_xz: [None, None],
+            foot_lock_blend: 0.0,
+            foot_normal_smooth: [[0.0, 1.0, 0.0]; 2],
             foot_step_from_xz: [[0.0; 2]; 2],
             foot_step_t: [1.0, 1.0],
         }
@@ -1694,7 +2067,7 @@ pub fn apply_foot_ik_locked(
         let p_knee = [world_mats[cf_i][12], world_mats[cf_i][13], world_mats[cf_i][14]];
         let p_foot = [world_mats[ft_i][12], world_mats[ft_i][13], world_mats[ft_i][14]];
 
-        let ankle_clearance = 0.075f32;
+        let ankle_clearance = skel.rest_world_pos[ft_i][1].clamp(0.05, 0.12);
         let [desired_x, desired_z] = lock_xz.unwrap_or([p_foot[0], p_foot[2]]);
         let desired_y = if lock_xz.is_some() && lift_y <= 0.001 {
             (ground_y + ankle_clearance).min(p_hip[1] - 0.14)
@@ -1716,25 +2089,54 @@ pub fn apply_foot_ik_locked(
 
         let mut new_cf_world = world_rots[cf_i];
         let xz_err = (desired_x - p_foot[0]).hypot(desired_z - p_foot[2]);
-        if xz_err >= 0.002 || (desired_y - p_foot[1]).abs() >= 0.003 {
+        let total_err = xz_err.hypot(desired_y - p_foot[1]);
+        // Smooth continuous ramp over 1.5mm..12.0mm (eliminates 4.0mm 1-frame deadband toggle)
+        let err_w = quintic_smooth(((total_err - 0.0015) / (0.0120 - 0.0015)).clamp(0.0, 1.0));
+        if err_w > 1e-4 {
             let target = [desired_x, desired_y, desired_z];
             let v_hk = [p_knee[0] - p_hip[0], p_knee[1] - p_hip[1], p_knee[2] - p_hip[2]];
             let v_kf = [p_foot[0] - p_knee[0], p_foot[1] - p_knee[1], p_foot[2] - p_knee[2]];
             let l1 = (v_hk[0] * v_hk[0] + v_hk[1] * v_hk[1] + v_hk[2] * v_hk[2]).sqrt().max(0.1);
             let l2 = (v_kf[0] * v_kf[0] + v_kf[1] * v_kf[1] + v_kf[2] * v_kf[2]).sqrt().max(0.1);
+            let max_len = l1 + l2;
 
             let to_t = [target[0] - p_hip[0], target[1] - p_hip[1], target[2] - p_hip[2]];
-            let dist = (to_t[0] * to_t[0] + to_t[1] * to_t[1] + to_t[2] * to_t[2])
-                .sqrt()
-                .clamp(0.08, (l1 + l2) * 0.996);
-            let u_dir = [to_t[0] / dist, to_t[1] / dist, to_t[2] / dist];
+            let raw_dist = (to_t[0] * to_t[0] + to_t[1] * to_t[1] + to_t[2] * to_t[2]).sqrt().max(0.08);
+            let u_dir = [to_t[0] / raw_dist, to_t[1] / raw_dist, to_t[2] / raw_dist];
 
-            // Law of cosines for exact hip-to-knee segment placement along forward knee pole
-            let cos_hip = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-0.995, 0.995);
+            // C1 soft straight-leg knee-extension compression (prevents cos_hip -> 0.995 10x singularity pops)
+            let soft_start = max_len * 0.965;
+            let hard_cap = max_len * 0.988;
+            let dist = if raw_dist > soft_start {
+                let span = (hard_cap - soft_start).max(1e-4);
+                soft_start + span * (1.0 - (-(raw_dist - soft_start) / span).exp())
+            } else {
+                raw_dist
+            };
+
+            let cos_hip = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-0.990, 0.990);
             let sin_hip = (1.0 - cos_hip * cos_hip).max(0.0).sqrt();
 
-            // Project existing knee offset + actor +Z bias perpendicular to u_dir to preserve natural knee pole
-            let pole_raw = [v_hk[0], v_hk[1], v_hk[2] + 0.12];
+            // Preserve the animation's natural FK knee bend plane rotated onto u_dir;
+            // blend smoothly to actor-forward +Z only when the FK leg is nearly straight.
+            let fk_hf = [p_foot[0] - p_hip[0], p_foot[1] - p_hip[1], p_foot[2] - p_hip[2]];
+            let fk_hf_len = (fk_hf[0] * fk_hf[0] + fk_hf[1] * fk_hf[1] + fk_hf[2] * fk_hf[2]).sqrt().max(1e-4);
+            let u_fk = [fk_hf[0] / fk_hf_len, fk_hf[1] / fk_hf_len, fk_hf[2] / fk_hf_len];
+            let dot_fk = v_hk[0] * u_fk[0] + v_hk[1] * u_fk[1] + v_hk[2] * u_fk[2];
+            let fk_perp = [
+                v_hk[0] - u_fk[0] * dot_fk,
+                v_hk[1] - u_fk[1] * dot_fk,
+                v_hk[2] - u_fk[2] * dot_fk,
+            ];
+            let fk_perp_len = (fk_perp[0] * fk_perp[0] + fk_perp[1] * fk_perp[1] + fk_perp[2] * fk_perp[2]).sqrt();
+            let q_align = quat_between_vectors(u_fk, u_dir);
+            let rot_fk_perp = quat_rotate_vec3(q_align, fk_perp);
+            let fk_trust = (fk_perp_len / 0.025).clamp(0.0, 1.0);
+            let pole_raw = [
+                rot_fk_perp[0] * fk_trust,
+                rot_fk_perp[1] * fk_trust,
+                rot_fk_perp[2] * fk_trust + (1.0 - fk_trust) * 0.25,
+            ];
             let dot_pu = pole_raw[0] * u_dir[0] + pole_raw[1] * u_dir[1] + pole_raw[2] * u_dir[2];
             let mut perp = [
                 pole_raw[0] - u_dir[0] * dot_pu,
@@ -1757,15 +2159,17 @@ pub fn apply_foot_ik_locked(
             let new_kf = [target[0] - new_knee[0], target[1] - new_knee[1], target[2] - new_knee[2]];
 
             let dq_th = quat_between_vectors(v_hk, new_hk);
-            let new_th_world = quat_normalize(quat_mul(dq_th, world_rots[th_i]));
+            let solved_th_world = quat_normalize(quat_mul(dq_th, world_rots[th_i]));
+            let blended_th_world = quat_slerp(world_rots[th_i], solved_th_world, err_w);
             let parent_th = skel.parent_indices[th_i]
                 .map(|pi| world_rots[pi])
                 .unwrap_or_else(quat_identity);
-            pose.local_rot[th_i] = quat_normalize(quat_mul(quat_conj(parent_th), new_th_world));
+            pose.local_rot[th_i] = quat_normalize(quat_mul(quat_conj(parent_th), blended_th_world));
 
             let dq_cf = quat_between_vectors(v_kf, new_kf);
-            new_cf_world = quat_normalize(quat_mul(dq_cf, world_rots[cf_i]));
-            pose.local_rot[cf_i] = quat_normalize(quat_mul(quat_conj(new_th_world), new_cf_world));
+            let solved_cf_world = quat_normalize(quat_mul(dq_cf, world_rots[cf_i]));
+            new_cf_world = quat_slerp(world_rots[cf_i], solved_cf_world, err_w);
+            pose.local_rot[cf_i] = quat_normalize(quat_mul(quat_conj(blended_th_world), new_cf_world));
         }
 
         // Align planted ankle to ground/step surface normal so toes don't clip into steps
@@ -2132,4 +2536,346 @@ impl SkeletonPose {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_tpose_skeleton() -> CompiledSkeleton {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Pelvis".into(), parent: None, rest_pos: [0.0, 0.90, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.42, 0.0] },
+                BoneDef { name: "Clavicle.L".into(), parent: Some("Chest".into()), rest_pos: [0.075, 0.06, 0.0] },
+                BoneDef { name: "UpperArm.L".into(), parent: Some("Clavicle.L".into()), rest_pos: [0.100, -0.04, 0.0] },
+                BoneDef { name: "Forearm.L".into(), parent: Some("UpperArm.L".into()), rest_pos: [0.230, 0.0, 0.0] },
+                BoneDef { name: "Hand.L".into(), parent: Some("Forearm.L".into()), rest_pos: [0.220, 0.0, 0.0] },
+                BoneDef { name: "Clavicle.R".into(), parent: Some("Chest".into()), rest_pos: [-0.075, 0.06, 0.0] },
+                BoneDef { name: "UpperArm.R".into(), parent: Some("Clavicle.R".into()), rest_pos: [-0.100, -0.04, 0.0] },
+                BoneDef { name: "Forearm.R".into(), parent: Some("UpperArm.R".into()), rest_pos: [-0.230, 0.0, 0.0] },
+                BoneDef { name: "Hand.R".into(), parent: Some("Forearm.R".into()), rest_pos: [-0.220, 0.0, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        CompiledSkeleton::from_def(&def).expect("valid synthetic T-pose skeleton")
+    }
+
+    #[test]
+    fn tpose_arm_dirs_offsets_and_rest_palette() {
+        let skel = synthetic_tpose_skeleton();
+
+        let dir_l = skel.limb_rest_dir("UpperArm.L", "Forearm.L", [0.0, -1.0, 0.0]);
+        let dir_r = skel.limb_rest_dir("UpperArm.R", "Forearm.R", [0.0, -1.0, 0.0]);
+        assert!((dir_l[0] - 1.0).abs() < 1e-5 && dir_l[1].abs() < 1e-5 && dir_l[2].abs() < 1e-5);
+        assert!((dir_r[0] + 1.0).abs() < 1e-5 && dir_r[1].abs() < 1e-5 && dir_r[2].abs() < 1e-5);
+
+        let down_l = quat_rotate_vec3(skel.arm_down_offset(true), [1.0, 0.0, 0.0]);
+        let down_r = quat_rotate_vec3(skel.arm_down_offset(false), [-1.0, 0.0, 0.0]);
+        assert!((down_l[0]).abs() < 1e-4 && (down_l[1] + 1.0).abs() < 1e-4 && (down_l[2]).abs() < 1e-4);
+        assert!((down_r[0]).abs() < 1e-4 && (down_r[1] + 1.0).abs() < 1e-4 && (down_r[2]).abs() < 1e-4);
+
+        let rest = SkeletonPose::from_rest(&skel);
+        let (_, _, palette) = skel.pose_to_world_and_palette(&rest);
+        let id = mat4_identity();
+        for i in 0..skel.names.len() {
+            for k in 0..16 {
+                assert!(
+                    (palette[i][k] - id[k]).abs() < 1e-5,
+                    "bone {} palette[{}] = {} != {}",
+                    skel.names[i], k, palette[i][k], id[k]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skeleton_def_honors_explicit_inverse_bind_matrices() {
+        let rot = quat_from_axis_angle([0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_2);
+        let wm = mat4_from_quat_pos(rot, [0.0, 1.0, 0.0]);
+        let ibm = mat4_inverse(&wm).expect("invertible");
+        let mut rest_rotations = BTreeMap::new();
+        rest_rotations.insert("BoneA".to_string(), rot);
+        let mut inverse_bind_matrices = BTreeMap::new();
+        inverse_bind_matrices.insert("BoneA".to_string(), ibm);
+
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![BoneDef {
+                name: "BoneA".into(),
+                parent: None,
+                rest_pos: [0.0, 1.0, 0.0],
+            }],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations,
+            inverse_bind_matrices,
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let glb = def.to_glb_bytes();
+        let parsed = SkeletonDef::from_glb_bytes(&glb).expect("parse IBM glb");
+        assert!(parsed.inverse_bind_matrices.contains_key("BoneA"));
+        let compiled = CompiledSkeleton::from_def(&parsed).expect("compile");
+        let (_, _, pal) = compiled.pose_to_world_and_palette(&SkeletonPose::from_rest(&compiled));
+        let id = mat4_identity();
+        for k in 0..16 {
+            assert!((pal[0][k] - id[k]).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn foot_ik_flat_ground_idle_keeps_ankles_under_pelvis_with_zero_oscillation() {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.935, 0.0] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.109, 0.0, -0.003] },
+                BoneDef { name: "Calf.L".into(), parent: Some("Thigh.L".into()), rest_pos: [-0.011, -0.428, 0.029] },
+                BoneDef { name: "Foot.L".into(), parent: Some("Calf.L".into()), rest_pos: [-0.014, -0.436, -0.012] },
+                BoneDef { name: "Thigh.R".into(), parent: Some("Pelvis".into()), rest_pos: [-0.109, 0.0, -0.003] },
+                BoneDef { name: "Calf.R".into(), parent: Some("Thigh.R".into()), rest_pos: [0.011, -0.428, 0.029] },
+                BoneDef { name: "Foot.R".into(), parent: Some("Calf.R".into()), rest_pos: [0.014, -0.436, -0.012] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let skel = CompiledSkeleton::from_def(&def).expect("synthetic leg skeleton");
+        let pelv_i = skel.bone_index("Pelvis").unwrap();
+        let tl_i = skel.bone_index("Thigh.L").unwrap();
+        let cl_i = skel.bone_index("Calf.L").unwrap();
+        let fl_i = skel.bone_index("Foot.L").unwrap();
+        let tr_i = skel.bone_index("Thigh.R").unwrap();
+        let cr_i = skel.bone_index("Calf.R").unwrap();
+        let fr_i = skel.bone_index("Foot.R").unwrap();
+
+        let lock_xz = [Some([0.084, 0.0]), Some([-0.084, 0.0])];
+        let mut pelv_y = 0.0f32;
+        let mut prev_fl = None::<[f32; 3]>;
+        let mut prev_fr = None::<[f32; 3]>;
+        let mut max_delta = 0.0f32;
+
+        for tick in 0..120 {
+            let mut pose = SkeletonPose::from_rest(&skel);
+            // Slight realistic standing breath sway
+            pose.local_rot[tl_i] = quat_from_axis_angle([1.0, 0.0, 0.0], -3.0_f32.to_radians());
+            pose.local_rot[cl_i] = quat_from_axis_angle([1.0, 0.0, 0.0], 6.0_f32.to_radians());
+            pose.local_rot[tr_i] = quat_from_axis_angle([1.0, 0.0, 0.0], -3.0_f32.to_radians());
+            pose.local_rot[cr_i] = quat_from_axis_angle([1.0, 0.0, 0.0], 6.0_f32.to_radians());
+            apply_foot_ik_locked(
+                &skel,
+                &mut pose,
+                [0.0, 0.0],
+                [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+                lock_xz,
+                [0.0, 0.0],
+                &mut pelv_y,
+                1.0 / 60.0,
+            );
+            let (wm, _, _) = skel.pose_to_world_and_palette(&pose);
+            let pelv_z = wm[pelv_i][14];
+            let fl = [wm[fl_i][12], wm[fl_i][13], wm[fl_i][14]];
+            let fr = [wm[fr_i][12], wm[fr_i][13], wm[fr_i][14]];
+            let kl_z = wm[cl_i][14];
+            let kr_z = wm[cr_i][14];
+            assert!((fl[2] - pelv_z).abs() < 0.04, "tick {tick}: Foot.L Z drifted ({} vs {pelv_z})", fl[2]);
+            assert!((fr[2] - pelv_z).abs() < 0.04, "tick {tick}: Foot.R Z drifted ({} vs {pelv_z})", fr[2]);
+            assert!(kl_z >= fl[2] - 0.01, "tick {tick}: left knee hyperextended backward ({kl_z} < {})", fl[2]);
+            assert!(kr_z >= fr[2] - 0.01, "tick {tick}: right knee hyperextended backward ({kr_z} < {})", fr[2]);
+            if let Some(p) = prev_fl {
+                max_delta = max_delta.max(((fl[0] - p[0]).powi(2) + (fl[1] - p[1]).powi(2) + (fl[2] - p[2]).powi(2)).sqrt());
+            }
+            if let Some(p) = prev_fr {
+                max_delta = max_delta.max(((fr[0] - p[0]).powi(2) + (fr[1] - p[1]).powi(2) + (fr[2] - p[2]).powi(2)).sqrt());
+            }
+            prev_fl = Some(fl);
+            prev_fr = Some(fr);
+        }
+        assert!(max_delta < 0.002, "Foot IK oscillated during flat idle: max_delta={max_delta}");
+    }
+
+    #[test]
+    fn morphed_skeleton_shifts_pivots_with_identity_rest_palette() {
+        let mut female_deltas = BTreeMap::new();
+        female_deltas.insert("UpperArm.L".to_string(), [-0.06, 0.0, 0.0]);
+        female_deltas.insert("Forearm.L".to_string(), [-0.02, 0.0, 0.0]);
+        let mut morph_bone_deltas = BTreeMap::new();
+        morph_bone_deltas.insert("female".to_string(), female_deltas);
+
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Root".into()), rest_pos: [0.0, 1.30, 0.0] },
+                BoneDef { name: "UpperArm.L".into(), parent: Some("Chest".into()), rest_pos: [0.19, 0.14, 0.0] },
+                BoneDef { name: "Forearm.L".into(), parent: Some("UpperArm.L".into()), rest_pos: [0.27, 0.0, 0.0] },
+                BoneDef { name: "Hand.L".into(), parent: Some("Forearm.L".into()), rest_pos: [0.26, 0.0, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas,
+        };
+        // Round-trip through GLB extras
+        let parsed = SkeletonDef::from_glb_bytes(&def.to_glb_bytes()).expect("round-trip GLB");
+        let base = CompiledSkeleton::from_def(&parsed).expect("compile base");
+        let mut morphs = BTreeMap::new();
+        morphs.insert("female".to_string(), 1.0);
+        let morphed = base.with_morphs(&morphs);
+
+        let ua_i = morphed.bone_index("UpperArm.L").unwrap();
+        let fa_i = morphed.bone_index("Forearm.L").unwrap();
+        let hd_i = morphed.bone_index("Hand.L").unwrap();
+        assert!((morphed.rest_world_pos[ua_i][0] - 0.13).abs() < 1e-5);
+        assert!((morphed.rest_world_pos[fa_i][0] - 0.38).abs() < 1e-5);
+        assert!((morphed.rest_world_pos[hd_i][0] - 0.64).abs() < 1e-5);
+
+        // Rest palette must be exact identity
+        let (_, _, rest_pal) = morphed.pose_to_world_and_palette(&SkeletonPose::from_rest(&morphed));
+        let id = mat4_identity();
+        for i in 0..morphed.names.len() {
+            for k in 0..16 {
+                assert!((rest_pal[i][k] - id[k]).abs() < 1e-5);
+            }
+        }
+
+        // Rotating Forearm.L 90 deg must leave a vertex at Forearm.L's morphed center fixed (0.0000m drift)
+        let mut pose = SkeletonPose::from_rest(&morphed);
+        pose.local_rot[fa_i] = quat_from_axis_angle([0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        let (_, _, pal) = morphed.pose_to_world_and_palette(&pose);
+        let p = morphed.rest_world_pos[fa_i];
+        let m = pal[fa_i];
+        let out = [
+            m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+            m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ];
+        assert!((out[0] - p[0]).abs() < 1e-5 && (out[1] - p[1]).abs() < 1e-5 && (out[2] - p[2]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn foot_ik_continuous_ramp_across_4mm_has_no_knee_pop() {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.96, 0.0] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.09, -0.02, 0.0] },
+                BoneDef { name: "Calf.L".into(), parent: Some("Thigh.L".into()), rest_pos: [0.0, -0.44, 0.0] },
+                BoneDef { name: "Foot.L".into(), parent: Some("Calf.L".into()), rest_pos: [0.0, -0.42, 0.0] },
+                BoneDef { name: "Thigh.R".into(), parent: Some("Pelvis".into()), rest_pos: [-0.09, -0.02, 0.0] },
+                BoneDef { name: "Calf.R".into(), parent: Some("Thigh.R".into()), rest_pos: [0.0, -0.44, 0.0] },
+                BoneDef { name: "Foot.R".into(), parent: Some("Calf.R".into()), rest_pos: [0.0, -0.42, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let skel = CompiledSkeleton::from_def(&def).unwrap();
+        let tl_i = skel.bone_index("Thigh.L").unwrap();
+        let cl_i = skel.bone_index("Calf.L").unwrap();
+        let mut prev_knee = None::<[f32; 3]>;
+        let mut max_step = 0.0f32;
+        for step in 0..=24 {
+            let gy = (step as f32) * 0.0005; // 0.0mm .. 12.0mm crossing 4.0mm
+            let mut pose = SkeletonPose::from_rest(&skel);
+            pose.local_rot[tl_i] = quat_from_axis_angle([1.0, 0.0, 0.0], -5.0_f32.to_radians());
+            pose.local_rot[cl_i] = quat_from_axis_angle([1.0, 0.0, 0.0], 10.0_f32.to_radians());
+            let mut pelv_y = 0.0f32;
+            apply_foot_ik_locked(
+                &skel,
+                &mut pose,
+                [gy, 0.0],
+                [[0.0, 1.0, 0.0]; 2],
+                [Some([0.09, 0.0]), Some([-0.09, 0.0])],
+                [0.0, 0.0],
+                &mut pelv_y,
+                1.0 / 60.0,
+            );
+            let (wm, _, _) = skel.pose_to_world_and_palette(&pose);
+            let knee = [wm[cl_i][12], wm[cl_i][13], wm[cl_i][14]];
+            if let Some(pk) = prev_knee {
+                let d = ((knee[0] - pk[0]).powi(2) + (knee[1] - pk[1]).powi(2) + (knee[2] - pk[2]).powi(2)).sqrt();
+                max_step = max_step.max(d);
+            }
+            prev_knee = Some(knee);
+        }
+        // Exact 2-bone knee geometry at 10 deg bend moves ~0.5mm / tan(5 deg) = 5.7mm per 0.5mm rise;
+        // assert smooth C1 motion (< 6.0mm) with zero 4mm deadband pop (which caused 25-35mm jumps).
+        assert!(max_step < 0.006, "Knee popped across 4mm sweep: max_step={max_step}");
+    }
+
+    #[test]
+    fn resolves_logical_sockets_and_legacy_bone_aliases() {
+        let mut sockets = BTreeMap::new();
+        for (sname, pbone, pos) in [
+            ("head_mount", "Head", [0.0, 0.08, 0.0]),
+            ("back_mount", "Chest", [0.0, 0.17, -0.125]),
+            ("tail_mount", "Pelvis", [0.0, -0.03, -0.10]),
+            ("pelvis_mount", "Pelvis", [0.0, -0.062, 0.082]),
+            ("hip_sheath_l", "Pelvis", [0.15, -0.02, 0.02]),
+            ("hip_sheath_r", "Pelvis", [-0.15, -0.02, 0.02]),
+            ("left_shield", "Forearm.L", [0.12, 0.0, 0.0]),
+            ("right_shield", "Forearm.R", [-0.12, 0.0, 0.0]),
+            ("left_hand", "Hand.L", [0.075, 0.0, 0.02]),
+            ("right_hand", "Hand.R", [-0.075, 0.0, 0.02]),
+        ] {
+            sockets.insert(
+                sname.to_string(),
+                BoneSocket {
+                    name: sname.to_string(),
+                    parent_bone: pbone.to_string(),
+                    local_pos: pos,
+                    local_euler_deg: [0.0, 0.0, 0.0],
+                },
+            );
+        }
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.95, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.30, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.40, 0.0] },
+                BoneDef { name: "Forearm.L".into(), parent: Some("Chest".into()), rest_pos: [0.45, 0.20, 0.0] },
+                BoneDef { name: "Hand.L".into(), parent: Some("Forearm.L".into()), rest_pos: [0.25, 0.0, 0.0] },
+                BoneDef { name: "Forearm.R".into(), parent: Some("Chest".into()), rest_pos: [-0.45, 0.20, 0.0] },
+                BoneDef { name: "Hand.R".into(), parent: Some("Forearm.R".into()), rest_pos: [-0.25, 0.0, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets,
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        for sname in [
+            "head_mount", "back_mount", "tail_mount", "pelvis_mount",
+            "hip_sheath_l", "hip_sheath_r", "left_shield", "right_shield",
+            "left_hand", "right_hand",
+            "WeaponHand.L", "WeaponHand.R", "EquipNode.L", "EquipNode.R", "ShieldNode.L",
+        ] {
+            assert!(skel.rest_socket_world_matrix(sname).is_some(), "missing socket {sname}");
+        }
+        assert_eq!(
+            skel.rest_socket_world_matrix("WeaponHand.L").unwrap(),
+            skel.rest_socket_world_matrix("left_hand").unwrap()
+        );
+        assert_eq!(
+            skel.rest_socket_world_matrix("BackMount").unwrap(),
+            skel.rest_socket_world_matrix("back_mount").unwrap()
+        );
+    }
 }

@@ -17,64 +17,10 @@ data:
         H2O: 11000000
       surface_coat_mg: {}
       pigment_rgb:
-      - 0.97
-      - 0.88
-      - 0.84
-      finish_roughness: 0.38
-    ears:
-      material_mg:
-        Bio: 12000
-        Ca: 1000
-        H2O: 4000
-      surface_coat_mg: {}
-      pigment_rgb:
-      - 0.97
-      - 0.88
-      - 0.84
-      finish_roughness: 0.38
-      diffuse_map: textures/actors/sebile/elven_ears_d.png
-    brows:
-      material_mg:
-        Bio: 8000
-        S: 400
-      surface_coat_mg: {}
-      pigment_rgb:
-      - 0.72
-      - 0.70
-      - 0.84
-      finish_roughness: 0.40
-    lashes:
-      material_mg:
-        Bio: 4000
-        S: 200
-      surface_coat_mg: {}
-      pigment_rgb:
-      - 0.04
-      - 0.02
-      - 0.07
-      finish_roughness: 0.38
-    eyes:
-      material_mg:
-        Bio: 40000
-        H2O: 80000
-      surface_coat_mg: {}
-      pigment_rgb:
       - 1.0
       - 1.0
       - 1.0
-      finish_roughness: 0.05
-      diffuse_map: textures/actors/sebile/violet_eye_d.png
-      emissive_map: textures/actors/sebile/violet_eye_e.png
-    hair:
-      material_mg:
-        Bio: 320000
-        S: 18000
-      surface_coat_mg: {}
-      pigment_rgb:
-      - 0.94
-      - 0.95
-      - 1.0
-      finish_roughness: 0.28
+      finish_roughness: 0.52
     wings:
       material_mg:
         Bio: 180000
@@ -82,30 +28,18 @@ data:
         Ex: 24000
       pigment_rgb:
       - 1.0
-      - 0.72
-      - 0.92
-      finish_roughness: 0.16
+      - 0.80
+      - 0.94
+      finish_roughness: 0.36
       diffuse_map: textures/actors/sebile/fairy_wings_d.png
       emissive_map: textures/actors/sebile/fairy_wings_e.png
   sex: female
-  body_morphs:
-    Athletic: 0.65
-    Regular: 0.35
+  body_morphs: {}
   skin_albedo_path: textures/actors/sebile/sebile_skin_albedo.png
-  skin_normal_path: textures/actors/humanoid/female_skin_normal.png
-  skin_sss_path: textures/actors/humanoid/female_skin_sss.png
-  skeleton_path: meshes/actors/humanoid/skeleton.glb
-  body_meshes:
-    body: meshes/actors/sebile/sebile_body.glb
-    brows: meshes/actors/sebile/sebile_brows.glb
-    ears: meshes/actors/sebile/elven_ears.glb
-    eyes: meshes/actors/sebile/sebile_eyes.glb
-    hair: meshes/actors/sebile/long_fae_hair.glb
-    head: meshes/actors/sebile/actor_sebile/head.glb
-    lashes: meshes/actors/sebile/sebile_lashes.glb
-    wings: meshes/actors/sebile/fairy_wings.glb
-  starting_outfit:
-  - sanctuary:item_iridescent_swimwear
+  skin_normal_path: textures/actors/sebile/sebile_skin_normal.png
+  skin_sss_path: textures/actors/sebile/sebile_skin_sss.png
+  body_meshes: {}
+  starting_outfit: []
   anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
   wing_span_m: 1.48
   accent_hex: '#A855F7'

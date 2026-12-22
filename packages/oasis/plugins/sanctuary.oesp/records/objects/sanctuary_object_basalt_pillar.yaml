@@ -18,7 +18,9 @@ data:
       - 1.0
       - 1.0
       - 1.0
+      finish_roughness: 0.88
       diffuse_map: textures/architecture/basalt_pillar_d.png
+      normal_map: textures/architecture/basalt_pillar_n.png
   activators: []
   lights: []
   particles: []

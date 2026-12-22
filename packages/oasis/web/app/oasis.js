@@ -40,6 +40,8 @@ import {
   openModal,
   openObjectContextMenu,
   openObjectInDcc,
+  ensureAnimationTracksLoaded,
+  pollExternalAssetRev,
   placeObjectInActiveCell,
   refreshCkCatalog,
   refreshForge3dStatus,
@@ -50,12 +52,15 @@ import {
   resolveMatchingRefIdForObject,
   revertObjectOverride,
   saveBaseFormOverride,
+  saveActorPreviewToForm,
   saveScriptSource,
   saveCellRefEdit,
   saveLightEmitterOverride,
   saveSelectedRefCurrentTransform,
   saveSparseShaderOverride,
+  setActorPreviewPatch,
   setAnimEditorPatch,
+  setItemPreviewPatch,
   stageCellRefPatch,
   startModelingService,
   stopModelingService,
@@ -418,7 +423,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   openDccBtn.className = 'oasis-btn-xs';
   openDccBtn.dataset.ckAction = 'open-object-dcc';
   openDccBtn.textContent = 'Blender';
-  openDccBtn.title = 'Open in Blender / Mixar';
+  openDccBtn.title = 'Open in Blender (Oasis Studio)';
   openDccBtn.hidden = true;
   openDccBtn.addEventListener('click', () => {
     const id = oasisStore.get().selectedObjectId;
@@ -646,6 +651,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       const id = oasisStore.get().selectedObjectId;
       if (id) void saveLightEmitterOverride({ editor_id: id, emit_offset: offset }).catch(() => {});
     },
+    onNeedAnimTracks: (editorId) => void ensureAnimationTracksLoaded(editorId),
   });
 
   const menuActions = {
@@ -832,24 +838,40 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       : null;
     const isIsoForgeable = Boolean(
       isoRec &&
-        (isoRec.record_type === 'Item' ||
+        (isoRec.record_type === 'Actor' ||
+          isoRec.record_type === 'Item' ||
           isoRec.record_type === 'Object' ||
           isoRec.record_type === 'Prefab' ||
           isoRec.record_type === 'Light' ||
           isoRec.record_type === 'Animation')
     );
-    toggleForgeBtn.textContent = isoRec?.record_type === 'Animation' ? 'Playback' : 'Forge';
-    toggleForgeBtn.title = isoRec?.record_type === 'Animation' ? 'Toggle Animation Playback Bar' : 'Toggle 3D Forge & Properties';
+    toggleForgeBtn.textContent =
+      isoRec?.record_type === 'Animation'
+        ? 'Playback'
+        : isoRec?.record_type === 'Actor'
+          ? 'Character'
+          : 'Forge';
+    toggleForgeBtn.title =
+      isoRec?.record_type === 'Animation'
+        ? 'Toggle Animation Playback Bar'
+        : isoRec?.record_type === 'Actor'
+          ? 'Toggle Character Body Sliders'
+          : 'Toggle 3D Forge & Properties';
     toggleForgeBtn.hidden = !isIsoForgeable;
     toggleForgeBtn.classList.toggle('is-active', Boolean(st.objectForgeOpen && isIsoForgeable));
     openDccBtn.hidden = !(
-      (isIsoForgeable && (isoRec?.data?.mesh_path || isoRec?.record_type === 'Animation')) ||
+      (isIsoForgeable &&
+        (isoRec?.data?.mesh_path || isoRec?.data?.worn_mesh_path || isoRec?.record_type === 'Animation')) ||
       (isoRec?.record_type === 'Actor' && Object.keys(isoRec.data?.body_meshes || {}).length > 0)
     );
     openDccBtn.title =
       isoRec?.record_type === 'Actor'
-        ? 'Open all Actor mesh parts together in Blender / Mixar'
-        : 'Open in Blender / Mixar';
+        ? 'Open Actor in Blender (Oasis Studio)'
+        : isoRec?.record_type === 'Animation'
+          ? 'Edit Animation in Blender (Oasis Studio)'
+          : isoRec?.data?.worn_mesh_path
+            ? 'Edit Outfit in Blender (Oasis Studio)'
+            : 'Open in Blender (Oasis Studio)';
     revertObjBtn.hidden = !(isIsoForgeable && isoRec?.winning_plugin === 'staging' && isoRec?.defining_plugin !== 'staging');
     sendRenderBtn.hidden = !(isoRec || getActiveCellRecord(st));
     returnCellBtn.hidden = st.previewMode !== 'object';
@@ -866,6 +888,14 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       onPreviewEmitOffset: (offset) => oasisStore.set({ liveEmitOffset: offset }),
       onSaveLightEmitter: (payload) => void saveLightEmitterOverride(payload).catch(() => {}),
       onAnimPatch: (patch) => setAnimEditorPatch(patch),
+      onActorPatch: (patch) => {
+        setActorPreviewPatch(patch);
+        if (patch?.clipId && patch.clipId !== '__tpose__') {
+          void ensureAnimationTracksLoaded(patch.clipId);
+        }
+      },
+      onSaveActorPreview: (edId) => void saveActorPreviewToForm(edId).catch(() => {}),
+      onItemPreviewPatch: (patch) => setItemPreviewPatch(patch),
       onOpenDcc: (edId) => void openObjectInDcc(edId).catch(() => {}),
     });
 
@@ -890,6 +920,16 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
             });
           } else if (rec.record_type === 'Animation') {
             void loadAnimationForPreview(rec.editor_id);
+          } else if (
+            rec.record_type === 'Actor' ||
+            (oasisStore.get().previewMode === 'object' &&
+              (rec.record_type === 'Item' ||
+                rec.record_type === 'Object' ||
+                rec.record_type === 'Prefab' ||
+                rec.record_type === 'Monster' ||
+                rec.record_type === 'Light'))
+          ) {
+            void isolateObjectForForge(rec.editor_id);
           } else {
             const matchRefId = resolveMatchingRefIdForObject(oasisStore.get(), rec.editor_id);
             oasisStore.set({
@@ -899,12 +939,17 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
           }
         },
         onInspectObject: (rec) => openFormInspector(rec.editor_id),
+        onIsolateObject: (rec) => void isolateObjectForForge(rec.editor_id),
         onEditAnimation: (rec) => void loadAnimationForPreview(rec.editor_id),
         onPlaceInCell: (rec) => void placeObjectInActiveCell(rec.editor_id, [0.0, 0.0, 2.2]),
         onSendToProgram: (rec) => sendRecordToProgram(rec),
         onNewObject: (cat) => openCreateObjectModal(cat),
         onContextMenu: (menu) => openObjectContextMenu(menu),
-        onBeginDragObject: (rec) => oasisStore.set({ dragObjectEditorId: rec?.editor_id || null }),
+        onBeginDragObject: (rec) =>
+          oasisStore.set({
+            dragObjectEditorId: rec?.editor_id || null,
+            previewMode: 'cell',
+          }),
         onEndDragObject: () => oasisStore.set({ dragObjectEditorId: null }),
       });
     }
@@ -921,7 +966,7 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       lastCellViewKey?.[4] === st.selectedRefId &&
       lastCellViewKey?.[3] === st.activeCellId;
     const cellViewKey = [
-      records, showCell, st.catalog?.body_morphs, st.activeCellId, st.selectedRefId, st.cellWorldSpace,
+      records, showCell, st.activeCellId, st.selectedRefId, st.cellWorldSpace,
       st.cellFilter, st.refFilter, st.refVisibleOnly, st.refSelectedOnly, st.refActiveOnly,
       JSON.stringify(liveRest),
     ];
@@ -930,7 +975,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       lastCellViewKey = cellViewKey;
       renderCellView(cellViewHost, {
         records,
-        bodyMorphs: st.catalog?.body_morphs || {},
         activeCellId: st.activeCellId,
         selectedRefId: st.selectedRefId,
         liveRefTransform: st.liveRefTransform,
@@ -952,7 +996,6 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
         },
         onCenterRef: () => issueCameraCommand('center'),
         onPreviewMorphs: (patch) => stageCellRefPatch(patch),
-        onImportActorMesh: (payload) => void importActorMeshSlot(payload),
         onSetCellWorldSpace: (ws) => oasisStore.set({ cellWorldSpace: ws }),
         onSetCellFilter: (val) => oasisStore.set({ cellFilter: val }),
         onSetRefFilter: (val) => oasisStore.set({ refFilter: val }),
@@ -1042,13 +1085,16 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
       );
       addCtxItem(
         targetRec?.record_type === 'Animation'
-          ? 'Open Rigged .glb in Blender / Mixar'
+          ? 'Edit Animation in Blender (Oasis Studio)'
           : targetRec?.record_type === 'Actor'
-            ? 'Open Actor Mesh Assembly in Blender / Mixar'
-            : 'Open Mesh in Blender / Mixar',
+            ? 'Open Actor in Blender (Oasis Studio)'
+            : targetRec?.data?.worn_mesh_path
+              ? 'Edit Outfit in Blender (Oasis Studio)'
+              : 'Open in Blender (Oasis Studio)',
         'open-dcc',
         !(
           targetRec?.data?.mesh_path ||
+          targetRec?.data?.worn_mesh_path ||
           targetRec?.record_type === 'Animation' ||
           (targetRec?.record_type === 'Actor' && Object.keys(targetRec.data?.body_meshes || {}).length > 0)
         ),
@@ -1196,15 +1242,17 @@ export function mountOasisScreen(hostEl, { skipInitialFetch = false, onSendToPro
   if (!skipInitialFetch) {
     void refreshCkCatalog().catch(() => {});
     statusTimer = setInterval(() => {
-      if (!hostEl.hidden && oasisStore.get().gameStatus?.running && !statusPollInFlight) {
+      if (!hostEl.hidden && !statusPollInFlight) {
         statusPollInFlight = true;
-        void refreshGameStatus()
-          .catch(() => {})
-          .finally(() => {
-            statusPollInFlight = false;
-          });
+        const tasks = [pollExternalAssetRev().catch(() => {})];
+        if (oasisStore.get().gameStatus?.running) {
+          tasks.push(refreshGameStatus().catch(() => {}));
+        }
+        void Promise.all(tasks).finally(() => {
+          statusPollInFlight = false;
+        });
       }
-    }, 3000);
+    }, 2500);
   }
 
   return {

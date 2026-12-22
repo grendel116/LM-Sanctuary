@@ -214,7 +214,14 @@ _GAME_PROC: subprocess.Popen[bytes] | None = None
 _EVENTS_LOCK = threading.Lock()
 _PROGRAM_ACTIVATION_EVENTS: list[dict[str, Any]] = []
 
-_ASSET_ROOTS = ("meshes", "animations", "textures", "light_placer", "shaders", "materials", "scripts", "sound", "interface", "data")
+_ASSET_ROOTS = ("meshes", "animations", "textures", "morphs", "light_placer", "shaders", "materials", "scripts", "sound", "interface", "data")
+_SERVER_ASSET_REV = 1
+
+
+def bump_server_asset_rev() -> int:
+    global _SERVER_ASSET_REV
+    _SERVER_ASSET_REV += 1
+    return _SERVER_ASSET_REV
 
 
 def resolve_engine_binary(name: str) -> Path:
@@ -350,10 +357,11 @@ def compile_plugin_models(plugin_dir: Path | None = None) -> list[str]:
             if isinstance(data.get("mesh_path"), str) and data["mesh_path"].strip():
                 target_glbs.append(pdir / data["mesh_path"].strip().lstrip("/\\"))
             elif isinstance(data.get("body_meshes"), dict):
-                for vp in data["body_meshes"].values():
-                    if isinstance(vp, str) and vp.strip():
-                        cand_glb = pdir / vp.strip().lstrip("/\\")
-                        if cand_glb.is_file() or vp.strip().startswith("meshes/actors/edited/"):
+                for entry in data["body_meshes"].values():
+                    vp = _body_mesh_vpath(entry)
+                    if vp:
+                        cand_glb = pdir / vp.lstrip("/\\")
+                        if cand_glb.is_file() or vp.startswith("meshes/actors/edited/"):
                             target_glbs.append(cand_glb)
             if not target_glbs:
                 continue
@@ -459,15 +467,14 @@ def _resolve_vfs_file(virtual_path: str) -> Path | None:
         raise ValueError(f"Virtual path must start with one of {_ASSET_ROOTS}: {virtual_path}")
 
     lo = yaml.safe_load(_effective_loadorder_path().read_text(encoding="utf-8")) or {}
-    winner: Path | None = None
-    for entry in lo.get("plugins", []):
+    for entry in reversed(lo.get("plugins", [])):
         if not entry.get("enabled"):
             continue
-        for layer in _plugin_layers(str(entry["path"])):
+        for layer in reversed(_plugin_layers(str(entry["path"]))):
             candidate = layer / Path(*parts)
             if candidate.is_file():
-                winner = candidate
-    return winner
+                return candidate
+    return None
 
 
 def game_status_dict() -> dict[str, Any]:
@@ -557,6 +564,14 @@ def launch_game_process(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         return {"running": True, "pid": _GAME_PROC.pid, "ipc_url": GAME_IPC_URL, "slm": slm_boot}
 
 
+def _body_mesh_vpath(entry: Any) -> str:
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        return str(entry.get("path") or "").strip()
+    return ""
+
+
 def _glb_morph_names(vpath: str) -> list[str]:
     path = _resolve_vfs_file(vpath)
     if path is None or not path.is_file():
@@ -581,7 +596,7 @@ def _body_morphs_for_records(records: list[dict[str, Any]]) -> dict[str, list[st
         if rec.get("record_type") != "Actor":
             continue
         meshes = (rec.get("data") or {}).get("body_meshes")
-        mesh = meshes.get("body") if isinstance(meshes, dict) else None
+        mesh = _body_mesh_vpath(meshes.get("body")) if isinstance(meshes, dict) else ""
         if mesh and mesh not in out:
             out[mesh] = _glb_morph_names(mesh)
     return out
@@ -786,8 +801,9 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path | None = None)
         dp = _resolve_vfs_file(data["clip_path"])
         if dp:
             resolved_vfs[data["clip_path"]] = _repo_relpath(dp)
-    for mpath in (data.get("body_meshes") or {}).values() if isinstance(data.get("body_meshes"), dict) else ():
-        if isinstance(mpath, str) and mpath:
+    for raw_entry in (data.get("body_meshes") or {}).values() if isinstance(data.get("body_meshes"), dict) else ():
+        mpath = _body_mesh_vpath(raw_entry)
+        if mpath:
             dp = _resolve_vfs_file(mpath)
             if dp:
                 resolved_vfs[mpath] = _repo_relpath(dp)
@@ -797,14 +813,19 @@ def inspect_form_detailed(form_or_editor_id: str, opak_path: Path | None = None)
 
 
 def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
-    from oasis.anim_io import load_skeleton_def, read_animation_form_tracks
+    from oasis.anim_io import load_skeleton_def
 
     payload = _read_opak_payload()
     src_map = index_record_source_files()
     plugin_entries, active_plugin_folder = list_loadorder_plugins(payload.get("plugins", []))
     active_plugin_id = _plugin_id_of(_primary_plugin_dir(active_plugin_folder) or (PLUGINS_DIR / active_plugin_folder))
-    skel_def = load_skeleton_def(_resolve_vfs_file)
-    skeletons_by_path: dict[str, Any] = {"meshes/actors/humanoid/skeleton.glb": skel_def}
+    try:
+        skel_def = load_skeleton_def(_resolve_vfs_file)
+    except FileNotFoundError:
+        skel_def = None
+    skeletons_by_path: dict[str, Any] = (
+        {"meshes/actors/humanoid/skeleton.glb": skel_def} if skel_def is not None else {}
+    )
     records: list[dict[str, Any]] = []
     for r in payload.get("records", []):
         if r.get("deleted"):
@@ -820,9 +841,6 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
                     skeletons_by_path[spath] = load_skeleton_def(_resolve_vfs_file, spath)
                 except FileNotFoundError:
                     pass
-        if rtype == "Animation" and not rec_data.get("tracks"):
-            resolved_tracks = read_animation_form_tracks(r, _resolve_vfs_file, skel_def=skel_def)
-            rec_data = {**rec_data, "tracks": resolved_tracks["tracks"]}
         enriched = {
             **r,
             "data": rec_data,
@@ -845,6 +863,7 @@ def build_ck_catalog(cell_id: str = DEFAULT_CELL_ID) -> dict[str, Any]:
         "skeleton": skel_def,
         "skeletons": skeletons_by_path,
         "vfs_assets": payload.get("vfs_assets", []),
+        "server_asset_rev": _SERVER_ASSET_REV,
         "game": game_status_dict(),
     }
 
@@ -1486,7 +1505,7 @@ def oasis_vfs_file(virtual_path: str):
     if disk_path is None:
         return jsonify({"ok": False, "error": f"VFS asset '{virtual_path}' not found"}), 404
     suffix = disk_path.suffix.lower()
-    no_store = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+    no_store = {"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"}
     if suffix == ".glb":
         return Response(disk_path.read_bytes(), status=200, mimetype="model/gltf-binary", headers=no_store)
     if suffix == ".png":
@@ -2224,32 +2243,140 @@ def oasis_ck_forge3d_revert():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@oasis_bp.route("/ck/asset_rev", methods=["GET"])
+def oasis_ck_asset_rev():
+    resp = jsonify({"ok": True, "server_asset_rev": _SERVER_ASSET_REV})
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    return resp
+
+
+@oasis_bp.route("/ck/forge3d/sync_from_blender", methods=["POST"])
+def oasis_ck_forge3d_sync_from_blender():
+    try:
+        from oasis.forge3d import (
+            RecordTypeMismatchError,
+            _load_existing_yaml_doc,
+            assert_record_type_matches,
+            validate_glb_bytes,
+        )
+
+        body = request.get_json(silent=True) or {}
+        editor_id = str(body.get("editor_id") or "").strip()
+        if not editor_id:
+            return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
+        req_rec_type = str(body.get("record_type") or "").strip()
+        create_if_missing = bool(body.get("create_if_missing", False))
+        exported_vpaths = list(body.get("exported_vpaths") or [])
+        data_patch = body.get("data_patch") or {}
+        if not isinstance(data_patch, dict):
+            return jsonify({"ok": False, "error": "'data_patch' must be an object"}), 400
+        recompile_opak = bool(body.get("recompile_opak", True))
+        cell_id = str(body.get("cell_id") or DEFAULT_CELL_ID).strip()
+
+        target_is_core = bool(body.get("target_core", False)) or (
+            str(body.get("target_plugin") or "").lower().endswith(".oesm")
+        )
+        if target_is_core:
+            return jsonify(
+                {
+                    "ok": False,
+                    "error": "Master plugins (.oesm) are read-only in Oasis Studio; sync targets the active .oesp plugin.",
+                }
+            ), 403
+
+        payload = _read_opak_payload()
+        rec = next(
+            (r for r in payload.get("records", []) if r.get("editor_id") == editor_id and not r.get("deleted")),
+            None,
+        )
+        if rec is None:
+            if not (create_if_missing and req_rec_type in ("Actor", "Item", "Animation", "Object")):
+                return jsonify({"ok": False, "error": f"Record '{editor_id}' not found"}), 404
+            rec_type = req_rec_type
+        else:
+            rec_type = str(rec.get("record_type") or "Item")
+            assert_record_type_matches(rec_type, req_rec_type, editor_id)
+
+        pdir = _ensure_active_plugin()
+        active_id = _plugin_id_of(pdir)
+        obj_path = plugin_record_path(pdir, editor_id, rec_type)
+        prev_doc = _load_existing_yaml_doc(obj_path) or {}
+        assert_record_type_matches(prev_doc.get("record_type"), rec_type, editor_id)
+
+        for vp in exported_vpaths:
+            disk = _resolve_vfs_file(str(vp))
+            if disk is None or not disk.is_file():
+                return jsonify({"ok": False, "error": f"Exported VFS asset not found: '{vp}'"}), 400
+            if str(vp).lower().endswith(".glb"):
+                validate_glb_bytes(disk.read_bytes())
+
+        if data_patch:
+            def _do_apply_patch() -> None:
+                obj_path.parent.mkdir(parents=True, exist_ok=True)
+                base_data = dict(rec.get("data") or {}) if rec is not None else {}
+                merged_data = _clean_record_data_for_yaml({**base_data, **data_patch})
+                if rec is None or rec.get("defining_plugin") == active_id:
+                    for slider_k in ("studio_body_sliders", "studio_face_sliders"):
+                        if slider_k in merged_data and not merged_data[slider_k]:
+                            merged_data.pop(slider_k, None)
+                    doc = {
+                        "record_type": rec_type,
+                        "local_id": prev_doc.get("local_id") or _next_plugin_local_id(pdir),
+                        "editor_id": editor_id,
+                        "data": merged_data,
+                    }
+                else:
+                    prev_ov = dict(prev_doc.get("data") or {})
+                    cleaned_patch = _clean_record_data_for_yaml(data_patch)
+                    prev_ov.update(cleaned_patch)
+                    doc = {
+                        "record_type": rec_type,
+                        "override": editor_id,
+                        "data": prev_ov,
+                    }
+                obj_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+            _run_plugin_tx(_do_apply_patch)
+            if recompile_opak:
+                ensure_world_compiled(force=True)
+        elif recompile_opak:
+            ensure_world_compiled(force=True)
+
+        rev = bump_server_asset_rev()
+        return jsonify({
+            "ok": True,
+            "editor_id": editor_id,
+            "record_type": rec_type,
+            "server_asset_rev": rev,
+            "exported_vpaths": exported_vpaths,
+            **build_ck_catalog(cell_id=cell_id),
+        })
+    except RecordTypeMismatchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @oasis_bp.route("/ck/forge3d/open_dcc", methods=["POST"])
 def oasis_ck_forge3d_open_dcc():
     try:
-        import shutil
-        from oasis.forge3d import (
-            detect_dcc_executable,
-            launch_dcc_for_actor_assembly,
-            launch_dcc_for_animation,
-            launch_dcc_for_base_body,
-            launch_dcc_for_clothing,
-            launch_dcc_for_model,
-            staged_animation_blend_path,
-            staged_model_blend_path,
-        )
+        from oasis.forge3d import detect_dcc_executable, launch_oasis_studio
 
+        body = request.get_json(silent=True) or {}
+        stage_only = bool(body.get("stage_only", False))
         dcc_exe = detect_dcc_executable()
-        if not dcc_exe:
+        if not dcc_exe and not stage_only:
             return jsonify({
                 "ok": False,
                 "error": (
-                    "No Mixar or Blender executable found. Install Blender or Mixar-AI/mixar-app, "
-                    "or set OASIS_DCC_EXE to its executable path."
+                    "No Blender executable found. Install Blender or set BLENDER_EXE / "
+                    "OASIS_DCC_EXE in your environment."
                 ),
             }), 409
 
-        body = request.get_json(silent=True) or {}
         editor_id = str(body.get("editor_id") or "").strip()
         if not editor_id:
             return jsonify({"ok": False, "error": "Missing 'editor_id'"}), 400
@@ -2259,216 +2386,53 @@ def oasis_ck_forge3d_open_dcc():
         if not rec:
             return jsonify({"ok": False, "error": f"Record '{editor_id}' not found"}), 404
 
-        if rec.get("record_type") == "Actor":
-            actor_data = dict(rec.get("data") or {})
-            mesh_paths = actor_data.get("body_meshes")
-            if not isinstance(mesh_paths, dict) or not mesh_paths:
-                return jsonify({"ok": False, "error": f"Actor '{editor_id}' has no body_meshes"}), 400
-            skeleton_vpath = actor_data.get("skeleton_path")
-            skeleton_file = _resolve_vfs_file(skeleton_vpath) if isinstance(skeleton_vpath, str) else None
-            if skeleton_file is None or not skeleton_file.is_file():
-                return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' not found in VFS"}), 404
-            from oasis.anim_io import load_skeleton_def
-
-            skeleton_data = load_skeleton_def(lambda _vp: skeleton_file)
-            bones = skeleton_data.get("bones")
-            if not isinstance(bones, list) or not bones:
-                return jsonify({"ok": False, "error": f"Actor skeleton '{skeleton_vpath}' has no bones"}), 400
-
-            safe_id = _safe_file_stem(editor_id.split(":", 1)[-1])
-            if body.get("slot") == "body" or body.get("mode") == "base_body":
-                body_vpath = mesh_paths.get("body")
-                if not isinstance(body_vpath, str) or not body_vpath:
-                    return jsonify({"ok": False, "error": f"Actor '{editor_id}' has no 'body' mesh"}), 400
-                src_body = _resolve_vfs_file(body_vpath)
-                if src_body is None or not src_body.is_file():
-                    return jsonify({"ok": False, "error": f"Actor body mesh '{body_vpath}' not found in VFS"}), 404
-                clean_body_vp = body_vpath.replace(chr(92), "/").lstrip("/")
-
-                def _do_stage_base_body() -> tuple[Path, Path]:
-                    pdir = _ensure_active_plugin()
-                    dest = pdir / clean_body_vp
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    if src_body.resolve() != dest.resolve():
-                        shutil.copy2(src_body, dest)
-                    return pdir, dest
-
-                plugin_dir, target_body = _run_plugin_tx(_do_stage_base_body)
-                blend_path = staged_model_blend_path(f"{editor_id}_base_body", plugin_dir)
-                res = launch_dcc_for_base_body(
-                    target_body,
-                    clean_body_vp,
-                    OASIS_DIR.parents[1],
-                    bones=bones,
-                    blend_path=blend_path,
-                    editor_id=editor_id,
-                )
-                if res.get("created_blend") and target_body.is_file():
-                    os.utime(target_body, None)
-                ensure_world_compiled(force=bool(res.get("created_blend")))
-                return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
-
-            src_parts: dict[str, Path] = {}
-            staged_slot_vpaths: dict[str, str] = {}
-            for part, mesh_vpath in mesh_paths.items():
-                if not isinstance(part, str) or not isinstance(mesh_vpath, str) or not mesh_vpath:
-                    return jsonify({"ok": False, "error": f"Actor '{editor_id}' has an invalid body_meshes entry"}), 400
-                src_disk = _resolve_vfs_file(mesh_vpath)
-                if src_disk is None or not src_disk.is_file():
-                    return jsonify({"ok": False, "error": f"Actor mesh '{mesh_vpath}' not found in VFS"}), 404
-                src_parts[part] = src_disk
-                clean_vp = mesh_vpath.replace(chr(92), "/").lstrip("/")
-                staged_slot_vpaths[part] = clean_vp or f"meshes/actors/{safe_id}_{part}.glb"
-
-            def _do_stage_actor() -> tuple[Path, dict[str, Path]]:
-                pdir = _ensure_active_plugin()
-                active_id = _plugin_id_of(pdir)
-                staged_parts: dict[str, Path] = {}
-                needs_yaml = rec.get("defining_plugin") != active_id
-                for part, s_vp in staged_slot_vpaths.items():
-                    dest = pdir / s_vp
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    if src_parts[part].resolve() != dest.resolve():
-                        shutil.copy2(src_parts[part], dest)
-                        needs_yaml = True
-                    staged_parts[part] = dest
-                if needs_yaml:
-                    from oasis.forge3d import _load_existing_yaml_doc
-
-                    actor_file = plugin_record_path(pdir, editor_id, "Actor")
-                    actor_file.parent.mkdir(parents=True, exist_ok=True)
-                    prev_doc = _load_existing_yaml_doc(actor_file) or {}
-                    actor_data["body_meshes"] = dict(staged_slot_vpaths)
-                    if rec.get("defining_plugin") == active_id:
-                        actor_doc = {
-                            "record_type": "Actor",
-                            "local_id": prev_doc.get("local_id") or _next_plugin_local_id(pdir),
-                            "editor_id": editor_id,
-                            "data": _clean_record_data_for_yaml(actor_data),
-                        }
-                    else:
-                        actor_doc = {
-                            "record_type": "Actor",
-                            "override": editor_id,
-                            "data": {"body_meshes": dict(staged_slot_vpaths)},
-                        }
-                    actor_file.write_text(yaml.safe_dump(actor_doc, sort_keys=False), encoding="utf-8")
-                return pdir, staged_parts
-
-            plugin_dir, mesh_parts = _run_plugin_tx(_do_stage_actor)
-            blend_path = staged_model_blend_path(editor_id, plugin_dir)
-            res = launch_dcc_for_actor_assembly(
-                mesh_parts,
-                blend_path,
-                bones,
-                editor_id=editor_id,
-                slot_vpaths=staged_slot_vpaths,
-            )
-            if res.get("created_blend"):
-                for p in mesh_parts.values():
-                    if p.is_file():
-                        os.utime(p, None)
-            ensure_world_compiled(force=bool(res.get("created_blend")))
-            return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
-
-        if rec.get("record_type") == "Animation":
-            rdata = rec.get("data") or {}
-            clip_name = str(rdata.get("clip_name") or editor_id.split(":", 1)[-1].removeprefix("anim_"))
-            clip_vpath = str(rdata.get("clip_path") or f"animations/{clip_name}.glb").replace(chr(92), "/").lstrip("/")
-            src_anim = _resolve_vfs_file(clip_vpath)
-            if src_anim is None or not src_anim.is_file():
-                return jsonify({"ok": False, "error": f"Animation '{clip_vpath}' not found in VFS"}), 404
-            plugin_dir = _ensure_active_plugin()
-            target_anim = plugin_dir / Path(*clip_vpath.split("/"))
-            if not target_anim.is_file():
-                target_anim.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_anim, target_anim)
-            res = launch_dcc_for_animation(editor_id, clip_name, OASIS_DIR.parents[1], target_anim)
-            return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
-
-        rdata = dict(rec.get("data") or {})
-        item_class = str(rdata.get("item_class") or "")
-        if item_class == "Armor" and body.get("mesh_kind") != "ground":
-            worn_vpath = rdata.get("worn_mesh_path")
-            if not worn_vpath and editor_id == "sanctuary:item_silk_sanctuary_wrap":
-                worn_vpath = "meshes/armor/silk_sanctuary_wrap.glb"
-            if isinstance(worn_vpath, str) and worn_vpath:
-                worn_disk = _resolve_vfs_file(worn_vpath)
-                if worn_disk is not None and worn_disk.is_file():
-                    from oasis.anim_io import load_skeleton_def
-
-                    skeleton_data = load_skeleton_def(_resolve_vfs_file)
-                    bones = skeleton_data.get("bones") or []
-                    staged_worn_vp = worn_vpath.replace("\\", "/").lstrip("/")
-                    plugin_dir = _ensure_active_plugin()
-                    try:
-                        in_active = worn_disk.resolve().is_relative_to(plugin_dir.resolve())
-                    except ValueError:
-                        in_active = False
-                    if not in_active:
-                        def _do_stage_worn() -> Path:
-                            pdir = _ensure_active_plugin()
-                            dest = pdir / Path(*staged_worn_vp.split("/"))
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(worn_disk, dest)
-                            return dest
-
-                        target_worn = _run_plugin_tx(_do_stage_worn)
-                    else:
-                        target_worn = worn_disk
-                    ref_body_vp = (
-                        "meshes/actors/humanoid/female_body.glb"
-                        if str(body.get("sex") or "").lower() == "female"
-                        else "meshes/actors/humanoid/male_body.glb"
-                    )
-                    ref_body_disk = _resolve_vfs_file(ref_body_vp)
-                    blend_path = staged_model_blend_path(f"{editor_id}_clothing", plugin_dir)
-                    res = launch_dcc_for_clothing(
-                        editor_id,
-                        target_worn,
-                        staged_worn_vp,
-                        OASIS_DIR.parents[1],
-                        body_glb_path=ref_body_disk,
-                        bones=bones,
-                        blend_path=blend_path,
-                    )
-                    if res.get("created_blend") and target_worn.is_file():
-                        os.utime(target_worn, None)
-                    ensure_world_compiled(force=bool(res.get("created_blend")))
-                    return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
-
-        mesh_vpath = rdata.get("mesh_path")
-        if not mesh_vpath:
-            return jsonify({"ok": False, "error": f"Record '{editor_id}' has no mesh_path"}), 400
-        src_disk = _resolve_vfs_file(mesh_vpath)
-        if src_disk is None or not src_disk.is_file():
-            return jsonify({"ok": False, "error": f"Mesh '{mesh_vpath}' not found in VFS"}), 404
-
-        slug = _safe_file_stem(editor_id.split(":", 1)[-1])
-        staged_vpath = str(mesh_vpath).replace("\\", "/").lstrip("/")
-        plugin_dir = _ensure_active_plugin()
-        active_id = _plugin_id_of(plugin_dir)
-        try:
-            in_active = src_disk.resolve().is_relative_to(plugin_dir.resolve())
-        except ValueError:
-            in_active = False
-
-        if not in_active:
-            def _do_stage_mesh() -> Path:
-                pdir = _ensure_active_plugin()
-                dest = pdir / Path(*staged_vpath.split("/"))
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_disk, dest)
-                return dest
-
-            target_disk = _run_plugin_tx(_do_stage_mesh)
+        rec_type = str(rec.get("record_type") or "")
+        req_tab = str(body.get("tab") or "").upper()
+        if req_tab in ("BODYSLIDE", "HEAD_PARTS", "OUTFIT", "ANIMATION"):
+            active_tab = req_tab
+        elif rec_type == "Actor":
+            active_tab = "HEAD_PARTS" if str(body.get("slot") or "") in ("head", "eyes", "hair", "brows", "facial_hair") else "BODYSLIDE"
+        elif rec_type == "Animation":
+            active_tab = "ANIMATION"
         else:
-            target_disk = src_disk
+            active_tab = "OUTFIT"
 
-        res = launch_dcc_for_model(editor_id, target_disk, staged_vpath, OASIS_DIR.parents[1])
-        if res.get("created_blend") and target_disk.is_file():
-            os.utime(target_disk, None)
-        ensure_world_compiled(force=bool(res.get("created_blend")))
+        _, active_folder = list_loadorder_plugins(payload.get("plugins", []))
+        plugin_dirs = [str(p.resolve()) for p in _enabled_plugin_dirs()]
+        starting_outfit_meshes: list[dict[str, str]] = []
+        if rec_type == "Actor":
+            by_id = {str(r.get("editor_id") or ""): r for r in payload.get("records", []) if not r.get("deleted")}
+            for item_id in (rec.get("data") or {}).get("starting_outfit") or []:
+                irec = by_id.get(str(item_id))
+                if not irec or irec.get("disabled"):
+                    continue
+                idata = irec.get("data") or {}
+                vp = str(idata.get("worn_mesh_path") or idata.get("mesh_path") or "").strip()
+                if vp:
+                    starting_outfit_meshes.append({
+                        "editor_id": str(item_id),
+                        "slot": str(idata.get("apparel_slot") or "outfit"),
+                        "vpath": vp,
+                    })
+        job_payload = {
+            "repo_root": str(OASIS_DIR.parents[1]),
+            "loadorder_path": str(_effective_loadorder_path()),
+            "plugin_dirs": plugin_dirs,
+            "server_url": request.host_url.rstrip("/"),
+            "active_tab": active_tab,
+            "editor_id": editor_id,
+            "record_type": rec_type,
+            "record_data": dict(rec.get("data") or {}),
+            "starting_outfit_meshes": starting_outfit_meshes,
+            "defining_plugin": rec.get("defining_plugin"),
+            "active_plugin": active_folder,
+        }
+        res = launch_oasis_studio(
+            job_payload,
+            repo_root=OASIS_DIR.parents[1],
+            stage_only=stage_only,
+            use_factory_startup=bool(body.get("use_factory_startup", False)),
+        )
         return jsonify({**res, "catalog": build_ck_catalog(cell_id=str(body.get("cell_id") or DEFAULT_CELL_ID))})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -2517,7 +2481,7 @@ def oasis_ck_forge3d_import_actor_slot():
             return jsonify({"ok": False, "error": f"Actor '{editor_id}' not found"}), 404
 
         safe_id = _safe_file_stem(editor_id.split(":", 1)[-1])
-        existing_slot_vp = str((rec.get("data") or {}).get("body_meshes", {}).get(slot) or "").replace(chr(92), "/").lstrip("/")
+        existing_slot_vp = _body_mesh_vpath((rec.get("data") or {}).get("body_meshes", {}).get(slot)).replace(chr(92), "/").lstrip("/")
         staged_vpath = existing_slot_vp or f"meshes/actors/{safe_id}_{slot}.glb"
         actor_data = dict(rec.get("data") or {})
         existing_meshes = actor_data.get("body_meshes")
@@ -2639,7 +2603,10 @@ def oasis_ck_animation_tracks():
         if not rec or rec.get("record_type") != "Animation":
             return jsonify({"ok": False, "error": f"Animation record '{editor_id}' not found"}), 404
         resolved = read_animation_form_tracks(rec, _resolve_vfs_file)
-        return jsonify({"ok": True, "editor_id": editor_id, **resolved})
+        resp = jsonify({"ok": True, "editor_id": editor_id, **resolved})
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        return resp
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:

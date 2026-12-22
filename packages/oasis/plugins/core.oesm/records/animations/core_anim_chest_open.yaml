@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1846
+editor_id: core:anim_chest_open
+data:
+  clip_name: chest_open
+  category: Interaction
+  duration_s: 1.3667
+  looping: false
+  full_body: true
+  clip_path: animations/chest_open.glb

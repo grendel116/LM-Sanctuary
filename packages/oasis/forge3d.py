@@ -1,4 +1,4 @@
-"""3D Asset Forge & Blender/Mixar DCC bridge for Oasis Builder."""
+"""3D Asset Forge & Blender (Oasis Studio) bridge for Oasis Builder."""
 
 from __future__ import annotations
 
@@ -25,16 +25,15 @@ _ALLOWED_IMPORT_CLASSES = {"Furniture", "Prefab", "Weapon", "Armor", "Activator"
 
 
 def detect_dcc_executable() -> Path | None:
-    """Finds Mixar or Blender executable via env override, PATH, or standard install paths."""
-    for env_key in ("OASIS_DCC_EXE", "MIXAR_EXE", "BLENDER_EXE"):
+    """Finds Blender executable via env override, PATH, or standard install paths."""
+    for env_key in ("OASIS_DCC_EXE", "BLENDER_EXE"):
         val = os.getenv(env_key, "").strip()
         if val and Path(val).is_file():
             return Path(val)
 
-    for cmd in ("mixar", "blender"):
-        found = shutil.which(cmd)
-        if found and Path(found).is_file():
-            return Path(found)
+    found = shutil.which("blender")
+    if found and Path(found).is_file():
+        return Path(found)
 
     if os.name != "nt":
         for cand in (
@@ -48,9 +47,7 @@ def detect_dcc_executable() -> Path | None:
         return None
 
     patterns = [
-        (Path("C:/Program Files"), "Mixar*/**/mixar.exe"),
         (Path("C:/Program Files/Blender Foundation"), "Blender */blender.exe"),
-        (Path(os.getenv("LOCALAPPDATA", "")) / "Programs", "Mixar*/mixar.exe"),
         (Path(os.getenv("LOCALAPPDATA", "")) / "Programs/Blender Foundation", "Blender */blender.exe"),
     ]
     for root, glob_pat in patterns:
@@ -302,6 +299,15 @@ def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
             parsed_parts = []
 
     embedded_slots = _detect_glb_texture_slots(gltf)
+    first_mesh = meshes[0]
+    first_prim_targets = first_mesh["primitives"][0].get("targets") or []
+    target_names = list((first_mesh.get("extras") or {}).get("targetNames") or [])
+    if not target_names and first_prim_targets:
+        target_names = [f"target_{i}" for i in range(len(first_prim_targets))]
+    mesh_weights = list(first_mesh.get("weights") or [])
+    missing_byte_offset_views = sum(
+        1 for bv in (gltf.get("bufferViews") or []) if "byteOffset" not in bv
+    )
     return {
         "size_bytes": len(raw),
         "vertex_count": total_verts,
@@ -313,6 +319,9 @@ def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
         "embedded_textures": embedded_slots,
         "mesh_count": len(meshes),
         "primitive_count": sum(len(m.get("primitives") or []) for m in meshes),
+        "missing_byte_offset_views": missing_byte_offset_views,
+        "morph_targets": target_names,
+        "weights": mesh_weights,
         "parts": parsed_parts,
         "nodes": [
             {
@@ -338,44 +347,106 @@ def inspect_glb_bytes(raw: bytes) -> dict[str, Any]:
     }
 
 
+def _read_accessor_tuples(
+    gltf: dict[str, Any], bin_bytes: bytes, acc_idx: int
+) -> list[tuple[Any, ...]]:
+    """Read a glTF accessor into a list of tuples, supporting stride, sparse, and normalized ints."""
+    acc = gltf["accessors"][acc_idx]
+    comp = int(acc["componentType"])
+    acc_type = str(acc["type"])
+    count = int(acc["count"])
+    comp_fmt = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}[comp]
+    comp_size = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}[comp]
+    width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[acc_type]
+    fmt = "<" + comp_fmt * width
+    elem_size = comp_size * width
+    if count <= 0:
+        return []
+
+    if acc.get("bufferView") is not None:
+        _, view, stride = _read_accessor_slice(gltf, bin_bytes, acc_idx)
+        rows = [struct.unpack_from(fmt, view, i * stride) for i in range(count)]
+    else:
+        zero = 0.0 if comp == 5126 else 0
+        rows = [tuple([zero] * width) for _ in range(count)]
+
+    sparse = acc.get("sparse")
+    if isinstance(sparse, dict):
+        sp_count = int(sparse.get("count") or 0)
+        if sp_count > 0:
+            bvs = gltf["bufferViews"]
+            sp_idx_def = sparse["indices"]
+            idx_bv = bvs[int(sp_idx_def["bufferView"])]
+            idx_off = int(idx_bv.get("byteOffset", 0)) + int(sp_idx_def.get("byteOffset", 0))
+            idx_comp = int(sp_idx_def["componentType"])
+            idx_fmt = "<" + {5121: "B", 5123: "H", 5125: "I"}[idx_comp]
+            idx_step = {5121: 1, 5123: 2, 5125: 4}[idx_comp]
+
+            sp_val_def = sparse["values"]
+            val_bv = bvs[int(sp_val_def["bufferView"])]
+            val_off = int(val_bv.get("byteOffset", 0)) + int(sp_val_def.get("byteOffset", 0))
+            for k in range(sp_count):
+                t_idx = struct.unpack_from(idx_fmt, bin_bytes, idx_off + k * idx_step)[0]
+                if 0 <= t_idx < count:
+                    rows[t_idx] = struct.unpack_from(fmt, bin_bytes, val_off + k * elem_size)
+
+    if acc.get("normalized") and comp != 5126:
+        if comp == 5121:
+            rows = [tuple(float(v) / 255.0 for v in r) for r in rows]
+        elif comp == 5123:
+            rows = [tuple(float(v) / 65535.0 for v in r) for r in rows]
+        elif comp == 5120:
+            rows = [tuple(max(float(v) / 127.0, -1.0) for v in r) for r in rows]
+        elif comp == 5122:
+            rows = [tuple(max(float(v) / 32767.0, -1.0) for v in r) for r in rows]
+    return rows
+
+
+def _transform_delta(m: list[float], d: tuple[float, float, float]) -> tuple[float, float, float]:
+    x, y, z = d
+    return (
+        m[0] * x + m[4] * y + m[8] * z,
+        m[1] * x + m[5] * y + m[9] * z,
+        m[2] * x + m[6] * y + m[10] * z,
+    )
+
+
 def prepare_oasis_glb_bytes(
     raw: bytes,
     *,
     ground_y: bool = True,
 ) -> tuple[bytes, int, list[float], list[dict[str, Any]]]:
-    """Merge multi-mesh/material GLB into one Oasis primitive with `GlbMeshPart` JSON and optional Y-grounding."""
+    """Merge multi-mesh/material GLB into one Oasis primitive preserving morph targets and skinning."""
     gltf, bin_bytes = _parse_glb_chunks(raw)
     meshes = gltf.get("meshes") or []
     if not meshes or not meshes[0].get("primitives"):
         raise ValueError(".glb contains no mesh primitives")
 
-    # Preserve single-mesh single-primitive assets with morph targets (e.g. sculpted bodies)
-    if len(meshes) == 1 and len(meshes[0]["primitives"]) == 1 and meshes[0]["primitives"][0].get("targets"):
-        norm_bytes, count, dims = normalize_glb_bytes(raw)
-        if ground_y:
-            g_doc, g_bin = _parse_glb_chunks(norm_bytes)
-            prim = g_doc["meshes"][0]["primitives"][0]
-            pos_idx = prim["attributes"]["POSITION"]
-            acc, view, stride = _read_accessor_slice(g_doc, g_bin, pos_idx)
-            min_y = min(struct.unpack_from("<3f", view, i * stride)[1] for i in range(int(acc["count"])))
-            if abs(min_y) > 1e-4:
-                buf = bytearray(g_bin)
-                bv = g_doc["bufferViews"][acc["bufferView"]]
-                base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-                for i in range(int(acc["count"])):
-                    off = base + i * stride + 4
-                    y_val = struct.unpack_from("<f", buf, off)[0] - min_y
-                    struct.pack_into("<f", buf, off, y_val)
-                if isinstance(acc.get("min"), list) and len(acc["min"]) == 3:
-                    acc["min"][1] = round(float(acc["min"][1]) - min_y, 6)
-                if isinstance(acc.get("max"), list) and len(acc["max"]) == 3:
-                    acc["max"][1] = round(float(acc["max"][1]) - min_y, 6)
-                norm_bytes = _pack_glb(g_doc, bytes(buf))
-        info = inspect_glb_bytes(norm_bytes)
-        return norm_bytes, count, dims, list(info.get("parts") or [])
-
     materials = gltf.get("materials") or []
     instances = _collect_mesh_instances(gltf)
+    src_skins = gltf.get("skins") or []
+    has_any_skin_attr = any(
+        "JOINTS_0" in (prim.get("attributes") or {}) and "WEIGHTS_0" in (prim.get("attributes") or {})
+        for mesh_idx, _ in instances
+        for prim in (meshes[mesh_idx].get("primitives") or [])
+    )
+    is_skinned = bool(src_skins) or has_any_skin_attr
+    effective_ground_y = bool(ground_y) and not is_skinned
+
+    morph_names: list[str] = []
+    has_any_norm_deltas = False
+    for mesh_idx, _ in instances:
+        mesh = meshes[mesh_idx]
+        m_names = list((mesh.get("extras") or {}).get("targetNames") or [])
+        for prim in mesh.get("primitives") or []:
+            for ti, tmap in enumerate(prim.get("targets") or []):
+                if "POSITION" not in tmap:
+                    continue
+                tname = m_names[ti] if ti < len(m_names) else f"target_{ti}"
+                if tname not in morph_names:
+                    morph_names.append(tname)
+                if "NORMAL" in tmap:
+                    has_any_norm_deltas = True
 
     all_pos: list[tuple[float, float, float]] = []
     all_norm: list[tuple[float, float, float]] = []
@@ -384,6 +455,10 @@ def prepare_oasis_glb_bytes(
     all_joints: list[tuple[int, int, int, int]] = []
     all_weights: list[tuple[float, float, float, float]] = []
     all_indices: list[int] = []
+    all_morph_pos: dict[str, list[tuple[float, float, float]]] = {n: [] for n in morph_names}
+    all_morph_norm: dict[str, list[tuple[float, float, float]]] = (
+        {n: [] for n in morph_names} if has_any_norm_deltas else {}
+    )
     parts: list[dict[str, Any]] = []
 
     has_any_norm = False
@@ -395,73 +470,92 @@ def prepare_oasis_glb_bytes(
     for mesh_idx, world_m in instances:
         mesh = meshes[mesh_idx]
         mesh_name = _strip_blender_suffix(str(mesh.get("name") or ""))
+        m_names = list((mesh.get("extras") or {}).get("targetNames") or [])
         for prim in mesh.get("primitives") or []:
             attrs = prim.get("attributes") or {}
             pos_idx = attrs.get("POSITION")
             if pos_idx is None:
                 continue
-            pos_acc, pos_view, pos_stride = _read_accessor_slice(gltf, bin_bytes, pos_idx)
-            nv = int(pos_acc["count"])
+            pos_rows = _read_accessor_tuples(gltf, bin_bytes, int(pos_idx))
+            nv = len(pos_rows)
             if nv <= 0:
                 continue
 
             vert_base = len(all_pos)
-            for i in range(nv):
-                all_pos.append(_transform_point(world_m, struct.unpack_from("<3f", pos_view, i * pos_stride)))
+            if is_skinned:
+                all_pos.extend((float(p[0]), float(p[1]), float(p[2])) for p in pos_rows)
+            else:
+                all_pos.extend(_transform_point(world_m, (float(p[0]), float(p[1]), float(p[2]))) for p in pos_rows)
 
             if "NORMAL" in attrs:
                 has_any_norm = True
-                _, n_view, n_stride = _read_accessor_slice(gltf, bin_bytes, attrs["NORMAL"])
-                for i in range(nv):
-                    all_norm.append(_transform_dir(world_m, struct.unpack_from("<3f", n_view, i * n_stride)))
+                n_rows = _read_accessor_tuples(gltf, bin_bytes, int(attrs["NORMAL"]))
+                if is_skinned:
+                    all_norm.extend((float(n[0]), float(n[1]), float(n[2])) for n in n_rows)
+                else:
+                    all_norm.extend(_transform_dir(world_m, (float(n[0]), float(n[1]), float(n[2]))) for n in n_rows)
             else:
                 all_norm.extend([(0.0, 1.0, 0.0)] * nv)
 
             if "TANGENT" in attrs:
-                _, t_view, t_stride = _read_accessor_slice(gltf, bin_bytes, attrs["TANGENT"])
-                for i in range(nv):
-                    tx, ty, tz, tw = struct.unpack_from("<4f", t_view, i * t_stride)
-                    rx, ry, rz = _transform_dir(world_m, (tx, ty, tz))
-                    all_tan.append((rx, ry, rz, tw))
+                t_rows = _read_accessor_tuples(gltf, bin_bytes, int(attrs["TANGENT"]))
+                for tx, ty, tz, tw in t_rows:
+                    if is_skinned:
+                        all_tan.append((float(tx), float(ty), float(tz), float(tw)))
+                    else:
+                        rx, ry, rz = _transform_dir(world_m, (float(tx), float(ty), float(tz)))
+                        all_tan.append((rx, ry, rz, float(tw)))
             else:
                 has_all_tan = False
 
             if "TEXCOORD_0" in attrs:
                 has_any_uv = True
-                _, u_view, u_stride = _read_accessor_slice(gltf, bin_bytes, attrs["TEXCOORD_0"])
-                for i in range(nv):
-                    all_uv.append(struct.unpack_from("<2f", u_view, i * u_stride))
+                u_rows = _read_accessor_tuples(gltf, bin_bytes, int(attrs["TEXCOORD_0"]))
+                all_uv.extend((float(u[0]), float(u[1])) for u in u_rows)
             else:
                 all_uv.extend([(0.0, 0.0)] * nv)
 
             if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs:
                 has_any_skin = True
-                j_acc, j_view, j_stride = _read_accessor_slice(gltf, bin_bytes, attrs["JOINTS_0"])
-                _, w_view, w_stride = _read_accessor_slice(gltf, bin_bytes, attrs["WEIGHTS_0"])
-                j_ct = int(j_acc["componentType"])
-                for i in range(nv):
-                    if j_ct == 5123:
-                        all_joints.append(struct.unpack_from("<4H", j_view, i * j_stride))
-                    else:
-                        all_joints.append(struct.unpack_from("<4B", j_view, i * j_stride))
-                    all_weights.append(struct.unpack_from("<4f", w_view, i * w_stride))
+                j_rows = _read_accessor_tuples(gltf, bin_bytes, int(attrs["JOINTS_0"]))
+                w_rows = _read_accessor_tuples(gltf, bin_bytes, int(attrs["WEIGHTS_0"]))
+                all_joints.extend((int(j[0]), int(j[1]), int(j[2]), int(j[3])) for j in j_rows)
+                all_weights.extend((float(w[0]), float(w[1]), float(w[2]), float(w[3])) for w in w_rows)
             else:
                 all_joints.extend([(0, 0, 0, 0)] * nv)
                 all_weights.extend([(1.0, 0.0, 0.0, 0.0)] * nv)
 
+            prim_target_pos: dict[str, list[tuple[float, float, float]]] = {}
+            prim_target_norm: dict[str, list[tuple[float, float, float]]] = {}
+            for ti, tmap in enumerate(prim.get("targets") or []):
+                if "POSITION" not in tmap:
+                    continue
+                tname = m_names[ti] if ti < len(m_names) else f"target_{ti}"
+                dp_rows = _read_accessor_tuples(gltf, bin_bytes, int(tmap["POSITION"]))
+                if is_skinned:
+                    prim_target_pos[tname] = [(float(d[0]), float(d[1]), float(d[2])) for d in dp_rows]
+                else:
+                    prim_target_pos[tname] = [
+                        _transform_delta(world_m, (float(d[0]), float(d[1]), float(d[2]))) for d in dp_rows
+                    ]
+                if "NORMAL" in tmap:
+                    dn_rows = _read_accessor_tuples(gltf, bin_bytes, int(tmap["NORMAL"]))
+                    if is_skinned:
+                        prim_target_norm[tname] = [(float(d[0]), float(d[1]), float(d[2])) for d in dn_rows]
+                    else:
+                        prim_target_norm[tname] = [
+                            _transform_delta(world_m, (float(d[0]), float(d[1]), float(d[2]))) for d in dn_rows
+                        ]
+
+            for tname in morph_names:
+                all_morph_pos[tname].extend(prim_target_pos.get(tname) or [(0.0, 0.0, 0.0)] * nv)
+                if has_any_norm_deltas:
+                    all_morph_norm[tname].extend(prim_target_norm.get(tname) or [(0.0, 0.0, 0.0)] * nv)
+
             idx_start = len(all_indices)
             if "indices" in prim and prim["indices"] is not None:
-                i_acc, i_view, i_stride = _read_accessor_slice(gltf, bin_bytes, prim["indices"])
-                i_ct = int(i_acc["componentType"])
-                i_cnt = int(i_acc["count"])
-                for i in range(i_cnt):
-                    if i_ct == 5125:
-                        val = struct.unpack_from("<I", i_view, i * i_stride)[0]
-                    elif i_ct == 5123:
-                        val = struct.unpack_from("<H", i_view, i * i_stride)[0]
-                    else:
-                        val = struct.unpack_from("<B", i_view, i * i_stride)[0]
-                    all_indices.append(vert_base + val)
+                i_rows = _read_accessor_tuples(gltf, bin_bytes, int(prim["indices"]))
+                all_indices.extend(vert_base + int(r[0]) for r in i_rows)
             else:
                 all_indices.extend(vert_base + i for i in range(nv))
             idx_count = len(all_indices) - idx_start
@@ -477,7 +571,7 @@ def prepare_oasis_glb_bytes(
         raise ValueError(".glb contains no geometry")
 
     min_y = min(p[1] for p in all_pos)
-    if ground_y and abs(min_y) > 1e-4:
+    if effective_ground_y and abs(min_y) > 1e-4:
         all_pos = [(x, y - min_y, z) for (x, y, z) in all_pos]
 
     for p_name, idx_start, idx_count, _, _ in prim_records:
@@ -502,16 +596,20 @@ def prepare_oasis_glb_bytes(
     accessors: list[dict[str, Any]] = []
     out_attrs: dict[str, int] = {}
 
-    def _push_chunk(chunk_bytes: bytes, comp_type: int, acc_type: str, count: int, target: int, **extra: Any) -> int:
+    def _push_chunk(chunk_bytes: bytes, comp_type: int, acc_type: str, count: int, target: int | None, **extra: Any) -> int:
         while len(buf) % 4 != 0:
             buf.append(0)
         b_off = len(buf)
         buf.extend(chunk_bytes)
         bv_idx = len(buffer_views)
-        buffer_views.append({"buffer": 0, "byteOffset": b_off, "byteLength": len(chunk_bytes), "target": target})
+        bv_entry: dict[str, Any] = {"buffer": 0, "byteOffset": b_off, "byteLength": len(chunk_bytes)}
+        if target is not None:
+            bv_entry["target"] = target
+        buffer_views.append(bv_entry)
         acc_idx = len(accessors)
         acc_entry: dict[str, Any] = {
             "bufferView": bv_idx,
+            "byteOffset": 0,
             "componentType": comp_type,
             "count": count,
             "type": acc_type,
@@ -539,6 +637,28 @@ def prepare_oasis_glb_bytes(
         out_attrs["JOINTS_0"] = _push_chunk(j_bytes, 5123, "VEC4", nv_total, 34962)
         out_attrs["WEIGHTS_0"] = _push_chunk(w_bytes, 5126, "VEC4", nv_total, 34962)
 
+    out_targets: list[dict[str, int]] = []
+    for tname in morph_names:
+        deltas = all_morph_pos[tname]
+        dxs = [d[0] for d in deltas]
+        dys = [d[1] for d in deltas]
+        dzs = [d[2] for d in deltas]
+        dp_bytes = b"".join(struct.pack("<3f", *d) for d in deltas)
+        dp_acc = _push_chunk(
+            dp_bytes,
+            5126,
+            "VEC3",
+            nv_total,
+            34962,
+            min=[min(dxs), min(dys), min(dzs)],
+            max=[max(dxs), max(dys), max(dzs)],
+        )
+        t_dict: dict[str, int] = {"POSITION": dp_acc}
+        if has_any_norm_deltas:
+            dn_bytes = b"".join(struct.pack("<3f", *d) for d in all_morph_norm[tname])
+            t_dict["NORMAL"] = _push_chunk(dn_bytes, 5126, "VEC3", nv_total, 34962)
+        out_targets.append(t_dict)
+
     idx_bytes = b"".join(struct.pack("<I", idx) for idx in all_indices)
     idx_acc = _push_chunk(idx_bytes, 5125, "SCALAR", len(all_indices), 34963)
 
@@ -547,19 +667,90 @@ def prepare_oasis_glb_bytes(
         "indices": idx_acc,
         "name": json.dumps(parts, separators=(",", ":")),
     }
+    if out_targets:
+        prim_dict["targets"] = out_targets
     if materials:
         prim_dict["material"] = 0
+
+    mesh_dict: dict[str, Any] = {"name": "OasisMerged", "primitives": [prim_dict]}
+    if morph_names:
+        mesh_dict["extras"] = {"targetNames": morph_names}
+        mesh_dict["weights"] = [0.0] * len(morph_names)
+
+    out_nodes: list[dict[str, Any]] = [{"mesh": 0, "name": "OasisMerged"}]
+    scene_nodes = [0]
+    out_skins: list[dict[str, Any]] = []
+    if src_skins:
+        skin0 = src_skins[0]
+        src_nodes = gltf.get("nodes") or []
+        parent_of: dict[int, int] = {
+            int(c): pi
+            for pi, n in enumerate(src_nodes)
+            for c in (n.get("children") or [])
+            if isinstance(c, int)
+        }
+        keep_set: set[int] = set()
+        seeds = [int(j) for j in (skin0.get("joints") or []) if isinstance(j, int)]
+        if isinstance(skin0.get("skeleton"), int):
+            seeds.append(int(skin0["skeleton"]))
+        for s_idx in seeds:
+            cur: int | None = s_idx
+            steps = 0
+            while cur is not None and 0 <= cur < len(src_nodes) and steps <= len(src_nodes):
+                if cur in keep_set:
+                    break
+                keep_set.add(cur)
+                cur = parent_of.get(cur)
+                steps += 1
+        ordered_keep = sorted(keep_set)
+        node_map = {src_i: 1 + out_i for out_i, src_i in enumerate(ordered_keep)}
+        for src_i in ordered_keep:
+            src_n = src_nodes[src_i]
+            out_n: dict[str, Any] = {}
+            if src_n.get("name") is not None:
+                out_n["name"] = src_n["name"]
+            mapped_children = [
+                node_map[int(c)]
+                for c in (src_n.get("children") or [])
+                if isinstance(c, int) and int(c) in node_map
+            ]
+            if mapped_children:
+                out_n["children"] = mapped_children
+            for tk in ("translation", "rotation", "scale", "matrix"):
+                if src_n.get(tk) is not None:
+                    out_n[tk] = copy.deepcopy(src_n[tk])
+            out_nodes.append(out_n)
+        for src_i in ordered_keep:
+            p_src = parent_of.get(src_i)
+            if p_src is None or p_src not in node_map:
+                scene_nodes.append(node_map[src_i])
+
+        out_skin: dict[str, Any] = {
+            "joints": [node_map[int(j)] for j in (skin0.get("joints") or []) if isinstance(j, int) and int(j) in node_map]
+        }
+        if skin0.get("name") is not None:
+            out_skin["name"] = skin0["name"]
+        if isinstance(skin0.get("skeleton"), int) and int(skin0["skeleton"]) in node_map:
+            out_skin["skeleton"] = node_map[int(skin0["skeleton"])]
+        if skin0.get("inverseBindMatrices") is not None:
+            ibm_rows = _read_accessor_tuples(gltf, bin_bytes, int(skin0["inverseBindMatrices"]))
+            ibm_bytes = b"".join(struct.pack("<16f", *[float(v) for v in m]) for m in ibm_rows)
+            out_skin["inverseBindMatrices"] = _push_chunk(ibm_bytes, 5126, "MAT4", len(ibm_rows), None)
+        out_skins.append(out_skin)
+        out_nodes[0]["skin"] = 0
 
     out_gltf: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "sanctuary-forge3d"},
         "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "name": "OasisMerged"}],
-        "meshes": [{"name": "OasisMerged", "primitives": [prim_dict]}],
+        "scenes": [{"nodes": scene_nodes}],
+        "nodes": out_nodes,
+        "meshes": [mesh_dict],
         "buffers": [{"byteLength": len(buf)}],
         "bufferViews": buffer_views,
         "accessors": accessors,
     }
+    if out_skins:
+        out_gltf["skins"] = out_skins
     if materials:
         mat0 = copy.deepcopy(materials[0])
         if isinstance(mat0, dict):
@@ -771,6 +962,23 @@ def _load_existing_yaml_doc(path: Path) -> dict[str, Any] | None:
         return None
     parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
     return parsed if isinstance(parsed, dict) else None
+
+
+class RecordTypeMismatchError(ValueError):
+    """Raised when a sync or override attempts to overwrite a record with a conflicting record_type."""
+
+
+def assert_record_type_matches(
+    existing_type: str | None,
+    requested_type: str | None,
+    editor_id: str,
+) -> None:
+    ex = str(existing_type or "").strip()
+    rq = str(requested_type or "").strip()
+    if ex and rq and ex != rq:
+        raise RecordTypeMismatchError(
+            f"E_OVERRIDE_TYPE_MISMATCH: Record '{editor_id}' is type '{ex}', cannot sync as '{rq}'."
+        )
 
 
 def apply_forged_assets_to_record(
@@ -1000,7 +1208,7 @@ def _launch_dcc_expression(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     popen_kwargs = _dcc_popen_kwargs()
     cmd = [str(dcc_exe), *(extra_args or []), "--python-expr", py_expr, *(post_args or [])]
@@ -1008,22 +1216,99 @@ def _launch_dcc_expression(
     return dcc_exe, proc.pid
 
 
-def _sanctuary_tools_bootstrap_lines(repo_root: Path) -> list[str]:
+def _oasis_studio_bootstrap_lines(repo_root: Path) -> list[str]:
     blender_dir = str((repo_root / "packages" / "oasis" / "blender").resolve())
     return [
         "import sys",
         f"_bd = {json.dumps(blender_dir)}",
         "while _bd in sys.path: sys.path.remove(_bd)",
         "sys.path.insert(0, _bd)",
-        "for _k in [k for k in list(sys.modules) if k == 'sanctuary_oasis_tools' or k.startswith('sanctuary_oasis_tools.')]:",
-        "    if _k == 'sanctuary_oasis_tools':",
+        "for _k in [k for k in list(sys.modules) if k == 'oasis_studio' or k.startswith('oasis_studio.')]:",
+        "    if _k == 'oasis_studio':",
         "        try: sys.modules[_k].unregister()",
         "        except Exception: pass",
         "    sys.modules.pop(_k, None)",
-        "import sanctuary_oasis_tools",
-        "sanctuary_oasis_tools.register()",
-        f"bpy.context.scene.sanctuary_repo_root = {json.dumps(str(repo_root.resolve()))}",
+        "import oasis_studio",
+        "oasis_studio.register()",
+        f"bpy.context.scene.oasis_studio.repo_root = {json.dumps(str(repo_root.resolve()))}",
     ]
+
+
+_sanctuary_tools_bootstrap_lines = _oasis_studio_bootstrap_lines
+
+
+def launch_oasis_studio(
+    job_payload: dict[str, Any],
+    *,
+    repo_root: Path,
+    stage_only: bool = False,
+    use_factory_startup: bool = False,
+) -> dict[str, Any]:
+    """Context-aware launch of Blender with Oasis Studio opened directly to the matching tab.
+
+    Preserves the user's Blender theme, preferences, and keymaps by default (`use_factory_startup=False`).
+    """
+    dcc_exe = detect_dcc_executable()
+    if not dcc_exe and not stage_only:
+        raise FileNotFoundError(
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
+        )
+    scratch_dir = repo_root / "data" / "tmp" / "scratch"
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    eid = str(job_payload.get("editor_id") or "studio")
+    safe_id = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in eid) or "studio"
+    job_path = scratch_dir / f"oasis_studio_job_{safe_id}.json"
+    boot_path = scratch_dir / f"oasis_studio_boot_{safe_id}.py"
+    job_path.write_text(json.dumps(job_payload, indent=2), encoding="utf-8")
+
+    boot_lines = [
+        "import bpy",
+        "for _o in list(bpy.data.objects):",
+        "    bpy.data.objects.remove(_o, do_unlink=True)",
+        *_oasis_studio_bootstrap_lines(repo_root),
+        "from oasis_studio import sync_ops",
+        f"sync_ops.open_context_job({json.dumps(str(job_path))})",
+        "_oasis_frame_tries = [0]",
+        "def _oasis_studio_gui_focus():",
+        "    info = sync_ops.frame_viewport_on_scene(bpy.context, open_sidebar=True)",
+        "    _oasis_frame_tries[0] += 1",
+        "    if info.get('framed_views', 0) == 0 and _oasis_frame_tries[0] < 4:",
+        "        return 0.25",
+        "    return None",
+        "bpy.app.timers.register(_oasis_studio_gui_focus, first_interval=0.2)",
+    ]
+    boot_path.write_text("\n".join(boot_lines) + "\n", encoding="utf-8")
+
+    if stage_only:
+        return {
+            "ok": True,
+            "staged": True,
+            "editor_id": eid,
+            "active_tab": job_payload.get("active_tab", "BODYSLIDE"),
+            "use_factory_startup": bool(use_factory_startup),
+            "job_path": str(job_path),
+            "boot_path": str(boot_path),
+            "dcc_exe": str(dcc_exe) if dcc_exe else None,
+        }
+
+    cmd = [str(dcc_exe)]
+    if use_factory_startup:
+        cmd.append("--factory-startup")
+    cmd.extend(["--python", str(boot_path)])
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        **_dcc_popen_kwargs(),
+    )
+    return {
+        "ok": True,
+        "pid": proc.pid,
+        "editor_id": eid,
+        "active_tab": job_payload.get("active_tab", "BODYSLIDE"),
+        "use_factory_startup": bool(use_factory_startup),
+        "job_path": str(job_path),
+        "dcc_exe": str(dcc_exe),
+    }
 
 
 def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
@@ -1039,7 +1324,7 @@ def launch_dcc_for_glb(abs_glb_path: Path) -> dict[str, Any]:
 
 
 def launch_dcc_with_mcp(blend_path: Path | None = None, *, background: bool = False) -> dict[str, Any]:
-    """Launch Blender with sanctuary_oasis_tools and blender_mcp extension enabled."""
+    """Launch Blender with oasis_studio and blender_mcp extension enabled."""
     repo_root = Path(__file__).resolve().parents[2]
     lines = [
         "import bpy",
@@ -1099,20 +1384,14 @@ def _launch_blender_gui(
         "    rig = bpy.data.objects.get('OasisHumanoid')",
         "    if rig is not None:",
         "        try:",
-        "            import sanctuary_oasis_tools",
-        f"            sanctuary_oasis_tools.rig_ops.organize_rig_bone_collections(rig, context_mode={json.dumps(effective_rig_mode)})",
+        "            from oasis_studio import rig_ops",
+        f"            rig_ops.organize_rig_bone_collections(rig, context_mode={json.dumps(effective_rig_mode)})",
         "        except Exception:",
         "            pass",
     ]
     mode_lines = (
         [
             "    if rig is not None:",
-            "        try:",
-            "            from pathlib import Path as _P",
-            "            import sanctuary_oasis_tools",
-            "            sanctuary_oasis_tools.rig_ops.ensure_editable_attach_node(bpy.context, rig, _P(bpy.context.scene.sanctuary_repo_root))",
-            "        except Exception:",
-            "            pass",
             "        bpy.context.view_layer.objects.active = rig",
             "        rig.select_set(True)",
             "        try: bpy.ops.object.mode_set(mode='POSE')",
@@ -1143,10 +1422,8 @@ def _launch_blender_gui(
     )
     gui_lines = [
         "import bpy",
-        *_sanctuary_tools_bootstrap_lines(repo_root),
+        *_oasis_studio_bootstrap_lines(repo_root),
         "def _sanctuary_gui_setup():",
-        "    import sanctuary_oasis_tools",
-        "    sanctuary_oasis_tools.apply_sanctuary_ui_presets(bpy.context.scene.sanctuary_repo_root)",
         *sync_lines,
         *rig_vis_lines,
         *mode_lines,
@@ -1188,7 +1465,7 @@ def build_model_blend_file(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     blend_path.parent.mkdir(parents=True, exist_ok=True)
     dcc_dir = repo_root / "data" / "tmp" / "scratch"
@@ -1224,17 +1501,17 @@ def compile_model_blend_to_glb(blend_path: Path, repo_root: Path) -> list[Path]:
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found to compile staged .blend models."
+            "No Blender executable found to compile staged .blend models."
         )
     dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     compile_script = dcc_dir / f"{blend_path.stem}_model_compile.py"
     lines = [
         "import bpy, json",
-        *_sanctuary_tools_bootstrap_lines(repo_root),
-        "from sanctuary_oasis_tools import mesh_ops",
-        "exported = mesh_ops.export_model_from_scene(bpy.context.scene)",
-        "print('OASIS_MODEL_EXPORTED:' + json.dumps([str(p) for p in exported]))",
+        *_oasis_studio_bootstrap_lines(repo_root),
+        "from oasis_studio import sync_ops",
+        "res = sync_ops.export_and_sync(bpy.context, notify_server=False)",
+        "print('OASIS_MODEL_EXPORTED:' + json.dumps(res.get('exported_vpaths') or []))",
     ]
     compile_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
     proc = subprocess.run(
@@ -1278,7 +1555,7 @@ def launch_dcc_for_model(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     scratch_dir = repo_root / "data" / "tmp" / "scratch"
     scratch_dir.mkdir(parents=True, exist_ok=True)
@@ -1358,7 +1635,7 @@ def build_animation_blend_file(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     blend_path.parent.mkdir(parents=True, exist_ok=True)
     dcc_dir = repo_root / "data" / "tmp" / "scratch"
@@ -1367,17 +1644,9 @@ def build_animation_blend_file(
     build_script = dcc_dir / f"{safe_stem}_build.py"
     lines = [
         "import bpy",
-        *_sanctuary_tools_bootstrap_lines(repo_root),
-        "cube = bpy.data.objects.get('Cube')",
-        "if cube is not None: bpy.data.objects.remove(cube, do_unlink=True)",
-        f"bpy.context.scene.sanctuary_actor_preset = {json.dumps(actor_preset)}",
-        "bpy.ops.sanctuary.import_rig()",
-        "bpy.ops.sanctuary.import_actor_meshes()",
-        f"bpy.ops.sanctuary.import_clip(editor_id_override={json.dumps(editor_id)})",
-        "rig = bpy.data.objects.get('OasisHumanoid')",
-        "if rig is not None:",
-        "    bpy.context.view_layer.objects.active = rig",
-        "    rig.select_set(True)",
+        *_oasis_studio_bootstrap_lines(repo_root),
+        "from oasis_studio import anim_ops",
+        f"anim_ops.load_animation_into_scene(bpy.context, editor_id={json.dumps(editor_id)}, anim_data={{'clip_name': {json.dumps(clip_name)}}})",
         f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(blend_path))})",
     ]
     build_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1404,17 +1673,16 @@ def compile_animation_blend_to_yaml(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found to compile staged .blend animations."
+            "No Blender executable found to compile staged .blend animations."
         )
     dcc_dir = repo_root / "data" / "tmp" / "scratch"
     dcc_dir.mkdir(parents=True, exist_ok=True)
     compile_script = dcc_dir / f"{blend_path.stem}_compile.py"
     lines = [
         "import bpy",
-        *_sanctuary_tools_bootstrap_lines(repo_root),
-        "from sanctuary_oasis_tools import anim_ops, rig_ops",
-        "rig_ops.export_attach_node_from_scene(bpy.context.scene)",
-        f"anim_ops.export_clip_from_scene(bpy.context.scene, filepath_override={json.dumps(str(yaml_out_path))})",
+        *_oasis_studio_bootstrap_lines(repo_root),
+        "from oasis_studio import anim_ops",
+        "anim_ops.export_animation_asset(bpy.context)",
     ]
     compile_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
     proc = subprocess.run(
@@ -1449,7 +1717,7 @@ def launch_dcc_for_animation(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     scratch_dir = repo_root / "data" / "tmp" / "scratch"
     scratch_dir.mkdir(parents=True, exist_ok=True)
@@ -1520,7 +1788,7 @@ def launch_dcc_for_actor_assembly(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     repo_root = Path(__file__).resolve().parents[2]
     parts = [{"name": name, "path": str(path)} for name, path in mesh_parts.items()]
@@ -1540,7 +1808,7 @@ def launch_dcc_for_actor_assembly(
             f"bones = {bones!r}",
             "bpy.ops.wm.read_factory_settings(use_empty=True)",
             *_sanctuary_tools_bootstrap_lines(Path(__file__).resolve().parents[2]),
-            "from sanctuary_oasis_tools import rig_ops",
+            "from oasis_studio import rig_ops",
             "from mathutils import Vector",
             "arm_data = bpy.data.armatures.new('OasisHumanoid')",
             "arm_obj = bpy.data.objects.new('OasisHumanoid', arm_data)",
@@ -1680,7 +1948,7 @@ def launch_dcc_for_actor_assembly(
 def _rig_build_lines(bones: list[dict[str, Any]], *, context_mode: str) -> list[str]:
     return [
         f"bones = {bones!r}",
-        "from sanctuary_oasis_tools import rig_ops",
+        "from oasis_studio import rig_ops",
         "arm_data = bpy.data.armatures.new('OasisHumanoid')",
         "arm_obj = bpy.data.objects.new('OasisHumanoid', arm_data)",
         "bpy.context.scene.collection.objects.link(arm_obj)",
@@ -1748,7 +2016,7 @@ def launch_dcc_for_base_body(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     created_blend = False
     if not (reuse_existing and blend_path.is_file() and blend_path.stat().st_size > 0):
@@ -1808,7 +2076,7 @@ def launch_dcc_for_clothing(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender/Mixar or set OASIS_DCC_EXE in your environment."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     created_blend = False
     if not (reuse_existing and blend_path.is_file() and blend_path.stat().st_size > 0):
@@ -1874,12 +2142,12 @@ def bake_pbr_maps_headless(
     dcc_exe = detect_dcc_executable()
     if not dcc_exe:
         raise FileNotFoundError(
-            "No Mixar or Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
+            "No Blender executable found. Install Blender or set BLENDER_EXE / OASIS_DCC_EXE."
         )
     src = Path(input_path).resolve()
     if not src.is_file():
         raise FileNotFoundError(f"Bake input file not found: {src}")
-    baker_script = Path(__file__).resolve().parent / "blender" / "sanctuary_oasis_tools" / "tex_ops.py"
+    baker_script = Path(__file__).resolve().parent / "blender" / "oasis_studio" / "tex_ops.py"
     if not baker_script.is_file():
         raise FileNotFoundError(f"Oasis Cycles baker script missing: {baker_script}")
 

@@ -66,6 +66,7 @@ export function renderObjectWindow(
     onSearch,
     onSelectObject,
     onInspectObject,
+    onIsolateObject,
     onEditAnimation,
     onPlaceInCell,
     onSendToProgram,
@@ -335,6 +336,26 @@ export function renderObjectWindow(
                   onClick: (e) => {
                     e.stopPropagation();
                     onEditAnimation?.(rec);
+                  },
+                })
+              );
+            } else if (
+              rec.record_type === 'Actor' ||
+              rec.record_type === 'Item' ||
+              rec.record_type === 'Object' ||
+              rec.record_type === 'Prefab' ||
+              rec.record_type === 'Monster' ||
+              rec.record_type === 'Light'
+            ) {
+              actWrap.appendChild(
+                makeRowIconBtn(doc, {
+                  title: 'Open in 3D Preview',
+                  pathD: 'M1.8 7s2.2-3.5 5.2-3.5S12.2 7 12.2 7 10 10.5 7 10.5 1.8 7 1.8 7zM7 5.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z',
+                  action: 'isolate-row-3d',
+                  accent: rec.record_type === 'Actor',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    onIsolateObject?.(rec);
                   },
                 })
               );

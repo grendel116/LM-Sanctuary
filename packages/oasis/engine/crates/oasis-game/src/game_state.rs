@@ -669,6 +669,9 @@ pub struct GameSession {
     pub actor_wade_states: BTreeMap<String, ActorWadeState>,
     pub active_seat_y: BTreeMap<String, f32>,
     pub active_seat_yaw_deg: BTreeMap<String, f32>,
+    pub cloth_morph_key_buf: String,
+    pub cloth_full_key_buf: String,
+    pub morphed_skeleton_cache: BTreeMap<String, CompiledSkeleton>,
     pub status_flash: Option<(String, f32)>,
     /// Runtime [E]-toggled open state per stone-door ref (collision rebuilds
     /// read these; placement YAML `state_open` seeds the initial value).
@@ -708,9 +711,34 @@ pub struct GameSession {
     pub loadorder_path: std::path::PathBuf,
     pub save_dir: std::path::PathBuf,
     pub opak_mtime: Option<std::time::SystemTime>,
+    pub assets_generation: u64,
     pub audio_enabled: bool,
     foot_contact_states: BTreeMap<String, [Option<bool>; 2]>,
     object_open_audio_states: BTreeMap<String, bool>,
+}
+
+pub fn actor_visual_scale(ent: &oasis_sim::SimEntity) -> f32 {
+    if ent.kind == "Actor" {
+        if let Some(asc) = ent.actor_scale {
+            return ent.scale * asc.clamp(0.5, 1.5);
+        }
+        if ent.dimensions_m[1] > 0.4
+            && ent
+                .body_meshes
+                .values()
+                .any(|p| p.contains("actors/humanoid/body_base.glb"))
+        {
+            let fem = ent
+                .body_morphs
+                .get("female")
+                .copied()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let base_h = 1.837 - 0.032 * fem;
+            return ent.scale * (ent.dimensions_m[1] / base_h).clamp(0.5, 1.5);
+        }
+    }
+    ent.scale
 }
 
 impl LoadedAssets {
@@ -723,6 +751,7 @@ impl LoadedAssets {
         vfs: &OasisVfs,
         records: &[ResolvedRecord],
         scripts: &[oasis_core::scripts::ScriptAsset],
+        load_textures: bool,
     ) -> Result<Self, String> {
         let glb_bytes = vfs.read_bytes("meshes/actors/humanoid/skeleton.glb")?;
         let skel_def = SkeletonDef::from_glb_bytes(&glb_bytes)?;
@@ -736,7 +765,7 @@ impl LoadedAssets {
         let mut softbody_presets: Option<SoftbodyPresetsDef> = None;
         let mut body_physics_count = 0usize;
         let mut spells = BTreeMap::new();
-        let mut magic_effects = BTreeMap::new();
+        let magic_effects = BTreeMap::new();
         let mut ammo_items = BTreeMap::new();
         let mut consumables = BTreeMap::new();
         let mut archive_articles = BTreeMap::new();
@@ -752,6 +781,7 @@ impl LoadedAssets {
                     anatomy_chain,
                     wings,
                     cloth,
+                    hair,
                     ..
                 } => {
                     body_physics_count += 1;
@@ -763,6 +793,7 @@ impl LoadedAssets {
                         anatomy_chain: anatomy_chain.clone(),
                         wings: wings.clone(),
                         cloth: cloth.clone(),
+                        hair: hair.clone(),
                     });
                 }
                 ResolvedRecordData::Item {
@@ -889,6 +920,56 @@ impl LoadedAssets {
         let rules: ReplacerRulesFile = serde_yaml::from_str(&rules_raw)
             .map_err(|e| format!("Invalid replacer_rules.yaml: {e}"))?;
 
+        let mut referenced_meshes = std::collections::BTreeSet::new();
+        for canon in [
+            "meshes/actors/humanoid/body_base.glb",
+            "meshes/actors/humanoid/body_shell.glb",
+            "meshes/actors/humanoid/heads/head_default.glb",
+            "meshes/actors/humanoid/eyes/eyes_default.glb",
+        ] {
+            referenced_meshes.insert(canon.to_string());
+        }
+        for rec in records.iter().filter(|r| !r.deleted && !r.disabled) {
+            match &rec.data {
+                ResolvedRecordData::Actor { body_meshes, .. } => {
+                    for vp in body_meshes.values() {
+                        let t = vp.path().trim();
+                        if !t.is_empty() {
+                            referenced_meshes.insert(t.to_string());
+                        }
+                    }
+                }
+                ResolvedRecordData::Item { mesh_path, worn_mesh_path, .. } => {
+                    for opt in [mesh_path.as_deref(), worn_mesh_path.as_deref()] {
+                        if let Some(t) = opt.map(str::trim).filter(|s| !s.is_empty()) {
+                            referenced_meshes.insert(t.to_string());
+                        }
+                    }
+                }
+                ResolvedRecordData::Object { mesh_path, .. }
+                | ResolvedRecordData::Prefab { mesh_path, .. } => {
+                    if let Some(t) = mesh_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        referenced_meshes.insert(t.to_string());
+                    }
+                }
+                ResolvedRecordData::Monster { mesh_path, .. } => {
+                    let t = mesh_path.trim();
+                    if !t.is_empty() {
+                        referenced_meshes.insert(t.to_string());
+                    }
+                }
+                ResolvedRecordData::Cell { water_pool: Some(wp), .. } => {
+                    for flora in &wp.floating_flora {
+                        let t = flora.mesh_path.trim();
+                        if !t.is_empty() {
+                            referenced_meshes.insert(t.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let mut clips = BTreeMap::new();
         let mut meshes = BTreeMap::new();
         let mut textures = BTreeMap::new();
@@ -918,10 +999,13 @@ impl LoadedAssets {
                     clips.insert(c.name.clone(), c);
                 }
             } else if vp.ends_with(".glb") {
+                if vp.starts_with("meshes/actors/") && !referenced_meshes.contains(vp.as_str()) {
+                    continue;
+                }
                 let bytes = vfs.read_bytes(vp)?;
-                let parsed = GlbMesh::from_glb_bytes(&bytes)?;
+                let parsed = GlbMesh::from_glb_bytes_for_skeleton(&bytes, &skeleton)?;
                 meshes.insert(vp.clone(), parsed);
-            } else if vp.ends_with(".png") {
+            } else if load_textures && vp.ends_with(".png") {
                 let bytes = vfs.read_bytes(vp)?;
                 let (width, height, rgba) = decode_png_rgba8(&bytes)?;
                 textures.insert(
@@ -945,7 +1029,7 @@ impl LoadedAssets {
                         let mp = flora.mesh_path.trim();
                         if !mp.is_empty() && !meshes.contains_key(mp) {
                             let bytes = vfs.read_bytes(mp)?;
-                            meshes.insert(mp.to_string(), GlbMesh::from_glb_bytes(&bytes)?);
+                            meshes.insert(mp.to_string(), GlbMesh::from_glb_bytes_for_skeleton(&bytes, &skeleton)?);
                         }
                     }
                 }
@@ -957,22 +1041,24 @@ impl LoadedAssets {
                     if let Some(wmp) = worn_mesh_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                         if !meshes.contains_key(wmp) {
                             let bytes = vfs.read_bytes(wmp)?;
-                            meshes.insert(wmp.to_string(), GlbMesh::from_glb_bytes(&bytes)?);
+                            meshes.insert(wmp.to_string(), GlbMesh::from_glb_bytes_for_skeleton(&bytes, &skeleton)?);
                         }
                     }
-                    for part in parts.values() {
-                        if let Some(dmap) = part.diffuse_map.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                            if !textures.contains_key(dmap) {
-                                let bytes = vfs.read_bytes(dmap)?;
-                                let (width, height, rgba) = decode_png_rgba8(&bytes)?;
-                                textures.insert(
-                                    dmap.to_string(),
-                                    SkinTextureImage {
-                                        width,
-                                        height,
-                                        rgba,
-                                    },
-                                );
+                    if load_textures {
+                        for part in parts.values() {
+                            if let Some(dmap) = part.diffuse_map.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                if !textures.contains_key(dmap) {
+                                    let bytes = vfs.read_bytes(dmap)?;
+                                    let (width, height, rgba) = decode_png_rgba8(&bytes)?;
+                                    textures.insert(
+                                        dmap.to_string(),
+                                        SkinTextureImage {
+                                            width,
+                                            height,
+                                            rgba,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -1035,6 +1121,17 @@ impl LoadedAssets {
             audio_mixer,
             physics_config,
         })
+    }
+
+    pub fn ensure_mesh_loaded(&mut self, vfs: &OasisVfs, vp: &str) -> Result<(), String> {
+        let key = vp.trim();
+        if key.is_empty() || self.meshes.contains_key(key) {
+            return Ok(());
+        }
+        let bytes = vfs.read_bytes(key)?;
+        let parsed = GlbMesh::from_glb_bytes_for_skeleton(&bytes, &self.skeleton)?;
+        self.meshes.insert(key.to_string(), parsed);
+        Ok(())
     }
 
     pub fn apply_animation_records(
@@ -1145,7 +1242,12 @@ impl GameSession {
             enable_audio,
         )?;
         audio.transition_to(world.cell.soundscape.as_deref())?;
-        let mut assets = LoadedAssets::load_from_vfs(&vfs, &archive.payload.records, &archive.payload.scripts)?;
+        let mut assets = LoadedAssets::load_from_vfs(
+            &vfs,
+            &archive.payload.records,
+            &archive.payload.scripts,
+            enable_audio,
+        )?;
         assets.apply_animation_records(&vfs, &archive.payload.records)?;
 
         for ent in world.entities.iter().filter(|e| e.kind == "Actor" && !e.body_morphs.is_empty()) {
@@ -1471,6 +1573,9 @@ impl GameSession {
             actor_wade_states,
             active_seat_y,
             active_seat_yaw_deg: BTreeMap::new(),
+            cloth_morph_key_buf: String::with_capacity(64),
+            cloth_full_key_buf: String::with_capacity(128),
+            morphed_skeleton_cache: BTreeMap::new(),
             status_flash: None,
             door_open_states: door_open_states_init,
             lmb_hold_s: 0.0,
@@ -1530,6 +1635,7 @@ impl GameSession {
                 .map(|p| p.join("saves"))
                 .unwrap_or_else(|| std::path::PathBuf::from("data/oasis/saves")),
             opak_mtime: std::fs::metadata(opak_path).and_then(|m| m.modified()).ok(),
+            assets_generation: 0,
             audio_enabled: enable_audio,
             foot_contact_states: BTreeMap::new(),
             object_open_audio_states,
@@ -1574,6 +1680,24 @@ impl GameSession {
         self.world
             .transition_to_cell(&archive, target_cell, spawn_pos, yaw_deg)?;
         let _ = self.audio.transition_to(self.world.cell.soundscape.as_deref());
+        if self.audio_enabled && self.assets.textures.is_empty() {
+            if let Ok(vfs) = OasisVfs::from_loadorder(&self.loadorder_path) {
+                for summary in vfs.manifest() {
+                    let vp = &summary.virtual_path;
+                    if vp.ends_with(".png") {
+                        if let Ok(bytes) = vfs.read_bytes(vp) {
+                            if let Ok((width, height, rgba)) = decode_png_rgba8(&bytes) {
+                                self.assets.textures.insert(
+                                    vp.clone(),
+                                    SkinTextureImage { width, height, rgba },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.assets_generation = self.assets_generation.wrapping_add(1);
         self.selection.focused = None;
         self.grab_latched = false;
         self.status_flash = Some((format!("Entered {target_cell}"), 2.0));
@@ -1584,14 +1708,20 @@ impl GameSession {
         let delta = self.world.capture_save_delta();
         let archive = OpakArchive::open_mmap(&self.opak_path)?;
         let vfs = OasisVfs::from_loadorder(&self.loadorder_path)?;
-        let mut assets =
-            LoadedAssets::load_from_vfs(&vfs, &archive.payload.records, &archive.payload.scripts)?;
+        let mut assets = LoadedAssets::load_from_vfs(
+            &vfs,
+            &archive.payload.records,
+            &archive.payload.scripts,
+            self.audio_enabled,
+        )?;
         assets.apply_animation_records(&vfs, &archive.payload.records)?;
         let mut fresh_world =
             SimWorld::from_archive(&archive, &delta.cell_id, self.world.seed)?;
         fresh_world.apply_save_delta(&delta)?;
         self.world = fresh_world;
         self.assets = assets;
+        self.morphed_skeleton_cache.clear();
+        self.assets_generation = self.assets_generation.wrapping_add(1);
         self.opak_mtime = std::fs::metadata(&self.opak_path)
             .and_then(|m| m.modified())
             .ok();
@@ -4802,11 +4932,36 @@ impl GameSession {
                 && !(is_player && self.camera.first_person)
                 && !ent.posture.starts_with("sitting")
                 && !ap.clip_drives_foot_locomotion();
-            if !use_stationary_foot_lock {
-                ap.foot_lock_world_xz = [None, None];
-                ap.foot_step_t = [1.0, 1.0];
+            if use_stationary_foot_lock {
+                ap.foot_lock_blend = (ap.foot_lock_blend + dt / 0.12).min(1.0);
+            } else {
+                ap.foot_lock_blend = (ap.foot_lock_blend - dt / 0.12).max(0.0);
+                if ap.foot_lock_blend <= 1e-4 {
+                    ap.foot_lock_world_xz = [None, None];
+                    ap.foot_step_t = [1.0, 1.0];
+                }
             }
-            let actor_skel = self.assets.skeleton_for(ent.skeleton_path.as_deref());
+            let base_skel = self.assets.skeleton_for(ent.skeleton_path.as_deref());
+            let actor_skel: &CompiledSkeleton = if base_skel.has_active_morph_deltas(&ent.body_morphs) {
+                let mut mkey = String::from(ent.skeleton_path.as_deref().unwrap_or("default"));
+                for (mn, &mw) in &ent.body_morphs {
+                    if mw.abs() > 1e-4 && base_skel.morph_bone_deltas.contains_key(mn) {
+                        use std::fmt::Write;
+                        let q = (mw * 1000.0).round() as i32;
+                        let _ = write!(mkey, "|{mn}={q}");
+                    }
+                }
+                if !self.morphed_skeleton_cache.contains_key(&mkey) {
+                    if self.morphed_skeleton_cache.len() >= 64 {
+                        self.morphed_skeleton_cache.clear();
+                    }
+                    self.morphed_skeleton_cache
+                        .insert(mkey.clone(), base_skel.with_morphs(&ent.body_morphs));
+                }
+                self.morphed_skeleton_cache.get(&mkey).unwrap_or(base_skel)
+            } else {
+                base_skel
+            };
             let mut pose = ap.step_and_evaluate(actor_skel, &self.assets.clips, dt);
 
             if is_player && !self.hands.sheathed && self.hands.two_handed.is_none() {
@@ -4867,13 +5022,14 @@ impl GameSession {
             }
 
             // Align seated Pelvis height flush onto the active Sit activator surface
+            let actor_s = actor_visual_scale(ent).max(0.05);
             if ent.posture.starts_with("sitting") {
                 if let (Some(&seat_y), Some(pelv_i)) = (
                     self.active_seat_y.get(&ent.ref_id),
                     actor_skel.bone_index("Pelvis"),
                 ) {
                     pose.local_pos[pelv_i][1] =
-                        ((seat_y - ent.position[1]) / ent.scale.max(0.05)) + 0.085;
+                        ((seat_y - ent.position[1]) / actor_s) + 0.085;
                 }
             }
 
@@ -4887,7 +5043,7 @@ impl GameSession {
             {
                 let (pre_wm, _, _) = actor_skel.pose_to_world_and_palette(&pose);
                 let (sy, cy) = ent.rotation_deg[1].to_radians().sin_cos();
-                let s = ent.scale.max(0.05);
+                let s = actor_s;
                 let fl = actor_skel
                     .bone_index("Foot.L")
                     .map(|i| [pre_wm[i][12], pre_wm[i][14]])
@@ -4904,7 +5060,7 @@ impl GameSession {
                 };
                 let ideal_world_xz = [to_world_xz(fl), to_world_xz(fr)];
 
-                let (ground_world_xz, lock_actor_xz, lift_y) = if use_stationary_foot_lock {
+                let (ground_world_xz, lock_actor_xz, lift_y) = if ap.foot_lock_blend > 1e-4 {
                     let step_goal_world_xz = if ap.active_clip == "groove_dance" {
                         let foot_bind = |name: &str, fallback: [f32; 2]| {
                             actor_skel.bone_index(name).map_or(fallback, |i| {
@@ -4919,21 +5075,23 @@ impl GameSession {
                     } else {
                         ideal_world_xz
                     };
-                    lock_world_foot_targets(&mut ap.foot_lock_world_xz, step_goal_world_xz);
+                    if use_stationary_foot_lock {
+                        lock_world_foot_targets(&mut ap.foot_lock_world_xz, step_goal_world_xz);
+                    }
 
-                    let shuffle_threshold = 0.065 * s;
+                    let shuffle_threshold = 0.11 * s;
                     let mut lift = [0.0f32, 0.0f32];
                     let mut targets_w = [step_goal_world_xz[0], step_goal_world_xz[1]];
                     for fi in 0..2 {
                         let iw = step_goal_world_xz[fi];
-                        if ap.foot_step_t[fi] >= 1.0 && ap.foot_step_t[1 - fi] >= 0.45 {
+                        if use_stationary_foot_lock && ap.foot_step_t[fi] >= 1.0 && ap.foot_step_t[1 - fi] >= 0.45 {
                             let locked = ap.foot_lock_world_xz[fi].unwrap_or(iw);
                             if (locked[0] - iw[0]).hypot(locked[1] - iw[1]) > shuffle_threshold {
                                 ap.foot_step_from_xz[fi] = locked;
                                 ap.foot_step_t[fi] = 0.0;
                             }
                         }
-                        let target_w = if ap.foot_step_t[fi] < 1.0 {
+                        let locked_pos = if ap.foot_step_t[fi] < 1.0 {
                             ap.foot_step_t[fi] = (ap.foot_step_t[fi] + dt / 0.22).min(1.0);
                             let t = ap.foot_step_t[fi];
                             if t <= 0.0 {
@@ -4941,7 +5099,7 @@ impl GameSession {
                             } else {
                                 let u = t * t * (3.0 - 2.0 * t);
                                 let from = ap.foot_step_from_xz[fi];
-                                lift[fi] = (std::f32::consts::PI * t).sin() * 0.085;
+                                lift[fi] = (std::f32::consts::PI * t).sin() * 0.085 * ap.foot_lock_blend;
                                 let pos = [
                                     from[0] + (iw[0] - from[0]) * u,
                                     from[1] + (iw[1] - from[1]) * u,
@@ -4954,7 +5112,11 @@ impl GameSession {
                         } else {
                             ap.foot_lock_world_xz[fi].unwrap_or(iw)
                         };
-                        targets_w[fi] = target_w;
+                        let b = ap.foot_lock_blend;
+                        targets_w[fi] = [
+                            iw[0] + (locked_pos[0] - iw[0]) * b,
+                            iw[1] + (locked_pos[1] - iw[1]) * b,
+                        ];
                     }
                     let actor_xz = targets_w.map(|tw| {
                         let dx = tw[0] - ent.position[0];
@@ -4969,16 +5131,34 @@ impl GameSession {
                     (ideal_world_xz, None, [0.0; 2])
                 };
 
-                let (hl, wnl) = self.xpbd.support_height_and_normal(
-                    ground_world_xz[0][0],
-                    ground_world_xz[0][1],
-                    ent.position[1] + 0.12,
-                );
-                let (hr, wnr) = self.xpbd.support_height_and_normal(
-                    ground_world_xz[1][0],
-                    ground_world_xz[1][1],
-                    ent.position[1] + 0.12,
-                );
+                let base_plane = crate::roof_visibility::plane_of_y_floor(ent.position[1]);
+                let sample_foot = |fx: f32, fz: f32| -> (f32, [f32; 3]) {
+                    let (xh, xn) = self.xpbd.support_height_and_normal(fx, fz, ent.position[1] + 0.12);
+                    if let Some((wh, wn)) = crate::roof_visibility::sample_walk_surface_height_and_normal(
+                        fx,
+                        fz,
+                        base_plane,
+                        &self.world.entities,
+                    ) {
+                        if wh >= xh - 1e-4 {
+                            return (wh, wn);
+                        }
+                    }
+                    (xh, xn)
+                };
+                let (hl, raw_wnl) = sample_foot(ground_world_xz[0][0], ground_world_xz[0][1]);
+                let (hr, raw_wnr) = sample_foot(ground_world_xz[1][0], ground_world_xz[1][1]);
+                let n_alpha = (1.0 - (-12.0 * dt.clamp(0.001, 0.1)).exp()).clamp(0.0, 1.0);
+                for (fi, raw_n) in [(0usize, raw_wnl), (1usize, raw_wnr)] {
+                    let prev_n = ap.foot_normal_smooth[fi];
+                    let mx = prev_n[0] + (raw_n[0] - prev_n[0]) * n_alpha;
+                    let my = prev_n[1] + (raw_n[1] - prev_n[1]) * n_alpha;
+                    let mz = prev_n[2] + (raw_n[2] - prev_n[2]) * n_alpha;
+                    let ml = (mx * mx + my * my + mz * mz).sqrt().max(1e-5);
+                    ap.foot_normal_smooth[fi] = [mx / ml, my / ml, mz / ml];
+                }
+                let wnl = ap.foot_normal_smooth[0];
+                let wnr = ap.foot_normal_smooth[1];
                 let lnl = [wnl[0] * cy - wnl[2] * sy, wnl[1], wnl[0] * sy + wnl[2] * cy];
                 let lnr = [wnr[0] * cy - wnr[2] * sy, wnr[1], wnr[0] * sy + wnr[2] * cy];
                 ik_foot_world_pos = [
@@ -5099,7 +5279,7 @@ impl GameSession {
                 ai,
                 ent.position,
                 ent.rotation_deg[1],
-                ent.scale,
+                actor_visual_scale(ent),
                 &world_mats,
                 &world_rots,
                 dt,
@@ -5159,9 +5339,33 @@ impl GameSession {
         for (ai, (mut wm, mut pal, wetness)) in cached_world_mats.into_iter().enumerate() {
             let ref_id = self.xpbd.actors[ai].ref_id.clone();
             let actor_ent = self.world.entities.iter().find(|e| e.ref_id == ref_id);
-            let actor_skel = self
+            let base_skel = self
                 .assets
                 .skeleton_for(actor_ent.and_then(|e| e.skeleton_path.as_deref()));
+            let actor_skel: &CompiledSkeleton = if let Some(ent) = actor_ent {
+                if base_skel.has_active_morph_deltas(&ent.body_morphs) {
+                    let mut mkey = String::from(ent.skeleton_path.as_deref().unwrap_or("default"));
+                    for (mn, &mw) in &ent.body_morphs {
+                        if mw.abs() > 1e-4 && base_skel.morph_bone_deltas.contains_key(mn) {
+                            use std::fmt::Write;
+                            let q = (mw * 1000.0).round() as i32;
+                            let _ = write!(mkey, "|{mn}={q}");
+                        }
+                    }
+                    if !self.morphed_skeleton_cache.contains_key(&mkey) {
+                        if self.morphed_skeleton_cache.len() >= 64 {
+                            self.morphed_skeleton_cache.clear();
+                        }
+                        self.morphed_skeleton_cache
+                            .insert(mkey.clone(), base_skel.with_morphs(&ent.body_morphs));
+                    }
+                    self.morphed_skeleton_cache.get(&mkey).unwrap_or(base_skel)
+                } else {
+                    base_skel
+                }
+            } else {
+                base_skel
+            };
             self.xpbd
                 .write_actor_palette_from_ragdoll(ai, actor_skel, &mut wm, &mut pal);
             let no_morphs = BTreeMap::new();
@@ -5187,8 +5391,250 @@ impl GameSession {
                 &mut pal,
             );
 
+            // Step per-vertex HDT-SMP XPBD cloth surfaces for equipped items with cloth_sim enabled
+            if let Some(ent) = actor_ent {
+                let morph_key = &mut self.cloth_morph_key_buf;
+                morph_key.clear();
+                morph_key.push('m');
+                let mut any_m = false;
+                for (mn, mw) in &ent.body_morphs {
+                    let q = (mw.clamp(0.0, 1.0) * 1000.0).round() as i32;
+                    if q > 0 {
+                        use std::fmt::Write;
+                        let _ = write!(morph_key, "|{mn}={q}");
+                        any_m = true;
+                    }
+                }
+                if !any_m {
+                    morph_key.push('0');
+                }
+                let in_water = pool_spec.as_ref().is_some_and(|wp| {
+                    (ent.position[0] - wp.center[0]).abs() <= wp.size[0] * 0.5
+                        && (ent.position[2] - wp.center[2]).abs() <= wp.size[2] * 0.5
+                        && ent.position[1] <= wp.center[1] + wp.size[1] * 0.5 + 0.15
+                });
+                let measured = self.actor_measured_regions.get(&ref_id).copied();
+                let seat_y = self.active_seat_y.get(&ref_id).copied();
+                let actor_phys = &mut self.xpbd.actors[ai];
+                actor_phys.cloth_surfaces.retain(|k, _| {
+                    if let Some(part_name) = k.strip_prefix("body::") {
+                        ent.body_meshes.get(part_name).is_some_and(|vp| {
+                            ent.body_mesh_cloth_overrides
+                                .get(part_name)
+                                .or_else(|| self.assets.meshes.get(vp.as_str()).and_then(|m| m.cloth_sim.as_ref()))
+                                .is_some_and(|c| c.enabled)
+                        })
+                    } else {
+                        ent.equipped_apparel
+                            .get(k.as_str())
+                            .is_some_and(|slot| slot.cloth_sim.as_ref().is_some_and(|c| c.enabled))
+                    }
+                });
+                let init_morphed_cloth_mesh = |base_mesh: &oasis_core::glb_mesh::GlbMesh| -> oasis_core::glb_mesh::GlbMesh {
+                    let morphed_verts = if base_mesh.morph_targets.is_empty()
+                        || ent.body_morphs.is_empty()
+                    {
+                        base_mesh.vertices.clone()
+                    } else {
+                        base_mesh.evaluate_morph_weights(&ent.body_morphs)
+                    };
+                    oasis_core::glb_mesh::GlbMesh {
+                        vertices: morphed_verts,
+                        indices: base_mesh.indices.clone(),
+                        morph_targets: Vec::new(),
+                        skin_joints: base_mesh.skin_joints.clone(),
+                        parts: Vec::new(),
+                        skin_remapped: base_mesh.skin_remapped,
+                        attach_socket: base_mesh.attach_socket.clone(),
+                        physics_mode: base_mesh.physics_mode.clone(),
+                        use_skin_pigment: base_mesh.use_skin_pigment,
+                        base_color_factor: base_mesh.base_color_factor,
+                        metallic_factor: base_mesh.metallic_factor,
+                        roughness_factor: base_mesh.roughness_factor,
+                        cloth_sim: base_mesh.cloth_sim.clone(),
+                        cloth_pin_mask: base_mesh.cloth_pin_mask.clone(),
+                        local_skeleton: base_mesh.local_skeleton.clone(),
+                    }
+                };
+                for (slot_name, slot) in &ent.equipped_apparel {
+                    let Some(cfg) = slot.cloth_sim.as_ref().filter(|c| c.enabled) else {
+                        continue;
+                    };
+                    let mesh_path = slot.mesh_path.as_str();
+                    {
+                        use std::fmt::Write;
+                        self.cloth_full_key_buf.clear();
+                        let _ = write!(&mut self.cloth_full_key_buf, "{mesh_path}::{morph_key}");
+                    }
+                    let needs_init = actor_phys
+                        .cloth_surfaces
+                        .get(slot_name.as_str())
+                        .is_none_or(|s| s.morph_key != self.cloth_full_key_buf.as_str());
+                    if needs_init {
+                        if let Some(base_mesh) = self.assets.meshes.get(mesh_path) {
+                            let morphed_mesh = init_morphed_cloth_mesh(base_mesh);
+                            actor_phys.cloth_surfaces.insert(
+                                slot_name.clone(),
+                                oasis_core::xpbd::XpbdClothSurface::new(
+                                    &morphed_mesh,
+                                    actor_skel,
+                                    cfg,
+                                    self.cloth_full_key_buf.clone(),
+                                ),
+                            );
+                        }
+                    }
+                    if let Some(surface) = actor_phys.cloth_surfaces.get_mut(slot_name.as_str()) {
+                        surface.step(
+                            actor_skel,
+                            &wm,
+                            &pal,
+                            measured,
+                            ent.position,
+                            ent.rotation_deg[1],
+                            actor_visual_scale(ent),
+                            wind_world,
+                            seat_y,
+                            wetness,
+                            in_water,
+                            dt,
+                        );
+                    }
+                }
+                for (part_name, vp) in &ent.body_meshes {
+                    let Some(base_mesh) = self.assets.meshes.get(vp.as_str()) else {
+                        continue;
+                    };
+                    let Some(cfg) = ent
+                        .body_mesh_cloth_overrides
+                        .get(part_name)
+                        .or(base_mesh.cloth_sim.as_ref())
+                        .filter(|c| c.enabled)
+                    else {
+                        continue;
+                    };
+                    {
+                        use std::fmt::Write;
+                        self.cloth_full_key_buf.clear();
+                        let _ = write!(&mut self.cloth_full_key_buf, "{vp}::{morph_key}");
+                    }
+                    let surface_key = format!("body::{part_name}");
+                    let needs_init = actor_phys
+                        .cloth_surfaces
+                        .get(surface_key.as_str())
+                        .is_none_or(|s| s.morph_key != self.cloth_full_key_buf.as_str());
+                    if needs_init {
+                        let morphed_mesh = init_morphed_cloth_mesh(base_mesh);
+                        actor_phys.cloth_surfaces.insert(
+                            surface_key.clone(),
+                            oasis_core::xpbd::XpbdClothSurface::new(
+                                &morphed_mesh,
+                                actor_skel,
+                                cfg,
+                                self.cloth_full_key_buf.clone(),
+                            ),
+                        );
+                    }
+                    if let Some(surface) = actor_phys.cloth_surfaces.get_mut(surface_key.as_str()) {
+                        surface.step(
+                            actor_skel,
+                            &wm,
+                            &pal,
+                            measured,
+                            ent.position,
+                            ent.rotation_deg[1],
+                            actor_visual_scale(ent),
+                            wind_world,
+                            seat_y,
+                            wetness,
+                            in_water,
+                            dt,
+                        );
+                    }
+                }
+            }
+
+            // Step socket-mounted attachments (local sub-rigs or 0-bone static mounts)
+            if let Some(ent) = actor_ent {
+                let valid_slots: std::collections::HashSet<&str> =
+                    ent.body_meshes.keys().map(String::as_str).collect();
+                self.xpbd.actors[ai].attachment_states.retain(|k, _| {
+                    valid_slots.contains(k.as_str())
+                        || ent.equipped_apparel.contains_key(k.as_str())
+                });
+                for (part_name, vp) in &ent.body_meshes {
+                    let body_cloth_key = format!("body::{part_name}");
+                    if self.xpbd.actors[ai].cloth_surfaces.contains_key(body_cloth_key.as_str()) {
+                        continue;
+                    }
+                    let Some(att_mesh) = self.assets.meshes.get(vp.as_str()) else {
+                        continue;
+                    };
+                    let Some(sock) = att_mesh.attach_socket.as_deref() else {
+                        continue;
+                    };
+                    if let Some(sub_skel) = att_mesh.local_skeleton.as_ref() {
+                        self.xpbd.step_actor_attachment_subrig(
+                            ai,
+                            part_name,
+                            sock,
+                            att_mesh.physics_mode.as_deref(),
+                            actor_skel,
+                            sub_skel,
+                            &self.assets.softbody_presets,
+                            &ctx,
+                            wind_world,
+                            dt,
+                            &wm,
+                        );
+                    } else {
+                        self.xpbd.set_static_socket_attachment(
+                            ai,
+                            part_name,
+                            sock,
+                            actor_skel,
+                            &wm,
+                        );
+                    }
+                }
+                for (slot_name, slot) in &ent.equipped_apparel {
+                    if slot.cloth_sim.as_ref().is_some_and(|c| c.enabled) {
+                        continue;
+                    }
+                    let Some(att_mesh) = self.assets.meshes.get(slot.mesh_path.as_str()) else {
+                        continue;
+                    };
+                    let Some(sock) = att_mesh.attach_socket.as_deref() else {
+                        continue;
+                    };
+                    if let Some(sub_skel) = att_mesh.local_skeleton.as_ref() {
+                        self.xpbd.step_actor_attachment_subrig(
+                            ai,
+                            slot_name,
+                            sock,
+                            att_mesh.physics_mode.as_deref(),
+                            actor_skel,
+                            sub_skel,
+                            &self.assets.softbody_presets,
+                            &ctx,
+                            wind_world,
+                            dt,
+                            &wm,
+                        );
+                    } else {
+                        self.xpbd.set_static_socket_attachment(
+                            ai,
+                            slot_name,
+                            sock,
+                            actor_skel,
+                            &wm,
+                        );
+                    }
+                }
+            }
+
             if let (Some(ent), Some(head_i)) = (actor_ent, actor_skel.bone_index("Head")) {
-                let s = ent.scale;
+                let s = actor_visual_scale(ent);
                 let local_head = [wm[head_i][12] * s, wm[head_i][13] * s, wm[head_i][14] * s];
                 if ref_id == self.world.player_ref_id.as_str() {
                     let fp_target = if self.camera.is_first_person_view() {
@@ -5224,10 +5670,11 @@ impl GameSession {
                 self.actor_equipped_draws.clear();
                 self.actor_spell_orbs.clear();
                 if let Some(ent) = self.world.entities.iter().find(|e| e.ref_id == self.world.player_ref_id.as_str()) {
+                    let vis_s = actor_visual_scale(ent);
                     let actor_m = mat4_from_trs(
                         ent.position,
                         quat_from_euler_xyz_deg(ent.rotation_deg),
-                        [ent.scale, ent.scale, ent.scale],
+                        [vis_s, vis_s, vis_s],
                     );
                     let equip_actor_m = actor_m;
                     let hw_mat = actor_skel
@@ -5280,7 +5727,9 @@ impl GameSession {
                         if let Some(eq) = &self.hands.two_handed {
                             match eq.class {
                                 WeaponClass::Bow => {
-                                    if let Some(hl_i) = self.assets.skeleton.bone_index("WeaponHand.L") {
+                                    if actor_skel.socket_world_matrix(&wm, "left_hand").is_some()
+                                        || actor_skel.bone_index("Hand.L").is_some()
+                                    {
                                         let world_mat = if self.tdm.bow_aim_weight > 0.12 {
                                             // Sight-aligned upright Recurve Bow riser (+Z toward crosshair, +Y upright with 9 deg archer cant)
                                             let f = exact_arrow_dir;
@@ -5568,6 +6017,23 @@ impl GameSession {
             }
             self.actor_palettes.insert(ref_id, pal);
         }
+        if !self.world.pending_sfx.is_empty() {
+            for sfx in self.world.pending_sfx.drain(..) {
+                let _ = self.audio.play_category(&sfx, player_now, player_now);
+            }
+        }
+        if !self.world.pending_notifications.is_empty() {
+            if let Some((msg, dur)) = self.world.pending_notifications.pop() {
+                if self.status_flash.is_none() {
+                    self.status_flash = Some((msg, dur));
+                }
+            }
+            self.world.pending_notifications.clear();
+        }
+        if self.world.custom_events.len() > 128 {
+            let excess = self.world.custom_events.len() - 128;
+            self.world.custom_events.drain(..excess);
+        }
     }
 
     pub fn evaluate_actor_palette(
@@ -5660,6 +6126,138 @@ pub fn run_headless_smoke(
             shaders_validated = true;
         }
     }
+    assert_eq!(
+        session.assets.skeleton.names.len(),
+        53,
+        "Expected pure 53-bone humanoid skeleton, got {}",
+        session.assets.skeleton.names.len()
+    );
+    let mut active_subrigs = 0usize;
+    let mut max_jiggle_m = 0.0f32;
+    let mut subrigs = serde_json::Map::new();
+    let mut cloth_report = serde_json::Map::new();
+    let ident_m = oasis_core::skeleton::mat4_identity();
+    for actor in &session.xpbd.actors {
+        active_subrigs += actor.attachment_states.len();
+        let (cj, pj) = actor.shader_jiggle_debug;
+        for c in cj.iter().chain(pj.iter()) {
+            assert!(c.is_finite(), "Non-finite shader jiggle on {}", actor.ref_id);
+            max_jiggle_m = max_jiggle_m.max(c.abs());
+        }
+        assert!(max_jiggle_m <= 0.025, "Unbounded shader jiggle: {max_jiggle_m}");
+        for (cname, surf) in &actor.cloth_surfaces {
+            let mut max_abs_pos = 0.0f32;
+            for v in &surf.cpu_vertices {
+                for &c in v.pos.iter().chain(v.norm.iter()) {
+                    assert!(c.is_finite(), "Non-finite cloth vertex on {}::{cname}", actor.ref_id);
+                }
+                for &c in &v.pos {
+                    max_abs_pos = max_abs_pos.max(c.abs());
+                }
+            }
+            assert!(max_abs_pos < 50.0, "Exploded cloth vertex on {}::{cname}: {max_abs_pos}", actor.ref_id);
+            let (n_pin, n_free) = surf.pinned_and_free_counts();
+            cloth_report.insert(
+                format!("{}::{cname}", actor.ref_id),
+                serde_json::json!({
+                    "vertices": surf.cpu_vertices.len(),
+                    "pinned": n_pin,
+                    "free": n_free,
+                    "max_abs_pos": max_abs_pos,
+                }),
+            );
+        }
+        for (sname, att) in &actor.attachment_states {
+            let mut max_delta = 0.0f32;
+            for m in &att.palette {
+                for (k, &v) in m.iter().enumerate() {
+                    assert!(
+                        v.is_finite(),
+                        "Non-finite subrig matrix on {}::{sname}",
+                        actor.ref_id
+                    );
+                    max_delta = max_delta.max((v - ident_m[k]).abs());
+                }
+            }
+            subrigs.insert(
+                format!("{}::{sname}", actor.ref_id),
+                serde_json::json!({
+                    "attach_socket": att.attach_socket,
+                    "bones": att.palette.len(),
+                    "max_delta": max_delta,
+                }),
+            );
+        }
+    }
+
+    // Verify all Actor body/head/eyes meshes are skinned and deform hand vertices > 0.15m under idle clip
+    let idle_clip = session
+        .assets
+        .clips
+        .get("idle_breathe")
+        .or_else(|| session.assets.clips.values().next());
+    let idle_pal = session.assets.skeleton.evaluate_palette(idle_clip, 0.5);
+    let hand_l = session.assets.skeleton.bone_index("Hand.L");
+    let hand_r = session.assets.skeleton.bone_index("Hand.R");
+    let mut skinned_actors_verified = 0usize;
+    let mut max_idle_hand_disp_m = 0.0f32;
+    for ent in session.world.entities.iter().filter(|e| e.kind == "Actor") {
+        let mut actor_min_disp = 0.0f32;
+        for slot in ["body", "head", "eyes"] {
+            let Some(vp) = ent.body_meshes.get(slot) else {
+                continue;
+            };
+            let mesh = session
+                .assets
+                .meshes
+                .get(vp)
+                .ok_or_else(|| format!("Actor '{}' missing loaded mesh '{}' for slot '{slot}'", ent.ref_id, vp))?;
+            assert!(
+                !mesh.skin_joints.is_empty() && mesh.skin_remapped,
+                "Actor '{}' slot '{slot}' ('{vp}') is unskinned",
+                ent.ref_id
+            );
+            let max_w_sum = mesh
+                .vertices
+                .iter()
+                .map(|v| v.weights.iter().sum::<f32>())
+                .fold(0.0f32, f32::max);
+            assert!(max_w_sum > 0.5, "Actor '{}' slot '{slot}' ('{vp}') has zero vertex weights", ent.ref_id);
+            if slot == "body" {
+                for v in &mesh.vertices {
+                    let is_hand = (0..4).any(|k| {
+                        v.weights[k] > 0.3
+                            && (Some(v.joints[k] as usize) == hand_l || Some(v.joints[k] as usize) == hand_r)
+                    });
+                    if !is_hand {
+                        continue;
+                    }
+                    let mut p = [0.0f32; 3];
+                    for k in 0..4 {
+                        let w = v.weights[k];
+                        if w <= 1e-6 {
+                            continue;
+                        }
+                        let m = idle_pal[v.joints[k] as usize];
+                        p[0] += w * (m[0] * v.pos[0] + m[4] * v.pos[1] + m[8] * v.pos[2] + m[12]);
+                        p[1] += w * (m[1] * v.pos[0] + m[5] * v.pos[1] + m[9] * v.pos[2] + m[13]);
+                        p[2] += w * (m[2] * v.pos[0] + m[6] * v.pos[1] + m[10] * v.pos[2] + m[14]);
+                    }
+                    let disp = ((p[0] - v.pos[0]).powi(2) + (p[1] - v.pos[1]).powi(2) + (p[2] - v.pos[2]).powi(2)).sqrt();
+                    actor_min_disp = actor_min_disp.max(disp);
+                }
+                assert!(
+                    actor_min_disp > 0.15,
+                    "Actor '{}' body hands did not deform under idle clip (disp={actor_min_disp:.4}m)",
+                    ent.ref_id
+                );
+                max_idle_hand_disp_m = max_idle_hand_disp_m.max(actor_min_disp);
+            }
+        }
+        skinned_actors_verified += 1;
+    }
+    assert!(skinned_actors_verified >= 1, "Expected >= 1 Actor verified for skinning");
+
     println!(
         "{}",
         serde_json::json!({
@@ -5669,6 +6267,12 @@ pub fn run_headless_smoke(
             "bones": session.assets.skeleton.names.len(),
             "clips_loaded": session.assets.clips.len(),
             "shaders_validated": shaders_validated,
+            "active_subrigs": active_subrigs,
+            "subrigs": subrigs,
+            "cloth_surfaces": cloth_report,
+            "max_shader_jiggle_m": max_jiggle_m,
+            "skinned_actors_verified": skinned_actors_verified,
+            "max_idle_hand_disp_m": max_idle_hand_disp_m,
             "activate_key": "KeyF"
         })
     );
@@ -5845,6 +6449,9 @@ mod m234_tests {
             ],
             retarget_aliases: BTreeMap::new(),
             sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
         };
         std::fs::write(
             plug.join("meshes/actors/humanoid/skeleton.glb"),
@@ -5895,7 +6502,7 @@ mod m234_tests {
         .unwrap();
         std::fs::write(
             plug.join("records/items/tunic.yaml"),
-            "record_type: Item\nlocal_id: 101\neditor_id: synth_gm234:item_tunic\ndata:\n  display_name: Synth Tunic\n  item_class: Armor\n  mesh_archetype: armor\n  mesh_path: meshes/props/tunic_folded.glb\n  worn_mesh_path: meshes/props/tunic_worn.glb\n  apparel_slot: outfit\n  dimensions_m: [0.4, 0.2, 0.3]\n  scripts:\n    - id: synth_gm234:wear_garment\n  parts:\n    cloth:\n      material_mg: { Si: 12000 }\n      pigment_rgb: [0.2, 0.5, 0.8]\n",
+            "record_type: Item\nlocal_id: 101\neditor_id: synth_gm234:item_tunic\ndata:\n  display_name: Synth Tunic\n  item_class: Armor\n  mesh_archetype: armor\n  mesh_path: meshes/props/tunic_folded.glb\n  worn_mesh_path: meshes/props/tunic_worn.glb\n  apparel_slot: outfit\n  dimensions_m: [0.4, 0.2, 0.3]\n  cloth_sim:\n    enabled: true\n    pin_mode: top_ring\n    pin_threshold: 0.05\n    world_velocity_scale: 0.20\n  scripts:\n    - id: synth_gm234:wear_garment\n  parts:\n    cloth:\n      material_mg: { Si: 12000 }\n      pigment_rgb: [0.2, 0.5, 0.8]\n",
         )
         .unwrap();
         std::fs::write(
@@ -5947,6 +6554,19 @@ mod m234_tests {
         );
         assert!(sess.picked_up_items.contains("tunic_prop_01"));
 
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        let player_phys = sess.xpbd.actors.iter().find(|a| a.ref_id == "player_01").unwrap();
+        assert_eq!(player_phys.cloth_surfaces.len(), 1);
+        let initial_cap = player_phys.cloth_surfaces.get("outfit").unwrap().cpu_vertices.capacity();
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        let player_phys2 = sess.xpbd.actors.iter().find(|a| a.ref_id == "player_01").unwrap();
+        assert_eq!(player_phys2.cloth_surfaces.len(), 1);
+        assert_eq!(player_phys2.cloth_surfaces.get("outfit").unwrap().cpu_vertices.capacity(), initial_cap);
+
         sess.run_activator_scripts("tunic_prop_01", None);
         let player_after = sess
             .world
@@ -5956,6 +6576,10 @@ mod m234_tests {
             .unwrap();
         assert!(player_after.equipped_apparel.get("outfit").is_none());
         assert!(!sess.picked_up_items.contains("tunic_prop_01"));
+
+        let mut sc_test = player_after.clone();
+        sc_test.actor_scale = Some(1.18);
+        assert!((actor_visual_scale(&sc_test) - 1.18).abs() < 1e-4);
 
         let _ = std::fs::remove_dir_all(&root);
     }

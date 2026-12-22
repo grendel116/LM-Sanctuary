@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1830
+editor_id: core:anim_sit_enter
+data:
+  clip_name: sit_enter
+  category: Sitting
+  duration_s: 1.3000
+  looping: false
+  full_body: true
+  clip_path: animations/sit_enter.glb

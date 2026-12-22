@@ -4,7 +4,7 @@ editor_id: core:anim_stroll_right
 data:
   clip_name: stroll_right
   category: Locomotion
-  duration_s: 1.2
+  duration_s: 1.3333
   looping: true
   full_body: true
   clip_path: animations/stroll_right.glb

@@ -92,7 +92,14 @@ def load_skeleton_def(resolve_vfs_fn, skeleton_vpath: str = "meshes/actors/human
     extras = gltf.get("extras") or {}
     aliases = extras.get("retarget_aliases") or {}
     sockets = extras.get("sockets") or {}
-    return {"schema_version": 1, "bones": bones, "retarget_aliases": aliases, "sockets": sockets}
+    morph_bone_deltas = extras.get("morph_bone_deltas") or {}
+    return {
+        "schema_version": 1,
+        "bones": bones,
+        "retarget_aliases": aliases,
+        "sockets": sockets,
+        "morph_bone_deltas": morph_bone_deltas,
+    }
 
 
 def _resolve_bone_name(raw_name: str, skel_def: dict[str, Any]) -> str | None:
@@ -350,12 +357,12 @@ def read_animation_form_tracks(
 
 
 def export_rigged_animation_glb_bytes(rec: dict[str, Any], resolve_vfs_fn) -> bytes:
-    """Exports a standalone rigged character + animation glTF 2.0 binary (.glb) for Blender / Mixar / Blockbench."""
+    """Exports a standalone rigged character + animation glTF 2.0 binary (.glb) for Blender (Oasis Studio)."""
     skel_def = load_skeleton_def(resolve_vfs_fn)
     resolved = read_animation_form_tracks(rec, resolve_vfs_fn)
-    body_disk = resolve_vfs_fn("meshes/actors/humanoid/male_body.glb")
+    body_disk = resolve_vfs_fn("meshes/actors/humanoid/body_base.glb")
     if body_disk is None or not body_disk.is_file():
-        raise FileNotFoundError("meshes/actors/humanoid/male_body.glb not found in VFS")
+        raise FileNotFoundError("meshes/actors/humanoid/body_base.glb not found in VFS")
 
     gltf, base_bin = _unpack_glb_chunks(body_disk.read_bytes())
     bin_data = bytearray(base_bin)

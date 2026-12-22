@@ -104,7 +104,7 @@ def _exec_run_blender_script(script_path: str | None, code_text: str | None, glb
 
     dcc_exe = forge3d.detect_dcc_executable()
     if not dcc_exe:
-        raise RuntimeError("Blender/Mixar executable not found. Set BLENDER_EXE or install Blender.")
+        raise RuntimeError("Blender executable not found. Set BLENDER_EXE or install Blender.")
     if script_path:
         script_file = _resolve_input_path(script_path)
         if not script_file.is_file():
@@ -377,6 +377,8 @@ def _exec_conform_clothing(
     body_path_raw: str,
     out_path_raw: str | None = None,
     *,
+    region: str = "auto",
+    min_clearance: float | None = None,
     transfer_weights: bool = False,
     preserve_cloth_weights: bool = True,
 ) -> dict[str, Any]:
@@ -398,7 +400,7 @@ def _exec_conform_clothing(
             cloth_bone_indices = {
                 idx
                 for idx, bone in enumerate(skel.get("bones") or [])
-                if str(bone.get("name") or "").startswith("Cloth")
+                if clothing_morph._is_preserved_bone_name(str(bone.get("name") or ""))
             }
         except Exception:
             cloth_bone_indices = set()
@@ -406,6 +408,8 @@ def _exec_conform_clothing(
     out_bytes, report = clothing_morph.conform_clothing_glb_to_body_glb(
         cloth_src.read_bytes(),
         body_src.read_bytes(),
+        region=region,
+        min_clearance=min_clearance,
         transfer_weights=transfer_weights,
         preserve_cloth_weights=preserve_cloth_weights,
         cloth_bone_indices=cloth_bone_indices,
@@ -572,8 +576,10 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--clothing", required=True, help="Input clothing .glb path")
         sp.add_argument("--body", required=True, help="Reference base body .glb path with morph targets")
         sp.add_argument("--out", default=None, help="Output .glb path (defaults to overwriting --clothing)")
+        sp.add_argument("--region", default="auto", help="Anatomical region partition (auto, upper_body, lower_body, footwear, outfit, head, head_mount, hair, eyebrows, facial_hair, back, tail, pelvis)")
+        sp.add_argument("--clearance", type=float, default=None, help="Minimum normal clearance in meters (default per region)")
         sp.add_argument("--transfer-weights", action="store_true", help="Transfer top-4 bone weights from body")
-        sp.add_argument("--no-preserve-cloth", action="store_true", help="Do not preserve existing Cloth* bone weights")
+        sp.add_argument("--no-preserve-cloth", action="store_true", help="Do not preserve existing XPBD physics bone weights")
 
     for name in ("render-inspection", "render_inspection"):
         sp = sub.add_parser(name, help="Render multi-view + wireframe inspection PNGs and run bmesh topology audit")
@@ -882,6 +888,8 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             args.clothing,
             args.body,
             args.out,
+            region=str(args.region),
+            min_clearance=args.clearance,
             transfer_weights=bool(args.transfer_weights),
             preserve_cloth_weights=not bool(args.no_preserve_cloth),
         )

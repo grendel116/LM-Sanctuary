@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1843
+editor_id: core:anim_slide_exit
+data:
+  clip_name: slide_exit
+  category: Traversal
+  duration_s: 0.5000
+  looping: false
+  full_body: true
+  clip_path: animations/slide_exit.glb

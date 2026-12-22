@@ -1252,7 +1252,7 @@ function renderModelingPipelineModal(
   hdr.className = 'oasis-row-gap';
   const dccInfo = doc.createElement('span');
   dccInfo.className = 'oasis-muted oasis-mono';
-  dccInfo.textContent = status.dcc_ready ? `Blender: ${status.dcc_exe_path}` : 'Blender/Mixar not detected';
+  dccInfo.textContent = status.dcc_ready ? `Blender: ${status.dcc_exe_path}` : 'Blender not detected';
   const refreshBtn = doc.createElement('button');
   refreshBtn.type = 'button';
   refreshBtn.className = 'oasis-btn-xs';

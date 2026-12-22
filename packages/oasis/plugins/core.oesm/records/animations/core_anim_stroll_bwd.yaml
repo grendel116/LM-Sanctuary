@@ -4,7 +4,7 @@ editor_id: core:anim_stroll_bwd
 data:
   clip_name: stroll_bwd
   category: Locomotion
-  duration_s: 1.2698
+  duration_s: 1.3333
   looping: true
   full_body: true
   clip_path: animations/stroll_bwd.glb

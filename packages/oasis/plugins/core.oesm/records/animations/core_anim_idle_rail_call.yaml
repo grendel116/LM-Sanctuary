@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1855
+editor_id: core:anim_idle_rail_call
+data:
+  clip_name: idle_rail_call
+  category: Emote
+  duration_s: 2.5000
+  looping: false
+  full_body: true
+  clip_path: animations/idle_rail_call.glb

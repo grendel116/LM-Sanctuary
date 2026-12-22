@@ -29,6 +29,15 @@ impl Default for GlbVertex {
 pub struct MorphTarget {
     pub name: String,
     pub pos_deltas: Vec<[f32; 3]>,
+    pub norm_deltas: Option<Vec<[f32; 3]>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlbSkinJoint {
+    pub name: String,
+    pub ancestor_names: Vec<String>,
+    pub inverse_bind_matrix: Option<[f32; 16]>,
+    pub rest_world_matrix: [f32; 16],
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +49,17 @@ pub struct GlbMesh {
     /// the whole mesh is one part; the renderer falls back to the aggregate
     /// composition material.
     pub parts: Vec<GlbMeshPart>,
+    pub skin_joints: Vec<GlbSkinJoint>,
+    pub skin_remapped: bool,
+    pub attach_socket: Option<String>,
+    pub physics_mode: Option<String>,
+    pub use_skin_pigment: Option<bool>,
+    pub base_color_factor: Option<[f32; 4]>,
+    pub metallic_factor: Option<f32>,
+    pub roughness_factor: Option<f32>,
+    pub cloth_sim: Option<crate::records::ClothSimConfig>,
+    pub cloth_pin_mask: Option<Vec<bool>>,
+    pub local_skeleton: Option<crate::skeleton::CompiledSkeleton>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -503,6 +523,8 @@ struct GltfAccessor {
 struct GltfPrimitive {
     attributes: BTreeMap<String, usize>,
     indices: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    material: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     targets: Vec<BTreeMap<String, usize>>,
     /// Oasis material-part name, carries through GLB round-trips.
@@ -510,10 +532,38 @@ struct GltfPrimitive {
     name: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct GltfMeshExtras {
     #[serde(rename = "targetNames", default, skip_serializing_if = "Vec::is_empty")]
     target_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    use_skin_pigment: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct GltfPbrMetallicRoughness {
+    #[serde(rename = "baseColorFactor", default, skip_serializing_if = "Option::is_none")]
+    base_color_factor: Option<[f32; 4]>,
+    #[serde(rename = "metallicFactor", default, skip_serializing_if = "Option::is_none")]
+    metallic_factor: Option<f32>,
+    #[serde(rename = "roughnessFactor", default, skip_serializing_if = "Option::is_none")]
+    roughness_factor: Option<f32>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct GltfMaterialExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    use_skin_pigment: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct GltfMaterial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(rename = "pbrMetallicRoughness", default, skip_serializing_if = "Option::is_none")]
+    pbr_metallic_roughness: Option<GltfPbrMetallicRoughness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extras: Option<GltfMaterialExtras>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -523,15 +573,133 @@ struct GltfMesh {
     extras: Option<GltfMeshExtras>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct GltfNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    children: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     mesh: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skin: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    translation: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotation: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    matrix: Option<[f32; 16]>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GltfSkin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    joints: Vec<usize>,
+    #[serde(rename = "inverseBindMatrices", default, skip_serializing_if = "Option::is_none")]
+    inverse_bind_matrices: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skeleton: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct GltfScene {
     nodes: Vec<usize>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct GltfAttachmentMeta {
+    #[serde(default)]
+    attach_socket: Option<String>,
+    #[serde(default)]
+    physics_mode: Option<String>,
+    #[serde(default)]
+    use_skin_pigment: Option<bool>,
+    #[serde(default)]
+    cloth_sim: Option<crate::records::ClothSimConfig>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct GltfDocExtras {
+    #[serde(default)]
+    oasis_attachment: Option<GltfAttachmentMeta>,
+    #[serde(default)]
+    attach_socket: Option<String>,
+    #[serde(default)]
+    physics_mode: Option<String>,
+    #[serde(default)]
+    use_skin_pigment: Option<bool>,
+    #[serde(default)]
+    cloth_sim: Option<crate::records::ClothSimConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloth_pin_mask_b64: Option<String>,
+}
+
+fn encode_lsb_bitset_b64(bits: &[bool]) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut raw = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &flag) in bits.iter().enumerate() {
+        if flag {
+            raw[i / 8] |= 1u8 << (i % 8);
+        }
+    }
+    let mut out = String::with_capacity(raw.len().div_ceil(3) * 4);
+    for chunk in raw.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let v = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64[((v >> 18) & 0x3f) as usize] as char);
+        out.push(B64[((v >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { B64[((v >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[(v & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn decode_lsb_bitset_b64(s: &str, vert_count: usize) -> Option<Vec<bool>> {
+    let mut raw = Vec::with_capacity((s.len() / 4) * 3);
+    let mut quad = [0u32; 4];
+    let mut qlen = 0usize;
+    let mut pad = 0usize;
+    for ch in s.bytes() {
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        let val = match ch {
+            b'A'..=b'Z' => (ch - b'A') as u32,
+            b'a'..=b'z' => (ch - b'a' + 26) as u32,
+            b'0'..=b'9' => (ch - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                pad += 1;
+                0
+            }
+            _ => return None,
+        };
+        quad[qlen] = val;
+        qlen += 1;
+        if qlen == 4 {
+            let v = (quad[0] << 18) | (quad[1] << 12) | (quad[2] << 6) | quad[3];
+            raw.push(((v >> 16) & 0xff) as u8);
+            if pad < 2 {
+                raw.push(((v >> 8) & 0xff) as u8);
+            }
+            if pad < 1 {
+                raw.push((v & 0xff) as u8);
+            }
+            qlen = 0;
+            pad = 0;
+        }
+    }
+    let need_bytes = vert_count.div_ceil(8);
+    if raw.len() < need_bytes {
+        return None;
+    }
+    Some((0..vert_count).map(|i| ((raw[i / 8] >> (i % 8)) & 1) != 0).collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -542,10 +710,16 @@ struct GltfDoc {
     scenes: Vec<GltfScene>,
     nodes: Vec<GltfNode>,
     meshes: Vec<GltfMesh>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    materials: Vec<GltfMaterial>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skins: Vec<GltfSkin>,
     buffers: Vec<GltfBuffer>,
     #[serde(rename = "bufferViews")]
     buffer_views: Vec<GltfBufferView>,
     accessors: Vec<GltfAccessor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extras: Option<GltfDocExtras>,
 }
 
 fn push_f32_slice(bin: &mut Vec<u8>, slice: &[f32]) -> (usize, usize) {
@@ -616,30 +790,39 @@ impl GlbMesh {
                 n_acc[idx][2] += fn_[2];
             }
 
+            let area = 0.5 * (fn_[0] * fn_[0] + fn_[1] * fn_[1] + fn_[2] * fn_[2]).sqrt();
             let du1 = uv1[0] - uv0[0];
             let dv1 = uv1[1] - uv0[1];
             let du2 = uv2[0] - uv0[0];
             let dv2 = uv2[1] - uv0[1];
             let det = du1 * dv2 - du2 * dv1;
-            if det.abs() > 1e-8 {
-                let r = 1.0 / det;
-                let tan = [
-                    (e1[0] * dv2 - e2[0] * dv1) * r,
-                    (e1[1] * dv2 - e2[1] * dv1) * r,
-                    (e1[2] * dv2 - e2[2] * dv1) * r,
+            if det.abs() > 1e-10 && area > 1e-10 {
+                let sgn = det.signum();
+                let mut tan = [
+                    (e1[0] * dv2 - e2[0] * dv1) * sgn,
+                    (e1[1] * dv2 - e2[1] * dv1) * sgn,
+                    (e1[2] * dv2 - e2[2] * dv1) * sgn,
                 ];
-                let bitan = [
-                    (e2[0] * du1 - e1[0] * du2) * r,
-                    (e2[1] * du1 - e1[1] * du2) * r,
-                    (e2[2] * du1 - e1[2] * du2) * r,
+                let mut bitan = [
+                    (e2[0] * du1 - e1[0] * du2) * sgn,
+                    (e2[1] * du1 - e1[1] * du2) * sgn,
+                    (e2[2] * du1 - e1[2] * du2) * sgn,
                 ];
-                for &idx in &[i0, i1, i2] {
-                    t_acc[idx][0] += tan[0];
-                    t_acc[idx][1] += tan[1];
-                    t_acc[idx][2] += tan[2];
-                    b_acc[idx][0] += bitan[0];
-                    b_acc[idx][1] += bitan[1];
-                    b_acc[idx][2] += bitan[2];
+                let tlen = (tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]).sqrt();
+                let blen = (bitan[0] * bitan[0] + bitan[1] * bitan[1] + bitan[2] * bitan[2]).sqrt();
+                if tlen > 1e-8 && blen > 1e-8 {
+                    let wt_t = area / tlen;
+                    let wt_b = area / blen;
+                    tan = [tan[0] * wt_t, tan[1] * wt_t, tan[2] * wt_t];
+                    bitan = [bitan[0] * wt_b, bitan[1] * wt_b, bitan[2] * wt_b];
+                    for &idx in &[i0, i1, i2] {
+                        t_acc[idx][0] += tan[0];
+                        t_acc[idx][1] += tan[1];
+                        t_acc[idx][2] += tan[2];
+                        b_acc[idx][0] += bitan[0];
+                        b_acc[idx][1] += bitan[1];
+                        b_acc[idx][2] += bitan[2];
+                    }
                 }
             }
         }
@@ -690,13 +873,156 @@ impl GlbMesh {
         }
     }
 
+    /// Compute UV tangents orthogonalized to existing vertex normals without overwriting welded normals.
+    pub fn compute_tangents_preserving_normals(&mut self) {
+        let nv = self.vertices.len();
+        if nv == 0 {
+            return;
+        }
+        let mut t_acc = vec![[0.0f32; 3]; nv];
+        let mut b_acc = vec![[0.0f32; 3]; nv];
+        for tri in self.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= nv || i1 >= nv || i2 >= nv {
+                continue;
+            }
+            let p0 = self.vertices[i0].pos;
+            let p1 = self.vertices[i1].pos;
+            let p2 = self.vertices[i2].pos;
+            let uv0 = self.vertices[i0].uv;
+            let uv1 = self.vertices[i1].uv;
+            let uv2 = self.vertices[i2].uv;
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let fn_ = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let area = 0.5 * (fn_[0] * fn_[0] + fn_[1] * fn_[1] + fn_[2] * fn_[2]).sqrt();
+            let du1 = uv1[0] - uv0[0];
+            let dv1 = uv1[1] - uv0[1];
+            let du2 = uv2[0] - uv0[0];
+            let dv2 = uv2[1] - uv0[1];
+            let det = du1 * dv2 - du2 * dv1;
+            if det.abs() > 1e-10 && area > 1e-10 {
+                let sgn = det.signum();
+                let mut tan = [
+                    (e1[0] * dv2 - e2[0] * dv1) * sgn,
+                    (e1[1] * dv2 - e2[1] * dv1) * sgn,
+                    (e1[2] * dv2 - e2[2] * dv1) * sgn,
+                ];
+                let mut bitan = [
+                    (e2[0] * du1 - e1[0] * du2) * sgn,
+                    (e2[1] * du1 - e1[1] * du2) * sgn,
+                    (e2[2] * du1 - e1[2] * du2) * sgn,
+                ];
+                let tlen = (tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]).sqrt();
+                let blen = (bitan[0] * bitan[0] + bitan[1] * bitan[1] + bitan[2] * bitan[2]).sqrt();
+                if tlen > 1e-8 && blen > 1e-8 {
+                    let wt_t = area / tlen;
+                    let wt_b = area / blen;
+                    tan = [tan[0] * wt_t, tan[1] * wt_t, tan[2] * wt_t];
+                    bitan = [bitan[0] * wt_b, bitan[1] * wt_b, bitan[2] * wt_b];
+                    for &idx in &[i0, i1, i2] {
+                        t_acc[idx][0] += tan[0];
+                        t_acc[idx][1] += tan[1];
+                        t_acc[idx][2] += tan[2];
+                        b_acc[idx][0] += bitan[0];
+                        b_acc[idx][1] += bitan[1];
+                        b_acc[idx][2] += bitan[2];
+                    }
+                }
+            }
+        }
+        for i in 0..nv {
+            let n = self.vertices[i].norm;
+            let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let norm = if nlen > 1e-6 {
+                [n[0] / nlen, n[1] / nlen, n[2] / nlen]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            self.vertices[i].norm = norm;
+            let t = t_acc[i];
+            let ndott = norm[0] * t[0] + norm[1] * t[1] + norm[2] * t[2];
+            let mut ortho = [
+                t[0] - norm[0] * ndott,
+                t[1] - norm[1] * ndott,
+                t[2] - norm[2] * ndott,
+            ];
+            let tlen = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
+            if tlen > 1e-6 {
+                ortho[0] /= tlen;
+                ortho[1] /= tlen;
+                ortho[2] /= tlen;
+                let c = [
+                    norm[1] * ortho[2] - norm[2] * ortho[1],
+                    norm[2] * ortho[0] - norm[0] * ortho[2],
+                    norm[0] * ortho[1] - norm[1] * ortho[0],
+                ];
+                let sign = if c[0] * b_acc[i][0] + c[1] * b_acc[i][1] + c[2] * b_acc[i][2] < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                self.vertices[i].tangent = [ortho[0], ortho[1], ortho[2], sign];
+            } else {
+                let up = if norm[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+                let c = [
+                    up[1] * norm[2] - up[2] * norm[1],
+                    up[2] * norm[0] - up[0] * norm[2],
+                    up[0] * norm[1] - up[1] * norm[0],
+                ];
+                let clen = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-6);
+                self.vertices[i].tangent = [c[0] / clen, c[1] / clen, c[2] / clen, 1.0];
+            }
+        }
+    }
+
+    pub fn effective_morph_weight(&self, target_name: &str, weights: &BTreeMap<String, f32>) -> f32 {
+        let w_female = weights.get("female").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let has_target = |name: &str| self.morph_targets.iter().any(|t| t.name == name);
+        match target_name {
+            "slim" if has_target("female_slim") => {
+                (1.0 - w_female) * weights.get("slim").copied().unwrap_or(0.0).clamp(0.0, 1.0)
+            }
+            "muscular" if has_target("female_muscular") => {
+                (1.0 - w_female) * weights.get("muscular").copied().unwrap_or(0.0).clamp(0.0, 1.0)
+            }
+            "large" if has_target("female_large") => {
+                (1.0 - w_female) * weights.get("large").copied().unwrap_or(0.0).clamp(0.0, 1.0)
+            }
+            "female_slim" => {
+                let base_w = weights.get("slim").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let direct_w = weights.get("female_slim").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                (w_female * base_w + direct_w).clamp(0.0, 1.0)
+            }
+            "female_muscular" => {
+                let base_w = weights.get("muscular").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let direct_w = weights.get("female_muscular").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                (w_female * base_w + direct_w).clamp(0.0, 1.0)
+            }
+            "female_large" => {
+                let base_w = weights.get("large").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let direct_w = weights.get("female_large").copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                (w_female * base_w + direct_w).clamp(0.0, 1.0)
+            }
+            _ => weights.get(target_name).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+        }
+    }
+
     pub fn evaluate_morph_weights(&self, weights: &BTreeMap<String, f32>) -> Vec<GlbVertex> {
         let mut out = self.vertices.clone();
+        let mut any_pos_applied = false;
+        let mut any_missing_norm_deltas = false;
+
         for target in &self.morph_targets {
-            let weight = weights.get(&target.name).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let weight = self.effective_morph_weight(&target.name, weights);
             if weight == 0.0 {
                 continue;
             }
+            any_pos_applied = true;
             for (i, vertex) in out.iter_mut().enumerate() {
                 if let Some(delta) = target.pos_deltas.get(i) {
                     vertex.pos[0] += delta[0] * weight;
@@ -704,8 +1030,220 @@ impl GlbMesh {
                     vertex.pos[2] += delta[2] * weight;
                 }
             }
+            if let Some(nd) = &target.norm_deltas {
+                for (i, vertex) in out.iter_mut().enumerate() {
+                    if let Some(dn) = nd.get(i) {
+                        vertex.norm[0] += dn[0] * weight;
+                        vertex.norm[1] += dn[1] * weight;
+                        vertex.norm[2] += dn[2] * weight;
+                    }
+                }
+            } else {
+                any_missing_norm_deltas = true;
+            }
+        }
+
+        if any_pos_applied && any_missing_norm_deltas {
+            let nv = out.len();
+            let mut n_acc = vec![[0.0f32; 3]; nv];
+            for tri in self.indices.chunks_exact(3) {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if i0 >= nv || i1 >= nv || i2 >= nv {
+                    continue;
+                }
+                let p0 = out[i0].pos;
+                let p1 = out[i1].pos;
+                let p2 = out[i2].pos;
+                let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+                let fn_ = [
+                    e1[1] * e2[2] - e1[2] * e2[1],
+                    e1[2] * e2[0] - e1[0] * e2[2],
+                    e1[0] * e2[1] - e1[1] * e2[0],
+                ];
+                for &idx in &[i0, i1, i2] {
+                    n_acc[idx][0] += fn_[0];
+                    n_acc[idx][1] += fn_[1];
+                    n_acc[idx][2] += fn_[2];
+                }
+            }
+            for (i, v) in out.iter_mut().enumerate() {
+                let len = (n_acc[i][0] * n_acc[i][0] + n_acc[i][1] * n_acc[i][1] + n_acc[i][2] * n_acc[i][2]).sqrt();
+                if len > 1e-6 {
+                    v.norm = [n_acc[i][0] / len, n_acc[i][1] / len, n_acc[i][2] / len];
+                } else {
+                    let old_len = (v.norm[0] * v.norm[0] + v.norm[1] * v.norm[1] + v.norm[2] * v.norm[2]).sqrt();
+                    if old_len > 1e-6 {
+                        v.norm = [v.norm[0] / old_len, v.norm[1] / old_len, v.norm[2] / old_len];
+                    }
+                }
+                Self::reorthogonalize_tangent(v);
+            }
+        } else if any_pos_applied {
+            for v in &mut out {
+                let nlen = (v.norm[0] * v.norm[0] + v.norm[1] * v.norm[1] + v.norm[2] * v.norm[2]).sqrt();
+                if nlen > 1e-6 {
+                    v.norm = [v.norm[0] / nlen, v.norm[1] / nlen, v.norm[2] / nlen];
+                }
+                Self::reorthogonalize_tangent(v);
+            }
         }
         out
+    }
+
+    fn reorthogonalize_tangent(v: &mut GlbVertex) {
+        let n = v.norm;
+        let t = [v.tangent[0], v.tangent[1], v.tangent[2]];
+        let ndott = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+        let mut ortho = [t[0] - n[0] * ndott, t[1] - n[1] * ndott, t[2] - n[2] * ndott];
+        let tlen = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
+        if tlen > 1e-6 {
+            ortho[0] /= tlen;
+            ortho[1] /= tlen;
+            ortho[2] /= tlen;
+            v.tangent = [ortho[0], ortho[1], ortho[2], v.tangent[3]];
+        }
+    }
+
+    pub fn remap_skin_to_skeleton(&mut self, skel: &crate::skeleton::CompiledSkeleton) {
+        if self.skin_remapped || self.skin_joints.is_empty() {
+            return;
+        }
+        // Socket-mounted sub-rigged attachments preserve their local joint indices (0..K-1)
+        // instead of collapsing into the humanoid skeleton palette.
+        if self.attach_socket.is_some() {
+            self.skin_remapped = true;
+            return;
+        }
+        let mut old_to_new: Vec<u16> = Vec::with_capacity(self.skin_joints.len());
+        let mut align_mats: Vec<[f32; 16]> = Vec::with_capacity(self.skin_joints.len());
+        let mut needs_bind_align = false;
+        let id = crate::skeleton::mat4_identity();
+
+        for j in &self.skin_joints {
+            let mapped = skel
+                .bone_index(&j.name)
+                .or_else(|| j.ancestor_names.iter().find_map(|a| skel.bone_index(a)))
+                .unwrap_or(0);
+            old_to_new.push(mapped as u16);
+
+            let align = match j.inverse_bind_matrix {
+                Some(ibm) => crate::skeleton::mat4_mul(&j.rest_world_matrix, &ibm),
+                None => id,
+            };
+            if align.iter().zip(id.iter()).any(|(a, b)| (a - b).abs() > 1e-4) {
+                needs_bind_align = true;
+            }
+            align_mats.push(align);
+        }
+
+        if needs_bind_align {
+            let transform_point = |m: &[f32; 16], p: [f32; 3]| -> [f32; 3] {
+                [
+                    m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+                    m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+                    m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+                ]
+            };
+            let transform_dir = |m: &[f32; 16], d: [f32; 3]| -> [f32; 3] {
+                [
+                    m[0] * d[0] + m[4] * d[1] + m[8] * d[2],
+                    m[1] * d[0] + m[5] * d[1] + m[9] * d[2],
+                    m[2] * d[0] + m[6] * d[1] + m[10] * d[2],
+                ]
+            };
+            let mut v_mats: Vec<[f32; 16]> = Vec::with_capacity(self.vertices.len());
+            for v in &mut self.vertices {
+                let mut m_bind = [0.0f32; 16];
+                let mut w_sum = 0.0f32;
+                for slot in 0..4 {
+                    let w = v.weights[slot];
+                    let ji = v.joints[slot] as usize;
+                    if w > 0.0 && ji < align_mats.len() {
+                        w_sum += w;
+                        for k in 0..16 {
+                            m_bind[k] += align_mats[ji][k] * w;
+                        }
+                    }
+                }
+                if w_sum <= 1e-6 {
+                    m_bind = id;
+                } else if (w_sum - 1.0).abs() > 1e-4 {
+                    for k in 0..16 {
+                        m_bind[k] /= w_sum;
+                    }
+                }
+                v.pos = transform_point(&m_bind, v.pos);
+                let n = transform_dir(&m_bind, v.norm);
+                let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if nlen > 1e-6 {
+                    v.norm = [n[0] / nlen, n[1] / nlen, n[2] / nlen];
+                }
+                let t3 = transform_dir(&m_bind, [v.tangent[0], v.tangent[1], v.tangent[2]]);
+                let tlen = (t3[0] * t3[0] + t3[1] * t3[1] + t3[2] * t3[2]).sqrt();
+                if tlen > 1e-6 {
+                    v.tangent = [t3[0] / tlen, t3[1] / tlen, t3[2] / tlen, v.tangent[3]];
+                }
+                Self::reorthogonalize_tangent(v);
+                v_mats.push(m_bind);
+            }
+            for mt in &mut self.morph_targets {
+                for (vi, d) in mt.pos_deltas.iter_mut().enumerate() {
+                    if let Some(m_bind) = v_mats.get(vi) {
+                        *d = transform_dir(m_bind, *d);
+                    }
+                }
+                if let Some(nd) = &mut mt.norm_deltas {
+                    for (vi, d) in nd.iter_mut().enumerate() {
+                        if let Some(m_bind) = v_mats.get(vi) {
+                            *d = transform_dir(m_bind, *d);
+                        }
+                    }
+                }
+            }
+        }
+
+        for v in &mut self.vertices {
+            let mut accum: Vec<(u16, f32)> = Vec::with_capacity(4);
+            for slot in 0..4 {
+                let w = v.weights[slot];
+                if w <= 0.0 {
+                    continue;
+                }
+                let new_j = old_to_new.get(v.joints[slot] as usize).copied().unwrap_or(0);
+                if let Some(entry) = accum.iter_mut().find(|(j, _)| *j == new_j) {
+                    entry.1 += w;
+                } else {
+                    accum.push((new_j, w));
+                }
+            }
+            accum.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            accum.truncate(4);
+            let total: f32 = accum.iter().map(|(_, w)| *w).sum();
+            if total <= 1e-6 {
+                v.joints = [0, 0, 0, 0];
+                v.weights = [1.0, 0.0, 0.0, 0.0];
+            } else {
+                let mut new_j = [0u16; 4];
+                let mut new_w = [0.0f32; 4];
+                for (slot, (ji, w)) in accum.into_iter().enumerate() {
+                    new_j[slot] = ji;
+                    new_w[slot] = w / total;
+                }
+                v.joints = new_j;
+                v.weights = new_w;
+            }
+        }
+        self.skin_remapped = true;
+    }
+
+    pub fn from_glb_bytes_for_skeleton(
+        bytes: &[u8],
+        skel: &crate::skeleton::CompiledSkeleton,
+    ) -> Result<Self, String> {
+        let mut mesh = Self::from_glb_bytes(bytes)?;
+        mesh.remap_skin_to_skeleton(skel);
+        Ok(mesh)
     }
 
     pub fn to_glb_bytes(&self) -> Vec<u8> {
@@ -878,6 +1416,28 @@ impl GlbMesh {
             });
             let mut tmap = BTreeMap::new();
             tmap.insert("POSITION".to_string(), macc);
+            if let Some(nd) = &mt.norm_deltas {
+                if nd.len() == nv {
+                    let mut nflat = Vec::with_capacity(nv * 3);
+                    for d in nd {
+                        nflat.extend_from_slice(d);
+                    }
+                    let (no, nl) = push_f32_slice(&mut bin, &nflat);
+                    let nbv = add_view(no, nl, None);
+                    let nacc = accessors.len();
+                    accessors.push(GltfAccessor {
+                        buffer_view: Some(nbv),
+                        byte_offset: 0,
+                        component_type: 5126,
+                        count: nv,
+                        acc_type: "VEC3".to_string(),
+                        min: None,
+                        max: None,
+                        sparse: None,
+                    });
+                    tmap.insert("NORMAL".to_string(), nacc);
+                }
+            }
             targets.push(tmap);
             target_names.push(mt.name.clone());
         }
@@ -893,11 +1453,15 @@ impl GlbMesh {
             },
             scene: 0,
             scenes: vec![GltfScene { nodes: vec![0] }],
-            nodes: vec![GltfNode { mesh: Some(0) }],
+            nodes: vec![GltfNode {
+                mesh: Some(0),
+                ..Default::default()
+            }],
             meshes: vec![GltfMesh {
                 primitives: vec![GltfPrimitive {
                     attributes,
                     indices: idx_acc,
+                    material: None,
                     targets,
                     name: if self.parts.is_empty() {
                         None
@@ -908,17 +1472,46 @@ impl GlbMesh {
                         )
                     },
                 }],
-                extras: if target_names.is_empty() {
+                extras: if target_names.is_empty() && self.use_skin_pigment.is_none() {
                     None
                 } else {
-                    Some(GltfMeshExtras { target_names })
+                    Some(GltfMeshExtras {
+                        target_names,
+                        use_skin_pigment: self.use_skin_pigment,
+                    })
                 },
             }],
+            materials: Vec::new(),
+            skins: Vec::new(),
             buffers: vec![GltfBuffer {
                 byte_length: bin.len(),
             }],
             buffer_views,
             accessors,
+            extras: if self.attach_socket.is_some()
+                || self.use_skin_pigment.is_some()
+                || self.cloth_sim.is_some()
+                || self.cloth_pin_mask.is_some()
+            {
+                Some(GltfDocExtras {
+                    oasis_attachment: self.attach_socket.as_ref().map(|s| GltfAttachmentMeta {
+                        attach_socket: Some(s.clone()),
+                        physics_mode: self.physics_mode.clone(),
+                        use_skin_pigment: self.use_skin_pigment,
+                        cloth_sim: None,
+                    }),
+                    use_skin_pigment: if self.attach_socket.is_none() {
+                        self.use_skin_pigment
+                    } else {
+                        None
+                    },
+                    cloth_sim: self.cloth_sim.clone(),
+                    cloth_pin_mask_b64: self.cloth_pin_mask.as_deref().map(encode_lsb_bitset_b64),
+                    ..Default::default()
+                })
+            } else {
+                None
+            },
         };
 
         let mut json_bytes = serde_json::to_vec(&doc).expect("serialize gltf json");
@@ -1212,6 +1805,15 @@ impl GlbMesh {
                 if deltas.len() != nv {
                     return Err(format!("Morph target {ti} vertex count mismatch"));
                 }
+                let norm_deltas = if let Some(&mn_acc) = tmap.get("NORMAL") {
+                    let nd = read_vec3_f32(mn_acc)?;
+                    if nd.len() != nv {
+                        return Err(format!("Morph target {ti} normal delta count mismatch"));
+                    }
+                    Some(nd)
+                } else {
+                    None
+                };
                 let name = target_names
                     .get(ti)
                     .cloned()
@@ -1219,26 +1821,1111 @@ impl GlbMesh {
                 morph_targets.push(MorphTarget {
                     name,
                     pos_deltas: deltas,
+                    norm_deltas,
                 });
             }
         }
 
-        let needs_frame = !prim.attributes.contains_key("NORMAL") || !prim.attributes.contains_key("TANGENT");
+        let skin_idx = doc
+            .nodes
+            .iter()
+            .find_map(|n| {
+                if n.mesh == Some(0) {
+                    n.skin
+                } else {
+                    None
+                }
+            })
+            .or_else(|| (!doc.skins.is_empty()).then_some(0));
+
+        let mut skin_joints = Vec::new();
+        if let Some(si) = skin_idx {
+            if let Some(skin) = doc.skins.get(si) {
+                let mut parent_of: BTreeMap<usize, usize> = BTreeMap::new();
+                for (pi, n) in doc.nodes.iter().enumerate() {
+                    for &ci in &n.children {
+                        parent_of.insert(ci, pi);
+                    }
+                }
+                let node_local_mat4 = |n: &GltfNode| -> [f32; 16] {
+                    if let Some(m) = n.matrix {
+                        return m;
+                    }
+                    let pos = n.translation.unwrap_or([0.0, 0.0, 0.0]);
+                    let rot = n
+                        .rotation
+                        .map(crate::skeleton::quat_normalize)
+                        .unwrap_or_else(crate::skeleton::quat_identity);
+                    let scale = n.scale.unwrap_or([1.0, 1.0, 1.0]);
+                    crate::skeleton::mat4_from_trs(pos, rot, scale)
+                };
+                let mut world_cache: BTreeMap<usize, [f32; 16]> = BTreeMap::new();
+                let mut node_world = |ni: usize| -> [f32; 16] {
+                    let mut chain = Vec::new();
+                    let mut cur = Some(ni);
+                    let mut depth = 0usize;
+                    while let Some(idx) = cur {
+                        if world_cache.contains_key(&idx) || depth > doc.nodes.len() {
+                            break;
+                        }
+                        chain.push(idx);
+                        cur = parent_of.get(&idx).copied();
+                        depth += 1;
+                    }
+                    let mut acc = cur
+                        .and_then(|c| world_cache.get(&c).copied())
+                        .unwrap_or_else(crate::skeleton::mat4_identity);
+                    for &idx in chain.iter().rev() {
+                        if let Some(n) = doc.nodes.get(idx) {
+                            acc = crate::skeleton::mat4_mul(&acc, &node_local_mat4(n));
+                        }
+                        world_cache.insert(idx, acc);
+                    }
+                    acc
+                };
+
+                let mut ibms: Option<Vec<[f32; 16]>> = None;
+                if let Some(ibm_acc_idx) = skin.inverse_bind_matrices {
+                    let acc = doc.accessors.get(ibm_acc_idx).ok_or("Skin IBM accessor OOB")?;
+                    if acc.component_type != 5126 || acc.acc_type != "MAT4" {
+                        return Err(format!(
+                            "Unsupported Skin IBM accessor type {}/{}",
+                            acc.component_type, acc.acc_type
+                        ));
+                    }
+                    if let Some(bv_idx) = acc.buffer_view {
+                        let (bv, bytes) = read_bv_slice(bv_idx, acc.byte_offset)?;
+                        let stride = bv.byte_stride.unwrap_or(64);
+                        if stride < 64 {
+                            return Err("Invalid byteStride for Skin IBM MAT4".to_string());
+                        }
+                        check_strided(acc.count, 64, stride, bytes.len())?;
+                        let mut mats = Vec::with_capacity(acc.count);
+                        for k in 0..acc.count {
+                            let o = k * stride;
+                            let mut m = [0.0f32; 16];
+                            for j in 0..16 {
+                                m[j] = f32::from_le_bytes(
+                                    bytes[o + j * 4..o + j * 4 + 4].try_into().unwrap(),
+                                );
+                            }
+                            mats.push(m);
+                        }
+                        ibms = Some(mats);
+                    }
+                }
+
+                for (ji, &ni) in skin.joints.iter().enumerate() {
+                    let name = doc
+                        .nodes
+                        .get(ni)
+                        .and_then(|n| n.name.clone())
+                        .unwrap_or_default();
+                    let mut ancestor_names = Vec::new();
+                    let mut cur = parent_of.get(&ni).copied();
+                    let mut depth = 0usize;
+                    while let Some(pi) = cur {
+                        if depth > doc.nodes.len() {
+                            break;
+                        }
+                        if let Some(pname) = doc.nodes.get(pi).and_then(|n| n.name.clone()) {
+                            if !pname.is_empty() {
+                                ancestor_names.push(pname);
+                            }
+                        }
+                        cur = parent_of.get(&pi).copied();
+                        depth += 1;
+                    }
+                    let rest_world_matrix = node_world(ni);
+                    let inverse_bind_matrix = ibms.as_ref().and_then(|m| m.get(ji).copied());
+                    skin_joints.push(GlbSkinJoint {
+                        name,
+                        ancestor_names,
+                        inverse_bind_matrix,
+                        rest_world_matrix,
+                    });
+                }
+            }
+        }
+
+        let has_normals = prim.attributes.contains_key("NORMAL");
+        let has_tangents = prim.attributes.contains_key("TANGENT");
         let parts = prim
             .name
             .as_ref()
             .and_then(|n| serde_json::from_str::<Vec<GlbMeshPart>>(n).ok())
             .unwrap_or_default();
+        let att_meta = doc.extras.as_ref().and_then(|e| e.oasis_attachment.as_ref());
+        let attach_socket = att_meta
+            .and_then(|m| m.attach_socket.as_deref())
+            .or_else(|| doc.extras.as_ref().and_then(|e| e.attach_socket.as_deref()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let physics_mode = att_meta
+            .and_then(|m| m.physics_mode.as_deref())
+            .or_else(|| doc.extras.as_ref().and_then(|e| e.physics_mode.as_deref()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let prim_mat = prim
+            .material
+            .and_then(|mi| doc.materials.get(mi))
+            .or_else(|| doc.materials.first());
+        let use_skin_pigment = att_meta
+            .and_then(|m| m.use_skin_pigment)
+            .or_else(|| doc.extras.as_ref().and_then(|e| e.use_skin_pigment))
+            .or_else(|| mesh.extras.as_ref().and_then(|e| e.use_skin_pigment))
+            .or_else(|| prim_mat.and_then(|m| m.extras.as_ref()).and_then(|e| e.use_skin_pigment));
+        let pbr = prim_mat.and_then(|m| m.pbr_metallic_roughness.as_ref());
+        let base_color_factor = pbr.and_then(|p| p.base_color_factor);
+        let metallic_factor = pbr.and_then(|p| p.metallic_factor);
+        let roughness_factor = pbr.and_then(|p| p.roughness_factor);
+        let cloth_sim = doc
+            .extras
+            .as_ref()
+            .and_then(|e| e.cloth_sim.clone())
+            .or_else(|| att_meta.and_then(|m| m.cloth_sim.clone()));
+        let cloth_pin_mask = doc
+            .extras
+            .as_ref()
+            .and_then(|e| e.cloth_pin_mask_b64.as_deref())
+            .and_then(|b64| decode_lsb_bitset_b64(b64, vertices.len()));
+        let local_skeleton = if attach_socket.is_some() && !skin_joints.is_empty() {
+            crate::skeleton::SkeletonDef::from_glb_bytes(bytes)
+                .ok()
+                .and_then(|d| crate::skeleton::CompiledSkeleton::from_def(&d).ok())
+        } else {
+            None
+        };
         let mut out = Self {
             vertices,
             indices,
             morph_targets,
             parts,
+            skin_joints,
+            skin_remapped: false,
+            attach_socket,
+            physics_mode,
+            use_skin_pigment,
+            base_color_factor,
+            metallic_factor,
+            roughness_factor,
+            cloth_sim,
+            cloth_pin_mask,
+            local_skeleton,
         };
-        if needs_frame {
+        if !has_normals {
             out.compute_smooth_normals_and_tangents();
+        } else if !has_tangents {
+            out.compute_tangents_preserving_normals();
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skeleton::{mat4_from_quat_pos, mat4_inverse, quat_from_axis_angle, BoneDef, CompiledSkeleton, SkeletonDef};
+
+    #[test]
+    fn remaps_out_of_order_skin_joints_and_merges_leaf_weights() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.9, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.4, 0.0] },
+                BoneDef { name: "Hand.L".into(), parent: Some("Chest".into()), rest_pos: [0.6, 0.1, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        // Build a synthetic GLB with out-of-order joints ["Hand.L", "index_01_l", "Chest", "Pelvis"]
+        // where index_01_l is a child of Hand.L and has a +0.1 X bind offset baked into IBM.
+        let mut bin = Vec::new();
+        let verts = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let mut pos_flat = Vec::new();
+        for v in &verts {
+            pos_flat.extend_from_slice(v);
+        }
+        let (po, pl) = push_f32_slice(&mut bin, &pos_flat);
+        // Vertex 0: 0.4 on old joint 0 (Hand.L) + 0.6 on old joint 1 (index_01_l -> collapses to Hand.L)
+        // Vertex 1: 1.0 on old joint 2 (Chest)
+        // Vertex 2: 0.5 on old joint 3 (Pelvis) + 0.5 on old joint 2 (Chest)
+        let joints_flat: Vec<u16> = vec![
+            0, 1, 0, 0,
+            2, 0, 0, 0,
+            3, 2, 0, 0,
+        ];
+        let (jo, jl) = push_u16_slice(&mut bin, &joints_flat);
+        let weights_flat: Vec<f32> = vec![
+            0.4, 0.6, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0,
+            0.5, 0.5, 0.0, 0.0,
+        ];
+        let (wo, wl) = push_f32_slice(&mut bin, &weights_flat);
+        let (io, il) = push_u16_slice(&mut bin, &[0, 1, 2]);
+
+        // IBMs: rest_world * IBM = Identity for joints 0,2,3; for joint 1 (index_01_l) shift X by +0.1
+        let rw_hand = [0.6f32, 1.4, 0.0];
+        let rw_leaf = [0.7f32, 1.4, 0.0];
+        let rw_chest = [0.0f32, 1.3, 0.0];
+        let rw_pelvis = [0.0f32, 0.9, 0.0];
+        let ibm_hand = crate::skeleton::mat4_translation([-rw_hand[0], -rw_hand[1], -rw_hand[2]]);
+        let ibm_leaf = crate::skeleton::mat4_translation([-rw_leaf[0] + 0.1, -rw_leaf[1], -rw_leaf[2]]);
+        let ibm_chest = crate::skeleton::mat4_translation([-rw_chest[0], -rw_chest[1], -rw_chest[2]]);
+        let ibm_pelvis = crate::skeleton::mat4_translation([-rw_pelvis[0], -rw_pelvis[1], -rw_pelvis[2]]);
+        let mut ibm_flat = Vec::new();
+        for m in [ibm_hand, ibm_leaf, ibm_chest, ibm_pelvis] {
+            ibm_flat.extend_from_slice(&m);
+        }
+        let (ibmo, ibml) = push_f32_slice(&mut bin, &ibm_flat);
+
+        let mut attributes = BTreeMap::new();
+        attributes.insert("POSITION".to_string(), 1);
+        attributes.insert("JOINTS_0".to_string(), 2);
+        attributes.insert("WEIGHTS_0".to_string(), 3);
+
+        let doc = GltfDoc {
+            asset: GltfAsset { version: "2.0".into(), generator: None },
+            scene: 0,
+            scenes: vec![GltfScene { nodes: vec![0, 1] }],
+            nodes: vec![
+                GltfNode { mesh: Some(0), skin: Some(0), ..Default::default() },
+                GltfNode { name: Some("Pelvis".into()), children: vec![2], translation: Some(rw_pelvis), ..Default::default() },
+                GltfNode { name: Some("Chest".into()), children: vec![3], translation: Some([0.0, 0.4, 0.0]), ..Default::default() },
+                GltfNode { name: Some("Hand.L".into()), children: vec![4], translation: Some([0.6, 0.1, 0.0]), ..Default::default() },
+                GltfNode { name: Some("index_01_l".into()), translation: Some([0.1, 0.0, 0.0]), ..Default::default() },
+            ],
+            meshes: vec![GltfMesh {
+                primitives: vec![GltfPrimitive { attributes, indices: 0, material: Some(0), targets: Vec::new(), name: None }],
+                extras: None,
+            }],
+            materials: vec![GltfMaterial {
+                name: Some("Mat_Wing".into()),
+                pbr_metallic_roughness: Some(GltfPbrMetallicRoughness {
+                    base_color_factor: Some([1.0, 0.9, 0.8, 1.0]),
+                    metallic_factor: Some(0.15),
+                    roughness_factor: Some(0.42),
+                }),
+                extras: Some(GltfMaterialExtras { use_skin_pigment: Some(true) }),
+            }],
+            skins: vec![GltfSkin {
+                name: Some("Armature".into()),
+                joints: vec![3, 4, 2, 1],
+                inverse_bind_matrices: Some(4),
+                skeleton: Some(1),
+            }],
+            buffers: vec![GltfBuffer { byte_length: bin.len() }],
+            buffer_views: vec![
+                GltfBufferView { buffer: 0, byte_offset: io, byte_length: il, target: Some(34963), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: po, byte_length: pl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: jo, byte_length: jl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: wo, byte_length: wl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: ibmo, byte_length: ibml, target: None, byte_stride: None },
+            ],
+            accessors: vec![
+                GltfAccessor { buffer_view: Some(0), byte_offset: 0, component_type: 5123, count: 3, acc_type: "SCALAR".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(1), byte_offset: 0, component_type: 5126, count: 3, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(2), byte_offset: 0, component_type: 5123, count: 3, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(3), byte_offset: 0, component_type: 5126, count: 3, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(4), byte_offset: 0, component_type: 5126, count: 4, acc_type: "MAT4".into(), min: None, max: None, sparse: None },
+            ],
+            extras: None,
+        };
+        let mut jb = serde_json::to_vec(&doc).unwrap();
+        while jb.len() % 4 != 0 { jb.push(0x20); }
+        let total = 12 + 8 + jb.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&GLB_VERSION.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&jb);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let mesh = GlbMesh::from_glb_bytes_for_skeleton(&glb, &skel).unwrap();
+        assert!(mesh.skin_remapped);
+        // Vertex 0 collapsed Hand.L (idx 3) + index_01_l -> Hand.L (idx 3) with weight 1.0, and IBM shifted X by 0.6 * 0.1 = 0.06
+        assert_eq!(mesh.vertices[0].joints[0], 3);
+        assert!((mesh.vertices[0].weights[0] - 1.0).abs() < 1e-5);
+        assert!((mesh.vertices[0].pos[0] - 0.06).abs() < 1e-4, "pos0.x={}", mesh.vertices[0].pos[0]);
+        // Vertex 1: Chest -> idx 2
+        assert_eq!(mesh.vertices[1].joints[0], 2);
+        assert!((mesh.vertices[1].weights[0] - 1.0).abs() < 1e-5);
+        // Vertex 2: Pelvis (1) + Chest (2)
+        let jset = [mesh.vertices[2].joints[0], mesh.vertices[2].joints[1]];
+        assert!(jset.contains(&1) && jset.contains(&2));
+        let wsum: f32 = mesh.vertices[2].weights.iter().sum();
+        assert!((wsum - 1.0).abs() < 1e-5);
+
+        let _ = (mat4_from_quat_pos, mat4_inverse, quat_from_axis_angle);
+    }
+
+    #[test]
+    fn evaluate_morph_weights_applies_normal_deltas_and_recomputes_when_absent() {
+        let base_verts = vec![
+            GlbVertex { pos: [0.0, 0.0, 0.0], norm: [0.0, 1.0, 0.0], ..Default::default() },
+            GlbVertex { pos: [1.0, 0.0, 0.0], norm: [0.0, 1.0, 0.0], ..Default::default() },
+            GlbVertex { pos: [0.0, 0.0, -1.0], norm: [0.0, 1.0, 0.0], ..Default::default() },
+        ];
+        // Case 1: POSITION-only morph tilts vertex 2 upward (+Y) -> recomputed normal must tilt toward -Z
+        let mesh_pos_only = GlbMesh {
+            vertices: base_verts.clone(),
+            indices: vec![0, 1, 2],
+            morph_targets: vec![MorphTarget {
+                name: "muscular".into(),
+                pos_deltas: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                norm_deltas: None,
+            }],
+            parts: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        let mut weights = BTreeMap::new();
+        weights.insert("muscular".to_string(), 1.0);
+        let morphed = mesh_pos_only.evaluate_morph_weights(&weights);
+        let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((morphed[0].norm[1] - inv_sqrt2).abs() < 1e-4, "norm={:?}", morphed[0].norm);
+        assert!((morphed[0].norm[2] - inv_sqrt2).abs() < 1e-4 || (morphed[0].norm[2] + inv_sqrt2).abs() < 1e-4);
+
+        // Case 2: Explicit NORMAL deltas are blended and normalized
+        let mesh_with_norm = GlbMesh {
+            vertices: base_verts,
+            indices: vec![0, 1, 2],
+            morph_targets: vec![MorphTarget {
+                name: "slim".into(),
+                pos_deltas: vec![[0.0, 0.0, 0.0]; 3],
+                norm_deltas: Some(vec![[1.0, 0.0, 0.0]; 3]),
+            }],
+            parts: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        let mut w2 = BTreeMap::new();
+        w2.insert("slim".to_string(), 1.0);
+        let morphed2 = mesh_with_norm.evaluate_morph_weights(&w2);
+        assert!((morphed2[0].norm[0] - inv_sqrt2).abs() < 1e-4);
+        assert!((morphed2[0].norm[1] - inv_sqrt2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn compute_smooth_normals_and_tangents_ignores_degenerate_uv_slivers() {
+        // Two clean unit quads' tris aligned along +X/+Z with +X tangent, plus one near-degenerate UV sliver pointing -Y.
+        let mut mesh = GlbMesh {
+            vertices: vec![
+                GlbVertex { pos: [0.0, 0.0, 0.0], uv: [0.0, 0.0], ..Default::default() },
+                GlbVertex { pos: [1.0, 0.0, 0.0], uv: [1.0, 0.0], ..Default::default() },
+                GlbVertex { pos: [0.0, 0.0, -1.0], uv: [0.0, 1.0], ..Default::default() },
+                // Sliver neighbor sharing vertex 0 with tiny reversed UV det (~2e-7)
+                GlbVertex { pos: [0.0, 0.01, 0.0], uv: [0.0, 0.0001], ..Default::default() },
+                GlbVertex { pos: [0.0, -0.01, 0.002], uv: [-0.002, 0.0], ..Default::default() },
+            ],
+            indices: vec![0, 1, 2, 0, 3, 4],
+            morph_targets: Vec::new(),
+            parts: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        mesh.compute_smooth_normals_and_tangents();
+        for v in &mesh.vertices {
+            let tlen = (v.tangent[0] * v.tangent[0] + v.tangent[1] * v.tangent[1] + v.tangent[2] * v.tangent[2]).sqrt();
+            assert!(tlen.is_finite() && (tlen - 1.0).abs() < 1e-4, "non-unit tangent: {:?}", v.tangent);
+        }
+        // Vertex 0 must keep its tangent dominated by the clean large triangle (+X), NOT overwhelmed by 1/det sliver.
+        assert!(mesh.vertices[0].tangent[0] > 0.95, "v0 tangent={:?}", mesh.vertices[0].tangent);
+    }
+
+    #[test]
+    fn evaluate_morph_weights_blends_gender_conditioned_macros_with_fallback() {
+        let base_verts = vec![
+            GlbVertex { pos: [0.0, 0.0, 0.0], norm: [0.0, 1.0, 0.0], ..Default::default() },
+            GlbVertex { pos: [1.0, 0.0, 0.0], norm: [0.0, 1.0, 0.0], ..Default::default() },
+            GlbVertex { pos: [0.0, 0.0, -1.0], norm: [0.0, 1.0, 0.0], ..Default::default() },
+        ];
+        // Mesh with gender-conditioned female_muscular target
+        let mesh = GlbMesh {
+            vertices: base_verts.clone(),
+            indices: vec![0, 1, 2],
+            morph_targets: vec![
+                MorphTarget { name: "female".into(), pos_deltas: vec![[0.0, 1.0, 0.0]; 3], norm_deltas: None },
+                MorphTarget { name: "muscular".into(), pos_deltas: vec![[2.0, 0.0, 0.0]; 3], norm_deltas: None },
+                MorphTarget { name: "female_muscular".into(), pos_deltas: vec![[0.0, 0.0, 4.0]; 3], norm_deltas: None },
+            ],
+            parts: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        // Male (female=0, muscular=1) -> +2.0 X only
+        let w_m = BTreeMap::from([("muscular".to_string(), 1.0)]);
+        let vm = mesh.evaluate_morph_weights(&w_m);
+        assert!((vm[0].pos[0] - 2.0).abs() < 1e-5 && vm[0].pos[2].abs() < 1e-5);
+
+        // Female (female=1, muscular=1) -> +1.0 Y (female) + 4.0 Z (female_muscular), 0.0 X (no male muscular bleed!)
+        let w_f = BTreeMap::from([("female".to_string(), 1.0), ("muscular".to_string(), 1.0)]);
+        let vf = mesh.evaluate_morph_weights(&w_f);
+        assert!(vf[0].pos[0].abs() < 1e-5 && (vf[0].pos[1] - 1.0).abs() < 1e-5 && (vf[0].pos[2] - 4.0).abs() < 1e-5);
+
+        // Blend (female=0.5, muscular=1) -> +1.0 X, +0.5 Y, +2.0 Z
+        let w_mid = BTreeMap::from([("female".to_string(), 0.5), ("muscular".to_string(), 1.0)]);
+        let vmid = mesh.evaluate_morph_weights(&w_mid);
+        assert!((vmid[0].pos[0] - 1.0).abs() < 1e-5 && (vmid[0].pos[1] - 0.5).abs() < 1e-5 && (vmid[0].pos[2] - 2.0).abs() < 1e-5);
+
+        // Legacy fallback when female_muscular is absent -> full muscular (+2.0 X) even when female=1.0
+        let legacy = GlbMesh {
+            vertices: base_verts,
+            indices: vec![0, 1, 2],
+            morph_targets: vec![
+                MorphTarget { name: "female".into(), pos_deltas: vec![[0.0, 1.0, 0.0]; 3], norm_deltas: None },
+                MorphTarget { name: "muscular".into(), pos_deltas: vec![[2.0, 0.0, 0.0]; 3], norm_deltas: None },
+            ],
+            parts: Vec::new(),
+            skin_joints: Vec::new(),
+            skin_remapped: false,
+            attach_socket: None,
+            physics_mode: None,
+            use_skin_pigment: None,
+            base_color_factor: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            cloth_sim: None,
+            cloth_pin_mask: None,
+            local_skeleton: None,
+        };
+        let vl = legacy.evaluate_morph_weights(&w_f);
+        assert!((vl[0].pos[0] - 2.0).abs() < 1e-5 && (vl[0].pos[1] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn split_collar_seam_preserves_zero_pos_and_sub_quarter_deg_normal_across_morphs() {
+        // Synthetic 8-segment welded vertical cylinder split at collar ring y=1.50 into body (y=1.2..1.5) & head (y=1.5..1.8)
+        let n_seg = 8usize;
+        let mut make_ring = |y: f32, r: f32| -> Vec<[f32; 3]> {
+            (0..n_seg)
+                .map(|k| {
+                    let a = std::f32::consts::TAU * (k as f32) / (n_seg as f32);
+                    [r * a.cos(), y, r * a.sin()]
+                })
+                .collect()
+        };
+        let b_bot = make_ring(1.20, 0.12);
+        let seam = make_ring(1.50, 0.08);
+        let h_top = make_ring(1.80, 0.09);
+
+        // Unified welded normals on Basis (radial + slight slope matching combined cylinder)
+        let mut u_pos = Vec::new();
+        u_pos.extend_from_slice(&b_bot);
+        u_pos.extend_from_slice(&seam);
+        u_pos.extend_from_slice(&h_top);
+        let mut u_idx = Vec::new();
+        for k in 0..n_seg {
+            let kn = (k + 1) % n_seg;
+            u_idx.extend_from_slice(&[k as u32, kn as u32, (n_seg + kn) as u32, k as u32, (n_seg + kn) as u32, (n_seg + k) as u32]);
+            u_idx.extend_from_slice(&[(n_seg + k) as u32, (n_seg + kn) as u32, (2 * n_seg + kn) as u32, (n_seg + k) as u32, (2 * n_seg + kn) as u32, (2 * n_seg + k) as u32]);
+        }
+        let compute_norms = |pts: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            let mut acc = vec![[0.0f32; 3]; pts.len()];
+            for tri in u_idx.chunks_exact(3) {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                let e1 = [pts[i1][0] - pts[i0][0], pts[i1][1] - pts[i0][1], pts[i1][2] - pts[i0][2]];
+                let e2 = [pts[i2][0] - pts[i0][0], pts[i2][1] - pts[i0][1], pts[i2][2] - pts[i0][2]];
+                let fn_ = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                for &idx in &[i0, i1, i2] {
+                    acc[idx][0] += fn_[0]; acc[idx][1] += fn_[1]; acc[idx][2] += fn_[2];
+                }
+            }
+            acc.into_iter().map(|n| {
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+                [n[0] / l, n[1] / l, n[2] / l]
+            }).collect()
+        };
+        let n_basis = compute_norms(&u_pos);
+
+        // Build morph targets: female shifts seam; muscular/large/female_muscular/female_large lock seam to 0 delta
+        let morph_defs: Vec<(&str, Vec<[f32; 3]>)> = vec![
+            ("female", u_pos.iter().enumerate().map(|(i, p)| if i < n_seg { [p[0]*0.9, p[1], p[2]*0.9] } else if i < 2*n_seg { [p[0]*0.92, p[1]-0.01, p[2]*0.92] } else { [p[0]*0.94, p[1]-0.01, p[2]*0.94] }).collect()),
+            ("muscular", u_pos.iter().enumerate().map(|(i, p)| if i < n_seg { [p[0]*1.25, p[1], p[2]*1.25] } else { *p }).collect()),
+            ("large", u_pos.iter().enumerate().map(|(i, p)| if i < n_seg { [p[0]*1.32, p[1], p[2]*1.32] } else { *p }).collect()),
+            ("female_muscular", u_pos.iter().enumerate().map(|(i, p)| if i < n_seg { [p[0]*1.15, p[1], p[2]*1.15] } else { *p }).collect()),
+            ("female_large", u_pos.iter().enumerate().map(|(i, p)| if i < n_seg { [p[0]*1.22, p[1], p[2]*1.22] } else { *p }).collect()),
+        ];
+
+        let mut b_verts: Vec<GlbVertex> = (0..2*n_seg).map(|i| GlbVertex { pos: u_pos[i], norm: n_basis[i], ..Default::default() }).collect();
+        let mut h_verts: Vec<GlbVertex> = (n_seg..3*n_seg).map(|i| GlbVertex { pos: u_pos[i], norm: n_basis[i], ..Default::default() }).collect();
+        let mut b_idx = Vec::new();
+        let mut h_idx = Vec::new();
+        for k in 0..n_seg {
+            let kn = (k + 1) % n_seg;
+            b_idx.extend_from_slice(&[k as u32, kn as u32, (n_seg + kn) as u32, k as u32, (n_seg + kn) as u32, (n_seg + k) as u32]);
+            h_idx.extend_from_slice(&[k as u32, kn as u32, (n_seg + kn) as u32, k as u32, (n_seg + kn) as u32, (n_seg + k) as u32]);
+        }
+        let mut b_targets = Vec::new();
+        let mut h_targets = Vec::new();
+        for (mname, mpos) in &morph_defs {
+            let mn = compute_norms(mpos);
+            let dp: Vec<[f32; 3]> = mpos.iter().zip(u_pos.iter()).map(|(a, b)| [a[0]-b[0], a[1]-b[1], a[2]-b[2]]).collect();
+            let dn: Vec<[f32; 3]> = mn.iter().zip(n_basis.iter()).map(|(a, b)| [a[0]-b[0], a[1]-b[1], a[2]-b[2]]).collect();
+            b_targets.push(MorphTarget { name: (*mname).into(), pos_deltas: dp[0..2*n_seg].to_vec(), norm_deltas: Some(dn[0..2*n_seg].to_vec()) });
+            h_targets.push(MorphTarget { name: (*mname).into(), pos_deltas: dp[n_seg..3*n_seg].to_vec(), norm_deltas: Some(dn[n_seg..3*n_seg].to_vec()) });
+        }
+        for v in &mut b_verts { v.uv = [v.pos[0] + 0.5, v.pos[1]]; }
+        for v in &mut h_verts { v.uv = [v.pos[0] + 0.5, v.pos[1]]; }
+
+        let body_rt = GlbMesh::from_glb_bytes(&GlbMesh { vertices: b_verts, indices: b_idx, morph_targets: b_targets, parts: vec![], skin_joints: vec![], skin_remapped: false, attach_socket: None, physics_mode: None, use_skin_pigment: None, base_color_factor: None, metallic_factor: None, roughness_factor: None, cloth_sim: None, cloth_pin_mask: None, local_skeleton: None }.to_glb_bytes()).unwrap();
+        let head_rt = GlbMesh::from_glb_bytes(&GlbMesh { vertices: h_verts, indices: h_idx, morph_targets: h_targets, parts: vec![], skin_joints: vec![], skin_remapped: false, attach_socket: None, physics_mode: None, use_skin_pigment: None, base_color_factor: None, metallic_factor: None, roughness_factor: None, cloth_sim: None, cloth_pin_mask: None, local_skeleton: None }.to_glb_bytes()).unwrap();
+
+        let states: Vec<(&str, BTreeMap<String, f32>)> = vec![
+            ("Basis", BTreeMap::new()),
+            ("female", BTreeMap::from([("female".into(), 1.0)])),
+            ("muscular", BTreeMap::from([("muscular".into(), 1.0)])),
+            ("large", BTreeMap::from([("large".into(), 1.0)])),
+            ("female+muscular", BTreeMap::from([("female".into(), 1.0), ("muscular".into(), 1.0)])),
+            ("female+large", BTreeMap::from([("female".into(), 1.0), ("large".into(), 1.0)])),
+        ];
+        for (sname, w) in states {
+            let bv = body_rt.evaluate_morph_weights(&w);
+            let hv = head_rt.evaluate_morph_weights(&w);
+            for k in 0..n_seg {
+                let bp = bv[n_seg + k].pos;
+                let hp = hv[k].pos;
+                let pos_err = ((bp[0]-hp[0]).powi(2) + (bp[1]-hp[1]).powi(2) + (bp[2]-hp[2]).powi(2)).sqrt();
+                assert!(pos_err < 1e-6, "{sname} seam vert {k} pos_err={pos_err}");
+                let bn = bv[n_seg + k].norm;
+                let hn = hv[k].norm;
+                let dot = (bn[0]*hn[0] + bn[1]*hn[1] + bn[2]*hn[2]).clamp(-1.0, 1.0);
+                let ang_deg = dot.acos().to_degrees();
+                assert!(ang_deg < 0.25, "{sname} seam vert {k} normal_angle_err={ang_deg:.4} deg");
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_local_sub_rig_on_socket_attachment() {
+        let actor_skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Root".into()), rest_pos: [0.0, 1.2, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let mut bin = Vec::new();
+        let (po, pl) = push_f32_slice(&mut bin, &[0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.2, 0.0]);
+        let (jo, jl) = push_u16_slice(&mut bin, &[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+        let (wo, wl) = push_f32_slice(&mut bin, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let (io, il) = push_u16_slice(&mut bin, &[0, 1, 2]);
+        let mut ibm_flat = Vec::new();
+        for wp in [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.25, 0.0, 0.0]] {
+            ibm_flat.extend_from_slice(&crate::skeleton::mat4_translation([-wp[0], -wp[1], -wp[2]]));
+        }
+        let (ibmo, ibml) = push_f32_slice(&mut bin, &ibm_flat);
+        let mut attributes = BTreeMap::new();
+        attributes.insert("POSITION".to_string(), 1);
+        attributes.insert("JOINTS_0".to_string(), 2);
+        attributes.insert("WEIGHTS_0".to_string(), 3);
+        let doc = GltfDoc {
+            asset: GltfAsset { version: "2.0".into(), generator: None },
+            scene: 0,
+            scenes: vec![GltfScene { nodes: vec![0, 1] }],
+            nodes: vec![
+                GltfNode { mesh: Some(0), skin: Some(0), ..Default::default() },
+                GltfNode { name: Some("WingMount".into()), children: vec![2], translation: Some([0.0, 0.0, 0.0]), ..Default::default() },
+                GltfNode { name: Some("WingRoot.L".into()), children: vec![3], translation: Some([0.1, 0.0, 0.0]), ..Default::default() },
+                GltfNode { name: Some("WingTip.L".into()), translation: Some([0.15, 0.0, 0.0]), ..Default::default() },
+            ],
+            meshes: vec![GltfMesh {
+                primitives: vec![GltfPrimitive { attributes, indices: 0, material: Some(0), targets: Vec::new(), name: None }],
+                extras: None,
+            }],
+            materials: vec![GltfMaterial {
+                name: Some("Mat_Wing".into()),
+                pbr_metallic_roughness: Some(GltfPbrMetallicRoughness {
+                    base_color_factor: Some([1.0, 0.9, 0.8, 1.0]),
+                    metallic_factor: Some(0.15),
+                    roughness_factor: Some(0.42),
+                }),
+                extras: Some(GltfMaterialExtras { use_skin_pigment: Some(true) }),
+            }],
+            skins: vec![GltfSkin {
+                name: Some("WingRig".into()),
+                joints: vec![1, 2, 3],
+                inverse_bind_matrices: Some(4),
+                skeleton: Some(1),
+            }],
+            buffers: vec![GltfBuffer { byte_length: bin.len() }],
+            buffer_views: vec![
+                GltfBufferView { buffer: 0, byte_offset: io, byte_length: il, target: Some(34963), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: po, byte_length: pl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: jo, byte_length: jl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: wo, byte_length: wl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: ibmo, byte_length: ibml, target: None, byte_stride: None },
+            ],
+            accessors: vec![
+                GltfAccessor { buffer_view: Some(0), byte_offset: 0, component_type: 5123, count: 3, acc_type: "SCALAR".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(1), byte_offset: 0, component_type: 5126, count: 3, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(2), byte_offset: 0, component_type: 5123, count: 3, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(3), byte_offset: 0, component_type: 5126, count: 3, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(4), byte_offset: 0, component_type: 5126, count: 3, acc_type: "MAT4".into(), min: None, max: None, sparse: None },
+            ],
+            extras: Some(GltfDocExtras {
+                oasis_attachment: Some(GltfAttachmentMeta {
+                    attach_socket: Some("back_mount".into()),
+                    physics_mode: Some("wings".into()),
+                    use_skin_pigment: Some(true),
+                    cloth_sim: None,
+                }),
+                ..Default::default()
+            }),
+        };
+        let mut jb = serde_json::to_vec(&doc).unwrap();
+        while jb.len() % 4 != 0 { jb.push(0x20); }
+        let total = 12 + 8 + jb.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&GLB_VERSION.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&jb);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let att = GlbMesh::from_glb_bytes_for_skeleton(&glb, &actor_skel).unwrap();
+        assert_eq!(att.attach_socket.as_deref(), Some("back_mount"));
+        assert_eq!(att.physics_mode.as_deref(), Some("wings"));
+        assert_eq!(att.use_skin_pigment, Some(true));
+        assert_eq!(att.base_color_factor, Some([1.0, 0.9, 0.8, 1.0]));
+        assert_eq!(att.metallic_factor, Some(0.15));
+        assert_eq!(att.roughness_factor, Some(0.42));
+        let lskel = att.local_skeleton.as_ref().expect("local_skeleton present");
+        assert_eq!(lskel.names, vec!["WingMount", "WingRoot.L", "WingTip.L"]);
+        assert_eq!(att.vertices[0].joints[0], 0);
+        assert_eq!(att.vertices[1].joints[0], 1);
+        assert_eq!(att.vertices[2].joints[0], 2);
+    }
+
+    #[test]
+    fn skinned_glb_from_bytes_deforms_hand_vertices_under_animation() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef {
+                    name: "Root".into(),
+                    parent: None,
+                    rest_pos: [0.0, 0.0, 0.0],
+                },
+                BoneDef {
+                    name: "UpperArm.L".into(),
+                    parent: Some("Root".into()),
+                    rest_pos: [0.2, 1.4, 0.0],
+                },
+                BoneDef {
+                    name: "Hand.L".into(),
+                    parent: Some("UpperArm.L".into()),
+                    rest_pos: [0.5, 0.0, 0.0],
+                },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let mut bin = Vec::new();
+        // Hand-weighted vertex sits out along +X in T-pose at [0.7, 1.4, 0.0]
+        let (po, pl) = push_f32_slice(&mut bin, &[0.0, 0.0, 0.0, 0.2, 1.4, 0.0, 0.7, 1.4, 0.0]);
+        let (jo, jl) = push_u16_slice(&mut bin, &[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+        let (wo, wl) = push_f32_slice(&mut bin, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let (io, il) = push_u16_slice(&mut bin, &[0, 1, 2]);
+        let mut ibm_flat = Vec::new();
+        for wp in [[0.0, 0.0, 0.0], [0.2, 1.4, 0.0], [0.7, 1.4, 0.0]] {
+            ibm_flat.extend_from_slice(&crate::skeleton::mat4_translation([-wp[0], -wp[1], -wp[2]]));
+        }
+        let (ibmo, ibml) = push_f32_slice(&mut bin, &ibm_flat);
+        let mut attributes = BTreeMap::new();
+        attributes.insert("POSITION".to_string(), 1);
+        attributes.insert("JOINTS_0".to_string(), 2);
+        attributes.insert("WEIGHTS_0".to_string(), 3);
+        let doc = GltfDoc {
+            asset: GltfAsset { version: "2.0".into(), generator: None },
+            scene: 0,
+            scenes: vec![GltfScene { nodes: vec![0, 1] }],
+            nodes: vec![
+                GltfNode { mesh: Some(0), skin: Some(0), ..Default::default() },
+                GltfNode { name: Some("Root".into()), children: vec![2], translation: Some([0.0, 0.0, 0.0]), ..Default::default() },
+                GltfNode { name: Some("UpperArm.L".into()), children: vec![3], translation: Some([0.2, 1.4, 0.0]), ..Default::default() },
+                GltfNode { name: Some("Hand.L".into()), translation: Some([0.5, 0.0, 0.0]), ..Default::default() },
+            ],
+            meshes: vec![GltfMesh {
+                primitives: vec![GltfPrimitive { attributes, indices: 0, material: Some(0), targets: Vec::new(), name: None }],
+                extras: None,
+            }],
+            materials: vec![GltfMaterial {
+                name: Some("Mat_Wing".into()),
+                pbr_metallic_roughness: Some(GltfPbrMetallicRoughness {
+                    base_color_factor: Some([1.0, 0.9, 0.8, 1.0]),
+                    metallic_factor: Some(0.15),
+                    roughness_factor: Some(0.42),
+                }),
+                extras: Some(GltfMaterialExtras { use_skin_pigment: Some(true) }),
+            }],
+            skins: vec![GltfSkin {
+                name: Some("ArmRig".into()),
+                joints: vec![1, 2, 3],
+                inverse_bind_matrices: Some(4),
+                skeleton: Some(1),
+            }],
+            buffers: vec![GltfBuffer { byte_length: bin.len() }],
+            buffer_views: vec![
+                GltfBufferView { buffer: 0, byte_offset: io, byte_length: il, target: Some(34963), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: po, byte_length: pl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: jo, byte_length: jl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: wo, byte_length: wl, target: Some(34962), byte_stride: None },
+                GltfBufferView { buffer: 0, byte_offset: ibmo, byte_length: ibml, target: None, byte_stride: None },
+            ],
+            accessors: vec![
+                GltfAccessor { buffer_view: Some(0), byte_offset: 0, component_type: 5123, count: 3, acc_type: "SCALAR".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(1), byte_offset: 0, component_type: 5126, count: 3, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(2), byte_offset: 0, component_type: 5123, count: 3, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(3), byte_offset: 0, component_type: 5126, count: 3, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                GltfAccessor { buffer_view: Some(4), byte_offset: 0, component_type: 5126, count: 3, acc_type: "MAT4".into(), min: None, max: None, sparse: None },
+            ],
+            extras: None,
+        };
+        let mut jb = serde_json::to_vec(&doc).unwrap();
+        while jb.len() % 4 != 0 { jb.push(0x20); }
+        let total = 12 + 8 + jb.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&GLB_VERSION.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&jb);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let mesh = GlbMesh::from_glb_bytes_for_skeleton(&glb, &skel).unwrap();
+        assert!(!mesh.skin_joints.is_empty() && mesh.skin_remapped);
+        assert!(mesh.vertices[2].weights[0] > 0.99);
+
+        let mut tracks = BTreeMap::new();
+        tracks.insert(
+            "UpperArm.L".to_string(),
+            vec![
+                crate::skeleton::BoneKeyframe {
+                    time_s: 0.0,
+                    rot_deg: [0.0, 0.0, -70.0],
+                    rot_quat: None,
+                    pos_offset: [0.0; 3],
+                },
+                crate::skeleton::BoneKeyframe {
+                    time_s: 1.0,
+                    rot_deg: [0.0, 0.0, -70.0],
+                    rot_quat: None,
+                    pos_offset: [0.0; 3],
+                },
+            ],
+        );
+        let clip = crate::skeleton::AnimationClip {
+            schema_version: 1,
+            name: "lower_arm".into(),
+            duration_s: 1.0,
+            looping: true,
+            tracks,
+        };
+        let pal = skel.evaluate_palette(Some(&clip), 0.5);
+        let m = pal[mesh.vertices[2].joints[0] as usize];
+        let p = mesh.vertices[2].pos;
+        let q = [
+            m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+            m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ];
+        let disp = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt();
+        assert!(disp > 0.15, "Expected >0.15m hand displacement, got {disp}");
+    }
+
+    #[test]
+    fn collar_seam_zero_gap_and_smooth_normals_under_extreme_morph_and_twist() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Spine1".into(), parent: Some("Root".into()), rest_pos: [0.0, 1.15, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine1".into()), rest_pos: [0.0, 0.12, 0.0] },
+                BoneDef { name: "Neck".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.22, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Neck".into()), rest_pos: [0.0, 0.12, 0.0] },
+                BoneDef { name: "Clavicle.L".into(), parent: Some("Chest".into()), rest_pos: [0.04, 0.18, 0.0] },
+                BoneDef { name: "Clavicle.R".into(), parent: Some("Chest".into()), rest_pos: [-0.04, 0.18, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let make_part = |y_rings: [f32; 2], radii: [f32; 2], is_head: bool| -> Vec<u8> {
+            let n_seg = 8usize;
+            let mut pos = Vec::new();
+            let mut nrm = Vec::new();
+            let mut joints = Vec::new();
+            let mut weights = Vec::new();
+            let mut d_fem = Vec::new();
+            let mut d_mus = Vec::new();
+            let mut dn_zero = Vec::new();
+            for (ri, &y) in y_rings.iter().enumerate() {
+                let r = radii[ri];
+                for k in 0..n_seg {
+                    let a = (k as f32) * std::f32::consts::TAU / (n_seg as f32);
+                    let (ca, sa) = (a.cos(), a.sin());
+                    pos.extend_from_slice(&[r * ca, y, r * sa]);
+                    nrm.extend_from_slice(&[ca, 0.15, sa]);
+                    let len = (ca * ca + 0.0225 + sa * sa).sqrt();
+                    let n_len = nrm.len();
+                    nrm[n_len - 3] /= len;
+                    nrm[n_len - 2] /= len;
+                    nrm[n_len - 1] /= len;
+
+                    // Seam ring sits at (y_rings[1] for body, y_rings[0] for head) with bit-identical Chest/Neck/Clavicle weights
+                    let is_seam = (is_head && ri == 0) || (!is_head && ri == 1);
+                    let clav = if ca >= 0.0 { 5u16 } else { 6u16 }; // Clavicle.L / .R
+                    if is_seam {
+                        joints.extend_from_slice(&[2, 3, clav, 4]);
+                        weights.extend_from_slice(&[0.40, 0.35, 0.15, 0.10]);
+                    } else if is_head {
+                        joints.extend_from_slice(&[4, 3, 0, 0]);
+                        weights.extend_from_slice(&[0.80, 0.20, 0.0, 0.0]);
+                    } else {
+                        joints.extend_from_slice(&[2, clav, 1, 0]);
+                        weights.extend_from_slice(&[0.70, 0.20, 0.10, 0.0]);
+                    }
+                    let df_scale = if is_seam { -0.012 } else if is_head { -0.010 } else { -0.015 };
+                    let dm_scale = if is_seam { 0.014 } else if is_head { 0.011 } else { 0.018 };
+                    d_fem.extend_from_slice(&[ca * df_scale, 0.0, sa * df_scale]);
+                    d_mus.extend_from_slice(&[ca * dm_scale, 0.0, sa * dm_scale]);
+                    dn_zero.extend_from_slice(&[0.0f32, 0.0, 0.0]);
+                }
+            }
+            let mut idx = Vec::new();
+            for k in 0..n_seg {
+                let kn = (k + 1) % n_seg;
+                let a0 = k as u16;
+                let a1 = kn as u16;
+                let b0 = (n_seg + k) as u16;
+                let b1 = (n_seg + kn) as u16;
+                idx.extend_from_slice(&[a0, a1, b1, a0, b1, b0]);
+            }
+
+            let mut bin = Vec::new();
+            let (po, pl) = push_f32_slice(&mut bin, &pos);
+            let (no, nl) = push_f32_slice(&mut bin, &nrm);
+            let (jo, jl) = push_u16_slice(&mut bin, &joints);
+            let (wo, wl) = push_f32_slice(&mut bin, &weights);
+            let (io, il) = push_u16_slice(&mut bin, &idx);
+            let (fo, fl) = push_f32_slice(&mut bin, &d_fem);
+            let (mo, ml) = push_f32_slice(&mut bin, &d_mus);
+            let (dno, dnl) = push_f32_slice(&mut bin, &dn_zero);
+            let mut ibm_flat = Vec::new();
+            for wp in &skel.rest_world_pos {
+                ibm_flat.extend_from_slice(&crate::skeleton::mat4_translation([-wp[0], -wp[1], -wp[2]]));
+            }
+            let (ibmo, ibml) = push_f32_slice(&mut bin, &ibm_flat);
+
+            let mut attributes = BTreeMap::new();
+            attributes.insert("POSITION".to_string(), 1);
+            attributes.insert("NORMAL".to_string(), 2);
+            attributes.insert("JOINTS_0".to_string(), 3);
+            attributes.insert("WEIGHTS_0".to_string(), 4);
+            let mut t_f = BTreeMap::new();
+            t_f.insert("POSITION".to_string(), 6);
+            t_f.insert("NORMAL".to_string(), 8);
+            let mut t_m = BTreeMap::new();
+            t_m.insert("POSITION".to_string(), 7);
+            t_m.insert("NORMAL".to_string(), 8);
+
+            let doc = GltfDoc {
+                asset: GltfAsset { version: "2.0".into(), generator: None },
+                scene: 0,
+                scenes: vec![GltfScene { nodes: vec![0, 1] }],
+                nodes: vec![
+                    GltfNode { mesh: Some(0), skin: Some(0), ..Default::default() },
+                    GltfNode { name: Some("Root".into()), children: vec![2], translation: Some([0.0, 0.0, 0.0]), ..Default::default() },
+                    GltfNode { name: Some("Spine1".into()), children: vec![3], translation: Some([0.0, 1.15, 0.0]), ..Default::default() },
+                    GltfNode { name: Some("Chest".into()), children: vec![4, 5, 6], translation: Some([0.0, 0.12, 0.0]), ..Default::default() },
+                    GltfNode { name: Some("Neck".into()), children: vec![7], translation: Some([0.0, 0.22, 0.0]), ..Default::default() },
+                    GltfNode { name: Some("Clavicle.L".into()), translation: Some([0.04, 0.18, 0.0]), ..Default::default() },
+                    GltfNode { name: Some("Clavicle.R".into()), translation: Some([-0.04, 0.18, 0.0]), ..Default::default() },
+                    GltfNode { name: Some("Head".into()), translation: Some([0.0, 0.12, 0.0]), ..Default::default() },
+                ],
+                meshes: vec![GltfMesh {
+                    primitives: vec![GltfPrimitive { attributes, indices: 0, material: None, targets: vec![t_f, t_m], name: None }],
+                    extras: Some(GltfMeshExtras { target_names: vec!["female".into(), "muscular".into()], use_skin_pigment: None }),
+                }],
+                materials: Vec::new(),
+                skins: vec![GltfSkin {
+                    name: Some("Rig".into()),
+                    joints: vec![1, 2, 3, 4, 7, 5, 6],
+                    inverse_bind_matrices: Some(5),
+                    skeleton: Some(1),
+                }],
+                buffers: vec![GltfBuffer { byte_length: bin.len() }],
+                buffer_views: vec![
+                    GltfBufferView { buffer: 0, byte_offset: io, byte_length: il, target: Some(34963), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: po, byte_length: pl, target: Some(34962), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: no, byte_length: nl, target: Some(34962), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: jo, byte_length: jl, target: Some(34962), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: wo, byte_length: wl, target: Some(34962), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: ibmo, byte_length: ibml, target: None, byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: fo, byte_length: fl, target: Some(34962), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: mo, byte_length: ml, target: Some(34962), byte_stride: None },
+                    GltfBufferView { buffer: 0, byte_offset: dno, byte_length: dnl, target: Some(34962), byte_stride: None },
+                ],
+                accessors: vec![
+                    GltfAccessor { buffer_view: Some(0), byte_offset: 0, component_type: 5123, count: idx.len(), acc_type: "SCALAR".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(1), byte_offset: 0, component_type: 5126, count: 16, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(2), byte_offset: 0, component_type: 5126, count: 16, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(3), byte_offset: 0, component_type: 5123, count: 16, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(4), byte_offset: 0, component_type: 5126, count: 16, acc_type: "VEC4".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(5), byte_offset: 0, component_type: 5126, count: 7, acc_type: "MAT4".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(6), byte_offset: 0, component_type: 5126, count: 16, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(7), byte_offset: 0, component_type: 5126, count: 16, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                    GltfAccessor { buffer_view: Some(8), byte_offset: 0, component_type: 5126, count: 16, acc_type: "VEC3".into(), min: None, max: None, sparse: None },
+                ],
+                extras: None,
+            };
+            let mut jb = serde_json::to_vec(&doc).unwrap();
+            while jb.len() % 4 != 0 { jb.push(0x20); }
+            let total = 12 + 8 + jb.len() + 8 + bin.len();
+            let mut glb = Vec::with_capacity(total);
+            glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+            glb.extend_from_slice(&GLB_VERSION.to_le_bytes());
+            glb.extend_from_slice(&(total as u32).to_le_bytes());
+            glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+            glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+            glb.extend_from_slice(&jb);
+            glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+            glb.extend_from_slice(&bin);
+            glb
+        };
+
+        let body = GlbMesh::from_glb_bytes_for_skeleton(&make_part([1.34, 1.44], [0.095, 0.068], false), &skel).unwrap();
+        let head = GlbMesh::from_glb_bytes_for_skeleton(&make_part([1.44, 1.54], [0.068, 0.060], true), &skel).unwrap();
+
+        let mut morphs = BTreeMap::new();
+        morphs.insert("female".to_string(), 1.0f32);
+        morphs.insert("muscular".to_string(), 0.6f32);
+        let m_body = body.evaluate_morph_weights(&morphs);
+        let m_head = head.evaluate_morph_weights(&morphs);
+
+        let mut tracks = BTreeMap::new();
+        for (bn, rot) in [
+            ("Chest", [25.0, 20.0, 0.0]),
+            ("Neck", [-30.0, 0.0, 35.0]),
+            ("Clavicle.L", [0.0, 0.0, 20.0]),
+            ("Clavicle.R", [0.0, 0.0, -20.0]),
+        ] {
+            let kf = crate::skeleton::BoneKeyframe { time_s: 0.0, rot_deg: rot, rot_quat: None, pos_offset: [0.0; 3] };
+            tracks.insert(bn.to_string(), vec![kf.clone(), crate::skeleton::BoneKeyframe { time_s: 1.0, ..kf }]);
+        }
+        let clip = crate::skeleton::AnimationClip {
+            schema_version: 1,
+            name: "twist".into(),
+            duration_s: 1.0,
+            looping: true,
+            tracks,
+        };
+        let pal = skel.evaluate_palette(Some(&clip), 0.5);
+
+        let skin_pt = |v: &GlbVertex| -> [f32; 3] {
+            let mut p = [0.0f32; 3];
+            for k in 0..4 {
+                let w = v.weights[k];
+                if w <= 1e-6 { continue; }
+                let m = pal[v.joints[k] as usize];
+                p[0] += w * (m[0] * v.pos[0] + m[4] * v.pos[1] + m[8] * v.pos[2] + m[12]);
+                p[1] += w * (m[1] * v.pos[0] + m[5] * v.pos[1] + m[9] * v.pos[2] + m[13]);
+                p[2] += w * (m[2] * v.pos[0] + m[6] * v.pos[1] + m[10] * v.pos[2] + m[14]);
+            }
+            p
+        };
+
+        for k in 0..8 {
+            let bv = &m_body[8 + k];
+            let hv = &m_head[k];
+            assert_eq!(bv.joints, hv.joints, "seam {k} joints mismatch");
+            assert_eq!(bv.weights, hv.weights, "seam {k} weights mismatch");
+            let pb = skin_pt(bv);
+            let ph = skin_pt(hv);
+            let gap = ((pb[0]-ph[0]).powi(2) + (pb[1]-ph[1]).powi(2) + (pb[2]-ph[2]).powi(2)).sqrt();
+            assert!(gap < 1e-6, "posed+morphed seam gap {gap} >= 1e-6");
+            let dot = (bv.norm[0]*hv.norm[0] + bv.norm[1]*hv.norm[1] + bv.norm[2]*hv.norm[2]).clamp(-1.0, 1.0);
+            let ang = dot.acos().to_degrees();
+            assert!(ang < 0.5, "morphed seam normal angle {ang} >= 0.5 deg");
+        }
     }
 }
 

@@ -8,8 +8,8 @@ data:
   - 226
   - 140
   - 63
-  lumen_fade: 10.0
-  radius_m: 8.0
+  lumen_fade: 16.0
+  radius_m: 10.5
   size_bias: 0.04
   source_radius_m: 0.24
   flags:

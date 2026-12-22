@@ -24,7 +24,9 @@ data:
       - 1.0
       - 1.0
       - 1.0
+      finish_roughness: 0.88
       diffuse_map: textures/architecture/chamber_stone_d.png
+      normal_map: textures/architecture/chamber_stone_n.png
     stone_rim:
       material_mg:
         Ca: 35000000
@@ -34,7 +36,9 @@ data:
       - 1.0
       - 1.0
       - 1.0
+      finish_roughness: 0.88
       diffuse_map: textures/architecture/chamber_stone_d.png
+      normal_map: textures/architecture/chamber_stone_n.png
     walls_and_vault:
       material_mg:
         AlSi: 180000000
@@ -44,7 +48,9 @@ data:
       - 1.0
       - 1.0
       - 1.0
+      finish_roughness: 0.88
       diffuse_map: textures/architecture/chamber_stone_d.png
+      normal_map: textures/architecture/chamber_stone_n.png
   activators: []
   scripts:
   - id: core:sit

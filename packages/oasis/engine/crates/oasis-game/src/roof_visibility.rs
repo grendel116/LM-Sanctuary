@@ -190,6 +190,49 @@ pub fn sample_surface_height(
     0.0
 }
 
+/// Height and surface normal of the highest standable `walk_surface` Prefab at `(x, z)`.
+/// Computes finite-difference slope strictly within the winning entity's footprint so
+/// tile-to-tile seams never generate fake vertical-step normals.
+pub fn sample_walk_surface_height_and_normal(
+    x: f32,
+    z: f32,
+    base_plane: u8,
+    entities: &[SimEntity],
+) -> Option<(f32, [f32; 3])> {
+    let mut best: Option<(f32, &SimEntity, &oasis_core::records::WalkSurfaceDef)> = None;
+    for ent in entities {
+        let Some(ws) = &ent.walk_surface else { continue };
+        let ent_plane = plane_from_y(ent.position[1]);
+        let delta = ws.plane_delta as i32;
+        let climbs_from_base = delta != 0
+            && (ent_plane as i32 == base_plane as i32 + delta
+                || base_plane as i32 == ent_plane as i32 + delta);
+        if ent_plane != base_plane && !climbs_from_base {
+            continue;
+        }
+        if !point_in_footprint(x, z, ent) {
+            continue;
+        }
+        let h = surface_height_in_footprint(x, z, ws, ent);
+        if best.is_none_or(|(bh, _, _)| h > bh) {
+            best = Some((h, ent, ws));
+        }
+    }
+    let (h, ent, ws) = best?;
+    if ws.start_y_m == ws.end_y_m {
+        return Some((h, [0.0, 1.0, 0.0]));
+    }
+    let eps = 0.04f32;
+    let hx1 = surface_height_in_footprint(x + eps, z, ws, ent);
+    let hx0 = surface_height_in_footprint(x - eps, z, ws, ent);
+    let hz1 = surface_height_in_footprint(x, z + eps, ws, ent);
+    let hz0 = surface_height_in_footprint(x, z - eps, ws, ent);
+    let sx = ((hx1 - hx0) / (2.0 * eps)).clamp(-0.55, 0.55);
+    let sz = ((hz1 - hz0) / (2.0 * eps)).clamp(-0.55, 0.55);
+    let len = (sx * sx + 1.0 + sz * sz).sqrt().max(1e-5);
+    Some((h, [-sx / len, 1.0 / len, -sz / len]))
+}
+
 /// Plane index for a world Y (mirrors `CollisionMap::plane_of_y`).
 fn plane_from_y(y_m: f32) -> u8 {
     (y_m / NAV_PLANE_HEIGHT_M).round().max(0.0) as u8
@@ -234,5 +277,42 @@ fn surface_height_in_footprint(
         ((z - ent.position[2]) / run_h + 0.5).clamp(0.0, 1.0)
     };
     world_y + (ws.end_y_m - ws.start_y_m) * progress
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_surface_height_and_normal_returns_flat_tile_top() {
+        let ws = oasis_core::records::WalkSurfaceDef {
+            start_y_m: 0.15,
+            end_y_m: 0.15,
+            plane_delta: 0,
+        };
+        let mut tile: SimEntity = serde_json::from_value(serde_json::json!({
+            "entity_id": 1,
+            "ref_id": "floor_01",
+            "base_editor_id": "synth:floor",
+            "form_id": 1,
+            "display_name": "Floor",
+            "kind": "Prefab:Floor",
+            "mesh_archetype": "floor",
+            "body_meshes": {},
+            "body_morphs": {},
+            "position": [0.0, 0.0, 0.0],
+            "rotation_deg": [0.0, 0.0, 0.0],
+            "dimensions_m": [2.0, 0.15, 2.0],
+            "scale": 1.0,
+            "posture": "standing",
+            "target_exotic_boost": 0.0,
+            "composition_mg": {},
+            "material": serde_json::to_value(oasis_sim::MaterialGpuState::default()).unwrap()
+        }))
+        .expect("synthetic SimEntity");
+        tile.walk_surface = Some(ws);
+        let hit = sample_walk_surface_height_and_normal(0.1, -0.2, 0, &[tile]);
+        assert_eq!(hit, Some((0.15, [0.0, 1.0, 0.0])));
+    }
 }
 

@@ -125,11 +125,24 @@ fn sanitize_editor_stem(raw: &str) -> String {
     }
 }
 
+fn value_references_local_asset(val: &serde_json::Value, plugin_dirs: &[PathBuf]) -> bool {
+    match val {
+        serde_json::Value::String(s) => {
+            let clean = s.trim().replace('\\', "/");
+            let rel = clean.trim_start_matches('/');
+            !rel.is_empty() && plugin_dirs.iter().any(|d| d.join(rel).is_file())
+        }
+        serde_json::Value::Array(arr) => arr.iter().any(|v| value_references_local_asset(v, plugin_dirs)),
+        serde_json::Value::Object(map) => map.values().any(|v| value_references_local_asset(v, plugin_dirs)),
+        _ => false,
+    }
+}
+
 fn collect_value_mesh_refs(val: &serde_json::Value, out: &mut BTreeSet<String>) {
     let Some(map) = val.as_object() else {
         return;
     };
-    for key in ["mesh_path", "clip_path", "skeleton_path"] {
+    for key in ["mesh_path", "worn_mesh_path", "clip_path", "skeleton_path"] {
         if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
             let clean = s.trim().replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
             if !clean.is_empty() {
@@ -139,7 +152,8 @@ fn collect_value_mesh_refs(val: &serde_json::Value, out: &mut BTreeSet<String>) 
     }
     if let Some(bm) = map.get("body_meshes").and_then(|v| v.as_object()) {
         for v in bm.values() {
-            if let Some(s) = v.as_str() {
+            let opt_s = v.as_str().or_else(|| v.get("path").and_then(|p| p.as_str()));
+            if let Some(s) = opt_s {
                 let clean = s.trim().replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
                 if !clean.is_empty() {
                     out.insert(clean);
@@ -338,7 +352,7 @@ fn collect_yaml_files(dir: &Path, is_records_root: bool, out: &mut Vec<PathBuf>)
                 let dir_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
                 if matches!(
                     dir_name,
-                    "light_placer" | "meshes" | "textures" | "shaders" | "interface" | "animations"
+                    "light_placer" | "meshes" | "textures" | "morphs" | "shaders" | "interface" | "animations"
                 ) {
                     continue;
                 }
@@ -360,7 +374,7 @@ fn merge_json_value(dst: &mut serde_json::Value, patch: &serde_json::Value) {
     match (dst, patch) {
         (serde_json::Value::Object(dst_map), serde_json::Value::Object(patch_map)) => {
             for (k, v) in patch_map {
-                if k == "tracks" && v.is_object() {
+                if (k == "tracks" || k == "studio_body_sliders" || k == "studio_face_sliders") && v.is_object() {
                     dst_map.insert(k.clone(), v.clone());
                     continue;
                 }
@@ -1031,9 +1045,11 @@ pub fn compile_plugins(
                         existing.deleted = del;
                     }
 
+                    let overrides_local_asset = value_references_local_asset(&rec.data, &lp.dirs);
                     if existing.raw_data == prev_data
                         && existing.disabled == prev_disabled
                         && existing.deleted == prev_deleted
+                        && !overrides_local_asset
                     {
                         push_warn(
                             &mut warnings,
@@ -1320,6 +1336,112 @@ pub fn compile_plugins(
         }
     };
 
+    const ALLOWED_ITEM_APPAREL_SLOTS: &[&str] = &[
+        "head",
+        "head_mount",
+        "hair",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "outfit",
+        "torso",
+        "swimwear",
+        "waist_wrap",
+        "eyebrows",
+        "brows",
+        "facial_hair",
+        "ears",
+        "back",
+        "wings",
+        "tail",
+        "pelvis",
+        "pelvis_attachment",
+    ];
+    const ALLOWED_ACTOR_BODY_MESH_SLOTS: &[&str] = &[
+        "body",
+        "head",
+        "head_mount",
+        "hair",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "outfit",
+        "eyes",
+        "lashes",
+        "brows",
+        "eyebrows",
+        "mouth",
+        "facial_hair",
+        "ears",
+        "cap",
+        "hat",
+        "back",
+        "wings",
+        "tail",
+        "pelvis",
+        "genital",
+        "pelvis_attachment",
+    ];
+
+    let validate_cloth_sim_cfg = |cs: &oasis_core::records::ClothSimConfig,
+                                  subject: &str,
+                                  plugin: &str,
+                                  rec_id: &str,
+                                  errors: &mut Vec<LintDiagnostic>| {
+        const ALLOWED_PIN_MODES: &[&str] = &["waistband_y", "bone_weight", "top_ring", "socket_y"];
+        const ALLOWED_COLLIDER_GROUPS: &[&str] = &[
+            "pelvis", "thighs", "calves", "torso", "head", "neck", "chest", "arms",
+        ];
+        if !ALLOWED_PIN_MODES.contains(&cs.pin_mode.trim()) {
+            push_err(
+                errors,
+                "E_SCHEMA_INVALID",
+                plugin,
+                Path::new(rec_id),
+                format!(
+                    "{subject} cloth_sim.pin_mode '{}' is not in {:?}",
+                    cs.pin_mode, ALLOWED_PIN_MODES
+                ),
+            );
+        }
+        if !cs.pin_threshold.is_finite()
+            || !cs.structural_compliance.is_finite()
+            || cs.structural_compliance < 0.0
+            || !cs.shear_compliance.is_finite()
+            || cs.shear_compliance < 0.0
+            || !cs.bend_compliance.is_finite()
+            || cs.bend_compliance < 0.0
+            || !cs.damping.is_finite()
+            || !(0.0..=1.0).contains(&cs.damping)
+            || !cs.world_velocity_scale.is_finite()
+            || !(0.0..=1.0).contains(&cs.world_velocity_scale)
+            || !cs.thickness_m.is_finite()
+            || !(0.0..=0.05).contains(&cs.thickness_m)
+        {
+            push_err(
+                errors,
+                "E_SCHEMA_INVALID",
+                plugin,
+                Path::new(rec_id),
+                format!("{subject} cloth_sim numeric parameters out of range"),
+            );
+        }
+        for grp in &cs.collider_groups {
+            if !ALLOWED_COLLIDER_GROUPS.contains(&grp.trim()) {
+                push_err(
+                    errors,
+                    "E_SCHEMA_INVALID",
+                    plugin,
+                    Path::new(rec_id),
+                    format!(
+                        "{subject} cloth_sim.collider_groups entry '{}' is not in {:?}",
+                        grp, ALLOWED_COLLIDER_GROUPS
+                    ),
+                );
+            }
+        }
+    };
+
     for rec in &resolved_records {
         if rec.deleted {
             continue;
@@ -1327,7 +1449,10 @@ pub fn compile_plugins(
         match &rec.data {
             ResolvedRecordData::Item {
                 mesh_path,
+                apparel_slot,
                 worn_mesh_path,
+                hide_slots,
+                cloth_sim,
                 activators: _,
                 parts,
                 collision_flags,
@@ -1371,6 +1496,39 @@ pub fn compile_plugins(
                             format!("Consumable Item '{}' max_hold_stack must be > 0", rec.editor_id),
                         );
                     }
+                }
+                if let Some(slot) = apparel_slot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !ALLOWED_ITEM_APPAREL_SLOTS.contains(&slot) {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Item '{}' apparel_slot '{}' is not in allowed slots {:?}",
+                                rec.editor_id, slot, ALLOWED_ITEM_APPAREL_SLOTS
+                            ),
+                        );
+                    }
+                }
+                for hs in hide_slots {
+                    let h = hs.trim();
+                    if !ALLOWED_ACTOR_BODY_MESH_SLOTS.contains(&h) {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Item '{}' hide_slots entry '{}' is not in allowed slots {:?}",
+                                rec.editor_id, hs, ALLOWED_ACTOR_BODY_MESH_SLOTS
+                            ),
+                        );
+                    }
+                }
+                if let Some(cs) = cloth_sim {
+                    let subj = format!("Item '{}'", rec.editor_id);
+                    validate_cloth_sim_cfg(cs, &subj, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
                 if let Some(mp) = mesh_path {
                     check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
@@ -1511,6 +1669,7 @@ pub fn compile_plugins(
             }
             ResolvedRecordData::Actor {
                 mind,
+                scale,
                 body_parts,
                 skin_albedo_path,
                 skin_normal_path,
@@ -1518,10 +1677,23 @@ pub fn compile_plugins(
                 skeleton_path,
                 body_meshes,
                 body_morphs,
+                studio_body_sliders,
+                studio_face_sliders,
                 anim_rules_path,
                 starting_outfit,
                 ..
             } => {
+                if let Some(sc) = scale {
+                    if !sc.is_finite() || !(0.5..=1.5).contains(sc) {
+                        push_err(
+                            &mut errors,
+                            "E_PBR_BOUNDS",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!("Actor '{}' scale {sc} outside 0.5..=1.5", rec.editor_id),
+                        );
+                    }
+                }
                 for (name, w) in body_morphs {
                     if !w.is_finite() || !(0.0..=1.0).contains(w) {
                         push_err(
@@ -1533,6 +1705,25 @@ pub fn compile_plugins(
                         );
                     }
                 }
+                for (map_name, sliders) in [
+                    ("studio_body_sliders", studio_body_sliders),
+                    ("studio_face_sliders", studio_face_sliders),
+                ] {
+                    for (name, w) in sliders {
+                        if !w.is_finite() || !(-1.5..=1.5).contains(w) {
+                            push_err(
+                                &mut errors,
+                                "E_PBR_BOUNDS",
+                                &rec.winning_plugin,
+                                Path::new(&rec.editor_id),
+                                format!(
+                                    "Actor '{}' {} '{}' weight {w} outside -1.5..=1.5",
+                                    rec.editor_id, map_name, name
+                                ),
+                            );
+                        }
+                    }
+                }
                 let _ = &mind.packages;
                 for opt_tex in [skin_albedo_path, skin_normal_path, skin_sss_path] {
                     if let Some(tp) = opt_tex {
@@ -1542,8 +1733,24 @@ pub fn compile_plugins(
                 if let Some(sp) = skeleton_path {
                     check_vfs_asset(sp, &rec.winning_plugin, &rec.editor_id, &mut errors);
                 }
-                for mp in body_meshes.values() {
-                    check_vfs_asset(mp, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                for (slot, entry) in body_meshes {
+                    if !ALLOWED_ACTOR_BODY_MESH_SLOTS.contains(&slot.as_str()) {
+                        push_err(
+                            &mut errors,
+                            "E_SCHEMA_INVALID",
+                            &rec.winning_plugin,
+                            Path::new(&rec.editor_id),
+                            format!(
+                                "Actor '{}' body_meshes slot '{}' is not in allowed slots {:?}",
+                                rec.editor_id, slot, ALLOWED_ACTOR_BODY_MESH_SLOTS
+                            ),
+                        );
+                    }
+                    check_vfs_asset(entry.path(), &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    if let Some(cs) = entry.cloth_sim() {
+                        let subj = format!("Actor '{}' body_meshes['{}']", rec.editor_id, slot);
+                        validate_cloth_sim_cfg(cs, &subj, &rec.winning_plugin, &rec.editor_id, &mut errors);
+                    }
                 }
                 if let Some(ap) = anim_rules_path {
                     check_vfs_asset(ap, &rec.winning_plugin, &rec.editor_id, &mut errors);
@@ -1573,6 +1780,9 @@ pub fn compile_plugins(
                         }
                     }
                 }
+            }
+            ResolvedRecordData::Skeleton { skeleton_path, .. } => {
+                check_vfs_asset(skeleton_path, &rec.winning_plugin, &rec.editor_id, &mut errors);
             }
             ResolvedRecordData::Animation {
                 clip_name,
@@ -2515,7 +2725,7 @@ pub fn export_schema_json() -> serde_json::Value {
             { "type": "Scene", "dir": "scenes" }
         ],
         "vfs_asset_roots": [
-            "meshes", "animations", "textures", "shaders", "materials",
+            "meshes", "animations", "textures", "morphs", "shaders", "materials",
             "light_placer", "scripts", "sound", "interface", "data"
         ],
         "interface_configs": {
@@ -2602,8 +2812,33 @@ pub fn export_schema_json() -> serde_json::Value {
                     "monster_id", "interval_range_s", "max_alive", "spawn_zone", "aggro_companions"
                 ]
             },
-            "Item": ["apparel_slot", "worn_mesh_path"],
-            "Actor": ["starting_outfit"]
+            "Item": ["apparel_slot", "worn_mesh_path", "hide_slots", "cloth_sim"],
+            "Actor": [
+                "scale",
+                "body_morphs",
+                "studio_body_sliders",
+                "studio_face_sliders",
+                "body_meshes",
+                "skeleton_path",
+                "starting_outfit"
+            ],
+            "Skeleton": ["skeleton_path"],
+            "modular_slots": {
+                "actor_body_meshes": [
+                    "body", "head", "head_mount", "hair", "upper_body", "lower_body", "footwear", "outfit",
+                    "eyes", "lashes", "brows", "eyebrows", "mouth", "facial_hair", "ears",
+                    "cap", "hat", "back", "wings", "tail", "pelvis", "genital", "pelvis_attachment"
+                ],
+                "item_apparel_slot": [
+                    "head", "head_mount", "hair", "upper_body", "lower_body", "footwear", "outfit",
+                    "torso", "swimwear", "waist_wrap", "eyebrows", "brows",
+                    "facial_hair", "ears", "back", "wings", "tail", "pelvis", "pelvis_attachment"
+                ],
+                "cloth_sim_pin_modes": ["waistband_y", "bone_weight", "top_ring", "socket_y"],
+                "cloth_sim_collider_groups": [
+                    "pelvis", "thighs", "calves", "torso", "head", "neck", "chest", "arms"
+                ]
+            }
         },
         "rhai_host_api": [
             "script_id()", "param(key)", "param(key, default)",
@@ -2697,6 +2932,7 @@ pub fn init_plugin(
         "meshes",
         "animations",
         "textures",
+        "morphs",
         "shaders",
         "sound",
         "interface",
@@ -3149,6 +3385,13 @@ mod builder_tests {
         assert!(schema["record_protocols"]["Item"].as_array().unwrap().iter().any(|v| v == "apparel_slot"));
         assert!(schema["record_protocols"]["Item"].as_array().unwrap().iter().any(|v| v == "worn_mesh_path"));
         assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "starting_outfit"));
+        assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "body_morphs"));
+        assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "studio_body_sliders"));
+        assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "studio_face_sliders"));
+        assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "body_meshes"));
+        assert!(schema["record_protocols"]["Actor"].as_array().unwrap().iter().any(|v| v == "skeleton_path"));
+        assert!(schema["record_protocols"]["Skeleton"].as_array().unwrap().iter().any(|v| v == "skeleton_path"));
+        assert!(schema["record_protocols"]["modular_slots"].get("actor_body_meshes").is_some());
 
         let root = std::env::temp_dir().join(format!("oasis_proto_lint_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3346,6 +3589,205 @@ mod builder_tests {
 
         let (ok_rep, _) = compile_plugins(&lo);
         assert!(ok_rep.errors.is_empty(), "expected clean compile, got {:?}", ok_rep.errors);
+
+        // Reject invalid Actor.body_meshes slot and invalid Item.apparel_slot
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_bad_slot",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "bogus_slot",
+                "worn_mesh_path": "meshes/props/tunic_worn.glb"
+            }),
+            true,
+            Some(102),
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Actor,
+            "synth_proto:actor_bad_slot",
+            serde_json::json!({
+                "archetype": "humanoid",
+                "height_m": 1.7,
+                "mind": { "controller": "reflex", "default_posture": "standing", "packages": [] },
+                "body_parts": { "body": { "material_mg": { "Si": 50000 } } },
+                "body_meshes": { "bad_part_slot": "meshes/props/tunic_worn.glb" }
+            }),
+            true,
+            Some(202),
+            None,
+            false,
+        ).unwrap();
+        let (slot_bad_rep, _) = compile_plugins(&lo);
+        let slot_errs: Vec<&str> = slot_bad_rep.errors.iter().map(|e| e.code.as_str()).collect();
+        assert_eq!(slot_errs.iter().filter(|&&c| c == "E_SCHEMA_INVALID").count(), 2, "got {:?}", slot_bad_rep.errors);
+
+        // Accept valid studio_body_sliders / studio_face_sliders in -1.5..=1.5 and reject > 1.5
+        save_form_yaml(
+            &plug,
+            RecordType::Actor,
+            "synth_proto:actor_sliders_bad",
+            serde_json::json!({
+                "archetype": "humanoid",
+                "height_m": 1.7,
+                "mind": { "controller": "reflex", "default_posture": "standing", "packages": [] },
+                "body_parts": { "body": { "material_mg": { "Si": 50000 } } },
+                "studio_body_sliders": { "shoulder_width": 1.8 },
+                "studio_face_sliders": { "elf_ears": -1.25 }
+            }),
+            true,
+            Some(203),
+            None,
+            false,
+        ).unwrap();
+        let (slider_bad_rep, _) = compile_plugins(&lo);
+        assert!(
+            slider_bad_rep.errors.iter().any(|e| e.code == "E_PBR_BOUNDS" && e.message.contains("studio_body_sliders")),
+            "expected out-of-range studio_body_sliders error, got {:?}",
+            slider_bad_rep.errors
+        );
+        save_form_yaml(
+            &plug,
+            RecordType::Actor,
+            "synth_proto:actor_sliders_bad",
+            serde_json::json!({
+                "archetype": "humanoid",
+                "height_m": 1.7,
+                "mind": { "controller": "reflex", "default_posture": "standing", "packages": [] },
+                "body_parts": { "body": { "material_mg": { "Si": 50000 } } },
+                "studio_body_sliders": { "shoulder_width": 1.25 },
+                "studio_face_sliders": { "elf_ears": -1.25 }
+            }),
+            true,
+            Some(203),
+            None,
+            false,
+        ).unwrap();
+
+        // Accept valid eyebrows/pelvis_attachment + hide_slots, reject invalid hide_slots entry
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_bad_slot",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "lower_body",
+                "worn_mesh_path": "meshes/props/tunic_worn.glb",
+                "hide_slots": ["pelvis", "pelvis_attachment", "genital"]
+            }),
+            true,
+            Some(102),
+            None,
+            false,
+        ).unwrap();
+        save_form_yaml(
+            &plug,
+            RecordType::Actor,
+            "synth_proto:actor_bad_slot",
+            serde_json::json!({
+                "archetype": "humanoid",
+                "height_m": 1.7,
+                "mind": { "controller": "reflex", "default_posture": "standing", "packages": [] },
+                "body_parts": { "body": { "material_mg": { "Si": 50000 } } },
+                "body_meshes": {
+                    "eyebrows": "meshes/props/tunic_worn.glb",
+                    "head_mount": "meshes/props/tunic_worn.glb",
+                    "back": "meshes/props/tunic_worn.glb",
+                    "tail": "meshes/props/tunic_worn.glb",
+                    "pelvis": "meshes/props/tunic_worn.glb",
+                    "pelvis_attachment": "meshes/props/tunic_worn.glb"
+                }
+            }),
+            true,
+            Some(202),
+            None,
+            false,
+        ).unwrap();
+        let (slot_ok_rep, _) = compile_plugins(&lo);
+        assert!(slot_ok_rep.errors.is_empty(), "expected valid eyebrows/pelvis_attachment/hide_slots, got {:?}", slot_ok_rep.errors);
+
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_bad_hide",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "outfit",
+                "worn_mesh_path": "meshes/props/tunic_worn.glb",
+                "hide_slots": ["bogus_hidden_slot"]
+            }),
+            true,
+            Some(103),
+            None,
+            false,
+        ).unwrap();
+        let (bad_hide_rep, _) = compile_plugins(&lo);
+        assert!(bad_hide_rep.errors.iter().any(|e| e.code == "E_SCHEMA_INVALID"));
+
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_bad_hide",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "waist_wrap",
+                "worn_mesh_path": "meshes/props/tunic_worn.glb",
+                "cloth_sim": {
+                    "enabled": true,
+                    "pin_mode": "waistband_y",
+                    "pin_threshold": 0.955,
+                    "collider_groups": ["pelvis", "thighs", "calves"]
+                }
+            }),
+            true,
+            Some(103),
+            None,
+            false,
+        ).unwrap();
+        let (cloth_ok_rep, _) = compile_plugins(&lo);
+        assert!(cloth_ok_rep.errors.is_empty(), "expected valid cloth_sim, got {:?}", cloth_ok_rep.errors);
+
+        save_form_yaml(
+            &plug,
+            RecordType::Item,
+            "synth_proto:item_bad_cloth",
+            serde_json::json!({
+                "item_class": "Armor",
+                "mesh_archetype": "armor",
+                "dimensions_m": [0.4, 0.6, 0.2],
+                "parts": { "body": { "material_mg": { "Si": 10000 } } },
+                "apparel_slot": "waist_wrap",
+                "worn_mesh_path": "meshes/props/tunic_worn.glb",
+                "cloth_sim": {
+                    "enabled": true,
+                    "pin_mode": "invalid_pin_mode",
+                    "collider_groups": ["bogus_collider"]
+                }
+            }),
+            true,
+            Some(104),
+            None,
+            false,
+        ).unwrap();
+        let (bad_cloth_rep, _) = compile_plugins(&lo);
+        let cloth_errs = bad_cloth_rep.errors.iter().filter(|e| e.code == "E_SCHEMA_INVALID").count();
+        assert_eq!(cloth_errs, 2, "expected 2 cloth_sim errors, got {:?}", bad_cloth_rep.errors);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

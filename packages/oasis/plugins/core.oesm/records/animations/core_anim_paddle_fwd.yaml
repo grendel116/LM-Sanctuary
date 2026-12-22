@@ -4,7 +4,7 @@ editor_id: core:anim_paddle_fwd
 data:
   clip_name: paddle_fwd
   category: Swimming
-  duration_s: 1.2698
+  duration_s: 1.3333
   looping: true
   full_body: true
   clip_path: animations/paddle_fwd.glb

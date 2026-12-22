@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1832
+editor_id: core:anim_sit_talking
+data:
+  clip_name: sit_talking
+  category: Sitting
+  duration_s: 2.9333
+  looping: true
+  full_body: true
+  clip_path: animations/sit_talking.glb
