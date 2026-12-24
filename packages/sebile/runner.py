@@ -2074,7 +2074,7 @@ class BaseProgramRunner:
                     "Free-text output during the coding phase is suppressed unless saved to your bounded whiteboard via `add_coding_note` (strictly <= 400 chars per note; keeps 2 recent notes + 1 summary). "
                     "When notified at 40%, 60%, or 80% compaction budget, save telegraphic file:line findings/invariants (<= 400 chars) via `add_coding_note`. "
                     "Call `end_coding(summary=...)` once edits and verification finish to relock tools and present your reply. "
-                    "Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character."
+                    "Never weaken, skip (`importorskip`), or rewrite existing test assertions to make a failing test pass—fix the implementation unless the user explicitly asks to change the test spec. Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character."
                 )
                 eff_directive = f"{eff_directive}\n\n{ws_note}".strip() if eff_directive else ws_note
             compiled_task = _compile_program_task(
