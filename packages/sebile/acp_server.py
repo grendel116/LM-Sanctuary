@@ -133,7 +133,6 @@ def _resolve_program_payload(program_id: str) -> ProgramPayload:
             model_tier=payload.model_tier,
             allowed_tools=["*"],
             skills=payload.skills,
-            max_iterations=payload.max_iterations,
             token_budget=payload.token_budget,
             requires_worktree=payload.requires_worktree,
         )
@@ -206,7 +205,7 @@ def _chunk_text(text: str, size: int = 240) -> list[str]:
 def _map_run_status_to_stop_reason(status: str, *, cancelled: bool) -> str:
     if cancelled or status == "cancelled":
         return "cancelled"
-    if status in ("max_iterations", "token_budget"):
+    if status == "token_budget":
         return "max_turn_requests"
     if status == "completed":
         return "end_turn"

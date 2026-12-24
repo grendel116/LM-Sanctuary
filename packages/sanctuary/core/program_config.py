@@ -121,7 +121,7 @@ def _parse_markdown_overlay(raw_markdown: str, *, source: str = "<markdown>") ->
     if "skills" in fm and fm["skills"] is not None:
         overlay["skills"] = _coerce_list_field(fm["skills"], "skills")
 
-    for key in ("max_iterations", "token_budget", "requires_worktree"):
+    for key in ("token_budget", "requires_worktree"):
         if key in fm and fm[key] is not None:
             overlay[key] = fm[key]
 
@@ -146,7 +146,6 @@ def _merge_program_overlay(
         "model_tier",
         "allowed_tools",
         "skills",
-        "max_iterations",
         "token_budget",
         "requires_worktree",
     ):
@@ -259,7 +258,7 @@ def _character_card_overlay(
     if "skills" in sanctuary_ext and sanctuary_ext["skills"] is not None:
         overlay["skills"] = _coerce_list_field(sanctuary_ext["skills"], "skills")
 
-    for key in ("max_iterations", "token_budget", "requires_worktree"):
+    for key in ("token_budget", "requires_worktree"):
         if key in sanctuary_ext and sanctuary_ext[key] is not None:
             overlay[key] = sanctuary_ext[key]
 
@@ -363,7 +362,7 @@ def _archive_entry_overlay(entry: Mapping[str, Any]) -> tuple[str, dict[str, Any
             overlay["allowed_tools"] = _coerce_list_field(src["tools"], "tools")
         if "skills" in src and src["skills"] is not None:
             overlay["skills"] = _coerce_list_field(src["skills"], "skills")
-        for key in ("max_iterations", "token_budget", "requires_worktree"):
+        for key in ("token_budget", "requires_worktree"):
             if key in src and src[key] is not None:
                 overlay[key] = src[key]
 

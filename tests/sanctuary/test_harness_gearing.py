@@ -888,7 +888,6 @@ class HarnessGearingTests(unittest.TestCase):
                     model_tier="local",
                     allowed_tools=["file_editor", "terminal"],
                     skills=[],
-                    max_iterations=5,
                 )
                 stop_res = sebile_runner.run_program(
                     payload,

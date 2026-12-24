@@ -899,7 +899,6 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                 persona_prompt="You are Sebile.",
                 model_tier="local",
                 allowed_tools=["read_file"],
-                max_iterations=4,
             )
             with (
                 mock.patch("shell.v1_client.chat_completion_step", side_effect=_fake_step),
@@ -1044,7 +1043,6 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
                 persona_prompt=persona,
                 model_tier="local",
                 allowed_tools=["terminal"],
-                max_iterations=4,
             )
             res = sebile_runner.run_program(
                 payload,

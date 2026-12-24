@@ -1489,8 +1489,6 @@ def _exec_spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
         return "Error: task is required."
     prog_id = str(args.get("program_id") or "sebile").strip() or "sebile"
     child_ro = bool(ctx.read_only or args.get("read_only", False))
-    raw_sub_iters = int(args.get("max_iterations") or 0)
-    max_iters = max(1, raw_sub_iters) if raw_sub_iters > 0 else 0
     from sebile.runner import run_program
     from sebile.types import ProgramPayload
     payload = None
@@ -1502,15 +1500,10 @@ def _exec_spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
             payload = None
     if payload is None:
         base_tools = ["read_file", "search_code"] if child_ro else ["read_file", "write_file", "apply_patch", "run_command", "search_code"]
-        payload = ProgramPayload(id=prog_id, name=prog_id, persona_prompt="Complete the delegated subtask concisely using narrow reads and single-line commands. Return a brief factual result.", allowed_tools=base_tools, max_iterations=max_iters, token_budget=0)
+        payload = ProgramPayload(id=prog_id, name=prog_id, persona_prompt="Complete the delegated subtask concisely using narrow reads and single-line commands. Return a brief factual result.", allowed_tools=base_tools, token_budget=0)
     else:
         child_tools = [t for t in payload.allowed_tools if t != "spawn_subagent"] or None
-        eff_sub_iters = (
-            min(payload.max_iterations, max_iters)
-            if (payload.max_iterations > 0 and max_iters > 0)
-            else (max_iters if max_iters > 0 else payload.max_iterations)
-        )
-        payload = ProgramPayload(id=payload.id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, max_iterations=eff_sub_iters, token_budget=payload.token_budget, metadata=payload.metadata)
+        payload = ProgramPayload(id=payload.id, name=payload.name, persona_prompt=payload.persona_prompt, skills=payload.skills, allowed_tools=child_tools, model_tier=payload.model_tier, token_budget=payload.token_budget, metadata=payload.metadata)
     res = run_program(
         payload,
         task,
@@ -1857,7 +1850,6 @@ def _build_core_tool_specs() -> list[ToolSpec]:
                     "task": {"type": "string", "description": "Self-contained subtask prompt with exact file paths or goal."},
                     "program_id": {"type": "string", "description": "Optional specialist program ID (default 'sebile')."},
                     "read_only": {"type": "boolean", "description": "Force read-only tools for exploration/verification."},
-                    "max_iterations": {"type": "integer", "minimum": 0, "description": "Optional max subagent tool turns (0 = unbounded, governed by runaway detector)."},
                 },
                 "required": ["task"],
                 "additionalProperties": False,

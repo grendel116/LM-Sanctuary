@@ -625,7 +625,6 @@ def test_run_program_completes_multiturn_tool_loop_with_git_diff(
         model_tier="local",
         allowed_tools=["file_editor"],
         skills=[],
-        max_iterations=6,
         token_budget=4096,
     )
 
@@ -715,7 +714,6 @@ def test_run_program_non_git_workdir_diff_and_compaction(
         id="plain-worker",
         model_tier="inherit",
         allowed_tools=["file_editor", "terminal"],
-        max_iterations=5,
         token_budget=4096,
     )
 
@@ -757,7 +755,6 @@ def test_run_program_unbounded_progress_and_runaway_detector(
         id="unbounded-worker",
         model_tier="local",
         allowed_tools=["read_file"],
-        max_iterations=0,
         token_budget=100_000,
     )
     ok_res = run_program(
@@ -806,7 +803,6 @@ def test_run_program_unbounded_progress_and_runaway_detector(
         id="budget-cap",
         model_tier="local",
         allowed_tools=["read_file"],
-        max_iterations=0,
         token_budget=200,
     )
     budget_res = run_program(
@@ -835,7 +831,6 @@ def test_run_program_handles_failures_cancellation_and_sandbox_recovery(
         id="resilient-worker",
         model_tier="local",
         allowed_tools=["file_editor"],
-        max_iterations=5,
         token_budget=4096,
     )
 
@@ -1356,7 +1351,6 @@ def test_coding_gate_and_40_60_80_compaction_notices_in_run_program(
         id="sebile",
         model_tier="local",
         allowed_tools=["*"],
-        max_iterations=8,
         token_budget=10_000,
     )
     res = run_program(
@@ -1399,10 +1393,10 @@ def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
     from shell import v1_client
 
     # 1. Sliding scale monotonically expands compaction & token budgets from 16k local -> 256k Kimi -> 1M Cloud
-    b_16k = compute_sliding_context_budgets(16_384, max_iterations=35)
-    b_128k = compute_sliding_context_budgets(131_072, max_iterations=35)
-    b_256k = compute_sliding_context_budgets(262_144, max_iterations=35)
-    b_1m = compute_sliding_context_budgets(1_000_000, max_iterations=35)
+    b_16k = compute_sliding_context_budgets(16_384)
+    b_128k = compute_sliding_context_budgets(131_072)
+    b_256k = compute_sliding_context_budgets(262_144)
+    b_1m = compute_sliding_context_budgets(1_000_000)
 
     assert b_16k["compaction_limit_tokens"] < b_128k["compaction_limit_tokens"] < b_256k["compaction_limit_tokens"] < b_1m["compaction_limit_tokens"]
     assert b_16k["effective_token_budget"] == b_128k["effective_token_budget"] == b_256k["effective_token_budget"] == b_1m["effective_token_budget"] == 0
@@ -1467,7 +1461,6 @@ def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
         id="sebile",
         model_tier="local",
         allowed_tools=["*"],
-        max_iterations=8,
     )
     assert payload.token_budget == 0  # default auto-scales from working model context window
 
@@ -1558,7 +1551,6 @@ def test_instant_cancel_kills_running_terminal_process_and_rolls_back_turn_chang
         id="sebile",
         model_tier="local",
         allowed_tools=["write_file", "run_command"],
-        max_iterations=4,
     )
 
     res_box: dict[str, Any] = {}
@@ -1655,7 +1647,6 @@ def test_local_pre_compaction_checkpoint_gates_to_coding_note(
         id="sebile",
         model_tier="local",
         allowed_tools=["*"],
-        max_iterations=0,
     )
     res = run_program(
         payload,

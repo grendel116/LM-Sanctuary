@@ -11,7 +11,7 @@ MODEL_TIERS: tuple[str, ...] = ("inherit", "local", "fast", "deep", "vision")
 DEFAULT_MAX_ITERATIONS: int = 0
 DEFAULT_TOKEN_BUDGET: int = 0
 VALID_RUN_STATUSES: frozenset[str] = frozenset(
-    {"completed", "failed", "max_iterations", "token_budget", "cancelled"}
+    {"completed", "failed", "token_budget", "cancelled"}
 )
 
 
@@ -73,7 +73,6 @@ class ProgramPayload:
     model_tier: str = "inherit"
     allowed_tools: list[str] = field(default_factory=list)
     skills: list[str] = field(default_factory=list)
-    max_iterations: int = DEFAULT_MAX_ITERATIONS
     token_budget: int = DEFAULT_TOKEN_BUDGET
     requires_worktree: bool = False
 
@@ -90,7 +89,6 @@ class ProgramPayload:
         self.model_tier = _require_str(self.model_tier, "model_tier", allow_empty=False).strip()
         self.allowed_tools = _normalize_str_list(self.allowed_tools, "allowed_tools")
         self.skills = _normalize_str_list(self.skills, "skills")
-        self.max_iterations = _require_int(self.max_iterations, "max_iterations", min_value=0)
         self.token_budget = _require_int(self.token_budget, "token_budget", min_value=0)
         if not isinstance(self.requires_worktree, bool):
             raise TypeError(
@@ -107,7 +105,6 @@ class ProgramPayload:
             "model_tier": self.model_tier,
             "allowed_tools": list(self.allowed_tools),
             "skills": list(self.skills),
-            "max_iterations": self.max_iterations,
             "token_budget": self.token_budget,
             "requires_worktree": self.requires_worktree,
         }
@@ -128,7 +125,6 @@ class ProgramPayload:
             model_tier=_opt(data, "model_tier", "inherit"),
             allowed_tools=_opt(data, "allowed_tools", []),
             skills=_opt(data, "skills", []),
-            max_iterations=_opt(data, "max_iterations", DEFAULT_MAX_ITERATIONS),
             token_budget=_opt(data, "token_budget", DEFAULT_TOKEN_BUDGET),
             requires_worktree=_opt(data, "requires_worktree", False),
         )

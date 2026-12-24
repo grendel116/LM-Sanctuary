@@ -2017,7 +2017,6 @@ class BaseProgramRunner:
 
             clean_req = str(new_message_text or "").strip()
             is_rev_turn = bool(transmission.prior_coding_turn and not is_plan_turn and shift.tool_band == "coding")
-            prog_max_iters = 25 if is_plan_turn else (0 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12))
             target_prog_id = str(speaker_id or self.program_id or get_active_program() or "sebile")
             read_only_run = bool(is_plan_turn or shift.write_disengaged)
 
@@ -2087,7 +2086,6 @@ class BaseProgramRunner:
                 model_tier=tier_choice,
                 allowed_tools=coding_allowed if shift.tool_band == "coding" else _ASSISTANT_ALLOWED_TOOLS,
                 skills=valid_payload_skills,
-                max_iterations=prog_max_iters,
             )
 
             is_coding_band = (shift.tool_band == "coding")
@@ -2229,7 +2227,6 @@ class BaseProgramRunner:
                     local_payload = dataclasses.replace(
                         prog_payload,
                         model_tier=local_tier,
-                        max_iterations=(6 if shift.tool_band != "coding" else prog_max_iters),
                     )
                     run_res = await loop.run_in_executor(
                         None,
@@ -2269,7 +2266,7 @@ class BaseProgramRunner:
             if run_res.status == "failed":
                 err_txt = str(run_res.error or run_res.summary or "Program run failed.").strip()
                 final_response_text = err_txt if err_txt.startswith("Error:") else f"Error: {err_txt}"
-            elif run_res.status in ("max_iterations", "token_budget"):
+            elif run_res.status == "token_budget":
                 partial = str(run_res.summary or "").strip()
                 limit_note = f"[Coding session paused ({run_res.status}): {run_res.error or run_res.status}]"
                 final_response_text = f"{partial}\n\n{limit_note}".strip() if partial and partial != run_res.error else limit_note
@@ -4794,7 +4791,6 @@ def _resolve_model_context_window(
 def compute_sliding_context_budgets(
     context_window_tokens: int,
     *,
-    max_iterations: int = 35,
     explicit_token_budget: int = 0,
 ) -> dict[str, int]:
     """Sliding-scale compaction & cumulative token budgets from 16k local SLMs up to 256k-1M+ `/v1` cloud models."""
@@ -5397,7 +5393,6 @@ def run_program(
     init_working_model, init_ctx_win = _resolve_working_model_and_context(target_tier, target_model, base_url)
     sliding = compute_sliding_context_budgets(
         init_ctx_win,
-        max_iterations=payload.max_iterations,
         explicit_token_budget=payload.token_budget,
     )
 
@@ -5625,7 +5620,7 @@ def run_program(
         return res
 
     try:
-        while payload.max_iterations <= 0 or iterations < payload.max_iterations:
+        while True:
             eff_budget = sliding["effective_token_budget"]
             if _is_cancelled():
                 return _finish("cancelled", last_content or ctx.end_coding_summary or "Run cancelled.", error="Run cancelled")
@@ -5766,7 +5761,6 @@ def run_program(
             )
             sliding = compute_sliding_context_budgets(
                 working_ctx_win,
-                max_iterations=payload.max_iterations,
                 explicit_token_budget=payload.token_budget,
             )
             eff_budget = sliding["effective_token_budget"]
@@ -5827,7 +5821,7 @@ def run_program(
             if not step_tcs:
                 checkpoint_pending_note = False
                 if was_coding_active and ctx.coding_gated and not ctx.coding_ended:
-                    if unclosed_coding_nudges < 2 and (payload.max_iterations <= 0 or iterations < payload.max_iterations):
+                    if unclosed_coding_nudges < 2:
                         unclosed_coding_nudges += 1
                         messages.append(
                             {
@@ -5848,7 +5842,6 @@ def run_program(
                     not visible_content
                     and (bool(raw_step_content) or bool(step.get("had_reasoning")))
                     and not retried_empty_visible
-                    and (payload.max_iterations <= 0 or iterations < payload.max_iterations)
                 ):
                     retried_empty_visible = True
                     if raw_step_content:
@@ -5869,7 +5862,7 @@ def run_program(
                 # Strip any leaked bracketed tool-call traces (e.g. [sebile:start_coding(...)]) from final user text
                 cleaned_final = re.sub(r"\[sebile:[a-zA-Z0-9_]+\([^\]]*\)\]", "", visible_content or raw_step_content).strip()
                 if not cleaned_final and ctx.coding_ended:
-                    if not retried_empty_visible and (payload.max_iterations <= 0 or iterations < payload.max_iterations):
+                    if not retried_empty_visible:
                         retried_empty_visible = True
                         messages.append(
                             {
@@ -6232,8 +6225,6 @@ def run_program(
                 budget_msg = f"Exceeded token_budget ({tokens_used}/{eff_budget})."
                 return _finish("token_budget", last_content or ctx.end_coding_summary or budget_msg, error=budget_msg)
 
-        max_msg = f"Reached max_iterations ({payload.max_iterations})."
-        return _finish("max_iterations", last_content or ctx.end_coding_summary or max_msg, error=max_msg)
     finally:
         _unregister_active_run(clean_session_id, active_entry)
         if touched_harness_state:

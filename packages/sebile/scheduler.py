@@ -386,7 +386,6 @@ class SebileScheduler:
                 model_tier=payload.model_tier,
                 allowed_tools=["*"],
                 skills=payload.skills,
-                max_iterations=payload.max_iterations,
                 token_budget=payload.token_budget,
                 requires_worktree=payload.requires_worktree,
             )
@@ -829,7 +828,6 @@ def _execute_scheduled_program(program_id: str, session_id: str, prompt_msg: str
             model_tier=payload.model_tier,
             allowed_tools=["*"],
             skills=payload.skills,
-            max_iterations=payload.max_iterations,
             token_budget=payload.token_budget,
             requires_worktree=payload.requires_worktree,
         )

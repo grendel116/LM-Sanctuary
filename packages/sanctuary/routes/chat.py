@@ -217,7 +217,6 @@ def open_ai_chat_completions():
             model_tier=requested_model,
             allowed_tools=payload.allowed_tools or ["*"],
             skills=payload.skills,
-            max_iterations=payload.max_iterations,
             token_budget=payload.token_budget,
             requires_worktree=payload.requires_worktree,
         )

@@ -80,7 +80,6 @@ def test_program_payload_and_run_result_contracts() -> None:
         model_tier="deep",
         allowed_tools=["read_file", "write_file", "read_file"],
         skills=["oasis-modeling", "oasis-engine"],
-        max_iterations=20,
         token_budget=32768,
         requires_worktree=True,
     )
@@ -103,7 +102,7 @@ def test_program_payload_and_run_result_contracts() -> None:
     with pytest.raises(ValueError, match="invalid path characters"):
         ProgramPayload(id="../escape")
     with pytest.raises(TypeError, match="int"):
-        ProgramPayload(id="ok", max_iterations=True)
+        ProgramPayload(id="ok", token_budget=True)
     with pytest.raises(ValueError, match="status"):
         RunResult(status="unknown")
 
@@ -133,7 +132,6 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
                     "model_tier": "deep",
                     "tools": ["read_file", "search_code"],
                     "skills": ["log_journaling", "quest_system"],
-                    "max_iterations": 12,
                     "token_budget": 16000,
                     "requires_worktree": True,
                 }
@@ -146,7 +144,6 @@ def test_program_overlay_precedence_and_character_card_compiler(tmp_path: Path) 
     assert compiled.model_tier == "deep"
     assert compiled.allowed_tools == ["read_file", "search_code"]
     assert compiled.skills == ["log_journaling", "quest_system"]
-    assert compiled.max_iterations == 12
     assert compiled.token_budget == 16000
     assert compiled.requires_worktree is True
     assert "Verify every citation before answering." in compiled.persona_prompt
