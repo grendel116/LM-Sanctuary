@@ -1741,8 +1741,9 @@ class BaseProgramRunner:
             except Exception:
                 pass
             plan_rule = (
-                "[PLAN MODE ACTIVE]: The user requested `/plan`. Never guess or parrot plans from old chat history—verify current repository state first using read-only tools "
-                "(e.g. run `.venv/bin/python -m pytest -q` via `run_command` when the user mentions failing tests, `oasis_engine` `audit-assets`/`inspect`/`list-forms` for Oasis tasks, or `search_code`/`read_file` to locate targets). "
+                "[PLAN MODE ACTIVE]: The user requested `/plan`. Never parrot plans from old chat history—verify live repository state first using read-only tools. "
+                "If the request mentions failing tests or errors, your VERY FIRST tool call MUST be `run_command` with `.venv/bin/python -m pytest -q --tb=short` to see what actually fails right now (if 0 tests fail, report that all tests already pass instead of inventing edits). "
+                "For Oasis tasks, run `oasis_engine` (`audit-assets`/`inspect`/`list-forms`) first. "
                 "Then summarize your verified findings and a concise numbered list of proposed steps (`1. ...`, `2. ...`) to `end_coding`. "
                 "Do NOT wrap the plan in a ```sanctuary-plan fence and do NOT modify files or run mutating commands in this turn."
             )
