@@ -1493,12 +1493,16 @@ class BaseProgramRunner:
             and Path(active_model).suffix.lower() in (".gguf", ".bin")
         ):
             local_model = active_model
+        final_tool_schemas = get_tool_schemas(["add_journal_entry"])
         payload = {
             "messages": chat_messages,
             "temperature": 0.4,
             "max_tokens": 900,
             "cache_prompt": True,
         }
+        if final_tool_schemas:
+            payload["tools"] = final_tool_schemas
+            payload["tool_choice"] = "auto"
         if local_model:
             payload["model"] = local_model
         _set_session_harness_state(
@@ -1520,9 +1524,59 @@ class BaseProgramRunner:
                 raise RuntimeError(
                     f"Final persona render failed with local status {response.status_code}"
                 )
-            rendered = str(
-                response.json()["choices"][0]["message"].get("content") or ""
-            ).strip()
+            choice_msg = response.json()["choices"][0]["message"]
+            raw_tcs = choice_msg.get("tool_calls") or []
+            if raw_tcs:
+                final_ctx = ToolContext(
+                    workdir=_runner_default_workdir(),
+                    program_id=prog_id or "sebile",
+                    session_id=session_id,
+                    read_only=False,
+                )
+                chat_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": str(choice_msg.get("content") or ""),
+                        "tool_calls": raw_tcs,
+                    }
+                )
+                for tc in raw_tcs:
+                    fn = tc.get("function") or {}
+                    tc_name = str(fn.get("name") or "").strip()
+                    try:
+                        tc_args = json.loads(fn.get("arguments") or "{}")
+                    except Exception:
+                        tc_args = {}
+                    out = execute_tool(
+                        tc_name,
+                        tc_args,
+                        final_ctx,
+                        allowed_tools=["add_journal_entry"],
+                        catch_errors=True,
+                    )
+                    chat_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or "final_tc"),
+                            "name": tc_name,
+                            "content": str(out),
+                        }
+                    )
+                payload.pop("tools", None)
+                payload.pop("tool_choice", None)
+                response = await self._post_llm_request(
+                    LOCAL_SERVER_URL,
+                    payload,
+                    get_local_server_headers(),
+                    timeout=120.0,
+                    session_id=session_id,
+                )
+                if response.status_code != 200:
+                    raise RuntimeError(
+                        f"Final persona render follow-up failed with local status {response.status_code}"
+                    )
+                choice_msg = response.json()["choices"][0]["message"]
+            rendered = str(choice_msg.get("content") or "").strip()
             cleaned = self._sanitize_thinking_tags(rendered) or facts
             if last_assistant_text and cleaned.strip() == last_assistant_text.strip():
                 return facts
@@ -4830,7 +4884,9 @@ def _trim_tool_content_to_cap(content: str, cap: int) -> str:
     trimmed = max(0, len(cleaned) - (head_n + tail_n))
     return (
         f"[compacted tool output ({len(cleaned)} chars, {trimmed} trimmed)]\n"
-        f"{cleaned[:head_n]}\n...\n{cleaned[-tail_n:]}"
+        f"{cleaned[:head_n]}\n"
+        f"[... {trimmed} chars omitted — re-read this range before claiming code is missing ...]\n"
+        f"{cleaned[-tail_n:]}"
     )
 
 
