@@ -1,0 +1,7 @@
+record_type: Animation
+override: core:anim_idle_breathe
+data:
+  clip_name: idle_breathe
+  clip_path: animations/idle_breathe.glb
+  duration_s: 2.5
+  looping: true

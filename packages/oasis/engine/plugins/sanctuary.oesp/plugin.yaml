@@ -1,0 +1,7 @@
+schema_version: 1
+id: "sanctuary"
+kind: "plugin"
+version: "0.1.0"
+author: "LM-Sanctuary"
+masters: ["core"]
+description: "Sebile and the Sanctuary room, its furnishings, and atmosphere."

@@ -1,0 +1,143 @@
+record_type: Actor
+local_id: 2
+editor_id: sanctuary:actor_sebile
+disabled: false
+data:
+  accent_hex: '#A855F7'
+  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
+  archetype: winged_program
+  body_meshes:
+    back: meshes/actors/humanoid/back/sebile_wings.glb
+    body: meshes/actors/humanoid/bodies/actor_sebile_body.glb
+    eyes: meshes/actors/humanoid/eyes/actor_sebile_eyes.glb
+    hair: meshes/actors/humanoid/hair/sebile_silver_hair.glb
+    head: meshes/actors/humanoid/heads/actor_sebile_head.glb
+  body_morphs:
+    female: 1
+    large: 0.4
+    slim: 0.7
+  body_parts:
+    back:
+      diffuse_map: textures/actors/sebile/fairy_wings_d.png
+      emissive_map: textures/actors/sebile/fairy_wings_e.png
+      finish_roughness: 0.26
+      material_mg:
+        Bio: 180000
+      pigment_rgb:
+      - 1
+      - 0.92
+      - 0.72
+      surface_coat_mg:
+        Ex: 24000
+    body:
+      finish_roughness: 0.5
+      material_mg:
+        Bio: 44000000
+        Ca: 3200000
+        H2O: 11000000
+      pigment_rgb:
+      - 0.92
+      - 0.77
+      - 0.69
+      surface_coat_mg: {}
+    eyes:
+      diffuse_map: textures/actors/sebile/violet_eye_d.png
+      emissive_map: textures/actors/sebile/violet_eye_e.png
+      finish_roughness: 0.05
+      material_mg:
+        Bio: 18000
+        H2O: 12000
+      pigment_rgb:
+      - 0.68
+      - 0.24
+      - 0.98
+      surface_coat_mg: {}
+    hair:
+      finish_roughness: 0.42
+      material_mg:
+        Bio: 45000
+        S: 3000
+      pigment_rgb:
+      - 0.91
+      - 0.93
+      - 0.97
+      surface_coat_mg: {}
+      use_skin_pigment: false
+  height_m: 1.805
+  mind:
+    controller: program
+    default_posture: idle
+    packages: []
+    program_id: sebile
+  scale: 1
+  scripts:
+  - id: core:friendly_sandbox
+    params:
+      alert_duration_s: 1.8
+      archetype: friendly
+      chill_temp_k: 306.8
+      dwell_s: 16
+      flock_radius_m: 4.5
+      inner_awareness_m: 3.8
+      join_dance_radius_m: 8.5
+      move_speed: walk
+      outer_awareness_m: 8.5
+      preferred_refs:
+      - pool_ledge_north
+      - pool_ledge_south
+      - cushion_nw
+      - cushion_ne
+      - brazier_nw
+      - brazier_ne
+      roam_radius_m: 6.5
+      sit_near_radius_m: 6.5
+      social_distance_m: 1.8
+      warm_radius_m: 12
+  - id: sanctuary:sebile_mind
+    params:
+      chill_temp_k: 306.8
+      sit_near_radius_m: 6.5
+      warm_radius_m: 12
+  sex: female
+  skeleton_path: meshes/actors/humanoid/skeleton.glb
+  starting_outfit:
+  - sanctuary:item_sebile_pearl_bikini
+  studio_body_sliders:
+    belly_fullness: 0.2545
+    breast_lift: 0.6424
+    breast_size: 0.3515
+    chest_depth: -1
+    forearm_fullness: -0.7152
+    glute_lift: -0.097
+    glute_volume: -0.4
+    hip_circ: 0.1939
+    hip_width: 0.0121
+    shoulder_width: 0.1515
+    thigh_circ: 0.4242
+    underbust_width: -0.5455
+    upperarm_fullness: -0.2606
+    waist_width: -0.2667
+  studio_face_sliders:
+    brow_angle: 0.0424
+    brow_height: 0.2788
+    cheek_fullness: 0.3091
+    ear_depth: 0.4909
+    ear_flare: 1
+    ear_lobe: -0.5818
+    ear_rotation: 0.1394
+    ear_size: -0.1455
+    elf_ears: 1
+    epicanthus: -0.2182
+    eye_height: -0.1758
+    eye_size: 0.2242
+    eyefold: -0.2909
+    head_width: -0.1697
+    lower_lip_vol: 0.497
+    mouth_corners: 0.497
+    neck_depth: -0.2727
+    neck_width: -0.2
+    nose_curve: -0.0303
+    nose_tip_height: -0.1273
+    nose_width: -0.7091
+    upper_lip_vol: 0.1455
+  wing_span_m: 1.48

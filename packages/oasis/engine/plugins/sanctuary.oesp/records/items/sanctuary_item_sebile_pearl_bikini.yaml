@@ -1,0 +1,41 @@
+record_type: Item
+local_id: 6
+editor_id: sanctuary:item_sebile_pearl_bikini
+disabled: false
+data:
+  item_class: Armor
+  mesh_archetype: body_shell_bikini
+  apparel_slot: swimwear
+  mesh_path: meshes/actors/humanoid/outfits/sebile_pearl_bikini_shell.glb
+  worn_mesh_path: meshes/actors/humanoid/outfits/sebile_pearl_bikini_shell.glb
+  dimensions_m:
+  - 0.34
+  - 0.24
+  - 0.08
+  parts:
+    fabric:
+      material_mg:
+        Bio: 85000
+        HC: 45000
+      surface_coat_mg:
+        Ex: 18000
+      pigment_rgb:
+      - 1.0
+      - 1.0
+      - 1.0
+      finish_roughness: 0.28
+      diffuse_map: textures/actors/humanoid/outfits/sebile_pearl_bikini.png
+      use_skin_pigment: false
+  cloth_sim:
+    enabled: true
+    pin_mode: bone_weight
+    pin_threshold: 0.99
+    structural_compliance: 0.000001
+    shear_compliance: 0.00008
+    bend_compliance: 0.006
+    damping: 0.945
+    world_velocity_scale: 0.65
+    thickness_m: 0.0
+    collider_groups:
+    - pelvis
+    - thighs
