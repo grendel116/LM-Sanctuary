@@ -1,6 +1,7 @@
 record_type: Item
-local_id: 264
+local_id: 4
 editor_id: sanctuary:item_silk_sanctuary_wrap
+disabled: false
 data:
   item_class: Armor
   mesh_archetype: silk_wrap_folded
@@ -25,9 +26,24 @@ data:
       material_mg:
         Bio: 120000
         HC: 60000
+      surface_coat_mg: {}
       pigment_rgb:
-      - 0.88
-      - 0.82
       - 0.98
-      finish_roughness: 0.72
+      - 0.96
+      - 0.92
+      finish_roughness: 0.76
       diffuse_map: textures/actors/visitor/silk_wrap_d.png
+  cloth_sim:
+    enabled: true
+    pin_mode: top_ring
+    pin_threshold: 0.028
+    structural_compliance: 0.000002
+    shear_compliance: 0.00006
+    bend_compliance: 0.00045
+    damping: 0.84
+    world_velocity_scale: 0.20
+    thickness_m: 0.0022
+    collider_groups:
+    - pelvis
+    - thighs
+    - calves
