@@ -786,7 +786,7 @@ export function highlightSanctuaryUris(rootEl, ctx = {}) {
   }
 }
 
-const _SPECIAL_FENCE_RE = /```(sanctuary-plan|sanctuary-widget)[ \t]*\r?\n([\s\S]*?)```/gi;
+const _SPECIAL_FENCE_RE = /```(sanctuary-widget)[ \t]*\r?\n([\s\S]*?)```/gi;
 const _WIDGET_IFRAMES = new Set();
 let _widgetResizeListenerBound = false;
 

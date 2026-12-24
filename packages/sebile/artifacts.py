@@ -836,9 +836,16 @@ def active_plan_step_summary(meta: dict[str, Any] | None) -> tuple[int, str]:
 
 
 def stage_plan(meta: dict[str, Any], plan_md: str) -> None:
-    """Persist the latest proposed ```sanctuary-plan block so Proceed survives history trimming."""
+    """Persist the latest proposed conversational plan so follow-up approval survives history trimming."""
     cs = meta.setdefault("coding_state", {})
     cs["staged_plan_markdown"] = (plan_md or "").strip()[:4000]
+
+
+def has_staged_plan(meta: dict[str, Any] | None) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    cs = meta.get("coding_state")
+    return isinstance(cs, dict) and bool(str(cs.get("staged_plan_markdown") or "").strip())
 
 
 def activate_plan(meta: dict[str, Any], plan_md: str) -> dict[str, Any]:

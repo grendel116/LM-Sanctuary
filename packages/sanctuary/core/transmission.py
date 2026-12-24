@@ -32,6 +32,7 @@ TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
         "Provide an in-depth dialectical and materialist synthesis of the economic and theoretical structure.",
     ),
     "accuracy_or_research": (
+        "Please fact check and verify the technical details.",
         "Please fact check and verify the exact technical details from the documentation.",
         "Explain in detail how this works and summarize the key facts accurately.",
     ),
@@ -39,6 +40,13 @@ TURN_SEMANTIC_POLES: dict[str, tuple[str, ...]] = {
         "Hey, how was your evening? How are you feeling tonight?",
         "Good morning! I just made some coffee and wanted to chat for a bit.",
         "What do you think of this? Haha that is pretty funny.",
+    ),
+    "plan_approval": (
+        "Proceed with the implementation plan.",
+        "Looks good, go ahead and do it.",
+        "Let's go, start implementing the plan.",
+        "Yes, execute those steps now.",
+        "Sounds good, knock it out.",
     ),
 }
 
@@ -172,7 +180,7 @@ def score_utterance_pedals(utterance: str) -> dict[str, float]:
             pole_counts.append(len(exemplars))
             pole_texts.extend(exemplars)
 
-        vecs = _encode_texts([*pole_texts, clean])
+        vecs, _ = _encode_texts([*pole_texts, clean])
         if not vecs or len(vecs) != len(pole_texts) + 1:
             return {}
         q_vec = vecs[-1]
@@ -290,6 +298,11 @@ class TransmissionController:
                 or has_coding_action
             ):
                 self.coding_engaged = True
+            return
+
+        if self.has_active_research:
+            self.throttle_tier = "fast"
+            self.throttle_reason = "accuracy_or_research"
             return
 
         if self.utterance:

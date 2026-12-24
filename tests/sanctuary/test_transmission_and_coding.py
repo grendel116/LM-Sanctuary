@@ -960,7 +960,7 @@ class TestRunnerEndToEndInProcessSebile(unittest.TestCase):
             )
         self.assertEqual(final_text, "*smiles* I am here.")
         self.assertEqual(tool_calls, [])
-        self.assertEqual(captured["payload"].allowed_tools, ["*"])
+        self.assertEqual(captured["payload"].allowed_tools, ["*", "-web_search", "-read_webpage", "-browser_action", "-http_probe"])
         self.assertEqual(captured["payload"].id, "sebile")
 
     def test_local_coding_prompt_preserves_sebile_persona_and_clean_contract(self):

@@ -750,8 +750,6 @@ def _has_prior_coding_turn(history: list) -> bool:
             continue
         seen_program = True
         inspected += 1
-        if _extract_fenced_sanctuary_plan(str(msg.get("text") or "")):
-            return True
         for tc in msg.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
@@ -844,20 +842,21 @@ def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], l
     return edited, read, forms
 
 
-def _extract_fenced_sanctuary_plan(text: str) -> str:
-    """Extract the body of a ```sanctuary-plan fenced block without regex."""
-    lower = text.lower()
-    marker = "```sanctuary-plan"
-    start = lower.find(marker)
-    if start == -1:
-        return ""
-    nl = text.find("\n", start + len(marker))
-    if nl == -1:
-        return ""
-    end = text.find("```", nl + 1)
-    if end == -1:
-        return ""
-    return text[nl + 1 : end].strip()
+def _is_conversational_plan_approval(utterance: str) -> bool:
+    clean = " ".join(str(utterance or "").strip().split())
+    low = clean.lower()
+    if not low or low.startswith("/plan") or "?" in low or len(clean) > 140:
+        return False
+    if "[approved_sanctuary_plan]" in low:
+        return True
+    from sanctuary.core.transmission import score_utterance_pedals
+
+    scores = score_utterance_pedals(clean)
+    plan_score = float(scores.get("plan_approval", 0.0))
+    if plan_score < 0.48:
+        return False
+    best_other = max((float(v) for k, v in scores.items() if k != "plan_approval"), default=0.0)
+    return plan_score > best_other
 
 
 def _assess_cloud_gear_escalation(
@@ -876,7 +875,7 @@ def _assess_cloud_gear_escalation(
     ctrl = TransmissionController(
         utterance=utterance,
         is_plan_turn=utterance.lower().startswith("/plan"),
-        is_proceed_turn=("proceed with the implementation plan" in utterance.lower() or "[approved_sanctuary_plan]" in utterance.lower()),
+        is_proceed_turn=_is_conversational_plan_approval(utterance),
         prior_tool_error=_has_prior_turn_tool_error(history),
         prior_coding_turn=_has_prior_coding_turn(history),
         has_active_research=has_active_research,
@@ -1371,6 +1370,7 @@ class BaseProgramRunner:
         sys_inst: str = "",
         rag_context: str = "",
         speaker_id: str | None = None,
+        is_plan_turn: bool = False,
     ) -> str:
         from sanctuary.core import program_config
 
@@ -1411,10 +1411,17 @@ class BaseProgramRunner:
         if notes_block:
             directive_parts.append(f"CODING NOTES:\n{notes_block}")
         directive_parts.append(f"CODING RESULT:\n{facts[:3600]}")
-        directive_parts.append(
-            "Present this completed coding result in your normal conversational voice. "
-            "Preserve all technical facts accurately without repeating your previous message."
-        )
+        if is_plan_turn:
+            directive_parts.append(
+                "Present your findings and proposed numbered steps in your normal conversational voice. "
+                "Do NOT use fenced code blocks (no ```sanctuary-plan or ``` boxes); write clean conversational prose "
+                "with a concise numbered step list, and ask if the user wants to adjust anything or go ahead."
+            )
+        else:
+            directive_parts.append(
+                "Present this completed coding result in your normal conversational voice. "
+                "Preserve all technical facts accurately without repeating your previous message."
+            )
         coding_directive = "\n\n".join(directive_parts)
 
         chat_messages: list[dict[str, Any]] | None = None
@@ -1713,36 +1720,39 @@ class BaseProgramRunner:
         memory_block = self._get_memory_block(session_id)
         turn_directive = self._get_turn_inversion_directive(session_id, inversion_directive)
         msg_stripped = (new_message_text or "").strip()
-        is_plan_turn = msg_stripped.lower().startswith("/plan")
-        is_proceed_turn = (
-            "proceed with the implementation plan" in msg_stripped.lower()
-            or "[approved_sanctuary_plan]" in msg_stripped.lower()
-        )
-        approved_plan_md = ""
-        if is_plan_turn:
-            plan_rule = (
-                "[PLAN MODE ACTIVE]: The user requested `/plan`. Inspect the repository read-only using "
-                "`file_editor` (`view`), `grep`, `glob`, `web_search`, and `read_webpage` first, then present the plan "
-                "inside a ```sanctuary-plan fenced block so the user can review and click Proceed. Do NOT modify files or run mutating commands in this turn."
-            )
-            turn_directive = f"{turn_directive}\n{plan_rule}".strip() if turn_directive else plan_rule
-
-        from sebile.artifacts import activate_plan, has_active_plan, stage_plan
+        from sebile.artifacts import activate_plan, has_active_plan, has_staged_plan, stage_plan
         from sanctuary.core.program_config import is_story_mode
 
         active_story_mode = is_story_mode(speaker_id or self.program_id)
         mem_meta = self._get_memory_meta(session_id)
-        if is_proceed_turn and not active_story_mode:
-            for hist_msg in reversed(self.sessions_history.get(session_id, [])):
-                if hist_msg.get("role") == "program":
-                    extracted = _extract_fenced_sanctuary_plan(str(hist_msg.get("text") or ""))
-                    if extracted:
-                        approved_plan_md = extracted
-                        break
-            if not approved_plan_md:
-                approved_plan_md = (mem_meta.get("coding_state") or {}).get("staged_plan_markdown", "")
+        is_plan_turn = msg_stripped.lower().startswith("/plan")
+        is_proceed_turn = (
+            not is_plan_turn
+            and not active_story_mode
+            and has_staged_plan(mem_meta)
+            and _is_conversational_plan_approval(msg_stripped)
+        )
+        approved_plan_md = ""
+        if is_plan_turn:
+            try:
+                from sanctuary.tools.journals import clear_coding_whiteboard_summary
+
+                clear_coding_whiteboard_summary(speaker_id or self.program_id, session_id=session_id)
+            except Exception:
+                pass
+            plan_rule = (
+                "[PLAN MODE ACTIVE]: The user requested `/plan`. Inspect the repository read-only "
+                "(use `oasis_engine` `audit-assets`/`inspect`/`list-forms` for Oasis tasks, plus `read_file` and `search_code`), "
+                "then summarize your findings and a concise numbered list of proposed steps (`1. ...`, `2. ...`) to `end_coding`. "
+                "Do NOT wrap the plan in a ```sanctuary-plan fence and do NOT modify files or run mutating commands in this turn."
+            )
+            turn_directive = f"{turn_directive}\n{plan_rule}".strip() if turn_directive else plan_rule
+
+        if is_proceed_turn:
+            approved_plan_md = (mem_meta.get("coding_state") or {}).get("staged_plan_markdown", "")
             if approved_plan_md:
                 activate_plan(mem_meta, approved_plan_md)
+                (mem_meta.get("coding_state") or {}).pop("staged_plan_markdown", None)
                 self._save_session_to_disk(session_id)
         elif not is_plan_turn and not active_story_mode and has_active_plan(mem_meta):
             approved_plan_md = (mem_meta.get("coding_state") or {}).get("plan_markdown", "")
@@ -2045,12 +2055,13 @@ class BaseProgramRunner:
             except Exception:
                 valid_payload_skills = []
 
+            coding_allowed = ["*", "-web_search", "-read_webpage", "-browser_action", "-http_probe"]
             prog_payload = ProgramPayload(
                 id=target_prog_id,
                 name=target_prog_id,
                 persona_prompt=persona_prompt,
                 model_tier=tier_choice,
-                allowed_tools=["*"] if shift.tool_band == "coding" else _ASSISTANT_ALLOWED_TOOLS,
+                allowed_tools=coding_allowed if shift.tool_band == "coding" else _ASSISTANT_ALLOWED_TOOLS,
                 skills=valid_payload_skills,
                 max_iterations=prog_max_iters,
             )
@@ -2269,7 +2280,6 @@ class BaseProgramRunner:
                 exited_coding_called
                 and final_response_text
                 and not final_response_text.startswith("Error:")
-                and not is_plan_turn
             ):
                 final_response_text = await self._render_coding_final_response(
                     session_id=session_id,
@@ -2281,6 +2291,7 @@ class BaseProgramRunner:
                     sys_inst=sys_inst_val or "",
                     rag_context=rag_context,
                     speaker_id=speaker_id,
+                    is_plan_turn=is_plan_turn,
                 )
                 if session_id in cancelled_sessions:
                     _rollback_cancelled_turn_state()
@@ -2370,9 +2381,9 @@ class BaseProgramRunner:
             final_response_text = self._ensure_images_are_embedded(final_response_text)
             if isinstance(session_id, str) and session_id.endswith("_voice"):
                 final_response_text = strip_story(final_response_text)
-            new_fenced_plan = _extract_fenced_sanctuary_plan(final_response_text)
-            if is_plan_turn and new_fenced_plan:
-                stage_plan(self._get_memory_meta(session_id), new_fenced_plan)
+            plan_candidate = (raw_technical_summary or final_response_text or "").strip()
+            if is_plan_turn and plan_candidate:
+                stage_plan(self._get_memory_meta(session_id), plan_candidate)
                 self._save_session_to_disk(session_id)
             return final_response_text, all_tool_calls, created_bot_msg_id
 
@@ -6053,7 +6064,7 @@ def run_program(
                             if reps > cycle_reps:
                                 cycle_reps = reps
 
-                if consecutive_same_sig >= 3 or cycle_reps >= 2 or zero_novelty_streak >= 8:
+                if consecutive_same_sig >= 3 or cycle_reps >= 2 or zero_novelty_streak >= 4:
                     compacted += (
                         "\n[runner notice: repeated identical tool pattern without new information or state change; "
                         "change strategy, inspect a different target, record findings via add_coding_note, or conclude.]"
@@ -6099,7 +6110,7 @@ def run_program(
                         last_content or ctx.end_coding_summary or "",
                         error=f"Runaway loop detected: {consecutive_tool_errors} consecutive failing tool calls without recovery.",
                     )
-                if zero_novelty_streak >= 12:
+                if zero_novelty_streak >= 6:
                     return _finish(
                         "failed",
                         last_content or ctx.end_coding_summary or "",

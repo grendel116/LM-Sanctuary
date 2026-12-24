@@ -56,19 +56,16 @@ def test_audit_assets_flags_missing_refs_and_forbidden_engine_plugins(monkeypatc
 
 
 def test_whiteboard_summary_replaces_stale_topic_bullets() -> None:
-    existing = (
-        "- root_cause: guessed wrong folder\n"
-        "- paths: data/oasis/plugins/old.yaml"
-    )
+    existing = "root_cause=guessed wrong folder | paths=data/oasis/plugins/old.yaml"
     additions = [
         "root_cause: moved in commit 26fc1cf",
-        "next: rebuild world.opak",
+        "next=rebuild world.opak",
     ]
     merged = journals._merge_whiteboard_summary(existing, additions, cap=800)
-    lines = merged.splitlines()
+    segs = merged.split(" | ")
 
-    assert "- root_cause: moved in commit 26fc1cf" in lines
-    assert "- root_cause: guessed wrong folder" not in lines
-    assert "- paths: data/oasis/plugins/old.yaml" in lines
-    assert "- next: rebuild world.opak" in lines
-    assert len(lines) == 3
+    assert "root_cause=moved in commit 26fc1cf" in segs
+    assert "root_cause=guessed wrong folder" not in segs
+    assert "paths=data/oasis/plugins/old.yaml" in segs
+    assert "next=rebuild world.opak" in segs
+    assert len(segs) == 3

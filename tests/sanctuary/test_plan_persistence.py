@@ -244,12 +244,34 @@ class PlanPersistenceTests(unittest.TestCase):
                     self.assertIn("## Active Implementation Plan", joined)
                     self.assertIn("## Active Intent", joined)
                     self.assertIn("Step 2: Step Beta", joined)
-                    self.assertIn("## Coding Notes & Plan Ledger", joined)
+                    self.assertIn("## Coding Whiteboard (Bounded Context)", joined)
                     self.assertIn("Subprocess bounds headless-smoke timeout", joined)
                     self.assertNotIn("<recalled_coding_notes>", joined)
             finally:
                 tools_mod.current_session_id.reset(s_tok)
                 tools_mod.current_runner.reset(r_tok)
+
+
+
+    def test_conversational_plan_staging_and_natural_approval(self) -> None:
+        from sebile.artifacts import activate_plan, has_active_plan, has_staged_plan, stage_plan
+        from sebile.runner import _is_conversational_plan_approval
+
+        self.assertTrue(_is_conversational_plan_approval("Let's go, babe."))
+        self.assertTrue(_is_conversational_plan_approval("Alright, knock it out."))
+        self.assertTrue(_is_conversational_plan_approval("go ahead"))
+        self.assertTrue(_is_conversational_plan_approval("Looks good, do it!"))
+        self.assertTrue(_is_conversational_plan_approval("proceed"))
+        self.assertFalse(_is_conversational_plan_approval("/plan audit assets"))
+        self.assertFalse(_is_conversational_plan_approval("should we go ahead?"))
+
+        meta: dict = {}
+        self.assertFalse(has_staged_plan(meta))
+        stage_plan(meta, "Findings look solid.\n1. Audit sanctuary.oesp assets\n2. Validate loadorder.yaml")
+        self.assertTrue(has_staged_plan(meta))
+        activate_plan(meta, meta["coding_state"]["staged_plan_markdown"])
+        self.assertTrue(has_active_plan(meta))
+        self.assertEqual(len(meta["coding_state"]["steps"]), 2)
 
 
 if __name__ == "__main__":

@@ -380,15 +380,23 @@ def _is_whiteboard_summary(entry: dict, prog_id: str | None = None) -> bool:
     return "whiteboard_summary" in kps
 
 
+def _split_topic_kv(clean_line: str) -> tuple[str, str]:
+    for sep in ("=", ":"):
+        if sep in clean_line:
+            head, _, tail = clean_line.partition(sep)
+            key = head.strip().lower()
+            if 2 <= len(key) <= 28 and "/" not in key and " " not in key:
+                return key, tail.strip()
+    return "", clean_line
+
+
 def _note_topic_prefix(clean_line: str) -> str:
-    head, sep, _ = clean_line.partition(":")
-    if sep and 2 <= len(head.strip()) <= 28 and "/" not in head and " " not in head.strip():
-        return head.strip().lower()
-    return ""
+    key, _ = _split_topic_kv(clean_line)
+    return key
 
 
 def _merge_whiteboard_summary(existing_summary: str, additions: list[str], cap: int = _WHITEBOARD_SUMMARY_CAP) -> str:
-    lines: list[str] = []
+    parts: list[str] = []
     seen: set[str] = set()
     topic_idx: dict[str, int] = {}
 
@@ -398,28 +406,42 @@ def _merge_whiteboard_summary(existing_summary: str, additions: list[str], cap: 
             return
         if max_len and len(clean) > max_len:
             clean = clean[: max_len - 3].rstrip() + "..."
-        low = clean.lower()
+        key, val = _split_topic_kv(clean)
+        packed = f"{key}={val}" if key else clean
+        low = packed.lower()
         if low in seen:
             return
-        topic = _note_topic_prefix(clean)
-        bullet = f"- {clean}"
-        if topic and topic in topic_idx:
-            old_line = lines[topic_idx[topic]]
-            seen.discard(old_line.lstrip("- ").lower())
-            lines[topic_idx[topic]] = bullet
+        if key and key in topic_idx:
+            old_part = parts[topic_idx[key]]
+            seen.discard(old_part.lower())
+            parts[topic_idx[key]] = packed
         else:
-            if topic:
-                topic_idx[topic] = len(lines)
-            lines.append(bullet)
+            if key:
+                topic_idx[key] = len(parts)
+            parts.append(packed)
         seen.add(low)
 
-    for raw in (existing_summary or "").splitlines():
-        _upsert(raw)
+    for line in (existing_summary or "").splitlines():
+        for seg in line.split(" | "):
+            _upsert(seg)
     for item in additions:
         _upsert(item, max_len=200)
-    while lines and len("\n".join(lines)) > cap:
-        lines.pop(0)
-    return "\n".join(lines)[:cap].rstrip()
+    while parts and len(" | ".join(parts)) > cap:
+        parts.pop(0)
+    return " | ".join(parts)[:cap].rstrip()
+
+
+def clear_coding_whiteboard_summary(program_id: str | None = None, session_id: str | None = None) -> bool:
+    """Remove any prior task's rolled-up whiteboard summary when starting a fresh /plan."""
+    prog_id = _resolve_program(program_id)
+    sid = _safe_session_id(session_id)
+    wb_id = _whiteboard_summary_id(prog_id, sid)
+    with _lock:
+        vault_store.require_unlocked()
+        if vault_store.get_entry(wb_id) is None:
+            return False
+        vault_store.delete_entry(wb_id)
+        return True
 
 
 def compact_coding_whiteboard(
@@ -442,6 +464,23 @@ def compact_coding_whiteboard(
         kept_recent = recent_notes[-_WHITEBOARD_RECENT_MAX:]
         kept_blob = " ".join(str(e.get("content") or "").lower() for e in kept_recent)
         fold_texts = [e.get("content", "") for e in overflow if e.get("content")]
+
+        # If a kept recent note updates a `topic:` already present in the existing whiteboard summary,
+        # refresh that topic bullet in wb_summary immediately so stale hypotheses don't linger.
+        existing_summary_text = (summary_entry or {}).get("content", "")
+        if existing_summary_text:
+            existing_topics = {
+                _note_topic_prefix(" ".join(seg.lstrip("-•* ").split()).strip())
+                for line in existing_summary_text.splitlines()
+                for seg in line.split(" | ")
+            }
+            existing_topics.discard("")
+            for kn in kept_recent:
+                kcontent = str(kn.get("content") or "").strip()
+                ktopic = _note_topic_prefix(" ".join(kcontent.lstrip("-•* ").split()).strip())
+                if ktopic and ktopic in existing_topics:
+                    fold_texts.append(kcontent)
+
         if extra_summary and extra_summary.strip():
             clean_extra = extra_summary.strip()
             # Skip folding end_coding summary if its core findings are already in the kept recent notes
