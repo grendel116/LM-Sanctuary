@@ -947,11 +947,12 @@ def search_code(
     include: str | None = None,
     literal: bool = True,
     max_results: int = 50,
+    context_lines: int = 8,
     scratch_dir: str | os.PathLike[str] | None = None,
     extra_read_roots: Sequence[str | os.PathLike[str]] = (),
     timeout_s: float = 15.0,
 ) -> str:
-    """Search source files inside sandbox roots cleanly without importing `re`."""
+    """Search source files inside sandbox roots and return merged numbered context blocks."""
     clean_pat = str(pattern or "").strip()
     if not clean_pat:
         raise ValueError("pattern is required")
@@ -967,15 +968,18 @@ def search_code(
         raise FileNotFoundError(f"Search path does not exist: {target}")
 
     limit = max(1, min(200, int(max_results or 50)))
+    ctx_radius = max(0, min(20, int(context_lines if context_lines is not None else 8)))
     workdir_root = Path(workdir).expanduser().resolve()
     pat_low = clean_pat.lower()
     hits: list[str] = []
+    match_count = 0
+    block_budget = 8
     deadline = (time.monotonic() + float(timeout_s)) if timeout_s and float(timeout_s) > 0 else None
     timed_out = False
 
     def _scan_file(fpath: Path, rel_label: str) -> None:
-        nonlocal timed_out
-        if len(hits) >= limit:
+        nonlocal timed_out, match_count, block_budget
+        if match_count >= limit:
             return
         if deadline is not None and time.monotonic() >= deadline:
             timed_out = True
@@ -991,13 +995,46 @@ def search_code(
             lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
         except OSError:
             return
+
+        file_matches: list[int] = []
         for lineno, line_text in enumerate(lines, 1):
             low = line_text.lower()
             matched = (pat_low in low) if literal else (pat_low in low or fnmatch.fnmatchcase(low, f"*{pat_low}*"))
             if matched:
-                hits.append(f"{rel_label}:{lineno}: {line_text.strip()[:200]}")
-                if len(hits) >= limit:
-                    return
+                file_matches.append(lineno)
+                match_count += 1
+                if match_count >= limit:
+                    break
+        if not file_matches:
+            return
+
+        if ctx_radius == 0 or block_budget <= 0:
+            for ln in file_matches:
+                hits.append(f"{rel_label}:{ln}: {lines[ln - 1].strip()[:200]}")
+            return
+
+        windows: list[tuple[int, int, set[int]]] = []
+        for ln in file_matches:
+            w_start = max(1, ln - ctx_radius)
+            w_end = min(len(lines), ln + ctx_radius)
+            if windows and w_start <= windows[-1][1] + 1:
+                prev_s, prev_e, prev_m = windows[-1]
+                prev_m.add(ln)
+                windows[-1] = (prev_s, max(prev_e, w_end), prev_m)
+            else:
+                windows.append((w_start, w_end, {ln}))
+
+        for w_start, w_end, m_set in windows:
+            if block_budget > 0:
+                block_budget -= 1
+                block_lines = [f"--- {rel_label}:{w_start}-{w_end} ---"]
+                for idx in range(w_start, w_end + 1):
+                    prefix = ">>>" if idx in m_set else "   "
+                    block_lines.append(f"{prefix} {idx}: {lines[idx - 1][:200]}")
+                hits.append("\n".join(block_lines))
+            else:
+                for ln in sorted(m_set):
+                    hits.append(f"{rel_label}:{ln}: {lines[ln - 1].strip()[:200]}")
 
     if target.is_file():
         rel = (
@@ -1023,9 +1060,9 @@ def search_code(
                 if include and not (fnmatch.fnmatch(fname, include) or fnmatch.fnmatch(rel, include)):
                     continue
                 _scan_file(fpath, rel)
-                if timed_out or len(hits) >= limit:
+                if timed_out or match_count >= limit:
                     break
-            if timed_out or len(hits) >= limit:
+            if timed_out or match_count >= limit:
                 break
 
     if not hits:
@@ -1033,12 +1070,12 @@ def search_code(
             return f"Search timed out after {float(timeout_s):g}s before finding matches for {clean_pat!r} in {target}."
         return f"No matches for {clean_pat!r} in {target}."
     notes: list[str] = []
-    if len(hits) >= limit:
+    if match_count >= limit:
         notes.append(f"[Showing first {limit} match(es)]")
     if timed_out:
         notes.append(f"[Search timed out after {float(timeout_s):g}s; partial results shown]")
     suffix = ("\n" + "\n".join(notes)) if notes else ""
-    return f"Found {len(hits)} match(es) for {clean_pat!r} in {target}:\n" + "\n".join(hits) + suffix
+    return f"Found {match_count} match(es) for {clean_pat!r} in {target}:\n" + "\n".join(hits) + suffix
 
 
 # ---------------------------------------------------------------------------

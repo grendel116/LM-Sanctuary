@@ -2056,7 +2056,20 @@ class BaseProgramRunner:
             except Exception:
                 valid_payload_skills = []
 
-            coding_allowed = ["*", "-web_search", "-read_webpage", "-browser_action", "-http_probe"]
+            coding_allowed = [
+                "*",
+                "-web_search",
+                "-read_webpage",
+                "-browser_action",
+                "-http_probe",
+                "-synthesize_speech",
+                "-query_lorebook",
+                "-query_databank",
+                "-query_journals",
+                "-add_journal_entry",
+            ]
+            if v1_client.v1_unavailable_reason() is not None:
+                coding_allowed.extend(["-consult_cloud", "-spawn_subagent"])
             prog_payload = ProgramPayload(
                 id=target_prog_id,
                 name=target_prog_id,
@@ -2073,7 +2086,7 @@ class BaseProgramRunner:
                     f"# CODING MODE\nworkdir: {workdir_path} | Workspace coding tools are locked until you call "
                     "`start_coding(goal=...)` (which unlocks file/search/command/Oasis tools and reports your working model's context window & sliding compaction budget). "
                     "Free-text output during the coding phase is suppressed unless saved to your bounded whiteboard via `add_coding_note` (strictly <= 400 chars per note; keeps 2 recent notes + 1 summary). "
-                    "When notified at 40%, 60%, or 80% compaction budget, save telegraphic file:line findings/invariants (<= 400 chars) via `add_coding_note`. "
+                    "Context compacts automatically after completed file edits/plan steps and at 70% window occupancy; use `add_coding_note` sparingly only for critical cross-file invariants. "
                     "Call `end_coding(summary=...)` once edits and verification finish to relock tools and present your reply. "
                     "Never weaken, skip (`importorskip`), or rewrite existing test assertions to make a failing test pass—fix the implementation unless the user explicitly asks to change the test spec. Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character."
                 )
@@ -5416,6 +5429,7 @@ def run_program(
     consecutive_tool_errors = 0
     calls_since_last_note = 0
     checkpoint_pending_note = False
+    force_post_action_compact = False
     has_coding_tools = _payload_has_coding_tools(payload)
     step_logit_bias: dict[str, float] | None = None
     if not has_coding_tools and (
@@ -5605,57 +5619,22 @@ def run_program(
                 if (last_prompt_tokens > 0 and sliding["compaction_limit_tokens"] > 0)
                 else 0.0
             )
-            _eff_gate = int(_base_gate * 0.75) if _live_occ_ratio >= 0.85 else (int(_base_gate * 0.88) if _live_occ_ratio >= 0.70 else _base_gate)
-            _keep_recent = max(2, sliding["keep_recent"] - 2) if _live_occ_ratio >= 0.85 else sliding["keep_recent"]
-            _needs_compaction_now = _estimate_messages_chars(messages, _schema_chars) > _eff_gate
-            _can_gate_note = (
-                coding_notes_permitted
-                and (ctx.coding_active or not ctx.coding_gated)
-                and not ctx.coding_ended
-                and ctx.context_window_tokens <= 32_768
-            )
-            if (
-                _needs_compaction_now
-                and _can_gate_note
-                and calls_since_last_note >= 4
-                and not checkpoint_pending_note
-            ):
-                checkpoint_pending_note = True
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[harness compaction checkpoint: context is about to compact. Call `add_coding_note(keyphrases=..., content=...)` "
-                            "now (<= 350 chars) using `topic: fact | path: file:line | next: step` (prefixing with `root_cause:`, `paths:`, `git:`, or `next:` "
-                            "replaces stale notes on that topic), or call `end_coding(summary=...)` if finished.]"
-                        ),
-                    }
-                )
-
-            if checkpoint_pending_note and _can_gate_note:
-                _note_tools = [
-                    t
-                    for t in tool_schemas
-                    if ((t.get("function") or {}).get("name") or t.get("name")) in ("add_coding_note", "end_coding")
-                ]
-                if _note_tools:
-                    tool_schemas = _note_tools
-                    _schema_chars = len(json.dumps(tool_schemas, ensure_ascii=False))
-                # Preserve current prompt plus ~2k tokens of response headroom while keeping recent reads readable for note-taking.
-                _checkpoint_gate = max(_eff_gate, int(ctx.context_window_tokens * 2.35))
+            if force_post_action_compact:
+                force_post_action_compact = False
                 _compact_tool_history(
                     messages,
-                    keep_recent=max(2, _keep_recent),
-                    char_gate=_checkpoint_gate,
+                    keep_recent=2,
+                    char_gate=int(_base_gate * 0.55),
                     schema_chars=_schema_chars,
                     per_tool_cap=sliding["per_tool_chars"],
                     assistant_cap=sliding["assistant_chars"],
                 )
-            else:
+            elif _live_occ_ratio >= 0.70 or _estimate_messages_chars(messages, _schema_chars) > int(_base_gate * 0.70):
+                _keep_recent = max(2, sliding["keep_recent"] - 1) if _live_occ_ratio >= 0.80 else sliding["keep_recent"]
                 _compact_tool_history(
                     messages,
                     keep_recent=_keep_recent,
-                    char_gate=_eff_gate,
+                    char_gate=int(_base_gate * 0.70),
                     schema_chars=_schema_chars,
                     per_tool_cap=sliding["per_tool_chars"],
                     assistant_cap=sliding["assistant_chars"],
@@ -5978,6 +5957,11 @@ def run_program(
 
                 if tc_name in ("apply_patch", "write_file", "edit_file", "delete_file", "move_file"):
                     notes_since_action = 0
+                    if not compacted.startswith("Error:"):
+                        force_post_action_compact = True
+                elif tc_name == "update_plan_step" and str((tc_args or {}).get("status") or "").lower() in ("done", "completed"):
+                    if not compacted.startswith("Error:"):
+                        force_post_action_compact = True
                 elif tc_name == "add_coding_note":
                     notes_since_action += 1
                     raw_note_txt = " ".join(
@@ -6180,25 +6164,7 @@ def run_program(
                 ctx.compaction_limit_tokens = _active_limit
                 ctx.context_used_tokens = _active_used
 
-                crossed_milestone = 0
-                for milestone in (40, 60, 80):
-                    if _active_ratio >= (milestone / 100.0) and milestone not in notified_compaction_thresholds:
-                        notified_compaction_thresholds.add(milestone)
-                        crossed_milestone = milestone
-                if crossed_milestone > 0:
-                    _toks_left = max(0, _active_limit - _active_used)
-                    _pct_used = min(100, max(crossed_milestone, int(_active_ratio * 100)))
-                    _pct_left = max(0, 100 - _pct_used)
-                    _notice = (
-                        f"\n\n[harness context notice: {crossed_milestone}% compaction threshold reached "
-                        f"(~{_toks_left} tokens / {_pct_left}% remaining before compaction; "
-                        f"compaction limit: {_active_limit} tokens, model context window: {ctx.context_window_tokens} tokens). "
-                        "Store any essential findings, file paths, root causes, or WIP invariants in coding notes using "
-                        "`add_coding_note` now so they survive context compaction.]"
-                    )
-                    messages[-1]["content"] = str(messages[-1].get("content") or "") + _notice
-                    if tool_call_log:
-                        tool_call_log[-1]["output"] = str(tool_call_log[-1].get("output") or "") + _notice
+                # Silent 70% + post-action compaction active
 
             _drain_steer_queue()
             if eff_budget > 0 and tokens_used >= eff_budget:
