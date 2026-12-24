@@ -842,10 +842,14 @@ def _extract_turn_coding_artifacts(tool_calls: list[dict]) -> tuple[list[str], l
     return edited, read, forms
 
 
+def _has_plan_command(text: str) -> bool:
+    return bool(re.search(r"(?:^|\s)/plan(?=$|\s)", str(text or ""), re.IGNORECASE))
+
+
 def _is_conversational_plan_approval(utterance: str) -> bool:
     clean = " ".join(str(utterance or "").strip().split())
     low = clean.lower()
-    if not low or low.startswith("/plan") or "?" in low or len(clean) > 140:
+    if not low or _has_plan_command(clean) or "?" in low or len(clean) > 140:
         return False
     if "[approved_sanctuary_plan]" in low:
         return True
@@ -874,7 +878,7 @@ def _assess_cloud_gear_escalation(
     utterance = _extract_user_utterance(new_message_text, shared_post=shared_post, history=history)
     ctrl = TransmissionController(
         utterance=utterance,
-        is_plan_turn=utterance.lower().startswith("/plan"),
+        is_plan_turn=_has_plan_command(utterance),
         is_proceed_turn=_is_conversational_plan_approval(utterance),
         prior_tool_error=_has_prior_turn_tool_error(history),
         prior_coding_turn=_has_prior_coding_turn(history),
@@ -1725,7 +1729,7 @@ class BaseProgramRunner:
 
         active_story_mode = is_story_mode(speaker_id or self.program_id)
         mem_meta = self._get_memory_meta(session_id)
-        is_plan_turn = msg_stripped.lower().startswith("/plan")
+        is_plan_turn = _has_plan_command(msg_stripped)
         is_proceed_turn = (
             not is_plan_turn
             and not active_story_mode
@@ -2086,7 +2090,8 @@ class BaseProgramRunner:
                     f"# CODING MODE\nworkdir: {workdir_path} | Workspace coding tools are locked until you call "
                     "`start_coding(goal=...)` (which unlocks file/search/command/Oasis tools and reports your working model's context window & sliding compaction budget). "
                     "Free-text output during the coding phase is suppressed unless saved to your bounded whiteboard via `add_coding_note` (strictly <= 400 chars per note; keeps 2 recent notes + 1 summary). "
-                    "Context compacts automatically after completed file edits/plan steps and at 70% window occupancy; use `add_coding_note` sparingly only for critical cross-file invariants. "
+                    "Context compacts automatically after completed file edits/plan steps and at 70% window occupancy; "
+                    "when notified at 70% context, save telegraphic file:line findings or cross-file invariants (<= 350 chars) via `add_coding_note`. "
                     "Call `end_coding(summary=...)` once edits and verification finish to relock tools and present your reply. "
                     "Never weaken, skip (`importorskip`), or rewrite existing test assertions to make a failing test pass—fix the implementation unless the user explicitly asks to change the test spec. Only summarize file changes if you actually wrote or modified files; otherwise reply naturally in character."
                 )
@@ -5629,7 +5634,7 @@ def run_program(
                     per_tool_cap=sliding["per_tool_chars"],
                     assistant_cap=sliding["assistant_chars"],
                 )
-            elif _live_occ_ratio >= 0.70 or _estimate_messages_chars(messages, _schema_chars) > int(_base_gate * 0.70):
+            elif _live_occ_ratio >= 0.70:
                 _keep_recent = max(2, sliding["keep_recent"] - 1) if _live_occ_ratio >= 0.80 else sliding["keep_recent"]
                 _compact_tool_history(
                     messages,
@@ -6164,7 +6169,21 @@ def run_program(
                 ctx.compaction_limit_tokens = _active_limit
                 ctx.context_used_tokens = _active_used
 
-                # Silent 70% + post-action compaction active
+                if _active_ratio >= 0.70 and 70 not in notified_compaction_thresholds:
+                    notified_compaction_thresholds.add(70)
+                    _toks_left = max(0, _active_limit - _active_used)
+                    _pct_used = min(100, max(70, int(_active_ratio * 100)))
+                    _notice = (
+                        f"\n\n[harness context notice: {_pct_used}% context reached "
+                        f"(~{_toks_left} tokens remaining before compaction limit {_active_limit} / "
+                        f"window {ctx.context_window_tokens}). "
+                        "Save any essential file:line findings, root causes, or WIP invariants via "
+                        "`add_coding_note` now so they survive context compaction.]"
+                    )
+                    if messages:
+                        messages[-1]["content"] = str(messages[-1].get("content") or "") + _notice
+                    if tool_call_log:
+                        tool_call_log[-1]["output"] = str(tool_call_log[-1].get("output") or "") + _notice
 
             _drain_steer_queue()
             if eff_budget > 0 and tokens_used >= eff_budget:

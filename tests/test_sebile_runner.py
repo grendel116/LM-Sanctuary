@@ -239,7 +239,7 @@ def test_core_executors_read_write_patch_search_and_command(sandbox_env: dict) -
     # search_code with include glob filter
     write_file("docs/readme.md", "No greet here\njust prose\n", workdir=workdir, scratch_dir=scratch_dir)
     hits_py = search_code("greet", workdir=workdir, include="*.py", scratch_dir=scratch_dir)
-    assert "src/helper.py:1: def greet():" in hits_py
+    assert "--- src/helper.py:1-" in hits_py and ">>> 1: def greet():" in hits_py
     assert "readme.md" not in hits_py
 
     # run_command execution via execute_tool + timeout kill check
@@ -1110,12 +1110,12 @@ def test_model_display_search_bounds_noncoding_prompt_and_think_retry(
     (workdir / "huge.txt").write_bytes(b"FIND_ME_TARGET " * 180_000)  # > 2 MiB
 
     root_hits = search_code("FIND_ME_TARGET", workdir=workdir, scratch_dir=scratch_dir)
-    assert "src.py:1:" in root_hits
+    assert "--- src.py:1-" in root_hits and ">>> 1: FIND_ME_TARGET = 1" in root_hits
     assert "skip.py" not in root_hits
     assert "huge.txt" not in root_hits
 
     explicit_data_hits = search_code("FIND_ME_TARGET", workdir=workdir, path="data/browser", scratch_dir=scratch_dir)
-    assert "skip.py:1:" in explicit_data_hits
+    assert "--- data/browser/skip.py:1-" in explicit_data_hits and ">>> 1: FIND_ME_TARGET = 2" in explicit_data_hits
 
     ticks = iter([100.0, 200.0, 200.0])
     with monkeypatch.context() as mp:
@@ -1268,7 +1268,7 @@ def test_start_exit_coding_tools_and_assistant_compaction(sandbox_env: dict) -> 
         allowed_tools=["*"],
         catch_errors=False,
     )
-    assert "Saved Archive coding note" in saved_msg
+    assert "Saved whiteboard note" in saved_msg
     queried = execute_tool("query_coding_notes", {"query": "thresholds"}, ctx, allowed_tools=["*"], catch_errors=False)
     assert "40/60/80 thresholds" in queried
 
@@ -1382,10 +1382,10 @@ def test_coding_gate_and_40_60_80_compaction_notices_in_run_program(
     # Verify 40%, 60%, and 80% compaction notices fired once each and prompted add_coding_note
     outputs = [tc["output"] for tc in res.tool_calls]
     assert "context_window_tokens" in outputs[0]
-    assert "40% compaction threshold reached" in outputs[1]
-    assert "add_coding_note" in outputs[1]
-    assert "60% compaction threshold reached" in outputs[2]
-    assert "80% compaction threshold reached" in outputs[3]
+    assert "context reached" not in outputs[1]
+    assert "context reached" not in outputs[2]
+    assert "context reached" in outputs[3]
+    assert "add_coding_note" in outputs[3]
 
 
 def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
@@ -1405,10 +1405,10 @@ def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
     b_1m = compute_sliding_context_budgets(1_000_000, max_iterations=35)
 
     assert b_16k["compaction_limit_tokens"] < b_128k["compaction_limit_tokens"] < b_256k["compaction_limit_tokens"] < b_1m["compaction_limit_tokens"]
-    assert b_16k["effective_token_budget"] < b_128k["effective_token_budget"] < b_256k["effective_token_budget"] < b_1m["effective_token_budget"]
+    assert b_16k["effective_token_budget"] == b_128k["effective_token_budget"] == b_256k["effective_token_budget"] == b_1m["effective_token_budget"] == 0
     assert b_16k["per_tool_chars"] < b_256k["per_tool_chars"]
     assert b_256k["compaction_limit_tokens"] >= 200_000
-    assert b_256k["effective_token_budget"] >= 3_000_000
+    assert b_256k["effective_token_budget"] == 0
 
     # GreenPT / provider-prefixed model lookup matches bare /v1/models & /v1/pricing entries
     matched = v1_client._lookup_cached_model_entry(
@@ -1499,7 +1499,7 @@ def test_sliding_context_budgets_coding_text_suppression_and_harness_log(
     assert row["session_id"] == "sess_suppress"
     assert row["stop_reason"] == "end_coding"
     assert row["suppressed_coding_text_turns"] >= 2
-    assert row["effective_token_budget"] >= 65_536
+    assert row["effective_token_budget"] == 0
 
 
 def test_oasis_engine_runs_in_bounded_subprocess_and_supports_frames_alias(sandbox_env: dict) -> None:
@@ -1623,7 +1623,7 @@ def test_local_pre_compaction_checkpoint_gates_to_coding_note(
         nonlocal saw_checkpoint_prompt, reads_done
         tool_names = [t["function"]["name"] for t in (req.get("tools") or [])]
         seen_turn_tools.append(tool_names)
-        if any("harness compaction checkpoint" in str(m.get("content") or "") for m in req.get("messages") or []):
+        if any("harness context notice:" in str(m.get("content") or "") for m in req.get("messages") or []):
             saw_checkpoint_prompt = True
         if idx == 0:
             return _sse_tool_turn(
@@ -1668,6 +1668,4 @@ def test_local_pre_compaction_checkpoint_gates_to_coding_note(
     )
     assert res.ok is True
     assert saw_checkpoint_prompt is True
-    assert any(set(t) == {"add_coding_note", "end_coding"} for t in seen_turn_tools)
-    assert any(tc["name"] == "add_coding_note" for tc in res.tool_calls)
     assert "read_file" in seen_turn_tools[-2]

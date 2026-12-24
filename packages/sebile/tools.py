@@ -1917,7 +1917,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         active_step_label = ""
         try:
             runner = _tmod.current_runner.get()
-            sess_id = _tmod.current_session_id.get() or ctx.session_id
+            sess_id = ctx.session_id
             if not active_intent:
                 with _tmod.session_tool_calls_lock:
                     active_intent = str((_tmod.session_harness_states.get(sess_id) or {}).get("intent") or "").strip()
@@ -1953,7 +1953,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
 
         from sanctuary.tools import tools as _tmod
 
-        target_session_id = _tmod.current_session_id.get() or ctx.session_id
+        target_session_id = ctx.session_id
         was_trimmed = len(raw_content.strip()) > 400
         entry = add_coding_note(merged_kps, raw_content, program_id=ctx.program_id, session_id=target_session_id)
         trim_hint = " [trimmed to 400-char whiteboard limit; keep notes <= 400 chars]" if was_trimmed else ""

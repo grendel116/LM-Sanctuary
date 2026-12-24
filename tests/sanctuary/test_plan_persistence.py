@@ -4,6 +4,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -294,6 +295,31 @@ class PlanPersistenceTests(unittest.TestCase):
             out = run_command("python3 boom.py", workdir=tmp)
             self.assertIn("[Auto-injected source around failure: boom.py:3]", out)
             self.assertIn(">>> 3: z = x / y", out)
+
+    def test_clear_coding_whiteboard_summary(self):
+        from sanctuary.tools import journals as journals_mod
+        import sanctuary.tools.journals as journals_module
+        from shell.archive import vault_store
+
+        fake_vault = {}
+
+        with mock.patch.object(
+            vault_store, "get_entry", side_effect=lambda key, **kw: fake_vault.get(key)
+        ), mock.patch.object(
+            vault_store, "delete_entry", side_effect=lambda key, **kw: fake_vault.pop(key, None)
+        ), mock.patch.object(
+            vault_store, "require_unlocked", side_effect=lambda: None
+        ), mock.patch.object(
+            journals_module, "vault_store", vault_store
+        ):
+            # Seed a wb_summary entry for the known program/session.
+            fake_vault["wb_summary_sebile_sess-1"] = {"text": "stale summary"}
+
+            self.assertTrue(journals_mod.clear_coding_whiteboard_summary("sebile", "sess-1"))
+            self.assertNotIn("wb_summary_sebile_sess-1", fake_vault)
+
+            # Second call with no entry present must return False.
+            self.assertFalse(journals_mod.clear_coding_whiteboard_summary("sebile", "sess-1"))
 
 if __name__ == "__main__":
     unittest.main()
