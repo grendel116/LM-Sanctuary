@@ -344,6 +344,7 @@ export function computeAttachmentSubRigPalette(parsed, timeS = 0, outTarget = nu
   for (let i = 0; i < n; i += 1) {
     out.set(id, i * 16);
   }
+  const hasHairBones = joints.some((j) => /^Hair(?:Front|Back)/i.test(String(j?.name || '')));
   if (parsed?.physicsMode === 'wings') {
     const beat = Math.sin(timeS * 1.6 * Math.PI * 2.0) * 0.09;
     const tipBeat = Math.sin(timeS * 1.6 * Math.PI * 2.0 - 0.45) * 0.14;
@@ -365,6 +366,61 @@ export function computeAttachmentSubRigPalette(parsed, timeS = 0, outTarget = nu
           : new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -px, -py, -pz, 1]);
         out.set(mat4Mul(rot, ibm), i * 16);
       }
+    }
+  } else if (parsed?.physicsMode === 'hair_chain' || hasHairBones) {
+    const nameToIdx = new Map();
+    for (let i = 0; i < n; i += 1) {
+      nameToIdx.set(String(joints[i]?.name || ''), i);
+    }
+    const localMats = new Array(n);
+    const computed = new Uint8Array(n);
+    const getDeltaMat = (idx) => {
+      if (computed[idx]) return localMats[idx];
+      computed[idx] = 1;
+      const j = joints[idx];
+      const nm = String(j?.name || '');
+      const m = /^Hair(Back|Front\.L|Front\.R)\.(\d+)$/i.exec(nm);
+      if (!m) {
+        localMats[idx] = id;
+        return localMats[idx];
+      }
+      const chainTag = m[1].toLowerCase();
+      const linkNum = Math.max(1, Number(m[2]) || 1);
+      const chainPhase = chainTag === 'back' ? 0.0 : (chainTag.endsWith('.l') ? 1.15 : 2.30);
+      let parentIdx = -1;
+      if (Array.isArray(j?.ancestorNames)) {
+        for (const an of j.ancestorNames) {
+          if (nameToIdx.has(an)) {
+            parentIdx = nameToIdx.get(an);
+            break;
+          }
+        }
+      }
+      if (parentIdx < 0 && linkNum > 1) {
+        const prefix = nm.slice(0, nm.lastIndexOf('.') + 1);
+        const fallbackParent = nameToIdx.get(`${prefix}${linkNum - 1}`);
+        if (fallbackParent !== undefined) parentIdx = fallbackParent;
+      }
+      const parentM = parentIdx >= 0 ? getDeltaMat(parentIdx) : id;
+      const linkIdx = linkNum - 1;
+      const amp = 0.022 + Math.min(3, linkIdx) * 0.015;
+      const ph = timeS * 0.52 * Math.PI * 2.0 + chainPhase - linkIdx * 0.55;
+      const ph2 = timeS * 0.86 * Math.PI * 2.0 + chainPhase * 1.4 - linkIdx * 0.72;
+      const rx = (Math.sin(ph) * 0.7 + Math.cos(ph2) * 0.3) * amp;
+      const rz = (Math.cos(ph * 0.92) * 0.75 + Math.sin(ph2) * 0.25) * (amp * 0.85);
+      const qx = [Math.sin(rx * 0.5), 0, 0, Math.cos(rx * 0.5)];
+      const qz = [0, 0, Math.sin(rz * 0.5), Math.cos(rz * 0.5)];
+      const q = quatNormalize(quatMul(qz, qx));
+      const wm = j?.restWorldMatrix || id;
+      const px = wm[12], py = wm[13], pz = wm[14];
+      const toPivot = mat4FromQuatPos(q, [px, py, pz]);
+      const fromPivot = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -px, -py, -pz, 1]);
+      const dLocal = mat4Mul(toPivot, fromPivot);
+      localMats[idx] = mat4Mul(parentM, dLocal);
+      return localMats[idx];
+    };
+    for (let i = 0; i < n; i += 1) {
+      out.set(getDeltaMat(i), i * 16);
     }
   }
   return out;
@@ -404,13 +460,19 @@ function rotateVecQuat(q, x, y, z) {
   ];
 }
 
-export function createSocketClothState(parsedGlb, clothSimConfig) {
+export function createSocketClothState(parsedGlb, clothSimConfig, morphSig = '') {
   const origVertCount = parsedGlb?.vertexCount || 0;
   const rawPos = parsedGlb?.positions || new Float32Array(0);
   const rawIndices = parsedGlb?.indices || new Uint32Array(0);
+  const rawJoints = parsedGlb?.joints || null;
+  const rawWeights = parsedGlb?.weights || null;
+  const isSkinned = !parsedGlb?.attachSocket && Boolean(rawJoints?.length && rawWeights?.length);
   const simMap = new Map();
   const origToSim = new Uint32Array(origVertCount);
+  const simToOrigArr = [];
   const simRestArr = [];
+  const simJointsArr = [];
+  const simWeightsArr = [];
 
   for (let i = 0; i < origVertCount; i += 1) {
     const x = rawPos[i * 3], y = rawPos[i * 3 + 1], z = rawPos[i * 3 + 2];
@@ -419,13 +481,21 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
     if (si === undefined) {
       si = simRestArr.length / 3;
       simMap.set(key, si);
+      simToOrigArr.push(i);
       simRestArr.push(x, y, z);
+      if (isSkinned) {
+        const j4 = i * 4;
+        simJointsArr.push(rawJoints[j4], rawJoints[j4 + 1], rawJoints[j4 + 2], rawJoints[j4 + 3]);
+        simWeightsArr.push(rawWeights[j4], rawWeights[j4 + 1], rawWeights[j4 + 2], rawWeights[j4 + 3]);
+      }
     }
     origToSim[i] = si;
   }
 
   const simCount = simRestArr.length / 3;
   const simRestPos = new Float32Array(simRestArr);
+  const simJoints = isSkinned ? new Uint16Array(simJointsArr) : null;
+  const simWeights = isSkinned ? new Float32Array(simWeightsArr) : null;
   const simPos = new Float32Array(simRestPos);
   const simPrev = new Float32Array(simRestPos);
   const simInvMass = new Float32Array(simCount);
@@ -503,6 +573,7 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
   for (const [ek] of edgeOpps) {
     const [aS, bS] = ek.split(',');
     const a = Number(aS), b = Number(bS);
+    if (simInvMass[a] <= 0 && simInvMass[b] <= 0) continue;
     const d = edgeDist(a, b);
     if (d <= 1e-5) continue;
     existingEdges.add(ek);
@@ -511,6 +582,7 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
   for (const [, opps] of edgeOpps) {
     if (opps.length !== 2 || opps[0] === opps[1]) continue;
     const a = Math.min(opps[0], opps[1]), b = Math.max(opps[0], opps[1]);
+    if (simInvMass[a] <= 0 && simInvMass[b] <= 0) continue;
     const bk = `${a},${b}`;
     if (existingEdges.has(bk)) continue;
     const d = edgeDist(a, b);
@@ -519,9 +591,9 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
     bendList.push(a, b, d);
   }
 
-  // Opposing-normal thickness cross-ties within 1 cm for solidified hair ribbons
+  // Opposing-normal thickness cross-ties within 1 cm for solidified hair ribbons / cords (free verts only)
   const thickM = Number(clothSimConfig?.thickness_m ?? 0.0);
-  if (thickM <= 1e-5 && simTris.length > 0) {
+  if (thickM <= 1e-5 && simTris.length > 0 && simInvMass.some((w) => w > 0)) {
     simAdjNorm.fill(0);
     for (let t = 0; t < simTris.length; t += 3) {
       const i0 = simTris[t] * 3, i1 = simTris[t + 1] * 3, i2 = simTris[t + 2] * 3;
@@ -537,6 +609,7 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
       simAdjNorm[o] /= l; simAdjNorm[o + 1] /= l; simAdjNorm[o + 2] /= l;
     }
     for (let i = 0; i < simCount; i += 1) {
+      if (simInvMass[i] <= 0) continue;
       let bestJ = -1, bestD = 0.010;
       const ni = i * 3;
       for (let j = 0; j < simCount; j += 1) {
@@ -605,11 +678,16 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
   }
 
   return {
-    attachSocket: parsedGlb?.attachSocket || 'head_mount',
+    attachSocket: parsedGlb?.attachSocket || (isSkinned ? null : 'head_mount'),
+    isSkinned,
+    simJoints,
+    simWeights,
     config: clothSimConfig || {},
     origVertCount,
     simCount,
     origToSim,
+    simToOrig: new Uint32Array(simToOrigArr),
+    morphSig: String(morphSig || ''),
     simRestPos,
     simPos,
     simPrev,
@@ -634,6 +712,66 @@ export function createSocketClothState(parsedGlb, clothSimConfig) {
   };
 }
 
+/** Update cloth rest positions and edge lengths when actor morph sliders change. */
+export function updateSocketClothMorph(state, srcPositions, morphSig = '', animEval = null) {
+  const nextSig = String(morphSig || '');
+  if (!state || !srcPositions || state.morphSig === nextSig) return false;
+  const palFloats = state.isSkinned ? (animEval?.paletteFloats || null) : null;
+  const evalSkinnedPt = (i, rx, ry, rz) => {
+    if (!palFloats || !state.simJoints || !state.simWeights) return [rx, ry, rz];
+    let sx = 0, sy = 0, sz = 0, wSum = 0;
+    const j4 = i * 4;
+    for (let k = 0; k < 4; k += 1) {
+      const w = state.simWeights[j4 + k];
+      if (w <= 1e-6) continue;
+      const mBase = state.simJoints[j4 + k] * 16;
+      if (mBase + 15 >= palFloats.length) continue;
+      sx += w * (palFloats[mBase + 0] * rx + palFloats[mBase + 4] * ry + palFloats[mBase + 8] * rz + palFloats[mBase + 12]);
+      sy += w * (palFloats[mBase + 1] * rx + palFloats[mBase + 5] * ry + palFloats[mBase + 9] * rz + palFloats[mBase + 13]);
+      sz += w * (palFloats[mBase + 2] * rx + palFloats[mBase + 6] * ry + palFloats[mBase + 10] * rz + palFloats[mBase + 14]);
+      wSum += w;
+    }
+    if (wSum <= 1e-4) return [rx, ry, rz];
+    if (Math.abs(wSum - 1.0) > 1e-3) return [sx / wSum, sy / wSum, sz / wSum];
+    return [sx, sy, sz];
+  };
+
+  for (let i = 0; i < state.simCount; i += 1) {
+    const o = i * 3;
+    const oi = state.simToOrig[i] * 3;
+    const nx = srcPositions[oi], ny = srcPositions[oi + 1], nz = srcPositions[oi + 2];
+    const ox = state.simRestPos[o], oy = state.simRestPos[o + 1], oz = state.simRestPos[o + 2];
+    state.simRestPos[o] = nx;
+    state.simRestPos[o + 1] = ny;
+    state.simRestPos[o + 2] = nz;
+    if (state.initialized && state.simInvMass[i] > 0) {
+      const [oldX, oldY, oldZ] = evalSkinnedPt(i, ox, oy, oz);
+      const [newX, newY, newZ] = evalSkinnedPt(i, nx, ny, nz);
+      const dx = newX - oldX, dy = newY - oldY, dz = newZ - oldZ;
+      state.simPos[o] += dx; state.simPos[o + 1] += dy; state.simPos[o + 2] += dz;
+      state.simPrev[o] += dx; state.simPrev[o + 1] += dy; state.simPrev[o + 2] += dz;
+    }
+  }
+
+  const edgeDist = (a, b) => Math.hypot(
+    state.simRestPos[a * 3] - state.simRestPos[b * 3],
+    state.simRestPos[a * 3 + 1] - state.simRestPos[b * 3 + 1],
+    state.simRestPos[a * 3 + 2] - state.simRestPos[b * 3 + 2]
+  );
+  for (let k = 0; k < state.structEdgeCount; k += 1) {
+    state.structEdgeLens[k] = edgeDist(state.structEdgePairs[k * 2], state.structEdgePairs[k * 2 + 1]);
+  }
+  for (let k = 0; k < state.bendEdgeCount; k += 1) {
+    state.bendEdgeLens[k] = edgeDist(state.bendEdgePairs[k * 2], state.bendEdgePairs[k * 2 + 1]);
+  }
+  for (let i = 0; i < state.simCount; i += 1) {
+    const ai = state.anchorIdx[i];
+    state.anchorRestDist[i] = state.simInvMass[i] > 0 && ai >= 0 ? edgeDist(i, ai) : 0;
+  }
+  state.morphSig = nextSig;
+  return true;
+}
+
 const _SOCK_IDENT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) {
@@ -642,7 +780,10 @@ export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) 
     return { vertexBuffer: state.vertexBuffer, positions: state.positions, indices: state.indices, bounds: state.bounds };
   }
   const dtClamped = Math.max(0.001, Math.min(0.035, Number(dt) || 1 / 60));
-  const mountMat = resolveSocketWorldMat(animEval || null, skeletonDef || null, state.attachSocket) || _SOCK_IDENT;
+  const palFloats = animEval?.paletteFloats || null;
+  const mountMat = state.isSkinned
+    ? _SOCK_IDENT
+    : (resolveSocketWorldMat(animEval || null, skeletonDef || null, state.attachSocket) || _SOCK_IDENT);
 
   let worldMats = animEval?.worldMats;
   let nameToIdx = animEval?.nameToIdx;
@@ -651,6 +792,33 @@ export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) 
     worldMats = rest.worldMats;
     nameToIdx = rest.nameToIdx;
   }
+  const evalTargetVertex = (i) => {
+    const o = i * 3;
+    const rx = state.simRestPos[o], ry = state.simRestPos[o + 1], rz = state.simRestPos[o + 2];
+    if (state.isSkinned) {
+      if (!palFloats || !state.simJoints || !state.simWeights) return [rx, ry, rz];
+      let sx = 0, sy = 0, sz = 0, wSum = 0;
+      const j4 = i * 4;
+      for (let k = 0; k < 4; k += 1) {
+        const w = state.simWeights[j4 + k];
+        if (w <= 1e-6) continue;
+        const mBase = state.simJoints[j4 + k] * 16;
+        if (mBase + 15 >= palFloats.length) continue;
+        sx += w * (palFloats[mBase + 0] * rx + palFloats[mBase + 4] * ry + palFloats[mBase + 8] * rz + palFloats[mBase + 12]);
+        sy += w * (palFloats[mBase + 1] * rx + palFloats[mBase + 5] * ry + palFloats[mBase + 9] * rz + palFloats[mBase + 13]);
+        sz += w * (palFloats[mBase + 2] * rx + palFloats[mBase + 6] * ry + palFloats[mBase + 10] * rz + palFloats[mBase + 14]);
+        wSum += w;
+      }
+      if (wSum <= 1e-4) return [rx, ry, rz];
+      if (Math.abs(wSum - 1.0) > 1e-3) return [sx / wSum, sy / wSum, sz / wSum];
+      return [sx, sy, sz];
+    }
+    return [
+      mountMat[0] * rx + mountMat[4] * ry + mountMat[8] * rz + mountMat[12],
+      mountMat[1] * rx + mountMat[5] * ry + mountMat[9] * rz + mountMat[13],
+      mountMat[2] * rx + mountMat[6] * ry + mountMat[10] * rz + mountMat[14],
+    ];
+  };
   const aliases = skeletonDef?.retarget_aliases || null;
   const bonePt = (bname, ox, oy, oz) => {
     const bi = resolveBoneIdx(nameToIdx, aliases, bname);
@@ -672,10 +840,7 @@ export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) 
   if (!state.initialized) {
     for (let i = 0; i < sc; i += 1) {
       const o = i * 3;
-      const rx = state.simRestPos[o], ry = state.simRestPos[o + 1], rz = state.simRestPos[o + 2];
-      const wx = mountMat[0] * rx + mountMat[4] * ry + mountMat[8] * rz + mountMat[12];
-      const wy = mountMat[1] * rx + mountMat[5] * ry + mountMat[9] * rz + mountMat[13];
-      const wz = mountMat[2] * rx + mountMat[6] * ry + mountMat[10] * rz + mountMat[14];
+      const [wx, wy, wz] = evalTargetVertex(i);
       state.simPos[o] = wx; state.simPos[o + 1] = wy; state.simPos[o + 2] = wz;
       state.simPrev[o] = wx; state.simPrev[o + 1] = wy; state.simPrev[o + 2] = wz;
     }
@@ -687,6 +852,22 @@ export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) 
   const useNeck = groups.includes('neck');
   const useChest = groups.includes('chest');
   const useArms = groups.includes('arms');
+  const usePelvis = groups.includes('pelvis');
+  const useThighs = groups.includes('thighs');
+  const thickMCol = Number(state.config?.thickness_m ?? 0.0);
+  const pelvPad = thickMCol > 1e-4 ? 0.011 : 0.0025;
+  const pelvDepthPad = thickMCol > 1e-4 ? 0.013 : 0.003;
+  const thighPadA = thickMCol > 1e-4 ? 0.016 : 0.003;
+  const thighPadB = thickMCol > 1e-4 ? 0.012 : 0.003;
+  const pelvCenter = usePelvis ? bonePt('Pelvis', 0, -0.005, 0.0213) : null;
+  const pelvRot = usePelvis ? boneRot('Pelvis') : [0, 0, 0, 1];
+  const pelvInvRot = [-pelvRot[0], -pelvRot[1], -pelvRot[2], pelvRot[3]];
+  const thighLA = useThighs ? bonePt('Thigh.L', -0.012, -0.02, 0.036) : null;
+  const thighLB = useThighs ? bonePt('Calf.L', -0.008, 0.02, 0.022) : null;
+  const thighRA = useThighs ? bonePt('Thigh.R', 0.012, -0.02, 0.036) : null;
+  const thighRB = useThighs ? bonePt('Calf.R', 0.008, 0.02, 0.022) : null;
+  const gluteL = usePelvis ? bonePt('Pelvis', 0.084, -0.055, -0.020) : null;
+  const gluteR = usePelvis ? bonePt('Pelvis', -0.084, -0.055, -0.020) : null;
 
   const headCenter = useHead ? bonePt('Head', 0, 0.068, 0.006) : null;
   const headRot = useHead ? boneRot('Head') : [0, 0, 0, 1];
@@ -746,10 +927,7 @@ export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) 
     for (let i = 0; i < sc; i += 1) {
       const o = i * 3;
       if (state.simInvMass[i] <= 0) {
-        const rx = state.simRestPos[o], ry = state.simRestPos[o + 1], rz = state.simRestPos[o + 2];
-        const tx = mountMat[0] * rx + mountMat[4] * ry + mountMat[8] * rz + mountMat[12];
-        const ty = mountMat[1] * rx + mountMat[5] * ry + mountMat[9] * rz + mountMat[13];
-        const tz = mountMat[2] * rx + mountMat[6] * ry + mountMat[10] * rz + mountMat[14];
+        const [tx, ty, tz] = evalTargetVertex(i);
         const rem = 1.0 / (substeps - sub);
         const px = state.simPos[o], py = state.simPos[o + 1], pz = state.simPos[o + 2];
         const nx = px + (tx - px) * rem, ny = py + (ty - py) * rem, nz = pz + (tz - pz) * rem;
@@ -812,6 +990,11 @@ export function stepSocketClothState(state, skeletonDef, animEval, dt = 1 / 60) 
           state.simPos[o + 2] = state.simPos[ao + 2] + dz * s;
         }
       }
+      if (pelvCenter) pushEllip(state.simPos, o, pelvCenter, pelvInvRot, pelvRot, 0.1614 + pelvPad, 0.120, 0.1013 + pelvDepthPad);
+      if (gluteL && thighLA) pushCap(state.simPos, o, gluteL, thighLA, 0.066, 0.0705 + thighPadA);
+      if (gluteR && thighRA) pushCap(state.simPos, o, gluteR, thighRA, 0.066, 0.0705 + thighPadA);
+      if (thighLA && thighLB) pushCap(state.simPos, o, thighLA, thighLB, 0.0705 + thighPadA, 0.0564 + thighPadB);
+      if (thighRA && thighRB) pushCap(state.simPos, o, thighRA, thighRB, 0.0705 + thighPadA, 0.0564 + thighPadB);
       if (headCenter) pushEllip(state.simPos, o, headCenter, headInvRot, headRot, 0.078, 0.094, 0.100);
       if (jawA && jawB) pushCap(state.simPos, o, jawA, jawB, 0.064, 0.052);
       if (neckA && neckB) pushCap(state.simPos, o, neckA, neckB, 0.055, 0.050);
@@ -1717,6 +1900,7 @@ function collectStartingOutfitDraws(
     rotDeg = [0, 0, 0],
     scale = [1, 1, 1],
     paletteOffset = -1.0,
+    animEval = null,
     skeletonDef = null,
     refId = undefined,
     editorId = undefined,
@@ -1742,6 +1926,8 @@ function collectStartingOutfitDraws(
     outBySlot.set(slot, {
       ...(refId !== undefined ? { refId } : {}),
       ...(editorId !== undefined ? { editorId } : {}),
+      slotName: slot,
+      skipSkinPigmentOverride: true,
       meshPath: wpath,
       morphWeights: morphs,
       skinPaths: isGhost ? null : itemHints.skinPaths,
@@ -1749,7 +1935,9 @@ function collectStartingOutfitDraws(
       rotDeg,
       scale,
       paletteOffset,
+      animEval,
       skeletonDef,
+      yamlClothSim: itemRec.data?.cloth_sim || null,
       enableBodyJiggle: !itemClothEnabled && (
         slot === 'upper_body' || slot === 'lower_body' || slot === 'outfit' || slot === 'swimwear' || slot === 'torso' || slot === 'waist_wrap'
       ),
@@ -1945,6 +2133,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           });
         }
         draws.push({
+          editorId: rec.editor_id,
+          slotName: String(rec.data?.apparel_slot || 'outfit').trim() || 'outfit',
           meshPath: wornPath,
           morphWeights: manMorphs,
           skinPaths: hints.skinPaths,
@@ -1952,6 +2142,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           rotDeg: [0, 0, 0],
           scale: [1, 1, 1],
           paletteOffset: palOff,
+          animEval,
+          yamlClothSim: rec.data?.cloth_sim || null,
           skeletonDef: manSkel || catalog?.skeleton || null,
           albedo: hints.pigment || [0.72, 0.70, 0.74],
           metallic: hints.metallic ?? 0.0,
@@ -2089,6 +2281,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           morphs,
           scale: actorScale,
           paletteOffset: actorPaletteOffset,
+          animEval: postureEval?.animEval || null,
           skeletonDef: postureEval?.skel || catalog?.skeleton || null,
         })
       );
@@ -2157,6 +2350,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             morphs,
             scale: actorScale,
             paletteOffset,
+            animEval: animEval || null,
             skeletonDef: animSkel || catalog?.skeleton || null,
           })
         );
@@ -2540,6 +2734,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
           rotDeg,
           scale: actorScale,
           paletteOffset: actorPaletteOffset,
+          animEval: postureEval?.animEval || null,
           skeletonDef: postureEval?.skel || catalog?.skeleton || null,
           refId: ref.ref_id,
           editorId: ref.base,
@@ -3474,7 +3669,7 @@ export function mountWebGpuViewport(
       };
       const neutralAlbedo = make1x1([255, 255, 255, 255]);
       const neutralNorm = make1x1([128, 128, 255, 255]);
-      const neutralSss = make1x1([128, 128, 255, 255]);
+      const neutralSss = make1x1([128, 128, 255, 0]);
       const neutralEmissive = make1x1([0, 0, 0, 255]);
 
       const sceneBgl = device.createBindGroupLayout({
@@ -3991,14 +4186,23 @@ export function mountWebGpuViewport(
               resolvedParsed = getSkinnedParsed(cachedParsed, d.skeletonDef || st.catalog?.skeleton);
             }
             const activeClothSim = d.yamlClothSim || resolvedParsed?.clothSim;
-            if (resolvedParsed && activeClothSim?.enabled && resolvedParsed.attachSocket) {
+            if (resolvedParsed && activeClothSim?.enabled && (resolvedParsed.attachSocket || resolvedParsed.joints?.length)) {
               const clothKey = `dynCloth::${d.refId || st.selectedObjectId || 'iso'}::${d.slotName || 'part'}::${d.meshPath}`;
               let cState = dynamicClothStates.get(clothKey);
               if (!cState) {
-                cState = createSocketClothState(resolvedParsed, activeClothSim);
+                cState = createSocketClothState(resolvedParsed, activeClothSim, '');
                 dynamicClothStates.set(clothKey, cState);
               } else {
                 cState.config = activeClothSim;
+              }
+              if (!resolvedParsed.attachSocket && cState.morphSig !== mSig) {
+                const evalMorphed = mSig ? evaluateMorphedGlb(resolvedParsed, d.morphWeights) : null;
+                updateSocketClothMorph(
+                  cState,
+                  evalMorphed ? evalMorphed.positions : resolvedParsed.positions,
+                  mSig,
+                  d.animEval || null
+                );
               }
               const clothEvaluated = stepSocketClothState(cState, d.skeletonDef || st.catalog?.skeleton, d.animEval || null, frameDt);
               uploadMesh(clothKey, clothEvaluated, 'cloth');
@@ -4020,7 +4224,7 @@ export function mountWebGpuViewport(
                     if (parsed && !destroyed && !deviceLost && (Number(getState().assetRev) || 0) === assetRev) {
                       const skinParsed = getSkinnedParsed(parsed, d.skeletonDef || getState().catalog?.skeleton);
                       const clCfg = d.yamlClothSim || skinParsed?.clothSim;
-                      if (clCfg?.enabled && skinParsed?.attachSocket) return;
+                      if (clCfg?.enabled && (skinParsed?.attachSocket || skinParsed?.joints?.length)) return;
                       uploadMesh(meshKey, evaluateMorphedGlb(skinParsed, mSig ? d.morphWeights : null), mSig);
                     }
                   });
@@ -4133,7 +4337,12 @@ export function mountWebGpuViewport(
         uBuf.set([dialBottom[0], dialBottom[1], dialBottom[2], Math.min(lights.length, 256)], 24);
         uBuf.set([grade.accentRgb[0], grade.accentRgb[1], grade.accentRgb[2], st.abBypass ? 1.0 : 0.0], 28);
         uBuf.set([0.65, 1.0, 1.0, 0.0], 32);
-        uBuf.set([0.012, 0.015, 0.032, grade.fogDensity], 36);
+        uBuf.set([
+          dialTop[0] * 0.52 + dialBottom[0] * 0.14,
+          dialTop[1] * 0.55 + dialBottom[1] * 0.14,
+          dialTop[2] * 0.58 + dialBottom[2] * 0.14,
+          grade.fogDensity,
+        ], 36);
         uBuf.set([toonRec ? 1.0 : 0.0, poolSurfY, rimStr, waterCausticStr], 40);
         uBuf.set(poolBoundsXz, 44);
         device.queue.writeBuffer(uniformBuf, 0, uBuf);
@@ -4143,7 +4352,7 @@ export function mountWebGpuViewport(
         postUBuf[2] = grade.bloomThreshold;
         postUBuf[3] = format.endsWith('-srgb') ? 1.0 : 0.0;
         postUBuf[4] = grade.contrast;
-        postUBuf[5] = 0.22;
+        postUBuf[5] = 0.10;
         postUBuf[6] = 0.0;
         postUBuf[7] = 0.0;
         device.queue.writeBuffer(postUniformBuf, 0, postUBuf);

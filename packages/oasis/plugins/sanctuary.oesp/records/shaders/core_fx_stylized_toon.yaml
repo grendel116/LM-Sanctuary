@@ -10,6 +10,6 @@ data:
     - 0.16
     - 0.2
     - 0.36
-    rim_strength: 0.42
+    rim_strength: 0.28
     skin_blush_strength: 0.35
     water_caustic_strength: 0.85

@@ -3,23 +3,23 @@ local_id: 512
 editor_id: sanctuary:grade_sanctuary_serenity
 data:
   exposure: 1.0
-  bloom_threshold: 0.95
-  bloom_intensity: 0.42
-  fog_density: 0.014
+  bloom_threshold: 1.35
+  bloom_intensity: 0.14
+  fog_density: 0.008
   ambient_rgb:
   - 0.016
   - 0.018
   - 0.028
   interior_top_lux:
-  - 0.022
-  - 0.026
-  - 0.042
+  - 0.125
+  - 0.135
+  - 0.14
   interior_bottom_lux:
-  - 0.020
-  - 0.015
-  - 0.012
+  - 0.09
+  - 0.088
+  - 0.082
   accent_rgb:
   - 0.66
   - 0.33
   - 0.97
-  contrast: 1.06
+  contrast: 1.04

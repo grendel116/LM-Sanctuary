@@ -5,11 +5,11 @@ data:
   light_kind:
     type: omni
   color_rgb:
-  - 143
-  - 120
-  - 245
-  lumen_fade: 24.0
-  radius_m: 8.5
+  - 175
+  - 224
+  - 238
+  lumen_fade: 8.5
+  radius_m: 7.5
   size_bias: 0.04
   source_radius_m: 1.4
   flags:

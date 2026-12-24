@@ -993,7 +993,7 @@ impl GameRenderer {
         let (nn_tex, neutral_norm) =
             create_rgba_texture_and_view(&device, &queue, "neutral_norm", 1, 1, &[128, 128, 255, 255]);
         let (ns_tex, neutral_sss) =
-            create_rgba_texture_and_view(&device, &queue, "neutral_sss", 1, 1, &[128, 128, 255, 255]);
+            create_rgba_texture_and_view(&device, &queue, "neutral_sss", 1, 1, &[128, 128, 255, 0]);
         let (ne_tex, neutral_emissive) =
             create_rgba_texture_and_view(&device, &queue, "neutral_emissive", 1, 1, &[0, 0, 0, 255]);
         let mut _neutral_textures = vec![na_tex, nn_tex, ns_tex, ne_tex];
@@ -3223,7 +3223,12 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         u_buf[24..28].copy_from_slice(&[bot_lux[0], bot_lux[1], bot_lux[2], light_count as f32]);
         u_buf[28..32].copy_from_slice(&[accent[0], accent[1], accent[2], 0.0]);
         u_buf[32..36].copy_from_slice(&[0.65, 1.0, 1.0, capsule_count]);
-        u_buf[36..40].copy_from_slice(&[0.012, 0.015, 0.032, fog_density]);
+        u_buf[36..40].copy_from_slice(&[
+            top_lux[0] * 0.52 + bot_lux[0] * 0.14,
+            top_lux[1] * 0.55 + bot_lux[1] * 0.14,
+            top_lux[2] * 0.58 + bot_lux[2] * 0.14,
+            fog_density,
+        ]);
         u_buf[40..44].copy_from_slice(&[
             stylized_toon_on,
             pool_surface_y,
@@ -3239,7 +3244,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             bloom_threshold,
             if self.config.format.is_srgb() { 1.0 } else { 0.0 },
             contrast,
-            0.22,
+            0.10,
             0.0,
             0.0,
         ];

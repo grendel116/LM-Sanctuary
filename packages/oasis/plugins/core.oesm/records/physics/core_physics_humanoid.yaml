@@ -306,10 +306,10 @@ data:
     - 0.70
     substeps: 2
   hair:
-    spring_stiffness: 18
-    damping: 0.91
+    spring_stiffness: 12.5
+    damping: 0.925
     wet_damping: 0.80
     gravity_y: -9.2
     wet_gravity_y: -12.5
     buoyancy_acc: 10.5
-    wind_gain: 1.0
+    wind_gain: 1.35

@@ -6085,8 +6085,114 @@ pub fn run_headless_smoke(
         session.input.key_to_action.get(&winit::keyboard::KeyCode::KeyF),
         Some(&GameAction::Activate)
     );
-    for _ in 0..frames {
+    let mut subrig_tip_rest_disp: BTreeMap<String, f32> = BTreeMap::new();
+    let mut subrig_vert_bounds: BTreeMap<String, Vec<([f32; 3], [f32; 3])>> = BTreeMap::new();
+    let mut cloth_free_bounds: BTreeMap<String, Vec<([f32; 3], [f32; 3])>> = BTreeMap::new();
+    let mut cloth_max_pin_err: BTreeMap<String, f32> = BTreeMap::new();
+    let mut cloth_max_free_disp: BTreeMap<String, f32> = BTreeMap::new();
+    for tick in 0..frames {
         session.step_frame(FIXED_DT);
+        if (tick >= 15 && tick % 6 == 0) || tick + 1 == frames {
+            for actor in &session.xpbd.actors {
+                let Some(ent) = session.world.entities.iter().find(|e| e.ref_id == actor.ref_id) else {
+                    continue;
+                };
+                if !actor.cloth_surfaces.is_empty() {
+                    let is_player = actor.ref_id == session.world.player_ref_id;
+                    let pal = session
+                        .actor_palettes
+                        .get(&ent.ref_id)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            session.evaluate_actor_palette(
+                                &ent.base_editor_id,
+                                &ent.posture,
+                                if is_player { session.player_moving } else { ent.move_target.is_some() },
+                                if is_player { session.player_sprinting } else { false },
+                                if is_player { session.input.sneaking } else { false },
+                                false,
+                            )
+                        });
+                    for (cname, surf) in &actor.cloth_surfaces {
+                        let full_key = format!("{}::{cname}", actor.ref_id);
+                        let (pin_err, free_disp) = surf.skin_lock_and_free_swing(&pal);
+                        let e_pin = cloth_max_pin_err.entry(full_key.clone()).or_insert(0.0f32);
+                        *e_pin = e_pin.max(pin_err);
+                        let e_free = cloth_max_free_disp.entry(full_key.clone()).or_insert(0.0f32);
+                        *e_free = e_free.max(free_disp);
+                        let cbounds = cloth_free_bounds.entry(full_key).or_insert_with(|| {
+                            vec![([f32::MAX; 3], [f32::MIN; 3]); surf.cpu_vertices.len()]
+                        });
+                        if cbounds.len() == surf.cpu_vertices.len() {
+                            for (vi, v) in surf.cpu_vertices.iter().enumerate() {
+                                if surf.is_orig_pinned(vi) {
+                                    continue;
+                                }
+                                for ax in 0..3 {
+                                    cbounds[vi].0[ax] = cbounds[vi].0[ax].min(v.pos[ax]);
+                                    cbounds[vi].1[ax] = cbounds[vi].1[ax].max(v.pos[ax]);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (sname, att) in &actor.attachment_states {
+                    let Some(vp) = ent
+                        .body_meshes
+                        .get(sname.as_str())
+                        .or_else(|| ent.equipped_apparel.get(sname.as_str()).map(|s| &s.mesh_path))
+                    else {
+                        continue;
+                    };
+                    let Some(mesh) = session.assets.meshes.get(vp.as_str()) else {
+                        continue;
+                    };
+                    if att.palette.is_empty() || mesh.vertices.is_empty() {
+                        continue;
+                    }
+                    let full_key = format!("{}::{sname}", actor.ref_id);
+                    let bounds = subrig_vert_bounds.entry(full_key.clone()).or_insert_with(|| {
+                        vec![([f32::MAX; 3], [f32::MIN; 3]); mesh.vertices.len()]
+                    });
+                    if bounds.len() != mesh.vertices.len() {
+                        continue;
+                    }
+                    let disp_entry = subrig_tip_rest_disp.entry(full_key).or_insert(0.0f32);
+                    for (vi, v) in mesh.vertices.iter().enumerate() {
+                        let mut p = [0.0f32; 3];
+                        let mut wsum = 0.0f32;
+                        for k in 0..4 {
+                            let w = v.weights[k];
+                            let ji = v.joints[k] as usize;
+                            if w <= 1e-6 || ji >= att.palette.len() {
+                                continue;
+                            }
+                            let m = att.palette[ji];
+                            p[0] += w * (m[0] * v.pos[0] + m[4] * v.pos[1] + m[8] * v.pos[2] + m[12]);
+                            p[1] += w * (m[1] * v.pos[0] + m[5] * v.pos[1] + m[9] * v.pos[2] + m[13]);
+                            p[2] += w * (m[2] * v.pos[0] + m[6] * v.pos[1] + m[10] * v.pos[2] + m[14]);
+                            wsum += w;
+                        }
+                        if wsum <= 1e-4 {
+                            p = v.pos;
+                        } else if (wsum - 1.0).abs() > 1e-4 {
+                            p[0] /= wsum;
+                            p[1] /= wsum;
+                            p[2] /= wsum;
+                        }
+                        let d = ((p[0] - v.pos[0]).powi(2)
+                            + (p[1] - v.pos[1]).powi(2)
+                            + (p[2] - v.pos[2]).powi(2))
+                        .sqrt();
+                        *disp_entry = disp_entry.max(d);
+                        for ax in 0..3 {
+                            bounds[vi].0[ax] = bounds[vi].0[ax].min(p[ax]);
+                            bounds[vi].1[ax] = bounds[vi].1[ax].max(p[ax]);
+                        }
+                    }
+                }
+            }
+        }
     }
     let _pal = session.evaluate_actor_palette(
         "sanctuary:actor_sebile",
@@ -6157,13 +6263,43 @@ pub fn run_headless_smoke(
             }
             assert!(max_abs_pos < 50.0, "Exploded cloth vertex on {}::{cname}: {max_abs_pos}", actor.ref_id);
             let (n_pin, n_free) = surf.pinned_and_free_counts();
+            let full_cloth_key = format!("{}::{cname}", actor.ref_id);
+            let p2p_free = cloth_free_bounds
+                .get(&full_cloth_key)
+                .map(|bv| {
+                    bv.iter()
+                        .filter(|(lo, hi)| lo[0] <= hi[0])
+                        .map(|(lo, hi)| {
+                            ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
+                        })
+                        .fold(0.0f32, f32::max)
+                })
+                .unwrap_or(0.0);
+            let max_pinned_skin_err_m = cloth_max_pin_err.get(&full_cloth_key).copied().unwrap_or(0.0);
+            let max_free_local_disp_m = cloth_max_free_disp
+                .get(&full_cloth_key)
+                .copied()
+                .unwrap_or(0.0)
+                .max(p2p_free);
+            if n_pin > 0 && n_free > 0 {
+                assert!(
+                    max_pinned_skin_err_m < 0.0005,
+                    "Cloth '{full_cloth_key}' pinned vertices drifted from body skin: {max_pinned_skin_err_m:.5}m"
+                );
+                assert!(
+                    max_free_local_disp_m > 0.005,
+                    "Cloth '{full_cloth_key}' free vertices barely moved: {max_free_local_disp_m:.5}m (<= 0.005m)"
+                );
+            }
             cloth_report.insert(
-                format!("{}::{cname}", actor.ref_id),
+                full_cloth_key,
                 serde_json::json!({
                     "vertices": surf.cpu_vertices.len(),
                     "pinned": n_pin,
                     "free": n_free,
                     "max_abs_pos": max_abs_pos,
+                    "max_pinned_skin_err_m": max_pinned_skin_err_m,
+                    "max_free_local_disp_m": max_free_local_disp_m,
                 }),
             );
         }
@@ -6179,12 +6315,35 @@ pub fn run_headless_smoke(
                     max_delta = max_delta.max((v - ident_m[k]).abs());
                 }
             }
+            let full_key = format!("{}::{sname}", actor.ref_id);
+            let p2p_osc = subrig_vert_bounds
+                .get(&full_key)
+                .map(|bv| {
+                    bv.iter()
+                        .map(|(lo, hi)| {
+                            ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
+                        })
+                        .fold(0.0f32, f32::max)
+                })
+                .unwrap_or(0.0);
+            let max_local_tip_disp_m = subrig_tip_rest_disp
+                .get(&full_key)
+                .copied()
+                .unwrap_or(0.0)
+                .max(p2p_osc);
+            if sname == "hair" && att.palette.len() > 1 {
+                assert!(
+                    max_local_tip_disp_m >= 0.008,
+                    "Hair subrig '{full_key}' socket-local tip disp too small: {max_local_tip_disp_m:.4}m (< 0.008m)"
+                );
+            }
             subrigs.insert(
-                format!("{}::{sname}", actor.ref_id),
+                full_key,
                 serde_json::json!({
                     "attach_socket": att.attach_socket,
                     "bones": att.palette.len(),
                     "max_delta": max_delta,
+                    "max_local_tip_disp_m": max_local_tip_disp_m,
                 }),
             );
         }

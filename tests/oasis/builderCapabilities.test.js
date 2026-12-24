@@ -23,7 +23,11 @@ import {
   parseGlb,
   remapGlbSkinToSkeleton,
 } from "../../packages/oasis/web/renderer/glbLoader.js";
-import { ELEMENTAL_PBR_WGSL, SHADOW_DEPTH_WGSL } from "../../packages/oasis/web/renderer/shaders/elementalPbrWgsl.js";
+import {
+  ELEMENTAL_PBR_WGSL,
+  SHADOW_DEPTH_WGSL,
+  POST_TONEMAP_WGSL,
+} from "../../packages/oasis/web/renderer/shaders/elementalPbrWgsl.js";
 
 test("Oasis builder web modules exist and expose syntax-valid ES modules", () => {
   for (const rel of [
@@ -39,6 +43,24 @@ test("collectPreviewDraws includes starting_outfit worn_mesh_path and shader def
   assert.ok(ELEMENTAL_PBR_WGSL.includes("toon_water_params: vec4<f32>"));
   assert.ok(ELEMENTAL_PBR_WGSL.includes("pool_bounds_xz: vec4<f32>"));
   assert.ok(ELEMENTAL_PBR_WGSL.includes(".a < 0.5") && ELEMENTAL_PBR_WGSL.includes("discard;"));
+  assert.ok(
+    ELEMENTAL_PBR_WGSL.includes("inst.skin_meta.z < 0.5 && mineral_r > 0.55"),
+    "procedural stone tile grid must not stamp over textured stone floors"
+  );
+  assert.ok(
+    ELEMENTAL_PBR_WGSL.includes("if (tex_pbr.a > 0.5)"),
+    "fallback neutral PBR texture must not overwrite matte stone roughness"
+  );
+  assert.ok(
+    ELEMENTAL_PBR_WGSL.includes("inst.skin_meta.z < 0.5 && inst.skin_meta.x > 0.5 && inst.skin_meta.x < 2.5") &&
+      ELEMENTAL_PBR_WGSL.includes("albedo = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(2.2));"),
+    "untextured actor skin/hair pigment must linearize cleanly"
+  );
+  assert.ok(
+    POST_TONEMAP_WGSL.includes("agx_tonemap(exposed)") &&
+      !POST_TONEMAP_WGSL.includes("pow(mapped, vec3<f32>(1.0 / 2.2))"),
+    "POST_TONEMAP_WGSL must not double-gamma agx_tonemap sRGB output"
+  );
 
   const catalog = {
     records: [
@@ -890,6 +912,51 @@ test("53-bone socket attachments, shader jiggle, and sub-rig palettes work on sy
   }
   // WingMid.L should rotate around Y relative to identity
   assert.ok(Math.abs(pal[16 + 2]) > 1e-3, "expected non-zero Y-rotation flutter on WingMid.L");
+
+  // 5. computeAttachmentSubRigPalette emits smooth progressive multi-link wave sway for hair_chain
+  const mkWm = (x, y, z) => new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1]);
+  const hairParsed = {
+    attachSocket: "head_mount",
+    physicsMode: "hair_chain",
+    skinJoints: [
+      { name: "HairRoot", ancestorNames: [], restWorldMatrix: mkWm(0, 0, 0) },
+      { name: "HairBack.1", ancestorNames: ["HairRoot"], restWorldMatrix: mkWm(0, -0.06, -0.065) },
+      { name: "HairBack.2", ancestorNames: ["HairBack.1"], restWorldMatrix: mkWm(0, -0.16, -0.085) },
+      { name: "HairBack.3", ancestorNames: ["HairBack.2"], restWorldMatrix: mkWm(0, -0.26, -0.112) },
+      { name: "HairBack.4", ancestorNames: ["HairBack.3"], restWorldMatrix: mkWm(0, -0.37, -0.136) },
+      { name: "HairFront.L.1", ancestorNames: ["HairRoot"], restWorldMatrix: mkWm(0.075, -0.055, 0.022) },
+      { name: "HairFront.L.2", ancestorNames: ["HairFront.L.1"], restWorldMatrix: mkWm(0.075, -0.135, 0.028) },
+      { name: "HairFront.L.3", ancestorNames: ["HairFront.L.2"], restWorldMatrix: mkWm(0.074, -0.215, 0.035) },
+      { name: "HairFront.R.1", ancestorNames: ["HairRoot"], restWorldMatrix: mkWm(-0.082, -0.055, 0.020) },
+      { name: "HairFront.R.2", ancestorNames: ["HairFront.R.1"], restWorldMatrix: mkWm(-0.084, -0.135, 0.027) },
+      { name: "HairFront.R.3", ancestorNames: ["HairFront.R.2"], restWorldMatrix: mkWm(-0.084, -0.215, 0.034) },
+    ],
+  };
+  const hIdent = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const skinVert = (palBuf, ji, p) => {
+    const o = ji * 16;
+    return [
+      palBuf[o + 0] * p[0] + palBuf[o + 4] * p[1] + palBuf[o + 8] * p[2] + palBuf[o + 12],
+      palBuf[o + 1] * p[0] + palBuf[o + 5] * p[1] + palBuf[o + 9] * p[2] + palBuf[o + 13],
+      palBuf[o + 2] * p[0] + palBuf[o + 6] * p[1] + palBuf[o + 10] * p[2] + palBuf[o + 14],
+    ];
+  };
+  let maxBackTipDisp = 0;
+  let maxBackUpperDisp = 0;
+  for (const t of [0.15, 0.55, 1.05, 1.55]) {
+    const hPal = computeAttachmentSubRigPalette(hairParsed, t);
+    assert.equal(hPal.length, 11 * 16);
+    assert.ok(hPal.every((v) => Number.isFinite(v)), "non-finite hair subrig matrix");
+    for (let k = 0; k < 16; k += 1) {
+      assert.ok(Math.abs(hPal[k] - hIdent[k]) < 1e-6, "HairRoot must remain identity");
+    }
+    const pUp = skinVert(hPal, 1, [0, -0.12, -0.075]);
+    const pTip = skinVert(hPal, 4, [0, -0.45, -0.14]);
+    maxBackUpperDisp = Math.max(maxBackUpperDisp, Math.hypot(pUp[0], pUp[1] + 0.12, pUp[2] + 0.075));
+    maxBackTipDisp = Math.max(maxBackTipDisp, Math.hypot(pTip[0], pTip[1] + 0.45, pTip[2] + 0.14));
+  }
+  assert.ok(maxBackTipDisp >= 0.008, `Expected HairBack.4 tip disp >= 0.008m, got ${maxBackTipDisp}`);
+  assert.ok(maxBackTipDisp > maxBackUpperDisp * 2.0, "Expected progressive wave amplification from link 1 to tip 4");
 });
 
 function buildMinimalAttachmentGlb({
@@ -1297,4 +1364,329 @@ test("Web Builder socket-pinned two-zone hair XPBD keeps crown locked, drapes fr
     if (maskedState.simInvMass[i] === 0) pinCnt += 1;
   }
   assert.equal(pinCnt, 2, "expected explicit clothPinMask to pin exactly 2 masked vertices");
+});
+
+test("Web Builder skinned hybrid cloth_sim locks pinned shell to rig, swings cord tails, and clears thigh/pelvis colliders", async () => {
+  const {
+    createSocketClothState,
+    stepSocketClothState,
+    evaluateAnimationPalette,
+  } = await import("../../packages/oasis/web/renderer/webgpuViewport.js");
+
+  const skelDef = {
+    bones: [
+      { name: "Root", parent: null, rest_pos: [0, 0, 0] },
+      { name: "Pelvis", parent: "Root", rest_pos: [0, 0.93, 0] },
+      { name: "Thigh.L", parent: "Pelvis", rest_pos: [0.09, -0.06, 0] },
+      { name: "Calf.L", parent: "Thigh.L", rest_pos: [0, -0.40, 0] },
+      { name: "Thigh.R", parent: "Pelvis", rest_pos: [-0.09, -0.06, 0] },
+      { name: "Calf.R", parent: "Thigh.R", rest_pos: [0, -0.40, 0] },
+    ],
+  };
+
+  const posList = [];
+  const normList = [];
+  const jointList = [];
+  const weightList = [];
+  const pinList = [];
+  const idxList = [];
+
+  // Pinned 2x2 front patch (4 verts) skinned to Pelvis (bone 1)
+  for (let j = 0; j < 2; j += 1) {
+    for (let i = 0; i < 2; i += 1) {
+      posList.push(-0.04 + i * 0.08, 0.92 + j * 0.06, 0.12);
+      normList.push(0, 0, 1);
+      jointList.push(1, 0, 0, 0);
+      weightList.push(1, 0, 0, 0);
+      pinList.push(1);
+    }
+  }
+  idxList.push(0, 1, 2, 1, 3, 2);
+
+  // Two 6-sided 5.2 cm hanging hip cords (Ring 0 pinned, Rings 1..6 free)
+  for (const sign of [-1, 1]) {
+    const baseV = posList.length / 3;
+    const rings = 7;
+    const segs = 6;
+    const rad = 0.00125;
+    for (let r = 0; r < rings; r += 1) {
+      const frac = r / (rings - 1);
+      const y = 1.02 - frac * 0.052;
+      const x0 = sign * (0.168 + 0.008 * frac);
+      const z0 = 0.015;
+      for (let s = 0; s < segs; s += 1) {
+        const ang = (Math.PI * 2 * s) / segs;
+        const nx = Math.cos(ang), nz = Math.sin(ang);
+        posList.push(x0 + nx * rad, y, z0 + nz * rad);
+        normList.push(nx, 0, nz);
+        jointList.push(1, 0, 0, 0);
+        weightList.push(1, 0, 0, 0);
+        pinList.push(r === 0 ? 1 : 0);
+      }
+    }
+    for (let r = 0; r < rings - 1; r += 1) {
+      for (let s = 0; s < segs; s += 1) {
+        const sn = (s + 1) % segs;
+        const a = baseV + r * segs + s;
+        const b = baseV + r * segs + sn;
+        const c = baseV + (r + 1) * segs + s;
+        const d = baseV + (r + 1) * segs + sn;
+        idxList.push(a, c, b, b, c, d);
+      }
+    }
+  }
+
+  const nv = posList.length / 3;
+  const clothCfg = {
+    enabled: true,
+    pin_mode: "bone_weight",
+    pin_threshold: 0.99,
+    structural_compliance: 0.000001,
+    shear_compliance: 0.00002,
+    bend_compliance: 0.0008,
+    damping: 0.88,
+    world_velocity_scale: 0.35,
+    thickness_m: 0.0,
+    collider_groups: ["pelvis", "thighs"],
+  };
+  const cState = createSocketClothState(
+    {
+      vertexCount: nv,
+      positions: new Float32Array(posList),
+      normals: new Float32Array(normList),
+      joints: new Uint16Array(jointList),
+      weights: new Float32Array(weightList),
+      indices: new Uint32Array(idxList),
+      attachSocket: null,
+      clothSim: clothCfg,
+      clothPinMask: new Uint8Array(pinList),
+    },
+    clothCfg
+  );
+  assert.equal(cState.isSkinned, true);
+
+  let maxPinErr = 0;
+  let maxFreeSway = 0;
+  for (let tick = 0; tick < 60; tick += 1) {
+    const t = tick / 60;
+    const pelvYaw = Math.sin(t * 5.0) * 18.0;
+    const tracks = { Pelvis: [{ time_s: 0, rot_deg: [0, pelvYaw, 0] }] };
+    const animEval = evaluateAnimationPalette(skelDef, tracks, 0);
+    const evaluated = stepSocketClothState(cState, skelDef, animEval, 1 / 60);
+    const pal = animEval.paletteFloats;
+    const pelvM = animEval.worldMats[1];
+    const pelvCx = pelvM[0] * 0 + pelvM[4] * (-0.005) + pelvM[8] * 0.0213 + pelvM[12];
+    const pelvCy = pelvM[1] * 0 + pelvM[5] * (-0.005) + pelvM[9] * 0.0213 + pelvM[13];
+    const pelvCz = pelvM[2] * 0 + pelvM[6] * (-0.005) + pelvM[10] * 0.0213 + pelvM[14];
+
+    for (let oi = 0; oi < nv; oi += 1) {
+      const px = evaluated.positions[oi * 3];
+      const py = evaluated.positions[oi * 3 + 1];
+      const pz = evaluated.positions[oi * 3 + 2];
+      assert.ok(Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz));
+
+      const rx = posList[oi * 3], ry = posList[oi * 3 + 1], rz = posList[oi * 3 + 2];
+      // Pelvis bone = index 1 -> offset 16
+      const ax = pal[16] * rx + pal[20] * ry + pal[24] * rz + pal[28];
+      const ay = pal[17] * rx + pal[21] * ry + pal[25] * rz + pal[29];
+      const az = pal[18] * rx + pal[22] * ry + pal[26] * rz + pal[30];
+      const d = Math.hypot(px - ax, py - ay, pz - az);
+      if (pinList[oi]) {
+        if (d > maxPinErr) maxPinErr = d;
+      } else {
+        if (tick > 10 && d > maxFreeSway) maxFreeSway = d;
+        assert.ok(d < 0.25, `free cord exploded: ${d}`);
+        const dPelv = Math.hypot((px - pelvCx) / 0.1639, (py - pelvCy) / 0.120, (pz - pelvCz) / 0.1043);
+        assert.ok(dPelv > 0.90, `cord penetrated pelvis: ${dPelv}`);
+      }
+    }
+  }
+  assert.ok(maxPinErr < 1e-4, `pinned bikini shell drifted: ${maxPinErr}`);
+  assert.ok(maxFreeSway > 0.005, `free cord tails barely moved: ${maxFreeSway}`);
+});
+
+test("Web Builder cloth_sim outfit shell updates live across Female/Large morph slider changes and exposes worn preview cloth fields", async () => {
+  const {
+    createSocketClothState,
+    updateSocketClothMorph,
+    stepSocketClothState,
+    evaluateAnimationPalette,
+  } = await import("../../packages/oasis/web/renderer/webgpuViewport.js");
+  const { evaluateMorphedGlb } = await import("../../packages/oasis/web/renderer/glbLoader.js");
+
+  const skelDef = {
+    bones: [
+      { name: "Root", parent: null, rest_pos: [0, 0, 0] },
+      { name: "Pelvis", parent: "Root", rest_pos: [0, 0.93, 0] },
+    ],
+  };
+
+  // Synthetic 6-vertex cloth shell: 4 pinned waist-patch verts + 2 free dangling tie verts, with female + large morph targets
+  const basePos = new Float32Array([
+    -0.05, 0.92, 0.10,
+     0.05, 0.92, 0.10,
+    -0.05, 0.98, 0.10,
+     0.05, 0.98, 0.10,
+     0.15, 0.98, 0.02, // vert 4: pinned anchor for tie
+     0.15, 0.92, 0.02, // vert 5: free tie tip
+  ]);
+  const normals = new Float32Array([
+    0, 0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1,
+    1, 0, 0,  1, 0, 0,
+  ]);
+  const joints = new Uint16Array([
+    1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0,
+    1, 0, 0, 0,  1, 0, 0, 0,
+  ]);
+  const weights = new Float32Array([
+    1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0,
+    1, 0, 0, 0,  1, 0, 0, 0,
+  ]);
+  const indices = new Uint32Array([
+    0, 1, 2,  1, 3, 2,
+    4, 5, 1,
+  ]);
+  const pinMask = new Uint8Array([1, 1, 1, 1, 1, 0]);
+  const clothCfg = {
+    enabled: true,
+    pin_mode: "bone_weight",
+    pin_threshold: 0.99,
+    structural_compliance: 0.000001,
+    bend_compliance: 0.001,
+    damping: 0.9,
+    thickness_m: 0.0,
+    collider_groups: [],
+  };
+
+  const femalePosDeltas = new Float32Array([
+    -0.02, 0.00, 0.01,
+     0.02, 0.00, 0.01,
+    -0.01, 0.01, 0.02,
+     0.01, 0.01, 0.02,
+     0.03, 0.00, 0.00,
+     0.03, -0.01, 0.00,
+  ]);
+  const largePosDeltas = new Float32Array([
+     0.00, 0.00, 0.04,
+     0.00, 0.00, 0.04,
+     0.00, 0.00, 0.04,
+     0.00, 0.00, 0.04,
+     0.05, 0.00, 0.00,
+     0.05, 0.00, 0.00,
+  ]);
+
+  const parsedGlb = {
+    vertexCount: 6,
+    positions: basePos,
+    normals,
+    uvs: new Float32Array(12),
+    joints,
+    weights,
+    indices,
+    attachSocket: null,
+    clothSim: clothCfg,
+    clothPinMask: pinMask,
+    morphTargets: [
+      { name: "female", posDeltas: femalePosDeltas, normDeltas: null },
+      { name: "large", posDeltas: largePosDeltas, normDeltas: null },
+    ],
+  };
+
+  const animEval = evaluateAnimationPalette(skelDef, { Pelvis: [{ time_s: 0, rot_deg: [0, 12, 0] }] }, 0);
+  const pal = animEval.paletteFloats;
+  const evalRiggedPt = (rx, ry, rz) => [
+    pal[16] * rx + pal[20] * ry + pal[24] * rz + pal[28],
+    pal[17] * rx + pal[21] * ry + pal[25] * rz + pal[29],
+    pal[18] * rx + pal[22] * ry + pal[26] * rz + pal[30],
+  ];
+
+  const cState = createSocketClothState(parsedGlb, clothCfg, "");
+  assert.equal(cState.morphSig, "");
+
+  // 1. Apply { female: 1.0 } morph
+  const sigFem = "female:1.000";
+  const evalFem = evaluateMorphedGlb(parsedGlb, { female: 1.0 });
+  assert.equal(updateSocketClothMorph(cState, evalFem.positions, sigFem, animEval), true);
+  let stepped = stepSocketClothState(cState, skelDef, animEval, 1 / 60);
+  for (let i = 0; i < 5; i += 1) {
+    const [ex, ey, ez] = evalRiggedPt(evalFem.positions[i * 3], evalFem.positions[i * 3 + 1], evalFem.positions[i * 3 + 2]);
+    const err = Math.hypot(stepped.positions[i * 3] - ex, stepped.positions[i * 3 + 1] - ey, stepped.positions[i * 3 + 2] - ez);
+    assert.ok(err < 1e-4, `female pinned vert ${i} err=${err}`);
+  }
+
+  // 2. Repeated call with identical morphSig is a no-op
+  assert.equal(updateSocketClothMorph(cState, evalFem.positions, sigFem, animEval), false);
+
+  // 3. Apply { female: 1.0, large: 1.0 } morph while already initialized
+  const prevTip = [stepped.positions[15], stepped.positions[16], stepped.positions[17]];
+  const sigFemLarge = "female:1.000,large:1.000";
+  const evalFemLarge = evaluateMorphedGlb(parsedGlb, { female: 1.0, large: 1.0 });
+  assert.equal(updateSocketClothMorph(cState, evalFemLarge.positions, sigFemLarge, animEval), true);
+  const [oldRigX, oldRigY, oldRigZ] = evalRiggedPt(evalFem.positions[15], evalFem.positions[16], evalFem.positions[17]);
+  const [newRigX, newRigY, newRigZ] = evalRiggedPt(evalFemLarge.positions[15], evalFemLarge.positions[16], evalFemLarge.positions[17]);
+  // Check simPos/simPrev shifted smoothly by morphed anchor delta before step
+  const expectedAnchorShift = Math.hypot(newRigX - oldRigX, newRigY - oldRigY, newRigZ - oldRigZ);
+  assert.ok(expectedAnchorShift > 0.04, "expected large morph to shift free tie rest anchor");
+  stepped = stepSocketClothState(cState, skelDef, animEval, 1 / 60);
+  for (let i = 0; i < 5; i += 1) {
+    const [ex, ey, ez] = evalRiggedPt(evalFemLarge.positions[i * 3], evalFemLarge.positions[i * 3 + 1], evalFemLarge.positions[i * 3 + 2]);
+    const err = Math.hypot(stepped.positions[i * 3] - ex, stepped.positions[i * 3 + 1] - ey, stepped.positions[i * 3 + 2] - ez);
+    assert.ok(err < 1e-4, `female+large pinned vert ${i} err=${err}`);
+  }
+  const actualTipMove = Math.hypot(stepped.positions[15] - prevTip[0], stepped.positions[16] - prevTip[1], stepped.positions[17] - prevTip[2]);
+  assert.ok(actualTipMove > 0.03, `free tie tip should follow morphed anchor: ${actualTipMove}`);
+  const expectedEdge01 = Math.hypot(
+    evalFemLarge.positions[0] - evalFemLarge.positions[3],
+    evalFemLarge.positions[1] - evalFemLarge.positions[4],
+    evalFemLarge.positions[2] - evalFemLarge.positions[5]
+  );
+  assert.ok(expectedEdge01 > 0.09);
+  const expectedAnchor5 = Math.hypot(
+    evalFemLarge.positions[15] - evalFemLarge.positions[12],
+    evalFemLarge.positions[16] - evalFemLarge.positions[13],
+    evalFemLarge.positions[17] - evalFemLarge.positions[14]
+  );
+  assert.ok(Math.abs(cState.anchorRestDist[cState.origToSim[5]] - expectedAnchor5) < 1e-5);
+
+  // 4. Resetting morph back to empty signature returns pinned verts to base rest pose
+  assert.equal(updateSocketClothMorph(cState, basePos, "", animEval), true);
+  stepped = stepSocketClothState(cState, skelDef, animEval, 1 / 60);
+  for (let i = 0; i < 5; i += 1) {
+    const [ex, ey, ez] = evalRiggedPt(basePos[i * 3], basePos[i * 3 + 1], basePos[i * 3 + 2]);
+    const err = Math.hypot(stepped.positions[i * 3] - ex, stepped.positions[i * 3 + 1] - ey, stepped.positions[i * 3 + 2] - ez);
+    assert.ok(err < 1e-4, `reset base pinned vert ${i} err=${err}`);
+  }
+
+  // 5. Isolated Item worn preview exposes slotName, editorId, animEval, and yamlClothSim
+  const wornPreviewRes = collectPreviewDraws({
+    previewMode: "object",
+    selectedObjectId: "synth:item_bikini",
+    animTracksCache: { "synth:anim_idle": { Pelvis: [{ time_s: 0, rot_deg: [0, 5, 0] }] } },
+    itemPreview: { editorId: "synth:item_bikini", showMannequin: true, female: true, viewMode: "worn" },
+    catalog: {
+      skeleton: skelDef,
+      records: [
+        {
+          editor_id: "synth:item_bikini",
+          record_type: "Item",
+          data: {
+            apparel_slot: "swimwear",
+            worn_mesh_path: "meshes/outfits/synth_bikini.glb",
+            cloth_sim: clothCfg,
+          },
+        },
+        {
+          editor_id: "synth:anim_idle",
+          record_type: "Animation",
+          data: { clip_name: "idle_breathe" },
+        },
+      ],
+    },
+  });
+  const wornClothDraw = wornPreviewRes.draws.find((d) => d.meshPath === "meshes/outfits/synth_bikini.glb");
+  assert.ok(wornClothDraw, "expected isolated worn preview draw");
+  assert.equal(wornClothDraw.editorId, "synth:item_bikini");
+  assert.equal(wornClothDraw.slotName, "swimwear");
+  assert.equal(wornClothDraw.yamlClothSim?.enabled, true);
+  assert.ok(wornClothDraw.animEval?.paletteFloats, "expected animEval on isolated worn preview draw");
 });

@@ -385,6 +385,10 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
   var tex_alpha = 1.0;
   var custom_emissive = vec3<f32>(0.0);
 
+  if (!bypass && inst.skin_meta.z < 0.5 && inst.skin_meta.x > 0.5 && inst.skin_meta.x < 2.5) {
+    albedo = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(2.2));
+  }
+
   if (!bypass && inst.skin_meta.z > 0.5) {
     let tex_diff = textureSample(diffuse_tex, tex_sampler, in.uv);
     let diff_lin = pow(max(tex_diff.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
@@ -397,11 +401,13 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     tex_alpha = tex_diff.a;
     let T = normalize(in.world_tangent.xyz);
     let B = normalize(cross(N, T)) * in.world_tangent.w;
-    let norm_scale = select(0.45, 0.16, inst.skin_meta.x > 0.5);
+    let norm_scale = select(0.60, 0.18, inst.skin_meta.x > 0.5);
     N = normalize(T * (tex_norm.x * norm_scale) + B * (tex_norm.y * norm_scale) + N * max(tex_norm.z, 0.2));
-    subsurface = clamp(subsurface * (0.65 + tex_pbr.r * 0.55), 0.0, 1.0);
-    roughness = max(mix(roughness, tex_pbr.g, 0.45), abs(inst.skin_meta.w));
-    ao = mix(0.75, 1.0, tex_pbr.b);
+    if (tex_pbr.a > 0.5) {
+      subsurface = clamp(subsurface * (0.65 + tex_pbr.r * 0.55), 0.0, 1.0);
+      roughness = max(mix(roughness, tex_pbr.g, 0.45), abs(inst.skin_meta.w));
+      ao = mix(0.75, 1.0, tex_pbr.b);
+    }
     custom_emissive = tex_emit;
   }
 
@@ -434,6 +440,18 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
         let rim_wet = smoothstep(3.6, 2.9, pool_d);
         albedo *= mix(1.0, 0.60, rim_wet);
         roughness = mix(roughness, 0.16, rim_wet);
+      }
+    }
+
+    if (mineral_r > 0.45 && fiber_r < 0.08 && temp_k >= 273.15) {
+      let g1 = triplanar_noise(in.world_pos * 8.5, N);
+      let g2 = triplanar_noise(in.world_pos * 21.0 + vec3<f32>(3.7, 1.9, 5.3), N);
+      let stone_grain = g1 * 0.65 + g2 * 0.35;
+      albedo *= 0.96 + stone_grain * 0.08;
+      let grain_bump = (g2 - 0.5) * 0.03;
+      N = normalize(N + vec3<f32>(grain_bump, 0.0, -grain_bump));
+      if (wetness <= 0.01) {
+        roughness = clamp(max(roughness, 0.84) + (stone_grain - 0.5) * 0.12, 0.78, 0.98);
       }
     }
 
@@ -529,14 +547,18 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     if (stylized_toon) {
       let base_rad = light.color_intensity.rgb * light.color_intensity.w * atten;
       let vis = shadow_vis * cap_vis;
-      let lit_raw = ndotl_signed * mix(0.28, 1.0, vis) - (1.0 - vis) * 0.36;
-      let toon_ramp = smoothstep(0.04, 0.24, lit_raw);
-      let shadow_tint = vec3<f32>(0.16, 0.20, 0.36);
-      let ramp_rgb = mix(shadow_tint * 0.65, vec3<f32>(1.05), toon_ramp);
+      let lit_ndotl = max(ndotl_signed, 0.0);
+      let lit_raw = ndotl_signed * mix(0.32, 1.0, vis) - (1.0 - vis) * 0.28;
+      let toon_ramp = smoothstep(-0.02, 0.28, lit_raw);
+      let form_shade = mix(0.68, 1.0, pow(lit_ndotl, 0.55));
+      let shadow_tint = vec3<f32>(0.34, 0.38, 0.44);
+      let back_fill = smoothstep(-0.75, 0.20, ndotl_signed) * 0.22;
+      let ramp_rgb = mix(shadow_tint * back_fill, vec3<f32>(form_shade), toon_ramp);
 
-      let spec_thresh = mix(0.97, 0.74, clamp(1.0 - rough_eff, 0.0, 1.0));
-      let spec_band = smoothstep(spec_thresh - 0.045, spec_thresh + 0.045, ndoth) * toon_ramp;
-      var toon_spec = mix(f0, vec3<f32>(1.0), 0.35) * spec_band * mix(0.08, 0.42, 1.0 - rough_eff);
+      let gloss = clamp(1.0 - rough_eff, 0.0, 1.0);
+      let spec_thresh = mix(0.985, 0.76, gloss);
+      let spec_band = smoothstep(spec_thresh - 0.04, spec_thresh + 0.04, ndoth) * toon_ramp;
+      var toon_spec = mix(f0, vec3<f32>(1.0), 0.14) * spec_band * (gloss * gloss) * mix(0.38, 0.72, metallic);
       if (glint_base > 0.0) {
         toon_spec += vec3<f32>(glint_base * smoothstep(0.82, 0.94, ndoth) * toon_ramp);
       }
@@ -545,22 +567,25 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
         let t_hair = normalize(in.world_tangent.xyz);
         let th1 = dot(normalize(t_hair + N * -0.09), H);
         let sin1 = sqrt(max(1.0 - th1 * th1, 0.0));
-        let hair_band = smoothstep(0.88, 0.96, sin1) * toon_ramp * 0.32;
-        let root_tip = mix(0.82, 1.06, clamp(in.uv.x, 0.0, 1.0));
-        direct += ((albedo * root_tip * ramp_rgb) / 3.14159265 + mix(albedo * 1.35, vec3<f32>(1.0), 0.35) * hair_band) * base_rad;
+        let hair_band = smoothstep(0.88, 0.96, sin1) * toon_ramp * 0.24;
+        let root_tip = mix(0.80, 1.04, clamp(in.uv.x, 0.0, 1.0));
+        direct += ((albedo * root_tip * ramp_rgb) / 3.14159265 + mix(albedo * 1.25, vec3<f32>(1.0), 0.25) * hair_band) * base_rad;
       } else if (organic_r > 0.1 || subsurface > 0.08) {
         let sss_str = clamp(max(subsurface, organic_r * 0.75), 0.0, 1.0);
-        let terminator = exp(-pow((lit_raw - 0.08) * 4.0, 2.0));
-        let curv_blush = n_curv * 0.42 * smoothstep(-0.28, 0.35, lit_raw);
-        let blush = vec3<f32>(0.96, 0.34, 0.26) * clamp(terminator * 0.85 + curv_blush, 0.0, 1.0) * sss_str * 0.62;
-        direct += (k_d * (albedo / 3.14159265) * (ramp_rgb + blush) + toon_spec * 0.65) * base_rad;
+        let skin_ramp = smoothstep(-0.04, 0.20, lit_raw);
+        let skin_lit = vec3<f32>(mix(0.76, 1.0, pow(lit_ndotl, 0.45)));
+        let skin_shadow = vec3<f32>(0.62, 0.40, 0.36) * (0.24 + 0.16 * smoothstep(-0.70, 0.20, ndotl_signed));
+        let skin_band = mix(skin_shadow, skin_lit, skin_ramp);
+        let terminator = exp(-pow((lit_raw - 0.06) * 4.5, 2.0)) * smoothstep(-0.35, 0.25, ndotl_signed);
+        let blush = vec3<f32>(0.90, 0.36, 0.26) * terminator * sss_str * 0.16;
+        direct += (k_d * (albedo / 3.14159265) * (skin_band + blush) + toon_spec * 0.45) * base_rad;
       } else if (inst.extra_flags.w > 0.5) {
-        let back_trans = smoothstep(-0.15, 0.45, dot(-N, L)) * vis * 0.55;
+        let back_trans = smoothstep(-0.15, 0.45, dot(-N, L)) * vis * 0.36;
         let pink_vein = mix(vec3<f32>(1.0, 0.42, 0.78), frame.accent_rgb.rgb, 0.38);
-        direct += ((albedo * ramp_rgb + pink_vein * back_trans) / 3.14159265 + toon_spec * 0.5) * base_rad;
+        direct += ((albedo * ramp_rgb * 0.72 + pink_vein * back_trans) / 3.14159265 + toon_spec * 0.35) * base_rad;
       } else if (fiber_r > 0.35) {
-        let cloth_rim = smoothstep(0.52, 0.84, 1.0 - ndotv) * albedo * 0.22 * fiber_r;
-        direct += (k_d * (albedo / 3.14159265) * ramp_rgb + cloth_rim * toon_ramp + toon_spec * 0.45) * base_rad;
+        let cloth_rim = smoothstep(0.56, 0.86, 1.0 - ndotv) * albedo * 0.16 * fiber_r;
+        direct += (k_d * (albedo / 3.14159265) * ramp_rgb + cloth_rim * toon_ramp + toon_spec * 0.40) * base_rad;
       } else {
         direct += (k_d * (albedo / 3.14159265) * ramp_rgb + toon_spec) * base_rad;
       }
@@ -603,14 +628,23 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     }
   }
 
+  let cavity = clamp(1.0 - (length(dpdx(in.world_norm)) + length(dpdy(in.world_norm))) * 0.22, 0.84, 1.0);
   let hemi = N.y * 0.5 + 0.5;
-  let dial_ambient = mix(frame.ambient_bottom.rgb, frame.ambient_top.rgb, hemi) * ao;
+  let dial_ambient = mix(frame.ambient_bottom.rgb, frame.ambient_top.rgb, hemi) * ao * cavity;
   var color = albedo * dial_ambient + direct;
 
   if (stylized_toon) {
-    let rim_fres = smoothstep(0.64, 0.82, 1.0 - ndotv);
-    let rim_light = mix(dial_ambient * 3.2 + vec3<f32>(0.08, 0.14, 0.22), light_sum * 0.38, 0.72);
-    color += mix(rim_light, rim_light * mix(vec3<f32>(1.0), albedo, 0.35), 0.5) * rim_fres * frame.toon_water_params.z * mix(0.65, 1.15, organic_r);
+    let rim_fres = smoothstep(0.70, 0.90, 1.0 - ndotv);
+    let rim_mat_mask = select(
+      mix(smoothstep(0.92, 0.42, roughness), 0.08, step(0.45, mineral_r)),
+      0.78,
+      inst.skin_meta.x > 0.5 || organic_r > 0.1
+    );
+    let rim_light = min(
+      mix(dial_ambient * 2.4 + vec3<f32>(0.05, 0.09, 0.15), light_sum * 0.26, 0.68),
+      vec3<f32>(0.72)
+    );
+    color += mix(rim_light, rim_light * mix(vec3<f32>(1.0), albedo, 0.45), 0.55) * rim_fres * frame.toon_water_params.z * rim_mat_mask;
   } else if (!bypass && organic_r > 0.1) {
     let rim = pow(1.0 - ndotv, 3.5) * 0.18 * organic_r;
     color += light_sum * rim * 0.22;
@@ -675,8 +709,8 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
       let vein_cel = smoothstep(0.06, 0.38, vein);
       let irid = mix(vec3<f32>(0.58, 0.28, 0.96), vec3<f32>(0.20, 0.90, 0.98), clamp(1.0 - ndotv, 0.0, 1.0));
       let mem_col = mix(mix(albedo, pink_accent, 0.52), mix(pink_accent, irid, 0.35), clamp(vein_cel + fres * 0.5, 0.0, 1.0));
-      let glow = (0.22 + clamp(exotic_flux, 0.0, 1.35)) * (0.18 + 0.36 * vein_cel + 0.24 * fres);
-      color = color * 0.68 + mem_col * (0.22 + glow + fres * 0.24);
+      let glow = (0.14 + clamp(exotic_flux, 0.0, 1.0) * 0.55) * (0.14 + 0.28 * vein_cel + 0.18 * fres);
+      color = color * 0.52 + mem_col * (0.14 + glow + fres * 0.16);
       alpha = clamp(0.36 + vein_cel * 0.40 + fres * 0.24, 0.0, 0.90);
     } else {
       let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.6 + u_wing * 0.7) + vec3<f32>(0.0, 2.1, 4.2));
@@ -740,8 +774,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cutout(in: VsOut) -> @location(0) vec4<f32> {
   let out = fs_shade(in);
-  if (out.a < 0.5) {
+  let fw = max(fwidth(out.a), 0.04);
+  let aa = clamp((out.a - 0.5) / fw + 0.5, 0.0, 1.0);
+  if (aa < 0.08) {
     discard;
   }
-  return vec4<f32>(out.rgb, 1.0);
+  return vec4<f32>(out.rgb, aa);
 }
