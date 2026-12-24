@@ -365,6 +365,16 @@ def write_file(
         raise IsADirectoryError(f"Cannot overwrite directory '{target}' as a file")
     if not isinstance(content, str):
         raise TypeError(f"content must be str, got {type(content).__name__}")
+    if not append and target.exists() and target.is_file():
+        scratch_base = Path(scratch_dir).resolve() if scratch_dir else (Path(workdir).resolve() / ".sebile_scratch").resolve()
+        is_scratch = target == scratch_base or scratch_base in target.parents
+        if not is_scratch:
+            existing_lines = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
+            if existing_lines > 100:
+                raise ValueError(
+                    f"Refusing to overwrite existing {existing_lines}-line file '{target.name}' with write_file. "
+                    "Use apply_patch for surgical edits on files over 100 lines."
+                )
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if append:
@@ -779,6 +789,55 @@ def _run_cancellable_process(
     return rc, stdout_text, stderr_text, timed_out, cancelled
 
 
+def _extract_failure_code_slices(raw_output: str, workdir: str | os.PathLike[str], radius: int = 15, max_frames: int = 2) -> str:
+    """Parse Python/pytest traceback frames inside `workdir` and return numbered source slices."""
+    import re
+    root = Path(workdir).resolve()
+    candidates: list[tuple[Path, int]] = []
+    seen: set[tuple[Path, int]] = set()
+
+    for m in re.finditer(r'File "([^"]+)", line (\d+)', raw_output):
+        candidates.append((Path(m.group(1)), int(m.group(2))))
+    for m in re.finditer(r'(?m)^([A-Za-z0-9_./\\-]+\.py):(\d+): in ', raw_output):
+        candidates.append((Path(m.group(1)), int(m.group(2))))
+
+    blocks: list[str] = []
+    # Prefer innermost workspace frames first
+    for raw_p, line_no in reversed(candidates):
+        if line_no <= 0:
+            continue
+        p = raw_p if raw_p.is_absolute() else (root / raw_p)
+        try:
+            rp = p.resolve()
+        except Exception:
+            continue
+        if rp != root and root not in rp.parents:
+            continue
+        if not rp.is_file():
+            continue
+        key = (rp, line_no)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            lines = rp.read_text(encoding="utf-8", errors="replace").splitlines()
+        except Exception:
+            continue
+        if not lines:
+            continue
+        start = max(1, line_no - radius)
+        end = min(len(lines), line_no + radius)
+        rel = rp.relative_to(root)
+        snippet = [f"[Auto-injected source around failure: {rel}:{line_no}]"]
+        for idx in range(start, end + 1):
+            marker = ">>>" if idx == line_no else "   "
+            snippet.append(f"{marker} {idx}: {lines[idx - 1]}")
+        blocks.append("\n".join(snippet))
+        if len(blocks) >= max_frames:
+            break
+
+    return "\n\n".join(blocks)
+
 def run_command(
     command: str,
     *,
@@ -873,6 +932,10 @@ def run_command(
     else:
         prefix = f"[exit={exit_code}]"
     body = compacted.strip() or "(no output)"
+    if exit_code != 0 and not cancelled:
+        slices = _extract_failure_code_slices(raw_text, target_cwd)
+        if slices:
+            body = f"{body}\n\n{slices}"
     return f"{prefix}\n{body}"
 
 

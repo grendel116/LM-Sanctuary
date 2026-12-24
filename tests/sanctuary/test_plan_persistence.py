@@ -274,5 +274,26 @@ class PlanPersistenceTests(unittest.TestCase):
         self.assertEqual(len(meta["coding_state"]["steps"]), 2)
 
 
+
+    def test_surgical_write_file_guard_and_traceback_slice_injection(self) -> None:
+        import tempfile
+        from sebile.tools import run_command, write_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            big = "\n".join(f"line_{i} = {i}" for i in range(1, 121)) + "\n"
+            res = write_file("big_module.py", big, workdir=tmp)
+            self.assertIn("120 lines", res)
+
+            # Overwriting an existing >100-line file must raise ValueError pointing to apply_patch
+            with self.assertRaises(ValueError) as ctx:
+                write_file("big_module.py", "rewritten = True\n", workdir=tmp)
+            self.assertIn("apply_patch", str(ctx.exception))
+
+            # Failing command with Python traceback auto-injects source slice around failure
+            write_file("boom.py", "x = 1\ny = 0\nz = x / y\n", workdir=tmp)
+            out = run_command("python3 boom.py", workdir=tmp)
+            self.assertIn("[Auto-injected source around failure: boom.py:3]", out)
+            self.assertIn(">>> 3: z = x / y", out)
+
 if __name__ == "__main__":
     unittest.main()
