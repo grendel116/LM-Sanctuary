@@ -1741,9 +1741,9 @@ class BaseProgramRunner:
             except Exception:
                 pass
             plan_rule = (
-                "[PLAN MODE ACTIVE]: The user requested `/plan`. Inspect the repository read-only "
-                "(use `oasis_engine` `audit-assets`/`inspect`/`list-forms` for Oasis tasks, plus `read_file` and `search_code`), "
-                "then summarize your findings and a concise numbered list of proposed steps (`1. ...`, `2. ...`) to `end_coding`. "
+                "[PLAN MODE ACTIVE]: The user requested `/plan`. Never guess or parrot plans from old chat history—verify current repository state first using read-only tools "
+                "(e.g. run `.venv/bin/python -m pytest -q` via `run_command` when the user mentions failing tests, `oasis_engine` `audit-assets`/`inspect`/`list-forms` for Oasis tasks, or `search_code`/`read_file` to locate targets). "
+                "Then summarize your verified findings and a concise numbered list of proposed steps (`1. ...`, `2. ...`) to `end_coding`. "
                 "Do NOT wrap the plan in a ```sanctuary-plan fence and do NOT modify files or run mutating commands in this turn."
             )
             turn_directive = f"{turn_directive}\n{plan_rule}".strip() if turn_directive else plan_rule
