@@ -485,7 +485,7 @@ data:
     scale: 1.0
     posture: standing
     body_morphs: {}
-    disabled: true
+    disabled: false
     plane: 0
     is_roof: false
     state_open: false
@@ -502,7 +502,7 @@ data:
     scale: 1.0
     posture: standing
     body_morphs: {}
-    disabled: true
+    disabled: false
     plane: 0
     is_roof: false
     state_open: false

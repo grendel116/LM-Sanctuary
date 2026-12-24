@@ -1,35 +1,44 @@
 record_type: Actor
-local_id: 3101
+local_id: 1
 editor_id: sanctuary:actor_visitor
 data:
   archetype: humanoid_visitor
-  sex: male
-  body_morphs: {}
-  height_m: 1.76
-  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
-  skin_albedo_path: textures/actors/visitor/visitor_skin_albedo.png
-  body_meshes: {}
-  starting_outfit: []
+  height_m: 1.837
   mind:
     controller: player
     default_posture: standing
+    packages: []
   body_parts:
     body:
       material_mg:
         Bio: 52000000
-        H2O: 14000000
         Ca: 3800000
+        H2O: 14000000
+      surface_coat_mg: {}
       pigment_rgb:
       - 0.87
       - 0.7
       - 0.6
-      finish_roughness: 0.52
-    genital:
+      finish_roughness: 0.5
+    eyes:
       material_mg:
-        Bio: 120000
-        H2O: 40000
+        Bio: 18000
+        H2O: 12000
+      surface_coat_mg: {}
       pigment_rgb:
-      - 0.87
-      - 0.7
-      - 0.6
-      finish_roughness: 0.52
+      - 0.18
+      - 0.58
+      - 0.98
+      finish_roughness: 0.05
+      diffuse_map: textures/actors/visitor/blue_eye_d.png
+  sex: male
+  body_morphs: {}
+  skeleton_path: meshes/actors/humanoid/skeleton.glb
+  body_meshes:
+    body: meshes/actors/humanoid/body_base.glb
+    eyes: meshes/actors/humanoid/eyes/eyes_default.glb
+    head: meshes/actors/humanoid/heads/head_default.glb
+    pelvis: meshes/actors/humanoid/pelvis/visitor_male_bits.glb
+  anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml
+  starting_outfit: []
+  scale: 1.0
