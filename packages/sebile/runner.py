@@ -1375,6 +1375,7 @@ class BaseProgramRunner:
         rag_context: str = "",
         speaker_id: str | None = None,
         is_plan_turn: bool = False,
+        verified_diff: str = "",
     ) -> str:
         from sanctuary.core import program_config
 
@@ -1414,6 +1415,11 @@ class BaseProgramRunner:
         directive_parts: list[str] = []
         if notes_block:
             directive_parts.append(f"CODING NOTES:\n{notes_block}")
+        if verified_diff:
+            directive_parts.append(
+                "VERIFIED WORKSPACE DIFF (ground truth of your actual edits — trust this over memory):\n"
+                f"{verified_diff[:900]}"
+            )
         directive_parts.append(f"CODING RESULT:\n{facts[:3600]}")
         if is_plan_turn:
             directive_parts.append(
@@ -2300,6 +2306,26 @@ class BaseProgramRunner:
                 and final_response_text
                 and not final_response_text.startswith("Error:")
             ):
+                compact_verified_diff = ""
+                if not is_plan_turn:
+                    try:
+                        _edited_files, _, _ = _extract_turn_coding_artifacts(oh_tool_calls)
+                        _wd = locals().get("workdir_path") or str(Path.cwd())
+                        if _edited_files:
+                            _dproc = subprocess.run(
+                                ["git", "diff", "-U0", "--no-color", "--", *_edited_files[:8]],
+                                cwd=str(_wd),
+                                capture_output=True,
+                                text=True,
+                                timeout=2.0,
+                            )
+                            _dlines = [
+                                ln for ln in (_dproc.stdout or "").splitlines()
+                                if ln.startswith(("+++ b/", "@@ ", "+", "-")) and not ln.startswith("--- ")
+                            ]
+                            compact_verified_diff = "\n".join(_dlines)[:900]
+                    except Exception:
+                        compact_verified_diff = ""
                 final_response_text = await self._render_coding_final_response(
                     session_id=session_id,
                     technical_summary=raw_technical_summary,
@@ -2311,6 +2337,7 @@ class BaseProgramRunner:
                     rag_context=rag_context,
                     speaker_id=speaker_id,
                     is_plan_turn=is_plan_turn,
+                    verified_diff=compact_verified_diff,
                 )
                 if session_id in cancelled_sessions:
                     _rollback_cancelled_turn_state()

@@ -1700,6 +1700,8 @@ function buildActorBodyMeshDraw({
   isSel = false,
   defaultSkinAlbedo = [0.88, 0.76, 0.70],
   defaultSkinRoughness = 0.42,
+  actorRec = null,
+  byId = null,
 }) {
   const directSpec = resolveDirectPartSpec(bodyPartsObj, part);
   const bodySpec = bodyPartsObj?.body || null;
@@ -1757,13 +1759,13 @@ function buildActorBodyMeshDraw({
       part === 'body' && jiggleKey
         ? { key: jiggleKey, morphs, animEval, skel: skeletonDef }
         : null,
-    enableBodyJiggle: part === 'body' && !(actorRec?.data?.starting_outfit || []).some((iid) => {
+    enableBodyJiggle: part === 'body' && !(actorRec && byId ? (actorRec.data?.starting_outfit || []).some((iid) => {
       const ir = byId?.get?.(iid);
       if (!ir || ir.record_type !== 'Item' || ir.deleted || ir.disabled) return false;
       const sl = String(ir.data?.apparel_slot || 'outfit').trim() || 'outfit';
       const isCover = sl === 'upper_body' || sl === 'lower_body' || sl === 'outfit' || sl === 'swimwear' || sl === 'torso' || sl === 'waist_wrap';
       return isCover && (ir.data?.jiggle_enabled === false || Boolean(ir.data?.cloth_sim?.enabled));
-    }),
+    }) : false),
     albedo: isGhost
       ? [0.58, 0.86, 1.0]
       : isSel
@@ -2280,6 +2282,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             animEval: postureEval?.animEval || null,
             skeletonDef: postureEval?.skel || catalog?.skeleton || null,
             jiggleKey: `iso::${rec.editor_id}`,
+            actorRec: rec,
+            byId,
           })
         );
       }
@@ -2349,6 +2353,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
               animEval: animEval || null,
               skeletonDef: animSkel || catalog?.skeleton || null,
               jiggleKey: `anim::${actorRec.editor_id}`,
+              actorRec,
+              byId,
             })
           );
         }
@@ -2731,6 +2737,8 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
             isSel,
             defaultSkinAlbedo: [0.94, 0.84, 0.78],
             defaultSkinRoughness: 0.5,
+            actorRec: base,
+            byId,
           })
         );
       }
