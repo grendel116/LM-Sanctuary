@@ -2017,7 +2017,7 @@ class BaseProgramRunner:
 
             clean_req = str(new_message_text or "").strip()
             is_rev_turn = bool(transmission.prior_coding_turn and not is_plan_turn and shift.tool_band == "coding")
-            prog_max_iters = 0 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12)
+            prog_max_iters = 25 if is_plan_turn else (0 if shift.tool_band == "coding" else (6 if shift.gear == "local" else 12))
             target_prog_id = str(speaker_id or self.program_id or get_active_program() or "sebile")
             read_only_run = bool(is_plan_turn or shift.write_disengaged)
 
@@ -5661,6 +5661,7 @@ def run_program(
                     per_tool_cap=sliding["per_tool_chars"],
                     assistant_cap=sliding["assistant_chars"],
                 )
+                notified_compaction_thresholds.clear()
             elif _live_occ_ratio >= 0.70:
                 _keep_recent = max(2, sliding["keep_recent"] - 1) if _live_occ_ratio >= 0.80 else sliding["keep_recent"]
                 _compact_tool_history(
@@ -5671,6 +5672,7 @@ def run_program(
                     per_tool_cap=sliding["per_tool_chars"],
                     assistant_cap=sliding["assistant_chars"],
                 )
+                notified_compaction_thresholds.clear()
             iterations += 1
 
             step_kwargs: dict[str, Any] = {
@@ -6045,6 +6047,8 @@ def run_program(
                 if tc_name in ("add_coding_note", "end_coding"):
                     calls_since_last_note = 0
                     checkpoint_pending_note = False
+                    if tc_name == "add_coding_note":
+                        notified_compaction_thresholds.clear()
                     if tc_name == "end_coding":
                         current_diff = _capture_workdir_diff(resolved_workdir, baseline)
                         is_readonly_plan = "[PLAN MODE ACTIVE]" in str(task or "")
@@ -6211,6 +6215,17 @@ def run_program(
                         messages[-1]["content"] = str(messages[-1].get("content") or "") + _notice
                     if tool_call_log:
                         tool_call_log[-1]["output"] = str(tool_call_log[-1].get("output") or "") + _notice
+                elif calls_since_last_note >= 12:
+                    calls_since_last_note = 0
+                    _cadence_notice = (
+                        "\n\n[harness notice: 12 tool calls since your last whiteboard note. "
+                        "Save your key file:line findings via `add_coding_note` now, or call "
+                        "`end_coding` if you have enough evidence to answer.]"
+                    )
+                    if messages:
+                        messages[-1]["content"] = str(messages[-1].get("content") or "") + _cadence_notice
+                    if tool_call_log:
+                        tool_call_log[-1]["output"] = str(tool_call_log[-1].get("output") or "") + _cadence_notice
 
             _drain_steer_queue()
             if eff_budget > 0 and tokens_used >= eff_budget:
