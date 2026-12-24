@@ -5409,6 +5409,8 @@ def run_program(
     consecutive_same_sig = 0
     recent_step_records: list[tuple[str, str, bool]] = []
     seen_call_outcomes: set[tuple[str, str]] = set()
+    notes_since_action = 0
+    seen_note_bodies: set[str] = set()
     zero_novelty_streak = 0
     consecutive_tool_errors = 0
     calls_since_last_note = 0
@@ -5973,8 +5975,29 @@ def run_program(
                                     "duration": round(time.monotonic() - t0, 2),
                                 }
 
+                if tc_name in ("apply_patch", "write_file", "edit_file", "delete_file", "move_file", "run_command"):
+                    notes_since_action = 0
+                elif tc_name == "add_coding_note":
+                    notes_since_action += 1
+                    raw_note_txt = " ".join(
+                        str((tc_args or {}).get("content") or (tc_args or {}).get("note") or (tc_args or {}).get("text") or "").split()
+                    ).strip().lower()
+                    if raw_note_txt and raw_note_txt in seen_note_bodies:
+                        compacted = (
+                            "Error: Duplicate add_coding_note blocked (this note is already on your whiteboard). "
+                            "Act on your findings now using apply_patch, run_command, or end_coding."
+                        )
+                    elif notes_since_action > 6:
+                        compacted = (
+                            "Error: 6 notes saved without acting—time to execute. "
+                            "Make your edit via apply_patch or run verification via run_command (which resets your note budget) before saving more notes."
+                        )
+                    elif raw_note_txt:
+                        seen_note_bodies.add(raw_note_txt)
+
                 sig = f"{tc_name}:{json.dumps(tc_args, sort_keys=True, ensure_ascii=False)}"
-                out_fp = hashlib.sha1(compacted.encode("utf-8", errors="replace")).hexdigest()[:16]
+                norm_out = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", compacted, flags=re.IGNORECASE)
+                out_fp = hashlib.sha1(norm_out.encode("utf-8", errors="replace")).hexdigest()[:16]
                 call_ok = not compacted.startswith("Error:")
                 is_productive_tool = tc_name in (
                     "write_file",
@@ -5982,7 +6005,6 @@ def run_program(
                     "edit_file",
                     "delete_file",
                     "move_file",
-                    "add_coding_note",
                     "start_coding",
                     "end_coding",
                 )
