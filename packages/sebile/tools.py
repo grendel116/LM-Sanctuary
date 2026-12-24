@@ -1664,7 +1664,7 @@ def _build_core_tool_specs() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="read_file",
-            description="Read a UTF-8 file's line range or list a directory inside the active workspace or SCRATCH_DIR.",
+            description="Read a bounded line range of a UTF-8 file (always pass end_line, e.g. 1..120, to conserve context budget) or list a directory inside the active workspace or SCRATCH_DIR.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -1714,7 +1714,7 @@ def _build_core_tool_specs() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="run_command",
-            description="Run one non-interactive shell command with cwd constrained to workdir or SCRATCH_DIR.",
+            description="Run a non-interactive shell command (chain related read-only checks with `&&` and pipe long outputs through `head -n 80` to conserve context) with cwd constrained to workdir or SCRATCH_DIR.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2017,7 +2017,7 @@ def register_sanctuary_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="add_coding_note",
-            description="Write a compact bullet to your bounded coding whiteboard (strictly <= 400 chars per note; keeps 2 recent notes + 1 rolled-up summary). Use short file:line paths and telegraphic facts.",
+            description="Write a telegraphic bullet to your bounded coding whiteboard (<= 350 chars; keeps 2 recent notes + 1 rolled-up summary). Prefix with `topic:` (e.g. `root_cause:`, `paths:`, `git:`, `next:`) so newer notes replace stale ones on the same topic.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -2430,7 +2430,7 @@ def register_oasis_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="oasis_engine",
-            description="Invoke `oasis.cli` deterministic subcommands (inspect, validate, simulate, headless-smoke, etc.).",
+            description="Invoke `oasis.cli` deterministic subcommands (inspect, list-forms, audit-assets, render-inspection, validate, compile, headless-smoke, etc.).",
             parameters={
                 "type": "object",
                 "properties": {

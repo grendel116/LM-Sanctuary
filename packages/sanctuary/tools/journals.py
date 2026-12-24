@@ -341,7 +341,7 @@ def match_journals(user_message: str, program_id: str = None, query_vector=None)
 
 
 _CODING_NOTE_CAP = 400
-_WHITEBOARD_SUMMARY_CAP = 600
+_WHITEBOARD_SUMMARY_CAP = 800
 _WHITEBOARD_RECENT_MAX = 2
 
 
@@ -380,23 +380,43 @@ def _is_whiteboard_summary(entry: dict, prog_id: str | None = None) -> bool:
     return "whiteboard_summary" in kps
 
 
+def _note_topic_prefix(clean_line: str) -> str:
+    head, sep, _ = clean_line.partition(":")
+    if sep and 2 <= len(head.strip()) <= 28 and "/" not in head and " " not in head.strip():
+        return head.strip().lower()
+    return ""
+
+
 def _merge_whiteboard_summary(existing_summary: str, additions: list[str], cap: int = _WHITEBOARD_SUMMARY_CAP) -> str:
     lines: list[str] = []
     seen: set[str] = set()
-    for raw in (existing_summary or "").splitlines():
-        clean = " ".join(raw.lstrip("-•* ").split()).strip()
-        if clean and clean.lower() not in seen:
-            seen.add(clean.lower())
-            lines.append(f"- {clean}")
-    for item in additions:
-        clean = " ".join(str(item or "").lstrip("-•* ").split()).strip()
+    topic_idx: dict[str, int] = {}
+
+    def _upsert(raw_item: str, max_len: int | None = None) -> None:
+        clean = " ".join(str(raw_item or "").lstrip("-•* ").split()).strip()
         if not clean:
-            continue
-        if len(clean) > 180:
-            clean = clean[:177].rstrip() + "..."
-        if clean.lower() not in seen:
-            seen.add(clean.lower())
-            lines.append(f"- {clean}")
+            return
+        if max_len and len(clean) > max_len:
+            clean = clean[: max_len - 3].rstrip() + "..."
+        low = clean.lower()
+        if low in seen:
+            return
+        topic = _note_topic_prefix(clean)
+        bullet = f"- {clean}"
+        if topic and topic in topic_idx:
+            old_line = lines[topic_idx[topic]]
+            seen.discard(old_line.lstrip("- ").lower())
+            lines[topic_idx[topic]] = bullet
+        else:
+            if topic:
+                topic_idx[topic] = len(lines)
+            lines.append(bullet)
+        seen.add(low)
+
+    for raw in (existing_summary or "").splitlines():
+        _upsert(raw)
+    for item in additions:
+        _upsert(item, max_len=200)
     while lines and len("\n".join(lines)) > cap:
         lines.pop(0)
     return "\n".join(lines)[:cap].rstrip()

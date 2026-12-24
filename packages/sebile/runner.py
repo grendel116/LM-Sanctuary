@@ -5610,10 +5610,9 @@ def run_program(
                     {
                         "role": "user",
                         "content": (
-                            "[harness compaction checkpoint: your working context window is full and prior tool outputs "
-                            "are about to be compacted. Call `add_coding_note(keyphrases=..., content=...)` now with a "
-                            "telegraphic note (<= 400 chars; whiteboard holds 2 recent + 1 summary) of key file:line paths "
-                            "or WIP invariants, or call `end_coding(summary=...)` if you are finished.]"
+                            "[harness compaction checkpoint: context is about to compact. Call `add_coding_note(keyphrases=..., content=...)` "
+                            "now (<= 350 chars) using `topic: fact | path: file:line | next: step` (prefixing with `root_cause:`, `paths:`, `git:`, or `next:` "
+                            "replaces stale notes on that topic), or call `end_coding(summary=...)` if finished.]"
                         ),
                     }
                 )

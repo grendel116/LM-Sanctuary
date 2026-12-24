@@ -30,6 +30,8 @@ READONLY_SUBCOMMANDS: frozenset[str] = frozenset({
     "modeling_status",
     "render-inspection",
     "render_inspection",
+    "audit-assets",
+    "audit_assets",
 })
 
 
@@ -581,6 +583,11 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--transfer-weights", action="store_true", help="Transfer top-4 bone weights from body")
         sp.add_argument("--no-preserve-cloth", action="store_true", help="Do not preserve existing XPBD physics bone weights")
 
+    for name in ("audit-assets", "audit_assets"):
+        sp = sub.add_parser(name, help="Audit plugin layout, missing VFS asset refs, and Git history for moved/reverted assets")
+        sp.add_argument("--query", default="", help="Optional filename/asset substring to locate on disk and in Git history")
+        sp.add_argument("--git-limit", type=int, default=8, help="Max Git commits to inspect when --query is set")
+
     for name in ("render-inspection", "render_inspection"):
         sp = sub.add_parser(name, help="Render multi-view + wireframe inspection PNGs and run bmesh topology audit")
         _add_form_arg(sp)
@@ -893,6 +900,67 @@ def execute_cli(argv: Sequence[str]) -> dict[str, Any]:
             transfer_weights=bool(args.transfer_weights),
             preserve_cloth_weights=not bool(args.no_preserve_cloth),
         )
+    if cmd == "audit-assets":
+        import re
+        import subprocess
+
+        pkg_plugins = ROOT_DIR / "packages" / "oasis" / "plugins"
+        data_plugins = ROOT_DIR / "data" / "oasis" / "plugins"
+        forbidden_engine_plugins = ROOT_DIR / "packages" / "oasis" / "engine" / "plugins"
+        roots = [pkg_plugins / "core.oesm", pkg_plugins / "sanctuary.oesp"]
+        if data_plugins.is_dir():
+            roots.extend(sorted(p for p in data_plugins.iterdir() if p.is_dir()))
+
+        missing_refs: list[dict[str, str]] = []
+        pat = re.compile(r"[\w./-]+\.(?:glb|png|wav|rhai|wgsl|yaml)")
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for y in sorted(root.rglob("*.yaml")):
+                txt = y.read_text(errors="ignore")
+                for m in pat.findall(txt):
+                    if "/" not in m:
+                        continue
+                    found = any((r / m).exists() for r in roots) or (y.parent / m).exists()
+                    if not found:
+                        missing_refs.append({
+                            "record": str(y.relative_to(ROOT_DIR)),
+                            "missing": m,
+                        })
+
+        q = str(getattr(args, "query", "") or "").strip()
+        disk_matches: list[dict[str, object]] = []
+        git_history = ""
+        if q:
+            q_low = q.lower()
+            for root in roots:
+                if not root.is_dir():
+                    continue
+                for f in sorted(root.rglob("*")):
+                    if f.is_file() and q_low in f.name.lower():
+                        disk_matches.append({
+                            "path": str(f.relative_to(ROOT_DIR)),
+                            "bytes": f.stat().st_size,
+                        })
+            proc = subprocess.run(
+                ["git", "log", f"-n{max(1, min(int(args.git_limit), 20))}", "--stat", "--all", "--", f"*{q}*"],
+                cwd=str(ROOT_DIR),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            git_history = (proc.stdout or proc.stderr or "").strip()[:3000]
+
+        return {
+            "ok": len(missing_refs) == 0 and not forbidden_engine_plugins.exists(),
+            "forbidden_engine_plugins_exists": forbidden_engine_plugins.exists(),
+            "active_roots": [str(r.relative_to(ROOT_DIR)) for r in roots if r.is_dir()],
+            "missing_refs": missing_refs[:30],
+            "missing_ref_count": len(missing_refs),
+            "disk_matches": disk_matches,
+            "git_history": git_history,
+        }
+
     if cmd == "render-inspection":
         from oasis.inspection import VALID_VIEWS, render_form_inspection, render_glb_inspection
 
