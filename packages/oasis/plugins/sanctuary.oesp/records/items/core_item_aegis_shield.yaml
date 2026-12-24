@@ -27,12 +27,12 @@ data:
       equip_slot: left_hand
       weapon_class: shield
       grip_euler_deg:
-      - 0.0
-      - 90.0
+      - -90.0
+      - 180.0
       - 0.0
       attach_offset:
+      - 0.01
       - 0.055
-      - -0.13
       - 0.0
       offset:
       - 0.0

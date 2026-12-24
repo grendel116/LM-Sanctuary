@@ -346,6 +346,31 @@ pub struct CompiledSkeleton {
     pub morph_bone_deltas: BTreeMap<String, Vec<[f32; 3]>>,
 }
 
+pub fn is_upper_body_bone(name: &str) -> bool {
+    let lb = name.to_ascii_lowercase();
+    !(matches!(lb.as_str(), "pelvis" | "root" | "hips")
+        || lb.starts_with("thigh")
+        || lb.starts_with("calf")
+        || lb.starts_with("foot")
+        || lb.starts_with("toe")
+        || lb.starts_with("ball")
+        || lb.starts_with("glute")
+        || lb.starts_with("scrotum")
+        || lb.starts_with("anatomy")
+        || lb.starts_with("cloth"))
+}
+
+pub fn is_left_arm_bone(name: &str) -> bool {
+    if !is_upper_body_bone(name) {
+        return false;
+    }
+    let lb = name.to_ascii_lowercase();
+    if lb.starts_with("spine") || lb.starts_with("chest") || lb.starts_with("neck") || lb.starts_with("head") {
+        return false;
+    }
+    lb.ends_with(".l") || lb.ends_with("_l")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeleeAttackKind {
     SwipeLeft,
@@ -1688,6 +1713,7 @@ pub struct AnimGraphPlayer {
     pub overlay_weight: f32,
     pub overlay_full_body: bool,
     pub overlay_hold_end: bool,
+    pub overlay_no_fade_in: bool,
     pub recovery_pose: Option<(SkeletonPose, f32, f32)>,
     pub hit_stop_s: f32,
     pub pelvis_ik_y: f32,
@@ -1717,6 +1743,7 @@ impl Default for AnimGraphPlayer {
             overlay_weight: 0.0,
             overlay_full_body: false,
             overlay_hold_end: false,
+            overlay_no_fade_in: false,
             recovery_pose: None,
             hit_stop_s: 0.0,
             pelvis_ik_y: 0.0,
@@ -1786,6 +1813,7 @@ impl AnimGraphPlayer {
             self.overlay_loop = looping;
             self.overlay_weight = 1.0;
             self.overlay_full_body = false;
+            self.overlay_no_fade_in = false;
         }
     }
 
@@ -1796,11 +1824,34 @@ impl AnimGraphPlayer {
         self.overlay_weight = 1.0;
         self.overlay_full_body = full_body;
         self.overlay_hold_end = false;
+        self.overlay_no_fade_in = false;
     }
 
     pub fn trigger_action_hold_end(&mut self, clip_name: &str, full_body: bool) {
         self.trigger_action(clip_name, full_body);
         self.overlay_hold_end = true;
+    }
+
+    pub fn trigger_action_chained(
+        &mut self,
+        clip_name: &str,
+        full_body: bool,
+        hold_end: bool,
+        no_fade_in: bool,
+    ) {
+        self.overlay_clip = Some(clip_name.to_string());
+        self.overlay_time = 0.0;
+        self.overlay_loop = false;
+        self.overlay_weight = 1.0;
+        self.overlay_full_body = full_body;
+        self.overlay_hold_end = hold_end;
+        self.overlay_no_fade_in = no_fade_in;
+    }
+
+    pub fn set_overlay_full_body(&mut self, full_body: bool) {
+        if self.overlay_clip.is_some() {
+            self.overlay_full_body = full_body;
+        }
     }
 
     pub fn is_action_active(&self) -> bool {
@@ -1812,6 +1863,7 @@ impl AnimGraphPlayer {
         self.overlay_weight = 0.0;
         self.overlay_full_body = false;
         self.overlay_hold_end = false;
+        self.overlay_no_fade_in = false;
     }
 
     pub fn begin_ragdoll_recovery(&mut self, snapshot: SkeletonPose, get_up_clip: &str) {
@@ -1961,7 +2013,11 @@ impl AnimGraphPlayer {
                 }
                 if self.overlay_clip.is_some() {
                     let ov_pose = skel.sample_clip_pose(Some(ov_clip), self.overlay_time);
-                    let fade_in = quintic_smooth((self.overlay_time / 0.09).clamp(0.0, 1.0));
+                    let fade_in = if self.overlay_no_fade_in {
+                        1.0
+                    } else {
+                        quintic_smooth((self.overlay_time / 0.09).clamp(0.0, 1.0))
+                    };
                     let fade_out = if !self.overlay_loop && !self.overlay_hold_end {
                         quintic_smooth(((ov_clip.duration_s - self.overlay_time) / 0.16).clamp(0.0, 1.0))
                     } else {
@@ -1971,20 +2027,10 @@ impl AnimGraphPlayer {
                     if self.overlay_full_body {
                         pose = pose.blend(&ov_pose, w, skel.names.len());
                     } else {
-                        // Partial-body overlay: ONLY blend bones explicitly keyed in `ov_clip.tracks`
-                        // so a Right-Hand attack never flails or T-poses the Left Arm (and vice versa).
+                        // Partial-body overlay: ONLY blend upper-body bones explicitly keyed in `ov_clip.tracks`
+                        // so attacks never drive lower-body / leg bones during movement.
                         for bname in ov_clip.tracks.keys() {
-                            let lb = bname.to_ascii_lowercase();
-                            if matches!(lb.as_str(), "pelvis" | "root" | "hips")
-                                || lb.starts_with("thigh")
-                                || lb.starts_with("calf")
-                                || lb.starts_with("foot")
-                                || lb.starts_with("ball")
-                                || lb.starts_with("glute")
-                                || lb.starts_with("scrotum")
-                                || lb.starts_with("anatomy")
-                                || lb.starts_with("cloth")
-                            {
+                            if !is_upper_body_bone(bname) {
                                 continue;
                             }
                             if let Some(bi) = skel.bone_index(bname) {
@@ -2506,13 +2552,14 @@ impl SkeletonPose {
     }
 
 
-    /// Blend a partial-body `AnimationClip` over the current pose using only its keyed bone tracks.
-    pub fn blend_clip_tracks(
+    /// Blend a partial-body `AnimationClip` over the current pose, filtering keyed bones with `allow_bone`.
+    pub fn blend_clip_tracks_filtered<F: FnMut(&str) -> bool>(
         &mut self,
         skel: &CompiledSkeleton,
         clip: &AnimationClip,
         time_s: f32,
         weight: f32,
+        mut allow_bone: F,
     ) {
         let w = weight.clamp(0.0, 1.0);
         if w <= 1e-4 {
@@ -2528,12 +2575,26 @@ impl SkeletonPose {
             0.0
         };
         for bname in clip.tracks.keys() {
+            if !allow_bone(bname) {
+                continue;
+            }
             if let Some(bi) = skel.bone_index(bname) {
                 if let Some((q, _)) = clip.sample_bone_quat(bname, t) {
                     self.local_rot[bi] = quat_slerp(self.local_rot[bi], q, w);
                 }
             }
         }
+    }
+
+    /// Blend a partial-body `AnimationClip` over the current pose using only its keyed bone tracks.
+    pub fn blend_clip_tracks(
+        &mut self,
+        skel: &CompiledSkeleton,
+        clip: &AnimationClip,
+        time_s: f32,
+        weight: f32,
+    ) {
+        self.blend_clip_tracks_filtered(skel, clip, time_s, weight, |_| true);
     }
 
 }
@@ -2877,5 +2938,125 @@ mod tests {
             skel.rest_socket_world_matrix("BackMount").unwrap(),
             skel.rest_socket_world_matrix("back_mount").unwrap()
         );
+    }
+
+    #[test]
+    fn blend_clip_tracks_filtered_isolates_left_arm_and_upper_body() {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Pelvis".into(), parent: None, rest_pos: [0.0, 0.90, 0.0] },
+                BoneDef { name: "Thigh.L".into(), parent: Some("Pelvis".into()), rest_pos: [0.1, 0.0, 0.0] },
+                BoneDef { name: "Toe.L".into(), parent: Some("Thigh.L".into()), rest_pos: [0.0, -0.8, 0.1] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.4, 0.0] },
+                BoneDef { name: "UpperArm.L".into(), parent: Some("Chest".into()), rest_pos: [0.2, 0.1, 0.0] },
+                BoneDef { name: "Hand.L".into(), parent: Some("UpperArm.L".into()), rest_pos: [0.4, 0.0, 0.0] },
+                BoneDef { name: "UpperArm.R".into(), parent: Some("Chest".into()), rest_pos: [-0.2, 0.1, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let skel = CompiledSkeleton::from_def(&def).unwrap();
+        let q_rot = quat_from_axis_angle([0.0, 0.0, 1.0], 0.8);
+        let kf = vec![BoneKeyframe {
+            time_s: 0.0,
+            rot_deg: [0.0; 3],
+            rot_quat: Some(q_rot),
+            pos_offset: [0.0; 3],
+        }];
+        let mut tracks = BTreeMap::new();
+        for b in ["Pelvis", "Thigh.L", "Toe.L", "Chest", "UpperArm.L", "Hand.L", "UpperArm.R"] {
+            tracks.insert(b.to_string(), kf.clone());
+        }
+        let clip = AnimationClip {
+            schema_version: 1,
+            name: "test_full".into(),
+            duration_s: 1.0,
+            looping: false,
+            tracks,
+        };
+
+        let assert_q = |a: Quat, b: Quat, label: &str| {
+            for k in 0..4 {
+                assert!((a[k] - b[k]).abs() < 1e-5, "{label}[{k}]: {:?} != {:?}", a, b);
+            }
+        };
+
+        let mut left_arm_pose = SkeletonPose::from_rest(&skel);
+        left_arm_pose.blend_clip_tracks_filtered(&skel, &clip, 0.0, 1.0, is_left_arm_bone);
+        assert_eq!(left_arm_pose.local_rot[skel.bone_index("Pelvis").unwrap()], quat_identity());
+        assert_eq!(left_arm_pose.local_rot[skel.bone_index("Thigh.L").unwrap()], quat_identity());
+        assert_eq!(left_arm_pose.local_rot[skel.bone_index("Toe.L").unwrap()], quat_identity());
+        assert_eq!(left_arm_pose.local_rot[skel.bone_index("Chest").unwrap()], quat_identity());
+        assert_eq!(left_arm_pose.local_rot[skel.bone_index("UpperArm.R").unwrap()], quat_identity());
+        assert_q(left_arm_pose.local_rot[skel.bone_index("UpperArm.L").unwrap()], q_rot, "UpperArm.L");
+        assert_q(left_arm_pose.local_rot[skel.bone_index("Hand.L").unwrap()], q_rot, "Hand.L");
+
+        let mut upper_pose = SkeletonPose::from_rest(&skel);
+        upper_pose.blend_clip_tracks_filtered(&skel, &clip, 0.0, 1.0, is_upper_body_bone);
+        assert_eq!(upper_pose.local_rot[skel.bone_index("Pelvis").unwrap()], quat_identity());
+        assert_eq!(upper_pose.local_rot[skel.bone_index("Thigh.L").unwrap()], quat_identity());
+        assert_eq!(upper_pose.local_rot[skel.bone_index("Toe.L").unwrap()], quat_identity());
+        assert_q(upper_pose.local_rot[skel.bone_index("Chest").unwrap()], q_rot, "Chest");
+        assert_q(upper_pose.local_rot[skel.bone_index("UpperArm.R").unwrap()], q_rot, "UpperArm.R");
+        assert_q(upper_pose.local_rot[skel.bone_index("UpperArm.L").unwrap()], q_rot, "UpperArm.L");
+    }
+
+    #[test]
+    fn trigger_action_chained_holds_end_and_skips_fade_in() {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Pelvis".into(), parent: None, rest_pos: [0.0, 0.90, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.4, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let skel = CompiledSkeleton::from_def(&def).unwrap();
+        let q_a = quat_from_axis_angle([0.0, 0.0, 1.0], 0.7);
+        let q_b = quat_from_axis_angle([0.0, 0.0, 1.0], 1.1);
+        let mut tracks = BTreeMap::new();
+        tracks.insert(
+            "Chest".to_string(),
+            vec![
+                BoneKeyframe { time_s: 0.0, rot_deg: [0.0; 3], rot_quat: Some(q_a), pos_offset: [0.0; 3] },
+                BoneKeyframe { time_s: 0.4, rot_deg: [0.0; 3], rot_quat: Some(q_b), pos_offset: [0.0; 3] },
+            ],
+        );
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "combo_clip".to_string(),
+            AnimationClip {
+                schema_version: 1,
+                name: "combo_clip".into(),
+                duration_s: 0.4,
+                looping: false,
+                tracks,
+            },
+        );
+        let chest_i = skel.bone_index("Chest").unwrap();
+        let mut ap = AnimGraphPlayer::default();
+        ap.set_base_clip("missing_idle");
+        ap.trigger_action_chained("combo_clip", true, true, true);
+
+        let pose_start = ap.step_and_evaluate(&skel, &clips, 0.0);
+        for k in 0..4 {
+            assert!((pose_start.local_rot[chest_i][k] - q_a[k]).abs() < 1e-4);
+        }
+
+        let pose_end = ap.step_and_evaluate(&skel, &clips, 0.5);
+        assert!(ap.is_action_active(), "hold_end must keep action active past clip duration");
+        let hold_t = (0.4 - 0.01_f32).max(0.0);
+        let held_ref = skel.sample_clip_pose(clips.get("combo_clip"), hold_t);
+        for k in 0..4 {
+            assert!((pose_end.local_rot[chest_i][k] - held_ref.local_rot[chest_i][k]).abs() < 1e-4);
+        }
     }
 }

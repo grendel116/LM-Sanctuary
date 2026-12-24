@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1910
+editor_id: sanctuary:anim_sword_block
+data:
+  clip_name: sword_block
+  category: Combat
+  duration_s: 1.2333
+  looping: false
+  full_body: true
+  clip_path: animations/sword_block.glb

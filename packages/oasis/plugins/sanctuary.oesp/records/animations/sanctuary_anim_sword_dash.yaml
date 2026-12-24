@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1909
+editor_id: sanctuary:anim_sword_dash
+data:
+  clip_name: sword_dash
+  category: Combat
+  duration_s: 1.5667
+  looping: false
+  full_body: true
+  clip_path: animations/sword_dash.glb

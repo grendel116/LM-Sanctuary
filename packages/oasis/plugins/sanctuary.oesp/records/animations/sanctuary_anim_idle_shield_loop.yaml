@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1911
+editor_id: sanctuary:anim_idle_shield_loop
+data:
+  clip_name: idle_shield_loop
+  category: Combat
+  duration_s: 2.5000
+  looping: true
+  full_body: true
+  clip_path: animations/idle_shield_loop.glb

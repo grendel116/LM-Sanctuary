@@ -1,9 +1,25 @@
 schema_version: 1
 rules:
+- priority: 95
+  clip: sit_idle
+  condition:
+    posture: sitting
+- priority: 95
+  clip: sit_idle
+  condition:
+    posture: sitting_poolside
+- priority: 95
+  clip: sit_idle
+  condition:
+    posture: sitting_lounge
 - priority: 90
   clip: hop_airborne
   condition:
     airborne: true
+- priority: 88
+  clip: groove_dance
+  condition:
+    posture: grooving
 - priority: 85
   clip: paddle_fwd
   condition:

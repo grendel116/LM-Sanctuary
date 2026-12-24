@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1908
+editor_id: sanctuary:anim_sword_heavy_combo
+data:
+  clip_name: sword_heavy_combo
+  category: Combat
+  duration_s: 4.3333
+  looping: false
+  full_body: true
+  clip_path: animations/sword_heavy_combo.glb

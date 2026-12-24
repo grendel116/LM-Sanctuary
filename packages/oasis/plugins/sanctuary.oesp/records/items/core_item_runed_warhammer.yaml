@@ -14,17 +14,17 @@ data:
     params:
       attach_offset:
       - 0.0
-      - 0.0
-      - 0.0
+      - -0.022
+      - -0.024
       equip_slot: right_hand
       grip_euler_deg:
-      - 72.0
-      - -0.0
-      - -24.0
+      - 90.0
+      - -20.0
+      - 0.0
       id: grip_haft
       offset:
       - 0.0
-      - 0.08
+      - -0.38
       - 0.0
       prompt: Runed Warhammer
       weapon_class: long

@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1902
+editor_id: sanctuary:anim_sword_regular_a
+data:
+  clip_name: sword_regular_a
+  category: Combat
+  duration_s: 0.4333
+  looping: false
+  full_body: true
+  clip_path: animations/sword_regular_a.glb

@@ -2849,25 +2849,110 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 if is_player {
                     for ed in &session.actor_equipped_draws {
                         let wpath = ed.mesh_path.as_str();
+                        if !self.static_meshes.contains_key(wpath) {
+                            if let Some(mesh) = session.assets.meshes.get(wpath) {
+                                let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some(wpath),
+                                    contents: to_bytes(&mesh.vertices),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                                let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some(wpath),
+                                    contents: to_bytes(&mesh.indices),
+                                    usage: wgpu::BufferUsages::INDEX,
+                                });
+                                self.static_meshes.insert(
+                                    wpath.to_string(),
+                                    GpuMeshBuf {
+                                        vbuf,
+                                        ibuf,
+                                        index_count: mesh.indices.len() as u32,
+                                    },
+                                );
+                            }
+                        }
                         if self.static_meshes.contains_key(wpath) {
+                            let weapon_ent = session.world.entities.iter().find(|e| e.ref_id == ed.ref_id);
                             let idx = (inst_floats.len() / INSTANCE_FLOATS) as u32;
                             inst_floats.extend_from_slice(&ed.world_mat);
-                            inst_floats.extend_from_slice(&[0.44, 0.46, 0.52, 0.85]);
-                            inst_floats.extend_from_slice(&[0.32, 0.0, 294.15, 0.12]);
-                            inst_floats.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
-                            inst_floats.extend_from_slice(&[0.0, 0.25, 0.0, 0.0]);
-                            inst_floats.extend_from_slice(&[0.0, -1.0, 0.0, 0.04]);
-                            inst_floats.extend_from_slice(&[0.0, 0.75, 0.0, 0.0]);
-                            draws.push(DrawItem {
-                                mesh_key: Some(wpath.to_string()),
-                                inst_idx: idx,
-                                skin_ref_id: None,
-                                ref_id: Some(format!("equipped_{}", ed.ref_id)),
-                                pass_kind: DrawPass::Opaque,
-                                shadow_only: false,
-                                world_pos: ent.position,
-                                bound_radius: 1.8 * ent.scale,
-                            });
+                            if let Some(we) = weapon_ent {
+                                let mat = &we.material;
+                                let has_custom_maps = we.diffuse_map.is_some()
+                                    || we.normal_map.is_some()
+                                    || we.pbr_map.is_some()
+                                    || we.emissive_map.is_some();
+                                inst_floats.extend_from_slice(&[
+                                    mat.base_albedo_rgb[0],
+                                    mat.base_albedo_rgb[1],
+                                    mat.base_albedo_rgb[2],
+                                    mat.metallic,
+                                ]);
+                                inst_floats.extend_from_slice(&[
+                                    mat.roughness,
+                                    mat.subsurface,
+                                    mat.temperature_k,
+                                    mat.exotic_flux,
+                                ]);
+                                inst_floats.extend_from_slice(&[
+                                    mat.oxidation_ratio,
+                                    mat.wetness_ratio,
+                                    mat.oil_coat_ratio,
+                                    mat.char_ratio,
+                                ]);
+                                inst_floats.extend_from_slice(&[
+                                    mat.thin_film_iridescence,
+                                    mat.glint_density,
+                                    0.0,
+                                    0.0,
+                                ]);
+                                inst_floats.extend_from_slice(&[
+                                    0.0,
+                                    -1.0,
+                                    if has_custom_maps { 1.0 } else { 0.0 },
+                                    0.04,
+                                ]);
+                                inst_floats.extend_from_slice(&[
+                                    mat.organic_ratio,
+                                    mat.mineral_ratio,
+                                    mat.fiber_ratio,
+                                    mat.fluid_ratio,
+                                ]);
+                                draws.push(DrawItem {
+                                    mesh_key: Some(wpath.to_string()),
+                                    inst_idx: idx,
+                                    skin_ref_id: if has_custom_maps {
+                                        if self.actor_skin_bgs.contains_key(&we.ref_id) {
+                                            Some(we.ref_id.clone())
+                                        } else {
+                                            we.diffuse_map.clone()
+                                        }
+                                    } else {
+                                        None
+                                    },
+                                    ref_id: Some(format!("equipped_{}", ed.ref_id)),
+                                    pass_kind: DrawPass::Opaque,
+                                    shadow_only: false,
+                                    world_pos: ent.position,
+                                    bound_radius: 1.8 * ent.scale,
+                                });
+                            } else {
+                                inst_floats.extend_from_slice(&[0.44, 0.46, 0.52, 0.85]);
+                                inst_floats.extend_from_slice(&[0.32, 0.0, 294.15, 0.12]);
+                                inst_floats.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+                                inst_floats.extend_from_slice(&[0.0, 0.25, 0.0, 0.0]);
+                                inst_floats.extend_from_slice(&[0.0, -1.0, 0.0, 0.04]);
+                                inst_floats.extend_from_slice(&[0.0, 0.75, 0.0, 0.0]);
+                                draws.push(DrawItem {
+                                    mesh_key: Some(wpath.to_string()),
+                                    inst_idx: idx,
+                                    skin_ref_id: None,
+                                    ref_id: Some(format!("equipped_{}", ed.ref_id)),
+                                    pass_kind: DrawPass::Opaque,
+                                    shadow_only: false,
+                                    world_pos: ent.position,
+                                    bound_radius: 1.8 * ent.scale,
+                                });
+                            }
                         }
                     }
                     for (oi, orb) in session.actor_spell_orbs.iter().enumerate() {

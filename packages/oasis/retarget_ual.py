@@ -66,6 +66,27 @@ SPINE_WORLD_DELTA_BONES: frozenset[str] = frozenset({
     "Head",
 })
 
+BONE_MASK_SETS: dict[str, frozenset[str]] = {
+    "left_arm": frozenset({
+        "Clavicle.L", "UpperArm.L", "Forearm.L", "Hand.L",
+        *(b for b in FINGER_BONE_NAMES if b.endswith(".L")),
+    }),
+    "left_arm_spine": frozenset({
+        "Spine1", "Chest", "Clavicle.L", "UpperArm.L", "Forearm.L", "Hand.L",
+        *(b for b in FINGER_BONE_NAMES if b.endswith(".L")),
+    }),
+    "right_arm": frozenset({
+        "Spine1", "Chest", "Clavicle.R", "UpperArm.R", "Forearm.R", "Hand.R",
+        *(b for b in FINGER_BONE_NAMES if b.endswith(".R")),
+    }),
+    "upper_body": frozenset({
+        "Spine0", "Spine1", "Chest", "Neck", "Head",
+        "Clavicle.L", "UpperArm.L", "Forearm.L", "Hand.L",
+        "Clavicle.R", "UpperArm.R", "Forearm.R", "Hand.R",
+        *FINGER_BONE_NAMES,
+    }),
+}
+
 DEFAULT_SKELETON_GLB = (
     Path(__file__).resolve().parent
     / "plugins"
@@ -107,7 +128,7 @@ for _side, _us in (("L", "l"), ("R", "r")):
         _BONE_AIM_SPEC[f"{_fn}2.{_side}"] = (f"{_fn}3.{_side}", f"{_fn.lower()}_03_{_us}", (0.0, 1.0, 0.0))
         _BONE_AIM_SPEC[f"{_fn}3.{_side}"] = (None, None, (0.0, 1.0, 0.0))
 
-# Curated standard non-combat catalog for core.oesm (UAL1 + UAL2).
+# Curated standard non-combat catalog for core.oesm (strictly movement + sit + dance).
 CORE_NONCOMBAT_CATALOG: list[dict[str, Any]] = [
     # --- Canonical Engine Locomotion & Posture (preserved local_ids 1793..1812, 1888..1894) ---
     dict(local_id=1793, clip_name="idle_breathe", pack="ual1", source="Idle_Loop", category="Posture & Idle", looping=True),
@@ -134,41 +155,31 @@ CORE_NONCOMBAT_CATALOG: list[dict[str, Any]] = [
     dict(local_id=1892, clip_name="paddle_tread", pack="ual1", source="Swim_Idle_Loop", category="Swimming", looping=True, ground_mode="none"),
     dict(local_id=1893, clip_name="rise_front", pack="ual2", source="LayToIdle", category="Locomotion", looping=False, ground_mode="floor_clamp"),
     dict(local_id=1894, clip_name="rise_back", pack="ual2", source="LayToIdle", category="Locomotion", looping=False, ground_mode="floor_clamp"),
-    # --- UAL1 Standard Non-Combat Movement, Sitting, Interactions & Emotes (1820..1833) ---
-    dict(local_id=1820, clip_name="walk_formal", pack="ual1", source="Walk_Formal_Loop", category="Locomotion", looping=True),
-    dict(local_id=1821, clip_name="roll", pack="ual1", source="Roll", category="Traversal", looping=False, ground_mode="floor_clamp"),
-    dict(local_id=1822, clip_name="push", pack="ual1", source="Push_Loop", category="Interaction", looping=True),
-    dict(local_id=1823, clip_name="driving", pack="ual1", source="Driving_Loop", category="Posture & Idle", looping=True),
-    dict(local_id=1824, clip_name="interact", pack="ual1", source="Interact", category="Interaction", looping=False),
-    dict(local_id=1825, clip_name="pickup", pack="ual1", source="PickUp_Table", category="Interaction", looping=False),
-    dict(local_id=1826, clip_name="fixing_kneeling", pack="ual1", source="Fixing_Kneeling", category="Interaction", looping=True),
-    dict(local_id=1827, clip_name="idle_talking", pack="ual1", source="Idle_Talking_Loop", category="Emote", looping=True),
-    dict(local_id=1828, clip_name="idle_torch", pack="ual1", source="Idle_Torch_Loop", category="Posture & Idle", looping=True),
+    # --- Sitting & Dance (1829..1833) ---
     dict(local_id=1829, clip_name="groove_dance", pack="ual1", source="Dance_Loop", category="Emote", looping=True),
     dict(local_id=1830, clip_name="sit_enter", pack="ual1", source="Sitting_Enter", category="Sitting", looping=False),
     dict(local_id=1831, clip_name="sit_idle", pack="ual1", source="Sitting_Idle_Loop", category="Sitting", looping=True),
     dict(local_id=1832, clip_name="sit_talking", pack="ual1", source="Sitting_Talking_Loop", category="Sitting", looping=True),
     dict(local_id=1833, clip_name="sit_exit", pack="ual1", source="Sitting_Exit", category="Sitting", looping=False),
-    # --- UAL2 Standard Non-Combat Traversal, Utility, Interactions & Emotes (1840..1858) ---
-    dict(local_id=1840, clip_name="climb_up_1m", pack="ual2", source="ClimbUp_1m", category="Traversal", looping=False, ground_mode="floor_clamp"),
-    dict(local_id=1841, clip_name="slide_start", pack="ual2", source="Slide_Start", category="Traversal", looping=False, ground_mode="floor_clamp"),
-    dict(local_id=1842, clip_name="slide_loop", pack="ual2", source="Slide_Loop", category="Traversal", looping=True, ground_mode="floor_clamp"),
-    dict(local_id=1843, clip_name="slide_exit", pack="ual2", source="Slide_Exit", category="Traversal", looping=False, ground_mode="floor_clamp"),
-    dict(local_id=1844, clip_name="walk_carry", pack="ual2", source="Walk_Carry_Loop", category="Locomotion", looping=True),
-    dict(local_id=1845, clip_name="lay_to_idle", pack="ual2", source="LayToIdle", category="Posture & Idle", looping=False, ground_mode="floor_clamp"),
-    dict(local_id=1846, clip_name="chest_open", pack="ual2", source="Chest_Open", category="Interaction", looping=False),
-    dict(local_id=1847, clip_name="consume", pack="ual2", source="Consume", category="Interaction", looping=False),
-    dict(local_id=1848, clip_name="farm_harvest", pack="ual2", source="Farm_Harvest", category="Interaction", looping=False),
-    dict(local_id=1849, clip_name="farm_plant_seed", pack="ual2", source="Farm_PlantSeed", category="Interaction", looping=False),
-    dict(local_id=1850, clip_name="farm_watering", pack="ual2", source="Farm_Watering", category="Interaction", looping=True),
-    dict(local_id=1851, clip_name="tree_chopping", pack="ual2", source="TreeChopping_Loop", category="Interaction", looping=True),
-    dict(local_id=1852, clip_name="idle_fold_arms", pack="ual2", source="Idle_FoldArms_Loop", category="Emote", looping=True),
-    dict(local_id=1853, clip_name="idle_lantern", pack="ual2", source="Idle_Lantern_Loop", category="Posture & Idle", looping=True),
-    dict(local_id=1854, clip_name="idle_no", pack="ual2", source="Idle_No_Loop", category="Emote", looping=True),
-    dict(local_id=1855, clip_name="idle_rail_call", pack="ual2", source="Idle_Rail_Call", category="Emote", looping=False),
-    dict(local_id=1856, clip_name="idle_rail", pack="ual2", source="Idle_Rail_Loop", category="Posture & Idle", looping=True),
-    dict(local_id=1857, clip_name="idle_talking_phone", pack="ual2", source="Idle_TalkingPhone_Loop", category="Emote", looping=True),
-    dict(local_id=1858, clip_name="emote_yes", pack="ual2", source="Yes", category="Emote", looping=False),
+]
+
+# Native full-body Quaternius UAL1/UAL2 Sword & Shield clips (Sanctuary plugin, local_id 1900..1914)
+SANCTUARY_COMBAT_CATALOG: list[dict[str, Any]] = [
+    dict(local_id=1900, clip_name="sword_idle", pack="ual1", source="Sword_Idle", category="Combat", looping=True),
+    dict(local_id=1901, clip_name="sword_attack", pack="ual1", source="Sword_Attack", category="Combat", looping=False),
+    dict(local_id=1902, clip_name="sword_regular_a", pack="ual2", source="Sword_Regular_A", category="Combat", looping=False),
+    dict(local_id=1903, clip_name="sword_regular_a_rec", pack="ual2", source="Sword_Regular_A_Rec", category="Combat", looping=False),
+    dict(local_id=1904, clip_name="sword_regular_b", pack="ual2", source="Sword_Regular_B", category="Combat", looping=False),
+    dict(local_id=1905, clip_name="sword_regular_b_rec", pack="ual2", source="Sword_Regular_B_Rec", category="Combat", looping=False),
+    dict(local_id=1906, clip_name="sword_regular_c", pack="ual2", source="Sword_Regular_C", category="Combat", looping=False),
+    dict(local_id=1907, clip_name="sword_regular_combo", pack="ual2", source="Sword_Regular_Combo", category="Combat", looping=False),
+    dict(local_id=1908, clip_name="sword_heavy_combo", pack="ual2", source="Sword_Heavy_Combo", category="Combat", looping=False),
+    dict(local_id=1909, clip_name="sword_dash", pack="ual2", source="Sword_Dash", category="Combat", looping=False),
+    dict(local_id=1910, clip_name="sword_block", pack="ual2", source="Sword_Block", category="Combat", looping=False),
+    dict(local_id=1911, clip_name="idle_shield_loop", pack="ual2", source="Idle_Shield_Loop", category="Combat", looping=True),
+    dict(local_id=1912, clip_name="shield_one_shot", pack="ual2", source="Shield_OneShot", category="Combat", looping=False),
+    dict(local_id=1913, clip_name="shield_dash", pack="ual2", source="Shield_Dash", category="Combat", looping=False),
+    dict(local_id=1914, clip_name="idle_shield_break", pack="ual2", source="Idle_Shield_Break", category="Combat", looping=False),
 ]
 
 _GLB_MAGIC = 0x46546C67
@@ -295,6 +306,25 @@ def _mat_t(
         (a[0][1], a[1][1], a[2][1]),
         (a[0][2], a[1][2], a[2][2]),
     )
+
+
+def _mirror_world_mat_x(
+    m: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+    """Reflect a 3x3 world rotation matrix across the X=0 sagittal plane: M*R*M with M=diag(-1,1,1)."""
+    return (
+        (m[0][0], -m[0][1], -m[0][2]),
+        (-m[1][0], m[1][1], m[1][2]),
+        (-m[2][0], m[2][1], m[2][2]),
+    )
+
+
+def _swap_lr_bone_name(bone_name: str) -> str:
+    if bone_name.endswith(".L"):
+        return bone_name[:-2] + ".R"
+    if bone_name.endswith(".R"):
+        return bone_name[:-2] + ".L"
+    return bone_name
 
 
 def _vunit(v: tuple[float, float, float]) -> tuple[float, float, float]:
@@ -687,11 +717,20 @@ def retarget_ual_clip(
     strafe_yaw_deg: float = 0.0,
     ground_mode: str = "clip",
     root_motion: bool = False,
+    mirror_lr: bool = False,
+    bone_mask: str | None = None,
+    time_slice: tuple[float, float] | None = None,
     skeleton_glb: Path | None = None,
     _parsed_cache: tuple[dict[str, Any], bytes] | None = None,
     _skel_rest_cache: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Retarget a UAL1/UAL2 clip onto OasisHumanoid using exact orthonormal bone-frame alignment."""
+    if bone_mask is not None:
+        if bone_mask not in BONE_MASK_SETS:
+            raise ValueError(f"Unknown bone_mask '{bone_mask}'")
+        ground_mode = "none"
+        root_motion = False
+
     gltf, bin_chunk = _parsed_cache if _parsed_cache is not None else _parse_glb(Path(glb_path).read_bytes())
     skel_rest = _skel_rest_cache if _skel_rest_cache is not None else load_oasis_skeleton_rest(skeleton_glb)
 
@@ -726,13 +765,22 @@ def retarget_ual_clip(
         raise ValueError(f"Clip '{source_clip}' has no keyframes")
 
     n_frames = len(all_times)
-    t0 = all_times[0]
     spd = max(0.1, float(speed_scale))
     frame_indices = list(range(n_frames - 1, -1, -1)) if reverse else list(range(n_frames))
+    if time_slice is not None and len(frame_indices) >= 2:
+        s_frac = max(0.0, min(1.0, float(time_slice[0])))
+        e_frac = max(0.0, min(1.0, float(time_slice[1])))
+        i0 = int(round(s_frac * (len(frame_indices) - 1)))
+        i1 = int(round(e_frac * (len(frame_indices) - 1)))
+        if i1 <= i0:
+            i1 = min(len(frame_indices) - 1, i0 + 1)
+            i0 = max(0, i1 - 1)
+        frame_indices = frame_indices[i0 : i1 + 1]
     if reverse:
-        t_end = all_times[-1]
-        scaled_times = [round((t_end - all_times[fi]) / spd, 4) for fi in frame_indices]
+        t_start = all_times[frame_indices[0]]
+        scaled_times = [round((t_start - all_times[fi]) / spd, 4) for fi in frame_indices]
     else:
+        t0 = all_times[frame_indices[0]]
         scaled_times = [round((all_times[fi] - t0) / spd, 4) for fi in frame_indices]
     duration_s = round(max(0.05, scaled_times[-1]), 4)
 
@@ -828,6 +876,12 @@ def retarget_ual_clip(
                 r_oas_target = _mat_mul(_mat_mul(b_ual_anim, b_oas_rest_t[dst]), r_oas_rest_world[dst])
             r_oasis_world[dst] = r_oas_target
 
+        if mirror_lr:
+            r_oasis_world = {
+                dst: _mirror_world_mat_x(r_oasis_world[_swap_lr_bone_name(dst)])
+                for dst in r_oasis_world
+            }
+
         frame_local: dict[str, tuple[float, float, float, float]] = {}
         for dst, parent_dst, _ in active_bones:
             r_loc = r_oasis_world[dst] if parent_dst is None else _mat_mul(_mat_t(r_oasis_world[parent_dst]), r_oasis_world[dst])
@@ -889,6 +943,9 @@ def retarget_ual_clip(
             (p_pelv_rel[1] - ual_rest_pos["pelvis"][1]) * hip_ratio,
             (p_pelv_rel[2] - ual_rest_pos["pelvis"][2]) * hip_ratio,
         ]
+        if mirror_lr:
+            root_delta[0] = -root_delta[0]
+            po[0] = -po[0]
         pelvis_offsets.append(po)
         root_offsets.append(root_delta)
 
@@ -946,10 +1003,19 @@ def retarget_ual_clip(
                 q = (-q[0], -q[1], -q[2], -q[3])
             locked.append(q)
         if looping and len(locked) >= 2:
-            q0 = locked[0]
-            if sum(a * b for a, b in zip(locked[-2], q0)) < 0.0:
-                q0 = (-q0[0], -q0[1], -q0[2], -q0[3])
-            locked[-1] = q0
+            if time_slice is not None and len(locked) >= 5:
+                # Blend last 20% of sliced loop cleanly back into frame 0 to prevent seam pops
+                tail = max(2, len(locked) // 5)
+                q0 = locked[0]
+                for ti in range(tail):
+                    idx = len(locked) - tail + ti
+                    alpha = (ti + 1) / tail
+                    locked[idx] = _qslerp(locked[idx], q0, alpha)
+            else:
+                q0 = locked[0]
+                if sum(a * b for a, b in zip(locked[-2], q0)) < 0.0:
+                    q0 = (-q0[0], -q0[1], -q0[2], -q0[3])
+                locked[-1] = q0
         final_quats[dst] = locked
 
     pelvis_offsets = _smooth_vec3(pelvis_offsets, looping=looping, passes=smooth_passes)
@@ -1003,6 +1069,10 @@ def retarget_ual_clip(
                 entry["pos_offset"] = [round(c, 5) for c in pelvis_offsets[idx]]
             kfs.append(entry)
         tracks[dst] = kfs
+
+    if bone_mask is not None:
+        mask_set = BONE_MASK_SETS[bone_mask]
+        tracks = {b: kfs for b, kfs in tracks.items() if b in mask_set}
 
     return {
         "clip_name": clip_name,
@@ -1173,13 +1243,14 @@ def format_animation_record_yaml(
     looping: bool,
     full_body: bool = True,
     clip_path: str | None = None,
+    plugin_id: str = "core",
 ) -> str:
-    """Format a canonical core.oesm Animation YAML record pointing at clip_path."""
+    """Format a canonical Animation YAML record pointing at clip_path."""
     vpath = clip_path or f"animations/{clip_name}.glb"
     return (
         "record_type: Animation\n"
         f"local_id: {int(local_id)}\n"
-        f"editor_id: core:anim_{clip_name}\n"
+        f"editor_id: {plugin_id}:anim_{clip_name}\n"
         "data:\n"
         f"  clip_name: {clip_name}\n"
         f"  category: {category}\n"
@@ -1257,11 +1328,14 @@ def retarget_core_noncombat_library(
     *,
     skeleton_glb: Path | None = None,
     catalog: list[dict[str, Any]] | None = None,
+    plugin_id: str = "core",
 ) -> list[dict[str, Any]]:
-    """Batch-retarget all standard non-combat UAL1+UAL2 clips into core.oesm GLBs + YAML records."""
-    skel_path = Path(skeleton_glb) if skeleton_glb is not None else (
-        Path(core_plugin_dir) / "meshes" / "actors" / "humanoid" / "skeleton.glb"
-    )
+    """Batch-retarget UAL1+UAL2 clips into a plugin's animations/ GLBs + Animation YAML records."""
+    if skeleton_glb is not None:
+        skel_path = Path(skeleton_glb)
+    else:
+        candidate = Path(core_plugin_dir) / "meshes" / "actors" / "humanoid" / "skeleton.glb"
+        skel_path = candidate if candidate.exists() else DEFAULT_SKELETON_GLB
     skel_rest = load_oasis_skeleton_rest(skel_path)
     parsed_by_pack = {
         "ual1": _parse_glb(Path(ual1_glb).read_bytes()),
@@ -1283,9 +1357,9 @@ def retarget_core_noncombat_library(
         lid = int(spec["local_id"])
         cname = str(spec["clip_name"])
         if lid in seen_ids:
-            raise ValueError(f"Duplicate local_id {lid} in CORE_NONCOMBAT_CATALOG")
+            raise ValueError(f"Duplicate local_id {lid} in animation catalog")
         if cname in seen_names:
-            raise ValueError(f"Duplicate clip_name '{cname}' in CORE_NONCOMBAT_CATALOG")
+            raise ValueError(f"Duplicate clip_name '{cname}' in animation catalog")
         seen_ids.add(lid)
         seen_names.add(cname)
 
@@ -1303,6 +1377,9 @@ def retarget_core_noncombat_library(
             strafe_yaw_deg=float(spec.get("strafe_yaw_deg", 0.0)),
             ground_mode=str(spec.get("ground_mode", "clip")),
             root_motion=bool(spec.get("root_motion", False)),
+            mirror_lr=bool(spec.get("mirror_lr", False)),
+            bone_mask=spec.get("bone_mask"),
+            time_slice=spec.get("time_slice"),
             skeleton_glb=skel_path,
             _parsed_cache=parsed_by_pack[pack],
             _skel_rest_cache=skel_rest,
@@ -1319,13 +1396,14 @@ def retarget_core_noncombat_library(
             looping=ret["looping"],
             full_body=ret["full_body"],
             clip_path=f"animations/{cname}.glb",
+            plugin_id=plugin_id,
         )
-        rec_out = rec_dir / f"core_anim_{cname}.yaml"
+        rec_out = rec_dir / f"{plugin_id}_anim_{cname}.yaml"
         rec_out.write_text(yaml_text, encoding="utf-8")
 
         report.append({
             "local_id": lid,
-            "editor_id": f"core:anim_{cname}",
+            "editor_id": f"{plugin_id}:anim_{cname}",
             "clip_name": cname,
             "source": f"{pack}:{spec['source']}",
             "duration_s": ret["duration_s"],
@@ -1346,6 +1424,7 @@ def main() -> int:
     ap.add_argument("--skeleton", default=str(DEFAULT_SKELETON_GLB), help="Path to canonical skeleton.glb")
     ap.add_argument("--list", action="store_true", help="List clips in --glb and exit")
     ap.add_argument("--batch-core", help="Batch-retarget all non-combat UAL1+UAL2 clips into core.oesm dir")
+    ap.add_argument("--batch-sanctuary", help="Batch-retarget all Sanctuary combat/warming clips into sanctuary.oesp dir")
     ap.add_argument("--clip", help="Single source clip name")
     ap.add_argument("--clip-name", help="Target Oasis clip_name")
     ap.add_argument("--category", default="Locomotion")
@@ -1377,6 +1456,22 @@ def main() -> int:
             Path(args.ual2),
             Path(args.batch_core),
             skeleton_glb=skel_path,
+            catalog=CORE_NONCOMBAT_CATALOG,
+            plugin_id="core",
+        )
+        print(json.dumps({"ok": True, "count": len(rep), "clips": rep}, indent=2))
+        return 0
+
+    if args.batch_sanctuary:
+        if not (args.ual1 and args.ual2):
+            ap.error("--ual1 and --ual2 are required with --batch-sanctuary")
+        rep = retarget_core_noncombat_library(
+            Path(args.ual1),
+            Path(args.ual2),
+            Path(args.batch_sanctuary),
+            skeleton_glb=skel_path,
+            catalog=SANCTUARY_COMBAT_CATALOG,
+            plugin_id="sanctuary",
         )
         print(json.dumps({"ok": True, "count": len(rep), "clips": rep}, indent=2))
         return 0

@@ -582,6 +582,40 @@ class OasisEngineAndBuilderCapabilitiesTests(unittest.TestCase):
                 err_deg = math.degrees(math.acos(dot))
                 self.assertLess(err_deg, 0.5, f"{ob} aim mismatch on mismatched rest pose: {err_deg:.3f} deg")
 
+            # Verify mirror_lr, bone_mask, and time_slice behavior cleanly
+            ret_mirrored = retarget_ual.retarget_ual_clip(
+                ual_path,
+                "Test_Pose",
+                clip_name="test_pose_mirrored",
+                smooth_passes=0,
+                mirror_lr=True,
+                time_slice=(0.0, 1.0),
+                skeleton_glb=skel_path,
+            )
+            o_wp_mir, _ = _eval_world(t_nodes, {b: tuple(kfs[0]["rot_quat"]) for b, kfs in ret_mirrored["tracks"].items()})
+            # Left arm world aim reflected across X=0 must match UpperArm.R mirrored aim
+            v_l = (o_wp["Forearm.L"][0] - o_wp["UpperArm.L"][0], o_wp["Forearm.L"][1] - o_wp["UpperArm.L"][1], o_wp["Forearm.L"][2] - o_wp["UpperArm.L"][2])
+            v_r = (o_wp_mir["Forearm.R"][0] - o_wp_mir["UpperArm.R"][0], o_wp_mir["Forearm.R"][1] - o_wp_mir["UpperArm.R"][1], o_wp_mir["Forearm.R"][2] - o_wp_mir["UpperArm.R"][2])
+            v_l_reflected = (-v_l[0], v_l[1], v_l[2])
+            nl = math.sqrt(sum(c * c for c in v_l_reflected))
+            nr = math.sqrt(sum(c * c for c in v_r))
+            mir_err = math.degrees(math.acos(max(-1.0, min(1.0, sum((a / nl) * (b / nr) for a, b in zip(v_l_reflected, v_r))))))
+            self.assertLess(mir_err, 0.5, f"mirror_lr aim mismatch: {mir_err:.3f} deg")
+
+            ret_masked = retarget_ual.retarget_ual_clip(
+                ual_path,
+                "Test_Pose",
+                clip_name="test_pose_masked_r",
+                smooth_passes=0,
+                mirror_lr=True,
+                bone_mask="right_arm",
+                skeleton_glb=skel_path,
+            )
+            self.assertNotIn("Pelvis", ret_masked["tracks"])
+            self.assertNotIn("UpperArm.L", ret_masked["tracks"])
+            self.assertIn("UpperArm.R", ret_masked["tracks"])
+            self.assertEqual(ret_masked["tracks"]["UpperArm.R"], ret_mirrored["tracks"]["UpperArm.R"])
+
     def test_clothing_morph_world_transforms_region_partitioning_and_xpbd_preservation(self) -> None:
         """Verify glTF node transforms, torso/thigh isolation, XPBD physics preservation, and 5 adult canonical morphs."""
         import numpy as np
